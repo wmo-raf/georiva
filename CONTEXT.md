@@ -1059,14 +1059,18 @@ row, completed in place — and is linked to its chain by the Correlation it ran
 **phases** its builder names, each with a status, a duration and its counters, saved as the build moves — on each phase
 change and at most every few seconds within one, outside the build's own transaction — so a running build can be
 watched. It keeps the warnings and errors logged in its context (capped, with a count of the rest) and a failure's full
-traceback. A record that cannot
-build until its configuration changes is **blocked**, not failed: the model's `blocked_reason()` is asked before every
-claim and on every sweep, and a build can refuse with `BuildBlocked`. `failed` is retried with backoff (5 min, 15 min,
+traceback — from the root logger and from `georiva` loggers that do not propagate, and from threads only when work is
+handed to them in the build's context (`contextvars.copy_context().run`); any other non-propagating logger, or a thread
+started bare, is not captured. An attempt is aged out by retention however it ended, a `running` one included. A record that cannot
+build until its configuration changes is **blocked**, not failed: the model's `blocked_reason()` — a function its app
+registers in `build_discipline.hooks` — is asked before every claim and on every sweep, a build can refuse with
+`BuildBlocked`, and the app hears of each change into blocked through the `build_blocked` signal. A build with nothing to
+build from raises `BuildNoData` and ends `no_data`, its attempt too. `failed` is retried with backoff (5 min, 15 min,
 then hourly), reset by a re-queue, a configuration save or new inputs. Crash recovery depends on the claim: a
-**started** claim (`celery-…`) is kept alive by its build's progress save — that save is the heartbeat, run by a tick
-when the builder goes quiet — and is abandoned after about two minutes of silence, its `running` attempt completed as a
+**started** claim (`celery-…`) is kept alive by its build's progress save — that save is the heartbeat; only a builder
+that names no phases gets a tick that saves for it — and is abandoned after about two minutes of silence, its `running` attempt completed as a
 failure, "worker lost", with the phases it reached; a **queued** claim keeps the 30-minute lock expiry; a task that fails before its build starts releases its
-claim (`ChainedBuildTask`). Lives in `core.build_discipline` as abstract models (`BuildDisciplinedModel`,
+claim (`ChainedBuildTask`), its attempt carrying the chain's Correlation, and sends `build_task_failed` for its app to record. Lives in `core.build_discipline` as abstract models (`BuildDisciplinedModel`,
 `BuildAttemptLog`) plus `dispatch_build` / `sweep_builds`; grain-free, so a per-`Variable` and a per-`Collection`
 builder use the same base. Deliberately **not** a writer abstraction — no `BasePublisher`, no registry.
 `VirtualZarrManifest` is the shape it was extracted from and is not migrated onto it. See ADR 0027, ADR 0054,
