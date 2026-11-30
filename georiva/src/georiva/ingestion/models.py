@@ -1016,9 +1016,21 @@ class RunIngestion(models.Model):
         )
 
     @classmethod
-    def latest_closed(cls, collection):
+    def closed(cls, collection, closed_by=None):
+        """A collection's complete runs — closed, on any evidence or on the closers named.
+
+        The one answer to "which runs are complete": ``/api/runs/`` and the
+        collection page ask here, so they cannot disagree on which run is latest.
+        """
+        runs = cls.objects.filter(collection=collection, status=cls.COMPLETE_STATUS)
+        if closed_by is not None:
+            runs = runs.filter(closed_by__in=closed_by)
+        return runs
+
+    @classmethod
+    def latest_closed(cls, collection, closed_by=None):
         """The most recent closed run for a collection, or None."""
-        return cls.objects.filter(collection=collection, status=cls.Status.CLOSED).order_by("-reference_time").first()
+        return cls.closed(collection, closed_by).order_by("-reference_time").first()
 
 
 def _emit_run_closed(run, event):

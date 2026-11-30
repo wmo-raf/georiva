@@ -1,0 +1,145 @@
+"""Which run a forecast collection's page lists.
+
+A forecast page shows one run at a time. Listing every run together repeats each
+valid time once per run, interleaved, which reads as nothing. With no run asked
+for, the page opens the latest complete run, the same one ``/api/runs/`` calls
+``latest_complete``. That is a closed ``RunIngestion``. When nothing has closed
+yet, it is the newest run that has items. A Variable named in the address picks
+the newest run that holds it, so a Variable produced only by some runs still
+opens on data.
+
+The default is asked for by an empty ``run``, not by its reference time. The
+run select's default option submits nothing, so changing the Variable re-opens
+the default for that Variable instead of pinning the run it was on.
+"""
+
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+
+from django.db.models import Exists, OuterRef
+from django.utils import timezone
+from django.utils.dateparse import parse_datetime
+
+from georiva.core.models import Asset, Item
+from georiva.core.storage.asset_location import drawable_q
+
+#: How many runs the run select offers, newest first.
+RUN_CHOICES = 50
+
+
+@dataclass(frozen=True)
+class RunChoice:
+    """One option of the run select."""
+
+    reference_time: datetime
+    is_default: bool
+    in_progress: bool
+    selected: bool
+
+    @property
+    def value(self) -> str:
+        return "" if self.is_default else self.reference_time.isoformat()
+
+
+@dataclass(frozen=True)
+class ListedRun:
+    """The run a forecast page lists, and the runs it offers instead.
+
+    ``reference_time`` is None when the collection has no runs, and the page
+    then lists every item. ``unavailable`` is set when the run asked for is not
+    there, so the page lists the default and says so.
+    """
+
+    reference_time: datetime | None
+    unavailable: bool = False
+    choices: list[RunChoice] = field(default_factory=list)
+
+    @property
+    def selected(self) -> RunChoice | None:
+        return next((choice for choice in self.choices if choice.selected), None)
+
+
+def listed_run(collection, asked: str, variable_slug: str = "") -> ListedRun:
+    """The run to list for ``asked`` (the ``run`` parameter) on a forecast collection.
+
+    ``variable_slug`` is the Variable named in the address, already checked to
+    belong to the collection, or empty when none was named.
+    """
+    from georiva.ingestion.models import RunIngestion
+
+    runs = Item.objects.filter(collection=collection, reference_time__isnull=False)
+    default = _default_run(collection, runs, variable_slug)
+
+    chosen, unavailable = default, False
+    if asked:
+        wanted = _parse(asked)
+        if wanted is not None and runs.filter(reference_time=wanted).exists():
+            chosen = wanted
+        else:
+            unavailable = default is not None
+
+    if default is None:
+        return ListedRun(reference_time=None)
+
+    offered = list(runs.values_list("reference_time", flat=True).distinct().order_by("-reference_time")[:RUN_CHOICES])
+    for kept in (default, chosen):
+        if kept not in offered:
+            offered.append(kept)
+    offered.sort(reverse=True)
+
+    arriving = set(
+        RunIngestion.objects.filter(collection=collection, reference_time__in=offered)
+        .exclude(status=RunIngestion.COMPLETE_STATUS)
+        .values_list("reference_time", flat=True)
+    )
+    choices = [
+        RunChoice(
+            reference_time=run,
+            is_default=run == default,
+            in_progress=run in arriving,
+            selected=run == chosen,
+        )
+        for run in offered
+    ]
+    return ListedRun(reference_time=chosen, unavailable=unavailable, choices=choices)
+
+
+def _default_run(collection, runs, variable_slug):
+    if variable_slug:
+        holding = runs.filter(
+            Exists(
+                Asset.objects.filter(
+                    drawable_q(),
+                    item=OuterRef("pk"),
+                    variable__slug=variable_slug,
+                    variable__is_active=True,
+                )
+            )
+        )
+        found = _newest(collection, holding)
+        if found is not None:
+            return found
+    return _newest(collection, runs)
+
+
+def _newest(collection, runs):
+    """The newest complete run among ``runs``, else the newest of them at all."""
+    from georiva.ingestion.models import RunIngestion
+
+    complete = (
+        RunIngestion.closed(collection)
+        .filter(Exists(runs.filter(reference_time=OuterRef("reference_time"))))
+        .order_by("-reference_time")
+        .values_list("reference_time", flat=True)
+        .first()
+    )
+    if complete is not None:
+        return complete
+    return runs.order_by("-reference_time").values_list("reference_time", flat=True).first()
+
+
+def _parse(value: str) -> datetime | None:
+    parsed = parse_datetime(value)
+    if parsed is not None and timezone.is_naive(parsed):
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed

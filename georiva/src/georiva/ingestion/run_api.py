@@ -103,7 +103,7 @@ class RunListView(APIView):
             slug=collection_slug,
         )
         closers = request.query_params.get("closed_by")
-        complete = RunIngestion.objects.filter(collection=collection, status=RunIngestion.COMPLETE_STATUS)
+        wanted = None
         if closers:
             wanted = {c.strip() for c in closers.split(",") if c.strip()}
             unknown = wanted - set(RunIngestion.Closer.values)
@@ -115,8 +115,7 @@ class RunListView(APIView):
                     },
                     status=400,
                 )
-            complete = complete.filter(closed_by__in=wanted)
-        latest = complete.order_by("-reference_time").first()
+        latest = RunIngestion.latest_closed(collection, closed_by=wanted)
         runs = RunIngestion.objects.filter(collection=collection)
 
         wanted_reference_time = request.query_params.get("reference_time")

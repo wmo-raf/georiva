@@ -284,8 +284,8 @@
                             </div>
                         </div>
 
-                        {# Forecast Run #}
-                        {% if collection.is_forecast and forecast_runs %}
+                        {# Forecast Run — one at a time, the latest complete one by default #}
+                        {% if run.choices %}
                             <div class="gr-sidebar-filter is-open" id="filter-reftime">
                                 <div class="gr-sidebar-filter-header" data-filter-toggle="filter-reftime">
                                     <span>{% trans "Forecast run" %}</span>
@@ -294,14 +294,10 @@
                                 <div class="gr-sidebar-filter-body">
                                     <select name="run" id="grRefTimeFilter"
                                             class="gr-items-ref-select"
-                                            aria-label="Filter by forecast run">
-                                        <option value="">
-                                            {% trans "All runs" %}
-                                        </option>
-                                        {% for run_dt in forecast_runs %}
-                                            <option value="{{ run_dt|date:"c" }}"
-                                                    {% if filters.run == run_dt|date:"c" %}selected{% endif %}>
-                                                {{ run_dt|date:"d M Y H:i" }} UTC
+                                            aria-label="{% trans "Forecast run" %}">
+                                        {% for choice in run.choices %}
+                                            <option value="{{ choice.value }}"{% if choice.selected %} selected{% endif %}>
+                                                {{ choice.reference_time|date:"d M Y H:i" }} UTC{% if choice.is_default %} ({% trans "latest" %}){% endif %}{% if choice.in_progress %} ({% trans "in progress" %}){% endif %}
                                             </option>
                                         {% endfor %}
                                     </select>
@@ -316,6 +312,31 @@
                 <div class="gr-items-main">
                     {% if active_variable %}
                         {% include "datasets/includes/connect_panel.html" %}
+                    {% endif %}
+
+                    {# Active filters — what is listed, without scrolling to the sidebar #}
+                    {% if run.selected or date_label %}
+                        <ul class="gr-items-active-filters" aria-label="{% trans "Active filters" %}">
+                            {% if run.selected %}
+                                <li class="gr-items-filter-chip gr-items-filter-chip--run{% if run.selected.in_progress %} gr-items-filter-chip--arriving{% endif %}">
+                                    <i class="bi bi-arrow-repeat" aria-hidden="true"></i>
+                                    {% trans "Run" %} · {% include "datasets/includes/run_label.html" with choice=run.selected %}
+                                </li>
+                                {% if run.unavailable %}
+                                    <li class="gr-items-filter-note" role="status">
+                                        {% trans "That run is no longer available, showing the latest." %}
+                                    </li>
+                                {% endif %}
+                            {% endif %}
+                            {% if date_label %}
+                                <li class="gr-items-filter-chip">
+                                    <i class="bi bi-calendar3" aria-hidden="true"></i>
+                                    {{ date_label }}
+                                    <a href="?{% query_string_drop 'date' 'p' %}" class="gr-items-filter-clear"
+                                       aria-label="{% trans "Clear date" %}" title="{% trans "Clear date" %}"><i class="bi bi-x" aria-hidden="true"></i></a>
+                                </li>
+                            {% endif %}
+                        </ul>
                     {% endif %}
 
                     {% if items %}
@@ -367,7 +388,9 @@
                                 {% trans "No items found" %}
                             </p>
                             <p>
-                                {% if filters.date %}
+                                {% if filters.date and run.reference_time %}
+                                    {% blocktrans with date=filters.date %}This run has no times on {{ date }}.{% endblocktrans %}
+                                {% elif filters.date %}
                                     No data for this variable on {{ filters.date }}.
                                 {% else %}
                                     {% trans "No data ingested yet for this variable." %}

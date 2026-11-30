@@ -12,7 +12,8 @@
     });
 
     // ── Auto-submit filter form ───────────────────────────────────────────────
-    // Variable and run selects submit on change.
+    // Variable and run selects submit on change. The run select's default
+    // option submits an empty run, so a new Variable opens its own latest run.
     // Date picker selects are excluded — handled by Apply button below.
 
     const form = document.getElementById('grItemsFilterForm');

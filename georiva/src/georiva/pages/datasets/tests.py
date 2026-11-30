@@ -781,3 +781,194 @@ class CollectionItemListingTests(TestCase):
         item_table = Item._meta.db_table
         distinct_items = [q["sql"] for q in queries if f'DISTINCT "{item_table}"."id"' in q["sql"]]
         self.assertEqual(distinct_items, [])
+
+
+class ForecastRunsFixture(TestCase):
+    """A public forecast collection with three runs of three lead times each."""
+
+    R1 = datetime(2026, 3, 1, 0, tzinfo=UTC)
+    R2 = datetime(2026, 3, 1, 6, tzinfo=UTC)
+    R3 = datetime(2026, 3, 1, 12, tzinfo=UTC)
+    LEADS = (0, 6, 24)
+
+    @classmethod
+    def setUpTestData(cls):
+        from georiva.ingestion.models import RunIngestion
+        from georiva.pages.datasets.models import DatasetsIndexPage
+
+        cls.organisation = provision_organisation(name="Kenya Met", slug="kenya")
+        cls.index = DatasetsIndexPage.objects.descendant_of(cls.organisation.site.root_page).get()
+        tree = make_org_tree(cls.organisation, name="Wind speed")
+        cls.catalog, cls.collection = tree["catalog"], tree["collection"]
+        tree["item"].delete()
+        Collection.objects.filter(pk=cls.collection.pk).update(
+            visibility=Collection.Visibility.PUBLIC, is_forecast=True
+        )
+        unit = tree["variable"].unit
+
+        def variable(name, slug):
+            return Variable.objects.create(
+                collection=cls.collection, name=name, slug=slug, source_unit=unit, unit=unit, value_min=0, value_max=1
+            )
+
+        # "Air temperature" sorts first, so it is the page's default Variable.
+        t2m, rain, msl = variable("Air temperature", "t2m"), variable("Rainfall", "rain"), variable("Pressure", "msl")
+
+        # R1 and R2 are closed, R3 is still arriving. Rain is only in R1, pressure only in R3.
+        held = {cls.R1: (t2m, rain), cls.R2: (t2m,), cls.R3: (t2m, msl)}
+        cls.items = {}
+        for run, variables in held.items():
+            cls.items[run] = []
+            for lead in cls.LEADS:
+                time = run + timedelta(hours=lead)
+                item = Item.objects.create(collection=cls.collection, time=time, reference_time=run)
+                for v in variables:
+                    Asset.objects.create(item=item, variable=v, href=f"{v.slug}-{item.pk}.tif", format=Asset.Format.COG)
+                cls.items[run].append(item.pk)
+
+        closed = RunIngestion.Status.CLOSED
+        RunIngestion.objects.create(collection=cls.collection, reference_time=cls.R1, status=closed)
+        RunIngestion.objects.create(collection=cls.collection, reference_time=cls.R2, status=closed)
+        RunIngestion.objects.create(collection=cls.collection, reference_time=cls.R3, status=RunIngestion.Status.OPEN)
+
+    def setUp(self):
+        self.client.defaults["HTTP_HOST"] = "kenya.georiva.test"
+
+    def _get(self, **params):
+        response = self.client.get(f"{self.index.url}{self.catalog.slug}/{self.collection.slug}/", params)
+        self.assertEqual(response.status_code, 200)
+        return response
+
+    def _listed(self, **params):
+        return sorted(item.pk for item in self._get(**params).context["items"])
+
+
+@override_settings(GEORIVA_BASE_DOMAIN="georiva.test", ALLOWED_HOSTS=["*"])
+class ForecastDefaultRunTests(ForecastRunsFixture):
+    """A forecast collection's page shows one run at a time, the latest complete
+    one unless another is asked for. There is no "All runs": the same valid time
+    once per run, interleaved, reads as nothing."""
+
+    def test_a_bare_page_lists_the_latest_complete_run(self):
+        # R3 is newer, but still arriving.
+        self.assertEqual(self._listed(), sorted(self.items[self.R2]))
+
+    def test_without_a_complete_run_the_newest_run_is_listed(self):
+        from georiva.ingestion.models import RunIngestion
+
+        RunIngestion.objects.filter(collection=self.collection).update(status=RunIngestion.Status.OPEN)
+        self.assertEqual(self._listed(), sorted(self.items[self.R3]))
+
+    def test_an_asked_run_is_listed(self):
+        self.assertEqual(self._listed(run=self.R3.isoformat()), sorted(self.items[self.R3]))
+        self.assertEqual(self._listed(run=self.R1.isoformat()), sorted(self.items[self.R1]))
+
+    def test_an_empty_run_is_the_default(self):
+        self.assertEqual(self._listed(run=""), sorted(self.items[self.R2]))
+
+    def test_a_run_no_longer_there_falls_back_to_the_latest_with_a_notice(self):
+        gone = datetime(2026, 2, 1, tzinfo=UTC).isoformat()
+        for asked in (gone, "not-a-time"):
+            response = self._get(run=asked)
+            self.assertEqual(sorted(i.pk for i in response.context["items"]), sorted(self.items[self.R2]), asked)
+            self.assertContains(response, "That run is no longer available, showing the latest.")
+
+    def test_the_default_run_carries_no_notice(self):
+        self.assertNotContains(self._get(), "no longer available")
+
+    def test_a_named_variable_opens_the_newest_complete_run_that_has_it(self):
+        self.assertEqual(self._listed(variable="rain"), sorted(self.items[self.R1]))
+
+    def test_a_named_variable_in_no_complete_run_opens_the_newest_run_that_has_it(self):
+        self.assertEqual(self._listed(variable="msl"), sorted(self.items[self.R3]))
+
+    def test_a_date_narrows_the_run_to_its_times_that_day(self):
+        self.assertEqual(self._listed(date="2026-03-02"), [self.items[self.R2][2]])
+
+    def test_a_date_the_run_does_not_reach_says_so(self):
+        response = self._get(date="2026-03-05")
+        self.assertEqual(len(response.context["items"]), 0)
+        self.assertContains(response, "This run has no times on 2026-03-05.")
+
+    def test_the_run_list_has_no_all_runs_and_labels_the_latest_and_the_arriving(self):
+        body = self._get().content.decode()
+        select = body[body.index('id="grRefTimeFilter"') : body.index("</select>", body.index('id="grRefTimeFilter"'))]
+        self.assertNotIn("All runs", select)
+        options = re.findall(r'<option value="([^"]*)"\s*(selected)?>\s*([^<]*?)\s*</option>', select)
+        self.assertEqual(
+            [(value, selected, " ".join(label.split())) for value, selected, label in options],
+            [
+                (self.R3.isoformat(), "", "01 Mar 2026 12:00 UTC (in progress)"),
+                # The default is asked for by no run at all, so changing the
+                # Variable re-opens the default for that Variable.
+                ("", "selected", "01 Mar 2026 06:00 UTC (latest)"),
+                (self.R1.isoformat(), "", "01 Mar 2026 00:00 UTC"),
+            ],
+        )
+
+    def test_an_asked_run_is_selected(self):
+        body = self._get(run=self.R1.isoformat()).content.decode()
+        self.assertRegex(body, rf'<option value="{re.escape(self.R1.isoformat())}"\s*selected>')
+
+    def test_a_forecast_collection_without_runs_lists_every_item(self):
+        Item.objects.filter(collection=self.collection).exclude(reference_time=self.R1).delete()
+        Item.objects.filter(collection=self.collection).update(reference_time=None)
+        response = self._get()
+        self.assertEqual(sorted(i.pk for i in response.context["items"]), sorted(self.items[self.R1]))
+        self.assertNotContains(response, 'id="grRefTimeFilter"')
+
+
+@override_settings(GEORIVA_BASE_DOMAIN="georiva.test", ALLOWED_HOSTS=["*"])
+class ActiveFiltersTests(ForecastRunsFixture):
+    """What is listed is said above the cards, so nobody has to scroll to the
+    filters to learn which run they are looking at."""
+
+    def _between(self, body, start, end):
+        at = body.index(start)
+        return " ".join(body[at : body.index(end, at)].split())
+
+    def _active_filters(self, **params):
+        body = self._get(**params).content.decode()
+        if 'class="gr-items-active-filters"' not in body:
+            return None
+        return self._between(body, 'class="gr-items-active-filters"', "</ul>")
+
+    def test_the_run_listed_heads_the_cards(self):
+        line = self._active_filters()
+        self.assertIn("Run · 01 Mar 2026 06:00 UTC", line)
+        self.assertIn("latest", line)
+        self.assertNotIn("no longer available", line)
+
+    def test_an_arriving_run_says_so(self):
+        line = self._active_filters(run=self.R3.isoformat())
+        self.assertIn("01 Mar 2026 12:00 UTC", line)
+        self.assertIn("in progress", line)
+        self.assertNotIn("latest", line)
+
+    def test_a_run_no_longer_there_is_noted_beside_the_run(self):
+        line = self._active_filters(run="2026-02-01T00:00:00+00:00")
+        self.assertIn("That run is no longer available, showing the latest.", line)
+
+    def test_a_date_is_listed_with_a_way_to_clear_it(self):
+        line = self._active_filters(date="2026-03-02", variable="t2m")
+        self.assertIn("02 Mar 2026", line)
+        clear = re.search(r'<a href="\?([^"]*)"[^>]*aria-label="Clear date"', line)
+        self.assertIsNotNone(clear, line)
+        self.assertNotIn("date=", clear.group(1))
+        self.assertIn("variable=t2m", clear.group(1))
+
+    def test_no_date_no_date_chip(self):
+        self.assertNotIn("Clear date", self._active_filters())
+
+    def test_the_date_reads_at_the_granularity_picked(self):
+        for picked, shown in (
+            ("2026", "2026"),
+            ("2026-03", "Mar 2026"),
+            ("2026-03-02", "02 Mar 2026"),
+            ("2026-03-02T06:00", "02 Mar 2026 06:00 UTC"),
+        ):
+            self.assertIn(f"{shown} <a", self._active_filters(date=picked), picked)
+
+    def test_a_collection_without_runs_or_a_date_has_no_line(self):
+        Collection.objects.filter(pk=self.collection.pk).update(is_forecast=False)
+        self.assertIsNone(self._active_filters())
