@@ -16,7 +16,7 @@
     }
     .mup-meta-label { color: var(--w-color-text-meta); }
     .mup-actions { display: flex; gap: 1em; margin-top: 1.5em; align-items: center; }
-    .mup-collections { margin: 0.4em 0 0 0; padding-left: 1.3em; line-height: 1.9; }
+    .mup-collections { display: flex; flex-wrap: wrap; gap: 0.4em; margin: 0.4em 0 0 0; padding: 0; list-style: none; }
     .mup-collections li { color: var(--w-color-text-label); }
     .mup-error {
         display: none; color: var(--w-color-critical-200);
@@ -141,7 +141,8 @@
         <div class="w-field__label">{% trans "Collections to be processed" %}</div>
         <ul class="mup-collections">
             {% for collection in affected_collections %}
-            <li>{{ collection.name }}</li>
+            {% url 'collection_items_list' collection.pk as items_url %}
+            <li>{% include "core/includes/go_button.html" with url=items_url label=collection.name %}</li>
             {% endfor %}
         </ul>
         <div class="mup-help">{% trans "All active variables in these collections will be extracted from each uploaded file." %}</div>

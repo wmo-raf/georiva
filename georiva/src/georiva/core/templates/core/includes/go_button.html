@@ -1,0 +1,7 @@
+{% load wagtailadmin_tags %}
+{% comment %}
+    A link that goes somewhere, styled as a small secondary button with a
+    trailing arrow: "Name →". Used for every link from a feed to a collection,
+    and from a collection to what fills it. Takes `url` and `label`.
+{% endcomment %}
+<a href="{{ url }}" class="button button-small button-secondary gr-go-button">{{ label }}{% icon name="arrow-right-full" classname="gr-go-button__arrow" %}</a>

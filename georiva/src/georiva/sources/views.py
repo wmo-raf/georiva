@@ -1845,8 +1845,7 @@ def derived_product_runs(request, product_pk):
     from django.core.paginator import Paginator
 
     from georiva.events.history import build_history
-    from georiva.processing.models import DerivationAttemptFinished, DerivationRun
-    from georiva.sources.derivation_invocation import product_origin
+    from georiva.processing.models import DerivationRun
     from georiva.sources.derivation_tracking import product_runs, run_duration_seconds
     from georiva.sources.models import DerivedProduct
 
@@ -1860,12 +1859,7 @@ def derived_product_runs(request, product_pk):
 
     context = {
         # Rendered by the slim header via wagtailadmin/generic/base.html.
-        "breadcrumbs_items": [
-            {"url": reverse_lazy("wagtailadmin_home"), "label": _("Home")},
-            {"url": reverse_lazy("data_feed_list"), "label": _("Pull feeds")},
-            {"url": reverse("data_feed_detail", kwargs={"pk": product.data_feed_id}), "label": product.data_feed.name},
-            {"url": None, "label": product.display_label},
-        ],
+        "breadcrumbs_items": _product_breadcrumbs(product),
         "header_title": _("Runs — %s") % product.display_label,
         "header_icon": "cogs",
         "product": product,
@@ -1875,10 +1869,44 @@ def derived_product_runs(request, product_pk):
         "current_status": status or "",
         "history": build_history(
             request,
-            [(DerivationAttemptFinished, {"origin": product_origin(product)})],
+            _product_history_sources(product),
+            all_url=reverse("derived_product_history", kwargs={"product_pk": product.pk}),
         ),
     }
     return render(request, "georivasources/derived_product_runs.html", context)
+
+
+def _product_breadcrumbs(product, *, leaf_url=None):
+    return [
+        {"url": reverse_lazy("wagtailadmin_home"), "label": _("Home")},
+        {"url": reverse_lazy("data_feed_list"), "label": _("Pull feeds")},
+        {"url": reverse("data_feed_detail", kwargs={"pk": product.data_feed_id}), "label": product.data_feed.name},
+        {"url": leaf_url, "label": product.display_label},
+    ]
+
+
+def _product_history_sources(product):
+    from georiva.processing.models import DerivationAttemptFinished
+    from georiva.sources.derivation_invocation import product_origin
+
+    return [(DerivationAttemptFinished, {"origin": product_origin(product)})]
+
+
+def derived_product_history(request, product_pk):
+    """A derived product's full history, paged (ADR 0030)."""
+    from georiva.events.history import history_page
+    from georiva.sources.models import DerivedProduct
+
+    product = get_org_object_or_404(request, DerivedProduct, pk=product_pk)
+    return history_page(
+        request,
+        _product_history_sources(product),
+        breadcrumbs=_product_breadcrumbs(
+            product, leaf_url=reverse("derived_product_runs", kwargs={"product_pk": product.pk})
+        ),
+        title=product.display_label,
+        icon="cogs",
+    )
 
 
 def data_feed_fetch_runs(request, feed_pk):
@@ -2066,7 +2094,7 @@ def data_feed_fetch_run_detail(request, feed_pk, run_pk):
         run_liveness_display,
         with_live_counters,
     )
-    from georiva.sources.models import FetchedFile, FetchRun, FetchRunFinished, FetchRunStarted
+    from georiva.sources.models import FetchedFile, FetchRun
 
     feed = get_org_object_or_404(request, DataFeed, pk=feed_pk)
     real_feed = feed.get_real_instance()
@@ -2115,13 +2143,7 @@ def data_feed_fetch_run_detail(request, feed_pk, run_pk):
 
     runs_url = reverse("data_feed_fetch_runs", kwargs={"feed_pk": feed.pk})
     context = {
-        "breadcrumbs_items": [
-            {"url": reverse_lazy("wagtailadmin_home"), "label": _("Home")},
-            {"url": reverse_lazy("data_feed_list"), "label": _("Pull feeds")},
-            {"url": reverse("data_feed_detail", kwargs={"pk": feed.pk}), "label": feed.name},
-            {"url": runs_url, "label": run_words["activity"]},
-            {"url": None, "label": _("Run")},
-        ],
+        "breadcrumbs_items": _fetch_run_breadcrumbs(feed, run_words),
         "header_title": f"{run_words['run']} — {feed.name}",
         "header_icon": "download",
         "feed": feed,
@@ -2134,10 +2156,49 @@ def data_feed_fetch_run_detail(request, feed_pk, run_pk):
         "liveness": liveness,
         "retry": retry_display(run),
         "history": build_history(
-            request, [(FetchRunStarted, {"fetch_run": run}), (FetchRunFinished, {"fetch_run": run})]
+            request,
+            _fetch_run_history_sources(run),
+            all_url=reverse("data_feed_fetch_run_history", kwargs={"feed_pk": feed.pk, "run_pk": run.pk}),
         ),
     }
     return render(request, "georivasources/data_feed_fetch_run_detail.html", context)
+
+
+def _fetch_run_breadcrumbs(feed, run_words, *, leaf_url=None):
+    return [
+        {"url": reverse_lazy("wagtailadmin_home"), "label": _("Home")},
+        {"url": reverse_lazy("data_feed_list"), "label": _("Pull feeds")},
+        {"url": reverse("data_feed_detail", kwargs={"pk": feed.pk}), "label": feed.name},
+        {"url": reverse("data_feed_fetch_runs", kwargs={"feed_pk": feed.pk}), "label": run_words["activity"]},
+        {"url": leaf_url, "label": _("Run")},
+    ]
+
+
+def _fetch_run_history_sources(run):
+    from georiva.sources.models import FetchRunFinished, FetchRunStarted
+
+    return [(FetchRunStarted, {"fetch_run": run}), (FetchRunFinished, {"fetch_run": run})]
+
+
+def data_feed_fetch_run_history(request, feed_pk, run_pk):
+    """A fetch run's full history, paged (ADR 0030)."""
+    from georiva.events.history import history_page
+    from georiva.sources.models import FetchRun
+
+    feed = get_org_object_or_404(request, DataFeed, pk=feed_pk)
+    run_words = _run_words(feed.get_real_instance())
+    run = get_org_object_or_404(request, FetchRun, pk=run_pk, data_feed=feed)
+    return history_page(
+        request,
+        _fetch_run_history_sources(run),
+        breadcrumbs=_fetch_run_breadcrumbs(
+            feed,
+            run_words,
+            leaf_url=reverse("data_feed_fetch_run_detail", kwargs={"feed_pk": feed.pk, "run_pk": run.pk}),
+        ),
+        title=f"{run_words['run']} — {feed.name}",
+        icon="download",
+    )
 
 
 def data_feed_fetch_run_recover(request, feed_pk, run_pk):
@@ -2241,10 +2302,33 @@ def derived_product_run_detail(request, product_pk, run_pk):
     touched. The run is scoped to the product by its origin key.
     """
     from georiva.events.history import build_history
-    from georiva.events.models import SweepIntervened
-    from georiva.processing.models import DerivationAttemptFinished, DerivationRun
-    from georiva.sources.derivation_invocation import product_origin
     from georiva.sources.derivation_tracking import run_duration_seconds
+
+    product, run = _product_and_run(request, product_pk, run_pk)
+
+    duration = run_duration_seconds(run)
+    runs_url = reverse("derived_product_runs", kwargs={"product_pk": product.pk})
+    context = {
+        # Rendered by the slim header via wagtailadmin/generic/base.html.
+        "breadcrumbs_items": _derivation_run_breadcrumbs(product),
+        "header_title": _("Run — %s") % product.display_label,
+        "header_icon": "cogs",
+        "product": product,
+        "run": run,
+        "duration": duration,
+        "runs_url": runs_url,
+        "history": build_history(
+            request,
+            _derivation_run_history_sources(run),
+            all_url=reverse("derived_product_run_history", kwargs={"product_pk": product.pk, "run_pk": run.pk}),
+        ),
+    }
+    return render(request, "georivasources/derived_product_run_detail.html", context)
+
+
+def _product_and_run(request, product_pk, run_pk):
+    from georiva.processing.models import DerivationRun
+    from georiva.sources.derivation_invocation import product_origin
     from georiva.sources.models import DerivedProduct
 
     product = get_org_object_or_404(request, DerivedProduct, pk=product_pk)
@@ -2255,33 +2339,41 @@ def derived_product_run_detail(request, product_pk, run_pk):
         pk=run_pk,
         origin=product_origin(product),
     )
+    return product, run
 
-    duration = run_duration_seconds(run)
-    runs_url = reverse("derived_product_runs", kwargs={"product_pk": product.pk})
-    context = {
-        # Rendered by the slim header via wagtailadmin/generic/base.html.
-        "breadcrumbs_items": [
-            {"url": reverse_lazy("wagtailadmin_home"), "label": _("Home")},
-            {"url": reverse_lazy("data_feed_list"), "label": _("Pull feeds")},
-            {"url": reverse("data_feed_detail", kwargs={"pk": product.data_feed_id}), "label": product.data_feed.name},
-            {"url": runs_url, "label": product.display_label},
-            {"url": None, "label": _("Run")},
-        ],
-        "header_title": _("Run — %s") % product.display_label,
-        "header_icon": "cogs",
-        "product": product,
-        "run": run,
-        "duration": duration,
-        "runs_url": runs_url,
-        "history": build_history(
-            request,
-            [
-                (DerivationAttemptFinished, {"derivation_run": run}),
-                (SweepIntervened, {"target_kind": "derivation_run", "target_id": run.pk}),
-            ],
+
+def _derivation_run_breadcrumbs(product, *, leaf_url=None):
+    return [
+        *_product_breadcrumbs(product, leaf_url=reverse("derived_product_runs", kwargs={"product_pk": product.pk})),
+        {"url": leaf_url, "label": _("Run")},
+    ]
+
+
+def _derivation_run_history_sources(run):
+    from georiva.events.models import SweepIntervened
+    from georiva.processing.models import DerivationAttemptFinished
+
+    return [
+        (DerivationAttemptFinished, {"derivation_run": run}),
+        (SweepIntervened, {"target_kind": "derivation_run", "target_id": run.pk}),
+    ]
+
+
+def derived_product_run_history(request, product_pk, run_pk):
+    """A derivation run's full history, paged (ADR 0030)."""
+    from georiva.events.history import history_page
+
+    product, run = _product_and_run(request, product_pk, run_pk)
+    return history_page(
+        request,
+        _derivation_run_history_sources(run),
+        breadcrumbs=_derivation_run_breadcrumbs(
+            product,
+            leaf_url=reverse("derived_product_run_detail", kwargs={"product_pk": product.pk, "run_pk": run.pk}),
         ),
-    }
-    return render(request, "georivasources/derived_product_run_detail.html", context)
+        title=product.display_label,
+        icon="cogs",
+    )
 
 
 def derived_product_chain(request, feed_pk):

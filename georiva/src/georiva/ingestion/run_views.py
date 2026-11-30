@@ -6,7 +6,7 @@ from django.urls import reverse
 from django.utils.translation import gettext as _
 
 from georiva.core.models import ProductPublished
-from georiva.events.history import build_history
+from georiva.events.history import build_history, history_page
 from georiva.events.models import SweepIntervened
 from georiva.ingestion.models import (
     FileIngestion,
@@ -18,12 +18,30 @@ from georiva.ingestion.models import (
 from georiva.organisations.access import get_org_object_or_404, get_via_scoped_parent_or_404, require_active_org
 
 
-def run_ingestion_detail(request, run_ingestion_id):
-    run = get_org_object_or_404(
+def _run(request, run_ingestion_id):
+    return get_org_object_or_404(
         request,
         RunIngestion.objects.select_related("collection__catalog"),
         pk=run_ingestion_id,
     )
+
+
+def _run_history_sources(run):
+    return [
+        (RunIngestionClosed, {"run": run}),
+        (RunIngestionReopened, {"run": run}),
+    ]
+
+
+def _run_breadcrumbs(run, *, leaf_url=None):
+    return [
+        {"url": reverse("wagtailadmin_home"), "label": _("Home")},
+        {"url": leaf_url, "label": _("Run — %s") % run},
+    ]
+
+
+def run_ingestion_detail(request, run_ingestion_id):
+    run = _run(request, run_ingestion_id)
     if request.method == "POST" and request.POST.get("action") == "close":
         # An operator's call: the closer is recorded as manual, and the event names the
         # user, because the request's middleware context carries them.
@@ -34,10 +52,8 @@ def run_ingestion_detail(request, run_ingestion_id):
         return redirect("run_ingestion_detail", run_ingestion_id=run.pk)
     history = build_history(
         request,
-        [
-            (RunIngestionClosed, {"run": run}),
-            (RunIngestionReopened, {"run": run}),
-        ],
+        _run_history_sources(run),
+        all_url=reverse("run_ingestion_history", args=[run.pk]),
     )
     return render(
         request,
@@ -45,35 +61,57 @@ def run_ingestion_detail(request, run_ingestion_id):
         {
             "run": run,
             "history": history,
-            "breadcrumbs_items": [
-                {"url": reverse("wagtailadmin_home"), "label": _("Home")},
-                {"url": None, "label": _("Run — %s") % run},
-            ],
+            "breadcrumbs_items": _run_breadcrumbs(run),
             "header_title": _("Run — %s") % run,
             "header_icon": "history",
         },
     )
 
 
-def file_ingestion_detail(request, file_ingestion_id):
-    """A file's current state and every ending it has had (ADR 0030).
+def run_ingestion_history(request, run_ingestion_id):
+    run = _run(request, run_ingestion_id)
+    return history_page(
+        request,
+        _run_history_sources(run),
+        breadcrumbs=_run_breadcrumbs(run, leaf_url=reverse("run_ingestion_detail", args=[run.pk])),
+        title=str(run),
+    )
 
-    ``FileIngestion`` is written before anything has decided which collection —
+
+def _file_ingestion(request, file_ingestion_id):
+    """``FileIngestion`` is written before anything has decided which collection —
     and so which organisation — it belongs to, so it has no ORM path to one. Its
     owner is the leading segment of its key, which is what scopes this lookup.
     """
     organisation = require_active_org(request)
-    log = get_via_scoped_parent_or_404(
+    return get_via_scoped_parent_or_404(
         FileIngestion.objects.filter(file_path__startswith=f"{organisation.slug}/"),
         pk=file_ingestion_id,
     )
+
+
+def _file_history_sources(log):
+    return [
+        (FileIngestionFinished, {"file_ingestion": log}),
+        (ProductPublished, {"source_file": f"{log.bucket}:{log.file_path}"}),
+        (SweepIntervened, {"target_kind": "file_ingestion", "target_id": log.pk}),
+    ]
+
+
+def _file_breadcrumbs(log, *, leaf_url=None):
+    return [
+        {"url": reverse("wagtailadmin_home"), "label": _("Home")},
+        {"url": leaf_url, "label": _("File — %s") % log.file_path},
+    ]
+
+
+def file_ingestion_detail(request, file_ingestion_id):
+    """A file's current state and every ending it has had (ADR 0030)."""
+    log = _file_ingestion(request, file_ingestion_id)
     history = build_history(
         request,
-        [
-            (FileIngestionFinished, {"file_ingestion": log}),
-            (ProductPublished, {"source_file": f"{log.bucket}:{log.file_path}"}),
-            (SweepIntervened, {"target_kind": "file_ingestion", "target_id": log.pk}),
-        ],
+        _file_history_sources(log),
+        all_url=reverse("file_ingestion_history", args=[log.pk]),
     )
     return render(
         request,
@@ -81,11 +119,19 @@ def file_ingestion_detail(request, file_ingestion_id):
         {
             "log": log,
             "history": history,
-            "breadcrumbs_items": [
-                {"url": reverse("wagtailadmin_home"), "label": _("Home")},
-                {"url": None, "label": _("File — %s") % log.file_path},
-            ],
+            "breadcrumbs_items": _file_breadcrumbs(log),
             "header_title": _("File — %s") % log.file_path,
             "header_icon": "doc-empty",
         },
+    )
+
+
+def file_ingestion_history(request, file_ingestion_id):
+    log = _file_ingestion(request, file_ingestion_id)
+    return history_page(
+        request,
+        _file_history_sources(log),
+        breadcrumbs=_file_breadcrumbs(log, leaf_url=reverse("file_ingestion_detail", args=[log.pk])),
+        title=log.file_path,
+        icon="doc-empty",
     )

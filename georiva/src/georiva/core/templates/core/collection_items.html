@@ -5,206 +5,166 @@
 {% block titletag %}{{ collection.name }} — Items{% endblock %}
 
 {% block extra_css %}
+    {{ block.super }}
     <style>
-        /* ── Summary card ─────────────────────────────────────────────── */
-        .ci-summary-card {
-            padding: 1.25rem;
-            margin-top: 2rem;
+        /* ── Panels: a header strip and a body (template conventions) ── */
+        .gr-collection-panel {
             margin-bottom: 1.5rem;
-            background: var(--w-color-surface-field);
             border: 1px solid var(--w-color-border-furniture);
-            border-radius: 6px;
+            border-radius: 8px;
+            background: var(--w-color-surface-page);
+            overflow: hidden;
         }
 
-        .ci-summary-header {
-            display: flex;
-            justify-content: space-between;
-            align-items: flex-start;
-            margin-bottom: 1.1rem;
-        }
-
-        .ci-summary-title {
-            margin: 0 0 0.25rem;
-        }
-
-        .ci-summary-slug {
-            margin: 0;
-        }
-
-        .ci-summary-badges {
-            display: flex;
-            gap: 0.4rem;
-            flex-shrink: 0;
-            margin-left: 1rem;
-        }
-
-        .ci-meta-grid {
-            display: grid;
-            grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
-            gap: 0.75rem 1.5rem;
-        }
-
-        .ci-meta-grid--span2 {
-            grid-column: span 2;
-        }
-
-        .ci-meta-label {
-            margin: 0 0 0.15rem;
-            font-size: 0.7rem;
-            text-transform: uppercase;
-            letter-spacing: 0.05em;
-        }
-
-        .ci-meta-value {
-            margin: 0;
-            font-weight: 600;
-        }
-
-        /* ── Variables strip ──────────────────────────────────────────── */
-        .ci-variables-section {
-            margin-bottom: 1.5rem;
-        }
-
-        .ci-variables-section h2 {
-            margin-bottom: 0.5rem;
-        }
-
-        .ci-styling-link {
-            margin-left: 0.75rem;
-            vertical-align: middle;
-        }
-
-        .ci-variables-list {
+        .gr-collection-panel__header {
             display: flex;
             flex-wrap: wrap;
-            gap: 0.5rem;
-        }
-
-        .ci-var-chip {
-            display: inline-flex;
             align-items: center;
-            gap: 0.4rem;
-            padding: 0.3rem 0.65rem;
-            background: var(--w-color-surface-page);
-            border: 1px solid var(--w-color-border-furniture);
-            border-radius: 4px;
-            font-size: 0.8rem;
+            gap: 0.5rem 1rem;
+            padding: 0.9rem 1.5rem;
+            background: var(--w-color-surface-header);
+            border-bottom: 1px solid var(--w-color-border-furniture);
         }
 
-        .ci-var-chip__swatch {
-            display: inline-block;
-            width: 12px;
-            height: 12px;
-            border-radius: 2px;
-            flex-shrink: 0;
+        .gr-collection-panel__title {
+            display: flex;
+            align-items: center;
+            gap: 0.5rem;
+            margin: 0;
+            font-size: 1.1em;
         }
 
-        .ci-var-chip__slug {
-            font-size: 0.75rem;
+        .gr-collection-panel__note {
+            font-size: 0.85em;
+            color: var(--w-color-text-meta);
         }
 
-        .ci-var-chip__name {
-            font-size: 0.75rem;
+        .gr-collection-panel__actions {
+            display: flex;
+            align-items: center;
+            gap: 0.5rem;
+            margin-left: auto;
         }
 
-        /*
-         * Wagtail's status tag carries a half-em bottom margin for wrapping rows;
-         * centred in a one-line flex row it lifts the tag off the text.
-         */
-        .ci-var-chip .w-status,
+        .gr-collection-panel__body {
+            padding: 1rem 1.5rem;
+        }
+
+        .gr-collection-panel__body > :last-child {
+            margin-bottom: 0;
+        }
+
+        /* The tag carries a half-em bottom margin for wrapping rows; in a header it lifts off the text. */
+        .gr-collection-panel__header .w-status,
+        .ci-variable__name .w-status,
         .w-tabs__tab .w-status {
             margin-block: 0;
         }
 
-        /* ── Automation card ──────────────────────────────────────────── */
-        .ci-automation-card {
-            margin-top: 4rem;
+        .gr-collection-tabs {
             margin-bottom: 1.5rem;
-            border: 1px solid var(--w-color-border-furniture);
-            border-radius: 6px;
-            overflow: hidden;
         }
 
-        .ci-automation-header {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            padding: 0.65rem 1rem;
-            background: var(--w-color-surface-field);
+        /* ── Tables in panels: flush with the panel's edges ───────────── */
+        .ci-table {
+            margin: 0;
+        }
+
+        .ci-table th:first-child,
+        .ci-table td:first-child {
+            padding-inline-start: 1.5rem;
+        }
+
+        .ci-details-table th[scope="row"] {
+            width: 12rem;
+            font-weight: 600;
+            color: var(--w-color-text-label);
+        }
+
+        .ci-description {
+            margin: 0;
+            padding: 0.75rem 1.5rem;
             border-bottom: 1px solid var(--w-color-border-furniture);
         }
 
-        .ci-automation-header__left {
-            display: flex;
-            align-items: center;
-            gap: 0.6rem;
+        .ci-muted {
+            color: var(--w-color-text-meta);
         }
 
-        .ci-automation-header__title {
-            margin: 0;
+        .ci-feeder + .ci-feeder {
+            margin-top: 0.4rem;
         }
 
-        .ci-automation-header__profile-name {
-            color: var(--w-color-text-label);
+        .ci-feeder__kind {
+            color: var(--w-color-text-meta);
+            margin-inline-end: 0.35rem;
         }
 
-        .ci-automation-header__right {
-            display: flex;
-            align-items: center;
-            gap: 0.75rem;
-            font-size: 0.82rem;
-            color: var(--w-color-text-label);
-        }
-
-        .ci-automation-header__right form {
-            margin: 0;
-        }
-
-        .ci-automation-icon {
-            width: 16px;
-            height: 16px;
-            flex-shrink: 0;
-        }
-
-        .ci-ingestion-stats {
+        /* ── Variables ────────────────────────────────────────────────── */
+        .ci-variable__name {
             display: flex;
             flex-wrap: wrap;
-            gap: 0.5rem 2rem;
-            padding: 0.75rem 1rem;
-            border-bottom: 1px solid var(--w-color-border-furniture);
-        }
-
-        .ci-ingestion-stat__label {
-            display: block;
-            font-size: 0.7rem;
-            text-transform: uppercase;
-            letter-spacing: 0.05em;
-        }
-
-        .ci-ingestion-stat__value {
-            margin: 0;
+            align-items: center;
+            gap: 0.4rem;
             font-weight: 600;
         }
 
-        .ci-runs-table {
+        .ci-variable__slug {
+            font-size: 0.75rem;
+            color: var(--w-color-text-meta);
+        }
+
+        .ci-variable--inactive td {
+            opacity: 0.55;
+        }
+
+        .ci-swatch {
+            display: inline-block;
+            width: 5rem;
+            height: 0.75rem;
+            border-radius: 2px;
+            border: 1px solid var(--w-color-border-furniture);
+            vertical-align: middle;
+        }
+
+        .ci-row-end {
+            text-align: end;
+            padding-inline-end: 1.5rem;
+        }
+
+        /* ── Items ────────────────────────────────────────────────────── */
+        .ci-items-tabs {
+            padding: 0 1.5rem;
+        }
+
+        .ci-items-table {
             margin: 0;
         }
 
-        .ci-automation-empty {
-            padding: 0.75rem 1rem;
-            margin: 0;
+        .ci-items-table th:first-child,
+        .ci-items-table td:first-child {
+            padding-inline-start: 1.5rem;
         }
 
-        /* ── Items section ────────────────────────────────────────────── */
-        .ci-items-header {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            margin-bottom: 0.75rem;
+        .ci-items-empty {
+            margin: 0;
+            padding: 1rem 1.5rem;
         }
 
-        .ci-items-header h2 {
-            margin: 0;
+        .ci-asset-badge {
+            display: inline-block;
+            padding: 1px 9px;
+            background: var(--w-color-surface-field);
+            border-radius: 10px;
+            font-weight: 600;
+        }
+
+        .ci-tag-help {
+            cursor: help;
+        }
+
+        .ci-horizon-note {
+            font-size: 0.7rem;
         }
 
         .ci-select-cell {
@@ -216,35 +176,16 @@
             align-items: center;
             justify-content: flex-end;
             gap: 0.5rem;
+            padding-inline-end: 1rem;
         }
 
-        .ci-asset-badge {
-            display: inline-block;
-            padding: 1px 9px;
-            background: var(--w-color-surface-field);
-            border-radius: 10px;
-            font-weight: 600;
-        }
-
-        .ci-source-file {
-            color: var(--w-color-text-label);
-        }
-
-        .ci-tag-help {
-            cursor: help;
-        }
-
-        .ci-horizon-note {
-            font-size: 0.7rem;
-        }
-
-        /* ── Pagination ───────────────────────────────────────────────── */
         .ci-pagination {
             display: flex;
             align-items: center;
             justify-content: space-between;
             gap: 1rem;
-            margin-top: 1rem;
+            padding: 0.75rem 1.5rem;
+            border-top: 1px solid var(--w-color-border-furniture);
         }
 
         .ci-pagination__info {
@@ -274,19 +215,15 @@
 
 {% block main_content %}
 
-    <div class="ci-summary-card">
+    <div class="gr-collection-tabs">
+        {% include "core/includes/collection_tabs.html" with collection_tab="items" %}
+    </div>
 
-        <div class="ci-summary-header">
-            <div>
-                <h1 class="w-label-1 ci-summary-title">{{ collection.name }}</h1>
-                <p class="help-text ci-summary-slug">
-                    <code class="w-font-mono w-text-14">{{ collection.catalog.slug }}/{{ collection.slug }}</code>
-                    {% if collection.description %}
-                        &nbsp;·&nbsp; {{ collection.description }}
-                    {% endif %}
-                </p>
-            </div>
-            <div class="ci-summary-badges">
+    {# ── Details ── #}
+    <section class="gr-collection-panel" aria-labelledby="ci-details-title">
+        <div class="gr-collection-panel__header">
+            <h2 class="gr-collection-panel__title" id="ci-details-title">{{ collection.name }}</h2>
+            <div class="gr-collection-panel__actions">
                 {% if collection.is_active %}
                     {% status label=_("Active") classname="w-status--primary" %}
                 {% else %}
@@ -297,436 +234,356 @@
                 {% endif %}
             </div>
         </div>
-
-        <div class="ci-meta-grid">
-
-            <div>
-                <p class="help-text ci-meta-label">{% trans "Catalog" %}</p>
-                <p class="w-text-14 ci-meta-value">
-                    {{ catalog.name }}
-                    {% status label=catalog.get_file_format_display %}
-                </p>
-            </div>
-
-            <div>
-                <p class="help-text ci-meta-label">{% trans "Items" %}</p>
-                <p class="w-text-14 ci-meta-value">{{ collection.item_count|default:paginator.count }}</p>
-            </div>
-
-            <div>
-                <p class="help-text ci-meta-label">{% trans "Variables" %}</p>
-                <p class="w-text-14 ci-meta-value">{{ variable_count }}</p>
-            </div>
-
+        {% if collection.description %}
+            <p class="help-text ci-description">{{ collection.description }}</p>
+        {% endif %}
+        <table class="listing ci-table ci-details-table">
+            <tbody>
+            <tr>
+                <th scope="row">{% trans "Filled by" %}</th>
+                <td>
+                    {% for feeder in feeders %}
+                        <div class="ci-feeder">
+                            <span class="ci-feeder__kind">{{ feeder.kind }}</span>
+                            {% include "core/includes/go_button.html" with url=feeder.url label=feeder.name %}
+                        </div>
+                    {% empty %}
+                        <span class="ci-muted">{% trans "No feed fills this collection." %}</span>
+                    {% endfor %}
+                </td>
+            </tr>
+            <tr>
+                <th scope="row">{% trans "Path" %}</th>
+                <td><code class="w-font-mono">{{ collection.catalog.slug }}/{{ collection.slug }}</code></td>
+            </tr>
+            <tr>
+                <th scope="row">{% trans "Catalog" %}</th>
+                <td>{{ catalog.name }} {% status label=catalog.get_file_format_display %}</td>
+            </tr>
+            <tr>
+                <th scope="row">{% trans "Visibility" %}</th>
+                <td>
+                    {% if collection.visibility == "public" %}
+                        {% status label=collection.get_visibility_display classname="w-status--primary" %}
+                    {% else %}
+                        {% status label=collection.get_visibility_display %}
+                    {% endif %}
+                </td>
+            </tr>
             {% if collection.time_resolution %}
-                <div>
-                    <p class="help-text ci-meta-label">{% trans "Resolution" %}</p>
-                    <p class="w-text-14 ci-meta-value">{{ collection.get_time_resolution_display }}</p>
-                </div>
+                <tr>
+                    <th scope="row">{% trans "Resolution" %}</th>
+                    <td>{{ collection.get_time_resolution_display }}</td>
+                </tr>
             {% endif %}
-
             {% if collection.time_start %}
-                <div class="ci-meta-grid--span2">
-                    <p class="help-text ci-meta-label">{% trans "Time extent" %}</p>
-                    <p class="w-text-14 w-font-mono ci-meta-value">
+                <tr>
+                    <th scope="row">{% trans "Time extent" %}</th>
+                    <td class="w-font-mono">
                         {{ collection.time_start|date:"Y-m-d H:i" }}
                         &nbsp;→&nbsp;
                         {{ collection.time_end|date:"Y-m-d H:i"|default:"ongoing" }}
-                    </p>
-                </div>
+                    </td>
+                </tr>
             {% endif %}
-
             {% if collection.is_forecast and collection.forecast_horizon_hours %}
-                <div>
-                    <p class="help-text ci-meta-label">{% trans "Horizon" %}</p>
-                    <p class="w-text-14 ci-meta-value">{{ collection.forecast_horizon_hours }}h</p>
-                </div>
+                <tr>
+                    <th scope="row">{% trans "Horizon" %}</th>
+                    <td>{{ collection.forecast_horizon_hours }}h</td>
+                </tr>
             {% endif %}
-
             {% if collection.bounds %}
-                <div class="ci-meta-grid--span2">
-                    <p class="help-text ci-meta-label">{% trans "Bounds (W S E N)" %}</p>
-                    <p class="w-text-14 w-font-mono ci-meta-value" style="font-weight: normal;">
+                <tr>
+                    <th scope="row">{% trans "Bounds (W S E N)" %}</th>
+                    <td class="w-font-mono">
                         [&nbsp;{{ collection.bounds.0|floatformat:3 }},
                         {{ collection.bounds.1|floatformat:3 }},
                         {{ collection.bounds.2|floatformat:3 }},
                         {{ collection.bounds.3|floatformat:3 }}&nbsp;]
-                        &nbsp;<span class="help-text">{{ collection.crs }}</span>
-                    </p>
-                </div>
+                    </td>
+                </tr>
             {% endif %}
-
+            {% if collection.crs %}
+                <tr>
+                    <th scope="row">{% trans "CRS" %}</th>
+                    <td class="w-font-mono">{{ collection.crs }}</td>
+                </tr>
+            {% endif %}
             {% if catalog.boundary %}
-                <div>
-                    <p class="help-text ci-meta-label">{% trans "Clip" %}</p>
-                    <p class="w-text-14 ci-meta-value" style="font-weight: normal;">
+                <tr>
+                    <th scope="row">{% trans "Clip" %}</th>
+                    <td>
                         {{ catalog.boundary.name_0|default:catalog.boundary }}
-                        <span class="help-text">({{ catalog.get_clip_mode_display }})</span>
-                    </p>
-                </div>
+                        <span class="ci-muted">({{ catalog.get_clip_mode_display }})</span>
+                    </td>
+                </tr>
             {% endif %}
+            </tbody>
+        </table>
+    </section>
 
-        </div>
-    </div>
-
-    {% if variable_list %}
-        <div class="ci-variables-section">
-            <h2 class="w-label-2">
-                {% trans "Variables" %}
-                <a href="{% url 'collection_styling' collection.pk %}"
-                   class="button button-small button-secondary ci-styling-link">
-                    {% trans "Styling" %}
-                </a>
-            </h2>
-            <div class="ci-variables-list">
-                {% for var in variable_list %}
-                    <div class="ci-var-chip">
-                        {% if var.default_style %}
-                            <span class="ci-var-chip__swatch"
-                                  style="background: {{ var.default_style.css_gradient }};">
-                        </span>
-                        {% endif %}
-                        <code class="w-font-mono ci-var-chip__slug">{{ var.slug }}</code>
-                        <span class="help-text ci-var-chip__name">{{ var.name }}</span>
-                        {% if var.units %}
-                            {% status label=var.units %}
-                        {% endif %}
-                        {% if var.is_derived %}
-                            <span class="ci-tag-help" title="{{ var.get_transform_type_display }}">
-                                {% status label=_("derived") %}
-                            </span>
-                        {% endif %}
-                    </div>
-                {% endfor %}
+    {# ── Variables ── #}
+    {% if all_variables %}
+        <section class="gr-collection-panel" aria-labelledby="ci-variables-title">
+            <div class="gr-collection-panel__header">
+                <h2 class="gr-collection-panel__title" id="ci-variables-title">
+                    {% trans "Variables" %}
+                    <span class="w-status w-status--label">{{ all_variables|length }}</span>
+                </h2>
+                <div class="gr-collection-panel__actions">
+                    <a href="{% url 'collection_styling' collection.pk %}"
+                       class="button button-small button-secondary bicolor button--icon">
+                        {% icon name="cog" wrapped=1 %}{% trans "Styling" %}
+                    </a>
+                </div>
             </div>
-        </div>
+            <table class="listing ci-table ci-variables-table">
+                <thead>
+                <tr>
+                    <th>{% trans "Variable" %}</th>
+                    <th>{% trans "Units" %}</th>
+                    <th>{% trans "Range" %}</th>
+                    <th>{% trans "Statistic" %}</th>
+                    <th>{% trans "Style" %}</th>
+                    <th></th>
+                </tr>
+                </thead>
+                <tbody>
+                {% for var in all_variables %}
+                    <tr class="{% if not var.is_active %}ci-variable--inactive{% endif %}">
+                        <td>
+                            <div class="ci-variable__name">
+                                {{ var.name }}
+                                {% if var.is_derived %}
+                                    <span class="ci-tag-help" title="{{ var.get_transform_type_display }}">
+                                        {% status label=_("derived") %}
+                                    </span>
+                                {% endif %}
+                                {% if not var.is_active %}
+                                    {% status label=_("Inactive") %}
+                                {% endif %}
+                            </div>
+                            <code class="w-font-mono ci-variable__slug">{{ var.slug }}</code>
+                        </td>
+                        <td>{{ var.units|default:"—" }}</td>
+                        <td class="w-font-mono">{{ var.value_min|floatformat:"-3" }} – {{ var.value_max|floatformat:"-3" }}</td>
+                        <td>
+                            {% if var.time_statistic == "instant" %}
+                                <span class="ci-muted">—</span>
+                            {% else %}
+                                {{ var.get_time_statistic_display }}
+                                {% if var.statistic_window %}
+                                    <span class="ci-muted">({{ var.get_statistic_window_display }})</span>
+                                {% endif %}
+                            {% endif %}
+                        </td>
+                        <td>
+                            {% with style=var.default_style %}
+                                {% if style %}
+                                    <span class="ci-swatch" title="{{ style.name }}"
+                                          style="background: {{ style.css_gradient }};"></span>
+                                {% else %}
+                                    <span class="ci-muted">—</span>
+                                {% endif %}
+                            {% endwith %}
+                        </td>
+                        <td class="ci-row-end">
+                            <a href="{% url 'variable_styling' collection.pk var.pk %}"
+                               class="button button-small button-secondary">{% trans "Styling" %}</a>
+                        </td>
+                    </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </section>
     {% endif %}
-    {% include "core/includes/collection_tabs.html" with collection_tab="items" %}
 
+    {# ── Items ── #}
     {% comment %}
         The checked rows are sent to the delete confirmation page by GET: nothing
         is deleted until that page is confirmed (ADR 0053). The form wraps the
-        header and the table, so the button and the checkboxes belong to it.
+        panel, so the header's button and the rows' checkboxes belong to it.
     {% endcomment %}
     {% if can_delete_items %}
         <form method="get" action="{% url 'collection_items_delete' collection.pk %}" id="ci-select-form">
         {% if active_var_slug %}<input type="hidden" name="var" value="{{ active_var_slug }}">{% endif %}
     {% endif %}
-    <div class="ci-items-header">
-        <h2 class="w-label-1">
-            {% trans "Items" %}
-            <span class="w-status w-status--label w-ml-3">{{ paginator.count }}</span>
-        </h2>
-        {% if can_delete_items and page_obj.object_list %}
-            <button type="submit" class="button button-small button-secondary bicolor button--icon">
-                {% icon name="bin" wrapped=1 %}{% trans "Delete selected" %}
-            </button>
-        {% endif %}
-    </div>
-    {% if variable_list|length > 1 %}
-        <div class="w-tabs">
-            <div class="w-tabs__list" role="tablist">
-
-                {# All tab #}
-                <a href="?"
-                   class="w-tabs__tab {% if not active_var_slug %}w-tabs__tab--active{% endif %}"
-                   role="tab"
-                   aria-selected="{% if not active_var_slug %}true{% else %}false{% endif %}">
-                    {% trans "All" %}
-                </a>
-
-                {% for var in variable_list %}
-                    <a href="?var={{ var.slug }}"
-                       class="w-tabs__tab {% if active_var_slug == var.slug %}w-tabs__tab--active{% endif %}"
-                       role="tab"
-                       aria-selected="{% if active_var_slug == var.slug %}true{% else %}false{% endif %}">
-                        {{ var.name }}
-                        {% if var.units %}
-                            {% status label=var.units %}
-                        {% endif %}
-                    </a>
-                {% endfor %}
-
-            </div>
+    <section class="gr-collection-panel" aria-labelledby="ci-items-title">
+        <div class="gr-collection-panel__header">
+            <h2 class="gr-collection-panel__title" id="ci-items-title">
+                {% trans "Items" %}
+                <span class="w-status w-status--label">{{ paginator.count }}</span>
+            </h2>
+            {% if can_delete_items and page_obj.object_list %}
+                <div class="gr-collection-panel__actions">
+                    <button type="submit" class="button button-small button-secondary bicolor button--icon">
+                        {% icon name="bin" wrapped=1 %}{% trans "Delete selected" %}
+                    </button>
+                </div>
+            {% endif %}
         </div>
-    {% endif %}
-    {% if page_obj.object_list %}
-        <table class="listing">
-            <thead>
-            <tr>
-                {% if can_delete_items %}
-                    <th class="ci-select-cell">
-                        <input type="checkbox" id="ci-select-all" aria-label="{% trans 'Select all items on this page' %}">
-                    </th>
-                {% endif %}
-                <th>{% trans "Valid time" %}</th>
-                {% if has_runs %}
-                    <th>{% trans "Reference time" %}</th>
-                {% endif %}
-                <th>{% trans "Assets" %}</th>
-                <th>{% trans "Ingestion" %}</th>
-                <th></th>
-            </tr>
-            </thead>
-            <tbody>
-            {% for item in page_obj.object_list %}
+
+        {% if variable_list|length > 1 %}
+            <div class="w-tabs ci-items-tabs">
+                <div class="w-tabs__list" role="tablist">
+                    <a href="?"
+                       class="w-tabs__tab {% if not active_var_slug %}w-tabs__tab--active{% endif %}"
+                       role="tab"
+                       aria-selected="{% if not active_var_slug %}true{% else %}false{% endif %}">
+                        {% trans "All" %}
+                    </a>
+                    {% for var in variable_list %}
+                        <a href="?var={{ var.slug }}"
+                           class="w-tabs__tab {% if active_var_slug == var.slug %}w-tabs__tab--active{% endif %}"
+                           role="tab"
+                           aria-selected="{% if active_var_slug == var.slug %}true{% else %}false{% endif %}">
+                            {{ var.name }}
+                            {% if var.units %}
+                                {% status label=var.units %}
+                            {% endif %}
+                        </a>
+                    {% endfor %}
+                </div>
+            </div>
+        {% endif %}
+
+        {% if page_obj.object_list %}
+            <table class="listing ci-items-table">
+                <thead>
                 <tr>
                     {% if can_delete_items %}
-                        <td class="ci-select-cell">
-                            <input type="checkbox" name="id" value="{{ item.pk }}" class="ci-select-item"
-                                   aria-label="{% blocktrans with time=item.time|date:'Y-m-d H:i' %}Select the item valid {{ time }}{% endblocktrans %}">
-                        </td>
+                        <th class="ci-select-cell">
+                            <input type="checkbox" id="ci-select-all" aria-label="{% trans 'Select all items on this page' %}">
+                        </th>
                     {% endif %}
-                    <td class="w-text-14 w-font-mono">{{ item.time|date:"Y-m-d H:i" }}</td>
-
+                    <th>{% trans "Valid time" %}</th>
                     {% if has_runs %}
-                        <td class="w-text-14 w-font-mono">
-                            {% if item.reference_time %}
-                                {{ item.reference_time|date:"Y-m-d H:i" }}
-                                <span class="help-text ci-horizon-note">
-                                    (+{{ item.horizon_hours|floatformat:0 }}h)
-                                </span>
-                            {% else %}
-                                <span class="w-text-text-meta">—</span>
-                            {% endif %}
-                        </td>
+                        <th>{% trans "Reference time" %}</th>
                     {% endif %}
-
-                    <td class="w-text-14">
-                        <span class="ci-asset-badge">{{ item.asset_count }}</span>
-                    </td>
-
-                    <td class="w-text-14">
-                        {% with log=item.ingestion_log %}
-                            {% if log %}
-                                {% if log.status == 'completed' %}
-                                    {% status label=log.get_status_display classname="w-status--primary ci-log-tag" %}
-                                {% elif log.status == 'failed' %}
-                                    <span class="ci-tag-help" title="{{ log.error }}">
-                                        {% status label=log.get_status_display classname="ci-log-tag" %}
-                                    </span>
-                                {% else %}
-                                    {% status label=log.get_status_display classname="ci-log-tag" %}
-                                {% endif %}
-                            {% else %}
-                                <span class="w-text-text-meta">—</span>
-                            {% endif %}
-                        {% endwith %}
-                    </td>
-
-                    <td>
-                        <div class="ci-row-actions">
-                            <a href="{% url 'item_preview' item.pk %}"
-                               class="button button-small bicolor button--icon button-secondary"
-                               title="{% trans 'View item' %}">
-                                {% icon name="view" wrapped=1 %}{% trans "View" %}
-                            </a>
-                            {% if can_delete_items %}
-                                {% dropdown toggle_icon="dots-horizontal" toggle_aria_label=_("More item options") %}
-                                    <a href="{{ item.delete_url }}">{% icon name="bin" %}{% trans "Delete item" %}</a>
-                                    {% if item.delete_run_url %}
-                                        <a href="{{ item.delete_run_url }}">
-                                            {% icon name="bin" %}
-                                            {% blocktrans with run=item.reference_time|date:"Y-m-d H:i" %}Delete the {{ run }} run{% endblocktrans %}
-                                        </a>
-                                    {% endif %}
-                                {% enddropdown %}
-                            {% endif %}
-                        </div>
-                    </td>
+                    <th>{% trans "Assets" %}</th>
+                    <th>{% trans "Ingestion" %}</th>
+                    <th></th>
                 </tr>
-            {% endfor %}
-            </tbody>
-        </table>
-        {% if can_delete_items %}</form>{% endif %}
-
-        {% if paginator.num_pages > 1 %}
-            <div class="ci-pagination">
-                <p class="help-text ci-pagination__info">
-                    {% blocktrans with start=page_obj.start_index end=page_obj.end_index total=paginator.count %}
-                        Showing {{ start }}–{{ end }} of {{ total }} items
-                    {% endblocktrans %}
-                </p>
-                <nav class="ci-pagination__nav" aria-label="{% trans 'Pagination' %}">
-                    {% if page_obj.has_previous %}
-                        <a href="?{% if active_var_slug %}var={{ active_var_slug }}&{% endif %}p={{ page_obj.previous_page_number }}"
-                           class="button button-secondary button-small">‹</a>
-                    {% else %}
-                        <span class="button button-secondary button-small ci-pagination__disabled">‹</span>
-                    {% endif %}
-
-                    {% for p in elided_page_range %}
-                        {% if p is None %}
-                            <span class="help-text ci-pagination__ellipsis">…</span>
-                        {% elif p == page_obj.number %}
-                            <span class="button button-small ci-pagination__current"
-                                  aria-current="page">{{ p }}</span>
-                        {% else %}
-                            <a href="?{% if active_var_slug %}var={{ active_var_slug }}&{% endif %}p={{ p }}"
-                               class="button button-secondary button-small">{{ p }}</a>
-                        {% endif %}
-                    {% endfor %}
-
-                    {% if page_obj.has_next %}
-                        <a href="?{% if active_var_slug %}var={{ active_var_slug }}&{% endif %}p={{ page_obj.next_page_number }}"
-                           class="button button-secondary button-small">›</a>
-                    {% else %}
-                        <span class="button button-secondary button-small ci-pagination__disabled">›</span>
-                    {% endif %}
-                </nav>
-            </div>
-        {% endif %}
-
-    {% else %}
-        {% if can_delete_items %}</form>{% endif %}
-        <p class="help-text">
-            {% if active_variable %}
-                {% blocktrans with name=active_variable.name %}No items found for variable "{{ name }}".
-                {% endblocktrans %}
-            {% else %}
-                {% trans "No items found for this collection." %}
-            {% endif %}
-        </p>
-    {% endif %}
-
-    {% if data_feed %}
-        <div class="ci-automation-card">
-
-            <div class="ci-automation-header">
-                <div class="ci-automation-header__left">
-                    {% icon name="plug" classname="ci-automation-icon" %}
-                    <h2 class="w-label-2 ci-automation-header__title">{% trans "Automation" %}</h2>
-                    <span class="w-font-mono w-text-14 ci-automation-header__profile-name">
-                    {{ data_feed.name }}
-                </span>
-                    {% if data_feed.is_active %}
-                        {% status label=_("Active") classname="w-status--primary" %}
-                    {% else %}
-                        {% status label=_("Paused") %}
-                    {% endif %}
-                </div>
-
-                <div class="ci-automation-header__right">
-                    <span>{% trans "Every" %} {{ data_feed.interval_minutes }}{% trans "min" %}</span>
-                    {% if data_feed.last_run_at %}
-                        <span>{% trans "Last run:" %} {{ data_feed.last_run_at|timesince }} {% trans "ago" %}</span>
-                    {% endif %}
-                    <form method="post">
-                        {% csrf_token %}
-                        <input type="hidden" name="action" value="trigger_ingestion">
-                        <button type="submit" class="button button-small bicolor button--icon">
-                        {% icon name="tick" wrapped=1 %}
-                            {% trans "Run now" %}
-                        </button>
-                    </form>
-                </div>
-            </div>
-
-            {% if ingestion_summary %}
-                <div class="ci-ingestion-stats">
-                    <div>
-                        <span class="help-text ci-ingestion-stat__label">{% trans "Total files" %}</span>
-                        <p class="w-text-14 ci-ingestion-stat__value">{{ ingestion_summary.total|default:0 }}</p>
-                    </div>
-                    <div>
-                        <span class="help-text ci-ingestion-stat__label">{% trans "Completed" %}</span>
-                        <p class="w-text-14 w-text-positive-100 ci-ingestion-stat__value">
-                            {{ ingestion_summary.completed|default:0 }}
-                        </p>
-                    </div>
-                    <div>
-                        <span class="help-text ci-ingestion-stat__label">{% trans "Pending" %}</span>
-                        <p class="w-text-14 ci-ingestion-stat__value">{{ ingestion_summary.pending|default:0 }}</p>
-                    </div>
-                    <div>
-                        <span class="help-text ci-ingestion-stat__label">{% trans "Processing" %}</span>
-                        <p class="w-text-14 ci-ingestion-stat__value">{{ ingestion_summary.processing|default:0 }}</p>
-                    </div>
-                    {% if ingestion_summary.failed %}
-                        <div>
-                            <span class="help-text ci-ingestion-stat__label">{% trans "Failed" %}</span>
-                            <p class="w-text-14 w-text-critical-100 ci-ingestion-stat__value">
-                                {{ ingestion_summary.failed }}
-                            </p>
-                        </div>
-                    {% endif %}
-                    <div>
-                        <span class="help-text ci-ingestion-stat__label">{% trans "Items created" %}</span>
-                        <p class="w-text-14 ci-ingestion-stat__value">
-                            {{ ingestion_summary.total_items_created|default:0 }}
-                        </p>
-                    </div>
-                    <div>
-                        <span class="help-text ci-ingestion-stat__label">{% trans "Assets created" %}</span>
-                        <p class="w-text-14 ci-ingestion-stat__value">
-                            {{ ingestion_summary.total_assets_created|default:0 }}
-                        </p>
-                    </div>
-                </div>
-            {% endif %}
-
-            {% if recent_runs %}
-                <table class="listing ci-runs-table">
-                    <thead>
+                </thead>
+                <tbody>
+                {% for item in page_obj.object_list %}
                     <tr>
-                        <th>{% trans "Started" %}</th>
-                        <th>{% trans "Status" %}</th>
-                        <th>{% trans "Fetched" %}</th>
-                        <th>{% trans "Skipped" %}</th>
-                        <th>{% trans "Failed" %}</th>
-                        <th>{% trans "Queued" %}</th>
-                        <th>{% trans "Duration" %}</th>
-                        <th>{% trans "Errors" %}</th>
-                    </tr>
-                    </thead>
-                    <tbody>
-                    {% for run in recent_runs %}
-                        <tr>
-                            <td class="w-text-14 w-font-mono">{{ run.started_at|date:"Y-m-d H:i" }}</td>
-                            <td>
-                                {% if run.status == 'success' %}
-                                    {% status label=run.get_status_display classname="w-status--primary" %}
-                                {% else %}
-                                    {% status label=run.get_status_display %}
-                                {% endif %}
+                        {% if can_delete_items %}
+                            <td class="ci-select-cell">
+                                <input type="checkbox" name="id" value="{{ item.pk }}" class="ci-select-item"
+                                       aria-label="{% blocktrans with time=item.time|date:'Y-m-d H:i' %}Select the item valid {{ time }}{% endblocktrans %}">
                             </td>
-                            <td class="w-text-14">{{ run.files_fetched }}</td>
-                            <td class="w-text-14">{{ run.files_skipped }}</td>
-                            <td class="w-text-14">
-                                {% if run.files_failed %}
-                                    <span class="w-text-critical-100">{{ run.files_failed }}</span>
-                                {% else %}
-                                    0
-                                {% endif %}
-                            </td>
-                            <td class="w-text-14">{{ run.files_queued }}</td>
-                            <td class="w-text-14">
-                                {% if run.duration_seconds %}
-                                    {{ run.duration_seconds|floatformat:0 }}s
-                                {% else %}
-                                    —
-                                {% endif %}
-                            </td>
-                            <td class="w-text-14">
-                                {% if run.errors %}
-                                    <span class="w-text-critical-100 ci-tag-help"
-                                          title="{{ run.errors|join:', ' }}">
-                                        {{ run.errors|length }} error{{ run.errors|length|pluralize }}
+                        {% endif %}
+                        <td class="w-text-14 w-font-mono">{{ item.time|date:"Y-m-d H:i" }}</td>
+
+                        {% if has_runs %}
+                            <td class="w-text-14 w-font-mono">
+                                {% if item.reference_time %}
+                                    {{ item.reference_time|date:"Y-m-d H:i" }}
+                                    <span class="help-text ci-horizon-note">
+                                        (+{{ item.horizon_hours|floatformat:0 }}h)
                                     </span>
                                 {% else %}
-                                    —
+                                    <span class="w-text-text-meta">—</span>
                                 {% endif %}
                             </td>
-                        </tr>
-                    {% endfor %}
-                    </tbody>
-                </table>
-            {% else %}
-                <p class="help-text ci-automation-empty">{% trans "No loader runs yet for this collection." %}</p>
+                        {% endif %}
+
+                        <td class="w-text-14">
+                            <span class="ci-asset-badge">{{ item.asset_count }}</span>
+                        </td>
+
+                        <td class="w-text-14">
+                            {% with log=item.ingestion_log %}
+                                {% if log %}
+                                    {% if log.status == 'completed' %}
+                                        {% status label=log.get_status_display classname="w-status--primary ci-log-tag" %}
+                                    {% elif log.status == 'failed' %}
+                                        <span class="ci-tag-help" title="{{ log.error }}">
+                                            {% status label=log.get_status_display classname="ci-log-tag" %}
+                                        </span>
+                                    {% else %}
+                                        {% status label=log.get_status_display classname="ci-log-tag" %}
+                                    {% endif %}
+                                {% else %}
+                                    <span class="w-text-text-meta">—</span>
+                                {% endif %}
+                            {% endwith %}
+                        </td>
+
+                        <td>
+                            <div class="ci-row-actions">
+                                <a href="{% url 'item_preview' item.pk %}"
+                                   class="button button-small bicolor button--icon button-secondary"
+                                   title="{% trans 'View item' %}">
+                                    {% icon name="view" wrapped=1 %}{% trans "View" %}
+                                </a>
+                                {% if can_delete_items %}
+                                    {% dropdown toggle_icon="dots-horizontal" toggle_aria_label=_("More item options") %}
+                                        <a href="{{ item.delete_url }}">{% icon name="bin" %}{% trans "Delete item" %}</a>
+                                        {% if item.delete_run_url %}
+                                            <a href="{{ item.delete_run_url }}">
+                                                {% icon name="bin" %}
+                                                {% blocktrans with run=item.reference_time|date:"Y-m-d H:i" %}Delete the {{ run }} run{% endblocktrans %}
+                                            </a>
+                                        {% endif %}
+                                    {% enddropdown %}
+                                {% endif %}
+                            </div>
+                        </td>
+                    </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+
+            {% if paginator.num_pages > 1 %}
+                <div class="ci-pagination">
+                    <p class="help-text ci-pagination__info">
+                        {% blocktrans with start=page_obj.start_index end=page_obj.end_index total=paginator.count %}
+                            Showing {{ start }}–{{ end }} of {{ total }} items
+                        {% endblocktrans %}
+                    </p>
+                    <nav class="ci-pagination__nav" aria-label="{% trans 'Pagination' %}">
+                        {% if page_obj.has_previous %}
+                            <a href="?{% if active_var_slug %}var={{ active_var_slug }}&{% endif %}p={{ page_obj.previous_page_number }}"
+                               class="button button-secondary button-small">‹</a>
+                        {% else %}
+                            <span class="button button-secondary button-small ci-pagination__disabled">‹</span>
+                        {% endif %}
+
+                        {% for p in elided_page_range %}
+                            {% if p is None %}
+                                <span class="help-text ci-pagination__ellipsis">…</span>
+                            {% elif p == page_obj.number %}
+                                <span class="button button-small ci-pagination__current"
+                                      aria-current="page">{{ p }}</span>
+                            {% else %}
+                                <a href="?{% if active_var_slug %}var={{ active_var_slug }}&{% endif %}p={{ p }}"
+                                   class="button button-secondary button-small">{{ p }}</a>
+                            {% endif %}
+                        {% endfor %}
+
+                        {% if page_obj.has_next %}
+                            <a href="?{% if active_var_slug %}var={{ active_var_slug }}&{% endif %}p={{ page_obj.next_page_number }}"
+                               class="button button-secondary button-small">›</a>
+                        {% else %}
+                            <span class="button button-secondary button-small ci-pagination__disabled">›</span>
+                        {% endif %}
+                    </nav>
+                </div>
             {% endif %}
 
-        </div>
-    {% endif %}
+        {% else %}
+            <p class="help-text ci-items-empty">
+                {% if active_variable %}
+                    {% blocktrans with name=active_variable.name %}No items found for variable "{{ name }}".{% endblocktrans %}
+                {% else %}
+                    {% trans "No items found for this collection." %}
+                {% endif %}
+            </p>
+        {% endif %}
+    </section>
+    {% if can_delete_items %}</form>{% endif %}
 
     {% history_panel history %}
 

@@ -458,6 +458,9 @@
                             {% endif %}
                             <div class="gfeed-defn-actions">
                                 {% if enabled and link %}
+                                    {% url 'collection_items_list' link.collection_id as items_url %}
+                                    {% trans "Items" as items_label %}
+                                    {% include "core/includes/go_button.html" with url=items_url label=items_label %}
                                     {% if pair.multi_variable %}
                                         <a href="{% url 'definition_collection_vars_edit' feed_pk=feed.pk link_pk=link.pk %}"
                                            class="button button-small button-secondary">

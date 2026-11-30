@@ -107,7 +107,8 @@
                             <span class="gprod-outputs__label">{% trans "Outputs:" %}</span>
                             {% for col in card.output_collections %}
                                 <span class="gprod-outputs__item">
-                                    {{ col.name }}{% if col.visibility == "internal" %} ·
+                                    {% url 'collection_items_list' col.pk as items_url %}
+                                    {% include "core/includes/go_button.html" with url=items_url label=col.name %}{% if col.visibility == "internal" %} ·
                                         {% trans "internal" %}{% endif %}
                                 </span>
                             {% endfor %}

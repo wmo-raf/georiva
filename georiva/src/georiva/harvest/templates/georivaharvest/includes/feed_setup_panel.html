@@ -105,10 +105,10 @@
                 <th scope="row">{% trans "Harvests into" %}</th>
                 <td>
                     {% if collection %}
+                        {% url 'collection_items_list' collection.pk as items_url %}
+                        {% include "core/includes/go_button.html" with url=items_url label=collection.name %}
                         {% if feed.collection_edit_url %}
-                            <a href="{{ feed.collection_edit_url }}">{{ collection.name }}</a>
-                        {% else %}
-                            {{ collection.name }}
+                            · <a href="{{ feed.collection_edit_url }}">{% trans "Edit" %}</a>
                         {% endif %}
                     {% else %}
                         {% trans "No collection yet — it is created when the feed is saved or first harvests." %}

@@ -1,0 +1,8 @@
+{% load i18n %}
+<p class="gr-history__since">
+    {% if recorded_since %}
+        {% blocktrans with date=recorded_since|date:"j M Y" %}History is recorded from {{ date }}. Nothing earlier was reconstructed.{% endblocktrans %}
+    {% else %}
+        {% trans "No history has been recorded yet. It begins from the first transition after this feature was deployed." %}
+    {% endif %}
+</p>
