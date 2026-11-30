@@ -521,6 +521,14 @@ class BuildAttemptLog(models.Model):
     build did — how it classified the work, how much it wrote, what snapshot it
     produced. Those vocabularies are the subclass's; only kind, outcome, timing
     and the error are universal.
+
+    A build's row is opened when the build starts (ADR 0055 §1): outcome
+    ``running``, no finish time, and the Correlation of the chain it runs in
+    (§6), so an operator can open a build while it runs and follow it to its
+    Timeline. It is completed in place, never written twice. ``running`` is not
+    yet an outcome — anything counting outcomes or ageing rows out must say what
+    it does with one. A retention pass, which has nothing to watch, is still
+    written finished in one go through :meth:`record`.
     """
 
     RETENTION = timedelta(days=30)
@@ -533,6 +541,7 @@ class BuildAttemptLog(models.Model):
         GC = "gc", "Garbage collection"
 
     class Outcome(models.TextChoices):
+        RUNNING = "running", "Running"
         SUCCESS = "success", "Success"
         FAILURE = "failure", "Failure"
         BLOCKED = "blocked", "Blocked"
@@ -540,16 +549,53 @@ class BuildAttemptLog(models.Model):
     kind = models.CharField(max_length=10, choices=Kind.choices)
     outcome = models.CharField(max_length=10, choices=Outcome.choices)
     started_at = models.DateTimeField()
-    finished_at = models.DateTimeField()
+    #: Empty while the attempt is running.
+    finished_at = models.DateTimeField(null=True, blank=True)
     error = models.TextField(blank=True)
+    #: The chain the attempt ran in (ADR 0030), which is where its Timeline is.
+    #: Empty for a build started outside any chain — a shell, a test.
+    correlation_id = models.UUIDField(null=True, blank=True)
 
     class Meta:
         abstract = True
         ordering = ["-started_at"]
 
     @property
-    def duration(self) -> timedelta:
+    def is_running(self) -> bool:
+        return self.outcome == self.Outcome.RUNNING
+
+    @property
+    def duration(self) -> timedelta | None:
+        """How long the attempt took; ``None`` while it is still running."""
+        if self.finished_at is None:
+            return None
         return self.finished_at - self.started_at
+
+    @classmethod
+    def open(cls, target, kind, correlation_id=None) -> "BuildAttemptLog":
+        """The row of an attempt starting now: ``running``, not finished."""
+        return cls.objects.create(
+            **{cls.TARGET_FIELD: target},
+            kind=kind,
+            outcome=cls.Outcome.RUNNING,
+            started_at=timezone.now(),
+            correlation_id=correlation_id,
+        )
+
+    def complete(self, outcome, **fields) -> None:
+        """Finish this attempt in place, with whatever it established.
+
+        A conditional UPDATE on the running row, so an attempt already completed
+        elsewhere is not overwritten, and one whose target was deleted under it
+        (taking the row with it) completes nothing rather than raising.
+        """
+        finished_at = timezone.now()
+        type(self).objects.filter(pk=self.pk, outcome=self.Outcome.RUNNING).update(
+            outcome=outcome, finished_at=finished_at, **fields
+        )
+        self.outcome, self.finished_at = outcome, finished_at
+        for name, value in fields.items():
+            setattr(self, name, value)
 
     @classmethod
     def record(cls, target, kind, outcome, started_at, **fields) -> "BuildAttemptLog":
@@ -565,7 +611,13 @@ class BuildAttemptLog(models.Model):
 
     @classmethod
     def prune_expired(cls) -> int:
-        """Delete rows older than RETENTION; returns the number removed."""
+        """Delete finished rows older than RETENTION; returns the number removed.
+
+        A ``running`` row is left alone however old: deleting it would erase
+        the one record of an attempt nobody has completed yet. Completing an
+        abandoned one is crash recovery's job (ADR 0055 §7), not retention's.
+        """
         cutoff = timezone.now() - cls.RETENTION
-        deleted, _ = cls.objects.filter(started_at__lt=cutoff).delete()
+        expired = cls.objects.filter(started_at__lt=cutoff).exclude(outcome=cls.Outcome.RUNNING)
+        deleted, _ = expired.delete()
         return deleted

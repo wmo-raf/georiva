@@ -1054,16 +1054,18 @@ The shared machinery for anything rebuilt from data that keeps arriving — a vi
 COGs, a publication over a collection's run. Seven states (`pending → building → ready`, plus `stale`, `failed`,
 `no_data`, `blocked`), a lock claimed **at dispatch** in the same conditional UPDATE that decides to queue the build, a
 claim token that travels with the task so a copy whose claim was recycled stands down, an input fingerprint that skips
-an unchanged build, and a durable per-attempt log with retention. A record that cannot build until its configuration
-changes is **blocked**, not failed: the model's `blocked_reason()` is asked before every claim and on every sweep, and
-a build can refuse with `BuildBlocked`. `failed` is retried with backoff (5 min, 15 min, then hourly), reset by a
-re-queue, a configuration save or new inputs. Crash recovery depends on the claim: a **started** claim (`celery-…`)
-sends a heartbeat while its build runs and is abandoned after about two minutes of silence; a **queued** claim keeps
-the 30-minute lock expiry; a task that fails before its build starts releases its claim (`ChainedBuildTask`). Lives in
-`core.build_discipline` as abstract models (`BuildDisciplinedModel`, `BuildAttemptLog`) plus `dispatch_build` /
-`sweep_builds`; grain-free, so a per-`Variable` and a per-`Collection` builder use the same base. Deliberately **not**
-a writer abstraction — no `BasePublisher`, no registry. `VirtualZarrManifest` is the shape it was extracted from and
-is not migrated onto it. See ADR 0027 and ADR 0054.
+an unchanged build, and a durable per-attempt log with retention. An attempt is recorded from its start — a `running`
+row, completed in place — and is linked to its chain by the Correlation it ran in (ADR 0055). A record that cannot
+build until its configuration changes is **blocked**, not failed: the model's `blocked_reason()` is asked before every
+claim and on every sweep, and a build can refuse with `BuildBlocked`. `failed` is retried with backoff (5 min, 15 min,
+then hourly), reset by a re-queue, a configuration save or new inputs. Crash recovery depends on the claim: a
+**started** claim (`celery-…`) sends a heartbeat while its build runs and is abandoned after about two minutes of
+silence; a **queued** claim keeps the 30-minute lock expiry; a task that fails before its build starts releases its
+claim (`ChainedBuildTask`). Lives in `core.build_discipline` as abstract models (`BuildDisciplinedModel`,
+`BuildAttemptLog`) plus `dispatch_build` / `sweep_builds`; grain-free, so a per-`Variable` and a per-`Collection`
+builder use the same base. Deliberately **not** a writer abstraction — no `BasePublisher`, no registry.
+`VirtualZarrManifest` is the shape it was extracted from and is not migrated onto it. See ADR 0027, ADR 0054,
+ADR 0055.
 _Avoid_: publisher framework, build pipeline, BasePublisher
 
 ### Apps
