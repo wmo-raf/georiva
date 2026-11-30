@@ -964,6 +964,49 @@ class RunIngestion(models.Model):
         )
         transaction.on_commit(partial(_emit_run_reopened, self, event))
 
+    @classmethod
+    def items_deleted(cls, collection, reference_times) -> tuple[list, list]:
+        """Bring the runs an admin delete reached up to date with the items left (ADR 0053 §6).
+
+        Call it in the deleting transaction, after the items are gone. A run
+        with no item left loses its row: the re-ingest or harvest that brings
+        its data back opens it again. A run with items left is incomplete: a
+        closed one reopens at the next revision. Its quiet-period clock restarts
+        too, so the Sweep has one settle window to start ingesting again before
+        the run can close on quiet. A store run keeps its clock empty, so the
+        quiet-period closer never reads it (ADR 0044 §6).
+
+        Not a receiver: retention and retraction delete items too, and neither
+        must reopen a run. Returns ``(dropped, reopened)`` reference times.
+        """
+        from georiva.core.models import Item
+
+        dropped, reopened = [], []
+        if not reference_times:
+            return dropped, reopened
+        now = dj_timezone.now()
+        with ensure_context(actor="system:item_deletion", organisation_id=collection.catalog.organisation_id):
+            with transaction.atomic():
+                runs = cls.objects.select_for_update().filter(
+                    collection=collection, reference_time__in=list(reference_times)
+                )
+                for run in runs:
+                    left = Item.objects.filter(collection=collection, reference_time=run.reference_time)
+                    if not left.exists():
+                        run.delete()
+                        dropped.append(run.reference_time)
+                        continue
+                    was_closed = run._reopen()
+                    if run.last_file_at is not None:
+                        run.last_file_at = now
+                    run.save(
+                        update_fields=["status", "revision", "closed_at", "closed_by", "last_file_at", "updated_at"]
+                    )
+                    if was_closed:
+                        run._record_reopened()
+                        reopened.append(run.reference_time)
+        return dropped, reopened
+
     def close(self, closer) -> bool:
         """Close this run. Returns False if it was already closed.
 
