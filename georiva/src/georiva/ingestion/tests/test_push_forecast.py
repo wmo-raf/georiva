@@ -222,3 +222,38 @@ class TheEditFormKeepsTheCollectionsInStepTests(SignedIn):
 
         stranger.refresh_from_db()
         self.assertEqual((stranger.is_forecast, stranger.retain_past_forecasts), (False, False))
+
+
+class ASaveNobodyAskedNeverStartsDeletingTests(TestCase):
+    """A feed saved outside the wizard and the edit form — a sender's delivery,
+    the overdue clock — says nothing of keeping past forecasts (#851)."""
+
+    def setUp(self):
+        catalog = Catalog.objects.create(organisation=make_organisation(), name="Cat", slug="cat", file_format="grib2")
+        self.collection = Collection.objects.create(catalog=catalog, name="Surface", slug="surface")
+        self.feed = PushFeed.objects.create(catalog=catalog, name="Models", valid_time_format="YYYYMMDD")
+
+    def flags(self):
+        self.collection.refresh_from_db()
+        return self.collection.is_forecast, self.collection.retain_past_forecasts
+
+    def test_a_collection_made_a_forecast_by_a_plain_save_keeps_its_past(self):
+        self.feed.is_forecast = True
+        self.feed.save()
+
+        self.assertEqual(self.flags(), (True, True))
+
+    def test_an_answer_given_is_what_it_gets(self):
+        self.feed.is_forecast = True
+        self.feed.save()
+        self.feed.mark_collections(retain_past_forecasts=False)
+
+        self.assertEqual(self.flags(), (True, False))
+
+    def test_a_collection_already_a_forecast_keeps_its_own_choice(self):
+        Collection.objects.filter(pk=self.collection.pk).update(is_forecast=True, retain_past_forecasts=False)
+        self.feed.is_forecast = True
+
+        self.feed.save()
+
+        self.assertEqual(self.flags(), (True, False))

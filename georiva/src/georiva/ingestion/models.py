@@ -1312,7 +1312,13 @@ class PushFeed(models.Model):
         say whether each keeps its forecasts once their time has passed (#851).
         Called as the feed is saved, so its collections never drift from it."""
         collections = self.collections()
-        collections.exclude(is_forecast=self.is_forecast).update(is_forecast=self.is_forecast)
+        turning = collections.exclude(is_forecast=self.is_forecast)
+        if self.is_forecast and retain_past_forecasts is None:
+            # Made a forecast with nobody asked whether its past is kept: kept,
+            # so a save is never what starts deleting a collection's data.
+            turning.update(is_forecast=True, retain_past_forecasts=True)
+        else:
+            turning.update(is_forecast=self.is_forecast)
         if retain_past_forecasts is not None:
             collections.exclude(retain_past_forecasts=retain_past_forecasts).update(
                 retain_past_forecasts=retain_past_forecasts
