@@ -23,6 +23,9 @@
         <tr><th>{% trans "Files per run" %}</th><td>{{ session.files_per_run|default:1 }}</td></tr>
         {% if session.expected_interval_hours %}<tr><th>{% trans "Expected interval" %}</th><td>{{ session.expected_interval_hours }} {% trans "hours" %}</td></tr>{% endif %}
         <tr><th>{% trans "Forecast data" %}</th><td>{% if session.is_forecast %}{% trans "Yes" %}{% else %}{% trans "No" %}{% endif %}</td></tr>
+        {% if session.is_forecast %}
+        <tr><th>{% trans "Past forecasts" %}</th><td>{% if session.retain_past_forecasts is False %}{% trans "Deleted once their time has passed" %}{% else %}{% trans "Kept" %}{% endif %}</td></tr>
+        {% endif %}
         {% if session.valid_time_format != "CONTENT" %}
         <tr><th>{% trans "Filename format" %}</th><td><code>{{ session.valid_time_format }}</code></td></tr>
         {% else %}

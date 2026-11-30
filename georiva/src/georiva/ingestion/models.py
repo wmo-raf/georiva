@@ -1298,6 +1298,38 @@ class PushFeed(models.Model):
         self.refuse_pull_fed_catalog()
         self._restart_overdue_clock()
         super().save(*args, **kwargs)
+        self.mark_collections()
+
+    def collections(self):
+        """Its catalog's collections: a catalog has one feed (ADR 0034), so every one is this feed's."""
+        from georiva.core.models import Collection
+
+        return Collection.objects.filter(catalog_id=self.catalog_id)
+
+    def mark_collections(self, *, retain_past_forecasts: bool | None = None) -> None:
+        """Make every collection of the feed a forecast exactly when the feed is
+        one — run tracking and retention read the collection — and, when given,
+        say whether each keeps its forecasts once their time has passed (#851).
+        Called as the feed is saved, so its collections never drift from it."""
+        collections = self.collections()
+        turning = collections.exclude(is_forecast=self.is_forecast)
+        if self.is_forecast and retain_past_forecasts is None:
+            # Made a forecast with nobody asked whether its past is kept: kept,
+            # so a save is never what starts deleting a collection's data.
+            turning.update(is_forecast=True, retain_past_forecasts=True)
+        else:
+            turning.update(is_forecast=self.is_forecast)
+        if retain_past_forecasts is not None:
+            collections.exclude(retain_past_forecasts=retain_past_forecasts).update(
+                retain_past_forecasts=retain_past_forecasts
+            )
+
+    @property
+    def keeps_past_forecasts(self) -> bool:
+        """Whether its collections keep forecasts once their time has passed:
+        all of them, as the wizard and the edit form leave them. One with no
+        collection yet keeps them, the answer a new feed is offered."""
+        return not self.collections().filter(retain_past_forecasts=False).exists()
 
     def _restart_overdue_clock(self):
         """Stamp ``expected_since`` when the interval is set or changed, and clear it when removed."""

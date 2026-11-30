@@ -138,6 +138,13 @@ class BaseFormatPlugin(ABC):
         """
         ...
 
+    def forecast_evidence(self, file_path: PathLike) -> str:
+        """Why the file looks like a forecast — fields ahead of a model run —
+        in an operator's words; empty when it says nothing of one. Only a
+        proposal: the push feed wizard ticks "Forecast data?" on it (#851).
+        A format with no time of its own says nothing."""
+        return ""
+
     @abstractmethod
     @contextmanager
     def open_variable(

@@ -200,6 +200,7 @@ def _index_window(feed, collection, upstream, result: HarvestResult, *, recheck:
 
     if described is not None:
         _describe(collection, described, feed)
+    _fill_horizon(collection, expected)
 
     # What the store declares of each array's time statistic is compared with
     # its Variable's, and only logged where they disagree: the Variable's
@@ -836,6 +837,19 @@ def _describe(collection, described, feed) -> None:
         for name, value in changes.items():
             setattr(collection, name, value)
         collection.save(update_fields=list(changes))
+
+
+def _fill_horizon(collection, expected: dict) -> None:
+    """Give a forecast collection with no horizon the furthest lead time its
+    runs are expected at, as the store lists them (#851). One already set —
+    by an earlier harvest or by hand — is left as it stands."""
+    if not collection.is_forecast or collection.forecast_horizon_hours is not None:
+        return
+    leads = [lead for _steps, by_array in expected.values() for steps in by_array.values() for lead in steps]
+    if not leads:
+        return
+    collection.forecast_horizon_hours = round(max(leads).total_seconds() / 3600)
+    collection.save(update_fields=["forecast_horizon_hours"])
 
 
 def _extend_collection(collection, created_items) -> None:

@@ -397,6 +397,28 @@ def _sample_too_big() -> str:
     ) % {"size": filesizeformat(SAMPLE_MAX_BYTES)}
 
 
+def _forecast_evidence(plugin, file_path: str, filename: str) -> dict:
+    """Why the sample looks like a forecast, each reason in an operator's
+    words, and whether its name carries the run time ingestion reads (#851).
+    A proposal: the operator has the last word on "Forecast data?"."""
+    from georiva.core.storage.filename import parse_filename
+
+    reasons = []
+    run = parse_filename(filename)["reference_time"]
+    if run is not None:
+        reasons.append(
+            _("Its file name starts with a model run time (%(run)s UTC).") % {"run": run.strftime("%Y-%m-%d %H:%M")}
+        )
+    try:
+        said = plugin.forecast_evidence(file_path)
+    except Exception as exc:
+        logger.warning("upload_wizard forecast evidence of %s: %s", filename, exc)
+        said = ""
+    if said:
+        reasons.append(str(said))
+    return {"reasons": reasons, "run_in_filename": run is not None}
+
+
 def upload_wizard_upload_sample(request):
     if request.method != "POST":
         return JsonResponse({"error": "Method not allowed"}, status=405)
@@ -438,8 +460,9 @@ def upload_wizard_upload_sample(request):
             entry.update(_resolve_unit(entry["units"]))
             variables.append(entry)
 
+        forecast = _forecast_evidence(plugin, tmp_path, uploaded.name)
         plugin.clear_cache()
-        return JsonResponse({"variables": variables, "sample_filename": uploaded.name})
+        return JsonResponse({"variables": variables, "sample_filename": uploaded.name, "forecast": forecast})
 
     except Exception as exc:
         logger.error("upload_wizard_upload_sample error: %s", exc)
@@ -473,6 +496,7 @@ def upload_wizard_step3(request):
         selected_json_str = request.POST.get("selected_variables_json", "").strip()
         valid_time_format = request.POST.get("valid_time_format", "")
         is_forecast = request.POST.get("is_forecast") == "1"
+        retain_past_forecasts = request.POST.get("retain_past_forecasts") == "1"
 
         if not show_fmt:
             valid_time_format = "CONTENT"
@@ -518,6 +542,7 @@ def upload_wizard_step3(request):
                     "prefill_selected_json": selected_json_str or "[]",
                     "prefill_format": valid_time_format,
                     "prefill_is_forecast": is_forecast,
+                    "prefill_retain_past_forecasts": retain_past_forecasts,
                     "sample_max_bytes": SAMPLE_MAX_BYTES,
                     "sample_too_big": _sample_too_big(),
                     **_wizard_chrome(3),
@@ -531,6 +556,7 @@ def upload_wizard_step3(request):
                 "sample_filename": sample_filename,
                 "valid_time_format": valid_time_format,
                 "is_forecast": is_forecast,
+                "retain_past_forecasts": retain_past_forecasts,
             }
         )
         _save_session(request, session)
@@ -542,6 +568,8 @@ def upload_wizard_step3(request):
     prefill_selected_json = json.dumps(session.get("selected_variable_names", []))
     prefill_format = session.get("valid_time_format", "")
     prefill_is_forecast = session.get("is_forecast", False)
+    # Kept unless the operator says otherwise: a wizard default never deletes data (#851).
+    prefill_retain_past_forecasts = session.get("retain_past_forecasts", True)
 
     return render(
         request,
@@ -558,6 +586,7 @@ def upload_wizard_step3(request):
             "prefill_selected_json": prefill_selected_json,
             "prefill_format": prefill_format,
             "prefill_is_forecast": prefill_is_forecast,
+            "prefill_retain_past_forecasts": prefill_retain_past_forecasts,
             "sample_max_bytes": SAMPLE_MAX_BYTES,
             "sample_too_big": _sample_too_big(),
             **_wizard_chrome(3),
@@ -938,6 +967,8 @@ def upload_wizard_provision(request):
                 files_per_run=session.get("files_per_run") or 1,
                 expected_interval=timedelta(hours=hours) if hours else None,
             )
+            # Its collections hold the answer; a session from before the question keeps forecasts (#851).
+            feed.mark_collections(retain_past_forecasts=session.get("retain_past_forecasts", True))
 
             scanned = {v.get("name"): v for v in session.get("variables", [])}
             for assignment in session.get("assignments", []):

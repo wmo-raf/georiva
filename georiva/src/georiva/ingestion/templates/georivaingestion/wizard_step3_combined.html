@@ -120,9 +120,21 @@
                        {% if prefill_is_forecast %}checked{% endif %}>
                 {% trans "Yes — this data represents a forecast (model run with a reference time)" %}
             </label>
+            <p class="w-field__help-text" id="forecast-why" hidden></p>
             <div class="uwiz-forecast-warning" id="gr-warning">
-                ⚠ {% trans "Forecast files should carry the" %} <code>GR--YYYYMMDDTHHMM--</code> {% trans "filename prefix so the reference time is captured at ingestion." %}
+                <span id="gr-warning-plain">⚠ {% trans "Forecast files should carry the" %} <code>GR--YYYYMMDDTHHMM--</code> {% trans "filename prefix so the reference time is captured at ingestion." %}</span>
+                <span id="gr-warning-content" hidden>⚠ {% trans "This file is a forecast, but its name does not say which model run it is of. GeoRiva reads the run time from the file name only: name each file" %} <code>GR--YYYYMMDDTHHMM--…</code> {% trans "or its maps will not be grouped into model runs." %}</span>
             </div>
+        </div>
+
+        <div class="w-field__wrapper uwiz-field--lg" id="retain-field"{% if not prefill_is_forecast %} hidden{% endif %}>
+            <label class="w-field__label">{% trans "Keep forecasts once their time has passed?" %}</label>
+            <label style="display:inline-flex;align-items:center;gap:0.5em;">
+                <input type="checkbox" name="retain_past_forecasts" id="retain_past_forecasts" value="1"
+                       {% if prefill_retain_past_forecasts %}checked{% endif %}>
+                {% trans "Yes — keep them" %}
+            </label>
+            <p class="w-field__help-text">{% trans "Untick to delete a forecast's maps once the time they show has passed." %}</p>
         </div>
 
         {% if show_filename_format %}
@@ -274,12 +286,30 @@ document.addEventListener('DOMContentLoaded', function () {
     }
 
     // ── GR-- warning ──────────────────────────────────────────────────────
+    // Set when the sample's content, not its name, said it is a forecast (#851).
+    let forecastFromContent = false;
+
     function updateForecastWarning() {
-        if (!grWarning) return;
         const isForecast = document.getElementById('is_forecast').checked;
+        document.getElementById('retain-field').hidden = !isForecast;
+        if (!grWarning) return;
         const hasGrPrefix = GR_RE.test(currentFilename);
         const show = isForecast && !hasGrPrefix && !!currentFilename;
         grWarning.classList.toggle('uwiz-forecast-warning--visible', show);
+        document.getElementById('gr-warning-plain').hidden = forecastFromContent;
+        document.getElementById('gr-warning-content').hidden = !forecastFromContent;
+    }
+
+    // ── What the sample says: a proposal the operator may untick ──────────
+    function proposeForecast(forecast) {
+        const why = document.getElementById('forecast-why');
+        const reasons = (forecast && forecast.reasons) || [];
+        forecastFromContent = reasons.length > 0 && !forecast.run_in_filename;
+        why.hidden = reasons.length === 0;
+        why.textContent = reasons.length
+            ? '{% trans "Ticked because this sample looks like a forecast:" %} ' + reasons.join(' ')
+            : '';
+        if (reasons.length) document.getElementById('is_forecast').checked = true;
     }
 
     // ── Variable checkboxes ────────────────────────────────────────────────
@@ -408,6 +438,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 dzShow('success');
                 buildVariablesTable(data.variables, []);
                 revealSections(true);
+                proposeForecast(data.forecast);
                 updateForecastWarning();
                 updatePreview();
             })
