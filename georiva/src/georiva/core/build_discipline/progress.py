@@ -17,9 +17,10 @@ Two rules decide when progress reaches the row (ADR 0055 §3, §4):
   attempt writes while it runs.
 - **the save is the heartbeat** (ADR 0055 §3, ADR 0054 §7): it re-stamps the
   lock of the started claim the attempt runs under, and nothing else in a build
-  writes to keep that lock alive. A build that goes quiet inside one long call
-  is saved anyway by :class:`~.heartbeat.Heartbeat`, which runs this same save
-  once the builder has made none for ``HEARTBEAT_INTERVAL``.
+  that names phases writes to keep that lock alive — one that stops saving for
+  the abandonment window is abandoned. Only a builder naming no phases is saved
+  by :class:`~.heartbeat.Heartbeat`, which runs this same save once it has made
+  none for ``HEARTBEAT_INTERVAL``.
 - **a save is never held back by the build's own transaction.** Progress that
   only becomes visible when the build commits is no use to anyone watching, so
   inside a transaction the save goes over a connection of its own. The one
@@ -48,6 +49,9 @@ PENDING = "pending"
 RUNNING = "running"
 DONE = "done"
 FAILED = "failed"
+#: The phase a build refused in because of its configuration (ADR 0054): it
+#: stopped, but nothing broke.
+BLOCKED = "blocked"
 
 
 def _now():
@@ -60,8 +64,9 @@ class BuildFacts(dict):
 
     As a dict: the log model's column values, completed onto the row. As an
     object: the phases, in order, each a plain dict of ``name``, ``status``
-    (pending, running, done, failed), ``started_at`` (ISO 8601), ``duration``
-    (seconds, once it is over), ``position``, ``total`` and ``label``.
+    (pending, running, done, failed, blocked), ``started_at`` (ISO 8601), ``duration``
+    (seconds, once it is over), ``position``, ``total``, ``label`` and
+    ``counts`` (named figures besides the position, by :meth:`count`).
     """
 
     def __init__(self, attempt=None):
@@ -70,7 +75,8 @@ class BuildFacts(dict):
         self._phases: list[dict] = []
         self._current: dict | None = None
         self._current_since = None
-        self._saved_at = None
+        # Opening the row was the attempt's first save.
+        self._saved_at = _now() if attempt is not None else None
         # The heartbeat saves from a thread of its own while the build mutates
         # the phases; both hold this while they touch them.
         self._lock = threading.RLock()
@@ -79,6 +85,12 @@ class BuildFacts(dict):
     def attempt_pk(self):
         """The attempt row this build is recorded on; ``None`` outside any attempt."""
         return self._attempt.pk if self._attempt is not None else None
+
+    @property
+    def names_phases(self) -> bool:
+        """Whether the builder has named a phase, making its saves its heartbeat."""
+        with self._lock:
+            return bool(self._phases)
 
     @property
     def phases(self) -> list[dict]:
@@ -105,7 +117,7 @@ class BuildFacts(dict):
             if current is None:
                 current = _phase(name)
                 self._phases.append(current)
-            current.update(status=RUNNING, started_at=now.isoformat(), total=total, position=0, label="")
+            current.update(status=RUNNING, started_at=now.isoformat(), total=total, position=0, label="", counts={})
             self._current, self._current_since = current, now
         self._save(now)
 
@@ -117,22 +129,35 @@ class BuildFacts(dict):
             self._current["position"] += n
             if label is not None:
                 self._current["label"] = label
+        self._save_if_due()
+
+    def _save_if_due(self) -> None:
         now = _now()
         if self._saved_at is None or now - self._saved_at >= SAVE_INTERVAL:
             self._save(now)
 
-    def finish(self, failed: bool = False) -> list[dict]:
-        """Close the phase in progress as the attempt ends; return every phase.
+    def count(self, name: str, value: int) -> None:
+        """Set a named figure of the phase in progress — the points a read covers,
+        say. Saved as an advance is: if the last save is old enough."""
+        if self._current is None:
+            raise RuntimeError("count() needs a phase: call phase() first")
+        with self._lock:
+            self._current["counts"] = {**self._current.get("counts", {}), name: value}
+        self._save_if_due()
+
+    def finish(self, status: str = DONE) -> list[dict]:
+        """Close the phase in progress as the attempt ends — ``done``, ``failed``
+        or ``blocked`` — and return every phase.
 
         Not saved: the attempt's completion writes them with its outcome.
         """
         with self._lock:
-            self._close(FAILED if failed else DONE, _now())
+            self._close(status, _now())
         return self.phases
 
     def save_if_quiet(self, quiet: timedelta) -> None:
         """Save if the builder has saved nothing for ``quiet`` — the heartbeat's
-        tick, for a build inside one long call or naming no phases."""
+        tick, for a build naming no phases."""
         now = _now()
         if self._saved_at is None or now - self._saved_at >= quiet:
             self._save(now)
@@ -152,22 +177,15 @@ class BuildFacts(dict):
         log_model = type(self._attempt)
         rows = log_model.objects.filter(pk=self._attempt.pk, outcome=log_model.Outcome.RUNNING)
         phases = self.phases
-        target_model, target_pk, claim = self._claim()
+        attempt = self._attempt
 
         def write():
             # Two writes, each logged on its own: a lock left to expire because
             # the phases would not save would take a live build for a dead one.
             _logged(lambda: rows.update(phases=phases))
-            if claim:
-                _logged(lambda: target_model.beat_lock(target_pk, claim))
+            _logged(attempt.beat_lock)
 
         _outside_the_build(write, using=rows.db)
-
-    def _claim(self):
-        """The record built, its pk and the claim the attempt runs under."""
-        attempt = self._attempt
-        field = attempt._meta.get_field(attempt.TARGET_FIELD)
-        return field.related_model, getattr(attempt, field.attname), attempt.claim
 
 
 def stopped(phases: list[dict]) -> list[dict]:
@@ -187,6 +205,7 @@ def _phase(name: str) -> dict:
         "position": 0,
         "total": None,
         "label": "",
+        "counts": {},
     }
 
 

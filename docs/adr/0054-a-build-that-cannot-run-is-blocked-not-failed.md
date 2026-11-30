@@ -41,7 +41,10 @@ config that is written only after a first successful publish, so they reported
 
 2. **Each model says why it is blocked.** `BuildDisciplinedModel` gains a
    `blocked_reason()` hook that returns a reason or nothing. The default returns
-   nothing. Dispatch asks it before claiming, whichever path dispatches: the
+   nothing. The model's app answers it with a function registered in
+   `build_discipline.hooks` — the reason is service-level knowledge, and models
+   never call services — and hears of a change into `BLOCKED` through the
+   `build_blocked` signal. Dispatch asks it before claiming, whichever path dispatches: the
    sweep, a signal, or an operator's re-queue. A record with a reason is set to
    `BLOCKED` instead of being claimed.
 

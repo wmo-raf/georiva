@@ -22,6 +22,12 @@ from georiva.events.context import new_context, use_context
 CELERY_LOGGERS = ("celery.app.trace", "celery.worker.strategy", "celery.task")
 
 
+@app.task(name="georiva.events.tests.log_probe")
+def log_probe():
+    """A task that logs, as a task body does."""
+    logging.getLogger("georiva.some.module").info("inside the task")
+
+
 class WorkerLoggingTests(SimpleTestCase):
     def setUp(self):
         self._mp_env = {k: v for k, v in os.environ.items() if k.startswith("_MP_FORK_")}
@@ -76,3 +82,35 @@ class WorkerLoggingTests(SimpleTestCase):
         payload = json.loads(stream.getvalue().splitlines()[-1])
         self.assertEqual(payload["correlation_id"], str(context.correlation_id))
         self.assertEqual(payload["logger"], "celery.app.trace")
+
+    def test_a_line_logged_inside_a_task_names_the_task_and_its_id(self):
+        """What Celery's own task format said, ``task_name[task_id]``, beside the cid."""
+        stream = self._start_worker_logging()
+        with use_context(new_context(actor="celery")) as context:
+            log_probe.apply(task_id="7f3c-probe")
+        line = next(line for line in stream.getvalue().splitlines() if "inside the task" in line)
+        self.assertIn(f"[cid={context.correlation_id}]", line)
+        self.assertIn("georiva.events.tests.log_probe[7f3c-probe]", line)
+
+    def test_a_line_logged_outside_any_task_names_none(self):
+        stream = self._start_worker_logging()
+        logging.getLogger("celery.worker.consumer").info("connected")
+        self.assertNotIn("[", stream.getvalue().split("[cid=-]", 1)[1])
+
+    def test_json_names_the_task_and_its_id_as_fields(self):
+        json_logging = {
+            **settings.LOGGING,
+            "handlers": {"console": {**settings.LOGGING["handlers"]["console"], "formatter": "json"}},
+        }
+        with override_settings(LOGGING=json_logging):
+            stream = self._start_worker_logging()
+            with use_context(new_context(actor="celery")):
+                log_probe.apply(task_id="7f3c-probe")
+            logging.getLogger("celery.worker.consumer").info("connected")
+        payloads = [json.loads(line) for line in stream.getvalue().splitlines()]
+        inside = next(payload for payload in payloads if payload["message"] == "inside the task")
+        outside = payloads[-1]
+        self.assertEqual(inside["task_name"], "georiva.events.tests.log_probe")
+        self.assertEqual(inside["task_id"], "7f3c-probe")
+        self.assertIsNone(outside["task_name"])
+        self.assertIsNone(outside["task_id"])

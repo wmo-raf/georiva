@@ -10,6 +10,10 @@ from django_extensions.db.models import TimeStampedModel
 
 logger = logging.getLogger(__name__)
 
+#: The longest error, reason or captured message kept: each is a pointer to what
+#: happened, read on a page, not the whole story.
+MAX_TEXT_LENGTH = 2000
+
 
 class BuildBlocked(Exception):
     """A build's refusal that says the configuration is wrong (ADR 0054).
@@ -17,6 +21,16 @@ class BuildBlocked(Exception):
     Raise it from inside ``build_attempt``: the attempt is logged as BLOCKED,
     the record is set BLOCKED with the message as its reason, and the exception
     goes no further. Anything else a build raises is a failure.
+    """
+
+
+class BuildNoData(Exception):
+    """A build's finding that there is nothing to build from yet (ADR 0054).
+
+    Raise it from inside ``build_attempt``: the attempt is logged as NO_DATA,
+    the record is set NO_DATA, and the exception goes no further. Not a failure
+    — nobody has anything to fix, and whatever notices data arriving marks the
+    record stale.
     """
 
 
@@ -75,6 +89,9 @@ class BuildDisciplinedModel(TimeStampedModel):
     #: times in a row it has failed; the last delay repeats (ADR 0054). Only the
     #: sweep backs off — a re-queue, a configuration save or new inputs reset it.
     BACKOFF = (timedelta(minutes=5), timedelta(minutes=15), timedelta(hours=1))
+
+    #: The backoff columns of a record not failing: retried by the next sweep.
+    NO_BACKOFF = {"attempts": 0, "retry_after": None}
 
     class Status(models.TextChoices):
         PENDING = "pending", "Pending build"
@@ -151,30 +168,25 @@ class BuildDisciplinedModel(TimeStampedModel):
         """Why this record cannot be built until its configuration changes, or None.
 
         Asked before every claim — by a dispatch, the sweep and the operator's
-        re-queue — and again on every sweep while the record is BLOCKED. Must
-        be cheap and must not write. The default blocks nothing.
+        re-queue — and again on every sweep while the record is BLOCKED. Answered
+        by the function the model's app registered with
+        :func:`~.hooks.blocked_reason_for`; must be cheap and must not write.
+        With none registered, nothing blocks it.
         """
-        return None
+        from . import hooks
 
-    def on_blocked(self, reason: str, attempt=None) -> None:
-        """The record has just entered BLOCKED because of ``reason``.
-
-        Called once per change into BLOCKED — by a dispatch, the sweep, the
-        operator's re-queue, or a ``BuildBlocked`` raised during a build, then
-        with the ``attempt`` it ended — and never for a record found still
-        blocked. In the same transaction as the change, inside a savepoint: an
-        exception here is logged and the record stays BLOCKED. The default does
-        nothing; a subclass that writes an event writes it here (georiva#847).
-        """
+        return hooks.blocked_reason(self)
 
     @classmethod
     def _block(cls, rows, reason: str, attempt=None) -> bool:
-        """Set ``rows`` BLOCKED; call ``on_blocked`` on each that was not already.
+        """Set ``rows`` BLOCKED; send ``build_blocked`` for each that was not already.
 
         Returns whether any row is now BLOCKED by this call. A row already
         BLOCKED only has its reason rewritten: that is not a change of state.
         """
-        reason = reason[:2000]
+        from . import hooks
+
+        reason = reason[:MAX_TEXT_LENGTH]
         with transaction.atomic():
             # Locked first, so two callers blocking one record cannot both enter.
             entering = list(rows.exclude(status=cls.Status.BLOCKED).select_for_update().values_list("pk", flat=True))
@@ -189,9 +201,9 @@ class BuildDisciplinedModel(TimeStampedModel):
             for record in cls.objects.filter(pk__in=entering):
                 try:
                     with transaction.atomic():
-                        record.on_blocked(reason, attempt=attempt)
+                        hooks.build_blocked.send(sender=cls, record=record, reason=reason, attempt=attempt)
                 except Exception:
-                    logger.exception("%s %s: on_blocked failed; it stays BLOCKED", cls.__name__, record.pk)
+                    logger.exception("%s %s: build_blocked receiver failed; still BLOCKED", cls.__name__, record.pk)
         return bool(changed or still)
 
     @classmethod
@@ -208,16 +220,13 @@ class BuildDisciplinedModel(TimeStampedModel):
         reason = record.blocked_reason()
         rows = cls.objects.filter(pk=pk)
         if reason:
-            abandoned = {}
             if force:
                 rows = rows.exclude(cls._live_lock())
-                abandoned = cls._abandoned_started_claims(rows)
             else:
                 rows = rows.filter(status__in=(*cls.BUILDABLE_STATUSES, cls.Status.BLOCKED))
-            cls._block(rows, reason)
-            cls._lose_workers(abandoned)
+            cls._taking_back(rows, lambda: cls._block(rows, reason))
             return True
-        rows.filter(status=cls.Status.BLOCKED).update(status=cls.Status.PENDING, blocked_because="")
+        cls._unblock(rows)
         return False
 
     @classmethod
@@ -234,10 +243,15 @@ class BuildDisciplinedModel(TimeStampedModel):
             reason = record.blocked_reason()
             rows = cls.objects.filter(pk=record.pk, status=cls.Status.BLOCKED)
             if not reason:
-                unblocked += rows.update(status=cls.Status.PENDING, blocked_because="")
-            elif reason[:2000] != record.blocked_because:
-                rows.update(blocked_because=reason[:2000])
+                unblocked += cls._unblock(rows)
+            elif reason[:MAX_TEXT_LENGTH] != record.blocked_because:
+                rows.update(blocked_because=reason[:MAX_TEXT_LENGTH])
         return unblocked
+
+    @classmethod
+    def _unblock(cls, rows) -> int:
+        """Move the BLOCKED rows among ``rows`` to PENDING; returns how many."""
+        return rows.filter(status=cls.Status.BLOCKED).update(status=cls.Status.PENDING, blocked_because="")
 
     # =========================================================================
     # Lock arithmetic
@@ -306,23 +320,17 @@ class BuildDisciplinedModel(TimeStampedModel):
         died mid-build, and ``reset_stale_locks`` recovers both.
         """
         rows = cls.objects.filter(pk=pk)
-        abandoned = {}
         if force:
             rows = rows.exclude(cls._live_lock())
-            abandoned = cls._abandoned_started_claims(rows)
         else:
             rows = rows.filter(status__in=cls.BUILDABLE_STATUSES)
 
-        claimed = bool(
-            rows.update(
-                status=cls.Status.BUILDING,
-                locked_at=timezone.now(),
-                locked_by=claim,
-                error="",
+        return bool(
+            cls._taking_back(
+                rows,
+                lambda: rows.update(status=cls.Status.BUILDING, locked_at=timezone.now(), locked_by=claim, error=""),
             )
         )
-        cls._lose_workers(abandoned)
-        return claimed
 
     def refresh_build_lock(self, worker_id: str = "") -> None:
         """Re-stamp a lock this worker already holds, now that its build is
@@ -383,6 +391,16 @@ class BuildDisciplinedModel(TimeStampedModel):
                 return log_model
         return None
 
+    def running_attempt(self):
+        """The ``running`` attempt of the claim this record is held under now,
+        or None — never the leftover row of a claim since taken back."""
+        log_model = self.build_log_model()
+        if log_model is None or not self.locked_by:
+            return None
+        return log_model.objects.filter(
+            **{log_model.TARGET_FIELD: self}, outcome=log_model.Outcome.RUNNING, claim=self.locked_by
+        ).first()
+
     @classmethod
     def _abandoned_started_claims(cls, rows) -> dict:
         """``{pk: claim}`` of the rows among ``rows`` held under a started claim
@@ -392,6 +410,19 @@ class BuildDisciplinedModel(TimeStampedModel):
             .exclude(cls._live_lock())
             .values_list("pk", "locked_by")
         )
+
+    @classmethod
+    def _taking_back(cls, rows, take_back) -> int:
+        """Run ``take_back`` (an UPDATE of ``rows``), then complete the ``running``
+        attempt of every abandoned started claim it took back as "worker lost".
+
+        The claims are read before the UPDATE clears them. Returns what
+        ``take_back`` returned.
+        """
+        abandoned = cls._abandoned_started_claims(rows)
+        result = take_back()
+        cls._lose_workers(abandoned)
+        return result
 
     @classmethod
     def _lose_workers(cls, abandoned: dict) -> None:
@@ -422,14 +453,7 @@ class BuildDisciplinedModel(TimeStampedModel):
         of an abandoned started claim is completed as "worker lost".
         """
         rows = cls.objects.filter(status=cls.Status.BUILDING, locked_at__isnull=False).exclude(cls._live_lock())
-        abandoned = cls._abandoned_started_claims(rows)
-        reset = rows.update(
-            status=cls.Status.PENDING,
-            locked_at=None,
-            locked_by="",
-        )
-        cls._lose_workers(abandoned)
-        return reset
+        return cls._taking_back(rows, lambda: rows.update(status=cls.Status.PENDING, locked_at=None, locked_by=""))
 
     # =========================================================================
     # Transitions
@@ -447,8 +471,7 @@ class BuildDisciplinedModel(TimeStampedModel):
             locked_by="",
             error="",
             blocked_because="",
-            attempts=0,
-            retry_after=None,
+            **self.NO_BACKOFF,
             **fields,
         )
 
@@ -457,7 +480,7 @@ class BuildDisciplinedModel(TimeStampedModel):
 
         Not retried until ``blocked_reason()`` — asked by the sweep — clears,
         or an operator re-queues it. ``attempt`` is the build attempt that
-        ended blocked, passed on to ``on_blocked``.
+        ended blocked, sent with ``build_blocked``.
         """
         self._block(type(self).objects.filter(pk=self.pk), reason, attempt=attempt)
 
@@ -470,7 +493,7 @@ class BuildDisciplinedModel(TimeStampedModel):
             status=cls.Status.FAILED,
             locked_at=None,
             locked_by="",
-            error=error[:2000],
+            error=error[:MAX_TEXT_LENGTH],
             attempts=F("attempts") + 1,
             retry_after=Case(
                 *(When(attempts=n, then=Value(now + delay)) for n, delay in enumerate(cls.BACKOFF[:last])),
@@ -500,11 +523,10 @@ class BuildDisciplinedModel(TimeStampedModel):
         expects the next sweep to try, not one an hour away. ``queue_rebuild``
         and ``mark_stale`` reset the backoff themselves.
         """
-        type(self).objects.filter(pk=self.pk).update(attempts=0, retry_after=None)
+        rows = type(self).objects.filter(pk=self.pk)
+        rows.update(**self.NO_BACKOFF)
         if self.blocked_reason() is None:
-            type(self).objects.filter(pk=self.pk, status=self.Status.BLOCKED).update(
-                status=self.Status.PENDING, blocked_because=""
-            )
+            self._unblock(rows)
 
     def mark_no_data(self) -> None:
         """Park the record when there is nothing to build from at all.
@@ -519,8 +541,7 @@ class BuildDisciplinedModel(TimeStampedModel):
             locked_by="",
             error="",
             blocked_because="",
-            attempts=0,
-            retry_after=None,
+            **self.NO_BACKOFF,
         )
 
     def mark_stale(self) -> None:
@@ -536,7 +557,7 @@ class BuildDisciplinedModel(TimeStampedModel):
             status__in=[self.Status.READY, self.Status.NO_DATA],
         ).update(status=self.Status.STALE)
         # New inputs are a reason to try a failed record now, not after its backoff.
-        type(self).objects.filter(pk=self.pk, status=self.Status.FAILED).update(attempts=0, retry_after=None)
+        type(self).objects.filter(pk=self.pk, status=self.Status.FAILED).update(**self.NO_BACKOFF)
 
     def queue_rebuild(self) -> bool:
         """Flip to PENDING so the next sweep rebuilds — the operator's manual
@@ -556,21 +577,17 @@ class BuildDisciplinedModel(TimeStampedModel):
         """
         reason = self.blocked_reason()
         rows = type(self).objects.filter(pk=self.pk).exclude(self._live_lock())
-        abandoned = self._abandoned_started_claims(rows)
         if reason:
-            self._block(rows, reason)
-            self._lose_workers(abandoned)
+            self._taking_back(rows, lambda: self._block(rows, reason))
             return False
-        updated = rows.update(
-            status=self.Status.PENDING,
-            locked_at=None,
-            locked_by="",
-            blocked_because="",
-            attempts=0,
-            retry_after=None,
+        return bool(
+            self._taking_back(
+                rows,
+                lambda: rows.update(
+                    status=self.Status.PENDING, locked_at=None, locked_by="", blocked_because="", **self.NO_BACKOFF
+                ),
+            )
         )
-        self._lose_workers(abandoned)
-        return bool(updated)
 
     # =========================================================================
     # Queries
@@ -619,8 +636,8 @@ class BuildAttemptLog(models.Model):
     ``running``, no finish time, and the Correlation of the chain it runs in
     (§6), so an operator can open a build while it runs and follow it to its
     Timeline. It is completed in place, never written twice. ``running`` is not
-    yet an outcome — anything counting outcomes or ageing rows out must say what
-    it does with one. A retention pass, which has nothing to watch, is still
+    yet an outcome — anything counting outcomes must say what it does with one;
+    retention ages one out like any other row. A retention pass, which has nothing to watch, is still
     written finished in one go through :meth:`record`.
     """
 
@@ -645,6 +662,7 @@ class BuildAttemptLog(models.Model):
         SUCCESS = "success", "Success"
         FAILURE = "failure", "Failure"
         BLOCKED = "blocked", "Blocked"
+        NO_DATA = "no_data", "No data"
 
     kind = models.CharField(max_length=10, choices=Kind.choices)
     outcome = models.CharField(max_length=10, choices=Outcome.choices)
@@ -734,6 +752,14 @@ class BuildAttemptLog(models.Model):
             )
         return completed
 
+    def beat_lock(self) -> bool:
+        """Re-stamp the lock of the claim this attempt runs under — the heartbeat
+        its progress save carries (ADR 0055 §3). False when it runs under none."""
+        if not self.claim:
+            return False
+        field = self._meta.get_field(self.TARGET_FIELD)
+        return field.related_model.beat_lock(getattr(self, field.attname), self.claim)
+
     def complete(self, outcome, **fields) -> None:
         """Finish this attempt in place, with whatever it established.
 
@@ -763,13 +789,13 @@ class BuildAttemptLog(models.Model):
 
     @classmethod
     def prune_expired(cls) -> int:
-        """Delete finished rows older than RETENTION; returns the number removed.
+        """Delete rows older than RETENTION; returns the number removed.
 
-        A ``running`` row is left alone however old: deleting it would erase
-        the one record of an attempt nobody has completed yet. Completing an
-        abandoned one is crash recovery's job (ADR 0055 §7), not retention's.
+        A ``running`` row goes too once it is that old: no worker runs a build
+        for the whole window, so one still open has been missed by crash
+        recovery (ADR 0055 §7) — it is not a build anybody can still watch, and
+        it must not live forever. A younger ``running`` row is left alone.
         """
         cutoff = timezone.now() - cls.RETENTION
-        expired = cls.objects.filter(started_at__lt=cutoff).exclude(outcome=cls.Outcome.RUNNING)
-        deleted, _ = expired.delete()
+        deleted, _ = cls.objects.filter(started_at__lt=cutoff).delete()
         return deleted

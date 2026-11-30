@@ -1,21 +1,24 @@
-"""The tick that keeps a quiet build's heartbeat going (ADR 0054 §7, ADR 0055 §3).
+"""The tick that keeps a build naming no phases alive (ADR 0054 §7, ADR 0055 §3).
 
 A started claim not re-stamped for ``HEARTBEAT_TIMEOUT`` is taken for a dead
 worker. What re-stamps it is the build's progress save
-(:meth:`~.progress.BuildFacts._save`) — the heartbeat *is* that save, and
-nothing else in a build writes to keep the lock alive.
+(:meth:`~.progress.BuildFacts._save`) — the heartbeat *is* that save. A build
+that names phases is kept alive by its own saves alone: one that stops saving
+for the abandonment window has stopped, whatever its thread is doing, and is
+abandoned (ADR 0055 §3). So its builder saves often enough — a phase change, an
+advance per item.
 
-A builder cannot always save in time from its own code, though: a build can
-spend minutes inside one library call, and one that names no phases never saves
-at all. So a thread beside the build runs that same save once the builder has
-made none for ``HEARTBEAT_INTERVAL``. While the builder is saving on its own,
-the tick writes nothing. The thread dies with the worker, so a dead build still
-goes quiet.
+A builder that never names a phase never saves, though, and was written before
+any of this. For it alone a thread beside the build runs that same save once it
+has gone ``HEARTBEAT_INTERVAL`` without one — the backward-compatible fallback.
+The first tick that finds phases named stops the thread for good. The thread
+dies with the worker, so a dead build still goes quiet.
 
 The thread writes through its own database connection. It cannot see a row the
 build has not committed, so a tick during a test (whose rows never commit)
 updates nothing, and a record the build holds inside its own transaction is
-skipped, not waited for. ``stop`` never waits for a tick in flight.
+skipped, not waited for. ``stop`` never waits for a tick in flight. A test
+drives :meth:`Heartbeat.tick` itself, never the thread.
 """
 
 import logging
@@ -27,7 +30,7 @@ logger = logging.getLogger(__name__)
 
 
 class Heartbeat:
-    """Saves one attempt's progress whenever its builder has gone quiet, until stopped."""
+    """Saves a build naming no phases whenever it has gone quiet, until stopped."""
 
     def __init__(self, model, facts):
         self.model, self.facts = model, facts
@@ -45,15 +48,28 @@ class Heartbeat:
         heartbeat._thread.start()
         return heartbeat
 
+    @property
+    def stopped(self) -> bool:
+        return self._stopped.is_set()
+
     def stop(self) -> None:
         self._stopped.set()
 
+    def tick(self) -> None:
+        """One beat: save a build naming no phases that has gone quiet; stop for
+        good once the builder names one, its saves being its heartbeat now."""
+        if self.stopped:
+            return
+        if self.facts.names_phases:
+            self.stop()
+            return
+        self.facts.save_if_quiet(self.model.HEARTBEAT_INTERVAL)
+
     def _run(self) -> None:
-        interval = self.model.HEARTBEAT_INTERVAL
         try:
-            while not self._stopped.wait(interval.total_seconds()):
+            while not self._stopped.wait(self.model.HEARTBEAT_INTERVAL.total_seconds()):
                 try:
-                    self.facts.save_if_quiet(interval)
+                    self.tick()
                 except Exception:
                     # One missed beat is not a dead worker; the next may land.
                     logger.exception("%s: heartbeat failed", self.model.__name__)

@@ -3,12 +3,16 @@
 A build is scoped by a ``ContextVar``, not by logger name: two builds running at
 once — in two threads of one worker, say — log through the same loggers, and
 each must keep only its own lines. A new thread starts with an empty context, so
-whatever another thread logs never lands here.
+whatever another thread logs never lands here; work a build hands to a thread
+is kept only when submitted in the build's context
+(``contextvars.copy_context().run``), as Forti's place reads are.
 
-One handler on the root logger does the keeping. It is (re)installed each time a
-capture starts rather than once at import, because a Celery worker replaces the
-root logger's handlers when it starts up. Records from a logger that does not
-propagate to the root are not seen.
+One handler does the keeping, on the root logger and on every ``georiva``
+logger that does not propagate to it (``georiva.processing`` and its like log to
+their own handler only). It is (re)installed each time a capture starts rather
+than once at import, because a Celery worker's logging setup replaces handlers
+as it starts. A record from any other logger that does not propagate is not
+seen.
 """
 
 import logging
@@ -17,9 +21,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
-#: Longer messages are cut: a line is a pointer to what happened, and the row
-#: is read on a page.
-MAX_MESSAGE_LENGTH = 2000
+from .models import MAX_TEXT_LENGTH
 
 _current: ContextVar["CapturedLines | None"] = ContextVar("build_captured_lines", default=None)
 
@@ -41,7 +43,7 @@ class CapturedLines:
                 "at": datetime.fromtimestamp(record.created, UTC).isoformat(),
                 "level": record.levelname,
                 "logger": record.name,
-                "message": record.getMessage()[:MAX_MESSAGE_LENGTH],
+                "message": record.getMessage()[:MAX_TEXT_LENGTH],
             }
         )
 
@@ -59,12 +61,22 @@ _handler = _CaptureHandler(level=logging.WARNING)
 @contextmanager
 def capture_lines(limit: int):
     """Keep WARNING and above logged in this context until the block ends."""
-    root = logging.getLogger()
-    if _handler not in root.handlers:
-        root.addHandler(_handler)
+    for logger in _loggers_to_watch():
+        if _handler not in logger.handlers:
+            logger.addHandler(_handler)
     captured = CapturedLines(limit=limit)
     token = _current.set(captured)
     try:
         yield captured
     finally:
         _current.reset(token)
+
+
+def _loggers_to_watch() -> list[logging.Logger]:
+    """The root, and every ``georiva`` logger whose records never reach it."""
+    isolated = [
+        logger
+        for name, logger in list(logging.root.manager.loggerDict.items())
+        if isinstance(logger, logging.Logger) and name.split(".")[0].startswith("georiva") and not logger.propagate
+    ]
+    return [logging.getLogger(), *isolated]
