@@ -64,7 +64,6 @@ class Buildable(BuildDisciplinedModel):
         app_label = "georivacore"
 
 
-
 @hooks.blocked_reason_for(Buildable)
 def _missing_configuration(record):
     """What blocks the fixture, registered as an app registers its own."""
@@ -864,9 +863,7 @@ class EnteringBlockedTests(BuildDisciplineTestCase):
 
         dispatch_build(Buildable, record.pk, MagicMock())
 
-        self.assertEqual(
-            [reason for _, reason, _ in entered_blocked], ["no slots configured", "no units configured"]
-        )
+        self.assertEqual([reason for _, reason, _ in entered_blocked], ["no slots configured", "no units configured"])
 
     def test_an_operator_requeue_that_blocks_calls_it(self):
         record = self.make(Buildable.Status.READY, missing="slots")
@@ -881,9 +878,7 @@ class EnteringBlockedTests(BuildDisciplineTestCase):
         with build_attempt(BuildableLog, record):
             raise BuildBlocked("no variable mapped to slot 2t")
 
-        self.assertEqual(
-            entered_blocked, [(record.pk, "no variable mapped to slot 2t", BuildableLog.objects.get().pk)]
-        )
+        self.assertEqual(entered_blocked, [(record.pk, "no variable mapped to slot 2t", BuildableLog.objects.get().pk)])
 
     def test_a_record_that_is_not_blocked_never_calls_it(self):
         record = self.make()

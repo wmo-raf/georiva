@@ -203,7 +203,7 @@ class BuildDisciplinedModel(TimeStampedModel):
                     with transaction.atomic():
                         hooks.build_blocked.send(sender=cls, record=record, reason=reason, attempt=attempt)
                 except Exception:
-                    logger.exception("%s %s: a build_blocked receiver failed; it stays BLOCKED", cls.__name__, record.pk)
+                    logger.exception("%s %s: build_blocked receiver failed; still BLOCKED", cls.__name__, record.pk)
         return bool(changed or still)
 
     @classmethod
