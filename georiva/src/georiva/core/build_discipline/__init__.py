@@ -11,7 +11,8 @@ What is shared is the *build discipline*, not the writer:
 
 - seven states — ``pending / building / ready / stale / failed / no_data /
   blocked``; a record whose ``blocked_reason()`` names something only a person
-  can fix is BLOCKED, not claimed, and the sweep asks again every pass (ADR 0054)
+  can fix is BLOCKED, not claimed, and the sweep asks again every pass (ADR 0054);
+  ``on_blocked(reason, attempt)`` is called on the change into BLOCKED only
 - a claim taken in the same conditional UPDATE that decides to dispatch, so a
   record is in flight exactly once (ADR 0025)
 - a claim token that travels with the task, so a copy whose claim was recycled

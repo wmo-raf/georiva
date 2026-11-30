@@ -60,6 +60,12 @@ class Buildable(BuildDisciplinedModel):
     def blocked_reason(self):
         return f"no {self.missing} configured" if self.missing else None
 
+    #: Every ``on_blocked`` call, as ``(pk, reason, attempt pk or None)``.
+    entered_blocked = []
+
+    def on_blocked(self, reason, attempt=None):
+        type(self).entered_blocked.append((self.pk, reason, attempt.pk if attempt is not None else None))
+
 
 class BuildableLog(BuildAttemptLog):
     TARGET_FIELD = "target"
@@ -748,6 +754,81 @@ class BlockedTests(BuildDisciplineTestCase):
         record.mark_ready()
 
         self.assertEqual(self.reread(record).blocked_because, "")
+
+
+class EnteringBlockedTests(BuildDisciplineTestCase):
+    """``on_blocked`` is called on the change into BLOCKED and on nothing else,
+    so a subclass can say it happened once (georiva#847)."""
+
+    def setUp(self):
+        Buildable.entered_blocked = []
+
+    def test_a_dispatch_that_blocks_calls_it_once_with_the_reason(self):
+        record = self.make(missing="slots")
+
+        dispatch_build(Buildable, record.pk, MagicMock())
+
+        self.assertEqual(Buildable.entered_blocked, [(record.pk, "no slots configured", None)])
+
+    def test_sweeps_that_find_it_still_blocked_do_not_call_it_again(self):
+        record = self.make(missing="slots")
+        sweep_builds(Buildable, MagicMock())
+
+        sweep_builds(Buildable, MagicMock())
+        dispatch_build(Buildable, record.pk, MagicMock())
+        Buildable.objects.get(pk=record.pk).queue_rebuild()
+
+        self.assertEqual(len(Buildable.entered_blocked), 1)
+
+    def test_leaving_and_entering_again_calls_it_again(self):
+        record = self.make(missing="slots")
+        dispatch_build(Buildable, record.pk, MagicMock())
+        Buildable.objects.filter(pk=record.pk).update(missing="")
+        sweep_builds(Buildable, MagicMock())  # unblocked, claimed
+        Buildable.objects.filter(pk=record.pk).update(
+            status=Buildable.Status.STALE, locked_at=None, locked_by="", missing="units"
+        )
+
+        dispatch_build(Buildable, record.pk, MagicMock())
+
+        self.assertEqual(
+            [reason for _, reason, _ in Buildable.entered_blocked], ["no slots configured", "no units configured"]
+        )
+
+    def test_an_operator_requeue_that_blocks_calls_it(self):
+        record = self.make(Buildable.Status.READY, missing="slots")
+
+        record.queue_rebuild()
+
+        self.assertEqual(Buildable.entered_blocked, [(record.pk, "no slots configured", None)])
+
+    def test_a_refusal_during_the_build_calls_it_with_the_attempt(self):
+        record = self.make(Buildable.Status.BUILDING, locked_at=timezone.now(), locked_by="celery-1")
+
+        with build_attempt(BuildableLog, record):
+            raise BuildBlocked("no variable mapped to slot 2t")
+
+        self.assertEqual(
+            Buildable.entered_blocked, [(record.pk, "no variable mapped to slot 2t", BuildableLog.objects.get().pk)]
+        )
+
+    def test_a_record_that_is_not_blocked_never_calls_it(self):
+        record = self.make()
+
+        sweep_builds(Buildable, MagicMock())
+        Buildable.objects.get(pk=record.pk).queue_rebuild()
+
+        self.assertEqual(Buildable.entered_blocked, [])
+
+    def test_a_hook_that_raises_does_not_undo_or_interrupt_the_block(self):
+        record = self.make(missing="slots")
+
+        with patch.object(Buildable, "on_blocked", side_effect=RuntimeError("no context")):
+            self.assertFalse(dispatch_build(Buildable, record.pk, MagicMock()))
+
+        record = self.reread(record)
+        self.assertEqual(record.status, Buildable.Status.BLOCKED)
+        self.assertEqual(record.blocked_because, "no slots configured")
 
 
 class BackoffTests(BuildDisciplineTestCase):

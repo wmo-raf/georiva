@@ -1,11 +1,14 @@
 """Abstract bases: a record that is rebuilt, and the log of its attempts."""
 
+import logging
 from datetime import timedelta
 
 from django.db import models, transaction
 from django.db.models import Case, F, Q, Value, When
 from django.utils import timezone
 from django_extensions.db.models import TimeStampedModel
+
+logger = logging.getLogger(__name__)
 
 
 class BuildBlocked(Exception):
@@ -153,17 +156,43 @@ class BuildDisciplinedModel(TimeStampedModel):
         """
         return None
 
+    def on_blocked(self, reason: str, attempt=None) -> None:
+        """The record has just entered BLOCKED because of ``reason``.
+
+        Called once per change into BLOCKED — by a dispatch, the sweep, the
+        operator's re-queue, or a ``BuildBlocked`` raised during a build, then
+        with the ``attempt`` it ended — and never for a record found still
+        blocked. In the same transaction as the change, inside a savepoint: an
+        exception here is logged and the record stays BLOCKED. The default does
+        nothing; a subclass that writes an event writes it here (georiva#847).
+        """
+
     @classmethod
-    def _block(cls, rows, reason: str) -> bool:
-        return bool(
-            rows.update(
+    def _block(cls, rows, reason: str, attempt=None) -> bool:
+        """Set ``rows`` BLOCKED; call ``on_blocked`` on each that was not already.
+
+        Returns whether any row is now BLOCKED by this call. A row already
+        BLOCKED only has its reason rewritten: that is not a change of state.
+        """
+        reason = reason[:2000]
+        with transaction.atomic():
+            # Locked first, so two callers blocking one record cannot both enter.
+            entering = list(rows.exclude(status=cls.Status.BLOCKED).select_for_update().values_list("pk", flat=True))
+            changed = cls.objects.filter(pk__in=entering).update(
                 status=cls.Status.BLOCKED,
-                blocked_because=reason[:2000],
+                blocked_because=reason,
                 locked_at=None,
                 locked_by="",
                 error="",
             )
-        )
+            still = rows.filter(status=cls.Status.BLOCKED).exclude(pk__in=entering).update(blocked_because=reason)
+            for record in cls.objects.filter(pk__in=entering):
+                try:
+                    with transaction.atomic():
+                        record.on_blocked(reason, attempt=attempt)
+                except Exception:
+                    logger.exception("%s %s: on_blocked failed; it stays BLOCKED", cls.__name__, record.pk)
+        return bool(changed or still)
 
     @classmethod
     def block_unless_buildable(cls, pk, force: bool = False) -> bool:
@@ -423,13 +452,14 @@ class BuildDisciplinedModel(TimeStampedModel):
             **fields,
         )
 
-    def mark_blocked(self, reason: str) -> None:
+    def mark_blocked(self, reason: str, attempt=None) -> None:
         """The build refused because of the configuration (``BuildBlocked``).
 
         Not retried until ``blocked_reason()`` — asked by the sweep — clears,
-        or an operator re-queues it.
+        or an operator re-queues it. ``attempt`` is the build attempt that
+        ended blocked, passed on to ``on_blocked``.
         """
-        self._block(type(self).objects.filter(pk=self.pk), reason)
+        self._block(type(self).objects.filter(pk=self.pk), reason, attempt=attempt)
 
     @classmethod
     def _failed(cls, error: str) -> dict:
