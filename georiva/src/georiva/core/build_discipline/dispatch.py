@@ -16,12 +16,20 @@ that only shows up under load:
 
 import logging
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from uuid import uuid4
 
+from .heartbeat import Heartbeat
+from .models import BuildBlocked
 from .progress import BuildFacts
 
 logger = logging.getLogger(__name__)
+
+#: Whether the current build task has reached ``build_attempt``. Reset by
+#: ``ChainedBuildTask`` as each task starts, so its ``on_failure`` can tell a
+#: failure the attempt log already holds from one that happened before it.
+build_started: ContextVar[bool] = ContextVar("build_started", default=False)
 
 
 @dataclass(frozen=True)
@@ -30,6 +38,7 @@ class SweepResult:
 
     reset: int
     dispatched: int
+    unblocked: int = 0
 
 
 def dispatch_build(model, pk, task, claimed_by: str = "dispatch", force: bool = False) -> bool:
@@ -52,6 +61,9 @@ def dispatch_build(model, pk, task, claimed_by: str = "dispatch", force: bool = 
     there is (ADR 0025), and an AST sweep in ``ingestion/tests/test_queue_routing.py``
     keeps it that way.
     """
+    if model.block_unless_buildable(pk, force=force):
+        return False
+
     claim = f"{claimed_by}-{uuid4().hex[:8]}"
     if not model.claim_for_build(pk, claim, force=force):
         return False
@@ -93,12 +105,36 @@ def sweep_builds(model, task, claimed_by: str = "sweep") -> SweepResult:
     if reset:
         logger.info("%s: reset %d stale lock(s)", model.__name__, reset)
 
+    unblocked = model.recheck_blocked()
+    if unblocked:
+        logger.info("%s: unblocked %d record(s)", model.__name__, unblocked)
+
     pks = list(model.get_buildable().values_list("pk", flat=True))
     dispatched = sum(dispatch_build(model, pk, task, claimed_by=claimed_by) for pk in pks)
     if dispatched:
         logger.info("%s: dispatched %d build task(s)", model.__name__, dispatched)
 
-    return SweepResult(reset=reset, dispatched=dispatched)
+    return SweepResult(reset=reset, dispatched=dispatched, unblocked=unblocked)
+
+
+def release_unstarted_claim(model, log_model, pk, claims, error: str, log: bool = True) -> bool:
+    """Settle a record whose build task failed before its build could.
+
+    Marks it FAILED with backoff and releases the claim — but only while it is
+    still BUILDING under one of ``claims`` (the queued claim the task was sent
+    with, or the started one it took over), so a copy whose claim was recycled
+    never touches its replacement. Logs an attempt with ``error`` unless the
+    build had already logged one. Returns whether the record was released.
+    """
+    record = model.objects.filter(pk=pk).first()
+    if record is None or not model.fail_claim(pk, claims, error):
+        return False
+    if log:
+        from django.utils import timezone
+
+        log_model.record(record, log_model.Kind.BUILD, log_model.Outcome.FAILURE, timezone.now(), error=error)
+    logger.warning("%s %s: build task failed before building — %s", model.__name__, pk, error)
+    return True
 
 
 @contextmanager
@@ -116,9 +152,9 @@ def build_attempt(log_model, target, kind=None):
     exception and nothing else. The keys are the log model's columns. Its phase
     API (``expect``, ``phase``, ``advance``) records how far the build has got,
     saved to the row while it runs (ADR 0055 §2–§4); the phase it ends in is
-    closed done or failed with it. ``facts.attempt_pk`` names the row. The exception propagates: marking the
-    record FAILED is the caller's, because only it knows which record and what
-    to say.
+    closed done or failed with it. ``facts.attempt_pk`` names the row. The
+    exception propagates: marking the record FAILED is the caller's, because
+    only it knows which record and what to say.
 
         try:
             with build_attempt(PublicationBuildLog, publication) as facts:
@@ -136,10 +172,17 @@ def build_attempt(log_model, target, kind=None):
         correlation_id=context.correlation_id if context else None,
     )
     facts = BuildFacts(attempt)
+    heartbeat = Heartbeat.start(target, kind)
+    build_started.set(True)
     try:
         yield facts
+    except BuildBlocked as exc:
+        attempt.complete(log_model.Outcome.BLOCKED, error=str(exc), phases=facts.finish(failed=True), **facts)
+        target.mark_blocked(str(exc))
     except Exception as exc:
         attempt.complete(log_model.Outcome.FAILURE, error=str(exc), phases=facts.finish(failed=True), **facts)
         raise
     else:
         attempt.complete(log_model.Outcome.SUCCESS, phases=facts.finish(), **facts)
+    finally:
+        heartbeat.stop()
