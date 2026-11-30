@@ -9,13 +9,19 @@ machinery, and ``virtual_zarr`` had to debug that machinery once already
 
 What is shared is the *build discipline*, not the writer:
 
-- six states — ``pending / building / ready / stale / failed / no_data``
+- seven states — ``pending / building / ready / stale / failed / no_data /
+  blocked``; a record whose ``blocked_reason()`` names something only a person
+  can fix is BLOCKED, not claimed, and the sweep asks again every pass (ADR 0054)
 - a claim taken in the same conditional UPDATE that decides to dispatch, so a
   record is in flight exactly once (ADR 0025)
 - a claim token that travels with the task, so a copy whose claim was recycled
   stands down rather than running beside its replacement
-- lock expiry as the single crash-recovery path — a claim whose task never ran
-  is indistinguishable from a worker that died mid-build
+- crash recovery by claim kind: a started claim (``celery-…``) sends a
+  heartbeat while ``build_attempt`` runs and is abandoned once it goes quiet for
+  ``HEARTBEAT_TIMEOUT``; a queued claim keeps ``LOCK_TIMEOUT``; a task that fails
+  before its build starts releases its claim (``ChainedBuildTask``)
+- FAILED retried with backoff (``BACKOFF``), reset by a re-queue, a
+  configuration save (``reset_backoff``) or new inputs (``mark_stale``)
 - an input fingerprint, so an unchanged input skips the build
 - a durable per-attempt log with retention, because the record itself only ever
   holds the *latest* state
@@ -30,10 +36,11 @@ together, but moving it is a separate decision with a migration attached.
 """
 
 from .dispatch import build_attempt, dispatch_build, stand_down, sweep_builds
-from .models import BuildAttemptLog, BuildDisciplinedModel
+from .models import BuildAttemptLog, BuildBlocked, BuildDisciplinedModel
 
 __all__ = [
     "BuildAttemptLog",
+    "BuildBlocked",
     "BuildDisciplinedModel",
     "build_attempt",
     "dispatch_build",
