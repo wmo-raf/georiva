@@ -87,8 +87,10 @@ carries.
 - Retention (30 days) covers the phases and captured lines with the row.
 - The Build discipline entry in `CONTEXT.md` changes: an attempt is recorded from
   its start, carries phases and is linked to its chain.
-- Bytes fetched from a store or a Remote asset are not among a build's counters.
-  That needs a counter in `core.values` and is a follow-up (#838).
+- Bytes fetched from a store are counted by the reading session (`core.values`,
+  `Session.fetched`, #838), and a builder may show them as a phase's counts, as
+  Forti's read phase does. A Remote COG's bytes are fetched by GDAL and are not
+  counted.
 
 ## Alternatives considered
 

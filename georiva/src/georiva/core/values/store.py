@@ -27,6 +27,14 @@ area of one field decode it once. A field is a whole map — a global one is
 millions of cells — so a session that reads hundreds of them, as a publication
 over a whole forecast does, holds only the last few. Closing the session lets go
 of all of it. Nothing is kept between sessions.
+
+**A session counts what its stores fetched** (:class:`Fetched`): the bytes of
+every chunk and metadata document read through an opened store, and how many
+reads they took, so a build can say how much it pulled from an upstream (#838).
+A read is one the store answered, not an HTTP request: the store's library may
+split or merge those. What it fetches for itself to find the chunks — its
+snapshots and manifests — is not seen, so a cold store's first reads undercount,
+and a Remote COG, read by GDAL, is not counted.
 """
 
 from __future__ import annotations
@@ -192,14 +200,67 @@ def repository_storage(href: str, *, allow_http: bool = False, timeout: str = RE
     return icechunk.http_storage(href.rstrip("/"), opts=options)
 
 
+# ---- what a session fetched ----------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Fetched:
+    """What a session's stores fetched so far: the bytes, and how many store reads they took."""
+
+    bytes: int = 0
+    reads: int = 0
+
+
+class _Tally:
+    """A running :class:`Fetched`, added to from every thread reading through the session."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._bytes = 0
+        self._reads = 0
+
+    def add(self, buffers) -> None:
+        got = [len(buffer) for buffer in buffers if buffer is not None]
+        with self._lock:
+            self._bytes += sum(got)
+            self._reads += len(got)
+
+    @property
+    def fetched(self) -> Fetched:
+        with self._lock:
+            return Fetched(bytes=self._bytes, reads=self._reads)
+
+
+def _counted(store, tally: _Tally):
+    """``store``, counting into ``tally`` every read it answers."""
+    from zarr.storage import WrapperStore
+
+    class Counted(WrapperStore):
+        def _with_store(self, store):
+            return _counted(store, tally)
+
+        async def get(self, key, prototype, byte_range=None):
+            buffer = await self._store.get(key, prototype, byte_range)
+            tally.add([buffer])
+            return buffer
+
+        async def get_partial_values(self, prototype, key_ranges):
+            buffers = await self._store.get_partial_values(prototype, key_ranges)
+            tally.add(buffers)
+            return buffers
+
+    return Counted(store)
+
+
 # ---- what a session holds open ------------------------------------------------------
 
 
 class OpenStores:
-    """The stores one session opened, and the fields it decoded from them."""
+    """The stores one session opened, the fields it decoded from them, and what they fetched."""
 
     def __init__(self):
         self._lock = threading.Lock()
+        self._tally = _Tally()
         self._stores: dict[tuple, _OpenStore] = {}
         self._store_locks: dict[tuple, threading.Lock] = {}
         self._fields: OrderedDict[tuple, _ArraySource] = OrderedDict()
@@ -207,6 +268,11 @@ class OpenStores:
 
     def __len__(self) -> int:
         return len(self._stores)
+
+    @property
+    def fetched(self) -> Fetched:
+        """What the stores have fetched since the session began."""
+        return self._tally.fetched
 
     @property
     def held_fields(self) -> int:
@@ -263,7 +329,9 @@ class OpenStores:
         key = (wanted.store, wanted.pins, wanted.allow_http)
         with self._lock_for(self._store_locks, key):
             if key not in self._stores:
-                self._stores[key] = _open(wanted.store, dict(wanted.pins), allow_http=wanted.allow_http)
+                self._stores[key] = _open(
+                    wanted.store, dict(wanted.pins), allow_http=wanted.allow_http, tally=self._tally
+                )
             return self._stores[key]
 
     def _lock_for(self, locks: dict, key) -> threading.Lock:
@@ -271,12 +339,12 @@ class OpenStores:
             return locks.setdefault(key, threading.Lock())
 
 
-def _open(href: str, chunk_locations: dict[str, str], *, allow_http: bool) -> _OpenStore:
+def _open(href: str, chunk_locations: dict[str, str], *, allow_http: bool, tally: _Tally) -> _OpenStore:
     # Late: harvest is built on core, and its upstream client imports Django models.
     from georiva.harvest import upstream
 
     repository = upstream.open_repository(repository_storage(href, allow_http=allow_http), chunk_locations)
-    return _OpenStore(repository.readonly_session(BRANCH).store)
+    return _OpenStore(_counted(repository.readonly_session(BRANCH).store, tally))
 
 
 class _OpenStore:
