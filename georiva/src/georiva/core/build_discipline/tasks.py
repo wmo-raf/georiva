@@ -49,22 +49,18 @@ class ChainedBuildTask(ChainedTask):
 
     def on_failure(self, exc, task_id, args, kwargs, einfo):
         try:
-            self.release_unstarted_claim(exc, task_id, args, kwargs, traceback=getattr(einfo, "traceback", "") or "")
+            if args:
+                model = apps.get_model(self.build_model)
+                claim = args[1] if len(args) > 1 else kwargs.get("claim", "")
+                release_unstarted_claim(
+                    model,
+                    apps.get_model(self.build_log_model),
+                    args[0],
+                    claims=(claim, f"{model.STARTED_CLAIM_PREFIX}{task_id}"),
+                    log=not build_started.get(),
+                    error=f"{type(exc).__name__}: {exc}",
+                    trace=getattr(einfo, "traceback", "") or "",
+                )
         except Exception:
             logger.exception("%s: could not release the claim of a failed build", self.name)
         super().on_failure(exc, task_id, args, kwargs, einfo)
-
-    def release_unstarted_claim(self, exc, task_id, args, kwargs, traceback: str = "") -> bool:
-        if not args:
-            return False
-        model = apps.get_model(self.build_model)
-        claim = args[1] if len(args) > 1 else kwargs.get("claim", "")
-        return release_unstarted_claim(
-            model,
-            apps.get_model(self.build_log_model),
-            args[0],
-            claims=(claim, f"{model.STARTED_CLAIM_PREFIX}{task_id}"),
-            log=not build_started.get(),
-            error=f"{type(exc).__name__}: {exc}",
-            traceback=traceback,
-        )

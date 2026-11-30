@@ -152,22 +152,15 @@ class BuildFacts(dict):
         log_model = type(self._attempt)
         rows = log_model.objects.filter(pk=self._attempt.pk, outcome=log_model.Outcome.RUNNING)
         phases = self.phases
-        target_model, target_pk, claim = self._claim()
+        attempt = self._attempt
 
         def write():
             # Two writes, each logged on its own: a lock left to expire because
             # the phases would not save would take a live build for a dead one.
             _logged(lambda: rows.update(phases=phases))
-            if claim:
-                _logged(lambda: target_model.beat_lock(target_pk, claim))
+            _logged(attempt.beat_lock)
 
         _outside_the_build(write, using=rows.db)
-
-    def _claim(self):
-        """The record built, its pk and the claim the attempt runs under."""
-        attempt = self._attempt
-        field = attempt._meta.get_field(attempt.TARGET_FIELD)
-        return field.related_model, getattr(attempt, field.attname), attempt.claim
 
 
 def stopped(phases: list[dict]) -> list[dict]:

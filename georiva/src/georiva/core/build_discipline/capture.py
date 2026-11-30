@@ -17,9 +17,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
-#: Longer messages are cut: a line is a pointer to what happened, and the row
-#: is read on a page.
-MAX_MESSAGE_LENGTH = 2000
+from .models import MAX_TEXT_LENGTH
 
 _current: ContextVar["CapturedLines | None"] = ContextVar("build_captured_lines", default=None)
 
@@ -41,7 +39,7 @@ class CapturedLines:
                 "at": datetime.fromtimestamp(record.created, UTC).isoformat(),
                 "level": record.levelname,
                 "logger": record.name,
-                "message": record.getMessage()[:MAX_MESSAGE_LENGTH],
+                "message": record.getMessage()[:MAX_TEXT_LENGTH],
             }
         )
 

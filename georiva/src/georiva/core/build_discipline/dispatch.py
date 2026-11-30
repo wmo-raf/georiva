@@ -118,7 +118,7 @@ def sweep_builds(model, task, claimed_by: str = "sweep") -> SweepResult:
     return SweepResult(reset=reset, dispatched=dispatched, unblocked=unblocked)
 
 
-def release_unstarted_claim(model, log_model, pk, claims, error: str, log: bool = True, traceback: str = "") -> bool:
+def release_unstarted_claim(model, log_model, pk, claims, error: str, log: bool = True, trace: str = "") -> bool:
     """Settle a record whose build task failed before its build could.
 
     Marks it FAILED with backoff and releases the claim — but only while it is
@@ -140,7 +140,7 @@ def release_unstarted_claim(model, log_model, pk, claims, error: str, log: bool 
             log_model.Outcome.FAILURE,
             timezone.now(),
             error=error,
-            traceback=traceback,
+            traceback=trace,
         )
     logger.warning("%s %s: build task failed before building — %s", model.__name__, pk, error)
     return True
