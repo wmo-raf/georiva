@@ -78,6 +78,7 @@ def register_ingestion_dashboard_urls():
 
 @hooks.register("register_admin_urls")
 def register_push_feed_urls():
+    from .push_feed_tabs import push_feed_page, push_feed_senders
     from .push_feed_views import (
         delivery_retry,
         georiva_push_download,
@@ -93,9 +94,9 @@ def register_push_feed_urls():
     from .upload_views import (
         push_feed_complete,
         push_feed_extract_times,
-        push_feed_page,
         push_feed_prepare,
         push_feed_submit,
+        push_feed_upload,
     )
 
     return [
@@ -107,6 +108,8 @@ def register_push_feed_urls():
         path("push-feeds/results/", push_feed_list_results, name="push_feed_list_results"),
         path("push-feeds/<int:pk>/delete/", push_feed_delete, name="push_feed_delete"),
         path("push-feeds/<int:pk>/", push_feed_page, name="push_feed_page"),
+        path("push-feeds/<int:pk>/upload/", push_feed_upload, name="push_feed_upload"),
+        path("push-feeds/<int:pk>/senders/", push_feed_senders, name="push_feed_senders"),
         path("push-feeds/<int:pk>/extract-times/", push_feed_extract_times, name="push_feed_extract_times"),
         path("push-feeds/<int:pk>/submit/", push_feed_submit, name="push_feed_submit"),
         path("push-feeds/<int:pk>/prepare/", push_feed_prepare, name="push_feed_prepare"),

@@ -128,7 +128,7 @@ class FeedsLinkToTheirCollectionsTests(TestCase):
         self.catalog.save(update_fields=["file_format"])
         feed = PushFeed.objects.create(catalog=self.catalog, name="WRF push", valid_time_format="YYYYMMDD")
 
-        response = self.client.get(reverse("push_feed_page", args=[feed.pk]))
+        response = self.client.get(reverse("push_feed_upload", args=[feed.pk]))
 
         self.assertContains(response, self.items_url)
 

@@ -1,0 +1,85 @@
+{% extends "wagtailadmin/generic/base.html" %}
+{% load i18n static wagtailadmin_tags %}
+
+{% block titletag %}{% trans "Deliveries" %} — {{ feed.name }}{% endblock %}
+
+{% block extra_css %}
+{{ block.super }}
+<link rel="stylesheet" href="{% static 'core/css/feed_rows.css' %}">
+{% include "georivaingestion/_push_feed_header_css.html" %}
+<style>
+    .pfd-chips { margin-bottom: 1em; }
+    .pfd-outcome--rejected,
+    .pfd-outcome--ingestion_failed { color: var(--w-color-critical-200); font-weight: 600; }
+    .pfd-outcome--ingested { color: var(--w-color-positive-100); }
+    .pfd-retry { display: inline; margin-inline-start: 0.75em; }
+</style>
+{% endblock %}
+
+{% block main_content %}
+{% include "georivaingestion/_push_feed_header.html" %}
+
+{% comment %}
+    The chips count every delivery to the feed, whatever the filter, so a clicked chip never
+    hides the others; an active chip with nothing in it still shows, to click back from.
+{% endcomment %}
+{% if total_count or active_outcome %}
+<ul class="gfeed-chips pfd-chips">
+    <li>
+        <a class="gfeed-filter{% if not active_outcome %} gfeed-filter--on{% endif %}" href="{{ all_chip_url }}">
+            {% trans "All" %} <span class="gfeed-filter__n">{{ total_count }}</span>
+        </a>
+    </li>
+    {% for chip in outcome_chips %}
+    <li>
+        <a class="gfeed-filter{% if active_outcome == chip.value %} gfeed-filter--on{% endif %}" href="{{ chip.url }}">
+            {{ chip.label }} <span class="gfeed-filter__n">{{ chip.count }}</span>
+        </a>
+    </li>
+    {% endfor %}
+</ul>
+{% endif %}
+
+{% if deliveries %}
+<table class="listing mup-deliveries">
+    <thead>
+        <tr>
+            <th>{% trans "Received" %}</th>
+            <th>{% trans "Sender" %}</th>
+            <th>{% trans "File" %}</th>
+            <th>{% trans "Outcome" %}</th>
+            <th>{% trans "Timeline" %}</th>
+        </tr>
+    </thead>
+    <tbody>
+    {% for d in deliveries %}
+        <tr>
+            <td>{{ d.received_at|date:"Y-m-d H:i" }}</td>
+            <td>{% if d.found_by_sweep %}{% trans "found by sweep" %}{% else %}{{ d.sender_name|default:"—" }}{% endif %}</td>
+            <td><code>{{ d.original_filename }}</code></td>
+            <td data-outcome="{{ d.outcome }}">
+                <span class="pfd-outcome--{{ d.outcome }}">{{ d.outcome_label }}</span>
+                {% if d.reason %}<br><small>{{ d.reason }}</small>{% endif %}
+                {% if d.file_ingestion %}<br><small><a href="{% url 'file_ingestion_detail' d.file_ingestion.pk %}">{% trans "Ingestion" %}: {{ d.file_ingestion.get_status_display }}</a></small>{% endif %}
+            </td>
+            <td><a href="{{ d.timeline_url }}">{% trans "Timeline" %}</a>
+                {% if d.status == "rejected" %}
+                <form method="post" action="{% url 'delivery_retry' feed.pk d.pk %}" class="pfd-retry">{% csrf_token %}
+                    <input type="hidden" name="next" value="{{ retry_next }}">
+                    <button type="submit" class="button button-small button-secondary">{% trans "Retry" %}</button>
+                </form>
+                {% endif %}
+            </td>
+        </tr>
+    {% endfor %}
+    </tbody>
+</table>
+{% if page_obj.paginator.num_pages > 1 %}
+    {% include "wagtailadmin/shared/pagination_nav.html" with items=page_obj %}
+{% endif %}
+{% elif active_outcome %}
+<p class="pfh-empty">{% trans "No deliveries with this outcome." %}</p>
+{% else %}
+<p class="pfh-empty">{% trans "Nothing has been delivered to this feed yet." %}</p>
+{% endif %}
+{% endblock %}

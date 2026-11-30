@@ -1,0 +1,74 @@
+{% extends "wagtailadmin/generic/base.html" %}
+{% load i18n wagtailadmin_tags %}
+
+{% block titletag %}{% trans "Senders" %} — {{ feed.name }}{% endblock %}
+
+{% block extra_css %}
+{{ block.super }}
+{% include "georivaingestion/_push_feed_header_css.html" %}
+<style>
+    .pfs-inline { display: inline; }
+    .pfs-add { margin-top: 1em; display: flex; gap: 1em; align-items: center; }
+    .pfs-add .w-field__input { max-width: 20em; }
+</style>
+{% endblock %}
+
+{% block main_content %}
+{% include "georivaingestion/_push_feed_header.html" %}
+
+<p>{% url 'georiva_push_download' as push_url %}{% blocktrans with url=push_url %}A machine sender uploads with its own credentials. <a href="{{ url }}" download>Download georiva_push.py</a> (Python 3.6+, no dependencies) and run <code>python3 georiva_push.py send FILE --config sender.conf</code> with the block shown when the sender is added.{% endblocktrans %}</p>
+{% if plain_http %}
+<div class="help-block help-warning">{% trans "The sender endpoint is plain HTTP, so credentials travel unencrypted. Put TLS in front of it before using this outside a trusted network." %}</div>
+{% endif %}
+
+{% if issued %}
+<div class="help-block help-info">
+    <p><strong>{% if issued.rotated %}{% blocktrans with label=issued.sender.label %}New secret for {{ label }}{% endblocktrans %}{% else %}{% blocktrans with label=issued.sender.label %}Sender {{ label }} added{% endblocktrans %}{% endif %}</strong></p>
+    <p>{% trans "Copy this now. The secret is not stored and will not be shown again." %}</p>
+    <p>{% trans "Secret:" %} <code>{{ issued.secret }}</code></p>
+    <pre>{{ issued.rclone }}</pre>
+    <p>{% blocktrans with endpoint=issued.endpoint %}The sending machine must reach {{ endpoint }}. On a network of its own, such as an HPC beside this server, that is often a local address rather than the one browsers use.{% endblocktrans %}</p>
+</div>
+{% endif %}
+
+{% if senders %}
+<table class="listing">
+    <thead><tr><th>{% trans "Label" %}</th><th>{% trans "Access key" %}</th><th>{% trans "Added" %}</th><th>{% trans "Sends with" %}</th>{% if can_manage_senders %}<th></th>{% endif %}</tr></thead>
+    <tbody>
+    {% for s in senders %}
+        <tr>
+            <td>{{ s.label }}</td>
+            <td><code>{{ s.access_key }}</code></td>
+            <td>{{ s.created_at|date:"Y-m-d H:i" }}</td>
+            <td>
+                {% if s.last_version %}georiva-push {{ s.last_version }}{% else %}—{% endif %}
+                {% if s.version_outdated %}
+                <div class="help-block help-warning">{% blocktrans with version=served_version %}Outdated: this instance serves {{ version }}. Send the sender's operator a fresh copy of georiva_push.py.{% endblocktrans %}</div>
+                {% endif %}
+            </td>
+            {% if can_manage_senders %}
+            <td>
+                <form method="post" action="{% url 'push_sender_rotate' feed.pk s.pk %}" class="pfs-inline">{% csrf_token %}
+                    <button type="submit" class="button button-small button-secondary">{% trans "Rotate" %}</button>
+                </form>
+                <form method="post" action="{% url 'push_sender_revoke' feed.pk s.pk %}" class="pfs-inline">{% csrf_token %}
+                    <button type="submit" class="button button-small button-secondary no">{% trans "Revoke" %}</button>
+                </form>
+            </td>
+            {% endif %}
+        </tr>
+    {% endfor %}
+    </tbody>
+</table>
+{% else %}
+<p class="pfh-empty">{% trans "No machine senders yet." %}</p>
+{% endif %}
+
+{% if can_manage_senders %}
+<form method="post" action="{% url 'push_sender_add' feed.pk %}" class="pfs-add">
+    {% csrf_token %}
+    <input type="text" name="label" class="w-field__input" maxlength="100" required placeholder="{% trans 'Sender label' %}">
+    <button type="submit" class="button">{% trans "Add sender" %}</button>
+</form>
+{% endif %}
+{% endblock %}

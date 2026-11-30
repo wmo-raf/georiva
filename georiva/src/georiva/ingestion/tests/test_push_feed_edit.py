@@ -179,8 +179,9 @@ class PushFeedEditTests(PushFeedEditBase):
         foreign.refresh_from_db()
         self.assertEqual(foreign.value_max, 1.0)
 
-    def test_the_edit_link_is_on_the_list_and_the_feed_page(self):
-        for url in ("/admin/push-feeds/", f"/admin/push-feeds/{self.feed.pk}/"):
+    def test_the_edit_link_is_on_the_list_and_every_tab(self):
+        base = f"/admin/push-feeds/{self.feed.pk}/"
+        for url in ("/admin/push-feeds/", base, f"{base}upload/", f"{base}senders/"):
             self.assertContains(self.client.get(url), self.url)
 
 

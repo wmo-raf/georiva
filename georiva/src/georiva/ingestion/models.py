@@ -1458,6 +1458,36 @@ class UploadSession(models.Model):
             self._finish(self.Status.COMPLETED)
 
 
+class DeliveryQuerySet(models.QuerySet):
+    def with_outcome(self):
+        """Annotate ``ingestion_status`` (its file's ``FileIngestion``, or None) and ``outcome``.
+
+        The ingestion is matched by key in ``incoming``, so a key delivered again shows the
+        latest ingestion of that key, as the feed page always has.
+        """
+        from georiva.core.storage import BucketType
+
+        ingestion = FileIngestion.objects.filter(bucket=BucketType.INCOMING, file_path=models.OuterRef("file_path"))
+        accepted = Q(status=Delivery.Status.ACCEPTED)
+        return self.annotate(
+            ingestion_status=models.Subquery(ingestion.values("status")[:1]),
+        ).annotate(
+            outcome=models.Case(
+                models.When(status=Delivery.Status.REJECTED, then=models.Value(Delivery.Outcome.REJECTED)),
+                models.When(
+                    accepted & Q(ingestion_status=FileIngestion.Status.FAILED),
+                    then=models.Value(Delivery.Outcome.INGESTION_FAILED),
+                ),
+                models.When(
+                    accepted & Q(ingestion_status=FileIngestion.Status.COMPLETED),
+                    then=models.Value(Delivery.Outcome.INGESTED),
+                ),
+                default=models.Value(Delivery.Outcome.PENDING),
+                output_field=models.CharField(),
+            )
+        )
+
+
 class Delivery(models.Model):
     """One file arriving into a push feed (ADR 0034).
 
@@ -1537,6 +1567,16 @@ class Delivery(models.Model):
         app_label = "georivaingestion"
         ordering = ["-received_at", "-id"]
         verbose_name_plural = "deliveries"
+
+    class Outcome(models.TextChoices):
+        """Where a delivery ended up, its own status and its file's ingestion read together."""
+
+        REJECTED = "rejected", _("Rejected")
+        INGESTION_FAILED = "ingestion_failed", _("Ingestion failed")
+        INGESTED = "ingested", _("Ingested")
+        PENDING = "pending", _("Pending")
+
+    objects = DeliveryQuerySet.as_manager()
 
     def save(self, *args, **kwargs):
         if self._state.adding and self.correlation_id is None:

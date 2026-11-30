@@ -17,7 +17,8 @@ from georiva.organisations.testing import dial_org, make_organisation, org_host
 
 User = get_user_model()
 
-PAGE_URL = "/admin/push-feeds/{}/"
+PAGE_URL = "/admin/push-feeds/{}/upload/"
+DELIVERIES_URL = "/admin/push-feeds/{}/"
 EXTRACT_URL = "/admin/push-feeds/{}/extract-times/"
 SUBMIT_URL = "/admin/push-feeds/{}/submit/"
 
@@ -557,7 +558,7 @@ class UploadSubmitMultiFileTests(TestCase):
         for d in deliveries:
             self.assertEqual(DeliveryReceived.objects.get(delivery=d).correlation_id, d.correlation_id)
 
-        page = self.client.get(PAGE_URL.format(config.pk))
+        page = self.client.get(DELIVERIES_URL.format(config.pk))
         for d in deliveries:
             self.assertContains(page, d.original_filename)
             self.assertContains(page, d.timeline_url())

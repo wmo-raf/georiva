@@ -4,7 +4,7 @@ Push feed Upload Page views.
 The end-to-end path a person takes to submit files into a PushFeed and track
 their ingestion progress:
 
-1. GET  push_feed_page          — render the upload form
+1. GET  push_feed_upload        — render the upload form
 2. POST push_feed_extract_times — pre-fill the time field from a filename
 3. POST push_feed_prepare       — validate, record an UploadSession + Deliveries, and hand the
                                       browser a presigned PUT URL per file
@@ -21,16 +21,12 @@ from datetime import datetime
 import pytz
 from django.http import JsonResponse
 from django.shortcuts import render
-from django.urls import reverse, reverse_lazy
 from django.utils.translation import gettext as _
 
 from georiva.core.storage.filename import build_filename, parse_filename
-from georiva.ingestion import sender_version
 from georiva.organisations.access import get_org_object_or_404
 
 logger = logging.getLogger(__name__)
-
-RECENT_DELIVERIES = 25
 
 #: S3 takes a single PUT up to this size; anything larger needs a multipart upload.
 MAX_SINGLE_PUT_BYTES = 5 * 1024**3
@@ -130,24 +126,6 @@ def _batch_error(config, filenames, variable_ids, times) -> str | None:
     return None
 
 
-def _senders_with_versions(feed):
-    """The feed's machine senders, each with the georiva-push version it last wrote with.
-
-    The version is its latest own write's, so a sender that moved to another client shows
-    none; a person's Retry of its delivery is not its write and is passed over.
-    """
-    from django.db.models import OuterRef, Subquery
-
-    from georiva.ingestion.models import Delivery
-
-    latest = Delivery.objects.filter(push_sender=OuterRef("pk"), sent_by__isnull=True).order_by("-received_at", "-id")
-    senders = list(feed.senders.annotate(last_version=Subquery(latest.values("sender_version")[:1])))
-    for sender in senders:
-        sender.last_version = sender.last_version or ""
-        sender.version_outdated = sender_version.is_outdated(sender.last_version)
-    return senders
-
-
 def upload_endpoint_for(request):
     """Where this page's browser uploads go, judged from the page. None when no browser
     ``PUT`` is involved: a backend with nothing to sign for takes the files in the request."""
@@ -166,19 +144,12 @@ def upload_endpoint_for(request):
     )
 
 
-def push_feed_page(request, pk, issued=None):
-    from georiva.core.storage import BucketType
-    from georiva.ingestion.machine_senders import endpoint_is_plain_http
-    from georiva.ingestion.models import FileIngestion, PushFeed
-    from georiva.ingestion.push_feed_views import can_manage_senders
-    from georiva.ingestion.upload_wizard_views import (
-        _CATALOG_FORMAT_ACCEPT,
-        _CATALOG_FORMAT_LABEL,
-    )
+def push_feed_upload(request, pk):
+    """The Upload tab: a person sends files to the feed from the browser."""
+    from georiva.ingestion.push_feed_tabs import get_feed, tab_context
+    from georiva.ingestion.upload_wizard_views import _CATALOG_FORMAT_ACCEPT
 
-    config = get_org_object_or_404(
-        request, PushFeed.with_last_delivery(PushFeed.objects.select_related("catalog__organisation")), pk=pk
-    )
+    config = get_feed(request, pk)
     variables = config.variables().select_related("collection").order_by("collection__name", "name")
     file_format = config.catalog.file_format
     is_geotiff = file_format == "geotiff"
@@ -193,45 +164,16 @@ def push_feed_page(request, pk, issued=None):
                 seen.add(v.collection_id)
                 affected_collections.append(v.collection)
 
-    deliveries = list(config.deliveries.select_related("sent_by", "push_sender")[:RECENT_DELIVERIES])
-    ingestions = {
-        fi.file_path: fi
-        for fi in FileIngestion.objects.filter(
-            bucket=BucketType.INCOMING, file_path__in=[d.file_path for d in deliveries if d.file_path]
-        )
-    }
-    for delivery in deliveries:
-        delivery.file_ingestion = ingestions.get(delivery.file_path)
-
     return render(
         request,
-        "georivaingestion/push_feed_page.html",
+        "georivaingestion/push_feed_upload.html",
         {
-            # Rendered by the slim header via wagtailadmin/generic/base.html.
-            "breadcrumbs_items": [
-                {"url": reverse_lazy("wagtailadmin_home"), "label": _("Home")},
-                {"url": reverse("push_feed_list"), "label": _("Push feeds")},
-                {"url": None, "label": config.name},
-            ],
-            "header_title": _("Upload files — %s") % config.name,
-            "header_icon": "upload",
-            # 'feed', not 'config': wagtailadmin/admin_base.html assigns
-            # {% wagtail_config as config %}, which shadows a 'config' context var
-            # by the time extra_js renders.
-            "feed": config,
-            "overdue": config.overdue_text(),
-            "senders": _senders_with_versions(config),
-            "served_version": sender_version.served(),
-            "can_manage_senders": can_manage_senders(request.user),
-            "plain_http": endpoint_is_plain_http(),
+            **tab_context(config, "upload"),
             "upload_endpoint": upload_endpoint_for(request),
-            "issued": issued,
-            "deliveries": deliveries,
             "variables": variables,
             "is_geotiff": is_geotiff,
             "affected_collections": affected_collections,
             "accept_extensions": _CATALOG_FORMAT_ACCEPT.get(file_format, ""),
-            "format_label": _CATALOG_FORMAT_LABEL.get(file_format, file_format),
             "time_label": _("Model run time") if config.is_forecast else _("Observation date"),
             "time_required": config.is_forecast or is_geotiff,
         },

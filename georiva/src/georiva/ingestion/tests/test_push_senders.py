@@ -159,7 +159,7 @@ class SenderViewTests(TestCase):
         (secret,) = self.admin.users.values()
         self.assertContains(response, secret)
         self.assertContains(response, "region = us-east-1")
-        page = self.client.get(f"/admin/push-feeds/{self.feed.pk}/")
+        page = self.client.get(f"/admin/push-feeds/{self.feed.pk}/senders/")
         self.assertNotContains(page, secret)
         self.assertContains(page, PushSender.objects.get().access_key)
 
@@ -182,7 +182,7 @@ class SenderViewTests(TestCase):
     def test_user_without_permission_gets_403_and_no_buttons(self):
         sender, _ = machine_senders.add_sender(self.feed, "ops", admin=self.admin)
         self.client.force_login(self.viewer)
-        page = self.client.get(f"/admin/push-feeds/{self.feed.pk}/")
+        page = self.client.get(f"/admin/push-feeds/{self.feed.pk}/senders/")
         self.assertEqual(page.status_code, 200)
         self.assertNotContains(page, "Add sender")
         self.assertNotContains(page, "Rotate")
@@ -212,7 +212,7 @@ class SenderViewTests(TestCase):
     def _sender_row(self, sender):
         from lxml import html
 
-        page = self.client.get(f"/admin/push-feeds/{self.feed.pk}/")
+        page = self.client.get(f"/admin/push-feeds/{self.feed.pk}/senders/")
         (row,) = html.fromstring(page.content).xpath(f'//tr[td/code="{sender.access_key}"]')
         return " ".join(row.text_content().split())
 
@@ -252,9 +252,9 @@ class SenderViewTests(TestCase):
     def test_warning_while_endpoint_is_plain_http(self):
         self.client.force_login(self.manager)
         with override_settings(MINIO_PUBLIC_ENDPOINT_USE_SSL=False):
-            self.assertContains(self.client.get(f"/admin/push-feeds/{self.feed.pk}/"), "plain HTTP")
+            self.assertContains(self.client.get(f"/admin/push-feeds/{self.feed.pk}/senders/"), "plain HTTP")
         with override_settings(MINIO_PUBLIC_ENDPOINT_USE_SSL=True):
-            self.assertNotContains(self.client.get(f"/admin/push-feeds/{self.feed.pk}/"), "plain HTTP")
+            self.assertNotContains(self.client.get(f"/admin/push-feeds/{self.feed.pk}/senders/"), "plain HTTP")
 
 
 @tag("integration")
