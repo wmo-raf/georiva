@@ -601,7 +601,7 @@ class StoreBackedCollectionPageTests(TestCase):
 
     def test_a_store_asset_is_not_a_download_and_names_its_store_and_array(self):
         body = self._item_page(self.store_item)
-        self.assertNotIn("gr-download-btn", body)
+        self.assertNotIn("gr-downloads-btn", body)
         self.assertIn(STORE, body)
         self.assertIn("temperature_2m", body)
         self.assertIn("read from the provider", body)
@@ -623,13 +623,114 @@ class StoreBackedCollectionPageTests(TestCase):
 
         body = self._item_page(self.store_item)
 
-        self.assertIn("Computed from", body)
         self.assertIn("wind_u_10m", body)
         self.assertIn("wind_v_10m", body)
 
+    def _open_the_data(self, item, **params):
+        response = self.client.get(f"{self._collection_url()}items/{item.pk}/", params)
+        self.assertEqual(response.status_code, 200)
+        body = response.content.decode()
+        at = body.index('class="gr-section gr-open-data"')
+        return body[at : body.index("</section>", at)]
+
+    def test_the_store_is_named_once_for_all_its_arrays(self):
+        rain = Variable.objects.create(
+            collection=self.collection,
+            name="Rain",
+            slug="rain",
+            source_unit=self.variable.source_unit,
+            unit=self.variable.unit,
+        )
+        Asset.objects.create(
+            item=self.store_item, variable=rain, href=STORE, format=Asset.Format.ZARR, store_array="rain"
+        )
+        section = self._open_the_data(self.store_item)
+        self.assertEqual(section.count(f'data-copy="{STORE}"'), 1)
+        self.assertIn('data-copy="rain"', section)
+        self.assertIn('data-copy="temperature_2m"', section)
+
+    def test_the_slice_is_given_as_values(self):
+        section = self._open_the_data(self.store_item)
+        self.assertIn("2025-11-16T06:00:00Z", section)
+        self.assertIn("2025-11-16T00:00:00Z", section)
+        self.assertIn("+6h", section)
+
+    def test_an_arrays_selection_is_shown(self):
+        Asset.objects.filter(item=self.store_item).update(store_selection={"statistic": "mean"})
+        section = " ".join(self._open_the_data(self.store_item).split())
+        self.assertRegex(section, r"statistic\s*=\s*mean")
+
+    def test_the_variable_on_the_map_is_marked(self):
+        section = self._open_the_data(self.store_item)
+        self.assertEqual(section.count("gr-open-data-row--on-map"), 1)
+        self.assertIn("on map", section)
+
+    def test_a_row_off_the_map_offers_to_show_it_there(self):
+        rain = Variable.objects.create(
+            collection=self.collection,
+            name="Rain",
+            slug="rain",
+            source_unit=self.variable.source_unit,
+            unit=self.variable.unit,
+        )
+        Asset.objects.create(
+            item=self.store_item, variable=rain, href=STORE, format=Asset.Format.ZARR, store_array="rain"
+        )
+        section = self._open_the_data(self.store_item, variable=self.variable.slug)
+        self.assertIn('data-show-on-map="rain"', section)
+        # The row on the map carries one too, hidden behind its tag: the map
+        # can switch away from it without a reload.
+        self.assertIn(f'data-show-on-map="{self.variable.slug}"', section)
+
+    def test_only_a_variable_the_map_draws_can_be_shown_there(self):
+        from georiva.pages.datasets.open_data import store_cards
+
+        asset = Asset.objects.get(item=self.store_item, variable=self.variable)
+        (drawn,) = store_cards(self.store_item, [asset], "", {self.variable.slug})[0].rows
+        (undrawn,) = store_cards(self.store_item, [asset], "", set())[0].rows
+        self.assertTrue(drawn.drawable)
+        self.assertFalse(undrawn.drawable)
+
+    def test_the_snippet_opens_the_field_on_the_map(self):
+        Asset.objects.filter(item=self.store_item).update(store_selection={"statistic": "mean"})
+        section = self._open_the_data(self.store_item)
+        self.assertIn("Open in Python", section)
+        self.assertIn(f"icechunk.http_storage(&quot;{STORE}&quot;)", section)
+        self.assertIn("ds[&quot;temperature_2m&quot;].sel(statistic=&quot;mean&quot;)", section)
+        self.assertIn("np.datetime64(&quot;2025-11-16T00:00:00&quot;)", section)
+        self.assertIn("field = field.sel(where)", section)
+        self.assertIn("np.timedelta64(6, &quot;h&quot;)", section)
+
+    def _downloads(self, item):
+        body = self._item_page(item)
+        at = body.index('class="gr-section gr-downloads"')
+        return body[at : body.index("</section>", at)]
+
+    def test_a_download_row_names_its_format_size_and_link(self):
+        Asset.objects.filter(item=self.cog_item).update(file_size=4732378)
+        section = self._downloads(self.cog_item)
+        asset = Asset.objects.get(item=self.cog_item)
+        self.assertIn("COG", section)
+        self.assertIn("4.5\xa0MB", section)
+        self.assertIn(f'href="{asset.url}"', section)
+        self.assertIn(f'data-copy="{asset.url}"', section)
+        self.assertIn("gr-open-data-row--on-map", section)
+
+    def test_a_download_offers_python_that_reads_it(self):
+        section = self._downloads(self.cog_item)
+        asset = Asset.objects.get(item=self.cog_item)
+        self.assertIn("Open in Python", section)
+        self.assertIn(f"url = &quot;{asset.url}&quot;", section)
+
+    def test_a_remote_download_names_its_host(self):
+        Asset.objects.filter(item=self.cog_item).update(href="https://upstream.example/data/t2m.tif")
+        section = self._downloads(self.cog_item)
+        self.assertIn("upstream.example", section)
+        self.assertIn("Remote", section)
+
     def test_a_cog_is_still_a_download(self):
         body = self._item_page(self.cog_item)
-        self.assertIn("gr-download-btn", body)
+        self.assertIn("gr-downloads-btn", body)
         self.assertNotIn("read from the provider", body)
 
 
@@ -972,3 +1073,206 @@ class ActiveFiltersTests(ForecastRunsFixture):
     def test_a_collection_without_runs_or_a_date_has_no_line(self):
         Collection.objects.filter(pk=self.collection.pk).update(is_forecast=False)
         self.assertIsNone(self._active_filters())
+
+
+@override_settings(GEORIVA_BASE_DOMAIN="georiva.test", ALLOWED_HOSTS=["*"])
+class ItemMapTimeCardTests(ForecastRunsFixture):
+    """The item map says which time it draws, above the legend, so the map
+    orients without scrolling back to the page header."""
+
+    def _card(self, pk):
+        response = self.client.get(f"{self.index.url}{self.catalog.slug}/{self.collection.slug}/items/{pk}/")
+        self.assertEqual(response.status_code, 200)
+        body = response.content.decode()
+        at = body.index('class="gr-map-time"')
+        return " ".join(body[at : body.index("</dl>", at)].split())
+
+    @staticmethod
+    def _text(card):
+        """The card's rows, without the spans that keep each time on one line."""
+        return re.sub(r"</?span[^>]*>", "", card)
+
+    def test_a_run_item_shows_its_valid_time_run_and_lead(self):
+        card = self._card(self.items[self.R2][2])
+        self.assertIn("Valid</dt> <dd>02 Mar 2026 06:00 UTC</dd>", self._text(card))
+        self.assertIn("Run</dt> <dd>01 Mar 2026 06:00 UTC</dd>", self._text(card))
+        self.assertIn("Lead</dt> <dd>+24h</dd>", card)
+
+    def test_the_run_itself_is_lead_zero(self):
+        self.assertIn("Lead</dt> <dd>+0h</dd>", self._card(self.items[self.R2][0]))
+
+    def test_an_item_without_a_run_shows_its_valid_time_only(self):
+        pk = self.items[self.R1][0]
+        Item.objects.filter(pk=pk).update(reference_time=None)
+        card = self._card(pk)
+        self.assertIn("Valid</dt>", card)
+        self.assertNotIn("Run</dt>", card)
+        self.assertNotIn("Lead</dt>", card)
+
+    def test_a_daily_valid_time_carries_no_hour(self):
+        Collection.objects.filter(pk=self.collection.pk).update(time_resolution="daily")
+        self.assertIn("<dd>02 Mar 2026</dd>", self._text(self._card(self.items[self.R2][2])))
+
+
+class StoreSnippetTests(TestCase):
+    """The "Open in Python" snippet opens the same field GeoRiva reads: the
+    store over HTTP, the feed's confirmed places authorized, the item's slice."""
+
+    def _snippet(self, **kwargs):
+        from georiva.pages.datasets.open_data import python_snippet
+
+        given = {
+            "href": STORE,
+            "pins": {},
+            "allow_http": False,
+            "paths": ("temperature_2m",),
+            "selection": (),
+            "transform": "",
+            "valid": datetime(2025, 11, 16, 6, tzinfo=UTC),
+            "run": datetime(2025, 11, 16, tzinfo=UTC),
+        }
+        given.update(kwargs)
+        return python_snippet(**given)
+
+    def test_without_places_the_store_is_opened_as_it_is(self):
+        snippet = self._snippet()
+        self.assertIn(f'storage = icechunk.http_storage("{STORE}")', snippet)
+        self.assertIn("repo = icechunk.Repository.open(storage)", snippet)
+        self.assertNotIn("VirtualChunkContainer", snippet)
+
+    def test_each_confirmed_place_is_authorized_anonymously(self):
+        snippet = self._snippet(pins={"s3://bucket/": "us-west-2", "gs://other/": "", "https://host/folder/": ""})
+        self.assertIn(
+            'icechunk.VirtualChunkContainer("s3://bucket/", icechunk.s3_store(region="us-west-2", anonymous=True))',
+            snippet,
+        )
+        self.assertIn('"s3://bucket/": icechunk.s3_anonymous_credentials(),', snippet)
+        self.assertIn('icechunk.VirtualChunkContainer("gs://other/", icechunk.gcs_store())', snippet)
+        self.assertIn('"gs://other/": icechunk.gcs_credentials(anonymous=True),', snippet)
+        self.assertIn('icechunk.VirtualChunkContainer("https://host/folder/", icechunk.http_store())', snippet)
+        self.assertIn("authorize_virtual_chunk_access=credentials", snippet)
+
+    def test_a_trailing_slash_is_dropped_as_the_reader_drops_it(self):
+        self.assertIn(f'icechunk.http_storage("{STORE}")', self._snippet(href=STORE + "/"))
+
+    def test_a_plain_http_store_is_allowed_when_the_feed_allows_it(self):
+        snippet = self._snippet(href="http://data.example/s.icechunk", allow_http=True)
+        self.assertIn('icechunk.http_storage("http://data.example/s.icechunk", opts={"allow_http": "true"})', snippet)
+
+    def test_a_run_is_selected_by_its_reference_time_and_lead(self):
+        snippet = self._snippet()
+        self.assertIn('run = next(d for d in field.dims if field[d].dtype.kind == "M")', snippet)
+        self.assertIn('where = {run: np.datetime64("2025-11-16T00:00:00"), lead: np.timedelta64(6, "h")}', snippet)
+        self.assertIn("field = field.sel(where)", snippet)
+
+    def test_a_lead_of_part_hours_is_in_seconds(self):
+        snippet = self._snippet(valid=datetime(2025, 11, 16, 0, 30, tzinfo=UTC))
+        self.assertIn('np.timedelta64(1800, "s")', snippet)
+
+    def test_a_store_without_runs_is_selected_by_valid_time(self):
+        snippet = self._snippet(run=None)
+        self.assertIn('where = {time: np.datetime64("2025-11-16T06:00:00")}', snippet)
+        self.assertNotIn("lead", snippet)
+
+    def test_a_selection_is_applied_by_value(self):
+        snippet = self._snippet(selection=(("statistic", "mean"), ("member", 3)))
+        self.assertIn('field = ds["temperature_2m"].sel(statistic="mean", member=3)', snippet)
+
+    def test_an_array_in_a_group_is_opened_from_its_group(self):
+        snippet = self._snippet(paths=("surface/temperature_2m",))
+        self.assertIn('group="surface"', snippet)
+        self.assertIn('ds["temperature_2m"]', snippet)
+
+    def test_a_vector_is_computed_from_u_and_v(self):
+        speed = self._snippet(paths=("wind_u_10m", "wind_v_10m"), transform="vector_magnitude")
+        self.assertIn('u = ds["wind_u_10m"]', speed)
+        self.assertIn('v = ds["wind_v_10m"]', speed)
+        self.assertIn("u, v = u.sel(where), v.sel(where)", speed)
+        self.assertIn("field = np.hypot(u, v)", speed)
+        direction = self._snippet(paths=("wind_u_10m", "wind_v_10m"), transform="vector_direction")
+        self.assertIn("field = np.mod(np.degrees(np.arctan2(u, v)) + 180, 360)", direction)
+
+    def test_the_snippet_is_python(self):
+        import ast
+
+        for kwargs in (
+            {},
+            {"run": None},
+            {"paths": ("wind_u_10m", "wind_v_10m"), "transform": "vector_magnitude"},
+            {"pins": {"s3://bucket/": "us-west-2"}},
+        ):
+            ast.parse(self._snippet(**kwargs))
+
+
+@override_settings(GEORIVA_BASE_DOMAIN="georiva.test", ALLOWED_HOSTS=["*"])
+class ItemMetadataTableTests(ForecastRunsFixture):
+    """The item's metadata as a table: its times as copyable values, its space,
+    its id and when it was last written, and its STAC JSON last."""
+
+    def _table(self, pk):
+        response = self.client.get(f"{self.index.url}{self.catalog.slug}/{self.collection.slug}/items/{pk}/")
+        self.assertEqual(response.status_code, 200)
+        body = response.content.decode()
+        at = body.index('class="gr-meta-table"')
+        table = body[at : body.index("</table>", at)]
+        rows = re.findall(r"<th[^>]*>(.*?)</th>\s*<td[^>]*>(.*?)</td>", table, re.S)
+        return [(re.sub(r"<[^>]+>", "", k).strip(), " ".join(re.sub(r"<[^>]+>", " ", v).split())) for k, v in rows]
+
+    def test_the_rows_in_order(self):
+        pk = self.items[self.R2][2]
+        Item.objects.filter(pk=pk).update(bounds=[20.0, -12.0, 52.0, 23.0], width=360, height=180)
+        rows = dict(self._table(pk))
+        self.assertEqual(
+            [k for k, _ in self._table(pk)],
+            ["Valid time", "Run", "Lead", "Bounding box", "CRS", "Dimensions", "Item ID", "Updated", "STAC Item"],
+        )
+        self.assertEqual(rows["Valid time"], "2026-03-02T06:00:00Z")
+        self.assertEqual(rows["Run"], "2026-03-01T06:00:00Z")
+        self.assertEqual(rows["Lead"], "+24h")
+        self.assertIn("W 20.0000 S -12.0000 E 52.0000 N 23.0000", rows["Bounding box"])
+        self.assertEqual(rows["Item ID"], str(pk))
+        self.assertRegex(rows["Updated"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+
+    def test_the_bounding_box_copies_in_stac_order(self):
+        pk = self.items[self.R2][0]
+        Item.objects.filter(pk=pk).update(bounds=[20.0, -12.0, 52.0, 23.0])
+        response = self.client.get(f"{self.index.url}{self.catalog.slug}/{self.collection.slug}/items/{pk}/")
+        self.assertContains(response, 'data-copy="20.0,-12.0,52.0,23.0"')
+
+    def test_an_item_without_a_run_has_no_run_rows(self):
+        pk = self.items[self.R1][0]
+        Item.objects.filter(pk=pk).update(reference_time=None)
+        keys = [k for k, _ in self._table(pk)]
+        self.assertNotIn("Run", keys)
+        self.assertNotIn("Lead", keys)
+        self.assertNotIn("Bounding box", keys)
+
+
+class DownloadSnippetTests(TestCase):
+    """The download snippet reads the file over HTTP and gives values in the
+    page's unit: the bytes hold the source unit (ADR 0046 §18)."""
+
+    def _snippet(self, **kwargs):
+        from georiva.pages.datasets.open_data import download_snippet
+
+        given = {"url": "https://files.example/t2m.tif", "scale": 1.0, "offset": 0.0, "source": "K", "unit": "K"}
+        given.update(kwargs)
+        return download_snippet(**given)
+
+    def test_the_file_is_read_with_nodata_masked(self):
+        snippet = self._snippet()
+        self.assertIn('url = "https://files.example/t2m.tif"', snippet)
+        self.assertIn("with rasterio.open(url) as src:", snippet)
+        self.assertIn("field = src.read(1, masked=True)", snippet)
+
+    def test_no_conversion_no_line(self):
+        self.assertNotIn("field = field *", self._snippet())
+
+    def test_a_conversion_is_applied_into_the_unit_shown(self):
+        snippet = self._snippet(offset=-273.15, unit="°C")
+        self.assertIn("field = field * 1.0 + -273.15  # K → °C, the unit shown here", snippet)
+
+    def test_the_snippet_is_python(self):
+        import ast
+
+        ast.parse(self._snippet(scale=1000.0, unit="mm", source="m"))

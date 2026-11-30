@@ -189,6 +189,26 @@
                         </div>
                     {% endif %}
 
+                    {# The time drawn, top right: orient without scrolling to the header #}
+                    <dl class="gr-map-time">
+                        <div class="gr-map-time-row">
+                            <dt>{% trans "Valid" %}</dt>
+                            {% with valid=item|item_display_time:collection.time_resolution %}
+                                <dd><span class="gr-map-time-at">{{ valid }}{% if ":" in valid %} UTC{% endif %}</span></dd>
+                            {% endwith %}
+                        </div>
+                        {% if item.reference_time %}
+                            <div class="gr-map-time-row">
+                                <dt>{% trans "Run" %}</dt>
+                                <dd><span class="gr-map-time-at">{{ item.reference_time|date:"d M Y H:i" }} UTC</span></dd>
+                            </div>
+                            <div class="gr-map-time-row">
+                                <dt>{% trans "Lead" %}</dt>
+                                <dd>+{{ item.horizon_hours|default:0|floatformat:0 }}h</dd>
+                            </div>
+                        {% endif %}
+                    </dl>
+
                     {# Legend #}
                     <div class="gr-map-legend" id="grLegend" style="display:none">
                         <div class="gr-map-legend-header" id="grLegendHeader">
@@ -317,160 +337,267 @@
         <div class="gr-container">
 
             <div class="gr-section-header">
-                <h2 class="gr-section-title">Metadata</h2>
+                <h2 class="gr-section-title">{% trans "Metadata" %}</h2>
             </div>
 
-            <dl class="gr-catalog-meta-grid">
-
+            <table class="gr-meta-table">
+                <tbody>
+                <tr>
+                    <th scope="row"><i class="bi bi-calendar3"></i> {% trans "Valid time" %}</th>
+                    <td class="gr-mono">{{ item_times.valid }}</td>
+                </tr>
+                {% if item_times.run %}
+                    <tr>
+                        <th scope="row"><i class="bi bi-arrow-repeat"></i> {% trans "Run" %}</th>
+                        <td class="gr-mono">{{ item_times.run }}</td>
+                    </tr>
+                    <tr>
+                        <th scope="row"><i class="bi bi-clock"></i> {% trans "Lead" %}</th>
+                        <td class="gr-mono">{{ item_times.lead }}</td>
+                    </tr>
+                {% endif %}
                 {% if item.bounds %}
-                    <div class="gr-catalog-meta-item">
-                        <dt><i class="bi bi-bounding-box"></i> Bounding Box</dt>
-                        <dd class="gr-mono" style="font-size:0.8rem">
-                            W {{ item.bounds.0|floatformat:4 }}
-                            S {{ item.bounds.1|floatformat:4 }}
-                            E {{ item.bounds.2|floatformat:4 }}
-                            N {{ item.bounds.3|floatformat:4 }}
-                        </dd>
-                    </div>
+                    <tr>
+                        <th scope="row"><i class="bi bi-bounding-box"></i> {% trans "Bounding box" %}</th>
+                        <td class="gr-mono">
+                            <span class="gr-meta-value">
+                                W {{ item.bounds.0|floatformat:4 }}
+                                S {{ item.bounds.1|floatformat:4 }}
+                                E {{ item.bounds.2|floatformat:4 }}
+                                N {{ item.bounds.3|floatformat:4 }}
+                            </span>
+                            {# STAC bbox order: west, south, east, north #}
+                            <button type="button" class="gr-open-data-copy"
+                                    data-copy="{{ item.bounds.0 }},{{ item.bounds.1 }},{{ item.bounds.2 }},{{ item.bounds.3 }}"
+                                    aria-label="{% trans "Copy bounding box" %}" title="{% trans "Copy west,south,east,north" %}">
+                                <i class="bi bi-clipboard"></i>
+                            </button>
+                        </td>
+                    </tr>
                 {% endif %}
-
-                <div class="gr-catalog-meta-item">
-                    <dt><i class="bi bi-globe"></i> CRS</dt>
-                    <dd>{{ item.crs }}</dd>
-                </div>
-
+                <tr>
+                    <th scope="row"><i class="bi bi-globe"></i> {% trans "CRS" %}</th>
+                    <td class="gr-mono">{{ item.crs }}</td>
+                </tr>
                 {% if item.width and item.height %}
-                    <div class="gr-catalog-meta-item">
-                        <dt><i class="bi bi-grid-3x3"></i> Dimensions</dt>
-                        <dd class="gr-mono">{{ item.width }} × {{ item.height }} px</dd>
-                    </div>
+                    <tr>
+                        <th scope="row"><i class="bi bi-grid-3x3"></i> {% trans "Dimensions" %}</th>
+                        <td class="gr-mono">{{ item.width }} × {{ item.height }} px</td>
+                    </tr>
                 {% endif %}
-
                 {% if item.resolution_x and item.resolution_y %}
-                    <div class="gr-catalog-meta-item">
-                        <dt><i class="bi bi-arrows-angle-expand"></i> Resolution</dt>
-                        <dd class="gr-mono">
-                            {{ item.resolution_x|floatformat:4 }} × {{ item.resolution_y|floatformat:4 }}
-                        </dd>
-                    </div>
+                    <tr>
+                        <th scope="row"><i class="bi bi-arrows-angle-expand"></i> {% trans "Resolution" %}</th>
+                        <td class="gr-mono">{{ item.resolution_x|floatformat:4 }} × {{ item.resolution_y|floatformat:4 }}</td>
+                    </tr>
                 {% endif %}
-
-                <div class="gr-catalog-meta-item">
-                    <dt><i class="bi bi-code-slash"></i> STAC Item</dt>
-                    <dd>
+                <tr>
+                    <th scope="row"><i class="bi bi-hash"></i> {% trans "Item ID" %}</th>
+                    <td class="gr-mono">{{ item.pk }}</td>
+                </tr>
+                {% if item_updated %}
+                    <tr>
+                        <th scope="row"><i class="bi bi-pencil"></i> {% trans "Updated" %}</th>
+                        <td class="gr-mono">{{ item_updated }}</td>
+                    </tr>
+                {% endif %}
+                <tr>
+                    <th scope="row"><i class="bi bi-code-slash"></i> {% trans "STAC Item" %}</th>
+                    <td>
                         <a href="/api/stac/collections/{{ catalog_slug }}/{{ collection_slug }}/items/{{ item.pk }}/"
                            target="_blank" rel="noopener" class="gr-link">
-                            View JSON <i class="bi bi-box-arrow-up-right"></i>
+                            {% trans "View JSON" %} <i class="bi bi-box-arrow-up-right"></i>
                         </a>
-                    </dd>
-                </div>
-
-            </dl>
+                    </td>
+                </tr>
+                </tbody>
+            </table>
 
         </div>
     </section>
 
-    {# ── Downloads ── #}
-    {% if ungrouped_downloads or download_groups %}
-        <section class="gr-section">
+    {# ── Downloads — COG and GeoTIFF files, read in place or downloaded ── #}
+    {% if all_downloads %}
+        <section class="gr-section gr-downloads">
             <div class="gr-container">
 
                 <div class="gr-section-header">
                     <h2 class="gr-section-title">{% trans "Downloads" %}</h2>
                 </div>
 
-                {# Ungrouped (surface) variables — flat list before any tabs #}
-                {% if ungrouped_downloads %}
-                    <div class="gr-download-assets">
-                        {% for asset in ungrouped_downloads %}
-                            <a href="{{ asset.url }}" class="gr-download-btn"
-                               download target="_blank" rel="noopener">
-                                <i class="bi bi-download"></i>
-                                {{ asset.variable.name }}
-                                <span class="gr-download-format gr-mono">{{ asset.get_format_display }}</span>
-                                {% if asset.file_size %}
-                                    <span class="gr-download-size gr-mono">{{ asset.file_size|filesizeformat }}</span>
-                                {% endif %}
-                            </a>
-                        {% endfor %}
-                    </div>
-                {% endif %}
+                <div class="gr-open-data-card gr-follows-map">
 
-                {# Level groups — one tab per level (e.g. 850 hPa, 500 hPa) #}
-                {% if download_groups %}
-                    <div class="gr-download-tabs {% if ungrouped_downloads %}gr-download-tabs--has-flat{% endif %}">
-                        <div class="gr-download-tab-list" role="tablist">
-                            {% for group in download_groups %}
-                                <button type="button"
-                                        class="gr-download-tab-btn {% if group.is_active %}is-active{% endif %}"
-                                        role="tab"
-                                        data-tab="dl-group-{{ forloop.counter }}">
-                                    {{ group.label }}
-                                </button>
-                            {% endfor %}
+                    {# Ungrouped (surface) variables first #}
+                    {% if ungrouped_downloads %}
+                        {% include "datasets/includes/download_table.html" with rows=ungrouped_downloads %}
+                    {% endif %}
+
+                    {# Level groups — one tab per level (e.g. 850 hPa, 500 hPa) #}
+                    {% if download_groups %}
+                        <div class="gr-download-tabs {% if ungrouped_downloads %}gr-download-tabs--has-flat{% endif %}">
+                            <div class="gr-download-tab-list" role="tablist">
+                                {% for group in download_groups %}
+                                    <button type="button"
+                                            class="gr-download-tab-btn {% if group.is_active %}is-active{% endif %}"
+                                            role="tab"
+                                            data-tab="dl-group-{{ forloop.counter }}">
+                                        {{ group.label }}
+                                    </button>
+                                {% endfor %}
+                            </div>
+                            <div class="gr-download-tab-panels">
+                                {% for group in download_groups %}
+                                    <div class="gr-download-tab-panel {% if group.is_active %}is-active{% endif %}"
+                                         id="dl-group-{{ forloop.counter }}"
+                                         role="tabpanel">
+                                        {% include "datasets/includes/download_table.html" with rows=group.rows %}
+                                    </div>
+                                {% endfor %}
+                            </div>
                         </div>
-                        <div class="gr-download-tab-panels">
-                            {% for group in download_groups %}
-                                <div class="gr-download-tab-panel {% if group.is_active %}is-active{% endif %}"
-                                     id="dl-group-{{ forloop.counter }}"
-                                     role="tabpanel">
-                                    {% for asset in group.assets %}
-                                        <a href="{{ asset.url }}" class="gr-download-btn"
-                                           download target="_blank" rel="noopener">
-                                            <i class="bi bi-download"></i>
-                                            {{ asset.variable.name }}
-                                            <span class="gr-download-format gr-mono">{{ asset.get_format_display }}</span>
-                                            {% if asset.file_size %}
-                                                <span class="gr-download-size gr-mono">{{ asset.file_size|filesizeformat }}</span>
-                                            {% endif %}
-                                        </a>
-                                    {% endfor %}
+                    {% endif %}
+
+                    <details class="gr-open-data-python">
+                        <summary>
+                            <i class="bi bi-filetype-py" aria-hidden="true"></i> {% trans "Open in Python" %}
+                            <i class="bi bi-chevron-down gr-open-data-chevron" aria-hidden="true"></i>
+                        </summary>
+                        <p class="gr-open-data-install"><code class="gr-mono">pip install rasterio</code></p>
+                        {% for row in all_downloads %}
+                            <div class="gr-open-data-snippet" data-variable="{{ row.slug }}"
+                                 {% if row != shown_download %}hidden{% endif %}>
+                                <div class="gr-open-data-snippet-head">
+                                    <span>{{ row.name }} · {{ row.format }}</span>
+                                    <button type="button" class="gr-open-data-copy" data-copy="{{ row.snippet }}"
+                                            aria-label="{% trans "Copy code" %}" title="{% trans "Copy" %}">
+                                        <i class="bi bi-clipboard"></i>
+                                    </button>
                                 </div>
-                            {% endfor %}
-                        </div>
-                    </div>
-                {% endif %}
+                                <pre class="gr-open-data-pre"><code>{{ row.snippet }}</code></pre>
+                            </div>
+                        {% endfor %}
+                    </details>
+
+                </div>
 
             </div>
         </section>
     {% endif %}
 
-    {# ── Store assets — read from the provider's store, not downloaded (ADR 0044 §3) ── #}
-    {% if store_assets %}
-        <section class="gr-section">
+    {# ── Open the data — a Store asset is read from the provider's store, not downloaded (ADR 0044 §3) ── #}
+    {% if open_data %}
+        <section class="gr-section gr-open-data">
             <div class="gr-container">
 
                 <div class="gr-section-header">
                     <h2 class="gr-section-title">{% trans "Open the data" %}</h2>
                 </div>
 
-                <p class="gr-catalog-header-desc">
+                <p class="gr-open-data-intro">
                     {% blocktrans trimmed %}
-                        This data is read from the provider's store, not kept here. Open the store and select the
-                        array below at this item's valid time and forecast reference time.
+                        This data is read from the provider's store, not kept here. Open the store and read each
+                        array at this slice.
                     {% endblocktrans %}
                 </p>
 
-                <dl class="gr-catalog-meta-grid gr-store-assets">
-                    {% for asset in store_assets %}
-                        <div class="gr-catalog-meta-item">
-                            <dt>{{ asset.variable.name }}</dt>
-                            <dd>
-                                <div>{% trans "Store" %}: <span class="gr-mono">{{ asset.href }}</span></div>
-                                {% if asset.store_array %}
-                                    <div>{% trans "Array" %}: <span class="gr-mono">{{ asset.store_array }}</span></div>
-                                {% else %}
-                                    {# A vector names no array of its own: it is computed from two (ADR 0048). #}
-                                    {% with parts=asset.store_vector %}
-                                        {% if parts %}
-                                            <div>{% trans "Computed from" %}: <span class="gr-mono">{{ parts.u }}</span>, <span class="gr-mono">{{ parts.v }}</span></div>
-                                        {% endif %}
-                                    {% endwith %}
+                {% for card in open_data %}
+                    <div class="gr-open-data-card gr-follows-map">
+
+                        <div class="gr-open-data-store">
+                            <div class="gr-open-data-store-head">
+                                <span class="gr-open-data-badge">Icechunk</span>
+                                <span class="gr-open-data-host">{{ card.host }}</span>
+                            </div>
+                            <div class="gr-open-data-field">
+                                <code class="gr-mono">{{ card.href }}</code>
+                                <button type="button" class="gr-open-data-copy" data-copy="{{ card.href }}"
+                                        aria-label="{% trans "Copy store address" %}" title="{% trans "Copy" %}">
+                                    <i class="bi bi-clipboard"></i>
+                                </button>
+                            </div>
+                            <dl class="gr-open-data-slice">
+                                <div><dt>{% trans "Valid" %}</dt><dd class="gr-mono">{{ card.valid }}</dd></div>
+                                {% if card.run %}
+                                    <div><dt>{% trans "Run" %}</dt><dd class="gr-mono">{{ card.run }}</dd></div>
+                                    <div><dt>{% trans "Lead" %}</dt><dd class="gr-mono">{{ card.lead }}</dd></div>
                                 {% endif %}
-                            </dd>
+                            </dl>
                         </div>
-                    {% endfor %}
-                </dl>
+
+                        <table class="gr-open-data-table">
+                            <thead>
+                            <tr>
+                                <th scope="col">{% trans "Variable" %}</th>
+                                <th scope="col">{% trans "Array" %}</th>
+                                <th scope="col">{% trans "Selection" %}</th>
+                            </tr>
+                            </thead>
+                            <tbody>
+                            {% for row in card.rows %}
+                                <tr class="gr-open-data-row{% if row.on_map %} gr-open-data-row--on-map{% endif %}"
+                                    data-variable="{{ row.slug }}">
+                                    <td data-label="{% trans "Variable" %}">
+                                        <span class="gr-open-data-dot" aria-hidden="true"></span>
+                                        <span class="gr-open-data-name">{{ row.name }}</span>
+                                        {% if row.units %}<small class="gr-mono gr-open-data-units">{{ row.units }}</small>{% endif %}
+                                        <span class="gr-open-data-on-map">{% trans "on map" %}</span>
+                                        {% if row.drawable %}
+                                            <button type="button" class="gr-open-data-show" data-show-on-map="{{ row.slug }}">
+                                                <i class="bi bi-map" aria-hidden="true"></i> {% trans "Show on map" %}
+                                            </button>
+                                        {% endif %}
+                                    </td>
+                                    <td data-label="{% trans "Array" %}">
+                                        {% if row.vector %}
+                                            {# A vector names no array of its own: it is computed from two (ADR 0048). #}
+                                            <span class="gr-open-data-from">{% trans "from" %}</span>
+                                            <code class="gr-mono">{{ row.vector.0 }}</code>,
+                                            <code class="gr-mono">{{ row.vector.1 }}</code>
+                                        {% else %}
+                                            <span class="gr-open-data-field gr-open-data-field--inline">
+                                                <code class="gr-mono">{{ row.array }}</code>
+                                                <button type="button" class="gr-open-data-copy" data-copy="{{ row.array }}"
+                                                        aria-label="{% trans "Copy array path" %}" title="{% trans "Copy" %}">
+                                                    <i class="bi bi-clipboard"></i>
+                                                </button>
+                                            </span>
+                                        {% endif %}
+                                    </td>
+                                    <td data-label="{% trans "Selection" %}">
+                                        {% for axis, value in row.selection %}
+                                            <span class="gr-open-data-pill gr-mono">{{ axis }} = {{ value }}</span>
+                                        {% empty %}
+                                            <span class="gr-open-data-none">—</span>
+                                        {% endfor %}
+                                    </td>
+                                </tr>
+                            {% endfor %}
+                            </tbody>
+                        </table>
+
+                        <details class="gr-open-data-python">
+                            <summary>
+                                <i class="bi bi-filetype-py" aria-hidden="true"></i> {% trans "Open in Python" %}
+                                <i class="bi bi-chevron-down gr-open-data-chevron" aria-hidden="true"></i>
+                            </summary>
+                            <p class="gr-open-data-install"><code class="gr-mono">pip install icechunk xarray zarr</code></p>
+                            {% for row in card.rows %}
+                                <div class="gr-open-data-snippet" data-variable="{{ row.slug }}"
+                                     {% if row != card.shown %}hidden{% endif %}>
+                                    <div class="gr-open-data-snippet-head">
+                                        <span>{{ row.name }}</span>
+                                        <button type="button" class="gr-open-data-copy" data-copy="{{ row.snippet }}"
+                                                aria-label="{% trans "Copy code" %}" title="{% trans "Copy" %}">
+                                            <i class="bi bi-clipboard"></i>
+                                        </button>
+                                    </div>
+                                    <pre class="gr-open-data-pre"><code>{{ row.snippet }}</code></pre>
+                                </div>
+                            {% endfor %}
+                        </details>
+
+                    </div>
+                {% endfor %}
 
             </div>
         </section>
@@ -510,6 +637,50 @@
             {% endcomment %}
             "boundaryLevelsByVariable": {{ boundary_levels_by_variable|to_json|default:'{}'|safe }}
         }
+    </script>
+
+    <script>
+        // Copy buttons, Show on map, and the tables that follow the map's variable.
+        document.addEventListener('DOMContentLoaded', function () {
+            // Copy buttons: the metadata table's, the downloads' and Open the data's.
+            document.addEventListener('click', function (event) {
+                const btn = event.target.closest('.gr-meta-table [data-copy], .gr-follows-map [data-copy]');
+                if (!btn) return;
+                navigator.clipboard.writeText(btn.dataset.copy).then(function () {
+                    const icon = btn.querySelector('i');
+                    const was = icon.className;
+                    icon.className = 'bi bi-check2';
+                    setTimeout(function () { icon.className = was; }, 1500);
+                });
+            });
+
+            // Show on map: what clicking the variable in the map panel does, then the map in view.
+            document.addEventListener('click', function (event) {
+                const btn = event.target.closest('[data-show-on-map]');
+                if (!btn) return;
+                const slug = btn.dataset.showOnMap;
+                const mapBtn = [...document.querySelectorAll('.gr-map-var-btn')]
+                    .find(function (b) { return b.dataset.variableSlug === slug; });
+                if (!mapBtn) return;
+                mapBtn.click();
+                document.getElementById('grMapCanvas').scrollIntoView({behavior: 'smooth', block: 'center'});
+            });
+
+            // Each table that follows the map: its on-map row, and the snippet shown.
+            document.addEventListener('gr:variable-change', function (event) {
+                const slug = event.detail.slug;
+                document.querySelectorAll('.gr-follows-map').forEach(function (card) {
+                    const rows = card.querySelectorAll('.gr-open-data-row');
+                    if (![...rows].some(function (row) { return row.dataset.variable === slug; })) return;
+                    rows.forEach(function (row) {
+                        row.classList.toggle('gr-open-data-row--on-map', row.dataset.variable === slug);
+                    });
+                    card.querySelectorAll('.gr-open-data-snippet').forEach(function (snippet) {
+                        snippet.hidden = snippet.dataset.variable !== slug;
+                    });
+                });
+            });
+        });
     </script>
 
     <script src="{% static 'js/vendor/echarts.min.js' %}"></script>

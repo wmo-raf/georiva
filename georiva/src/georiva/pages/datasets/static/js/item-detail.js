@@ -567,6 +567,7 @@ class ItemDetailMap {
                 document.querySelectorAll('.gr-map-var-btn').forEach(b => b.classList.remove('gr-map-var-btn--active'));
                 btn.classList.add('gr-map-var-btn--active');
                 this.currentVarSlug = slug;
+                document.dispatchEvent(new CustomEvent('gr:variable-change', {detail: {slug}}));
 
                 const url = new URL(window.location.href);
                 url.searchParams.set('variable', slug);

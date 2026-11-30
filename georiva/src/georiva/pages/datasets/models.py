@@ -29,6 +29,7 @@ from georiva.organisations.access import (
 )
 from georiva.organisations.lookups import PAGE_TREE
 from georiva.pages.datasets.connect import connect_context
+from georiva.pages.datasets.open_data import download_rows, iso_utc, slice_values, store_cards
 from georiva.pages.datasets.runs import listed_run
 
 ITEMS_PER_PAGE = 24
@@ -408,7 +409,7 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
                 ],
                 variable__is_active=True,
             )
-            .select_related("variable")
+            .select_related("variable__unit", "variable__source_unit")
             .order_by(*Variable.display_order(through="variable__"), "format")
         )
 
@@ -416,7 +417,7 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
         # store address and the array, as STAC exposes them (ADR 0044 §3).
         store_assets = (
             item.assets.filter(store_q(), variable__is_active=True)
-            .select_related("variable")
+            .select_related("variable__unit")
             .order_by(*Variable.display_order(through="variable__"))
         )
 
@@ -434,6 +435,12 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
         # Initial state is rendered truthfully for the active variable so the
         # control never flashes in before JS can hide it.
         boundary_levels_active = boundary_levels_by_variable.get(active_var_slug, [])
+
+        # Open the data: each store once, the slice, its arrays and a snippet.
+        open_data = store_cards(item, store_assets, active_var_slug, set(map_slugs))
+        # Metadata: the item's times as copyable values, and when it was last written.
+        item_times = slice_values(item)
+        item_updated = iso_utc(item.modified) if item.modified else ""
 
         # Previous / next item by time
         prev_item = (
@@ -467,6 +474,12 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
 
         # Group downloadable assets by vertical level for the downloads section
         ungrouped_downloads, download_groups = _group_assets_by_level(downloadable_assets)
+        # As rows: format, size, link, and Python that reads each in the page's unit.
+        ungrouped_downloads = download_rows(ungrouped_downloads, active_var_slug, set(map_slugs))
+        for group in download_groups:
+            group["rows"] = download_rows(group["assets"], active_var_slug, set(map_slugs))
+        all_downloads = ungrouped_downloads + [row for group in download_groups for row in group["rows"]]
+        shown_download = next((row for row in all_downloads if row.on_map), all_downloads[0] if all_downloads else None)
         active_dl_marked = False
         for group in download_groups:
             group["is_active"] = active_var_slug in {a.variable.slug for a in group["assets"]}
@@ -491,7 +504,11 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
                 "map_layers": map_layers,
                 "ungrouped_downloads": ungrouped_downloads,
                 "download_groups": download_groups,
-                "store_assets": store_assets,
+                "all_downloads": all_downloads,
+                "shown_download": shown_download,
+                "open_data": open_data,
+                "item_times": item_times,
+                "item_updated": item_updated,
                 "prev_item": prev_item,
                 "next_item": next_item,
                 "collection_url": f"{self.url}{catalog.slug}/{collection.slug}/",
