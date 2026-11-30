@@ -15,6 +15,7 @@ that only shows up under load:
 """
 
 import logging
+import traceback
 from contextlib import contextmanager
 from dataclasses import dataclass
 from uuid import uuid4
@@ -111,7 +112,9 @@ def build_attempt(log_model, target, kind=None):
     Yields a dict the build fills in as it goes, so an attempt that dies
     half-way still reports what it had established — how it classified the work,
     how much it had written — rather than an exception and nothing else. The
-    keys are the log model's columns. The exception propagates: marking the
+    keys are the log model's columns. WARNING and ERROR records logged in the
+    build's context are kept on the row, and a failure keeps its traceback
+    (ADR 0055 §5). The exception propagates: marking the
     record FAILED is the caller's, because only it knows which record and what
     to say.
 
@@ -124,6 +127,8 @@ def build_attempt(log_model, target, kind=None):
     """
     from georiva.events.context import current_context
 
+    from .capture import capture_lines
+
     context = current_context()
     attempt = log_model.open(
         target,
@@ -131,10 +136,23 @@ def build_attempt(log_model, target, kind=None):
         correlation_id=context.correlation_id if context else None,
     )
     facts: dict = {}
-    try:
-        yield facts
-    except Exception as exc:
-        attempt.complete(log_model.Outcome.FAILURE, error=str(exc), **facts)
-        raise
-    else:
-        attempt.complete(log_model.Outcome.SUCCESS, **facts)
+    with capture_lines(log_model.MAX_LOG_LINES) as captured:
+        try:
+            yield facts
+        except Exception as exc:
+            attempt.complete(
+                log_model.Outcome.FAILURE,
+                error=str(exc),
+                traceback=traceback.format_exc(),
+                log_lines=captured.lines,
+                log_lines_dropped=captured.dropped,
+                **facts,
+            )
+            raise
+        else:
+            attempt.complete(
+                log_model.Outcome.SUCCESS,
+                log_lines=captured.lines,
+                log_lines_dropped=captured.dropped,
+                **facts,
+            )

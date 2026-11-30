@@ -1056,7 +1056,8 @@ COGs, a publication over a collection's run. Six states (`pending → building �
 token that travels with the task so a copy whose claim was recycled stands down, lock expiry as the only crash
 recovery, an input fingerprint that skips an unchanged build, and a durable per-attempt log with retention. An
 attempt is recorded from its start — a `running` row, completed in place — and is linked to its chain by the
-Correlation it ran in (ADR 0055). Lives in
+Correlation it ran in (ADR 0055). It keeps the warnings and errors logged in its context (capped, with a count of
+the rest) and a failure's full traceback. Lives in
 `core.build_discipline` as abstract models (`BuildDisciplinedModel`, `BuildAttemptLog`) plus `dispatch_build` /
 `sweep_builds`; grain-free, so a per-`Variable` and a per-`Collection` builder use the same base. Deliberately **not**
 a writer abstraction — no `BasePublisher`, no registry. `VirtualZarrManifest` is the shape it was extracted from and
