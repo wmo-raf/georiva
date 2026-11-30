@@ -18,6 +18,7 @@ The last class validates the base against ``VirtualZarrManifest`` by inspection
 (ADR 0027), so nothing but a test keeps the two from drifting apart.
 """
 
+import contextvars
 import logging
 import threading
 from datetime import timedelta
@@ -627,6 +628,34 @@ class CapturedLinesTests(BuildDisciplineTestCase):
 
         messages = [line["message"] for line in BuildableLog.objects.get().log_lines]
         self.assertEqual(messages, ["this build's warning"])
+
+    def test_lines_from_a_georiva_logger_that_does_not_propagate_are_kept(self):
+        """``georiva.processing`` and its like log to their own handler, never
+        the root's — a build calling into them still keeps their warnings."""
+        isolated = logging.getLogger("georiva.tests.build_capture_isolated")
+        isolated.propagate = False
+        isolated.addHandler(logging.NullHandler())
+        self.addCleanup(setattr, isolated, "propagate", True)
+        self.addCleanup(isolated.handlers.clear)
+
+        with build_attempt(BuildableLog, self.make()):
+            isolated.warning("a derivation input is late")
+
+        messages = [line["message"] for line in BuildableLog.objects.get().log_lines]
+        self.assertEqual(messages, ["a derivation input is late"])
+
+    def test_lines_from_work_handed_to_a_thread_in_the_builds_context_are_kept(self):
+        record = self.make()
+
+        with build_attempt(BuildableLog, record):
+            other = threading.Thread(
+                target=contextvars.copy_context().run, args=(self.log.warning, "a town did not answer")
+            )
+            other.start()
+            other.join()
+
+        messages = [line["message"] for line in BuildableLog.objects.get().log_lines]
+        self.assertEqual(messages, ["a town did not answer"])
 
     def test_lines_logged_after_the_build_are_not_kept(self):
         record = self.make()
