@@ -645,9 +645,10 @@
     display: inline-block;
 }
 
-/* Show on map: on a row's hover or focus, always on touch; never on the row already there */
+/* Show on map: on a row's hover or focus, always on touch; never on the row already there.
+   It keeps its place while unseen, so the columns do not move as it appears. */
 .gr-open-data-show {
-    display: none;
+    display: inline-flex;
     align-items: center;
     gap: 0.3rem;
     margin-left: 0.5rem;
@@ -660,6 +661,8 @@
     font-weight: 600;
     cursor: pointer;
     vertical-align: middle;
+    opacity: 0;
+    transition: opacity var(--gr-dur) var(--gr-ease);
 }
 
 .gr-open-data-show:hover {
@@ -668,17 +671,16 @@
 
 .gr-open-data-row:hover .gr-open-data-show,
 .gr-open-data-row:focus-within .gr-open-data-show {
-    display: inline-flex;
+    opacity: 1;
 }
 
 @media (hover: none) {
     .gr-open-data-show {
-        display: inline-flex;
+        opacity: 1;
     }
 }
 
-.gr-open-data-row--on-map .gr-open-data-show,
-.gr-open-data-row--on-map:hover .gr-open-data-show {
+.gr-open-data-row--on-map .gr-open-data-show {
     display: none;
 }
 
