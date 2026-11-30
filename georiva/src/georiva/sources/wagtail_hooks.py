@@ -13,6 +13,7 @@ from .views import (
     data_feed_detail,
     data_feed_edit,
     data_feed_fetch_run_detail,
+    data_feed_fetch_run_history,
     data_feed_fetch_run_recover,
     data_feed_fetch_runs,
     data_feed_ingestions,
@@ -23,7 +24,9 @@ from .views import (
     definition_collection_remove_confirm,
     definition_collection_vars_edit,
     derived_product_chain,
+    derived_product_history,
     derived_product_run_detail,
+    derived_product_run_history,
     derived_product_runs,
     feed_product_delete_orphan,
     feed_product_edit,
@@ -54,6 +57,21 @@ def urlconf_georivasources():
         # Results-only fragment the search box swaps in via AJAX.
         path("data-feeds/results/", data_feed_list_results, name="data_feed_list_results"),
         path("data-feeds/derived-products/<int:product_pk>/runs/", derived_product_runs, name="derived_product_runs"),
+        path(
+            "data-feeds/derived-products/<int:product_pk>/history/",
+            derived_product_history,
+            name="derived_product_history",
+        ),
+        path(
+            "data-feeds/derived-products/<int:product_pk>/runs/<int:run_pk>/history/",
+            derived_product_run_history,
+            name="derived_product_run_history",
+        ),
+        path(
+            "data-feeds/<int:feed_pk>/fetch-runs/<int:run_pk>/history/",
+            data_feed_fetch_run_history,
+            name="data_feed_fetch_run_history",
+        ),
         path(
             "data-feeds/derived-products/<int:product_pk>/runs/<int:run_pk>/",
             derived_product_run_detail,

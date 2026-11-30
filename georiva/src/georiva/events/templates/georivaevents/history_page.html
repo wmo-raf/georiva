@@ -1,0 +1,40 @@
+{% extends "wagtailadmin/generic/base.html" %}
+{% load i18n wagtailadmin_tags %}
+
+{% comment %}
+    A subject's full history (events.history.history_page), paged by cursor:
+    Newer and Older, no page numbers, so a page shifts nothing as events arrive.
+{% endcomment %}
+
+{% block main_content %}
+    <section class="gr-history gr-history--page" aria-labelledby="gr-history-title">
+        <div class="gr-history__header">
+            <h2 class="gr-history__title" id="gr-history-title">{% trans "History" %}</h2>
+            {% include "georivaevents/_history_since.html" %}
+        </div>
+        {% if page.rows %}
+            <ul class="gr-history__list">
+                {% for row in page.rows %}
+                    {% include "georivaevents/_history_row.html" %}
+                {% endfor %}
+            </ul>
+        {% else %}
+            <p class="gr-history__empty">{% trans "No events recorded for this yet." %}</p>
+        {% endif %}
+    </section>
+
+    {% if page.newer or page.older %}
+        <nav class="gr-history__pager" aria-label="{% trans 'History pages' %}">
+            {% if page.newer %}
+                <a href="?after={{ page.newer|urlencode }}" class="button button-secondary button-small">‹ {% trans "Newer" %}</a>
+            {% else %}
+                <span class="button button-secondary button-small gr-history__pager-off" aria-disabled="true">‹ {% trans "Newer" %}</span>
+            {% endif %}
+            {% if page.older %}
+                <a href="?before={{ page.older|urlencode }}" class="button button-secondary button-small">{% trans "Older" %} ›</a>
+            {% else %}
+                <span class="button button-secondary button-small gr-history__pager-off" aria-disabled="true">{% trans "Older" %} ›</span>
+            {% endif %}
+        </nav>
+    {% endif %}
+{% endblock %}

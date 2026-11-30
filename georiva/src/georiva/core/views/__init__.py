@@ -17,6 +17,7 @@ this package is imported by its own path (``core.views.viewsets``,
 from .admin import (  # noqa: F401
     CatalogIndexView,
     add_data_select,
+    collection_history,
     collection_items_list,
     get_collection_items_url,
     plugin_list,

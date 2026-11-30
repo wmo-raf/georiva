@@ -1,13 +1,16 @@
-{% load i18n %}
-<section class="gr-history" aria-label="{% trans 'History' %}">
-    <h2 class="gr-history__title">{% trans "History" %}</h2>
-    <p class="gr-history__since">
-        {% if history.recorded_since %}
-            {% blocktrans with date=history.recorded_since|date:"j M Y" %}History is recorded from {{ date }}. Nothing earlier was reconstructed.{% endblocktrans %}
-        {% else %}
-            {% trans "No history has been recorded yet. It begins from the first transition after this feature was deployed." %}
+{% load i18n wagtailadmin_tags %}
+{% comment %}
+    A subject's latest events, as a panel. When there are more than it shows,
+    its header links to the subject's full history.
+{% endcomment %}
+<section class="gr-history" aria-labelledby="gr-history-title">
+    <div class="gr-history__header">
+        <h2 class="gr-history__title" id="gr-history-title">{% trans "History" %}</h2>
+        {% include "georivaevents/_history_since.html" with recorded_since=history.recorded_since %}
+        {% if history.all_url %}
+            <a href="{{ history.all_url }}" class="gr-history__all">{% trans "View all history" %}</a>
         {% endif %}
-    </p>
+    </div>
     {% if history.rows %}
         <ul class="gr-history__list">
             {% for row in history.rows %}

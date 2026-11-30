@@ -1,5 +1,34 @@
+/* The History panel: the failures panel's shape (header strip, body). */
 .gr-history {
-    margin-top: 2em;
+    margin-top: 2.5em;
+    border: 1px solid var(--w-color-border-furniture);
+    border-radius: 8px;
+    background: var(--w-color-surface-page);
+    overflow: hidden;
+}
+
+.gr-history__header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.25em 1em;
+    padding: 0.9em 1.5em;
+    background: var(--w-color-surface-header);
+    border-bottom: 1px solid var(--w-color-border-furniture);
+}
+
+.gr-history__title {
+    margin: 0;
+    font-size: 1.1em;
+}
+
+.gr-history__since {
+    margin: 0;
+}
+
+.gr-history__all {
+    margin-left: auto;
+    font-size: 0.85em;
 }
 
 .gr-history__since,
@@ -8,11 +37,46 @@
     font-size: 0.85em;
 }
 
+.gr-history__empty {
+    margin: 0;
+    padding: 0.9em 1.5em;
+}
+
+/* Bare, as the Trace, failures and unattributed pages list rows. */
 .gr-history__list {
     list-style: none;
     margin: 1em 0 0;
     padding: 0;
     border-top: 1px solid var(--w-color-border-furniture);
+}
+
+.gr-history .gr-history__list {
+    margin: 0;
+    border-top: 0;
+}
+
+.gr-history .gr-history__row {
+    padding-inline: 1.5em;
+}
+
+.gr-history .gr-history__row:last-child {
+    border-bottom: 0;
+}
+
+.gr-history--page {
+    margin-top: 0;
+}
+
+.gr-history__pager {
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.25rem;
+    margin-top: 1rem;
+}
+
+.gr-history__pager-off {
+    opacity: 0.4;
+    cursor: default;
 }
 
 .gr-history__row {

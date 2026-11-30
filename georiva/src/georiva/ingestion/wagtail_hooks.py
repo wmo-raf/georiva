@@ -30,11 +30,17 @@ def register_ingestion_dashboard_urls():
         collection_upload_sessions_api,
         ingestion_dashboard_api,
     )
-    from .run_views import file_ingestion_detail, run_ingestion_detail
+    from .run_views import file_ingestion_detail, file_ingestion_history, run_ingestion_detail, run_ingestion_history
     from .sse_views import ingestion_events_sse
 
     return [
         path("ingestion/runs/<int:run_ingestion_id>/", run_ingestion_detail, name="run_ingestion_detail"),
+        path("ingestion/runs/<int:run_ingestion_id>/history/", run_ingestion_history, name="run_ingestion_history"),
+        path(
+            "ingestion/files/<int:file_ingestion_id>/history/",
+            file_ingestion_history,
+            name="file_ingestion_history",
+        ),
         path(
             "ingestion/files/<int:file_ingestion_id>/",
             file_ingestion_detail,

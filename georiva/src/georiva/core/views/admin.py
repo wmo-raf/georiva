@@ -2,16 +2,16 @@ from collections import defaultdict
 
 from django.core.paginator import InvalidPage
 from django.db.models import Count, OuterRef, Subquery
-from django.shortcuts import redirect, render
+from django.shortcuts import render
 from django.urls import reverse
 from django.utils.translation import gettext_lazy as _
-from wagtail.admin import messages
 from wagtail.admin.paginator import WagtailPaginator
 from wagtail.admin.ui.tables import BooleanColumn, ButtonsColumnMixin, Table, TitleColumn
 from wagtail.admin.views.generic import IndexView
 from wagtail.admin.widgets import Button, ButtonWithDropdown
 
 from georiva.core.models import Catalog, Collection, Item, Variable
+from georiva.events.history import build_history
 from georiva.organisations.access import get_org_object_or_404
 
 from .tables import LinkColumnWithIcon
@@ -172,24 +172,14 @@ def collection_items_list(request, collection_pk):
     )
 
     # ------------------------------------------------------------------
-    # POST actions
-    # ------------------------------------------------------------------
-    if request.method == "POST":
-        action = request.POST.get("action")
-
-        if action == "trigger_ingestion":
-            # TODO: wire up real Celery task, e.g.:
-            # from georiva.ingestion.tasks import run_loader_for_collection
-            # run_loader_for_collection.delay(collection.pk)
-            messages.success(request, _("Ingestion queued (placeholder)."))
-            return redirect(request.path)
-
-    # ------------------------------------------------------------------
     # Variables
     # ------------------------------------------------------------------
-    variable_list = list(
-        collection.variables.filter(is_active=True).prefetch_related("styles").order_by(*Variable.display_order())
+    # Every Variable for the Variables table, inactive last; the active ones for the Items tabs.
+    all_variables = sorted(
+        collection.variables.select_related("unit").prefetch_related("styles").order_by(*Variable.display_order()),
+        key=lambda variable: not variable.is_active,
     )
+    variable_list = [variable for variable in all_variables if variable.is_active]
 
     # ------------------------------------------------------------------
     # Active variable tab
@@ -280,15 +270,11 @@ def collection_items_list(request, collection_pk):
     # Context
     # ------------------------------------------------------------------
     context = {
-        "breadcrumbs_items": [
-            {"url": reverse("wagtailadmin_home"), "label": _("Home")},
-            {"url": reverse("catalog:index"), "label": _("Catalogs")},
-            {"url": None, "label": collection.name},
-        ],
+        "breadcrumbs_items": _collection_breadcrumbs(collection),
         "collection": collection,
         "catalog": collection.catalog,
         "variable_list": variable_list,
-        "variable_count": len(variable_list),
+        "all_variables": all_variables,
         "active_var_slug": active_var_slug,
         "active_variable": active_variable,
         # Two items of different runs share a valid time; the data, not the forecast flag, says it has runs (#685).
@@ -297,26 +283,90 @@ def collection_items_list(request, collection_pk):
         "page_obj": page_obj,
         "paginator": paginator,
         "elided_page_range": elided_page_range,
-        "history": _collection_history(request, collection),
+        "feeders": collection_feeders(collection),
+        "history": build_history(
+            request,
+            _collection_history_sources(collection),
+            all_url=reverse("collection_history", args=[collection.pk]),
+        ),
     }
 
     return render(request, "core/collection_items.html", context)
 
 
-def _collection_history(request, collection):
+def _collection_breadcrumbs(collection, *, leaf_url=None):
+    return [
+        {"url": reverse("wagtailadmin_home"), "label": _("Home")},
+        {"url": reverse("catalog:index"), "label": _("Catalogs")},
+        {"url": leaf_url, "label": collection.name},
+    ]
+
+
+def _collection_history_sources(collection):
     """Each time new data was published into the collection, and each run it closed or reopened."""
     from georiva.core.models import ProductPublished
-    from georiva.events.history import build_history
     from georiva.ingestion.models import RunIngestionClosed, RunIngestionReopened
 
-    return build_history(
+    return [
+        (ProductPublished, {"collection": collection}),
+        (RunIngestionClosed, {"run__collection": collection}),
+        (RunIngestionReopened, {"run__collection": collection}),
+    ]
+
+
+def collection_history(request, collection_pk):
+    """A collection's full history, paged (ADR 0030)."""
+    from georiva.events.history import history_page
+
+    collection = get_org_object_or_404(request, Collection.objects.select_related("catalog"), pk=collection_pk)
+    return history_page(
         request,
-        [
-            (ProductPublished, {"collection": collection}),
-            (RunIngestionClosed, {"run__collection": collection}),
-            (RunIngestionReopened, {"run__collection": collection}),
-        ],
+        _collection_history_sources(collection),
+        breadcrumbs=_collection_breadcrumbs(collection, leaf_url=get_collection_items_url(collection)),
+        title=collection.name,
+        icon="folder-open-inverse",
     )
+
+
+def collection_feeders(collection) -> list[dict]:
+    """What fills ``collection``, each with a link to its page: the pull and harvest
+    feeds linked to it, the catalog's push feed when it reads files for this
+    collection, and the derived products that write into it."""
+    from georiva.harvest.models import HarvestFeed
+    from georiva.ingestion.models import PushFeed
+
+    feeders = []
+    seen = set()
+    for link in collection.feed_links.select_related("data_feed"):
+        feed = link.data_feed
+        if feed.pk in seen:
+            continue
+        seen.add(feed.pk)
+        harvest = issubclass(feed.get_real_instance_class(), HarvestFeed)
+        feeders.append(
+            {
+                "kind": _("Harvest feed") if harvest else _("Pull feed"),
+                "name": feed.name,
+                "url": reverse("data_feed_detail", kwargs={"pk": feed.pk}),
+            }
+        )
+
+    push_feed = PushFeed.objects.filter(catalog=collection.catalog_id).first()
+    if push_feed is not None and push_feed.variables().filter(collection=collection).exists():
+        feeders.append(
+            {"kind": _("Push feed"), "name": push_feed.name, "url": reverse("push_feed_page", args=[push_feed.pk])}
+        )
+
+    products = {output.product for output in collection.derived_product_outputs.select_related("product__data_feed")}
+    for product in sorted(products, key=lambda product: product.pk):
+        feeders.append(
+            {
+                "kind": _("Derived product"),
+                "name": product.display_label,
+                "url": reverse("derived_product_runs", kwargs={"product_pk": product.pk}),
+            }
+        )
+    return feeders
 
 
 def plugin_list(request):

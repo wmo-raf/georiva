@@ -14,6 +14,7 @@ from wagtail.snippets.models import register_snippet
 from .menus import publications_menu
 from .views import (
     add_data_select,
+    collection_history,
     collection_items_list,
     collection_styling,
     plugin_list,
@@ -36,6 +37,7 @@ def urlconf_georivacore():
         path("data/add/", add_data_select, name="add_data"),
         path("collection/<int:collection_pk>/items/", collection_items_list, name="collection_items_list"),
         path("collection/<int:collection_pk>/items/delete/", collection_items_delete, name="collection_items_delete"),
+        path("collection/<int:collection_pk>/history/", collection_history, name="collection_history"),
         path("item/<int:item_id>/trace/", item_trace, name="item_trace"),
         path("collection/<int:collection_pk>/styling/", collection_styling, name="collection_styling"),
         path(
@@ -292,6 +294,14 @@ def construct_homepage_summary_items(request, summary_items):
 # which pads the sides only — Wagtail's own pages add w-mt-8 where they need
 # top space. Our function-based-view pages render straight into that wrapper,
 # so give the slim-header + bare-nice-padding pairing the same breathing room.
+@hooks.register("insert_global_admin_css")
+def go_button_css():
+    from django.templatetags.static import static
+    from django.utils.html import format_html
+
+    return format_html('<link rel="stylesheet" href="{}">', static("core/css/go_button.css"))
+
+
 @hooks.register("insert_global_admin_css")
 def main_content_breathing_space():
     return mark_safe("<style>.w-sticky.w-z-header + .nice-padding { margin-top: 2rem; }</style>")

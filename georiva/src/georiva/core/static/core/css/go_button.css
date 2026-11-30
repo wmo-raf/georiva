@@ -1,0 +1,13 @@
+/* A link that goes somewhere: a small secondary button, arrow after the label
+   (core/includes/go_button.html). Wagtail's button--icon puts its icon first. */
+.gr-go-button {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4em;
+}
+
+.gr-go-button__arrow {
+    width: 1em;
+    height: 1em;
+    flex-shrink: 0;
+}
