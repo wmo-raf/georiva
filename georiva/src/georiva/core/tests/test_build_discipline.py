@@ -18,6 +18,7 @@ The last class validates the base against ``VirtualZarrManifest`` by inspection
 (ADR 0027), so nothing but a test keeps the two from drifting apart.
 """
 
+import logging
 import threading
 from datetime import timedelta
 from unittest.mock import MagicMock, patch
@@ -538,6 +539,110 @@ class BuildLogTests(BuildDisciplineTestCase):
         self.assertEqual(BuildableLog.objects.count(), 1)
 
 
+class CapturedLinesTests(BuildDisciplineTestCase):
+    """Why a build went wrong, kept on its row (ADR 0055 §5)."""
+
+    def setUp(self):
+        self.log = logging.getLogger("georiva.tests.build_capture")
+        self.log.setLevel(logging.DEBUG)
+        self.addCleanup(self.log.setLevel, logging.NOTSET)
+        # Keep the console quiet: the lines are for the row, not the test output.
+        quiet = logging.Filter("")
+        quiet.filter = lambda record: record.name != self.log.name
+        for handler in logging.getLogger().handlers:
+            if not isinstance(handler, logging.StreamHandler):
+                continue
+            handler.addFilter(quiet)
+            self.addCleanup(handler.removeFilter, quiet)
+
+    def test_warnings_and_errors_logged_during_a_build_are_kept_and_info_is_not(self):
+        record = self.make()
+
+        with build_attempt(BuildableLog, record):
+            self.log.info("reading 9 steps")
+            self.log.warning("step %s is missing", 6)
+            self.log.error("the grid moved")
+
+        log = BuildableLog.objects.get()
+        self.assertEqual(
+            [(line["level"], line["message"]) for line in log.log_lines],
+            [("WARNING", "step 6 is missing"), ("ERROR", "the grid moved")],
+        )
+        self.assertEqual(log.log_lines[0]["logger"], "georiva.tests.build_capture")
+        self.assertEqual(log.log_lines_dropped, 0)
+
+    def test_past_the_cap_further_lines_are_counted_not_kept(self):
+        record = self.make()
+
+        with build_attempt(BuildableLog, record):
+            for n in range(BuildableLog.MAX_LOG_LINES + 7):
+                self.log.warning("line %s", n)
+
+        log = BuildableLog.objects.get()
+        self.assertEqual(len(log.log_lines), BuildableLog.MAX_LOG_LINES)
+        self.assertEqual(log.log_lines[0]["message"], "line 0")
+        self.assertEqual(log.log_lines_dropped, 7)
+
+    def test_lines_logged_by_another_thread_while_the_build_runs_are_not_kept(self):
+        record = self.make()
+
+        with build_attempt(BuildableLog, record):
+            other = threading.Thread(target=self.log.warning, args=("another build's warning",))
+            other.start()
+            other.join()
+            self.log.warning("this build's warning")
+
+        messages = [line["message"] for line in BuildableLog.objects.get().log_lines]
+        self.assertEqual(messages, ["this build's warning"])
+
+    def test_lines_logged_after_the_build_are_not_kept(self):
+        record = self.make()
+
+        with build_attempt(BuildableLog, record):
+            pass
+        self.log.warning("after the build")
+
+        self.assertEqual(BuildableLog.objects.get().log_lines, [])
+
+    def test_a_failed_build_keeps_its_traceback_and_what_it_logged_before_it_died(self):
+        record = self.make()
+
+        def read_step():
+            raise ValueError("the grid moved")
+
+        with self.assertRaises(ValueError):
+            with build_attempt(BuildableLog, record):
+                self.log.warning("step 6 is missing")
+                read_step()
+
+        log = BuildableLog.objects.get()
+        self.assertIn("Traceback (most recent call last)", log.traceback)
+        self.assertIn("in read_step", log.traceback)
+        self.assertIn("ValueError: the grid moved", log.traceback)
+        self.assertEqual([line["message"] for line in log.log_lines], ["step 6 is missing"])
+
+    def test_a_failure_raised_before_the_build_does_anything_keeps_its_traceback(self):
+        record = self.make()
+
+        class MissingSomething(Exception):
+            pass
+
+        with self.assertRaises(MissingSomething):
+            with build_attempt(BuildableLog, record):
+                raise MissingSomething("no task context")
+
+        self.assertIn("MissingSomething: no task context", BuildableLog.objects.get().traceback)
+
+    def test_a_clean_build_keeps_no_lines_and_no_traceback(self):
+        record = self.make()
+
+        with build_attempt(BuildableLog, record):
+            self.log.info("all fine")
+
+        log = BuildableLog.objects.get()
+        self.assertEqual((log.log_lines, log.log_lines_dropped, log.traceback), ([], 0, ""))
+
+
 class BlockedTests(BuildDisciplineTestCase):
     """ADR 0054: a build that cannot run until its configuration changes is
     blocked, not failed — and blocked is not buildable."""
@@ -884,6 +989,16 @@ class UnstartedBuildTests(BuildDisciplineTestCase):
         log = BuildableLog.objects.get()
         self.assertEqual(log.outcome, BuildableLog.Outcome.FAILURE)
         self.assertIn("MissingTaskContext", log.error)
+
+    def test_a_task_refused_for_want_of_context_keeps_its_traceback(self):
+        """ADR 0055 §5: the failure before any build still says where it came from."""
+        record, claim = self.claimed()
+
+        self.run_probe(record, claim, context=False)
+
+        traceback = BuildableLog.objects.get().traceback
+        self.assertIn("Traceback (most recent call last)", traceback)
+        self.assertIn("MissingTaskContext", traceback)
 
     def test_a_task_that_raises_after_taking_over_its_claim_releases_it(self):
         record, claim = self.claimed()

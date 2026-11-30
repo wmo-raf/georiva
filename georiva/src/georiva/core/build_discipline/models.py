@@ -533,6 +533,10 @@ class BuildAttemptLog(models.Model):
 
     RETENTION = timedelta(days=30)
 
+    #: How many warning and error lines one attempt keeps; past it they are
+    #: only counted (ADR 0055 §5).
+    MAX_LOG_LINES = 50
+
     #: Name of the FK the subclass declares back to its built record.
     TARGET_FIELD = "target"
 
@@ -555,6 +559,13 @@ class BuildAttemptLog(models.Model):
     #: The chain the attempt ran in (ADR 0030), which is where its Timeline is.
     #: Empty for a build started outside any chain — a shell, a test.
     correlation_id = models.UUIDField(null=True, blank=True)
+    #: The full traceback of a failure, beside its message in ``error``.
+    traceback = models.TextField(blank=True)
+    #: WARNING and ERROR records logged in the build's context, oldest first:
+    #: ``{"at", "level", "logger", "message"}`` each, at most ``MAX_LOG_LINES``.
+    log_lines = models.JSONField(default=list, blank=True)
+    #: How many more arrived past ``MAX_LOG_LINES`` and were not kept.
+    log_lines_dropped = models.PositiveIntegerField(default=0)
 
     class Meta:
         abstract = True

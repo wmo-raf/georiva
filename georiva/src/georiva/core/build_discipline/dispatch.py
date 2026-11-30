@@ -15,6 +15,7 @@ that only shows up under load:
 """
 
 import logging
+import traceback
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -116,14 +117,15 @@ def sweep_builds(model, task, claimed_by: str = "sweep") -> SweepResult:
     return SweepResult(reset=reset, dispatched=dispatched, unblocked=unblocked)
 
 
-def release_unstarted_claim(model, log_model, pk, claims, error: str, log: bool = True) -> bool:
+def release_unstarted_claim(model, log_model, pk, claims, error: str, log: bool = True, traceback: str = "") -> bool:
     """Settle a record whose build task failed before its build could.
 
     Marks it FAILED with backoff and releases the claim — but only while it is
     still BUILDING under one of ``claims`` (the queued claim the task was sent
     with, or the started one it took over), so a copy whose claim was recycled
     never touches its replacement. Logs an attempt with ``error`` unless the
-    build had already logged one. Returns whether the record was released.
+    build had already logged one, keeping ``traceback`` on it (ADR 0055 §5).
+    Returns whether the record was released.
     """
     record = model.objects.filter(pk=pk).first()
     if record is None or not model.fail_claim(pk, claims, error):
@@ -131,7 +133,14 @@ def release_unstarted_claim(model, log_model, pk, claims, error: str, log: bool 
     if log:
         from django.utils import timezone
 
-        log_model.record(record, log_model.Kind.BUILD, log_model.Outcome.FAILURE, timezone.now(), error=error)
+        log_model.record(
+            record,
+            log_model.Kind.BUILD,
+            log_model.Outcome.FAILURE,
+            timezone.now(),
+            error=error,
+            traceback=traceback,
+        )
     logger.warning("%s %s: build task failed before building — %s", model.__name__, pk, error)
     return True
 
@@ -148,7 +157,9 @@ def build_attempt(log_model, target, kind=None):
     Yields a dict the build fills in as it goes, so an attempt that dies
     half-way still reports what it had established — how it classified the work,
     how much it had written — rather than an exception and nothing else. The
-    keys are the log model's columns. The exception propagates: marking the
+    keys are the log model's columns. WARNING and ERROR records logged in the
+    build's context are kept on the row, and a failure keeps its traceback
+    (ADR 0055 §5). The exception propagates: marking the
     record FAILED is the caller's, because only it knows which record and what
     to say.
 
@@ -161,6 +172,8 @@ def build_attempt(log_model, target, kind=None):
     """
     from georiva.events.context import current_context
 
+    from .capture import capture_lines
+
     context = current_context()
     attempt = log_model.open(
         target,
@@ -170,15 +183,27 @@ def build_attempt(log_model, target, kind=None):
     facts: dict = {}
     heartbeat = Heartbeat.start(target, kind)
     build_started.set(True)
-    try:
-        yield facts
-    except BuildBlocked as exc:
-        attempt.complete(log_model.Outcome.BLOCKED, error=str(exc), **facts)
-        target.mark_blocked(str(exc))
-    except Exception as exc:
-        attempt.complete(log_model.Outcome.FAILURE, error=str(exc), **facts)
-        raise
-    else:
-        attempt.complete(log_model.Outcome.SUCCESS, **facts)
-    finally:
-        heartbeat.stop()
+    with capture_lines(log_model.MAX_LOG_LINES) as captured:
+        try:
+            yield facts
+        except BuildBlocked as exc:
+            attempt.complete(log_model.Outcome.BLOCKED, error=str(exc), **_captured(captured), **facts)
+            target.mark_blocked(str(exc))
+        except Exception as exc:
+            attempt.complete(
+                log_model.Outcome.FAILURE,
+                error=str(exc),
+                traceback=traceback.format_exc(),
+                **_captured(captured),
+                **facts,
+            )
+            raise
+        else:
+            attempt.complete(log_model.Outcome.SUCCESS, **_captured(captured), **facts)
+        finally:
+            heartbeat.stop()
+
+
+def _captured(captured) -> dict:
+    """The attempt-row columns for what a build logged (ADR 0055 §5)."""
+    return {"log_lines": captured.lines, "log_lines_dropped": captured.dropped}
