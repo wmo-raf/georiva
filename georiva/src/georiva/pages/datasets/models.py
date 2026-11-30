@@ -1,3 +1,5 @@
+from datetime import date
+
 from django.core.paginator import Paginator
 from django.db import models
 from django.db.models import Exists, OuterRef
@@ -27,8 +29,37 @@ from georiva.organisations.access import (
 )
 from georiva.organisations.lookups import PAGE_TREE
 from georiva.pages.datasets.connect import connect_context
+from georiva.pages.datasets.runs import listed_run
 
 ITEMS_PER_PAGE = 24
+
+
+def date_label(date_str: str) -> str:
+    """The date filter as read, at the granularity it was picked.
+
+    ``2026`` → "2026", ``2026-03`` → "Mar 2026", ``2026-03-02`` → "02 Mar 2026",
+    ``2026-03-02T06:00`` → "02 Mar 2026 06:00 UTC". The raw value when it is
+    none of these, so a hand-typed filter still shows what was asked.
+    """
+    if not date_str:
+        return ""
+    day_part, _, hour_part = date_str.partition("T")
+    parts = day_part.split("-")
+    try:
+        if len(parts) == 1:
+            return str(int(parts[0]))
+        if len(parts) == 2:
+            return date(int(parts[0]), int(parts[1]), 1).strftime("%b %Y")
+        day = parse_date(day_part)
+        if day is None:
+            return date_str
+        if hour_part:
+            hour = int(hour_part.split(":")[0])
+            return f"{day:%d %b %Y} {hour:02d}:00 UTC"
+        return f"{day:%d %b %Y}"
+    except ValueError:
+        return date_str
+
 
 # unit: label suffix for the level value
 # ascending: True = sort smallest first (e.g. 2m before 100m), False = largest first (e.g. 1000 hPa before 500 hPa)
@@ -223,8 +254,20 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
         run_str = request.GET.get("run", "").strip()
 
         # Validate active variable — must belong to this collection
-        if active_var_slug not in {v.slug for v in variables}:
+        named_var_slug = active_var_slug if active_var_slug in {v.slug for v in variables} else ""
+        if not named_var_slug:
             active_var_slug = variables[0].slug if variables else ""
+
+        # --- Run ---
+        # A forecast page lists one run: the one asked for, else the latest
+        # complete one (pages/datasets/runs.py). Other collections filter by a
+        # run only when one is asked for.
+        run = None
+        if collection.is_forecast:
+            run = listed_run(collection, run_str, named_var_slug)
+            run_time = run.reference_time
+        else:
+            run_time = parse_datetime(run_str) if run_str else None
 
         # --- Variable coverage ---
         # Check which variables have at least one asset Titiler can draw (a COG
@@ -233,10 +276,8 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
         base_items_qs = Item.objects.filter(collection=collection)
         if date_str:
             base_items_qs = self._apply_date_filter(base_items_qs, date_str)
-        if run_str:
-            parsed_run = parse_datetime(run_str)
-            if parsed_run:
-                base_items_qs = base_items_qs.filter(reference_time=parsed_run)
+        if run_time:
+            base_items_qs = base_items_qs.filter(reference_time=run_time)
 
         coverage_qs = (
             Asset.objects.filter(
@@ -301,16 +342,6 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
         items_page = paginator.get_page(page_number)
         page_range = paginator.get_elided_page_range(items_page.number)
 
-        # --- Forecast runs ---
-        forecast_runs = []
-        if collection.is_forecast:
-            forecast_runs = (
-                Item.objects.filter(collection=collection, reference_time__isnull=False)
-                .values_list("reference_time", flat=True)
-                .distinct()
-                .order_by("-reference_time")[:50]
-            )
-
         filters = {
             "variable": active_var_slug,
             "date": date_str,
@@ -333,7 +364,8 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
                 "items": items_page,
                 "page_range": page_range,
                 "filters": filters,
-                "forecast_runs": forecast_runs,
+                "date_label": date_label(date_str),
+                "run": run,
                 "catalog_slug": catalog.slug,
                 "collection_slug": collection.slug,
                 "edr_collection_url": edr_collection_path(collection),

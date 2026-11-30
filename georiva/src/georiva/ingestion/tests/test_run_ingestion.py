@@ -550,3 +550,21 @@ class LatestClosedTests(TestCase):
         )
 
         self.assertEqual(RunIngestion.latest_closed(collection), old)
+
+    def test_latest_closed_narrows_to_the_closers_named(self):
+        collection = _collection()
+        strong = RunIngestion.objects.create(
+            collection=collection,
+            reference_time=REF - timedelta(hours=12),
+            status=RunIngestion.Status.CLOSED,
+            closed_by=RunIngestion.Closer.DECLARED_SET,
+        )
+        weak = RunIngestion.objects.create(
+            collection=collection,
+            reference_time=REF,
+            status=RunIngestion.Status.CLOSED,
+            closed_by=RunIngestion.Closer.QUIET_PERIOD,
+        )
+
+        self.assertEqual(RunIngestion.latest_closed(collection), weak)
+        self.assertEqual(RunIngestion.latest_closed(collection, closed_by={RunIngestion.Closer.DECLARED_SET}), strong)
