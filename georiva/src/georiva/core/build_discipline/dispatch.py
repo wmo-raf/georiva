@@ -9,7 +9,8 @@ that only shows up under load:
                      beside its replacement
 ``sweep_builds``     recovers abandoned claims before looking for work, so a
                      crashed build is picked up on the same pass
-``build_attempt``    records a failed attempt with whatever it had learned
+``build_attempt``    records an attempt from its start, so a running build can
+                     be watched, and a failed one with whatever it had learned
                      before it died, not just the exception
 """
 
@@ -100,13 +101,19 @@ def sweep_builds(model, task, claimed_by: str = "sweep") -> SweepResult:
 
 @contextmanager
 def build_attempt(log_model, target, kind=None):
-    """Record one attempt, whichever way it ends.
+    """Record one attempt from its start, and complete it however it ends.
+
+    The row is opened ``running`` before the build does anything, carrying the
+    Correlation of the chain it runs in (ADR 0055 §1, §6), so a build can be
+    watched while it runs and followed to its Timeline. It is then completed in
+    place — never a second row.
 
     Yields a dict the build fills in as it goes, so an attempt that dies
     half-way still reports what it had established — how it classified the work,
     how much it had written — rather than an exception and nothing else. The
-    exception propagates: marking the record FAILED is the caller's, because
-    only it knows which record and what to say.
+    keys are the log model's columns. The exception propagates: marking the
+    record FAILED is the caller's, because only it knows which record and what
+    to say.
 
         try:
             with build_attempt(PublicationBuildLog, publication) as facts:
@@ -115,22 +122,19 @@ def build_attempt(log_model, target, kind=None):
         except Exception as exc:
             publication.mark_failed(str(exc))
     """
-    from django.utils import timezone
+    from georiva.events.context import current_context
 
-    kind = kind or log_model.Kind.BUILD
-    started_at = timezone.now()
+    context = current_context()
+    attempt = log_model.open(
+        target,
+        kind or log_model.Kind.BUILD,
+        correlation_id=context.correlation_id if context else None,
+    )
     facts: dict = {}
     try:
         yield facts
     except Exception as exc:
-        log_model.record(
-            target,
-            kind,
-            log_model.Outcome.FAILURE,
-            started_at,
-            error=str(exc),
-            **facts,
-        )
+        attempt.complete(log_model.Outcome.FAILURE, error=str(exc), **facts)
         raise
     else:
-        log_model.record(target, kind, log_model.Outcome.SUCCESS, started_at, **facts)
+        attempt.complete(log_model.Outcome.SUCCESS, **facts)
