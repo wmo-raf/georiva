@@ -1,13 +1,137 @@
 /* ==========================================================================
-   API Links
+   Header topics
    ========================================================================== */
 
-.gr-collection-api-links {
-    display: flex;
-    gap: 0.75rem;
-    flex-wrap: wrap;
+.gr-collection-topics {
     padding-top: 1.5rem;
     border-top: 1px solid var(--gr-dark-border);
+}
+
+/* ==========================================================================
+   Metadata — the collection page's collapsible section and the item page's
+   table, which share the table's look
+   ========================================================================== */
+
+.gr-collection-metadata {
+    padding: 2.5rem 0 0;
+}
+
+/* The Items section follows on the same background: one gap, not two. */
+.gr-collection-metadata + .gr-section {
+    padding-top: 2.5rem;
+}
+
+.gr-collection-metadata-summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-bottom: 1rem;
+    border-bottom: 2px solid var(--gr-light-border);
+    cursor: pointer;
+    list-style: none;
+}
+
+.gr-collection-metadata-summary::-webkit-details-marker {
+    display: none;
+}
+
+.gr-collection-metadata-chevron {
+    color: var(--gr-text-3);
+    transition: transform var(--gr-dur) var(--gr-ease);
+}
+
+.gr-collection-metadata-details[open] .gr-collection-metadata-chevron {
+    transform: rotate(180deg);
+}
+
+.gr-collection-metadata-details[open] .gr-collection-metadata-summary {
+    margin-bottom: 1.5rem;
+}
+
+.gr-collection-metadata-details .gr-dataset-active-dot {
+    margin-right: 0.35rem;
+    vertical-align: middle;
+}
+
+.gr-meta-table {
+    width: 100%;
+    border: 1px solid var(--gr-light-border);
+    border-radius: var(--gr-radius-lg);
+    border-collapse: separate;
+    border-spacing: 0;
+    background: #fff;
+    overflow: hidden;
+    font-size: 0.85rem;
+}
+
+.gr-meta-table th,
+.gr-meta-table td {
+    padding: 0.65rem 1.25rem;
+    border-bottom: 1px solid var(--gr-light-border);
+    text-align: left;
+    vertical-align: middle;
+}
+
+.gr-meta-table tr:last-child th,
+.gr-meta-table tr:last-child td {
+    border-bottom: 0;
+}
+
+.gr-meta-table th {
+    width: 14rem;
+    color: var(--gr-text-3);
+    font-size: 0.68rem;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    white-space: nowrap;
+}
+
+.gr-meta-table th i {
+    margin-right: 0.4rem;
+    font-size: 0.8rem;
+}
+
+.gr-meta-table td {
+    color: var(--gr-text-1);
+    font-size: 0.8rem;
+    overflow-wrap: anywhere;
+}
+
+.gr-meta-table .gr-open-data-copy {
+    margin-left: 0.4rem;
+    vertical-align: middle;
+}
+
+@media (max-width: 640px) {
+    .gr-meta-table th {
+        width: auto;
+        padding-right: 0.5rem;
+    }
+}
+
+.gr-meta-table td a {
+    color: var(--gr-accent);
+    text-decoration: none;
+}
+
+.gr-meta-table td a:hover {
+    color: var(--gr-accent-dark);
+}
+
+.gr-open-data-copy {
+    flex-shrink: 0;
+    padding: 0.1rem 0.3rem;
+    border: 0;
+    border-radius: var(--gr-radius);
+    background: none;
+    color: var(--gr-text-3);
+    cursor: pointer;
+}
+
+.gr-open-data-copy:hover {
+    background: var(--gr-light-2);
+    color: var(--gr-accent-dark);
 }
 
 /* ==========================================================================

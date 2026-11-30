@@ -1205,6 +1205,79 @@ class StoreSnippetTests(TestCase):
 
 
 @override_settings(GEORIVA_BASE_DOMAIN="georiva.test", ALLOWED_HOSTS=["*"])
+class CollectionMetadataSectionTests(ForecastRunsFixture):
+    """The collection's metadata is its own section between the header and the
+    Items, a table like the item page's, open until folded away."""
+
+    def _body(self):
+        return self._get().content.decode()
+
+    def _table(self):
+        body = self._body()
+        at = body.index('class="gr-meta-table"')
+        table = body[at : body.index("</table>", at)]
+        rows = re.findall(r"<th[^>]*>(.*?)</th>\s*<td[^>]*>(.*?)</td>", table, re.S)
+        return [(re.sub(r"<[^>]+>", "", k).strip(), " ".join(re.sub(r"<[^>]+>", " ", v).split())) for k, v in rows]
+
+    def test_it_sits_between_the_header_and_the_items_open(self):
+        body = self._body()
+        header_end = body.index("</section>", body.index('class="gr-catalog-header"'))
+        details = body.index('<details class="gr-collection-metadata-details" open>')
+        items = body.index('<h2 class="gr-section-title">Items</h2>')
+
+        self.assertLess(header_end, details)
+        self.assertLess(details, items)
+        self.assertNotIn("gr-catalog-meta-grid", body)
+
+    def test_the_rows_in_order(self):
+        Collection.objects.filter(pk=self.collection.pk).update(
+            time_resolution=Collection.TimeResolution.HOURLY,
+            time_start=self.R1,
+            time_end=self.R3,
+            item_count=9,
+            crs="EPSG:4326",
+            bounds=[20.0, -12.0, 52.0, 23.0],
+        )
+        rows = self._table()
+
+        self.assertEqual(
+            [k for k, _ in rows],
+            [
+                "Time resolution",
+                "Time range",
+                "Items",
+                "CRS",
+                "Spatial extent",
+                "File format",
+                "Status",
+                "EDR Collection",
+            ],
+        )
+        values = dict(rows)
+        self.assertEqual(values["Time range"], "01 Mar 2026 → 01 Mar 2026")
+        self.assertEqual(values["Items"], "9")
+        self.assertIn("W 20.0000 S -12.0000 E 52.0000 N 23.0000", values["Spatial extent"])
+
+    def test_the_spatial_extent_copies_in_stac_order(self):
+        Collection.objects.filter(pk=self.collection.pk).update(bounds=[20.0, -12.0, 52.0, 23.0])
+
+        self.assertIn('data-copy="20.0,-12.0,52.0,23.0"', self._body())
+
+    def test_the_edr_row_links_the_collections_edr_document(self):
+        from georiva.edr.ids import edr_collection_path
+
+        self.assertIn(f'href="{edr_collection_path(self.collection)}"', self._body())
+
+    def test_empty_fields_have_no_row(self):
+        Collection.objects.filter(pk=self.collection.pk).update(
+            time_resolution="", time_start=None, time_end=None, item_count=0, crs="", bounds=None
+        )
+        keys = [k for k, _ in self._table()]
+
+        self.assertEqual(keys, ["File format", "Status", "EDR Collection"])
+
+
+@override_settings(GEORIVA_BASE_DOMAIN="georiva.test", ALLOWED_HOSTS=["*"])
 class ItemMetadataTableTests(ForecastRunsFixture):
     """The item's metadata as a table: its times as copyable values, its space,
     its id and when it was last written, and its STAC JSON last."""

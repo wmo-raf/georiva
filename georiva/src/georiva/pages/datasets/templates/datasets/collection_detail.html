@@ -52,91 +52,101 @@
                     </div>
                 </div>
 
-                <dl class="gr-catalog-meta-grid">
-
-                    {% if collection.time_resolution %}
-                        <div class="gr-catalog-meta-item">
-                            <dt><i class="bi bi-clock"></i> {% trans "Time Resolution" %}</dt>
-                            <dd>{{ collection.get_time_resolution_display }}</dd>
-                        </div>
-                    {% endif %}
-
-                    {% if collection.time_start or collection.time_end %}
-                        <div class="gr-catalog-meta-item">
-                            <dt><i class="bi bi-calendar-range"></i> {% trans "Time Range" %}</dt>
-                            <dd>
-                                {% if collection.time_start %}{{ collection.time_start|date:"d M Y" }}{% else %}
-                                    —{% endif %}
-                                →
-                                {% if collection.time_end %}{{ collection.time_end|date:"d M Y" }}{% else %}
-                                    {% trans "present" %}{% endif %}
-                            </dd>
-                        </div>
-                    {% endif %}
-
-                    {% if collection.item_count %}
-                        <div class="gr-catalog-meta-item">
-                            <dt><i class="bi bi-calendar3"></i> {% trans "Items" %}</dt>
-                            <dd>{{ collection.item_count }}</dd>
-                        </div>
-                    {% endif %}
-
-                    {% if collection.crs %}
-                        <div class="gr-catalog-meta-item">
-                            <dt><i class="bi bi-globe"></i> CRS</dt>
-                            <dd>{{ collection.crs }}</dd>
-                        </div>
-                    {% endif %}
-
-                    {% if collection.spatial_extent %}
-                        <div class="gr-catalog-meta-item">
-                            <dt><i class="bi bi-bounding-box"></i> {% trans "Spatial Extent" %}</dt>
-                            <dd class="gr-mono" style="font-size:0.8rem">
-                                W {{ collection.spatial_extent.0|floatformat:4 }}
-                                S {{ collection.spatial_extent.1|floatformat:4 }}
-                                E {{ collection.spatial_extent.2|floatformat:4 }}
-                                N {{ collection.spatial_extent.3|floatformat:4 }}
-                            </dd>
-                        </div>
-                    {% endif %}
-
-                    <div class="gr-catalog-meta-item">
-                        <dt><i class="bi bi-file-earmark"></i> {% trans "File Format" %}</dt>
-                        <dd>{{ catalog.get_file_format_display }}</dd>
+                {% if catalog.topics.all %}
+                    <div class="gr-catalog-meta-topics gr-collection-topics">
+                        {% for topic in catalog.topics.all %}
+                            <a href="{{ page.url }}?topic={{ topic.slug }}" class="gr-dataset-tag">
+                                {% if topic.icon %}<i class="bi {{ topic.icon }}"></i>{% endif %}
+                                {{ topic.name }}
+                            </a>
+                        {% endfor %}
                     </div>
-
-                    {% if catalog.topics.all %}
-                        <div class="gr-catalog-meta-item">
-                            <dt><i class="bi bi-tag"></i> {% trans "Topics" %}</dt>
-                            <dd class="gr-catalog-meta-topics">
-                                {% for topic in catalog.topics.all %}
-                                    <a href="{{ page.url }}?topic={{ topic.slug }}" class="gr-dataset-tag">
-                                        {% if topic.icon %}<i class="bi {{ topic.icon }}"></i>{% endif %}
-                                        {{ topic.name }}
-                                    </a>
-                                {% endfor %}
-                            </dd>
-                        </div>
-                    {% endif %}
-
-                    <div class="gr-catalog-meta-item">
-                        <dt><i class="bi bi-activity"></i> {% trans "Status" %}</dt>
-                        <dd style="display:flex;align-items:center;gap:0.4rem">
-                            <span class="gr-dataset-active-dot {% if not collection.is_active %}inactive{% endif %}"></span>
-                            {% if collection.is_active %}{% trans "Active" %}{% else %}{% trans "Inactive" %}{% endif %}
-                        </dd>
-                    </div>
-
-                </dl>
-
-                <div class="gr-collection-api-links">
-                    <a href="{{ edr_collection_url }}"
-                       class="gr-btn gr-btn-ghost-dark" target="_blank" rel="noopener">
-                        <i class="bi bi-broadcast"></i> {% trans "EDR Collection" %}
-                    </a>
-                </div>
+                {% endif %}
 
             </div>
+        </div>
+    </section>
+
+    {# ── Metadata — open by default; its summary folds it away ── #}
+    <section class="gr-section gr-section--alt gr-collection-metadata">
+        <div class="gr-container">
+            <details class="gr-collection-metadata-details" open>
+                <summary class="gr-collection-metadata-summary">
+                    <h2 class="gr-section-title">{% trans "Metadata" %}</h2>
+                    <i class="bi bi-chevron-down gr-collection-metadata-chevron" aria-hidden="true"></i>
+                </summary>
+
+                <table class="gr-meta-table">
+                    <tbody>
+                    {% if collection.time_resolution %}
+                        <tr>
+                            <th scope="row"><i class="bi bi-clock"></i> {% trans "Time resolution" %}</th>
+                            <td>{{ collection.get_time_resolution_display }}</td>
+                        </tr>
+                    {% endif %}
+                    {% if collection.time_start or collection.time_end %}
+                        <tr>
+                            <th scope="row"><i class="bi bi-calendar-range"></i> {% trans "Time range" %}</th>
+                            <td class="gr-mono">
+                                {% if collection.time_start %}{{ collection.time_start|date:"d M Y" }}{% else %}—{% endif %}
+                                →
+                                {% if collection.time_end %}{{ collection.time_end|date:"d M Y" }}{% else %}{% trans "present" %}{% endif %}
+                            </td>
+                        </tr>
+                    {% endif %}
+                    {% if collection.item_count %}
+                        <tr>
+                            <th scope="row"><i class="bi bi-calendar3"></i> {% trans "Items" %}</th>
+                            <td class="gr-mono">{{ collection.item_count }}</td>
+                        </tr>
+                    {% endif %}
+                    {% if collection.crs %}
+                        <tr>
+                            <th scope="row"><i class="bi bi-globe"></i> CRS</th>
+                            <td class="gr-mono">{{ collection.crs }}</td>
+                        </tr>
+                    {% endif %}
+                    {% if collection.spatial_extent %}
+                        <tr>
+                            <th scope="row"><i class="bi bi-bounding-box"></i> {% trans "Spatial extent" %}</th>
+                            <td class="gr-mono">
+                                <span class="gr-meta-value">
+                                    W {{ collection.spatial_extent.0|floatformat:4 }}
+                                    S {{ collection.spatial_extent.1|floatformat:4 }}
+                                    E {{ collection.spatial_extent.2|floatformat:4 }}
+                                    N {{ collection.spatial_extent.3|floatformat:4 }}
+                                </span>
+                                {# STAC bbox order: west, south, east, north #}
+                                <button type="button" class="gr-open-data-copy"
+                                        data-copy="{{ collection.spatial_extent.0 }},{{ collection.spatial_extent.1 }},{{ collection.spatial_extent.2 }},{{ collection.spatial_extent.3 }}"
+                                        aria-label="{% trans "Copy spatial extent" %}" title="{% trans "Copy west,south,east,north" %}">
+                                    <i class="bi bi-clipboard"></i>
+                                </button>
+                            </td>
+                        </tr>
+                    {% endif %}
+                    <tr>
+                        <th scope="row"><i class="bi bi-file-earmark"></i> {% trans "File format" %}</th>
+                        <td>{{ catalog.get_file_format_display }}</td>
+                    </tr>
+                    <tr>
+                        <th scope="row"><i class="bi bi-activity"></i> {% trans "Status" %}</th>
+                        <td>
+                            <span class="gr-dataset-active-dot {% if not collection.is_active %}inactive{% endif %}"></span>
+                            {% if collection.is_active %}{% trans "Active" %}{% else %}{% trans "Inactive" %}{% endif %}
+                        </td>
+                    </tr>
+                    <tr>
+                        <th scope="row"><i class="bi bi-broadcast"></i> {% trans "EDR Collection" %}</th>
+                        <td>
+                            <a href="{{ edr_collection_url }}" target="_blank" rel="noopener" class="gr-link">
+                                {% trans "Open" %} <i class="bi bi-box-arrow-up-right"></i>
+                            </a>
+                        </td>
+                    </tr>
+                    </tbody>
+                </table>
+            </details>
         </div>
     </section>
 
@@ -411,6 +421,19 @@
     <script src="{% static 'js/collection-detail.js' %}"></script>
     <script>
         document.addEventListener('DOMContentLoaded', function () {
+            // ── Copy: the Connect panel's absolute URLs and the metadata table's extent ──
+            document.addEventListener('click', function (event) {
+                const btn = event.target.closest('#connect [data-copy], .gr-meta-table [data-copy]');
+                if (!btn) return;
+                navigator.clipboard.writeText(btn.dataset.copy).then(function () {
+                    const icon = btn.querySelector('i');
+                    icon.className = 'bi bi-check2';
+                    setTimeout(function () {
+                        icon.className = 'bi bi-clipboard';
+                    }, 1500);
+                });
+            });
+
             const panel = document.getElementById('connect');
             if (!panel) return;
 
@@ -421,19 +444,6 @@
 
             openFromHash();
             window.addEventListener('hashchange', openFromHash);
-
-            // ── Copy: the absolute URL the server rendered ──
-            panel.addEventListener('click', function (event) {
-                const btn = event.target.closest('[data-copy]');
-                if (!btn) return;
-                navigator.clipboard.writeText(btn.dataset.copy).then(function () {
-                    const icon = btn.querySelector('i');
-                    icon.className = 'bi bi-check2';
-                    setTimeout(function () {
-                        icon.className = 'bi bi-clipboard';
-                    }, 1500);
-                });
-            });
 
             // ── Side panel: per-connection instructions ──
             const side = document.getElementById('grSidePanel');
