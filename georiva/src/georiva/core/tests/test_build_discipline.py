@@ -25,6 +25,7 @@ from datetime import timedelta
 from unittest.mock import MagicMock, patch
 
 from django.db import connection, models
+from django.dispatch import receiver
 from django.test import TestCase, override_settings
 from django.utils import timezone
 
@@ -36,13 +37,14 @@ from georiva.core.build_discipline import (
     BuildFacts,
     build_attempt,
     dispatch_build,
+    hooks,
     progress,
     stand_down,
     sweep_builds,
 )
 from georiva.core.build_discipline.heartbeat import Heartbeat
 from georiva.core.build_discipline.tasks import ChainedBuildTask
-from georiva.events.context import new_context, use_context
+from georiva.events.context import current_context, new_context, use_context
 from georiva.events.tasks import context_to_headers
 from georiva.virtual_zarr.models import VirtualZarrManifest
 
@@ -61,14 +63,29 @@ class Buildable(BuildDisciplinedModel):
     class Meta:
         app_label = "georivacore"
 
-    def blocked_reason(self):
-        return f"no {self.missing} configured" if self.missing else None
 
-    #: Every ``on_blocked`` call, as ``(pk, reason, attempt pk or None)``.
-    entered_blocked = []
 
-    def on_blocked(self, reason, attempt=None):
-        type(self).entered_blocked.append((self.pk, reason, attempt.pk if attempt is not None else None))
+@hooks.blocked_reason_for(Buildable)
+def _missing_configuration(record):
+    """What blocks the fixture, registered as an app registers its own."""
+    return f"no {record.missing} configured" if record.missing else None
+
+
+#: Every ``build_blocked`` received, as ``(pk, reason, attempt pk or None)``.
+entered_blocked = []
+#: Every ``build_task_failed`` received, as ``(pk, error, attempt, correlation in force)``.
+task_failed = []
+
+
+@receiver(hooks.build_blocked, sender=Buildable)
+def _entered_blocked(sender, record, reason, attempt=None, **kwargs):
+    entered_blocked.append((record.pk, reason, attempt.pk if attempt is not None else None))
+
+
+@receiver(hooks.build_task_failed, sender=Buildable)
+def _task_failed(sender, record, error, attempt=None, **kwargs):
+    context = current_context()
+    task_failed.append((record.pk, error, attempt, context.correlation_id if context else None))
 
 
 class BuildableLog(BuildAttemptLog):
@@ -813,18 +830,18 @@ class BlockedTests(BuildDisciplineTestCase):
 
 
 class EnteringBlockedTests(BuildDisciplineTestCase):
-    """``on_blocked`` is called on the change into BLOCKED and on nothing else,
-    so a subclass can say it happened once (georiva#847)."""
+    """``build_blocked`` is sent on the change into BLOCKED and on nothing else,
+    so an app can say it happened once (georiva#847)."""
 
     def setUp(self):
-        Buildable.entered_blocked = []
+        entered_blocked.clear()
 
     def test_a_dispatch_that_blocks_calls_it_once_with_the_reason(self):
         record = self.make(missing="slots")
 
         dispatch_build(Buildable, record.pk, MagicMock())
 
-        self.assertEqual(Buildable.entered_blocked, [(record.pk, "no slots configured", None)])
+        self.assertEqual(entered_blocked, [(record.pk, "no slots configured", None)])
 
     def test_sweeps_that_find_it_still_blocked_do_not_call_it_again(self):
         record = self.make(missing="slots")
@@ -834,7 +851,7 @@ class EnteringBlockedTests(BuildDisciplineTestCase):
         dispatch_build(Buildable, record.pk, MagicMock())
         Buildable.objects.get(pk=record.pk).queue_rebuild()
 
-        self.assertEqual(len(Buildable.entered_blocked), 1)
+        self.assertEqual(len(entered_blocked), 1)
 
     def test_leaving_and_entering_again_calls_it_again(self):
         record = self.make(missing="slots")
@@ -848,7 +865,7 @@ class EnteringBlockedTests(BuildDisciplineTestCase):
         dispatch_build(Buildable, record.pk, MagicMock())
 
         self.assertEqual(
-            [reason for _, reason, _ in Buildable.entered_blocked], ["no slots configured", "no units configured"]
+            [reason for _, reason, _ in entered_blocked], ["no slots configured", "no units configured"]
         )
 
     def test_an_operator_requeue_that_blocks_calls_it(self):
@@ -856,7 +873,7 @@ class EnteringBlockedTests(BuildDisciplineTestCase):
 
         record.queue_rebuild()
 
-        self.assertEqual(Buildable.entered_blocked, [(record.pk, "no slots configured", None)])
+        self.assertEqual(entered_blocked, [(record.pk, "no slots configured", None)])
 
     def test_a_refusal_during_the_build_calls_it_with_the_attempt(self):
         record = self.make(Buildable.Status.BUILDING, locked_at=timezone.now(), locked_by="celery-1")
@@ -865,7 +882,7 @@ class EnteringBlockedTests(BuildDisciplineTestCase):
             raise BuildBlocked("no variable mapped to slot 2t")
 
         self.assertEqual(
-            Buildable.entered_blocked, [(record.pk, "no variable mapped to slot 2t", BuildableLog.objects.get().pk)]
+            entered_blocked, [(record.pk, "no variable mapped to slot 2t", BuildableLog.objects.get().pk)]
         )
 
     def test_a_record_that_is_not_blocked_never_calls_it(self):
@@ -874,13 +891,17 @@ class EnteringBlockedTests(BuildDisciplineTestCase):
         sweep_builds(Buildable, MagicMock())
         Buildable.objects.get(pk=record.pk).queue_rebuild()
 
-        self.assertEqual(Buildable.entered_blocked, [])
+        self.assertEqual(entered_blocked, [])
 
     def test_a_hook_that_raises_does_not_undo_or_interrupt_the_block(self):
         record = self.make(missing="slots")
 
-        with patch.object(Buildable, "on_blocked", side_effect=RuntimeError("no context")):
-            self.assertFalse(dispatch_build(Buildable, record.pk, MagicMock()))
+        def raises(**kwargs):
+            raise RuntimeError("no context")
+
+        hooks.build_blocked.connect(raises, sender=Buildable)
+        self.addCleanup(hooks.build_blocked.disconnect, raises, sender=Buildable)
+        self.assertFalse(dispatch_build(Buildable, record.pk, MagicMock()))
 
         record = self.reread(record)
         self.assertEqual(record.status, Buildable.Status.BLOCKED)
@@ -1203,6 +1224,59 @@ class UnstartedBuildTests(BuildDisciplineTestCase):
         self.run_probe(record, claim)
 
         self.assertEqual(self.reread(record).status, Buildable.Status.READY)
+
+    def test_the_attempt_of_a_task_that_failed_before_building_carries_its_correlation(self):
+        record, claim = self.claimed()
+        context = new_context(actor="system:test")
+
+        build_probe.apply(
+            args=(record.pk, claim),
+            kwargs={"then": "raise before building"},
+            headers=context_to_headers(context),
+            throw=False,
+        )
+
+        self.assertEqual(BuildableLog.objects.get().correlation_id, context.correlation_id)
+
+    def test_a_task_that_failed_before_building_says_so_in_its_chain(self):
+        """The model's app writes its failed event from this (georiva#845)."""
+        task_failed.clear()
+        record, claim = self.claimed()
+        context = new_context(actor="system:test")
+
+        build_probe.apply(
+            args=(record.pk, claim),
+            kwargs={"then": "raise before building"},
+            headers=context_to_headers(context),
+            throw=False,
+        )
+
+        [(pk, error, attempt, correlation)] = task_failed
+        self.assertEqual(pk, record.pk)
+        self.assertIn("the store would not open", error)
+        self.assertEqual(attempt, BuildableLog.objects.get())
+        self.assertEqual(correlation, context.correlation_id)
+
+    def test_a_task_refused_for_want_of_context_says_so_with_no_chain(self):
+        task_failed.clear()
+        record, claim = self.claimed()
+
+        self.run_probe(record, claim, context=False)
+
+        [(_, error, attempt, correlation)] = task_failed
+        self.assertIn("MissingTaskContext", error)
+        self.assertIsNone(attempt.correlation_id)
+        self.assertIsNone(correlation)
+
+    def test_a_failure_inside_the_build_left_unsettled_is_sent_with_its_attempt(self):
+        task_failed.clear()
+        record, claim = self.claimed()
+
+        self.run_probe(record, claim, then="raise while building")
+
+        [(_, error, attempt, _)] = task_failed
+        self.assertIn("the grid moved", error)
+        self.assertEqual(attempt, BuildableLog.objects.get())
 
     def test_a_claim_recycled_to_another_copy_is_not_released(self):
         record, claim = self.claimed()

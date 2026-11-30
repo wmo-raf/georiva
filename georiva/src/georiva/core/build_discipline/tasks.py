@@ -6,8 +6,9 @@ for want of an event context (raised by the task base, before the body runs), a
 record that will not load, a store that will not open — nothing in the body can
 catch it, and the row would stay BUILDING under its claim until the lock
 expired. This base catches it in ``on_failure``, which Celery calls however the
-task raised: it logs an attempt with the error, marks the record FAILED with
-backoff and releases the claim (ADR 0054).
+task raised: it logs an attempt with the error and the chain's Correlation,
+marks the record FAILED with backoff, releases the claim (ADR 0054) and sends
+``hooks.build_task_failed`` for the model's app to record.
 
     @app.task(
         base=ChainedBuildTask,
@@ -25,7 +26,7 @@ import logging
 
 from django.apps import apps
 
-from georiva.events.tasks import ChainedTask
+from georiva.events.tasks import ChainedTask, context_from_request
 
 from .dispatch import build_started, release_unstarted_claim
 
@@ -60,6 +61,9 @@ class ChainedBuildTask(ChainedTask):
                     log=not build_started.get(),
                     error=f"{type(exc).__name__}: {exc}",
                     trace=getattr(einfo, "traceback", "") or "",
+                    # The chain it was dispatched in, from its headers: the
+                    # task's own context is gone by now, or never was.
+                    context=context_from_request(self.request),
                 )
         except Exception:
             logger.exception("%s: could not release the claim of a failed build", self.name)

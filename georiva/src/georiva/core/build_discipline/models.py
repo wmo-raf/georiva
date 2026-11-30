@@ -168,29 +168,24 @@ class BuildDisciplinedModel(TimeStampedModel):
         """Why this record cannot be built until its configuration changes, or None.
 
         Asked before every claim — by a dispatch, the sweep and the operator's
-        re-queue — and again on every sweep while the record is BLOCKED. Must
-        be cheap and must not write. The default blocks nothing.
+        re-queue — and again on every sweep while the record is BLOCKED. Answered
+        by the function the model's app registered with
+        :func:`~.hooks.blocked_reason_for`; must be cheap and must not write.
+        With none registered, nothing blocks it.
         """
-        return None
+        from . import hooks
 
-    def on_blocked(self, reason: str, attempt=None) -> None:
-        """The record has just entered BLOCKED because of ``reason``.
-
-        Called once per change into BLOCKED — by a dispatch, the sweep, the
-        operator's re-queue, or a ``BuildBlocked`` raised during a build, then
-        with the ``attempt`` it ended — and never for a record found still
-        blocked. In the same transaction as the change, inside a savepoint: an
-        exception here is logged and the record stays BLOCKED. The default does
-        nothing; a subclass that writes an event writes it here (georiva#847).
-        """
+        return hooks.blocked_reason(self)
 
     @classmethod
     def _block(cls, rows, reason: str, attempt=None) -> bool:
-        """Set ``rows`` BLOCKED; call ``on_blocked`` on each that was not already.
+        """Set ``rows`` BLOCKED; send ``build_blocked`` for each that was not already.
 
         Returns whether any row is now BLOCKED by this call. A row already
         BLOCKED only has its reason rewritten: that is not a change of state.
         """
+        from . import hooks
+
         reason = reason[:MAX_TEXT_LENGTH]
         with transaction.atomic():
             # Locked first, so two callers blocking one record cannot both enter.
@@ -206,9 +201,9 @@ class BuildDisciplinedModel(TimeStampedModel):
             for record in cls.objects.filter(pk__in=entering):
                 try:
                     with transaction.atomic():
-                        record.on_blocked(reason, attempt=attempt)
+                        hooks.build_blocked.send(sender=cls, record=record, reason=reason, attempt=attempt)
                 except Exception:
-                    logger.exception("%s %s: on_blocked failed; it stays BLOCKED", cls.__name__, record.pk)
+                    logger.exception("%s %s: a build_blocked receiver failed; it stays BLOCKED", cls.__name__, record.pk)
         return bool(changed or still)
 
     @classmethod
@@ -485,7 +480,7 @@ class BuildDisciplinedModel(TimeStampedModel):
 
         Not retried until ``blocked_reason()`` — asked by the sweep — clears,
         or an operator re-queues it. ``attempt`` is the build attempt that
-        ended blocked, passed on to ``on_blocked``.
+        ended blocked, sent with ``build_blocked``.
         """
         self._block(type(self).objects.filter(pk=self.pk), reason, attempt=attempt)
 

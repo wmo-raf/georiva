@@ -93,6 +93,12 @@ def _request_headers(request) -> dict:
     return found
 
 
+def context_from_request(request) -> EventContext | None:
+    """The context a task's headers carry, or ``None`` — readable after the task
+    body has ended, as ``on_failure`` runs."""
+    return context_from_headers(_request_headers(request))
+
+
 @before_task_publish.connect
 def inject_headers(headers=None, **kwargs):
     """Stamp the active context onto every task published from inside it.
@@ -147,7 +153,7 @@ class ChainedTask(_ContextTask):
     abstract = True
 
     def initial_context(self):
-        carried = context_from_headers(_request_headers(self.request))
+        carried = context_from_request(self.request)
         if carried is not None:
             return carried
         inherited = current_context()
@@ -171,4 +177,4 @@ class ReadSideTask(_ContextTask):
     abstract = True
 
     def initial_context(self):
-        return context_from_headers(_request_headers(self.request)) or current_context()
+        return context_from_request(self.request) or current_context()

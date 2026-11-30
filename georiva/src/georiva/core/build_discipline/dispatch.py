@@ -16,7 +16,7 @@ that only shows up under load:
 
 import logging
 import traceback
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 from uuid import uuid4
@@ -118,31 +118,50 @@ def sweep_builds(model, task, claimed_by: str = "sweep") -> SweepResult:
     return SweepResult(reset=reset, dispatched=dispatched, unblocked=unblocked)
 
 
-def release_unstarted_claim(model, log_model, pk, claims, error: str, log: bool = True, trace: str = "") -> bool:
+def release_unstarted_claim(
+    model, log_model, pk, claims, error: str, log: bool = True, trace: str = "", context=None
+) -> bool:
     """Settle a record whose build task failed before its build could.
 
     Marks it FAILED with backoff and releases the claim — but only while it is
     still BUILDING under one of ``claims`` (the queued claim the task was sent
     with, or the started one it took over), so a copy whose claim was recycled
     never touches its replacement. Logs an attempt with ``error`` unless the
-    build had already logged one, keeping ``traceback`` on it (ADR 0055 §5).
-    Returns whether the record was released.
+    build had already logged one, keeping ``trace`` (the traceback) on it and
+    the Correlation of ``context``, the chain the task was dispatched in, when
+    one is known (ADR 0055 §5, §6). Then sends ``hooks.build_task_failed`` in
+    that chain, for the model's app to record. Returns whether the record was
+    released.
     """
+    from django.utils import timezone
+
+    from georiva.events.context import use_context
+
+    from . import hooks
+
     record = model.objects.filter(pk=pk).first()
     if record is None or not model.fail_claim(pk, claims, error):
         return False
-    if log:
-        from django.utils import timezone
-
-        log_model.record(
+    if not log:
+        # The build logged its own attempt, under the started claim.
+        attempt = (
+            log_model.objects.filter(**{log_model.TARGET_FIELD: record}, claim__in=[c for c in claims if c])
+            .order_by("-started_at")
+            .first()
+        )
+    else:
+        attempt = log_model.record(
             record,
             log_model.Kind.BUILD,
             log_model.Outcome.FAILURE,
             timezone.now(),
             error=error,
             traceback=trace,
+            correlation_id=context.correlation_id if context else None,
         )
     logger.warning("%s %s: build task failed before building — %s", model.__name__, pk, error)
+    with use_context(context) if context else nullcontext():
+        hooks.build_task_failed.send(sender=model, record=record, error=error, attempt=attempt)
     return True
 
 
