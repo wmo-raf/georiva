@@ -24,6 +24,16 @@ class BuildBlocked(Exception):
     """
 
 
+class BuildNoData(Exception):
+    """A build's finding that there is nothing to build from yet (ADR 0054).
+
+    Raise it from inside ``build_attempt``: the attempt is logged as NO_DATA,
+    the record is set NO_DATA, and the exception goes no further. Not a failure
+    — nobody has anything to fix, and whatever notices data arriving marks the
+    record stale.
+    """
+
+
 class BuildDisciplinedModel(TimeStampedModel):
     """A record whose content is rebuilt from data that keeps arriving.
 
@@ -657,6 +667,7 @@ class BuildAttemptLog(models.Model):
         SUCCESS = "success", "Success"
         FAILURE = "failure", "Failure"
         BLOCKED = "blocked", "Blocked"
+        NO_DATA = "no_data", "No data"
 
     kind = models.CharField(max_length=10, choices=Kind.choices)
     outcome = models.CharField(max_length=10, choices=Outcome.choices)

@@ -49,6 +49,9 @@ PENDING = "pending"
 RUNNING = "running"
 DONE = "done"
 FAILED = "failed"
+#: The phase a build refused in because of its configuration (ADR 0054): it
+#: stopped, but nothing broke.
+BLOCKED = "blocked"
 
 
 def _now():
@@ -61,7 +64,7 @@ class BuildFacts(dict):
 
     As a dict: the log model's column values, completed onto the row. As an
     object: the phases, in order, each a plain dict of ``name``, ``status``
-    (pending, running, done, failed), ``started_at`` (ISO 8601), ``duration``
+    (pending, running, done, failed, blocked), ``started_at`` (ISO 8601), ``duration``
     (seconds, once it is over), ``position``, ``total`` and ``label``.
     """
 
@@ -129,13 +132,14 @@ class BuildFacts(dict):
         if self._saved_at is None or now - self._saved_at >= SAVE_INTERVAL:
             self._save(now)
 
-    def finish(self, failed: bool = False) -> list[dict]:
-        """Close the phase in progress as the attempt ends; return every phase.
+    def finish(self, status: str = DONE) -> list[dict]:
+        """Close the phase in progress as the attempt ends — ``done``, ``failed``
+        or ``blocked`` — and return every phase.
 
         Not saved: the attempt's completion writes them with its outcome.
         """
         with self._lock:
-            self._close(FAILED if failed else DONE, _now())
+            self._close(status, _now())
         return self.phases
 
     def save_if_quiet(self, quiet: timedelta) -> None:

@@ -12,7 +12,8 @@ What is shared is the *build discipline*, not the writer:
 - seven states — ``pending / building / ready / stale / failed / no_data /
   blocked``; a record whose ``blocked_reason()`` names something only a person
   can fix is BLOCKED, not claimed, and the sweep asks again every pass (ADR 0054);
-  ``on_blocked(reason, attempt)`` is called on the change into BLOCKED only
+  ``on_blocked(reason, attempt)`` is called on the change into BLOCKED only;
+  a build that raises ``BuildNoData`` ends NO_DATA, its attempt too
 - a claim taken in the same conditional UPDATE that decides to dispatch, so a
   record is in flight exactly once (ADR 0025)
 - a claim token that travels with the task, so a copy whose claim was recycled
@@ -39,7 +40,7 @@ together, but moving it is a separate decision with a migration attached.
 """
 
 from .dispatch import build_attempt, dispatch_build, stand_down, sweep_builds
-from .models import BuildAttemptLog, BuildBlocked, BuildDisciplinedModel
+from .models import BuildAttemptLog, BuildBlocked, BuildDisciplinedModel, BuildNoData
 from .progress import BuildFacts
 
 __all__ = [
@@ -47,6 +48,7 @@ __all__ = [
     "BuildBlocked",
     "BuildDisciplinedModel",
     "BuildFacts",
+    "BuildNoData",
     "build_attempt",
     "dispatch_build",
     "stand_down",

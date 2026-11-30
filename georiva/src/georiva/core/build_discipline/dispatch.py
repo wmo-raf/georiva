@@ -22,8 +22,8 @@ from dataclasses import dataclass
 from uuid import uuid4
 
 from .heartbeat import Heartbeat
-from .models import BuildBlocked
-from .progress import BuildFacts
+from .models import BuildBlocked, BuildNoData
+from .progress import BLOCKED, FAILED, BuildFacts
 
 logger = logging.getLogger(__name__)
 
@@ -161,7 +161,9 @@ def build_attempt(log_model, target, kind=None):
     exception and nothing else. The keys are the log model's columns. Its phase
     API (``expect``, ``phase``, ``advance``) records how far the build has got,
     saved to the row while it runs (ADR 0055 §2–§4); the phase it ends in is
-    closed done or failed with it. ``facts.attempt_pk`` names the row. WARNING
+    closed done, failed or blocked with it. ``BuildBlocked`` ends the attempt
+    and the record BLOCKED, ``BuildNoData`` ends both NO_DATA; neither
+    propagates. ``facts.attempt_pk`` names the row. WARNING
     and ERROR records logged in the build's context are kept on the row, and a
     failure keeps its traceback (ADR 0055 §5). The exception propagates: marking
     the record FAILED is the caller's, because only it knows which record and
@@ -194,17 +196,23 @@ def build_attempt(log_model, target, kind=None):
             attempt.complete(
                 log_model.Outcome.BLOCKED,
                 error=str(exc),
-                phases=facts.finish(failed=True),
+                phases=facts.finish(BLOCKED),
                 **_captured(captured),
                 **facts,
             )
             target.mark_blocked(str(exc), attempt=attempt)
+        except BuildNoData as exc:
+            logger.info("%s %s: nothing to build from — %s", type(target).__name__, target.pk, exc)
+            attempt.complete(
+                log_model.Outcome.NO_DATA, error=str(exc), phases=facts.finish(), **_captured(captured), **facts
+            )
+            target.mark_no_data()
         except Exception as exc:
             attempt.complete(
                 log_model.Outcome.FAILURE,
                 error=str(exc),
                 traceback=traceback.format_exc(),
-                phases=facts.finish(failed=True),
+                phases=facts.finish(FAILED),
                 **_captured(captured),
                 **facts,
             )

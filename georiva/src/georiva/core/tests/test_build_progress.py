@@ -21,7 +21,7 @@ from django.db import connection, transaction
 from django.test import TransactionTestCase
 from django.utils import timezone
 
-from georiva.core.build_discipline import BuildFacts, build_attempt, progress
+from georiva.core.build_discipline import BuildBlocked, BuildFacts, BuildNoData, build_attempt, progress
 from georiva.core.build_discipline.heartbeat import Heartbeat
 
 from .test_build_discipline import Buildable, BuildableLog, BuildDisciplineTestCase
@@ -162,6 +162,32 @@ class CompletionTests(ProgressTestCase):
         self.assertEqual(phases["read"]["position"], 4)
         self.assertEqual(phases["read"]["duration"], 2.0)
         self.assertEqual(phases["write"]["status"], "pending")
+
+    def test_a_blocked_build_marks_the_phase_it_stopped_in_blocked_not_failed(self):
+        with build_attempt(BuildableLog, self.make()) as facts:
+            facts.expect("plan", "read")
+            facts.phase("plan")
+            raise BuildBlocked("no variable mapped to slot 2t")
+
+        phases = self.by_name(BuildableLog.objects.get().phases)
+        self.assertEqual(phases["plan"]["status"], progress.BLOCKED)
+        self.assertEqual(phases["read"]["status"], progress.PENDING)
+
+    def test_a_build_with_no_data_ends_waiting_for_data_not_failed(self):
+        """ADR 0054: nothing to build from is NO_DATA, a state of its own — nobody
+        has anything to fix, and the sweep leaves it until data arrives."""
+        record = self.make()
+        with build_attempt(BuildableLog, record) as facts:
+            facts.expect("plan", "read")
+            facts.phase("plan")
+            raise BuildNoData("no run has data for every variable yet")
+
+        log = BuildableLog.objects.get()
+        self.assertEqual(log.outcome, BuildableLog.Outcome.NO_DATA)
+        self.assertEqual(log.error, "no run has data for every variable yet")
+        self.assertIsNotNone(log.finished_at)
+        self.assertEqual(self.by_name(log.phases)["plan"]["status"], progress.DONE)
+        self.assertEqual(self.reread(record).status, Buildable.Status.NO_DATA)
 
     def test_a_builder_that_never_starts_a_phase_is_recorded_as_before(self):
         with build_attempt(BuildableLog, self.make()) as facts:
