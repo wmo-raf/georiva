@@ -21,6 +21,10 @@
                     {% for host in hosts %}<strong>{{ host }}</strong>{% if not forloop.last %}, {% endif %}{% endfor %}.
                     {% trans "It can be read without an account." %}
                 </p>
+                {% if survey.store.has_runs %}
+                    {# Said, not asked: a store with runs is a forecast (#760, #851). #}
+                    <p>{% trans "This is a forecast: the store holds model runs, each with time steps ahead of when it started. GeoRiva will show it as one." %}</p>
+                {% endif %}
             </div>
         </div>
         {% fragment as wizard_actions %}

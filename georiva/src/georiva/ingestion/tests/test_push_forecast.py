@@ -1,0 +1,224 @@
+"""
+A push feed says whether its data is a forecast, and whether forecasts are kept
+once their time has passed — in the wizard and on the edit form — and its
+collections hold that answer. The wizard proposes "forecast" from the sample (#851).
+"""
+
+import json
+from io import BytesIO
+from unittest.mock import MagicMock, patch
+
+import numpy as np
+import xarray as xr
+from django.contrib.auth import get_user_model
+from django.test import TestCase
+
+from georiva.core.models import Catalog, Collection, Unit, Variable
+from georiva.ingestion.models import PushFeed
+from georiva.organisations.testing import dial_org, make_organisation, org_host
+
+from .test_upload_wizard import (
+    PROVISION_URL,
+    SESSION_KEY,
+    STEP3_URL,
+    STEP5_URL,
+    UPLOAD_SAMPLE_URL,
+    _full_session,
+    _seed_session,
+)
+
+User = get_user_model()
+
+
+class SignedIn(TestCase):
+    def setUp(self):
+        self.client.force_login(User.objects.create_superuser("op", "op@test.com", "pw"))
+        dial_org(self.client)
+
+
+class TheSampleProposesForecastTests(SignedIn):
+    def sample(self, name="20250115.grib2", evidence=""):
+        plugin = MagicMock()
+        plugin.list_variables.return_value = [{"name": "2t", "long_name": "2m temp", "units": "K"}]
+        plugin.open_variable.return_value.__enter__.return_value.data = xr.DataArray(
+            np.array([[1.0, 2.0]]), dims=("y", "x")
+        )
+        plugin.forecast_evidence.return_value = evidence
+        upload = BytesIO(b"fake")
+        upload.name = name
+        with patch("georiva.ingestion.upload_wizard_views.format_registry") as registry:
+            registry.get_for_file.return_value = plugin
+            return self.client.post(UPLOAD_SAMPLE_URL, {"sample_file": upload}).json()["forecast"]
+
+    def test_a_sample_with_nothing_to_say_proposes_nothing(self):
+        self.assertEqual(self.sample(), {"reasons": [], "run_in_filename": False})
+
+    def test_a_run_time_in_the_file_name_proposes_a_forecast(self):
+        forecast = self.sample(name="GR--20250115T0600--gfs.grib2")
+
+        self.assertTrue(forecast["run_in_filename"])
+        self.assertEqual(len(forecast["reasons"]), 1)
+        self.assertIn("2025-01-15 06:00", forecast["reasons"][0])
+
+    def test_what_the_file_holds_proposes_a_forecast_whatever_its_name(self):
+        forecast = self.sample(evidence="Its fields are 6 h ahead of their model run.")
+
+        self.assertEqual(forecast["reasons"], ["Its fields are 6 h ahead of their model run."])
+        self.assertFalse(forecast["run_in_filename"])
+
+    def test_both_are_said(self):
+        forecast = self.sample(name="GR--20250115T0600--gfs.grib2", evidence="Its fields are 6 h ahead.")
+
+        self.assertEqual(len(forecast["reasons"]), 2)
+
+
+class Step3AsksWhetherForecastsAreKeptTests(SignedIn):
+    def setUp(self):
+        super().setUp()
+        _seed_session(
+            self.client,
+            {
+                "catalog_mode": "create",
+                "new_catalog_name": "WM",
+                "new_catalog_slug": "wm",
+                "new_catalog_format": "grib2",
+                "feed_name": "Surface",
+            },
+        )
+
+    def post(self, **fields):
+        return self.client.post(
+            STEP3_URL,
+            {
+                "sample_filename": "20250115.grib2",
+                "variables_json": json.dumps([{"name": "2t", "long_name": "", "units": ""}]),
+                "selected_variables_json": json.dumps(["2t"]),
+                **fields,
+            },
+        )
+
+    def test_forecasts_are_kept_unless_the_operator_says_otherwise(self):
+        page = self.client.get(STEP3_URL)
+
+        self.assertTrue(page.context["prefill_retain_past_forecasts"])
+        self.assertContains(page, 'name="retain_past_forecasts"')
+
+    def test_kept_is_saved(self):
+        self.post(is_forecast="1", retain_past_forecasts="1")
+
+        self.assertTrue(self.client.session[SESSION_KEY]["retain_past_forecasts"])
+
+    def test_not_kept_is_saved(self):
+        self.post(is_forecast="1")
+
+        self.assertFalse(self.client.session[SESSION_KEY]["retain_past_forecasts"])
+
+    def test_the_review_says_both(self):
+        _seed_session(self.client, {**_full_session(), "is_forecast": True, "retain_past_forecasts": False})
+
+        page = self.client.get(STEP5_URL)
+
+        self.assertContains(page, "Past forecasts")
+        self.assertContains(page, "Deleted once their time has passed")
+
+
+class ProvisionMarksTheCollectionsTests(TestCase):
+    def setUp(self):
+        self.client.force_login(User.objects.create_superuser("op", "op@test.com", "pw"))
+        dial_org(self.client)
+        make_organisation()
+        self.client.defaults["HTTP_HOST"] = org_host()
+
+    def provision(self, **answers):
+        _seed_session(self.client, {**_full_session(), **answers})
+        self.client.post(PROVISION_URL)
+        return Collection.objects.get(slug="weather-models-collection-1")
+
+    def test_a_forecast_feeds_collections_are_forecasts_kept(self):
+        collection = self.provision(is_forecast=True, retain_past_forecasts=True)
+
+        self.assertTrue(PushFeed.objects.get().is_forecast)
+        self.assertEqual((collection.is_forecast, collection.retain_past_forecasts), (True, True))
+
+    def test_not_kept_is_what_the_operator_said(self):
+        collection = self.provision(is_forecast=True, retain_past_forecasts=False)
+
+        self.assertEqual((collection.is_forecast, collection.retain_past_forecasts), (True, False))
+
+    def test_an_observation_feeds_collections_are_not_forecasts(self):
+        self.assertFalse(self.provision(is_forecast=False).is_forecast)
+
+    def test_a_session_from_before_the_question_keeps_forecasts(self):
+        session = {**_full_session(), "is_forecast": True}
+        session.pop("retain_past_forecasts", None)
+
+        self.assertTrue(self.provision(**session).retain_past_forecasts)
+
+
+class TheEditFormKeepsTheCollectionsInStepTests(SignedIn):
+    def setUp(self):
+        super().setUp()
+        kelvin = Unit.objects.get_or_create(symbol="K", defaults={"name": "Kelvin"})[0]
+        catalog = Catalog.objects.create(organisation=make_organisation(), name="Cat", slug="cat", file_format="grib2")
+        self.surface = Collection.objects.create(catalog=catalog, name="Surface", slug="surface")
+        self.upper = Collection.objects.create(catalog=catalog, name="Upper", slug="upper")
+        self.feed = PushFeed.objects.create(catalog=catalog, name="Models", valid_time_format="YYYYMMDD")
+        self.variable = Variable.objects.create(
+            collection=self.surface,
+            name="2m temperature",
+            slug="2t",
+            source_unit=kelvin,
+            unit=kelvin,
+            value_min=250,
+            value_max=320,
+        )
+        self.url = f"/admin/push-feeds/{self.feed.pk}/edit/"
+
+    def post(self, **fields):
+        row = {
+            "key": str(self.variable.pk),
+            "long_name": "2m temperature",
+            "unit_id": self.variable.unit_id,
+            "value_min": 250,
+            "value_max": 320,
+        }
+        data = {
+            "name": "Models",
+            "valid_time_format": "YYYYMMDD",
+            "files_per_run": 1,
+            "variables_json": json.dumps([row]),
+        }
+        return self.client.post(self.url, {**data, **fields})
+
+    def flags(self):
+        return sorted(
+            Collection.objects.filter(pk__in=[self.surface.pk, self.upper.pk]).values_list(
+                "slug", "is_forecast", "retain_past_forecasts"
+            )
+        )
+
+    def test_both_answers_reach_every_collection_of_the_feed(self):
+        self.assertEqual(self.post(is_forecast="on", retain_past_forecasts="on").status_code, 302)
+
+        self.assertEqual(self.flags(), [("surface", True, True), ("upper", True, True)])
+
+    def test_unticked_reaches_them_too(self):
+        Collection.objects.update(is_forecast=True, retain_past_forecasts=True)
+
+        self.post()
+
+        self.assertEqual(self.flags(), [("surface", False, False), ("upper", False, False)])
+
+    def test_the_form_reads_the_answer_back_from_the_collections(self):
+        Collection.objects.update(retain_past_forecasts=True)
+
+        self.assertTrue(self.client.get(self.url).context["form"]["retain_past_forecasts"].value())
+
+    def test_a_collection_of_another_catalog_is_not_touched(self):
+        other = Catalog.objects.create(organisation=self.surface.catalog.organisation, name="O", slug="o")
+        stranger = Collection.objects.create(catalog=other, name="Stranger", slug="stranger")
+
+        self.post(is_forecast="on", retain_past_forecasts="on")
+
+        stranger.refresh_from_db()
+        self.assertEqual((stranger.is_forecast, stranger.retain_past_forecasts), (False, False))

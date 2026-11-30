@@ -293,8 +293,9 @@ class UploadBatchCloserTests(TestCase):
 
     def setUp(self):
         self.collection = _collection()
+        # A forecast feed: saving a feed makes its collections what it says (#851).
         self.feed = PushFeed.objects.create(
-            catalog=self.collection.catalog, name="Models", valid_time_format="YYYYMMDD"
+            catalog=self.collection.catalog, name="Models", valid_time_format="YYYYMMDD", is_forecast=True
         )
         self.session = UploadSession.objects.create(push_feed=self.feed)
 

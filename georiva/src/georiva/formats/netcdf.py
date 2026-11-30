@@ -27,6 +27,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import xarray as xr
+from django.utils.translation import gettext as _
 from rasterio.crs import CRS
 from rasterio.errors import CRSError
 
@@ -111,6 +112,42 @@ class NetCDFFormatPlugin(BaseFormatPlugin):
         except Exception as e:
             self.logger.error(f"Failed to get timestamps from {file_path}: {e}")
             return []
+
+    #: Names of an axis that says a field is a forecast: its model run, or how far ahead of it.
+    _FORECAST_NAMES = (
+        "forecast_reference_time",
+        "reference_time",
+        "init_time",
+        "run_time",
+        "forecast_period",
+        "lead_time",
+        "leadtime",
+        "step",
+    )
+
+    def forecast_evidence(self, file_path: PathLike) -> str:
+        """A run or lead-time axis — a dimension or a coordinate — is a forecast."""
+        try:
+            with self._open(Path(file_path)) as ds:
+                names = {str(name).lower(): str(name) for name in (*ds.dims, *ds.coords) if self._ahead(ds, name)}
+        except Exception as e:
+            self.logger.error(f"Failed to read {file_path}: {e}")
+            return ""
+        found = next((names[name] for name in self._FORECAST_NAMES if name in names), None)
+        if found is None:
+            return ""
+        return _("It has a “%(axis)s” axis, which forecasts carry.") % {"axis": found}
+
+    @staticmethod
+    def _ahead(ds: xr.Dataset, name) -> bool:
+        """False for a lead time of zero alone — an analysis written out with its
+        `step` kept — and true for any other axis, which is judged by its name."""
+        if name not in ds.coords:
+            return True
+        values = np.atleast_1d(ds.coords[name].values)
+        if values.dtype.kind != "m":
+            return True
+        return bool((values[~np.isnat(values)] > np.timedelta64(0)).any())
 
     @contextmanager
     def open_variable(

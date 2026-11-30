@@ -22,13 +22,14 @@ import logging
 from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import cfgrib
 import numpy as np
 import pandas as pd
 import xarray as xr
+from django.utils.translation import gettext as _
 
 from georiva.core.time_statistic import from_grib_step_type
 from georiva.utils.path import PathLike
@@ -147,6 +148,21 @@ class GRIBFormatPlugin(BaseFormatPlugin):
             return []
         with ds:
             return sorted(self._collect_timestamps(ds))
+
+    def forecast_evidence(self, file_path: PathLike) -> str:
+        """A message a lead time past its run is a forecast: cfgrib's `step`."""
+        ahead = timedelta(0)
+        for ds in self._open_all(Path(file_path)):
+            if "step" not in ds.coords:
+                continue
+            for step in np.atleast_1d(ds.coords["step"].values):
+                if isinstance(step, np.timedelta64) and not np.isnat(step):
+                    ahead = max(ahead, pd.Timedelta(step).to_pytimedelta())
+        if not ahead:
+            return ""
+        return _("Its fields are %(hours)s h ahead of their model run.") % {
+            "hours": f"{ahead.total_seconds() / 3600:g}"
+        }
 
     @contextmanager
     def open_variable(

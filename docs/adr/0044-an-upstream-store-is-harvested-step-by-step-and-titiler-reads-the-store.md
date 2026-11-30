@@ -162,6 +162,12 @@ the store, and Titiler draws maps by reading the store itself.**
    whole (forget it first, then delete its Items run by run, the assets going with them) is the fix if something
    ever reads old runs while a harvest is under way.
 
+   A store with runs is a forecast, and its collection says so (`is_forecast`, ADR 0042 §14). The wizard states
+   this as a fact in its verdict and review and does not offer it as a choice: a store with runs that is not
+   flagged as a forecast would roll on run time while everything else read it as observations. Its
+   `forecast_horizon_hours` is filled from the furthest lead time its runs are expected at, the first time a
+   harvest lists one, and never overwritten after that, whether a harvest or a person set it (#851).
+
 8. **Only plain fields on a latitude/longitude grid can be mapped.** An array is offered when its dimensions are
    exactly run, step, latitude and longitude — or time, latitude and longitude. Arrays with levels, ensemble members
    or statistics, and projected grids, are listed by the wizard as not yet supported, each with its reason. The

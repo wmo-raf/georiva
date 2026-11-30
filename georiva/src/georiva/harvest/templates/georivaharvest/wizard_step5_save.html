@@ -86,6 +86,7 @@
         {% endif %}
 
         {% if rolling %}
+            <p class="hwiz-note">{% trans "This is a forecast: the store holds model runs. Forecasts are kept for as long as the window below says, then drop off." %}</p>
             <div class="w-field__wrapper hwiz-field">
                 <label class="w-field__label" for="rolling_window_days">{% trans "Keep forecasts from the last (days)" %} <sup>*</sup></label>
                 <input type="number" name="rolling_window_days" id="rolling_window_days" class="w-field__input hwiz-number"

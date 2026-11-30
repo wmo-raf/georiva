@@ -199,15 +199,30 @@ class PushFeedEditForm(forms.ModelForm):
         help_text=gettext_lazy("How often a file is expected. Leave empty when there is no schedule to check."),
     )
 
+    retain_past_forecasts = forms.BooleanField(
+        required=False,
+        label=gettext_lazy("Keep forecasts once their time has passed"),
+        help_text=gettext_lazy(
+            "Leave unticked to delete a forecast's maps once the time they show has passed. "
+            "Applies to every collection of this feed."
+        ),
+    )
+
     class Meta:
         model = PushFeed
-        fields = ["name", "is_forecast", "valid_time_format", "files_per_run"]
+        fields = ["name", "is_forecast", "retain_past_forecasts", "valid_time_format", "files_per_run"]
+        labels = {"is_forecast": gettext_lazy("Forecast data")}
+        help_texts = {
+            "is_forecast": gettext_lazy("A model run with a reference time. Applies to every collection of this feed.")
+        }
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         interval = self.instance.expected_interval
         if interval is not None:
             self.initial["expected_interval_hours"] = interval.total_seconds() / 3600
+        # Read back from the collections, which hold it (#851).
+        self.initial["retain_past_forecasts"] = self.instance.keeps_past_forecasts
 
     def save(self, commit=True):
         feed = super().save(commit=False)
@@ -215,6 +230,7 @@ class PushFeedEditForm(forms.ModelForm):
         feed.expected_interval = timedelta(hours=hours) if hours else None
         if commit:
             feed.save()
+            feed.mark_collections(retain_past_forecasts=self.cleaned_data["retain_past_forecasts"])
         return feed
 
 
