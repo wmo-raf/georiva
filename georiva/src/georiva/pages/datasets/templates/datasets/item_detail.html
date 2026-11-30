@@ -416,66 +416,69 @@
         </div>
     </section>
 
-    {# ── Downloads ── #}
-    {% if ungrouped_downloads or download_groups %}
-        <section class="gr-section">
+    {# ── Downloads — COG and GeoTIFF files, read in place or downloaded ── #}
+    {% if all_downloads %}
+        <section class="gr-section gr-downloads">
             <div class="gr-container">
 
                 <div class="gr-section-header">
                     <h2 class="gr-section-title">{% trans "Downloads" %}</h2>
                 </div>
 
-                {# Ungrouped (surface) variables — flat list before any tabs #}
-                {% if ungrouped_downloads %}
-                    <div class="gr-download-assets">
-                        {% for asset in ungrouped_downloads %}
-                            <a href="{{ asset.url }}" class="gr-download-btn"
-                               download target="_blank" rel="noopener">
-                                <i class="bi bi-download"></i>
-                                {{ asset.variable.name }}
-                                <span class="gr-download-format gr-mono">{{ asset.get_format_display }}</span>
-                                {% if asset.file_size %}
-                                    <span class="gr-download-size gr-mono">{{ asset.file_size|filesizeformat }}</span>
-                                {% endif %}
-                            </a>
-                        {% endfor %}
-                    </div>
-                {% endif %}
+                <div class="gr-open-data-card gr-follows-map">
 
-                {# Level groups — one tab per level (e.g. 850 hPa, 500 hPa) #}
-                {% if download_groups %}
-                    <div class="gr-download-tabs {% if ungrouped_downloads %}gr-download-tabs--has-flat{% endif %}">
-                        <div class="gr-download-tab-list" role="tablist">
-                            {% for group in download_groups %}
-                                <button type="button"
-                                        class="gr-download-tab-btn {% if group.is_active %}is-active{% endif %}"
-                                        role="tab"
-                                        data-tab="dl-group-{{ forloop.counter }}">
-                                    {{ group.label }}
-                                </button>
-                            {% endfor %}
+                    {# Ungrouped (surface) variables first #}
+                    {% if ungrouped_downloads %}
+                        {% include "datasets/includes/download_table.html" with rows=ungrouped_downloads %}
+                    {% endif %}
+
+                    {# Level groups — one tab per level (e.g. 850 hPa, 500 hPa) #}
+                    {% if download_groups %}
+                        <div class="gr-download-tabs {% if ungrouped_downloads %}gr-download-tabs--has-flat{% endif %}">
+                            <div class="gr-download-tab-list" role="tablist">
+                                {% for group in download_groups %}
+                                    <button type="button"
+                                            class="gr-download-tab-btn {% if group.is_active %}is-active{% endif %}"
+                                            role="tab"
+                                            data-tab="dl-group-{{ forloop.counter }}">
+                                        {{ group.label }}
+                                    </button>
+                                {% endfor %}
+                            </div>
+                            <div class="gr-download-tab-panels">
+                                {% for group in download_groups %}
+                                    <div class="gr-download-tab-panel {% if group.is_active %}is-active{% endif %}"
+                                         id="dl-group-{{ forloop.counter }}"
+                                         role="tabpanel">
+                                        {% include "datasets/includes/download_table.html" with rows=group.rows %}
+                                    </div>
+                                {% endfor %}
+                            </div>
                         </div>
-                        <div class="gr-download-tab-panels">
-                            {% for group in download_groups %}
-                                <div class="gr-download-tab-panel {% if group.is_active %}is-active{% endif %}"
-                                     id="dl-group-{{ forloop.counter }}"
-                                     role="tabpanel">
-                                    {% for asset in group.assets %}
-                                        <a href="{{ asset.url }}" class="gr-download-btn"
-                                           download target="_blank" rel="noopener">
-                                            <i class="bi bi-download"></i>
-                                            {{ asset.variable.name }}
-                                            <span class="gr-download-format gr-mono">{{ asset.get_format_display }}</span>
-                                            {% if asset.file_size %}
-                                                <span class="gr-download-size gr-mono">{{ asset.file_size|filesizeformat }}</span>
-                                            {% endif %}
-                                        </a>
-                                    {% endfor %}
+                    {% endif %}
+
+                    <details class="gr-open-data-python">
+                        <summary>
+                            <i class="bi bi-filetype-py" aria-hidden="true"></i> {% trans "Open in Python" %}
+                            <i class="bi bi-chevron-down gr-open-data-chevron" aria-hidden="true"></i>
+                        </summary>
+                        <p class="gr-open-data-install"><code class="gr-mono">pip install rasterio</code></p>
+                        {% for row in all_downloads %}
+                            <div class="gr-open-data-snippet" data-variable="{{ row.slug }}"
+                                 {% if row != shown_download %}hidden{% endif %}>
+                                <div class="gr-open-data-snippet-head">
+                                    <span>{{ row.name }} · {{ row.format }}</span>
+                                    <button type="button" class="gr-open-data-copy" data-copy="{{ row.snippet }}"
+                                            aria-label="{% trans "Copy code" %}" title="{% trans "Copy" %}">
+                                        <i class="bi bi-clipboard"></i>
+                                    </button>
                                 </div>
-                            {% endfor %}
-                        </div>
-                    </div>
-                {% endif %}
+                                <pre class="gr-open-data-pre"><code>{{ row.snippet }}</code></pre>
+                            </div>
+                        {% endfor %}
+                    </details>
+
+                </div>
 
             </div>
         </section>
@@ -498,7 +501,7 @@
                 </p>
 
                 {% for card in open_data %}
-                    <div class="gr-open-data-card">
+                    <div class="gr-open-data-card gr-follows-map">
 
                         <div class="gr-open-data-store">
                             <div class="gr-open-data-store-head">
@@ -637,24 +640,22 @@
     </script>
 
     <script>
-        // Open the data: copy buttons, and the row and snippet follow the map's variable.
+        // Copy buttons, Show on map, and the tables that follow the map's variable.
         document.addEventListener('DOMContentLoaded', function () {
-            // Copy buttons: the metadata table's and Open the data's.
+            // Copy buttons: the metadata table's, the downloads' and Open the data's.
             document.addEventListener('click', function (event) {
-                const btn = event.target.closest('.gr-meta-table [data-copy], .gr-open-data [data-copy]');
+                const btn = event.target.closest('.gr-meta-table [data-copy], .gr-follows-map [data-copy]');
                 if (!btn) return;
                 navigator.clipboard.writeText(btn.dataset.copy).then(function () {
                     const icon = btn.querySelector('i');
+                    const was = icon.className;
                     icon.className = 'bi bi-check2';
-                    setTimeout(function () { icon.className = 'bi bi-clipboard'; }, 1500);
+                    setTimeout(function () { icon.className = was; }, 1500);
                 });
             });
 
-            const section = document.querySelector('.gr-open-data');
-            if (!section) return;
-
             // Show on map: what clicking the variable in the map panel does, then the map in view.
-            section.addEventListener('click', function (event) {
+            document.addEventListener('click', function (event) {
                 const btn = event.target.closest('[data-show-on-map]');
                 if (!btn) return;
                 const slug = btn.dataset.showOnMap;
@@ -665,9 +666,10 @@
                 document.getElementById('grMapCanvas').scrollIntoView({behavior: 'smooth', block: 'center'});
             });
 
+            // Each table that follows the map: its on-map row, and the snippet shown.
             document.addEventListener('gr:variable-change', function (event) {
                 const slug = event.detail.slug;
-                section.querySelectorAll('.gr-open-data-card').forEach(function (card) {
+                document.querySelectorAll('.gr-follows-map').forEach(function (card) {
                     const rows = card.querySelectorAll('.gr-open-data-row');
                     if (![...rows].some(function (row) { return row.dataset.variable === slug; })) return;
                     rows.forEach(function (row) {

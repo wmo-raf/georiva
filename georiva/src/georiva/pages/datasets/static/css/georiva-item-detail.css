@@ -863,3 +863,76 @@
         padding-right: 0.5rem;
     }
 }
+
+/* ==========================================================================
+   Downloads — the store table's card and rows, with format, size and actions
+   ========================================================================== */
+
+/* Read by a screen reader, not seen: the actions column's heading */
+.gr-visually-hidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+}
+
+.gr-downloads-format {
+    display: inline-block;
+    padding: 0.1rem 0.45rem;
+    border-radius: var(--gr-radius);
+    background: var(--gr-light-2);
+    color: var(--gr-text-1);
+    font-size: 0.72rem;
+    font-weight: 600;
+}
+
+.gr-downloads-remote {
+    margin-left: 0.4rem;
+    color: var(--gr-text-3);
+    font-size: 0.75rem;
+}
+
+.gr-downloads-actions {
+    text-align: right;
+    white-space: nowrap;
+}
+
+.gr-downloads-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.3rem 0.75rem;
+    border-radius: 999px;
+    background: linear-gradient(100deg, var(--gr-accent), var(--gr-accent-dark));
+    color: var(--gr-dark);
+    font-size: 0.75rem;
+    font-weight: 600;
+    text-decoration: none;
+}
+
+.gr-downloads-btn:hover {
+    filter: brightness(1.05);
+    color: var(--gr-dark);
+}
+
+.gr-downloads .gr-download-tabs {
+    margin: 0;
+    padding: 0.75rem 1.25rem 0;
+}
+
+.gr-downloads .gr-download-tabs--has-flat {
+    border-top: 1px solid var(--gr-light-border);
+}
+
+.gr-downloads .gr-download-tab-panels .gr-open-data-table {
+    margin: 0 -1.25rem;
+    width: calc(100% + 2.5rem);
+}
+
+@media (max-width: 640px) {
+    .gr-downloads-actions {
+        text-align: left;
+    }
+}

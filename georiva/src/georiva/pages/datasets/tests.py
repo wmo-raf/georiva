@@ -601,7 +601,7 @@ class StoreBackedCollectionPageTests(TestCase):
 
     def test_a_store_asset_is_not_a_download_and_names_its_store_and_array(self):
         body = self._item_page(self.store_item)
-        self.assertNotIn("gr-download-btn", body)
+        self.assertNotIn("gr-downloads-btn", body)
         self.assertIn(STORE, body)
         self.assertIn("temperature_2m", body)
         self.assertIn("read from the provider", body)
@@ -701,9 +701,36 @@ class StoreBackedCollectionPageTests(TestCase):
         self.assertIn("field = field.sel(where)", section)
         self.assertIn("np.timedelta64(6, &quot;h&quot;)", section)
 
+    def _downloads(self, item):
+        body = self._item_page(item)
+        at = body.index('class="gr-section gr-downloads"')
+        return body[at : body.index("</section>", at)]
+
+    def test_a_download_row_names_its_format_size_and_link(self):
+        Asset.objects.filter(item=self.cog_item).update(file_size=4732378)
+        section = self._downloads(self.cog_item)
+        asset = Asset.objects.get(item=self.cog_item)
+        self.assertIn("COG", section)
+        self.assertIn("4.5\xa0MB", section)
+        self.assertIn(f'href="{asset.url}"', section)
+        self.assertIn(f'data-copy="{asset.url}"', section)
+        self.assertIn("gr-open-data-row--on-map", section)
+
+    def test_a_download_offers_python_that_reads_it(self):
+        section = self._downloads(self.cog_item)
+        asset = Asset.objects.get(item=self.cog_item)
+        self.assertIn("Open in Python", section)
+        self.assertIn(f"url = &quot;{asset.url}&quot;", section)
+
+    def test_a_remote_download_names_its_host(self):
+        Asset.objects.filter(item=self.cog_item).update(href="https://upstream.example/data/t2m.tif")
+        section = self._downloads(self.cog_item)
+        self.assertIn("upstream.example", section)
+        self.assertIn("Remote", section)
+
     def test_a_cog_is_still_a_download(self):
         body = self._item_page(self.cog_item)
-        self.assertIn("gr-download-btn", body)
+        self.assertIn("gr-downloads-btn", body)
         self.assertNotIn("read from the provider", body)
 
 
@@ -1219,3 +1246,33 @@ class ItemMetadataTableTests(ForecastRunsFixture):
         self.assertNotIn("Run", keys)
         self.assertNotIn("Lead", keys)
         self.assertNotIn("Bounding box", keys)
+
+
+class DownloadSnippetTests(TestCase):
+    """The download snippet reads the file over HTTP and gives values in the
+    page's unit: the bytes hold the source unit (ADR 0046 §18)."""
+
+    def _snippet(self, **kwargs):
+        from georiva.pages.datasets.open_data import download_snippet
+
+        given = {"url": "https://files.example/t2m.tif", "scale": 1.0, "offset": 0.0, "source": "K", "unit": "K"}
+        given.update(kwargs)
+        return download_snippet(**given)
+
+    def test_the_file_is_read_with_nodata_masked(self):
+        snippet = self._snippet()
+        self.assertIn('url = "https://files.example/t2m.tif"', snippet)
+        self.assertIn("with rasterio.open(url) as src:", snippet)
+        self.assertIn("field = src.read(1, masked=True)", snippet)
+
+    def test_no_conversion_no_line(self):
+        self.assertNotIn("field = field *", self._snippet())
+
+    def test_a_conversion_is_applied_into_the_unit_shown(self):
+        snippet = self._snippet(offset=-273.15, unit="°C")
+        self.assertIn("field = field * 1.0 + -273.15  # K → °C, the unit shown here", snippet)
+
+    def test_the_snippet_is_python(self):
+        import ast
+
+        ast.parse(self._snippet(scale=1000.0, unit="mm", source="m"))

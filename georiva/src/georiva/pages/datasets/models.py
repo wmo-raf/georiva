@@ -29,7 +29,7 @@ from georiva.organisations.access import (
 )
 from georiva.organisations.lookups import PAGE_TREE
 from georiva.pages.datasets.connect import connect_context
-from georiva.pages.datasets.open_data import iso_utc, slice_values, store_cards
+from georiva.pages.datasets.open_data import download_rows, iso_utc, slice_values, store_cards
 from georiva.pages.datasets.runs import listed_run
 
 ITEMS_PER_PAGE = 24
@@ -409,7 +409,7 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
                 ],
                 variable__is_active=True,
             )
-            .select_related("variable")
+            .select_related("variable__unit", "variable__source_unit")
             .order_by(*Variable.display_order(through="variable__"), "format")
         )
 
@@ -474,6 +474,12 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
 
         # Group downloadable assets by vertical level for the downloads section
         ungrouped_downloads, download_groups = _group_assets_by_level(downloadable_assets)
+        # As rows: format, size, link, and Python that reads each in the page's unit.
+        ungrouped_downloads = download_rows(ungrouped_downloads, active_var_slug, set(map_slugs))
+        for group in download_groups:
+            group["rows"] = download_rows(group["assets"], active_var_slug, set(map_slugs))
+        all_downloads = ungrouped_downloads + [row for group in download_groups for row in group["rows"]]
+        shown_download = next((row for row in all_downloads if row.on_map), all_downloads[0] if all_downloads else None)
         active_dl_marked = False
         for group in download_groups:
             group["is_active"] = active_var_slug in {a.variable.slug for a in group["assets"]}
@@ -498,6 +504,8 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
                 "map_layers": map_layers,
                 "ungrouped_downloads": ungrouped_downloads,
                 "download_groups": download_groups,
+                "all_downloads": all_downloads,
+                "shown_download": shown_download,
                 "open_data": open_data,
                 "item_times": item_times,
                 "item_updated": item_updated,

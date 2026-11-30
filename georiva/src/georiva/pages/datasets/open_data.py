@@ -273,3 +273,78 @@ def _timedelta64(lead) -> str:
 def _lead_label(lead) -> str:
     hours = lead.total_seconds() / 3600
     return f"+{hours:g}h"
+
+
+# =============================================================================
+# Downloads — COG and GeoTIFF files, read in place or downloaded
+# =============================================================================
+
+
+@dataclass(frozen=True)
+class DownloadRow:
+    """One downloadable file of the item."""
+
+    slug: str
+    name: str
+    units: str
+    format: str
+    #: The upstream's host, for a Remote asset; empty for one of ours.
+    remote_host: str
+    file_size: int | None
+    url: str
+    on_map: bool
+    drawable: bool
+    #: Python that reads this file's values, in the unit the page shows.
+    snippet: str
+
+
+#: A format as the badge names it.
+_SHORT_FORMATS = {"cog": "COG", "geotiff": "GeoTIFF"}
+
+
+def download_rows(assets, on_map_slug: str, map_slugs=frozenset()) -> list[DownloadRow]:
+    """The item's downloadable assets as rows, in the order given."""
+    rows = []
+    for asset in assets:
+        variable = asset.variable
+        url = asset.url
+        rows.append(
+            DownloadRow(
+                slug=variable.slug,
+                name=variable.name,
+                units=variable.unit.symbol if variable.unit_id else "",
+                format=_SHORT_FORMATS.get(asset.format, asset.get_format_display()),
+                remote_host=urlparse(url).netloc if asset.location.is_remote else "",
+                file_size=asset.file_size,
+                url=url,
+                on_map=variable.slug == on_map_slug,
+                drawable=variable.slug in map_slugs,
+                snippet=download_snippet(
+                    url=url,
+                    scale=variable.scale,
+                    offset=variable.offset,
+                    source=variable.source_unit.symbol if variable.source_unit_id else "",
+                    unit=variable.unit.symbol if variable.unit_id else "",
+                ),
+            )
+        )
+    return rows
+
+
+def download_snippet(*, url, scale, offset, source, unit) -> str:
+    """Python that reads a file over HTTP, nodata masked, in the unit the page shows.
+
+    The file holds the source unit; the page shows it converted by the
+    Variable's ``scale`` and ``offset`` (ADR 0046 §18), so the snippet does too.
+    """
+    lines = [
+        "import rasterio",
+        "",
+        f"url = {_q(url)}",
+        "# Read over HTTP: only the parts needed are fetched.",
+        "with rasterio.open(url) as src:",
+        "    field = src.read(1, masked=True)  # nodata masked",
+    ]
+    if (scale, offset) != (1.0, 0.0):
+        lines.append(f"field = field * {scale!r} + {offset!r}  # {source} → {unit}, the unit shown here")
+    return "\n".join(lines) + "\n"
