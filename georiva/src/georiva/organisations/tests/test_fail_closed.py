@@ -257,7 +257,7 @@ class CrossOrgAdminTests(TestCase):
         self.assertEqual(self.client.get(url).status_code, 404)
 
     def test_another_organisations_push_feed_is_not_found(self):
-        for name in ("push_feed_page", "push_feed_delete"):
+        for name in ("push_feed_page", "push_feed_upload", "push_feed_senders", "push_feed_edit", "push_feed_delete"):
             with self.subTest(view=name):
                 url = reverse(name, args=[self.uganda_tree["push_feed"].pk])
                 self.assertEqual(self.client.get(url).status_code, 404)
@@ -274,6 +274,8 @@ class CrossOrgAdminTests(TestCase):
             ("collection_items_list", [self.kenya_tree["collection"].pk]),
             ("data_feed_detail", [self.kenya_tree["feed"].pk]),
             ("push_feed_page", [self.kenya_tree["push_feed"].pk]),
+            ("push_feed_upload", [self.kenya_tree["push_feed"].pk]),
+            ("push_feed_senders", [self.kenya_tree["push_feed"].pk]),
             ("item_preview", [self.kenya_tree["item"].pk]),
         ]:
             with self.subTest(view=name):

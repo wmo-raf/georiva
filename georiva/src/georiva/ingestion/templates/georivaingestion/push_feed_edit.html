@@ -1,7 +1,7 @@
 {% extends "wagtailadmin/generic/base.html" %}
 {% load i18n wagtailadmin_tags %}
 
-{% block titletag %}{% trans "Edit push feed" %} — {{ feed.name }}{% endblock %}
+{% block titletag %}{% trans "Configuration" %} — {{ feed.name }}{% endblock %}
 
 {% block extra_css %}
 {{ block.super }}
@@ -22,9 +22,12 @@
     .gfe-collection { color: var(--w-color-text-label); }
 </style>
 {% include "georivaingestion/_variable_cards_css.html" %}
+{% include "georivaingestion/_push_feed_header_css.html" %}
 {% endblock %}
 
 {% block main_content %}
+{% include "georivaingestion/_push_feed_header.html" %}
+
 <form id="edit-form" method="post">
     {% csrf_token %}
     <input type="hidden" name="variables_json" id="variables_json">

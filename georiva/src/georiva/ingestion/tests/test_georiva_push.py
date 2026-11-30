@@ -434,7 +434,7 @@ class DownloadTests(TestCase):
         self.client.force_login(user)
         dial_org(self.client, org.slug)
 
-        page = self.client.get(f"/admin/push-feeds/{feed.pk}/")
+        page = self.client.get(f"/admin/push-feeds/{feed.pk}/senders/")
         self.assertContains(page, "/admin/push-feeds/georiva_push.py")
         response = self.client.get("/admin/push-feeds/georiva_push.py")
         self.assertEqual(response.status_code, 200)

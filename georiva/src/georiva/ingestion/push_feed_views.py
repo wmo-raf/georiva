@@ -9,7 +9,7 @@ from django.contrib import messages
 from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.db.models import Case, IntegerField, Value, When
-from django.http import HttpResponseForbidden
+from django.http import HttpResponseForbidden, QueryDict
 from django.shortcuts import redirect, render
 from django.urls import reverse, reverse_lazy
 from django.utils import timezone
@@ -438,10 +438,12 @@ def _apply_variable_edits(feed, posted):
 
 
 def push_feed_edit(request, pk):
-    """Edit a push feed's settings and its variables' name, unit and range. Collections stay as they are."""
+    """The Configuration tab: a push feed's settings and its variables' name, unit and range.
+    Collections stay as they are."""
     from georiva.core.models import Unit
+    from georiva.ingestion.push_feed_tabs import get_feed, tab_context
 
-    feed = get_org_object_or_404(request, PushFeed.objects.select_related("catalog"), pk=pk)
+    feed = get_feed(request, pk)
     form = PushFeedEditForm(request.POST or None, instance=feed)
     variables_json = ""
 
@@ -461,7 +463,7 @@ def push_feed_edit(request, pk):
             else:
                 form.save()
                 messages.success(request, _("Push feed '%s' updated.") % feed.name)
-                return redirect("push_feed_page", pk=feed.pk)
+                return redirect("push_feed_edit", pk=feed.pk)
 
     rows = _variable_rows(feed)
     if variables_json:
@@ -484,15 +486,7 @@ def push_feed_edit(request, pk):
         request,
         "georivaingestion/push_feed_edit.html",
         {
-            "breadcrumbs_items": [
-                {"url": reverse_lazy("wagtailadmin_home"), "label": _("Home")},
-                {"url": reverse("push_feed_list"), "label": _("Push feeds")},
-                {"url": reverse("push_feed_page", args=[feed.pk]), "label": feed.name},
-                {"url": None, "label": _("Edit")},
-            ],
-            "header_title": _("Edit push feed — %s") % feed.name,
-            "header_icon": "edit",
-            "feed": feed,
+            **tab_context(feed, "configuration"),
             "form": form,
             "variable_rows": rows,
             "source_options": _source_options(feed),
@@ -529,11 +523,11 @@ def georiva_push_download(request):
 
 
 def _show_secret(request, feed, sender, secret, rotated=False):
-    """Render the feed page with the new secret. This response is the only place it ever appears."""
+    """Render the Senders tab with the new secret. This response is the only place it ever appears."""
     from georiva.ingestion.machine_senders import rclone_config
-    from georiva.ingestion.upload_views import push_feed_page
+    from georiva.ingestion.push_feed_tabs import push_feed_senders
 
-    return push_feed_page(
+    return push_feed_senders(
         request,
         feed.pk,
         issued={
@@ -554,12 +548,12 @@ def push_sender_add(request, pk):
         return denied
     feed = get_org_object_or_404(request, PushFeed.objects.select_related("catalog__organisation"), pk=pk)
     if request.method != "POST":
-        return redirect("push_feed_page", pk=feed.pk)
+        return redirect("push_feed_senders", pk=feed.pk)
 
     label = request.POST.get("label", "").strip()[:100]
     if not label:
         messages.error(request, _("Give the sender a label."))
-        return redirect("push_feed_page", pk=feed.pk)
+        return redirect("push_feed_senders", pk=feed.pk)
 
     sender, secret = add_sender(feed, label, user=request.user)
     return _show_secret(request, feed, sender, secret)
@@ -572,7 +566,7 @@ def push_sender_rotate(request, pk, sender_pk):
         return denied
     sender = _get_sender(request, pk, sender_pk)
     if request.method != "POST":
-        return redirect("push_feed_page", pk=pk)
+        return redirect("push_feed_senders", pk=pk)
 
     secret = rotate_sender(sender, user=request.user)
     return _show_secret(request, sender.push_feed, sender, secret, rotated=True)
@@ -585,12 +579,12 @@ def push_sender_revoke(request, pk, sender_pk):
         return denied
     sender = _get_sender(request, pk, sender_pk)
     if request.method != "POST":
-        return redirect("push_feed_page", pk=pk)
+        return redirect("push_feed_senders", pk=pk)
 
     label = sender.label
     revoke_sender(sender, user=request.user)
     messages.success(request, _("Sender '%s' revoked.") % label)
-    return redirect("push_feed_page", pk=pk)
+    return redirect("push_feed_senders", pk=pk)
 
 
 def _get_sender(request, pk, sender_pk):
@@ -615,11 +609,15 @@ def delivery_retry(request, pk, delivery_pk):
         pk=delivery_pk,
         push_feed_id=pk,
     )
+    # Back to the chip and page the Retry was pressed on; only a query string, never another address.
+    next_query = request.POST.get("next", "")
+    query = QueryDict(next_query[1:]).urlencode() if next_query.startswith("?") else ""
+    back = reverse("push_feed_page", args=[pk]) + (f"?{query}" if query else "")
     if request.method != "POST":
-        return redirect("push_feed_page", pk=pk)
+        return redirect(back)
     if delivery.status != Delivery.Status.REJECTED:
         messages.error(request, _("Only a rejected delivery can be retried."))
-        return redirect("push_feed_page", pk=pk)
+        return redirect(back)
 
     try:
         retry(delivery, request.user)
@@ -628,4 +626,4 @@ def delivery_retry(request, pk, delivery_pk):
         messages.error(request, _("The file could not be moved back. It may have expired from quarantine."))
     else:
         messages.success(request, _("'%s' sent back for ingestion.") % delivery.original_filename)
-    return redirect("push_feed_page", pk=pk)
+    return redirect(back)

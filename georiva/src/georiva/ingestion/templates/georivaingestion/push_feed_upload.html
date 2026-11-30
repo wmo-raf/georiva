@@ -4,17 +4,12 @@
 {% block titletag %}{% trans "Upload" %} — {{ feed.name }}{% endblock %}
 
 {% block extra_css %}
+{{ block.super }}
+{% include "georivaingestion/_push_feed_header_css.html" %}
 <style>
     .mup-form { max-width: 48em; }
     .mup-field { margin-bottom: 1.25em; }
     .mup-help { color: var(--w-color-text-meta); font-size: 0.9em; margin-top: 0.3em; }
-    .mup-meta {
-        margin-bottom: 1.5em; padding: 0.6em 0.9em;
-        border: 1px solid var(--w-color-border-furniture);
-        border-radius: 4px; background: var(--w-color-surface-header);
-        font-size: 0.9em; line-height: 1.7;
-    }
-    .mup-meta-label { color: var(--w-color-text-meta); }
     .mup-actions { display: flex; gap: 1em; margin-top: 1.5em; align-items: center; }
     .mup-collections { display: flex; flex-wrap: wrap; gap: 0.4em; margin: 0.4em 0 0 0; padding: 0; list-style: none; }
     .mup-collections li { color: var(--w-color-text-label); }
@@ -96,21 +91,7 @@
 {% endblock %}
 
 {% block main_content %}
-{% if overdue %}<p><span style="background: var(--w-color-critical-200); color: var(--w-color-white); padding: 0.1em 0.6em; border-radius: 1em; font-size: 0.85em;">{{ overdue }}</span></p>{% endif %}
-<div class="mup-meta">
-    <span class="mup-meta-label">{% trans "Catalog:" %}</span> {{ feed.catalog.name }}
-    &nbsp;·&nbsp;
-    <span class="mup-meta-label">{% trans "Format:" %}</span> {{ format_label }}
-    &nbsp;·&nbsp;
-    <span class="mup-meta-label">{% trans "Type:" %}</span>
-    {% if feed.is_forecast %}{% trans "Forecast" %}{% else %}{% trans "Observation" %}{% endif %}
-    {% if feed.valid_time_format != "CONTENT" %}
-    &nbsp;·&nbsp;
-    <span class="mup-meta-label">{% trans "Filename format:" %}</span> <code>{{ feed.valid_time_format }}</code>
-    {% endif %}
-    &nbsp;·&nbsp;
-    <a href="{% url 'push_feed_edit' feed.pk %}">{% trans "Edit configuration" %}</a>
-</div>
+{% include "georivaingestion/_push_feed_header.html" %}
 
 {% if upload_endpoint %}
     {% if upload_endpoint.blocked == "same_host" %}
@@ -192,99 +173,6 @@
     <ul class="mup-log-steps" id="log-steps"></ul>
     <div class="mup-log-summary" id="log-summary"></div>
 </div>
-
-<h2 class="mup-deliveries-title">{% trans "Machine senders" %}</h2>
-<p>{% url 'georiva_push_download' as push_url %}{% blocktrans with url=push_url %}A machine sender uploads with its own credentials. <a href="{{ url }}" download>Download georiva_push.py</a> (Python 3.6+, no dependencies) and run <code>python3 georiva_push.py send FILE --config sender.conf</code> with the block shown when the sender is added.{% endblocktrans %}</p>
-{% if plain_http %}
-<div class="help-block help-warning">{% trans "The sender endpoint is plain HTTP, so credentials travel unencrypted. Put TLS in front of it before using this outside a trusted network." %}</div>
-{% endif %}
-
-{% if issued %}
-<div class="help-block help-info">
-    <p><strong>{% if issued.rotated %}{% blocktrans with label=issued.sender.label %}New secret for {{ label }}{% endblocktrans %}{% else %}{% blocktrans with label=issued.sender.label %}Sender {{ label }} added{% endblocktrans %}{% endif %}</strong></p>
-    <p>{% trans "Copy this now. The secret is not stored and will not be shown again." %}</p>
-    <p>{% trans "Secret:" %} <code>{{ issued.secret }}</code></p>
-    <pre>{{ issued.rclone }}</pre>
-    <p>{% blocktrans with endpoint=issued.endpoint %}The sending machine must reach {{ endpoint }}. On a network of its own, such as an HPC beside this server, that is often a local address rather than the one browsers use.{% endblocktrans %}</p>
-</div>
-{% endif %}
-
-{% if senders %}
-<table class="listing">
-    <thead><tr><th>{% trans "Label" %}</th><th>{% trans "Access key" %}</th><th>{% trans "Added" %}</th><th>{% trans "Sends with" %}</th>{% if can_manage_senders %}<th></th>{% endif %}</tr></thead>
-    <tbody>
-    {% for s in senders %}
-        <tr>
-            <td>{{ s.label }}</td>
-            <td><code>{{ s.access_key }}</code></td>
-            <td>{{ s.created_at|date:"Y-m-d H:i" }}</td>
-            <td>
-                {% if s.last_version %}georiva-push {{ s.last_version }}{% else %}—{% endif %}
-                {% if s.version_outdated %}
-                <div class="help-block help-warning">{% blocktrans with version=served_version %}Outdated: this instance serves {{ version }}. Send the sender's operator a fresh copy of georiva_push.py.{% endblocktrans %}</div>
-                {% endif %}
-            </td>
-            {% if can_manage_senders %}
-            <td>
-                <form method="post" action="{% url 'push_sender_rotate' feed.pk s.pk %}" style="display:inline">{% csrf_token %}
-                    <button type="submit" class="button button-small button-secondary">{% trans "Rotate" %}</button>
-                </form>
-                <form method="post" action="{% url 'push_sender_revoke' feed.pk s.pk %}" style="display:inline">{% csrf_token %}
-                    <button type="submit" class="button button-small button-secondary no">{% trans "Revoke" %}</button>
-                </form>
-            </td>
-            {% endif %}
-        </tr>
-    {% endfor %}
-    </tbody>
-</table>
-{% else %}
-<p class="help-block">{% trans "No machine senders yet." %}</p>
-{% endif %}
-
-{% if can_manage_senders %}
-<form method="post" action="{% url 'push_sender_add' feed.pk %}" style="margin-top:1em;display:flex;gap:1em;align-items:center">
-    {% csrf_token %}
-    <input type="text" name="label" class="w-field__input" maxlength="100" required placeholder="{% trans 'Sender label' %}" style="max-width:20em">
-    <button type="submit" class="button">{% trans "Add sender" %}</button>
-</form>
-{% endif %}
-
-<h2 class="mup-deliveries-title">{% trans "Recent deliveries" %}</h2>
-{% if deliveries %}
-<table class="listing mup-deliveries">
-    <thead>
-        <tr>
-            <th>{% trans "Received" %}</th>
-            <th>{% trans "Sender" %}</th>
-            <th>{% trans "File" %}</th>
-            <th>{% trans "Status" %}</th>
-            <th>{% trans "Ingestion" %}</th>
-            <th>{% trans "Timeline" %}</th>
-        </tr>
-    </thead>
-    <tbody>
-    {% for d in deliveries %}
-        <tr>
-            <td>{{ d.received_at|date:"Y-m-d H:i" }}</td>
-            <td>{% if d.found_by_sweep %}{% trans "found by sweep" %}{% else %}{{ d.sender_name|default:"—" }}{% endif %}</td>
-            <td><code>{{ d.original_filename }}</code></td>
-            <td>{{ d.get_status_display }}{% if d.reason %}<br><small>{{ d.reason }}</small>{% endif %}</td>
-            <td>{% if d.file_ingestion %}<a href="{% url 'file_ingestion_detail' d.file_ingestion.pk %}">{{ d.file_ingestion.get_status_display }}</a>{% else %}—{% endif %}</td>
-            <td><a href="{{ d.timeline_url }}">{% trans "Timeline" %}</a>
-                {% if d.status == "rejected" %}
-                <form method="post" action="{% url 'delivery_retry' feed.pk d.pk %}" style="display:inline">{% csrf_token %}
-                    <button type="submit" class="button button-small button-secondary">{% trans "Retry" %}</button>
-                </form>
-                {% endif %}
-            </td>
-        </tr>
-    {% endfor %}
-    </tbody>
-</table>
-{% else %}
-<p class="help-block">{% trans "Nothing has been delivered to this feed yet." %}</p>
-{% endif %}
 {% endblock %}
 
 {% block extra_js %}
