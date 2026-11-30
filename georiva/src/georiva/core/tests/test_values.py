@@ -187,7 +187,7 @@ class ReadingSessionTests(AssetsBucketTestCase):
         with values.session() as s:
             s.field(self.local)
             s.field(self.remote)
-            self.assertEqual(s.fetched, values.Fetched(bytes=0, requests=0))
+            self.assertEqual(s.fetched, values.Fetched(bytes=0, reads=0))
 
     def test_one_call_helpers_answer_as_a_session_does(self):
         np.testing.assert_array_equal(values.field(self.remote).data, EXPECTED)

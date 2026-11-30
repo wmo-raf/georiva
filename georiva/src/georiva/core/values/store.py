@@ -28,11 +28,13 @@ millions of cells — so a session that reads hundreds of them, as a publication
 over a whole forecast does, holds only the last few. Closing the session lets go
 of all of it. Nothing is kept between sessions.
 
-**A session counts what its stores fetched** (:class:`Fetched`): the bytes and
-requests of every chunk and metadata document read through an opened store,
-so a build can say how much it pulled from an upstream (#838). What the
-store's library fetches for itself to find them — its snapshots and manifests
-— is not seen, and a Remote COG, read by GDAL, is not counted.
+**A session counts what its stores fetched** (:class:`Fetched`): the bytes of
+every chunk and metadata document read through an opened store, and how many
+reads they took, so a build can say how much it pulled from an upstream (#838).
+A read is one the store answered, not an HTTP request: the store's library may
+split or merge those. What it fetches for itself to find the chunks — its
+snapshots and manifests — is not seen, so a cold store's first reads undercount,
+and a Remote COG, read by GDAL, is not counted.
 """
 
 from __future__ import annotations
@@ -203,10 +205,10 @@ def repository_storage(href: str, *, allow_http: bool = False, timeout: str = RE
 
 @dataclass(frozen=True)
 class Fetched:
-    """What a session's stores fetched so far: bytes, and the requests they came in."""
+    """What a session's stores fetched so far: the bytes, and how many store reads they took."""
 
     bytes: int = 0
-    requests: int = 0
+    reads: int = 0
 
 
 class _Tally:
@@ -215,18 +217,18 @@ class _Tally:
     def __init__(self):
         self._lock = threading.Lock()
         self._bytes = 0
-        self._requests = 0
+        self._reads = 0
 
     def add(self, buffers) -> None:
         got = [len(buffer) for buffer in buffers if buffer is not None]
         with self._lock:
             self._bytes += sum(got)
-            self._requests += len(got)
+            self._reads += len(got)
 
     @property
     def fetched(self) -> Fetched:
         with self._lock:
-            return Fetched(bytes=self._bytes, requests=self._requests)
+            return Fetched(bytes=self._bytes, reads=self._reads)
 
 
 def _counted(store, tally: _Tally):

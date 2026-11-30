@@ -109,8 +109,9 @@ class Session:
 
     @property
     def fetched(self) -> Fetched:
-        """The bytes and requests this session's Store reads fetched so far (#838).
-        Remote COGs, read by GDAL, are not counted."""
+        """The bytes this session's Store reads fetched so far, and how many store
+        reads they took (#838). Not what the store's library fetches for itself
+        (snapshots, manifests), nor a Remote COG, read by GDAL."""
         return self._stores.fetched
 
     def close(self) -> None:

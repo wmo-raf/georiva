@@ -39,9 +39,10 @@ no Variable describes (an :class:`AssetLocation`, a :class:`Stored` key, a bare
 source unit. A single read can name a unit of its own —
 ``s.field(asset, in_unit="K")`` — as a recipe's inputs do (ADR 0046 §13).
 
-What it fetched: ``s.fetched`` is the bytes and requests a session's Store
-reads have pulled so far (:class:`Fetched`), for a build to show (#838). A
-COG's bytes are fetched by GDAL and not counted.
+What it fetched: ``s.fetched`` is the bytes a session's Store reads have pulled
+so far, and how many reads they took (:class:`Fetched`), for a build to show
+(#838). Not what the store's library fetches for itself (its snapshots and
+manifests); a COG's bytes are fetched by GDAL and not counted.
 
 Which assets it can read: ``values.readable(assets)`` narrows a queryset of
 assets to those a session gives values for — COGs, local or Remote, and Store
