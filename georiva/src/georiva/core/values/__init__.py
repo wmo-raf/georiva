@@ -39,6 +39,10 @@ no Variable describes (an :class:`AssetLocation`, a :class:`Stored` key, a bare
 source unit. A single read can name a unit of its own —
 ``s.field(asset, in_unit="K")`` — as a recipe's inputs do (ADR 0046 §13).
 
+What it fetched: ``s.fetched`` is the bytes and requests a session's Store
+reads have pulled so far (:class:`Fetched`), for a build to show (#838). A
+COG's bytes are fetched by GDAL and not counted.
+
 Which assets it can read: ``values.readable(assets)`` narrows a queryset of
 assets to those a session gives values for — COGs, local or Remote, and Store
 assets. Callers ask it rather than filter on ``format`` (#759).
@@ -58,13 +62,14 @@ from .session import (
     session,
     window,
 )
-from .store import StepNotHeld, StoreAddressRefused, StoreDataNotPinned, StoreSlice, StoreUnreadable
+from .store import Fetched, StepNotHeld, StoreAddressRefused, StoreDataNotPinned, StoreSlice, StoreUnreadable
 from .units import SOURCE_UNIT, Conversion, conversion_for
 
 __all__ = [
     "SOURCE_UNIT",
     "Conversion",
     "ConversionRefused",
+    "Fetched",
     "Field",
     "Session",
     "SessionClosed",

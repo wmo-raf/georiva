@@ -14,7 +14,7 @@ from django.db.models import Q, QuerySet
 from georiva.core.storage import BucketType, storage
 from georiva.core.storage.asset_location import AssetLocation, store_q
 
-from .store import OpenStores, StoreSlice, store_slice
+from .store import Fetched, OpenStores, StoreSlice, store_slice
 from .units import Conversion, Conversions
 
 #: A read in the unit its session reads in.
@@ -106,6 +106,12 @@ class Session:
     def held_field_bytes(self) -> int:
         """The memory this session's held Store fields take."""
         return self._stores.held_field_bytes
+
+    @property
+    def fetched(self) -> Fetched:
+        """The bytes and requests this session's Store reads fetched so far (#838).
+        Remote COGs, read by GDAL, are not counted."""
+        return self._stores.fetched
 
     def close(self) -> None:
         self._open = False

@@ -187,6 +187,27 @@ class StoreReadTests(ReadsALocalStore, SimpleTestCase):
         with self.assertRaises(values.SessionClosed):
             s.field(self.at(0, 0))
 
+    def test_a_session_counts_the_bytes_and_requests_its_store_reads_fetched(self):
+        with values.session() as s:
+            self.assertEqual(s.fetched, values.Fetched(bytes=0, requests=0))
+            s.field(self.at(0, 0))
+            first = s.fetched
+            s.point(self.at(0, 0), 5.0, -15.0)  # held: decoded once, fetched once
+            held = s.fetched
+            s.field(self.at(1, 2))
+            more = s.fetched
+
+        self.assertGreater(first.requests, 0)
+        self.assertGreater(first.bytes, 0)
+        self.assertEqual(held, first)
+        self.assertGreater(more.bytes, first.bytes)
+        self.assertGreater(more.requests, first.requests)
+
+    def test_each_session_counts_only_its_own_reads(self):
+        values.field(self.at(0, 0))
+        with values.session() as s:
+            self.assertEqual(s.fetched.bytes, 0)
+
     def test_a_step_the_store_does_not_hold_is_an_error_not_a_field_of_gaps(self):
         def allocate_a_run_ahead(store):
             zarr.open_array(store, path=ARRAY, mode="r+").resize((3, 3, 4, 8))

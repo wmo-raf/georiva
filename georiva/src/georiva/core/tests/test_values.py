@@ -182,6 +182,13 @@ class ReadingSessionTests(AssetsBucketTestCase):
         self.assertTrue(ranges)
         self.assertLess(sum(last - first + 1 for first, last in ranges), len(self.both.upstream.files[big]))
 
+    def test_a_cogs_bytes_are_not_counted_as_fetched(self):
+        # GDAL fetches them, where a session cannot count them: only Store reads are (#838).
+        with values.session() as s:
+            s.field(self.local)
+            s.field(self.remote)
+            self.assertEqual(s.fetched, values.Fetched(bytes=0, requests=0))
+
     def test_one_call_helpers_answer_as_a_session_does(self):
         np.testing.assert_array_equal(values.field(self.remote).data, EXPECTED)
         np.testing.assert_array_equal(values.window(self.local, (10.0, -2.0, 12.0, 0.0)).data, EXPECTED[20:22, 30:32])
