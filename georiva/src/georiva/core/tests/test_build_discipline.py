@@ -18,22 +18,27 @@ The last class validates the base against ``VirtualZarrManifest`` by inspection
 (ADR 0027), so nothing but a test keeps the two from drifting apart.
 """
 
+import threading
 from datetime import timedelta
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 from django.db import connection, models
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.utils import timezone
 
+from georiva.config.celery import app
 from georiva.core.build_discipline import (
     BuildAttemptLog,
+    BuildBlocked,
     BuildDisciplinedModel,
     build_attempt,
     dispatch_build,
     stand_down,
     sweep_builds,
 )
+from georiva.core.build_discipline.tasks import ChainedBuildTask
 from georiva.events.context import new_context, use_context
+from georiva.events.tasks import context_to_headers
 from georiva.virtual_zarr.models import VirtualZarrManifest
 
 
@@ -45,19 +50,45 @@ class Buildable(BuildDisciplinedModel):
     """
 
     label = models.CharField(max_length=50, blank=True, default="")
+    #: What the fixture's configuration lacks; blank means nothing blocks it.
+    missing = models.CharField(max_length=100, blank=True, default="")
 
     class Meta:
         app_label = "georivacore"
+
+    def blocked_reason(self):
+        return f"no {self.missing} configured" if self.missing else None
 
 
 class BuildableLog(BuildAttemptLog):
     TARGET_FIELD = "target"
 
-    target = models.ForeignKey(Buildable, on_delete=models.CASCADE, related_name="attempts")
+    target = models.ForeignKey(Buildable, on_delete=models.CASCADE, related_name="build_logs")
     mode = models.CharField(max_length=20, blank=True, default="")
 
     class Meta(BuildAttemptLog.Meta):
         app_label = "georivacore"
+
+
+@app.task(
+    name="georiva.core.tests.build_probe",
+    base=ChainedBuildTask,
+    bind=True,
+    build_model="georivacore.Buildable",
+    build_log_model="georivacore.BuildableLog",
+)
+def build_probe(self, pk, claim="", then="build"):
+    """A build task as a plugin writes one, told how to end by ``then``."""
+    record = Buildable.objects.get(pk=pk)
+    if stand_down(record, claim):
+        return
+    record.refresh_build_lock(f"celery-{self.request.id}")
+    if then == "raise before building":
+        raise RuntimeError("the store would not open")
+    with build_attempt(BuildableLog, record):
+        if then == "raise while building":
+            raise ValueError("the grid moved")
+    record.mark_ready()
 
 
 class BuildDisciplineTestCase(TestCase):
@@ -507,6 +538,390 @@ class BuildLogTests(BuildDisciplineTestCase):
         self.assertEqual(BuildableLog.objects.count(), 1)
 
 
+class BlockedTests(BuildDisciplineTestCase):
+    """ADR 0054: a build that cannot run until its configuration changes is
+    blocked, not failed — and blocked is not buildable."""
+
+    def test_dispatch_blocks_a_record_its_model_says_cannot_build(self):
+        record = self.make(missing="slots")
+        task = MagicMock()
+
+        self.assertFalse(dispatch_build(Buildable, record.pk, task))
+
+        record = self.reread(record)
+        self.assertEqual(record.status, Buildable.Status.BLOCKED)
+        self.assertEqual(record.blocked_because, "no slots configured")
+        self.assertEqual(record.locked_by, "")
+        task.delay.assert_not_called()
+
+    def test_a_blocked_record_is_not_buildable(self):
+        self.make(Buildable.Status.BLOCKED, missing="slots")
+
+        self.assertFalse(Buildable.get_buildable().exists())
+        self.assertFalse(Buildable.claim_for_build(Buildable.objects.get().pk, "c"))
+
+    def test_the_sweep_blocks_rather_than_claims(self):
+        record = self.make(missing="slots")
+        task = MagicMock()
+
+        result = sweep_builds(Buildable, task)
+
+        self.assertEqual(result.dispatched, 0)
+        self.assertEqual(self.reread(record).status, Buildable.Status.BLOCKED)
+
+    def test_the_sweep_unblocks_a_record_once_its_reason_clears(self):
+        """The change that unblocks it is often made elsewhere, by someone who
+        does not know the record exists."""
+        still = self.make(Buildable.Status.BLOCKED, missing="slots", blocked_because="no slots configured")
+        cleared = self.make(Buildable.Status.BLOCKED, blocked_because="no slots configured")
+        task = MagicMock()
+
+        result = sweep_builds(Buildable, task)
+
+        self.assertEqual(result.unblocked, 1)
+        self.assertEqual(self.reread(still).status, Buildable.Status.BLOCKED)
+        self.assertEqual(self.reread(cleared).status, Buildable.Status.BUILDING)
+        self.assertEqual(self.reread(cleared).blocked_because, "")
+        task.delay.assert_called_once()
+
+    def test_a_dispatch_unblocks_a_record_whose_reason_has_cleared(self):
+        record = self.make(Buildable.Status.BLOCKED, blocked_because="no slots configured")
+        task = MagicMock()
+
+        self.assertTrue(dispatch_build(Buildable, record.pk, task))
+        self.assertEqual(self.reread(record).status, Buildable.Status.BUILDING)
+
+    def test_a_forced_dispatch_still_blocks(self):
+        record = self.make(Buildable.Status.READY, missing="slots")
+
+        self.assertFalse(dispatch_build(Buildable, record.pk, MagicMock(), force=True))
+        self.assertEqual(self.reread(record).status, Buildable.Status.BLOCKED)
+
+    def test_dispatch_never_blocks_a_record_a_worker_is_holding(self):
+        record = self.make(Buildable.Status.BUILDING, locked_at=timezone.now(), locked_by="claim-1", missing="slots")
+
+        self.assertFalse(dispatch_build(Buildable, record.pk, MagicMock(), force=True))
+        self.assertEqual(self.reread(record).locked_by, "claim-1")
+
+    def test_an_operator_requeue_of_a_record_that_cannot_build_blocks_it(self):
+        record = self.make(Buildable.Status.READY, missing="slots")
+
+        self.assertFalse(record.queue_rebuild())
+
+        record = self.reread(record)
+        self.assertEqual(record.status, Buildable.Status.BLOCKED)
+        self.assertEqual(record.blocked_because, "no slots configured")
+
+    def test_a_refusal_during_the_build_blocks_and_is_logged(self):
+        record = self.make(Buildable.Status.BUILDING, locked_at=timezone.now(), locked_by="celery-1")
+
+        with build_attempt(BuildableLog, record) as facts:
+            facts["mode"] = "plan"
+            raise BuildBlocked("no variable mapped to slot 2t")
+
+        record = self.reread(record)
+        self.assertEqual(record.status, Buildable.Status.BLOCKED)
+        self.assertEqual(record.blocked_because, "no variable mapped to slot 2t")
+        self.assertEqual(record.locked_by, "")
+        log = BuildableLog.objects.get()
+        self.assertEqual(log.outcome, BuildableLog.Outcome.BLOCKED)
+        self.assertEqual(log.error, "no variable mapped to slot 2t")
+        self.assertEqual(log.mode, "plan")
+
+    def test_any_other_exception_still_propagates_for_the_caller_to_fail(self):
+        record = self.make(Buildable.Status.BUILDING, locked_at=timezone.now(), locked_by="celery-1")
+
+        with self.assertRaises(ValueError):
+            with build_attempt(BuildableLog, record):
+                raise ValueError("boom")
+
+        self.assertEqual(self.reread(record).status, Buildable.Status.BUILDING)
+
+    def test_a_successful_build_clears_the_reason(self):
+        record = self.make(Buildable.Status.BUILDING, blocked_because="old")
+
+        record.mark_ready()
+
+        self.assertEqual(self.reread(record).blocked_because, "")
+
+
+class BackoffTests(BuildDisciplineTestCase):
+    """ADR 0054: FAILED is retried by the sweep after 5 min, then 15, then an
+    hour and no longer — and anything a person or new data does resets it."""
+
+    def fail_build(self, record, times=1):
+        for _ in range(times):
+            record.mark_failed("boom")
+        return self.reread(record)
+
+    def wait_due(self, record):
+        """Move the record's retry into the past, as time passing would."""
+        Buildable.objects.filter(pk=record.pk).update(retry_after=timezone.now() - timedelta(seconds=1))
+
+    def test_the_delay_grows_five_fifteen_sixty_then_stays(self):
+        record = self.make(Buildable.Status.BUILDING)
+        expected = [5, 15, 60, 60]
+
+        for attempt, minutes in enumerate(expected, start=1):
+            with self.subTest(attempt=attempt):
+                before = timezone.now()
+                record = self.fail_build(record)
+                self.assertEqual(record.attempts, attempt)
+                delay = record.retry_after - before
+                self.assertGreaterEqual(delay, timedelta(minutes=minutes))
+                self.assertLess(delay, timedelta(minutes=minutes, seconds=10))
+
+    def test_the_sweep_leaves_a_failed_record_until_its_retry_is_due(self):
+        record = self.fail_build(self.make(Buildable.Status.BUILDING))
+        task = MagicMock()
+
+        self.assertEqual(sweep_builds(Buildable, task).dispatched, 0)
+
+        self.wait_due(record)
+        self.assertEqual(sweep_builds(Buildable, task).dispatched, 1)
+
+    def test_a_success_resets_the_count(self):
+        record = self.fail_build(self.make(Buildable.Status.BUILDING), times=2)
+
+        record.mark_ready()
+
+        record = self.reread(record)
+        self.assertEqual(record.attempts, 0)
+        self.assertIsNone(record.retry_after)
+
+    def test_the_sweeps_own_retry_keeps_backing_off(self):
+        record = self.fail_build(self.make(Buildable.Status.BUILDING))
+        self.wait_due(record)
+        sweep_builds(Buildable, MagicMock())
+
+        record = self.fail_build(record)
+
+        self.assertEqual(record.attempts, 2)
+
+    def test_an_operator_requeue_resets_the_backoff(self):
+        record = self.fail_build(self.make(Buildable.Status.BUILDING), times=3)
+
+        record.queue_rebuild()
+
+        record = self.reread(record)
+        self.assertEqual(record.attempts, 0)
+        self.assertIn(record.pk, Buildable.get_buildable().values_list("pk", flat=True))
+
+    def test_a_configuration_save_resets_the_backoff(self):
+        record = self.fail_build(self.make(Buildable.Status.BUILDING), times=3)
+
+        record.reset_backoff()
+
+        record = self.reread(record)
+        self.assertEqual(record.attempts, 0)
+        self.assertEqual(record.status, Buildable.Status.FAILED)
+        self.assertIn(record.pk, Buildable.get_buildable().values_list("pk", flat=True))
+
+    def test_a_configuration_save_unblocks_a_record_whose_reason_cleared(self):
+        record = self.make(Buildable.Status.BLOCKED, blocked_because="no slots configured")
+
+        record.reset_backoff()
+
+        self.assertEqual(self.reread(record).status, Buildable.Status.PENDING)
+
+    def test_a_configuration_save_leaves_a_record_still_blocked(self):
+        record = self.make(Buildable.Status.BLOCKED, missing="slots", blocked_because="no slots configured")
+
+        record.reset_backoff()
+
+        self.assertEqual(self.reread(record).status, Buildable.Status.BLOCKED)
+
+    def test_new_inputs_reset_the_backoff(self):
+        """A run closing: the signal calls ``mark_stale`` and dispatches."""
+        record = self.fail_build(self.make(Buildable.Status.BUILDING), times=2)
+
+        record.mark_stale()
+
+        record = self.reread(record)
+        self.assertEqual(record.attempts, 0)
+        self.assertIsNone(record.retry_after)
+        self.assertTrue(dispatch_build(Buildable, record.pk, MagicMock(), claimed_by="signal"))
+
+
+class AbandonedClaimTests(BuildDisciplineTestCase):
+    """ADR 0054: a started claim (``celery-…``) sends a heartbeat, so one gone
+    quiet for HEARTBEAT_TIMEOUT is a dead worker. A queued claim sends none —
+    it may be waiting in a busy queue — and keeps LOCK_TIMEOUT."""
+
+    def quiet_for(self, delta, claim):
+        return self.make(Buildable.Status.BUILDING, locked_at=timezone.now() - delta, locked_by=claim)
+
+    def just_past_heartbeat(self):
+        return Buildable.HEARTBEAT_TIMEOUT + timedelta(seconds=10)
+
+    def test_the_heartbeat_window_is_about_two_minutes(self):
+        self.assertEqual(Buildable.HEARTBEAT_TIMEOUT, timedelta(minutes=2))
+
+    def test_a_quiet_started_claim_is_reset(self):
+        record = self.quiet_for(self.just_past_heartbeat(), "celery-f5bc7fae")
+
+        self.assertEqual(Buildable.reset_stale_locks(), 1)
+        self.assertEqual(self.reread(record).status, Buildable.Status.PENDING)
+
+    def test_a_queued_claim_waiting_longer_than_the_heartbeat_window_is_not_reset(self):
+        record = self.quiet_for(self.just_past_heartbeat(), "sweep-1a2b3c4d")
+
+        self.assertEqual(Buildable.reset_stale_locks(), 0)
+        self.assertEqual(self.reread(record).locked_by, "sweep-1a2b3c4d")
+
+    def test_a_started_claim_inside_its_heartbeat_window_is_live(self):
+        record = self.quiet_for(timedelta(seconds=30), "celery-f5bc7fae")
+
+        self.assertEqual(Buildable.reset_stale_locks(), 0)
+        self.assertTrue(self.reread(record).lock_is_live)
+
+    def test_a_quiet_started_claim_is_not_live(self):
+        record = self.quiet_for(self.just_past_heartbeat(), "celery-f5bc7fae")
+
+        self.assertFalse(record.lock_is_live)
+
+    def test_force_takes_over_a_quiet_started_claim(self):
+        record = self.quiet_for(self.just_past_heartbeat(), "celery-f5bc7fae")
+
+        self.assertTrue(Buildable.claim_for_build(record.pk, "operator-1", force=True))
+
+    def test_force_still_refuses_a_waiting_queued_claim(self):
+        record = self.quiet_for(self.just_past_heartbeat(), "signal-1a2b3c4d")
+
+        self.assertFalse(Buildable.claim_for_build(record.pk, "operator-1", force=True))
+
+    def test_an_operator_requeue_frees_a_quiet_started_claim(self):
+        """The 2026-11-30 Republish that answered 'being published right now'
+        for half an hour after the worker had restarted."""
+        record = self.quiet_for(self.just_past_heartbeat(), "celery-f5bc7fae")
+
+        self.assertTrue(record.queue_rebuild())
+        self.assertEqual(self.reread(record).status, Buildable.Status.PENDING)
+
+
+class HeartbeatTests(BuildDisciplineTestCase):
+    def test_a_beat_restarts_the_clock_of_the_claim_it_holds(self):
+        old = timezone.now() - timedelta(minutes=1)
+        record = self.make(Buildable.Status.BUILDING, locked_at=old, locked_by="celery-1")
+
+        self.assertTrue(Buildable.beat_lock(record.pk, "celery-1"))
+        self.assertGreater(self.reread(record).locked_at, old)
+
+    def test_a_beat_never_revives_a_claim_it_no_longer_holds(self):
+        old = timezone.now() - timedelta(minutes=1)
+        recycled = self.make(Buildable.Status.BUILDING, locked_at=old, locked_by="celery-2")
+        finished = self.make(Buildable.Status.READY, locked_at=None, locked_by="")
+
+        self.assertFalse(Buildable.beat_lock(recycled.pk, "celery-1"))
+        self.assertFalse(Buildable.beat_lock(finished.pk, ""))
+        self.assertEqual(self.reread(recycled).locked_at, old)
+
+    def test_a_running_build_beats_under_its_started_claim(self):
+        """The beat runs beside the build, so it is observed from the build."""
+        record = self.make(Buildable.Status.BUILDING, locked_at=timezone.now(), locked_by="sweep-1")
+        record.refresh_build_lock("celery-9")
+        beaten = threading.Event()
+
+        with (
+            patch.object(Buildable, "HEARTBEAT_INTERVAL", timedelta(milliseconds=10)),
+            patch.object(Buildable, "beat_lock", side_effect=lambda *args: beaten.set()) as beat,
+        ):
+            with build_attempt(BuildableLog, record):
+                self.assertTrue(beaten.wait(timeout=5))
+
+        beat.assert_called_with(record.pk, "celery-9")
+
+    def test_the_beat_stops_when_the_build_ends(self):
+        record = self.make(Buildable.Status.BUILDING, locked_at=timezone.now(), locked_by="celery-9")
+        beaten = threading.Event()
+
+        with (
+            patch.object(Buildable, "HEARTBEAT_INTERVAL", timedelta(milliseconds=10)),
+            patch.object(Buildable, "beat_lock", side_effect=lambda *args: beaten.set()) as beat,
+        ):
+            with build_attempt(BuildableLog, record):
+                beaten.wait(timeout=5)
+            calls = beat.call_count
+            beaten.clear()
+
+            self.assertFalse(beaten.wait(timeout=0.1))
+        self.assertEqual(beat.call_count, calls)
+
+
+@override_settings(GEORIVA_TASK_CONTEXT_MODE="strict")
+class UnstartedBuildTests(BuildDisciplineTestCase):
+    """ADR 0054: a build task that fails before its build starts releases its
+    claim, rather than leaving the row BUILDING until the lock expires."""
+
+    def claimed(self):
+        record = self.make()
+        task = MagicMock()
+        dispatch_build(Buildable, record.pk, task, claimed_by="signal")
+        (pk, claim), _ = task.delay.call_args
+        return record, claim
+
+    def run_probe(self, record, claim, then="build", context=True):
+        if not context:
+            return build_probe.apply(args=(record.pk, claim), kwargs={"then": then}, throw=False)
+        headers = context_to_headers(new_context(actor="system:test"))
+        return build_probe.apply(args=(record.pk, claim), kwargs={"then": then}, headers=headers, throw=False)
+
+    def test_a_task_refused_for_want_of_context_fails_and_releases_its_claim(self):
+        """The 2026-11-30 case: ``MissingTaskContext`` is raised before the
+        task body, so nothing inside the body can catch it."""
+        record, claim = self.claimed()
+
+        result = self.run_probe(record, claim, context=False)
+
+        self.assertTrue(result.failed())
+        record = self.reread(record)
+        self.assertEqual(record.status, Buildable.Status.FAILED)
+        self.assertEqual(record.locked_by, "")
+        self.assertIsNone(record.locked_at)
+        self.assertEqual(record.attempts, 1)
+        self.assertIsNotNone(record.retry_after)
+        self.assertIn("MissingTaskContext", record.error)
+        log = BuildableLog.objects.get()
+        self.assertEqual(log.outcome, BuildableLog.Outcome.FAILURE)
+        self.assertIn("MissingTaskContext", log.error)
+
+    def test_a_task_that_raises_after_taking_over_its_claim_releases_it(self):
+        record, claim = self.claimed()
+
+        self.run_probe(record, claim, then="raise before building")
+
+        record = self.reread(record)
+        self.assertEqual(record.status, Buildable.Status.FAILED)
+        self.assertEqual(record.locked_by, "")
+        self.assertIn("the store would not open", BuildableLog.objects.get().error)
+
+    def test_a_failure_inside_the_build_is_logged_once(self):
+        record, claim = self.claimed()
+
+        self.run_probe(record, claim, then="raise while building")
+
+        self.assertEqual(self.reread(record).status, Buildable.Status.FAILED)
+        self.assertEqual(BuildableLog.objects.count(), 1)
+
+    def test_a_build_that_succeeds_is_left_alone(self):
+        record, claim = self.claimed()
+
+        self.run_probe(record, claim)
+
+        self.assertEqual(self.reread(record).status, Buildable.Status.READY)
+
+    def test_a_claim_recycled_to_another_copy_is_not_released(self):
+        record, claim = self.claimed()
+        Buildable.objects.filter(pk=record.pk).update(locked_by="sweep-newer")
+
+        self.run_probe(record, claim, context=False)
+
+        record = self.reread(record)
+        self.assertEqual(record.status, Buildable.Status.BUILDING)
+        self.assertEqual(record.locked_by, "sweep-newer")
+        self.assertFalse(BuildableLog.objects.exists())
+
+
 class ShapedForVirtualZarrTests(TestCase):
     """The base was extracted from ``VirtualZarrManifest`` and deliberately does
     not replace it (ADR 0027): migrating a live model onto a new base is a
@@ -515,11 +930,14 @@ class ShapedForVirtualZarrTests(TestCase):
     anything if something notices when the two drift.
     """
 
-    def test_the_state_machine_is_the_same_six_states(self):
-        self.assertEqual(
-            {choice.value for choice in VirtualZarrManifest.Status},
-            {choice.value for choice in BuildDisciplinedModel.Status},
-        )
+    def test_the_state_machine_is_the_manifests_six_states_plus_blocked(self):
+        """ADR 0054 added ``blocked`` to the base only; the manifest keeps its
+        own claim handling and has nothing that could block it."""
+        base = {choice.value for choice in BuildDisciplinedModel.Status}
+        manifest = {choice.value for choice in VirtualZarrManifest.Status}
+
+        self.assertLessEqual(manifest, base)
+        self.assertEqual(base - manifest, {"blocked"})
 
     def test_the_same_three_states_are_buildable(self):
         self.assertEqual(
@@ -536,8 +954,12 @@ class ShapedForVirtualZarrTests(TestCase):
 
         # ``watermark`` is the manifest's input fingerprint under an older name
         # and a datetime type — the one field that would be renamed by a
-        # migration onto the base.
-        self.assertEqual(base_fields - manifest_fields, {"input_fingerprint"})
+        # migration onto the base. The rest are ADR 0054's, which the manifest
+        # deliberately does not take: its blocked reason and its backoff.
+        self.assertEqual(
+            base_fields - manifest_fields,
+            {"input_fingerprint", "blocked_because", "attempts", "retry_after"},
+        )
 
     def test_the_discipline_the_base_promises_is_callable_on_the_manifest(self):
         for name in (
