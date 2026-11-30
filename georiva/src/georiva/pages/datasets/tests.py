@@ -972,3 +972,42 @@ class ActiveFiltersTests(ForecastRunsFixture):
     def test_a_collection_without_runs_or_a_date_has_no_line(self):
         Collection.objects.filter(pk=self.collection.pk).update(is_forecast=False)
         self.assertIsNone(self._active_filters())
+
+
+@override_settings(GEORIVA_BASE_DOMAIN="georiva.test", ALLOWED_HOSTS=["*"])
+class ItemMapTimeCardTests(ForecastRunsFixture):
+    """The item map says which time it draws, above the legend, so the map
+    orients without scrolling back to the page header."""
+
+    def _card(self, pk):
+        response = self.client.get(f"{self.index.url}{self.catalog.slug}/{self.collection.slug}/items/{pk}/")
+        self.assertEqual(response.status_code, 200)
+        body = response.content.decode()
+        at = body.index('class="gr-map-time"')
+        return " ".join(body[at : body.index("</dl>", at)].split())
+
+    @staticmethod
+    def _text(card):
+        """The card's rows, without the spans that keep each time on one line."""
+        return re.sub(r"</?span[^>]*>", "", card)
+
+    def test_a_run_item_shows_its_valid_time_run_and_lead(self):
+        card = self._card(self.items[self.R2][2])
+        self.assertIn("Valid</dt> <dd>02 Mar 2026 06:00 UTC</dd>", self._text(card))
+        self.assertIn("Run</dt> <dd>01 Mar 2026 06:00 UTC</dd>", self._text(card))
+        self.assertIn("Lead</dt> <dd>+24h</dd>", card)
+
+    def test_the_run_itself_is_lead_zero(self):
+        self.assertIn("Lead</dt> <dd>+0h</dd>", self._card(self.items[self.R2][0]))
+
+    def test_an_item_without_a_run_shows_its_valid_time_only(self):
+        pk = self.items[self.R1][0]
+        Item.objects.filter(pk=pk).update(reference_time=None)
+        card = self._card(pk)
+        self.assertIn("Valid</dt>", card)
+        self.assertNotIn("Run</dt>", card)
+        self.assertNotIn("Lead</dt>", card)
+
+    def test_a_daily_valid_time_carries_no_hour(self):
+        Collection.objects.filter(pk=self.collection.pk).update(time_resolution="daily")
+        self.assertIn("<dd>02 Mar 2026</dd>", self._text(self._card(self.items[self.R2][2])))

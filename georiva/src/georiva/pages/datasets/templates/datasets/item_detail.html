@@ -189,6 +189,26 @@
                         </div>
                     {% endif %}
 
+                    {# The time drawn, top right: orient without scrolling to the header #}
+                    <dl class="gr-map-time">
+                        <div class="gr-map-time-row">
+                            <dt>{% trans "Valid" %}</dt>
+                            {% with valid=item|item_display_time:collection.time_resolution %}
+                                <dd><span class="gr-map-time-at">{{ valid }}{% if ":" in valid %} UTC{% endif %}</span></dd>
+                            {% endwith %}
+                        </div>
+                        {% if item.reference_time %}
+                            <div class="gr-map-time-row">
+                                <dt>{% trans "Run" %}</dt>
+                                <dd><span class="gr-map-time-at">{{ item.reference_time|date:"d M Y H:i" }} UTC</span></dd>
+                            </div>
+                            <div class="gr-map-time-row">
+                                <dt>{% trans "Lead" %}</dt>
+                                <dd>+{{ item.horizon_hours|default:0|floatformat:0 }}h</dd>
+                            </div>
+                        {% endif %}
+                    </dl>
+
                     {# Legend #}
                     <div class="gr-map-legend" id="grLegend" style="display:none">
                         <div class="gr-map-legend-header" id="grLegendHeader">

@@ -431,6 +431,68 @@
 }
 
 /* ==========================================================================
+   Time card
+   ========================================================================== */
+
+/* The time drawn, top right */
+.gr-map-time {
+    position: absolute;
+    top: 1rem;
+    right: 1rem;
+    z-index: 20;
+    margin: 0;
+    padding: 0.55rem 0.75rem;
+    display: grid;
+    grid-template-columns: max-content 1fr;
+    align-items: baseline;
+    gap: 0.3rem 0.6rem;
+    background: rgba(8, 13, 24, 0.88);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: var(--gr-radius-lg);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+
+/* Rows share the card's grid, so every value starts at one column. */
+.gr-map-time-row {
+    display: contents;
+}
+
+.gr-map-time dt {
+    font-size: 0.62rem;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: rgba(255, 255, 255, 0.5);
+}
+
+.gr-map-time dd {
+    margin: 0;
+    font-family: var(--gr-font-mono);
+    font-size: 0.68rem;
+    color: rgba(255, 255, 255, 0.92);
+}
+
+.gr-map-time-at {
+    white-space: nowrap;
+}
+
+.gr-map-canvas--light .gr-map-time {
+    background: rgba(255, 255, 255, 0.88);
+    border-color: rgba(0, 0, 0, 0.08);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.1);
+}
+
+.gr-map-canvas--light .gr-map-time dt {
+    color: var(--gr-text-3);
+}
+
+.gr-map-canvas--light .gr-map-time dd {
+    color: var(--gr-text-1);
+}
+
+/* ==========================================================================
    Legend
    ========================================================================== */
 
