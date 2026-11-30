@@ -645,6 +645,43 @@
     display: inline-block;
 }
 
+/* Show on map: on a row's hover or focus, always on touch; never on the row already there */
+.gr-open-data-show {
+    display: none;
+    align-items: center;
+    gap: 0.3rem;
+    margin-left: 0.5rem;
+    padding: 0.1rem 0.5rem;
+    border: 1px solid var(--gr-accent-border);
+    border-radius: 999px;
+    background: transparent;
+    color: var(--gr-accent-dark);
+    font-size: 0.7rem;
+    font-weight: 600;
+    cursor: pointer;
+    vertical-align: middle;
+}
+
+.gr-open-data-show:hover {
+    background: var(--gr-accent-dim);
+}
+
+.gr-open-data-row:hover .gr-open-data-show,
+.gr-open-data-row:focus-within .gr-open-data-show {
+    display: inline-flex;
+}
+
+@media (hover: none) {
+    .gr-open-data-show {
+        display: inline-flex;
+    }
+}
+
+.gr-open-data-row--on-map .gr-open-data-show,
+.gr-open-data-row--on-map:hover .gr-open-data-show {
+    display: none;
+}
+
 .gr-open-data-from {
     color: var(--gr-text-3);
     margin-right: 0.25rem;

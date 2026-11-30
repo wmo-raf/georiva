@@ -665,6 +665,32 @@ class StoreBackedCollectionPageTests(TestCase):
         self.assertEqual(section.count("gr-open-data-row--on-map"), 1)
         self.assertIn("on map", section)
 
+    def test_a_row_off_the_map_offers_to_show_it_there(self):
+        rain = Variable.objects.create(
+            collection=self.collection,
+            name="Rain",
+            slug="rain",
+            source_unit=self.variable.source_unit,
+            unit=self.variable.unit,
+        )
+        Asset.objects.create(
+            item=self.store_item, variable=rain, href=STORE, format=Asset.Format.ZARR, store_array="rain"
+        )
+        section = self._open_the_data(self.store_item, variable=self.variable.slug)
+        self.assertIn('data-show-on-map="rain"', section)
+        # The row on the map carries one too, hidden behind its tag: the map
+        # can switch away from it without a reload.
+        self.assertIn(f'data-show-on-map="{self.variable.slug}"', section)
+
+    def test_only_a_variable_the_map_draws_can_be_shown_there(self):
+        from georiva.pages.datasets.open_data import store_cards
+
+        asset = Asset.objects.get(item=self.store_item, variable=self.variable)
+        (drawn,) = store_cards(self.store_item, [asset], "", {self.variable.slug})[0].rows
+        (undrawn,) = store_cards(self.store_item, [asset], "", set())[0].rows
+        self.assertTrue(drawn.drawable)
+        self.assertFalse(undrawn.drawable)
+
     def test_the_snippet_opens_the_field_on_the_map(self):
         Asset.objects.filter(item=self.store_item).update(store_selection={"statistic": "mean"})
         section = self._open_the_data(self.store_item)

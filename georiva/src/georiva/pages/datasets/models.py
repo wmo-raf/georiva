@@ -437,7 +437,7 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
         boundary_levels_active = boundary_levels_by_variable.get(active_var_slug, [])
 
         # Open the data: each store once, the slice, its arrays and a snippet.
-        open_data = store_cards(item, store_assets, active_var_slug)
+        open_data = store_cards(item, store_assets, active_var_slug, set(map_slugs))
 
         # Previous / next item by time
         prev_item = (

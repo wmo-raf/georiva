@@ -512,6 +512,11 @@
                                         <span class="gr-open-data-name">{{ row.name }}</span>
                                         {% if row.units %}<small class="gr-mono gr-open-data-units">{{ row.units }}</small>{% endif %}
                                         <span class="gr-open-data-on-map">{% trans "on map" %}</span>
+                                        {% if row.drawable %}
+                                            <button type="button" class="gr-open-data-show" data-show-on-map="{{ row.slug }}">
+                                                <i class="bi bi-map" aria-hidden="true"></i> {% trans "Show on map" %}
+                                            </button>
+                                        {% endif %}
                                     </td>
                                     <td data-label="{% trans "Array" %}">
                                         {% if row.vector %}
@@ -619,6 +624,18 @@
                     icon.className = 'bi bi-check2';
                     setTimeout(function () { icon.className = 'bi bi-clipboard'; }, 1500);
                 });
+            });
+
+            // Show on map: what clicking the variable in the map panel does, then the map in view.
+            section.addEventListener('click', function (event) {
+                const btn = event.target.closest('[data-show-on-map]');
+                if (!btn) return;
+                const slug = btn.dataset.showOnMap;
+                const mapBtn = [...document.querySelectorAll('.gr-map-var-btn')]
+                    .find(function (b) { return b.dataset.variableSlug === slug; });
+                if (!mapBtn) return;
+                mapBtn.click();
+                document.getElementById('grMapCanvas').scrollIntoView({behavior: 'smooth', block: 'center'});
             });
 
             document.addEventListener('gr:variable-change', function (event) {

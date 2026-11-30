@@ -35,6 +35,8 @@ class StoreRow:
     vector: tuple[str, str] | None
     selection: tuple
     on_map: bool
+    #: Whether the map can draw it: a row it can is offered "Show on map".
+    drawable: bool
     #: Python that opens this row's field.
     snippet: str
 
@@ -56,8 +58,12 @@ class StoreCard:
         return next((row for row in self.rows if row.on_map), self.rows[0])
 
 
-def store_cards(item, assets, on_map_slug: str) -> list[StoreCard]:
-    """The item's Store assets as one card per store, in the order given."""
+def store_cards(item, assets, on_map_slug: str, map_slugs=frozenset()) -> list[StoreCard]:
+    """The item's Store assets as one card per store, in the order given.
+
+    ``map_slugs`` are the Variables the map can draw, each of which a row can
+    switch the map to.
+    """
     assets = list(assets)
     if not assets:
         return []
@@ -69,7 +75,7 @@ def store_cards(item, assets, on_map_slug: str) -> list[StoreCard]:
 
     cards = []
     for href, held in by_store.items():
-        rows = [_row(item, asset, access.get(asset.harvested_by_id, NO_FEED), on_map_slug) for asset in held]
+        rows = [_row(item, asset, access.get(asset.harvested_by_id, NO_FEED), on_map_slug, map_slugs) for asset in held]
         cards.append(
             StoreCard(
                 href=href,
@@ -83,7 +89,7 @@ def store_cards(item, assets, on_map_slug: str) -> list[StoreCard]:
     return cards
 
 
-def _row(item, asset, store, on_map_slug) -> StoreRow:
+def _row(item, asset, store, on_map_slug, map_slugs) -> StoreRow:
     variable = asset.variable
     vector = asset.store_vector
     return StoreRow(
@@ -94,6 +100,7 @@ def _row(item, asset, store, on_map_slug) -> StoreRow:
         vector=vector.paths if vector else None,
         selection=_selection(asset),
         on_map=variable.slug == on_map_slug,
+        drawable=variable.slug in map_slugs,
         snippet=python_snippet(
             href=asset.href,
             pins=store.chunk_locations,
