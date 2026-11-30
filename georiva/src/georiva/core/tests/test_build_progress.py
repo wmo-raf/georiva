@@ -123,6 +123,19 @@ class PhaseTests(ProgressTestCase):
 
         self.assertEqual([phase["name"] for phase in phases], ["plan", "read"])
 
+    def test_a_phase_counts_named_figures_beside_its_position(self):
+        """What a builder can count that is not the phase's own position — the
+        points a read covers, say (ADR 0055 §2)."""
+        with build_attempt(BuildableLog, self.make()) as facts:
+            facts.phase("read", total=61)
+            facts.count("points", 1320)
+            self.clock.tick(progress.SAVE_INTERVAL.total_seconds())
+            facts.advance()
+            during = self.saved()[0]
+
+        self.assertEqual(during["counts"], {"points": 1320})
+        self.assertEqual(during["position"], 1)
+
     def test_advancing_outside_any_phase_is_refused(self):
         with self.assertRaises(RuntimeError):
             with build_attempt(BuildableLog, self.make()) as facts:

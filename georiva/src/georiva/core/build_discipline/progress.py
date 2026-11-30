@@ -65,7 +65,8 @@ class BuildFacts(dict):
     As a dict: the log model's column values, completed onto the row. As an
     object: the phases, in order, each a plain dict of ``name``, ``status``
     (pending, running, done, failed, blocked), ``started_at`` (ISO 8601), ``duration``
-    (seconds, once it is over), ``position``, ``total`` and ``label``.
+    (seconds, once it is over), ``position``, ``total``, ``label`` and
+    ``counts`` (named figures besides the position, by :meth:`count`).
     """
 
     def __init__(self, attempt=None):
@@ -116,7 +117,7 @@ class BuildFacts(dict):
             if current is None:
                 current = _phase(name)
                 self._phases.append(current)
-            current.update(status=RUNNING, started_at=now.isoformat(), total=total, position=0, label="")
+            current.update(status=RUNNING, started_at=now.isoformat(), total=total, position=0, label="", counts={})
             self._current, self._current_since = current, now
         self._save(now)
 
@@ -128,9 +129,21 @@ class BuildFacts(dict):
             self._current["position"] += n
             if label is not None:
                 self._current["label"] = label
+        self._save_if_due()
+
+    def _save_if_due(self) -> None:
         now = _now()
         if self._saved_at is None or now - self._saved_at >= SAVE_INTERVAL:
             self._save(now)
+
+    def count(self, name: str, value: int) -> None:
+        """Set a named figure of the phase in progress — the points a read covers,
+        say. Saved as an advance is: if the last save is old enough."""
+        if self._current is None:
+            raise RuntimeError("count() needs a phase: call phase() first")
+        with self._lock:
+            self._current["counts"] = {**self._current.get("counts", {}), name: value}
+        self._save_if_due()
 
     def finish(self, status: str = DONE) -> list[dict]:
         """Close the phase in progress as the attempt ends — ``done``, ``failed``
@@ -192,6 +205,7 @@ def _phase(name: str) -> dict:
         "position": 0,
         "total": None,
         "label": "",
+        "counts": {},
     }
 
 
