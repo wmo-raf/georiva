@@ -566,6 +566,11 @@ class BuildAttemptLog(models.Model):
     log_lines = models.JSONField(default=list, blank=True)
     #: How many more arrived past ``MAX_LOG_LINES`` and were not kept.
     log_lines_dropped = models.PositiveIntegerField(default=0)
+    #: How far the attempt got, in the phases its builder named, in order (ADR
+    #: 0055 §2): each a dict of name, status, started_at, duration, position,
+    #: total and label. Saved while the attempt runs; see ``progress``. Empty
+    #: for a builder that names none.
+    phases = models.JSONField(default=list, blank=True)
 
     class Meta:
         abstract = True

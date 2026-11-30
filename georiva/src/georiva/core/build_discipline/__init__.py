@@ -24,7 +24,8 @@ What is shared is the *build discipline*, not the writer:
   configuration save (``reset_backoff``) or new inputs (``mark_stale``)
 - an input fingerprint, so an unchanged input skips the build
 - a durable per-attempt log with retention, because the record itself only ever
-  holds the *latest* state
+  holds the *latest* state, recorded from the attempt's start with the phases
+  its builder names, so a running build can be watched (ADR 0055)
 
 Two grains use it. ``VirtualZarrManifest`` is per-``Variable``; a publication is
 per-``Collection``. Nothing here knows which, and nothing here knows what a
@@ -37,11 +38,13 @@ together, but moving it is a separate decision with a migration attached.
 
 from .dispatch import build_attempt, dispatch_build, stand_down, sweep_builds
 from .models import BuildAttemptLog, BuildBlocked, BuildDisciplinedModel
+from .progress import BuildFacts
 
 __all__ = [
     "BuildAttemptLog",
     "BuildBlocked",
     "BuildDisciplinedModel",
+    "BuildFacts",
     "build_attempt",
     "dispatch_build",
     "stand_down",
