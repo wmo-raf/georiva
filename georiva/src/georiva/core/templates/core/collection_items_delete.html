@@ -1,0 +1,219 @@
+{% extends "wagtailadmin/generic/base.html" %}
+
+{% load i18n wagtailadmin_tags %}
+
+{% block titletag %}{% trans "Delete items" %} — {{ collection.name }}{% endblock %}
+
+{% block extra_css %}
+    {{ block.super }}
+    <style>
+        .gr-delete-panel {
+            max-width: 52rem;
+            margin-bottom: 1.5rem;
+            border: 1px solid var(--w-color-border-furniture);
+            border-radius: 6px;
+            overflow: hidden;
+        }
+
+        .gr-delete-panel__header {
+            padding: 0.65rem 1rem;
+            background: var(--w-color-surface-header);
+            border-bottom: 1px solid var(--w-color-border-furniture);
+        }
+
+        .gr-delete-panel__title {
+            margin: 0;
+        }
+
+        .gr-delete-panel__body {
+            padding: 0.75rem 1rem;
+        }
+
+        .gr-delete-panel__body > :last-child {
+            margin-bottom: 0;
+        }
+
+        .gr-delete-stats {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+            gap: 0.75rem 1.5rem;
+            margin: 0;
+        }
+
+        .gr-delete-stats dt {
+            margin: 0 0 0.15rem;
+            font-size: 0.7rem;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+            color: var(--w-color-text-meta);
+        }
+
+        .gr-delete-stats dd {
+            margin: 0;
+            font-weight: 600;
+        }
+
+        .gr-delete-table {
+            margin: 0;
+        }
+
+        .gr-delete-runs {
+            margin: 0;
+            padding-inline-start: 1.25rem;
+        }
+
+        .gr-delete-actions {
+            display: flex;
+            gap: 0.75rem;
+        }
+    </style>
+{% endblock %}
+
+{% block main_content %}
+
+    <p class="w-text-16">
+        {% if reference_time %}
+            {% blocktrans with run=reference_time|date:"Y-m-d H:i" count counter=plan.item_count %}
+                Delete the {{ run }} run: {{ counter }} item of <strong>{{ collection.name }}</strong>?
+            {% plural %}
+                Delete the {{ run }} run: {{ counter }} items of <strong>{{ collection.name }}</strong>?
+            {% endblocktrans %}
+        {% else %}
+            {% blocktrans count counter=plan.item_count with name=collection.name %}
+                Delete {{ counter }} item of <strong>{{ name }}</strong>?
+            {% plural %}
+                Delete {{ counter }} items of <strong>{{ name }}</strong>?
+            {% endblocktrans %}
+        {% endif %}
+        {% trans "The rows go now. Their data comes back the way it first arrived." %}
+    </p>
+
+    {% if active_variable %}
+        <div class="help-block help-warning">
+            {% icon name="warning" %}
+            <p>
+                {% blocktrans with name=active_variable.name count counter=plan.variable_count %}
+                    This deletes whole items: all {{ counter }} variable of each, not only {{ name }}.
+                {% plural %}
+                    This deletes whole items: all {{ counter }} variables of each, not only {{ name }}.
+                {% endblocktrans %}
+            </p>
+        </div>
+    {% endif %}
+
+    <section class="gr-delete-panel">
+        <div class="gr-delete-panel__header">
+            <h2 class="w-label-2 gr-delete-panel__title">{% trans "What goes" %}</h2>
+        </div>
+        <div class="gr-delete-panel__body">
+            <dl class="gr-delete-stats">
+                <div>
+                    <dt>{% trans "Items" %}</dt>
+                    <dd>{{ plan.item_count }}</dd>
+                </div>
+                <div>
+                    <dt>{% trans "Assets" %}</dt>
+                    <dd>{{ plan.asset_count }}</dd>
+                </div>
+                <div>
+                    <dt>{% trans "Files freed" %}</dt>
+                    <dd>{{ plan.local_asset_count }}</dd>
+                </div>
+                {% if plan.remote_asset_count %}
+                    <div>
+                        <dt>{% trans "Upstream, nothing freed" %}</dt>
+                        <dd>{{ plan.remote_asset_count }}</dd>
+                    </div>
+                {% endif %}
+                <div>
+                    <dt>{% trans "Valid times" %}</dt>
+                    <dd class="w-font-mono">
+                        {{ plan.time_start|date:"Y-m-d H:i" }}
+                        {% if plan.time_end != plan.time_start %}→ {{ plan.time_end|date:"Y-m-d H:i" }}{% endif %}
+                    </dd>
+                </div>
+            </dl>
+        </div>
+    </section>
+
+    <section class="gr-delete-panel">
+        <div class="gr-delete-panel__header">
+            <h2 class="w-label-2 gr-delete-panel__title">{% trans "How it comes back" %}</h2>
+        </div>
+        <table class="listing gr-delete-table">
+            <thead>
+            <tr>
+                <th>{% trans "Origin" %}</th>
+                <th>{% trans "Items" %}</th>
+                <th>{% trans "Comes back" %}</th>
+            </tr>
+            </thead>
+            <tbody>
+            {% for label, text, count in origin_rows %}
+                <tr>
+                    <td class="w-text-14">{{ label }}</td>
+                    <td class="w-text-14">{{ count }}</td>
+                    <td class="w-text-14">{{ text }}</td>
+                </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </section>
+
+    {% if recomputed or plan.runs_reopened or plan.runs_dropped %}
+        <section class="gr-delete-panel">
+            <div class="gr-delete-panel__header">
+                <h2 class="w-label-2 gr-delete-panel__title">{% trans "What else changes" %}</h2>
+            </div>
+            <div class="gr-delete-panel__body">
+                {% if recomputed %}
+                    <p class="w-text-14">{% trans "Derived products that run again:" %}</p>
+                    <ul class="gr-delete-runs">
+                        {% for label, count in recomputed %}
+                            <li class="w-text-14">
+                                <code class="w-font-mono">{{ label }}</code>
+                                {% blocktrans count counter=count %}{{ counter }} item{% plural %}{{ counter }} items{% endblocktrans %}
+                            </li>
+                        {% endfor %}
+                    </ul>
+                {% endif %}
+                {% if plan.runs_reopened %}
+                    <p class="w-text-14">
+                        {% trans "Model runs that reopen, and are incomplete until they close again:" %}
+                    </p>
+                    <ul class="gr-delete-runs">
+                        {% for run in plan.runs_reopened %}
+                            <li class="w-text-14 w-font-mono">{{ run|date:"Y-m-d H:i" }}</li>
+                        {% endfor %}
+                    </ul>
+                {% endif %}
+                {% if plan.runs_dropped %}
+                    <p class="w-text-14">
+                        {% trans "Model runs left with no items, removed until their data arrives again:" %}
+                    </p>
+                    <ul class="gr-delete-runs">
+                        {% for run in plan.runs_dropped %}
+                            <li class="w-text-14 w-font-mono">{{ run|date:"Y-m-d H:i" }}</li>
+                        {% endfor %}
+                    </ul>
+                {% endif %}
+            </div>
+        </section>
+    {% endif %}
+
+    <form method="post" class="gr-delete-actions">
+        {% csrf_token %}
+        {% for pk in item_ids %}
+            <input type="hidden" name="id" value="{{ pk }}">
+        {% endfor %}
+        {% if reference_time %}
+            <input type="hidden" name="run" value="{{ reference_time.isoformat }}">
+        {% endif %}
+        {% if var %}
+            <input type="hidden" name="var" value="{{ var }}">
+        {% endif %}
+        <button type="submit" class="button serious">{% trans "Yes, delete" %}</button>
+        <a href="{{ items_url }}" class="button button-secondary">{% trans "No, don't delete" %}</a>
+    </form>
+
+{% endblock %}

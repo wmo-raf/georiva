@@ -16,6 +16,7 @@ from georiva.organisations.permissions import SuperuserOnlyPermissionPolicy
 from georiva.organisations.scoping import OrgScopedChooserViewSetMixin, OrgScopedViewSetMixin
 
 from .admin import CatalogIndexView
+from .item_deletion import ItemDeleteView
 
 
 class BoundaryChooserViewSet(ChooserViewSet):
@@ -173,6 +174,8 @@ class ItemViewSet(OrgScopedViewSetMixin, SnippetViewSet):
     icon = "snippet"
     exclude_form_fields = ["created_at", "updated_at"]
     index_view_class = ItemIndexView
+    # Deleting goes through the collection items page's delete (ADR 0053 §2).
+    delete_view_class = ItemDeleteView
     list_filter = ["collection"]
 
 

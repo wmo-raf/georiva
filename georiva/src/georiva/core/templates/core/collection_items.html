@@ -207,6 +207,17 @@
             margin: 0;
         }
 
+        .ci-select-cell {
+            width: 2.5rem;
+        }
+
+        .ci-row-actions {
+            display: flex;
+            align-items: center;
+            justify-content: flex-end;
+            gap: 0.5rem;
+        }
+
         .ci-asset-badge {
             display: inline-block;
             padding: 1px 9px;
@@ -392,11 +403,25 @@
     {% endif %}
     {% include "core/includes/collection_tabs.html" with collection_tab="items" %}
 
+    {% comment %}
+        The checked rows are sent to the delete confirmation page by GET: nothing
+        is deleted until that page is confirmed (ADR 0053). The form wraps the
+        header and the table, so the button and the checkboxes belong to it.
+    {% endcomment %}
+    {% if can_delete_items %}
+        <form method="get" action="{% url 'collection_items_delete' collection.pk %}" id="ci-select-form">
+        {% if active_var_slug %}<input type="hidden" name="var" value="{{ active_var_slug }}">{% endif %}
+    {% endif %}
     <div class="ci-items-header">
         <h2 class="w-label-1">
             {% trans "Items" %}
             <span class="w-status w-status--label w-ml-3">{{ paginator.count }}</span>
         </h2>
+        {% if can_delete_items and page_obj.object_list %}
+            <button type="submit" class="button button-small button-secondary bicolor button--icon">
+                {% icon name="bin" wrapped=1 %}{% trans "Delete selected" %}
+            </button>
+        {% endif %}
     </div>
     {% if variable_list|length > 1 %}
         <div class="w-tabs">
@@ -429,6 +454,11 @@
         <table class="listing">
             <thead>
             <tr>
+                {% if can_delete_items %}
+                    <th class="ci-select-cell">
+                        <input type="checkbox" id="ci-select-all" aria-label="{% trans 'Select all items on this page' %}">
+                    </th>
+                {% endif %}
                 <th>{% trans "Valid time" %}</th>
                 {% if has_runs %}
                     <th>{% trans "Reference time" %}</th>
@@ -441,6 +471,12 @@
             <tbody>
             {% for item in page_obj.object_list %}
                 <tr>
+                    {% if can_delete_items %}
+                        <td class="ci-select-cell">
+                            <input type="checkbox" name="id" value="{{ item.pk }}" class="ci-select-item"
+                                   aria-label="{% blocktrans with time=item.time|date:'Y-m-d H:i' %}Select the item valid {{ time }}{% endblocktrans %}">
+                        </td>
+                    {% endif %}
                     <td class="w-text-14 w-font-mono">{{ item.time|date:"Y-m-d H:i" }}</td>
 
                     {% if has_runs %}
@@ -479,16 +515,30 @@
                     </td>
 
                     <td>
-                        <a href="{% url 'item_preview' item.pk %}"
-                           class="button button-small bicolor button--icon button-secondary"
-                           title="{% trans 'View item' %}">
-                            {% icon name="view" wrapped=1 %}{% trans "View" %}
-                        </a>
+                        <div class="ci-row-actions">
+                            <a href="{% url 'item_preview' item.pk %}"
+                               class="button button-small bicolor button--icon button-secondary"
+                               title="{% trans 'View item' %}">
+                                {% icon name="view" wrapped=1 %}{% trans "View" %}
+                            </a>
+                            {% if can_delete_items %}
+                                {% dropdown toggle_icon="dots-horizontal" toggle_aria_label=_("More item options") %}
+                                    <a href="{{ item.delete_url }}">{% icon name="bin" %}{% trans "Delete item" %}</a>
+                                    {% if item.delete_run_url %}
+                                        <a href="{{ item.delete_run_url }}">
+                                            {% icon name="bin" %}
+                                            {% blocktrans with run=item.reference_time|date:"Y-m-d H:i" %}Delete the {{ run }} run{% endblocktrans %}
+                                        </a>
+                                    {% endif %}
+                                {% enddropdown %}
+                            {% endif %}
+                        </div>
                     </td>
                 </tr>
             {% endfor %}
             </tbody>
         </table>
+        {% if can_delete_items %}</form>{% endif %}
 
         {% if paginator.num_pages > 1 %}
             <div class="ci-pagination">
@@ -528,6 +578,7 @@
         {% endif %}
 
     {% else %}
+        {% if can_delete_items %}</form>{% endif %}
         <p class="help-text">
             {% if active_variable %}
                 {% blocktrans with name=active_variable.name %}No items found for variable "{{ name }}".
@@ -679,4 +730,22 @@
 
     {% history_panel history %}
 
+{% endblock %}
+
+{% block extra_js %}
+    {{ block.super }}
+    <script>
+        document.addEventListener('DOMContentLoaded', function () {
+            const all = document.getElementById('ci-select-all');
+            if (!all) {
+                return;
+            }
+            const boxes = document.querySelectorAll('.ci-select-item');
+            all.addEventListener('change', function () {
+                boxes.forEach(function (box) {
+                    box.checked = all.checked;
+                });
+            });
+        });
+    </script>
 {% endblock %}

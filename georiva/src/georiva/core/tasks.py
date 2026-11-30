@@ -6,7 +6,7 @@ from django_celery_beat.models import IntervalSchedule
 
 from georiva.config.celery import app
 from georiva.core import retention
-from georiva.events.tasks import EntryTask, ReadSideTask
+from georiva.events.tasks import ChainedTask, EntryTask, ReadSideTask
 from georiva.utils.periodic import PeriodicSpec, register_periodic_tasks
 
 logger = logging.getLogger(__name__)
@@ -24,6 +24,34 @@ def prune_forecast_items():
 
     logger.info("prune_forecast_items: removed %d items", total_deleted)
     return f"Pruned {total_deleted} past forecast items"
+
+
+@app.task(
+    name="georiva.core.tasks.delete_run_items",
+    base=ChainedTask,
+    bind=True,
+    acks_late=True,
+    max_retries=0,
+    # Cleanup an admin started: nothing a reader observes waits on it (ADR 0025,
+    # ADR 0053 §8). Chained, so the audit log and the reopened runs name the
+    # admin who confirmed it.
+    queue="georiva-default",
+)
+def delete_run_items(self, collection_id: int, reference_time: str, user_id: int | None = None) -> int:
+    """Delete every item of one model run of a collection (ADR 0053)."""
+    from datetime import datetime
+
+    from django.contrib.auth import get_user_model
+
+    from georiva.core import item_deletion
+    from georiva.core.models import Collection
+
+    collection = Collection.objects.select_related("catalog").filter(pk=collection_id).first()
+    if collection is None:
+        return 0
+    user = get_user_model().objects.filter(pk=user_id).first() if user_id else None
+    items = item_deletion.items_of(collection, reference_time=datetime.fromisoformat(reference_time))
+    return item_deletion.delete(collection, items, user=user)
 
 
 @app.task(

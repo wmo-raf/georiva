@@ -58,6 +58,7 @@ class DerivationRun(TimeStampedModel):
         NOT_READY_SWEEP = "not_ready_sweep", "Inputs ready (sweep revival)"
         INPUT_ARRIVED = "input_arrived", "Required input arrived"
         INPUT_DELETED = "input_deleted", "Input deleted"
+        ITEM_DELETED = "item_deleted", "Item deleted (recompute)"
 
     recipe_type = models.CharField(max_length=100, db_index=True)
     recipe_version = models.CharField(max_length=50)

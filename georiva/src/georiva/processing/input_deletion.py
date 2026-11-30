@@ -96,3 +96,33 @@ def redispatch(run_ids) -> int:
     if count:
         logger.info("Input deleted: re-dispatched %d derived unit(s)", count)
     return count
+
+
+def runs_producing(item_ids) -> list[int]:
+    """The DerivationRun pks whose produced item is one of ``item_ids``.
+
+    Read before the delete: it sets ``produced_item`` to null, and then nothing
+    says which unit made the item."""
+    from .models import DerivationRun
+
+    return list(DerivationRun.objects.filter(produced_item_id__in=list(item_ids)).values_list("pk", flat=True))
+
+
+def recompute_deleted(run_ids) -> int:
+    """Re-run each unit whose produced item an admin deleted (ADR 0053 §7). Returns how many.
+
+    Call it on commit of the delete. It is not a receiver: retraction deletes a
+    produced item too, and re-running that unit would undo the retraction.
+    The engine finds no current item and recomputes it, or parks the unit as
+    not ready if its inputs are gone too.
+    """
+    from .invocation import _dispatch_unit
+    from .models import DerivationRun
+
+    count = 0
+    for run_rec in DerivationRun.objects.filter(pk__in=list(run_ids)):
+        _dispatch_unit(run_rec.recipe_type, run_rec.unit_key, reason=DerivationRun.RetryReason.ITEM_DELETED)
+        count += 1
+    if count:
+        logger.info("Item deleted: re-dispatched %d derived unit(s)", count)
+    return count

@@ -264,6 +264,18 @@ def collection_items_list(request, collection_pk):
     for item in page_obj.object_list:
         item.ingestion_log = fi_by_source_file.get(item.source_file)
 
+    # Deleting items (ADR 0053): one item, the checked rows, or the item's whole model run.
+    from .item_deletion import item_delete_url, may_delete_items
+
+    can_delete_items = may_delete_items(request.user)
+    if can_delete_items:
+        for item in page_obj.object_list:
+            item.delete_url = item_delete_url(collection.pk, item_ids=[item.pk], var=active_var_slug)
+            if item.reference_time is not None:
+                item.delete_run_url = item_delete_url(
+                    collection.pk, reference_time=item.reference_time, var=active_var_slug
+                )
+
     # ------------------------------------------------------------------
     # Context
     # ------------------------------------------------------------------
@@ -281,6 +293,7 @@ def collection_items_list(request, collection_pk):
         "active_variable": active_variable,
         # Two items of different runs share a valid time; the data, not the forecast flag, says it has runs (#685).
         "has_runs": collection.has_runs(),
+        "can_delete_items": can_delete_items,
         "page_obj": page_obj,
         "paginator": paginator,
         "elided_page_range": elided_page_range,

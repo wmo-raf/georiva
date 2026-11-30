@@ -22,6 +22,7 @@ from .views import (
     variable_style_stops,
     variable_styling,
 )
+from .views.item_deletion import collection_items_delete
 from .views.source_unit import correct_source_unit
 from .views.style_templates import StyleTemplateViewSet
 from .views.summary_items import CatalogSummaryItem, CollectionSummaryItem, PluginSummaryItem
@@ -34,6 +35,7 @@ def urlconf_georivacore():
     return [
         path("data/add/", add_data_select, name="add_data"),
         path("collection/<int:collection_pk>/items/", collection_items_list, name="collection_items_list"),
+        path("collection/<int:collection_pk>/items/delete/", collection_items_delete, name="collection_items_delete"),
         path("item/<int:item_id>/trace/", item_trace, name="item_trace"),
         path("collection/<int:collection_pk>/styling/", collection_styling, name="collection_styling"),
         path(
@@ -225,6 +227,45 @@ def hide_duplicate_boundary_settings(request, menu_items):
 
 register_snippet(ItemViewSet)
 register_snippet(AssetViewSet)
+
+
+@hooks.register("register_log_actions")
+def register_item_deletion_log_actions(actions):
+    from wagtail.log_actions import LogFormatter
+
+    from .item_deletion import ITEMS_DELETED_ACTION
+
+    @actions.register_action(ITEMS_DELETED_ACTION)
+    class ItemsDeleted(LogFormatter):
+        label = _("Delete items")
+
+        def format_message(self, log_entry):
+            data = log_entry.data or {}
+            runs = data.get("reference_times") or []
+            message = _("Deleted %(count)s items, valid %(start)s to %(end)s") % {
+                "count": data.get("count", "?"),
+                "start": data.get("time_start", "?"),
+                "end": data.get("time_end", "?"),
+            }
+            if len(runs) == 1:
+                message += _(", of the %(run)s run") % {"run": runs[0]}
+            elif runs:
+                message += _(", of %(n)d runs") % {"n": len(runs)}
+            return message
+
+
+@hooks.register("before_bulk_action")
+def send_item_bulk_delete_to_the_items_page(request, action_type, objects, action_class_instance):
+    """The snippet listing's bulk delete would skip what an item delete sets in motion (ADR 0053 §2)."""
+    from django.shortcuts import redirect
+    from wagtail.admin import messages
+
+    from .models import Item
+
+    if action_type != "delete" or getattr(action_class_instance, "model", None) is not Item:
+        return None
+    messages.error(request, _("Delete items from their collection's items page."))
+    return redirect("catalog:index")
 
 
 @hooks.register("construct_main_menu")
