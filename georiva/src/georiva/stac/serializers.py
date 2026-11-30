@@ -28,6 +28,7 @@ from georiva.core.machine_plane.colour_table import as_colormap, colour_table, e
 from georiva.core.machine_plane.render_contract import render_contract
 from georiva.core.models import Variable, visible_visibilities
 from georiva.core.utils import get_base_stac_api_url, get_full_url_by_request
+from georiva.stac.ids import stac_item_id
 
 #: The standard Render extension (ADR 0023): named styles are discovered
 #: through `renders`, which STAC Browser and Titiler-based clients already
@@ -208,11 +209,7 @@ class STACItemSerializer(serializers.Serializer, STACBaseURLMixin):
         return extensions
 
     def get_id(self, obj):
-        time_str = obj.time.strftime("%Y%m%dT%H%M%SZ")
-        if obj.reference_time:
-            ref_str = obj.reference_time.strftime("%Y%m%dT%H%M%SZ")
-            return f"{ref_str}_{time_str}"
-        return time_str
+        return stac_item_id(obj)
 
     def get_geometry(self, obj):
         if obj.geometry:

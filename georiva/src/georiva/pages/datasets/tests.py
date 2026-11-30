@@ -1294,6 +1294,8 @@ class ItemMetadataTableTests(ForecastRunsFixture):
     def test_the_rows_in_order(self):
         pk = self.items[self.R2][2]
         Item.objects.filter(pk=pk).update(bounds=[20.0, -12.0, 52.0, 23.0], width=360, height=180)
+        # Kept past, so STAC serves it and the STAC Item row shows (#855).
+        Collection.objects.filter(pk=self.collection.pk).update(retain_past_forecasts=True)
         rows = dict(self._table(pk))
         self.assertEqual(
             [k for k, _ in self._table(pk)],
@@ -1319,6 +1321,80 @@ class ItemMetadataTableTests(ForecastRunsFixture):
         self.assertNotIn("Run", keys)
         self.assertNotIn("Lead", keys)
         self.assertNotIn("Bounding box", keys)
+
+
+@override_settings(GEORIVA_BASE_DOMAIN="georiva.test", ALLOWED_HOSTS=["*"])
+class ItemStacLinkTests(ForecastRunsFixture):
+    """The item page's STAC Item link opens the item's STAC document for the
+    Variable on the map: STAC's Collection is the Variable, and the Item is
+    named by its times (#855)."""
+
+    def setUp(self):
+        super().setUp()
+        # The fixture's items are past, which STAC hides on a collection retention
+        # prunes; these tests keep them, and the one about pruning drops them.
+        Collection.objects.filter(pk=self.collection.pk).update(retain_past_forecasts=True)
+
+    def _page(self, pk, **params):
+        url = f"{self.index.url}{self.catalog.slug}/{self.collection.slug}/items/{pk}/"
+        response = self.client.get(url, params)
+        self.assertEqual(response.status_code, 200)
+        return response.content.decode()
+
+    def _stac_href(self, body):
+        at = body.index('id="grStacItemLink"')
+        tag = body[body.rindex("<a", 0, at) : body.index(">", at)]
+        return re.search(r'href="([^"]+)"', tag).group(1)
+
+    def _path(self, variable_slug, item_id):
+        return f"/api/stac/collections/{self.catalog.slug}/{self.collection.slug}/{variable_slug}/items/{item_id}/"
+
+    def test_it_links_the_item_for_the_variable_on_the_map(self):
+        pk = self.items[self.R1][1]
+
+        self.assertEqual(self._stac_href(self._page(pk)), self._path("t2m", "20260301T000000Z_20260301T060000Z"))
+        self.assertEqual(
+            self._stac_href(self._page(pk, variable="rain")), self._path("rain", "20260301T000000Z_20260301T060000Z")
+        )
+
+    def test_each_variable_on_the_map_has_its_link_for_the_map_to_switch_to(self):
+        body = self._page(self.items[self.R1][0])
+
+        at = body.index('id="grStacItemPaths"')
+        paths = json.loads(body[body.index(">", at) + 1 : body.index("</script>", at)])
+        self.assertEqual(
+            paths,
+            {
+                "t2m": self._path("t2m", "20260301T000000Z_20260301T000000Z"),
+                "rain": self._path("rain", "20260301T000000Z_20260301T000000Z"),
+            },
+        )
+
+    def test_the_link_serves_the_items_stac_document(self):
+        href = self._stac_href(self._page(self.items[self.R2][2]))
+
+        response = self.client.get(href)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["id"], "20260301T060000Z_20260302T060000Z")
+
+    def test_an_item_with_nothing_on_the_map_links_a_variable_it_has(self):
+        item = Item.objects.create(collection=self.collection, time=datetime(2026, 3, 5, tzinfo=UTC))
+        rain = Variable.objects.get(collection=self.collection, slug="rain")
+        Asset.objects.create(item=item, variable=rain, href="rain.tif", format=Asset.Format.GEOTIFF)
+
+        self.assertEqual(self._stac_href(self._page(item.pk)), self._path("rain", "20260305T000000Z"))
+
+    def test_a_past_item_of_a_pruned_collection_has_no_stac_link(self):
+        # STAC already hides it; the page shows it only until retention deletes it.
+        Collection.objects.filter(pk=self.collection.pk).update(retain_past_forecasts=False)
+
+        self.assertNotIn('id="grStacItemLink"', self._page(self.items[self.R1][0]))
+
+    def test_an_item_with_no_assets_has_no_stac_link(self):
+        item = Item.objects.create(collection=self.collection, time=datetime(2026, 3, 5, tzinfo=UTC))
+
+        self.assertNotIn('id="grStacItemLink"', self._page(item.pk))
 
 
 class DownloadSnippetTests(TestCase):
