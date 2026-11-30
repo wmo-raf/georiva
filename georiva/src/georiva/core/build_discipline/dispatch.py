@@ -198,7 +198,7 @@ def build_attempt(log_model, target, kind=None):
                 **_captured(captured),
                 **facts,
             )
-            target.mark_blocked(str(exc))
+            target.mark_blocked(str(exc), attempt=attempt)
         except Exception as exc:
             attempt.complete(
                 log_model.Outcome.FAILURE,
