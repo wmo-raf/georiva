@@ -1,7 +1,7 @@
 from collections import defaultdict
 
 from django.core.paginator import InvalidPage
-from django.db.models import Count, OuterRef, Subquery
+from django.db.models import Case, Count, F, OuterRef, Subquery, When
 from django.shortcuts import render
 from django.urls import reverse
 from django.utils.translation import gettext_lazy as _
@@ -205,7 +205,19 @@ def collection_items_list(request, collection_pk):
         Asset.objects.filter(item=OuterRef("pk")).order_by().values("item").annotate(c=Count("pk")).values("c")
     )
 
-    items = Item.objects.filter(collection=collection).annotate(asset_count=Subquery(asset_count_sq)).order_by("-time")
+    has_runs = collection.has_runs()
+    if has_runs:
+        # Newest run first, each run's valid times read forward; items of no run
+        # come last, newest valid time first (the Case is null inside a run).
+        ordering = (
+            F("reference_time").desc(nulls_last=True),
+            Case(When(reference_time__isnull=True, then=F("time"))).desc(nulls_last=True),
+            "time",
+        )
+    else:
+        ordering = ("-time",)
+    items = Item.objects.filter(collection=collection).annotate(asset_count=Subquery(asset_count_sq))
+    items = items.order_by(*ordering)
 
     if active_variable:
         # Only items that have at least one asset for this variable
@@ -234,7 +246,7 @@ def collection_items_list(request, collection_pk):
     # every item — including GRIB/NetCDF items that are not the last one
     # written — gets the correct status badge.
     # ------------------------------------------------------------------
-    from django.db.models import F, Value
+    from django.db.models import Value
     from django.db.models.functions import Concat
 
     from georiva.ingestion.models import FileIngestion
@@ -278,7 +290,7 @@ def collection_items_list(request, collection_pk):
         "active_var_slug": active_var_slug,
         "active_variable": active_variable,
         # Two items of different runs share a valid time; the data, not the forecast flag, says it has runs (#685).
-        "has_runs": collection.has_runs(),
+        "has_runs": has_runs,
         "can_delete_items": can_delete_items,
         "page_obj": page_obj,
         "paginator": paginator,
