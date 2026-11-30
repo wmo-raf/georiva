@@ -401,15 +401,18 @@
                         <td class="gr-mono">{{ item_updated }}</td>
                     </tr>
                 {% endif %}
-                <tr>
-                    <th scope="row"><i class="bi bi-code-slash"></i> {% trans "STAC Item" %}</th>
-                    <td>
-                        <a href="/api/stac/collections/{{ catalog_slug }}/{{ collection_slug }}/items/{{ item.pk }}/"
-                           target="_blank" rel="noopener" class="gr-link">
-                            {% trans "View JSON" %} <i class="bi bi-box-arrow-up-right"></i>
-                        </a>
-                    </td>
-                </tr>
+                {% if stac_item_href %}
+                    <tr>
+                        <th scope="row"><i class="bi bi-code-slash"></i> {% trans "STAC Item" %}</th>
+                        <td>
+                            {# One STAC Item per variable: the link follows the map's (#855). #}
+                            <a href="{{ stac_item_href }}" id="grStacItemLink"
+                               target="_blank" rel="noopener" class="gr-link">
+                                {% trans "View JSON" %} <i class="bi bi-box-arrow-up-right"></i>
+                            </a>
+                        </td>
+                    </tr>
+                {% endif %}
                 </tbody>
             </table>
 
@@ -606,6 +609,7 @@
 {% endblock %}
 
 {% block extra_js %}
+    {{ stac_item_paths|json_script:"grStacItemPaths" }}
     {# Item config injected for JS — time is fixed, no time selector needed #}
     <script id="grItemConfig" type="application/json">
         {
@@ -667,8 +671,11 @@
             });
 
             // Each table that follows the map: its on-map row, and the snippet shown.
+            const stacItemLink = document.getElementById('grStacItemLink');
+            const stacItemPaths = JSON.parse(document.getElementById('grStacItemPaths').textContent);
             document.addEventListener('gr:variable-change', function (event) {
                 const slug = event.detail.slug;
+                if (stacItemLink && stacItemPaths[slug]) stacItemLink.href = stacItemPaths[slug];
                 document.querySelectorAll('.gr-follows-map').forEach(function (card) {
                     const rows = card.querySelectorAll('.gr-open-data-row');
                     if (![...rows].some(function (row) { return row.dataset.variable === slug; })) return;

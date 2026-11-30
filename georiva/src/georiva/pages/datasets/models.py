@@ -4,6 +4,7 @@ from django.core.paginator import Paginator
 from django.db import models
 from django.db.models import Exists, OuterRef
 from django.shortcuts import render
+from django.utils import timezone
 from django.utils.dateparse import parse_date, parse_datetime
 from wagtail.admin.paginator import WagtailPaginator
 from wagtail.admin.panels import FieldPanel, MultiFieldPanel
@@ -11,6 +12,7 @@ from wagtail.contrib.routable_page.models import RoutablePageMixin, path
 from wagtail.models import Page
 
 from georiva.analysis.zonal_stats.service import available_levels_by_variable
+from georiva.core import retention
 from georiva.core.machine_plane import (
     MARTIN_PREFIX,
     martin_boundary_stats_url,
@@ -31,6 +33,7 @@ from georiva.organisations.lookups import PAGE_TREE
 from georiva.pages.datasets.connect import connect_context
 from georiva.pages.datasets.open_data import download_rows, iso_utc, slice_values, store_cards
 from georiva.pages.datasets.runs import listed_run
+from georiva.stac.ids import stac_item_path
 
 ITEMS_PER_PAGE = 24
 
@@ -388,7 +391,7 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
         # Assets Titiler draws on the map — a COG or a Store asset, one per variable
         map_assets = list(
             item.assets.filter(drawable_q(), variable__is_active=True)
-            .select_related("variable", "variable__unit")
+            .select_related("variable__unit", "variable__collection__catalog")
             .prefetch_related("variable__styles")
             .order_by(*Variable.display_order(through="variable__"))
         )
@@ -426,6 +429,22 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
         map_slugs = [a.variable.slug for a in map_assets]
         if active_var_slug not in map_slugs:
             active_var_slug = map_slugs[0] if map_slugs else ""
+
+        # The item's STAC document, for each variable on the map so the link can
+        # follow it; with nothing on the map, for the first variable it holds (#855).
+        # No link while STAC hides it: a past item that retention has yet to delete.
+        stac_hides_item = item.time < timezone.now() and retention.is_pruned(collection)
+        stac_variables = [] if stac_hides_item else [a.variable for a in map_assets]
+        stac_item_paths = {variable.slug: stac_item_path(item, variable) for variable in stac_variables}
+        stac_item_href = stac_item_paths.get(active_var_slug)
+        if stac_item_href is None and not stac_hides_item:
+            held = (
+                item.assets.filter(variable__is_active=True)
+                .select_related("variable__collection__catalog")
+                .order_by(*Variable.display_order(through="variable__"))
+                .first()
+            )
+            stac_item_href = stac_item_path(item, held.variable) if held else ""
 
         # Boundary aggregates the viewer can actually be shown, per variable.
         # The control is configuration-gated *and* data-gated: a level appears
@@ -509,6 +528,8 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
                 "open_data": open_data,
                 "item_times": item_times,
                 "item_updated": item_updated,
+                "stac_item_href": stac_item_href,
+                "stac_item_paths": stac_item_paths,
                 "prev_item": prev_item,
                 "next_item": next_item,
                 "collection_url": f"{self.url}{catalog.slug}/{collection.slug}/",

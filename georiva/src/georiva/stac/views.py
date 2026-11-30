@@ -50,6 +50,7 @@ from georiva.organisations.access import (
     require_active_org,
     scoped_queryset,
 )
+from georiva.stac.ids import parse_stac_item_id
 
 from .renderers import GeoJSONRenderer, STACJSONRenderer
 from .serializers import (
@@ -496,7 +497,10 @@ class STACItemDetailView(STACGeoAPIView):
         return Response(data)
 
     def _find_item(self, collection: Collection, item_id: str) -> Item | None:
-        parts = item_id.split("_")
+        try:
+            ref_time, valid_time = parse_stac_item_id(item_id)
+        except ValueError:
+            return None
 
         # Base queryset — respect retention's past-item policy
         base_qs = Item.objects.filter(collection=collection)
@@ -505,34 +509,8 @@ class STACItemDetailView(STACGeoAPIView):
 
             base_qs = base_qs.filter(time__gte=timezone.now())
 
-        try:
-            if len(parts) == 1:
-                valid_time = datetime.strptime(parts[0], "%Y%m%dT%H%M%SZ")
-                return (
-                    base_qs.filter(
-                        time=valid_time,
-                        reference_time__isnull=True,
-                    )
-                    .prefetch_related("assets", "assets__variable")
-                    .first()
-                )
-
-            elif len(parts) == 2:
-                ref_time = datetime.strptime(parts[0], "%Y%m%dT%H%M%SZ")
-                valid_time = datetime.strptime(parts[1], "%Y%m%dT%H%M%SZ")
-                return (
-                    base_qs.filter(
-                        time=valid_time,
-                        reference_time=ref_time,
-                    )
-                    .prefetch_related("assets", "assets__variable")
-                    .first()
-                )
-
-        except ValueError:
-            pass
-
-        return None
+        run = {"reference_time__isnull": True} if ref_time is None else {"reference_time": ref_time}
+        return base_qs.filter(time=valid_time, **run).prefetch_related("assets", "assets__variable").first()
 
 
 # =============================================================================
@@ -707,17 +685,15 @@ class STACSearchView(STACGeoAPIView):
 
         time_filters = []
         for item_id in ids:
-            parts = item_id.split("_")
+            # A longer id is read by its last two times.
             try:
-                if len(parts) == 1:
-                    valid_time = datetime.strptime(parts[0], "%Y%m%dT%H%M%SZ")
-                    time_filters.append(Q(time=valid_time, reference_time__isnull=True))
-                elif len(parts) >= 2:
-                    ref_time = datetime.strptime(parts[-2], "%Y%m%dT%H%M%SZ")
-                    valid_time = datetime.strptime(parts[-1], "%Y%m%dT%H%M%SZ")
-                    time_filters.append(Q(time=valid_time, reference_time=ref_time))
+                ref_time, valid_time = parse_stac_item_id("_".join(item_id.split("_")[-2:]))
             except ValueError:
                 continue
+            if ref_time is None:
+                time_filters.append(Q(time=valid_time, reference_time__isnull=True))
+            else:
+                time_filters.append(Q(time=valid_time, reference_time=ref_time))
 
         if time_filters:
             combined = time_filters[0]

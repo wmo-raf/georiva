@@ -10,7 +10,8 @@ from django.urls import reverse
 
 from georiva.core.models import Asset, Catalog, Collection, Item, Unit, Variable
 from georiva.core.testing import ANALYST_STOPS, make_style
-from georiva.organisations.testing import dial_org, make_organisation
+from georiva.organisations.testing import dial_org, make_org_tree, make_organisation
+from georiva.stac.ids import stac_item_path
 
 
 class STACVisibilityTests(TestCase):
@@ -263,6 +264,39 @@ class STACSearchCollectionIdTests(TestCase):
         self.assertEqual(self._matched("nope/precip"), 0)
 
 
+class STACSearchItemIdTests(TestCase):
+    """Search by `ids` finds the Items the API names: by valid time, or by run and
+    valid time, and the last two times of a longer id."""
+
+    def setUp(self):
+        dial_org(self.client)
+        tree = make_org_tree(make_organisation())
+        self.collection = tree["collection"]
+        tree["item"].delete()
+        Collection.objects.filter(pk=self.collection.pk).update(visibility=Collection.Visibility.PUBLIC)
+        run = datetime(2026, 3, 1, 6, tzinfo=UTC)
+        Item.objects.create(collection=self.collection, time=datetime(2026, 3, 2, 6, tzinfo=UTC))
+        Item.objects.create(collection=self.collection, time=datetime(2026, 3, 2, 6, tzinfo=UTC), reference_time=run)
+        Item.objects.create(collection=self.collection, time=datetime(2026, 3, 3, 6, tzinfo=UTC), reference_time=run)
+
+    def _found(self, *ids):
+        response = self.client.post(reverse("stac:search"), {"ids": list(ids)}, content_type="application/json")
+        self.assertEqual(response.status_code, 200)
+        return sorted(feature["id"] for feature in response.json()["features"])
+
+    def test_an_id_of_no_run_finds_only_the_item_of_no_run(self):
+        self.assertEqual(self._found("20260302T060000Z"), ["20260302T060000Z"])
+
+    def test_an_id_of_a_run_finds_that_runs_item(self):
+        self.assertEqual(self._found("20260301T060000Z_20260302T060000Z"), ["20260301T060000Z_20260302T060000Z"])
+
+    def test_a_longer_id_is_read_by_its_last_two_times(self):
+        self.assertEqual(self._found("prefix_20260301T060000Z_20260303T060000Z"), ["20260301T060000Z_20260303T060000Z"])
+
+    def test_an_unreadable_id_is_skipped(self):
+        self.assertEqual(self._found("garbage", "20260302T060000Z"), ["20260302T060000Z"])
+
+
 class STACRawBytesDescribedTests(TestCase):
     """Whoever opens a data asset's href reads the source unit; ``raster:bands``
     says how to turn it into the served unit (ADR 0046 §18). The description is
@@ -358,3 +392,35 @@ class STACRawBytesDescribedTests(TestCase):
         band = self._band("t2m_cog")
         self.assertEqual((band["scale"], band["offset"], band["unit"]), (1, 0, "K"))
         self.assertEqual(band["statistics"]["minimum"], 280.0)
+
+
+class STACItemPathTests(TestCase):
+    """The path of one Item's STAC document, for one of its Variables: STAC's
+    Collection is the Variable, and the Item is named by its times (#855)."""
+
+    def setUp(self):
+        tree = make_org_tree(make_organisation())
+        self.collection, self.variable = tree["collection"], tree["variable"]
+        self.catalog = self.collection.catalog
+
+    def test_an_item_of_a_run_is_named_by_its_run_and_valid_time(self):
+        item = Item.objects.create(
+            collection=self.collection,
+            time=datetime(2026, 3, 2, 6, tzinfo=UTC),
+            reference_time=datetime(2026, 3, 1, 6, tzinfo=UTC),
+        )
+
+        self.assertEqual(
+            stac_item_path(item, self.variable),
+            f"/api/stac/collections/{self.catalog.slug}/{self.collection.slug}/{self.variable.slug}"
+            "/items/20260301T060000Z_20260302T060000Z/",
+        )
+
+    def test_an_item_of_no_run_is_named_by_its_valid_time(self):
+        item = Item.objects.create(collection=self.collection, time=datetime(2026, 3, 2, 6, tzinfo=UTC))
+
+        self.assertEqual(
+            stac_item_path(item, self.variable),
+            f"/api/stac/collections/{self.catalog.slug}/{self.collection.slug}/{self.variable.slug}"
+            "/items/20260302T060000Z/",
+        )
