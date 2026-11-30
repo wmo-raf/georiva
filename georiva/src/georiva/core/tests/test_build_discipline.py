@@ -33,6 +33,7 @@ from georiva.core.build_discipline import (
     stand_down,
     sweep_builds,
 )
+from georiva.events.context import new_context, use_context
 from georiva.virtual_zarr.models import VirtualZarrManifest
 
 
@@ -423,6 +424,69 @@ class BuildLogTests(BuildDisciplineTestCase):
             pass
 
         self.assertEqual(BuildableLog.objects.get().kind, BuildableLog.Kind.GC)
+
+    def test_while_a_build_runs_its_attempt_is_recorded_as_running_in_its_chain(self):
+        record = self.make()
+        context = new_context(actor="system:test")
+
+        with use_context(context), build_attempt(BuildableLog, record):
+            log = BuildableLog.objects.get()
+
+        self.assertEqual(log.outcome, BuildableLog.Outcome.RUNNING)
+        self.assertIsNone(log.finished_at)
+        self.assertEqual(log.correlation_id, context.correlation_id)
+
+    def test_a_build_outside_any_chain_is_recorded_without_a_correlation(self):
+        record = self.make()
+
+        with build_attempt(BuildableLog, record):
+            pass
+
+        self.assertIsNone(BuildableLog.objects.get().correlation_id)
+
+    def test_a_successful_build_completes_the_row_it_started_rather_than_adding_one(self):
+        record = self.make()
+
+        with build_attempt(BuildableLog, record) as facts:
+            started = BuildableLog.objects.get()
+            facts["mode"] = "rebuild"
+
+        log = BuildableLog.objects.get()
+        self.assertEqual(log.pk, started.pk)
+        self.assertEqual(log.outcome, BuildableLog.Outcome.SUCCESS)
+        self.assertEqual(log.mode, "rebuild")
+        self.assertIsNotNone(log.finished_at)
+
+    def test_a_failed_build_completes_the_row_it_started_rather_than_adding_one(self):
+        record = self.make()
+
+        with self.assertRaises(ValueError):
+            with build_attempt(BuildableLog, record):
+                started = BuildableLog.objects.get()
+                raise ValueError("the grid moved")
+
+        log = BuildableLog.objects.get()
+        self.assertEqual(log.pk, started.pk)
+        self.assertEqual(log.outcome, BuildableLog.Outcome.FAILURE)
+        self.assertEqual(log.error, "the grid moved")
+        self.assertIsNotNone(log.finished_at)
+
+    def test_a_running_attempt_has_no_duration_yet(self):
+        record = self.make()
+
+        with build_attempt(BuildableLog, record):
+            log = BuildableLog.objects.get()
+
+        self.assertTrue(log.is_running)
+        self.assertIsNone(log.duration)
+
+    def test_retention_leaves_a_running_attempt_alone(self):
+        record = self.make()
+        old = timezone.now() - BuildableLog.RETENTION - timedelta(days=1)
+        with build_attempt(BuildableLog, record):
+            BuildableLog.objects.update(started_at=old)
+
+            self.assertEqual(BuildableLog.prune_expired(), 0)
 
     def test_duration_is_the_span_of_the_attempt(self):
         record = self.make()
