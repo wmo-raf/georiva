@@ -336,6 +336,11 @@ class BuildAttemptLog(models.Model):
     #: The chain the attempt ran in (ADR 0030), which is where its Timeline is.
     #: Empty for a build started outside any chain — a shell, a test.
     correlation_id = models.UUIDField(null=True, blank=True)
+    #: How far the attempt got, in the phases its builder named, in order (ADR
+    #: 0055 §2): each a dict of name, status, started_at, duration, position,
+    #: total and label. Saved while the attempt runs; see ``progress``. Empty
+    #: for a builder that names none.
+    phases = models.JSONField(default=list, blank=True)
 
     class Meta:
         abstract = True

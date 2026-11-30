@@ -19,6 +19,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from uuid import uuid4
 
+from .progress import BuildFacts
+
 logger = logging.getLogger(__name__)
 
 
@@ -108,10 +110,13 @@ def build_attempt(log_model, target, kind=None):
     watched while it runs and followed to its Timeline. It is then completed in
     place — never a second row.
 
-    Yields a dict the build fills in as it goes, so an attempt that dies
-    half-way still reports what it had established — how it classified the work,
-    how much it had written — rather than an exception and nothing else. The
-    keys are the log model's columns. The exception propagates: marking the
+    Yields a :class:`~.progress.BuildFacts` — a dict the build fills in as it
+    goes, so an attempt that dies half-way still reports what it had established
+    — how it classified the work, how much it had written — rather than an
+    exception and nothing else. The keys are the log model's columns. Its phase
+    API (``expect``, ``phase``, ``advance``) records how far the build has got,
+    saved to the row while it runs (ADR 0055 §2–§4); the phase it ends in is
+    closed done or failed with it. ``facts.attempt_pk`` names the row. The exception propagates: marking the
     record FAILED is the caller's, because only it knows which record and what
     to say.
 
@@ -130,11 +135,11 @@ def build_attempt(log_model, target, kind=None):
         kind or log_model.Kind.BUILD,
         correlation_id=context.correlation_id if context else None,
     )
-    facts: dict = {}
+    facts = BuildFacts(attempt)
     try:
         yield facts
     except Exception as exc:
-        attempt.complete(log_model.Outcome.FAILURE, error=str(exc), **facts)
+        attempt.complete(log_model.Outcome.FAILURE, error=str(exc), phases=facts.finish(failed=True), **facts)
         raise
     else:
-        attempt.complete(log_model.Outcome.SUCCESS, **facts)
+        attempt.complete(log_model.Outcome.SUCCESS, phases=facts.finish(), **facts)
