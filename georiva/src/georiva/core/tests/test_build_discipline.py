@@ -32,11 +32,14 @@ from georiva.core.build_discipline import (
     BuildAttemptLog,
     BuildBlocked,
     BuildDisciplinedModel,
+    BuildFacts,
     build_attempt,
     dispatch_build,
+    progress,
     stand_down,
     sweep_builds,
 )
+from georiva.core.build_discipline.heartbeat import Heartbeat
 from georiva.core.build_discipline.tasks import ChainedBuildTask
 from georiva.events.context import new_context, use_context
 from georiva.events.tasks import context_to_headers
@@ -1002,36 +1005,78 @@ class HeartbeatTests(BuildDisciplineTestCase):
         self.assertFalse(Buildable.beat_lock(finished.pk, ""))
         self.assertEqual(self.reread(recycled).locked_at, old)
 
-    def test_a_running_build_beats_under_its_started_claim(self):
-        """The beat runs beside the build, so it is observed from the build."""
+    def started(self):
         record = self.make(Buildable.Status.BUILDING, locked_at=timezone.now(), locked_by="sweep-1")
         record.refresh_build_lock("celery-9")
-        beaten = threading.Event()
+        return record
 
-        with (
-            patch.object(Buildable, "HEARTBEAT_INTERVAL", timedelta(milliseconds=10)),
-            patch.object(Buildable, "beat_lock", side_effect=lambda *args: beaten.set()) as beat,
-        ):
+    def heartbeat_of(self, record):
+        """The heartbeat ``build_attempt`` starts for ``record``, its thread never started:
+        the test drives its ticks itself (no wall clock)."""
+        started = []
+
+        def start(target, facts, kind=None):
+            heartbeat = Heartbeat(type(target), facts)
+            started.append(heartbeat)
+            return heartbeat
+
+        return started, patch.object(Heartbeat, "start", side_effect=start)
+
+    def test_a_tick_beats_under_the_started_claim_of_a_build_naming_no_phases(self):
+        record = self.started()
+        started, starting = self.heartbeat_of(record)
+
+        later = timezone.now() + Buildable.HEARTBEAT_INTERVAL + timedelta(seconds=1)
+        with starting, patch.object(Buildable, "beat_lock") as beat:
             with build_attempt(BuildableLog, record):
-                self.assertTrue(beaten.wait(timeout=5))
+                with patch.object(progress, "_now", return_value=later):
+                    started[0].tick()
 
-        beat.assert_called_with(record.pk, "celery-9")
+        beat.assert_called_once_with(record.pk, "celery-9")
+
+    def test_a_build_that_names_phases_is_kept_alive_by_its_saves_alone(self):
+        """ADR 0055 §3: the save is the heartbeat. A phased build that stops
+        saving goes quiet, and its claim is abandoned like a dead worker's."""
+        record = self.started()
+        started, starting = self.heartbeat_of(record)
+
+        with starting, build_attempt(BuildableLog, record) as facts:
+            facts.phase("read")
+            with patch.object(Buildable, "beat_lock") as beat:
+                started[0].tick()
+                started[0].tick()
+            Buildable.objects.filter(pk=record.pk).update(
+                locked_at=timezone.now() - Buildable.HEARTBEAT_TIMEOUT - timedelta(seconds=1)
+            )
+            self.assertEqual(Buildable.reset_stale_locks(), 1)
+
+        beat.assert_not_called()
+        self.assertTrue(started[0].stopped)
+        self.assertEqual(BuildableLog.objects.get().error, BuildableLog.WORKER_LOST)
 
     def test_the_beat_stops_when_the_build_ends(self):
-        record = self.make(Buildable.Status.BUILDING, locked_at=timezone.now(), locked_by="celery-9")
-        beaten = threading.Event()
+        record = self.started()
+        started, starting = self.heartbeat_of(record)
 
-        with (
-            patch.object(Buildable, "HEARTBEAT_INTERVAL", timedelta(milliseconds=10)),
-            patch.object(Buildable, "beat_lock", side_effect=lambda *args: beaten.set()) as beat,
-        ):
-            with build_attempt(BuildableLog, record):
-                beaten.wait(timeout=5)
-            calls = beat.call_count
-            beaten.clear()
+        with starting, build_attempt(BuildableLog, record):
+            pass
+        with patch.object(Buildable, "beat_lock") as beat:
+            started[0].tick()
 
-            self.assertFalse(beaten.wait(timeout=0.1))
-        self.assertEqual(beat.call_count, calls)
+        self.assertTrue(started[0].stopped)
+        beat.assert_not_called()
+
+    def test_the_thread_ticks_once_per_interval_until_stopped(self):
+        """The loop, driven without waiting: each ``wait`` returning False is an
+        interval gone by, True is the stop."""
+        heartbeat = Heartbeat(Buildable, BuildFacts())
+        heartbeat._stopped = MagicMock(**{"wait.side_effect": [False, False, True]})
+
+        with patch.object(heartbeat, "tick") as tick:
+            heartbeat._run()
+
+        self.assertEqual(tick.call_count, 2)
+        heartbeat._stopped.wait.assert_called_with(Buildable.HEARTBEAT_INTERVAL.total_seconds())
 
 
 @override_settings(GEORIVA_TASK_CONTEXT_MODE="strict")

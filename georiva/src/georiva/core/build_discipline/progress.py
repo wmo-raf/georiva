@@ -17,9 +17,10 @@ Two rules decide when progress reaches the row (ADR 0055 §3, §4):
   attempt writes while it runs.
 - **the save is the heartbeat** (ADR 0055 §3, ADR 0054 §7): it re-stamps the
   lock of the started claim the attempt runs under, and nothing else in a build
-  writes to keep that lock alive. A build that goes quiet inside one long call
-  is saved anyway by :class:`~.heartbeat.Heartbeat`, which runs this same save
-  once the builder has made none for ``HEARTBEAT_INTERVAL``.
+  that names phases writes to keep that lock alive — one that stops saving for
+  the abandonment window is abandoned. Only a builder naming no phases is saved
+  by :class:`~.heartbeat.Heartbeat`, which runs this same save once it has made
+  none for ``HEARTBEAT_INTERVAL``.
 - **a save is never held back by the build's own transaction.** Progress that
   only becomes visible when the build commits is no use to anyone watching, so
   inside a transaction the save goes over a connection of its own. The one
@@ -70,7 +71,8 @@ class BuildFacts(dict):
         self._phases: list[dict] = []
         self._current: dict | None = None
         self._current_since = None
-        self._saved_at = None
+        # Opening the row was the attempt's first save.
+        self._saved_at = _now() if attempt is not None else None
         # The heartbeat saves from a thread of its own while the build mutates
         # the phases; both hold this while they touch them.
         self._lock = threading.RLock()
@@ -79,6 +81,12 @@ class BuildFacts(dict):
     def attempt_pk(self):
         """The attempt row this build is recorded on; ``None`` outside any attempt."""
         return self._attempt.pk if self._attempt is not None else None
+
+    @property
+    def names_phases(self) -> bool:
+        """Whether the builder has named a phase, making its saves its heartbeat."""
+        with self._lock:
+            return bool(self._phases)
 
     @property
     def phases(self) -> list[dict]:
@@ -132,7 +140,7 @@ class BuildFacts(dict):
 
     def save_if_quiet(self, quiet: timedelta) -> None:
         """Save if the builder has saved nothing for ``quiet`` — the heartbeat's
-        tick, for a build inside one long call or naming no phases."""
+        tick, for a build naming no phases."""
         now = _now()
         if self._saved_at is None or now - self._saved_at >= quiet:
             self._save(now)

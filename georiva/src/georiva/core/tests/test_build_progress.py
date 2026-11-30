@@ -22,6 +22,7 @@ from django.test import TransactionTestCase
 from django.utils import timezone
 
 from georiva.core.build_discipline import BuildFacts, build_attempt, progress
+from georiva.core.build_discipline.heartbeat import Heartbeat
 
 from .test_build_discipline import Buildable, BuildableLog, BuildDisciplineTestCase
 
@@ -212,32 +213,20 @@ class ProgressIsTheHeartbeatTests(ProgressTestCase):
 
         self.assertEqual(during, before)
 
-    def test_the_tick_writes_nothing_while_the_builder_saves_on_its_own(self):
-        interval = Buildable.HEARTBEAT_INTERVAL
-        with build_attempt(BuildableLog, self.started()) as facts:
-            facts.phase("read", total=10)
-            facts.advance(3)  # within SAVE_INTERVAL: held in memory
-            self.clock.tick(interval.total_seconds() - 1)
-            facts.save_if_quiet(interval)
-            position = self.saved()[0]["position"]
-
-        self.assertEqual(position, 0)
-
-    def test_the_tick_saves_a_build_gone_quiet_inside_one_long_call(self):
+    def test_the_tick_saves_a_build_naming_no_phases_once_it_has_gone_quiet(self):
         record = self.started()
         interval = Buildable.HEARTBEAT_INTERVAL
         with build_attempt(BuildableLog, record) as facts:
-            facts.phase("read", total=10)
-            facts.advance(3)
-            Buildable.objects.filter(pk=record.pk).update(locked_at=timezone.now() - timedelta(minutes=1))
-            before = self.reread(record).locked_at
-            self.clock.tick(interval.total_seconds())
-            facts.save_if_quiet(interval)
-            position = self.saved()[0]["position"]
-            during = self.reread(record).locked_at
+            heartbeat = Heartbeat(Buildable, facts)
+            self.clock.tick(interval.total_seconds() - 1)
+            with mock.patch.object(Buildable, "beat_lock") as early:
+                heartbeat.tick()
+            self.clock.tick(1)
+            with mock.patch.object(Buildable, "beat_lock") as quiet:
+                heartbeat.tick()
 
-        self.assertEqual(position, 3)
-        self.assertGreater(during, before)
+        early.assert_not_called()
+        quiet.assert_called_once_with(record.pk, "celery-9")
 
 
 class WorkerLostTests(ProgressTestCase):
