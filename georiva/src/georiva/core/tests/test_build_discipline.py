@@ -521,13 +521,37 @@ class BuildLogTests(BuildDisciplineTestCase):
         self.assertTrue(log.is_running)
         self.assertIsNone(log.duration)
 
-    def test_retention_leaves_a_running_attempt_alone(self):
+    def test_retention_leaves_a_recent_running_attempt_alone(self):
+        with build_attempt(BuildableLog, self.make()):
+            self.assertEqual(BuildableLog.prune_expired(), 0)
+            self.assertEqual(BuildableLog.objects.count(), 1)
+
+    def test_retention_prunes_a_running_attempt_older_than_the_window(self):
+        """Nobody completed it — a claim taken back before its row was tracked,
+        a log written by hand — and no worker runs a build for a month, so it
+        goes with everything else of its age rather than living forever."""
         record = self.make()
         old = timezone.now() - BuildableLog.RETENTION - timedelta(days=1)
-        with build_attempt(BuildableLog, record):
-            BuildableLog.objects.update(started_at=old)
+        BuildableLog.objects.create(target=record, kind="build", outcome=BuildableLog.Outcome.RUNNING, started_at=old)
 
-            self.assertEqual(BuildableLog.prune_expired(), 0)
+        self.assertEqual(BuildableLog.prune_expired(), 1)
+        self.assertFalse(BuildableLog.objects.exists())
+
+    def test_the_running_attempt_is_the_one_of_the_claim_held_now(self):
+        record = self.make(Buildable.Status.BUILDING, locked_at=timezone.now(), locked_by="celery-new")
+        BuildableLog.objects.create(
+            target=record, kind="build", outcome="running", started_at=timezone.now(), claim="celery-old"
+        )
+        current = BuildableLog.objects.create(
+            target=record,
+            kind="build",
+            outcome="running",
+            started_at=timezone.now() - timedelta(minutes=1),
+            claim="celery-new",
+        )
+
+        self.assertEqual(record.running_attempt(), current)
+        self.assertIsNone(self.make().running_attempt())
 
     def test_duration_is_the_span_of_the_attempt(self):
         record = self.make()

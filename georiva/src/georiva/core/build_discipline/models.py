@@ -641,8 +641,8 @@ class BuildAttemptLog(models.Model):
     ``running``, no finish time, and the Correlation of the chain it runs in
     (§6), so an operator can open a build while it runs and follow it to its
     Timeline. It is completed in place, never written twice. ``running`` is not
-    yet an outcome — anything counting outcomes or ageing rows out must say what
-    it does with one. A retention pass, which has nothing to watch, is still
+    yet an outcome — anything counting outcomes must say what it does with one;
+    retention ages one out like any other row. A retention pass, which has nothing to watch, is still
     written finished in one go through :meth:`record`.
     """
 
@@ -794,13 +794,13 @@ class BuildAttemptLog(models.Model):
 
     @classmethod
     def prune_expired(cls) -> int:
-        """Delete finished rows older than RETENTION; returns the number removed.
+        """Delete rows older than RETENTION; returns the number removed.
 
-        A ``running`` row is left alone however old: deleting it would erase
-        the one record of an attempt nobody has completed yet. Completing an
-        abandoned one is crash recovery's job (ADR 0055 §7), not retention's.
+        A ``running`` row goes too once it is that old: no worker runs a build
+        for the whole window, so one still open has been missed by crash
+        recovery (ADR 0055 §7) — it is not a build anybody can still watch, and
+        it must not live forever. A younger ``running`` row is left alone.
         """
         cutoff = timezone.now() - cls.RETENTION
-        expired = cls.objects.filter(started_at__lt=cutoff).exclude(outcome=cls.Outcome.RUNNING)
-        deleted, _ = expired.delete()
+        deleted, _ = cls.objects.filter(started_at__lt=cutoff).delete()
         return deleted
