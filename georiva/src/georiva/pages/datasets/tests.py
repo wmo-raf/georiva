@@ -1175,3 +1175,47 @@ class StoreSnippetTests(TestCase):
             {"pins": {"s3://bucket/": "us-west-2"}},
         ):
             ast.parse(self._snippet(**kwargs))
+
+
+@override_settings(GEORIVA_BASE_DOMAIN="georiva.test", ALLOWED_HOSTS=["*"])
+class ItemMetadataTableTests(ForecastRunsFixture):
+    """The item's metadata as a table: its times as copyable values, its space,
+    its id and when it was last written, and its STAC JSON last."""
+
+    def _table(self, pk):
+        response = self.client.get(f"{self.index.url}{self.catalog.slug}/{self.collection.slug}/items/{pk}/")
+        self.assertEqual(response.status_code, 200)
+        body = response.content.decode()
+        at = body.index('class="gr-meta-table"')
+        table = body[at : body.index("</table>", at)]
+        rows = re.findall(r"<th[^>]*>(.*?)</th>\s*<td[^>]*>(.*?)</td>", table, re.S)
+        return [(re.sub(r"<[^>]+>", "", k).strip(), " ".join(re.sub(r"<[^>]+>", " ", v).split())) for k, v in rows]
+
+    def test_the_rows_in_order(self):
+        pk = self.items[self.R2][2]
+        Item.objects.filter(pk=pk).update(bounds=[20.0, -12.0, 52.0, 23.0], width=360, height=180)
+        rows = dict(self._table(pk))
+        self.assertEqual(
+            [k for k, _ in self._table(pk)],
+            ["Valid time", "Run", "Lead", "Bounding box", "CRS", "Dimensions", "Item ID", "Updated", "STAC Item"],
+        )
+        self.assertEqual(rows["Valid time"], "2026-03-02T06:00:00Z")
+        self.assertEqual(rows["Run"], "2026-03-01T06:00:00Z")
+        self.assertEqual(rows["Lead"], "+24h")
+        self.assertIn("W 20.0000 S -12.0000 E 52.0000 N 23.0000", rows["Bounding box"])
+        self.assertEqual(rows["Item ID"], str(pk))
+        self.assertRegex(rows["Updated"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+
+    def test_the_bounding_box_copies_in_stac_order(self):
+        pk = self.items[self.R2][0]
+        Item.objects.filter(pk=pk).update(bounds=[20.0, -12.0, 52.0, 23.0])
+        response = self.client.get(f"{self.index.url}{self.catalog.slug}/{self.collection.slug}/items/{pk}/")
+        self.assertContains(response, 'data-copy="20.0,-12.0,52.0,23.0"')
+
+    def test_an_item_without_a_run_has_no_run_rows(self):
+        pk = self.items[self.R1][0]
+        Item.objects.filter(pk=pk).update(reference_time=None)
+        keys = [k for k, _ in self._table(pk)]
+        self.assertNotIn("Run", keys)
+        self.assertNotIn("Lead", keys)
+        self.assertNotIn("Bounding box", keys)

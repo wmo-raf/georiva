@@ -337,55 +337,81 @@
         <div class="gr-container">
 
             <div class="gr-section-header">
-                <h2 class="gr-section-title">Metadata</h2>
+                <h2 class="gr-section-title">{% trans "Metadata" %}</h2>
             </div>
 
-            <dl class="gr-catalog-meta-grid">
-
+            <table class="gr-meta-table">
+                <tbody>
+                <tr>
+                    <th scope="row"><i class="bi bi-calendar3"></i> {% trans "Valid time" %}</th>
+                    <td class="gr-mono">{{ item_times.valid }}</td>
+                </tr>
+                {% if item_times.run %}
+                    <tr>
+                        <th scope="row"><i class="bi bi-arrow-repeat"></i> {% trans "Run" %}</th>
+                        <td class="gr-mono">{{ item_times.run }}</td>
+                    </tr>
+                    <tr>
+                        <th scope="row"><i class="bi bi-clock"></i> {% trans "Lead" %}</th>
+                        <td class="gr-mono">{{ item_times.lead }}</td>
+                    </tr>
+                {% endif %}
                 {% if item.bounds %}
-                    <div class="gr-catalog-meta-item">
-                        <dt><i class="bi bi-bounding-box"></i> Bounding Box</dt>
-                        <dd class="gr-mono" style="font-size:0.8rem">
-                            W {{ item.bounds.0|floatformat:4 }}
-                            S {{ item.bounds.1|floatformat:4 }}
-                            E {{ item.bounds.2|floatformat:4 }}
-                            N {{ item.bounds.3|floatformat:4 }}
-                        </dd>
-                    </div>
+                    <tr>
+                        <th scope="row"><i class="bi bi-bounding-box"></i> {% trans "Bounding box" %}</th>
+                        <td class="gr-mono">
+                            <span class="gr-meta-value">
+                                W {{ item.bounds.0|floatformat:4 }}
+                                S {{ item.bounds.1|floatformat:4 }}
+                                E {{ item.bounds.2|floatformat:4 }}
+                                N {{ item.bounds.3|floatformat:4 }}
+                            </span>
+                            {# STAC bbox order: west, south, east, north #}
+                            <button type="button" class="gr-open-data-copy"
+                                    data-copy="{{ item.bounds.0 }},{{ item.bounds.1 }},{{ item.bounds.2 }},{{ item.bounds.3 }}"
+                                    aria-label="{% trans "Copy bounding box" %}" title="{% trans "Copy west,south,east,north" %}">
+                                <i class="bi bi-clipboard"></i>
+                            </button>
+                        </td>
+                    </tr>
                 {% endif %}
-
-                <div class="gr-catalog-meta-item">
-                    <dt><i class="bi bi-globe"></i> CRS</dt>
-                    <dd>{{ item.crs }}</dd>
-                </div>
-
+                <tr>
+                    <th scope="row"><i class="bi bi-globe"></i> {% trans "CRS" %}</th>
+                    <td class="gr-mono">{{ item.crs }}</td>
+                </tr>
                 {% if item.width and item.height %}
-                    <div class="gr-catalog-meta-item">
-                        <dt><i class="bi bi-grid-3x3"></i> Dimensions</dt>
-                        <dd class="gr-mono">{{ item.width }} × {{ item.height }} px</dd>
-                    </div>
+                    <tr>
+                        <th scope="row"><i class="bi bi-grid-3x3"></i> {% trans "Dimensions" %}</th>
+                        <td class="gr-mono">{{ item.width }} × {{ item.height }} px</td>
+                    </tr>
                 {% endif %}
-
                 {% if item.resolution_x and item.resolution_y %}
-                    <div class="gr-catalog-meta-item">
-                        <dt><i class="bi bi-arrows-angle-expand"></i> Resolution</dt>
-                        <dd class="gr-mono">
-                            {{ item.resolution_x|floatformat:4 }} × {{ item.resolution_y|floatformat:4 }}
-                        </dd>
-                    </div>
+                    <tr>
+                        <th scope="row"><i class="bi bi-arrows-angle-expand"></i> {% trans "Resolution" %}</th>
+                        <td class="gr-mono">{{ item.resolution_x|floatformat:4 }} × {{ item.resolution_y|floatformat:4 }}</td>
+                    </tr>
                 {% endif %}
-
-                <div class="gr-catalog-meta-item">
-                    <dt><i class="bi bi-code-slash"></i> STAC Item</dt>
-                    <dd>
+                <tr>
+                    <th scope="row"><i class="bi bi-hash"></i> {% trans "Item ID" %}</th>
+                    <td class="gr-mono">{{ item.pk }}</td>
+                </tr>
+                {% if item_updated %}
+                    <tr>
+                        <th scope="row"><i class="bi bi-pencil"></i> {% trans "Updated" %}</th>
+                        <td class="gr-mono">{{ item_updated }}</td>
+                    </tr>
+                {% endif %}
+                <tr>
+                    <th scope="row"><i class="bi bi-code-slash"></i> {% trans "STAC Item" %}</th>
+                    <td>
                         <a href="/api/stac/collections/{{ catalog_slug }}/{{ collection_slug }}/items/{{ item.pk }}/"
                            target="_blank" rel="noopener" class="gr-link">
-                            View JSON <i class="bi bi-box-arrow-up-right"></i>
+                            {% trans "View JSON" %} <i class="bi bi-box-arrow-up-right"></i>
                         </a>
-                    </dd>
-                </div>
-
-            </dl>
+                    </td>
+                </tr>
+                </tbody>
+            </table>
 
         </div>
     </section>
@@ -613,11 +639,9 @@
     <script>
         // Open the data: copy buttons, and the row and snippet follow the map's variable.
         document.addEventListener('DOMContentLoaded', function () {
-            const section = document.querySelector('.gr-open-data');
-            if (!section) return;
-
-            section.addEventListener('click', function (event) {
-                const btn = event.target.closest('[data-copy]');
+            // Copy buttons: the metadata table's and Open the data's.
+            document.addEventListener('click', function (event) {
+                const btn = event.target.closest('.gr-meta-table [data-copy], .gr-open-data [data-copy]');
                 if (!btn) return;
                 navigator.clipboard.writeText(btn.dataset.copy).then(function () {
                     const icon = btn.querySelector('i');
@@ -625,6 +649,9 @@
                     setTimeout(function () { icon.className = 'bi bi-clipboard'; }, 1500);
                 });
             });
+
+            const section = document.querySelector('.gr-open-data');
+            if (!section) return;
 
             // Show on map: what clicking the variable in the map panel does, then the map in view.
             section.addEventListener('click', function (event) {

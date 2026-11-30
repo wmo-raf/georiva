@@ -58,6 +58,31 @@ class StoreCard:
         return next((row for row in self.rows if row.on_map), self.rows[0])
 
 
+@dataclass(frozen=True)
+class SliceValues:
+    """An item's times as copyable values: ISO 8601 UTC, and its lead."""
+
+    valid: str
+    run: str
+    lead: str
+
+
+def slice_values(item) -> SliceValues:
+    """The item's valid time, and its run and lead where it belongs to a run."""
+    if item.reference_time is None:
+        return SliceValues(valid=_iso(item.time), run="", lead="")
+    return SliceValues(
+        valid=_iso(item.time),
+        run=_iso(item.reference_time),
+        lead=_lead_label(item.time - item.reference_time),
+    )
+
+
+def iso_utc(moment: datetime) -> str:
+    """A moment as ISO 8601 UTC, ``2026-11-30T12:00:00Z``."""
+    return _iso(moment)
+
+
 def store_cards(item, assets, on_map_slug: str, map_slugs=frozenset()) -> list[StoreCard]:
     """The item's Store assets as one card per store, in the order given.
 
@@ -73,6 +98,7 @@ def store_cards(item, assets, on_map_slug: str, map_slugs=frozenset()) -> list[S
     for asset in assets:
         by_store.setdefault(asset.href, []).append(asset)
 
+    times = slice_values(item)
     cards = []
     for href, held in by_store.items():
         rows = [_row(item, asset, access.get(asset.harvested_by_id, NO_FEED), on_map_slug, map_slugs) for asset in held]
@@ -80,9 +106,9 @@ def store_cards(item, assets, on_map_slug: str, map_slugs=frozenset()) -> list[S
             StoreCard(
                 href=href,
                 host=urlparse(href).netloc,
-                valid=_iso(item.time),
-                run=_iso(item.reference_time) if item.reference_time else "",
-                lead=_lead_label(item.time - item.reference_time) if item.reference_time else "",
+                valid=times.valid,
+                run=times.run,
+                lead=times.lead,
                 rows=rows,
             )
         )

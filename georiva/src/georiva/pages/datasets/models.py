@@ -29,7 +29,7 @@ from georiva.organisations.access import (
 )
 from georiva.organisations.lookups import PAGE_TREE
 from georiva.pages.datasets.connect import connect_context
-from georiva.pages.datasets.open_data import store_cards
+from georiva.pages.datasets.open_data import iso_utc, slice_values, store_cards
 from georiva.pages.datasets.runs import listed_run
 
 ITEMS_PER_PAGE = 24
@@ -438,6 +438,9 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
 
         # Open the data: each store once, the slice, its arrays and a snippet.
         open_data = store_cards(item, store_assets, active_var_slug, set(map_slugs))
+        # Metadata: the item's times as copyable values, and when it was last written.
+        item_times = slice_values(item)
+        item_updated = iso_utc(item.modified) if item.modified else ""
 
         # Previous / next item by time
         prev_item = (
@@ -496,6 +499,8 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
                 "ungrouped_downloads": ungrouped_downloads,
                 "download_groups": download_groups,
                 "open_data": open_data,
+                "item_times": item_times,
+                "item_updated": item_updated,
                 "prev_item": prev_item,
                 "next_item": next_item,
                 "collection_url": f"{self.url}{catalog.slug}/{collection.slug}/",
