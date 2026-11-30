@@ -623,9 +623,57 @@ class StoreBackedCollectionPageTests(TestCase):
 
         body = self._item_page(self.store_item)
 
-        self.assertIn("Computed from", body)
         self.assertIn("wind_u_10m", body)
         self.assertIn("wind_v_10m", body)
+
+    def _open_the_data(self, item, **params):
+        response = self.client.get(f"{self._collection_url()}items/{item.pk}/", params)
+        self.assertEqual(response.status_code, 200)
+        body = response.content.decode()
+        at = body.index('class="gr-section gr-open-data"')
+        return body[at : body.index("</section>", at)]
+
+    def test_the_store_is_named_once_for_all_its_arrays(self):
+        rain = Variable.objects.create(
+            collection=self.collection,
+            name="Rain",
+            slug="rain",
+            source_unit=self.variable.source_unit,
+            unit=self.variable.unit,
+        )
+        Asset.objects.create(
+            item=self.store_item, variable=rain, href=STORE, format=Asset.Format.ZARR, store_array="rain"
+        )
+        section = self._open_the_data(self.store_item)
+        self.assertEqual(section.count(f'data-copy="{STORE}"'), 1)
+        self.assertIn('data-copy="rain"', section)
+        self.assertIn('data-copy="temperature_2m"', section)
+
+    def test_the_slice_is_given_as_values(self):
+        section = self._open_the_data(self.store_item)
+        self.assertIn("2025-11-16T06:00:00Z", section)
+        self.assertIn("2025-11-16T00:00:00Z", section)
+        self.assertIn("+6h", section)
+
+    def test_an_arrays_selection_is_shown(self):
+        Asset.objects.filter(item=self.store_item).update(store_selection={"statistic": "mean"})
+        section = " ".join(self._open_the_data(self.store_item).split())
+        self.assertRegex(section, r"statistic\s*=\s*mean")
+
+    def test_the_variable_on_the_map_is_marked(self):
+        section = self._open_the_data(self.store_item)
+        self.assertEqual(section.count("gr-open-data-row--on-map"), 1)
+        self.assertIn("on map", section)
+
+    def test_the_snippet_opens_the_field_on_the_map(self):
+        Asset.objects.filter(item=self.store_item).update(store_selection={"statistic": "mean"})
+        section = self._open_the_data(self.store_item)
+        self.assertIn("Open in Python", section)
+        self.assertIn(f"icechunk.http_storage(&quot;{STORE}&quot;)", section)
+        self.assertIn("ds[&quot;temperature_2m&quot;].sel(statistic=&quot;mean&quot;)", section)
+        self.assertIn("np.datetime64(&quot;2025-11-16T00:00:00&quot;)", section)
+        self.assertIn("field = field.sel(where)", section)
+        self.assertIn("np.timedelta64(6, &quot;h&quot;)", section)
 
     def test_a_cog_is_still_a_download(self):
         body = self._item_page(self.cog_item)
@@ -1011,3 +1059,93 @@ class ItemMapTimeCardTests(ForecastRunsFixture):
     def test_a_daily_valid_time_carries_no_hour(self):
         Collection.objects.filter(pk=self.collection.pk).update(time_resolution="daily")
         self.assertIn("<dd>02 Mar 2026</dd>", self._text(self._card(self.items[self.R2][2])))
+
+
+class StoreSnippetTests(TestCase):
+    """The "Open in Python" snippet opens the same field GeoRiva reads: the
+    store over HTTP, the feed's confirmed places authorized, the item's slice."""
+
+    def _snippet(self, **kwargs):
+        from georiva.pages.datasets.open_data import python_snippet
+
+        given = {
+            "href": STORE,
+            "pins": {},
+            "allow_http": False,
+            "paths": ("temperature_2m",),
+            "selection": (),
+            "transform": "",
+            "valid": datetime(2025, 11, 16, 6, tzinfo=UTC),
+            "run": datetime(2025, 11, 16, tzinfo=UTC),
+        }
+        given.update(kwargs)
+        return python_snippet(**given)
+
+    def test_without_places_the_store_is_opened_as_it_is(self):
+        snippet = self._snippet()
+        self.assertIn(f'storage = icechunk.http_storage("{STORE}")', snippet)
+        self.assertIn("repo = icechunk.Repository.open(storage)", snippet)
+        self.assertNotIn("VirtualChunkContainer", snippet)
+
+    def test_each_confirmed_place_is_authorized_anonymously(self):
+        snippet = self._snippet(pins={"s3://bucket/": "us-west-2", "gs://other/": "", "https://host/folder/": ""})
+        self.assertIn(
+            'icechunk.VirtualChunkContainer("s3://bucket/", icechunk.s3_store(region="us-west-2", anonymous=True))',
+            snippet,
+        )
+        self.assertIn('"s3://bucket/": icechunk.s3_anonymous_credentials(),', snippet)
+        self.assertIn('icechunk.VirtualChunkContainer("gs://other/", icechunk.gcs_store())', snippet)
+        self.assertIn('"gs://other/": icechunk.gcs_credentials(anonymous=True),', snippet)
+        self.assertIn('icechunk.VirtualChunkContainer("https://host/folder/", icechunk.http_store())', snippet)
+        self.assertIn("authorize_virtual_chunk_access=credentials", snippet)
+
+    def test_a_trailing_slash_is_dropped_as_the_reader_drops_it(self):
+        self.assertIn(f'icechunk.http_storage("{STORE}")', self._snippet(href=STORE + "/"))
+
+    def test_a_plain_http_store_is_allowed_when_the_feed_allows_it(self):
+        snippet = self._snippet(href="http://data.example/s.icechunk", allow_http=True)
+        self.assertIn('icechunk.http_storage("http://data.example/s.icechunk", opts={"allow_http": "true"})', snippet)
+
+    def test_a_run_is_selected_by_its_reference_time_and_lead(self):
+        snippet = self._snippet()
+        self.assertIn('run = next(d for d in field.dims if field[d].dtype.kind == "M")', snippet)
+        self.assertIn('where = {run: np.datetime64("2025-11-16T00:00:00"), lead: np.timedelta64(6, "h")}', snippet)
+        self.assertIn("field = field.sel(where)", snippet)
+
+    def test_a_lead_of_part_hours_is_in_seconds(self):
+        snippet = self._snippet(valid=datetime(2025, 11, 16, 0, 30, tzinfo=UTC))
+        self.assertIn('np.timedelta64(1800, "s")', snippet)
+
+    def test_a_store_without_runs_is_selected_by_valid_time(self):
+        snippet = self._snippet(run=None)
+        self.assertIn('where = {time: np.datetime64("2025-11-16T06:00:00")}', snippet)
+        self.assertNotIn("lead", snippet)
+
+    def test_a_selection_is_applied_by_value(self):
+        snippet = self._snippet(selection=(("statistic", "mean"), ("member", 3)))
+        self.assertIn('field = ds["temperature_2m"].sel(statistic="mean", member=3)', snippet)
+
+    def test_an_array_in_a_group_is_opened_from_its_group(self):
+        snippet = self._snippet(paths=("surface/temperature_2m",))
+        self.assertIn('group="surface"', snippet)
+        self.assertIn('ds["temperature_2m"]', snippet)
+
+    def test_a_vector_is_computed_from_u_and_v(self):
+        speed = self._snippet(paths=("wind_u_10m", "wind_v_10m"), transform="vector_magnitude")
+        self.assertIn('u = ds["wind_u_10m"]', speed)
+        self.assertIn('v = ds["wind_v_10m"]', speed)
+        self.assertIn("u, v = u.sel(where), v.sel(where)", speed)
+        self.assertIn("field = np.hypot(u, v)", speed)
+        direction = self._snippet(paths=("wind_u_10m", "wind_v_10m"), transform="vector_direction")
+        self.assertIn("field = np.mod(np.degrees(np.arctan2(u, v)) + 180, 360)", direction)
+
+    def test_the_snippet_is_python(self):
+        import ast
+
+        for kwargs in (
+            {},
+            {"run": None},
+            {"paths": ("wind_u_10m", "wind_v_10m"), "transform": "vector_magnitude"},
+            {"pins": {"s3://bucket/": "us-west-2"}},
+        ):
+            ast.parse(self._snippet(**kwargs))

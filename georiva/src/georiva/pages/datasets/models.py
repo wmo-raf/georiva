@@ -29,6 +29,7 @@ from georiva.organisations.access import (
 )
 from georiva.organisations.lookups import PAGE_TREE
 from georiva.pages.datasets.connect import connect_context
+from georiva.pages.datasets.open_data import store_cards
 from georiva.pages.datasets.runs import listed_run
 
 ITEMS_PER_PAGE = 24
@@ -416,7 +417,7 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
         # store address and the array, as STAC exposes them (ADR 0044 §3).
         store_assets = (
             item.assets.filter(store_q(), variable__is_active=True)
-            .select_related("variable")
+            .select_related("variable__unit")
             .order_by(*Variable.display_order(through="variable__"))
         )
 
@@ -434,6 +435,9 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
         # Initial state is rendered truthfully for the active variable so the
         # control never flashes in before JS can hide it.
         boundary_levels_active = boundary_levels_by_variable.get(active_var_slug, [])
+
+        # Open the data: each store once, the slice, its arrays and a snippet.
+        open_data = store_cards(item, store_assets, active_var_slug)
 
         # Previous / next item by time
         prev_item = (
@@ -491,7 +495,7 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
                 "map_layers": map_layers,
                 "ungrouped_downloads": ungrouped_downloads,
                 "download_groups": download_groups,
-                "store_assets": store_assets,
+                "open_data": open_data,
                 "prev_item": prev_item,
                 "next_item": next_item,
                 "collection_url": f"{self.url}{catalog.slug}/{collection.slug}/",

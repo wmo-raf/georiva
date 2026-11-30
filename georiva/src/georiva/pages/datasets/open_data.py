@@ -1,0 +1,242 @@
+"""How a visitor opens a Store asset themselves: the "Open the data" section of an item page.
+
+A Store asset is not a file. It is one slice of an array in an Upstream store,
+and the slice is its item's run and valid time (ADR 0044 §3). The section names
+the store once, the slice as values, each array with its Selection (#830), and
+gives a Python snippet that opens the same field GeoRiva reads.
+
+The snippet follows what the value reader does (``core/values/store.py``):
+the store opened over HTTP as addressed, the feed's Pinned locations authorized
+anonymously (ADR 0044 §11), the tip of ``main``. The store's axis names are
+stored nowhere, so the snippet finds the run and lead axes by type, as the
+reader does: datetimes are the run (or the time), timedeltas the lead.
+"""
+
+import json
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from urllib.parse import urlparse
+
+from georiva.core.machine_plane.remote_assets import NO_FEED, feed_store_access
+
+DIRECTION = "vector_direction"
+MAGNITUDE = "vector_magnitude"
+
+
+@dataclass(frozen=True)
+class StoreRow:
+    """One array of the store this item is a slice of."""
+
+    slug: str
+    name: str
+    units: str
+    array: str
+    #: A vector's two arrays, by path; None for an array of its own.
+    vector: tuple[str, str] | None
+    selection: tuple
+    on_map: bool
+    #: Python that opens this row's field.
+    snippet: str
+
+
+@dataclass(frozen=True)
+class StoreCard:
+    """One store, the item's slice of it, its arrays and how to open them."""
+
+    href: str
+    host: str
+    valid: str
+    run: str
+    lead: str
+    rows: list[StoreRow]
+
+    @property
+    def shown(self) -> StoreRow:
+        """The row whose snippet shows first: the field on the map, or the first."""
+        return next((row for row in self.rows if row.on_map), self.rows[0])
+
+
+def store_cards(item, assets, on_map_slug: str) -> list[StoreCard]:
+    """The item's Store assets as one card per store, in the order given."""
+    assets = list(assets)
+    if not assets:
+        return []
+    access = feed_store_access(asset.harvested_by_id for asset in assets)
+
+    by_store: dict[str, list] = {}
+    for asset in assets:
+        by_store.setdefault(asset.href, []).append(asset)
+
+    cards = []
+    for href, held in by_store.items():
+        rows = [_row(item, asset, access.get(asset.harvested_by_id, NO_FEED), on_map_slug) for asset in held]
+        cards.append(
+            StoreCard(
+                href=href,
+                host=urlparse(href).netloc,
+                valid=_iso(item.time),
+                run=_iso(item.reference_time) if item.reference_time else "",
+                lead=_lead_label(item.time - item.reference_time) if item.reference_time else "",
+                rows=rows,
+            )
+        )
+    return cards
+
+
+def _row(item, asset, store, on_map_slug) -> StoreRow:
+    variable = asset.variable
+    vector = asset.store_vector
+    return StoreRow(
+        slug=variable.slug,
+        name=variable.name,
+        units=variable.unit.symbol if variable.unit_id else "",
+        array=asset.store_array,
+        vector=vector.paths if vector else None,
+        selection=_selection(asset),
+        on_map=variable.slug == on_map_slug,
+        snippet=python_snippet(
+            href=asset.href,
+            pins=store.chunk_locations,
+            allow_http=store.allow_http,
+            paths=vector.paths if vector else (asset.store_array,),
+            selection=_selection(asset),
+            transform=str(vector.transform) if vector else "",
+            valid=item.time,
+            run=item.reference_time,
+        ),
+    )
+
+
+def _selection(asset) -> tuple:
+    """The values its array is read at, by axis name; a vector's from its u (#830)."""
+    vector = asset.store_vector
+    if vector is not None:
+        return tuple(vector.selection)
+    return tuple((asset.store_selection or {}).items())
+
+
+def python_snippet(*, href, pins, allow_http, paths, selection, transform, valid, run) -> str:
+    """Python that opens the field: the store, its places, the array(s), the slice."""
+    lines = ["import icechunk", "import numpy as np", "import xarray as xr", ""]
+
+    # Opened as the reader opens it: without a trailing slash.
+    href = href.rstrip("/")
+    opts = ', opts={"allow_http": "true"}' if allow_http and href.startswith("http://") else ""
+    lines.append(f"storage = icechunk.http_storage({_q(href)}{opts})")
+    if pins:
+        lines += [
+            "",
+            "# The store's data lives in these places, read anonymously.",
+            "config = icechunk.RepositoryConfig.default()",
+        ]
+        credentials = []
+        for prefix, region in sorted(pins.items()):
+            store, credential = _place(prefix, region)
+            lines.append(f"config.set_virtual_chunk_container(icechunk.VirtualChunkContainer({_q(prefix)}, {store}))")
+            credentials.append(f"    {_q(prefix)}: {credential},")
+        lines += [
+            "credentials = icechunk.containers_credentials({",
+            *credentials,
+            "})",
+            "repo = icechunk.Repository.open(storage, config=config, authorize_virtual_chunk_access=credentials)",
+        ]
+    else:
+        lines.append("repo = icechunk.Repository.open(storage)")
+
+    group, _ = _split(paths[0])
+    group_arg = f", group={_q(group)}" if group else ""
+    lines.append(f'ds = xr.open_zarr(repo.readonly_session("main").store{group_arg}, consolidated=False)')
+    lines.append("")
+
+    sel = _sel_call(selection)
+    if len(paths) == 2:
+        u, v = (_split(path)[1] for path in paths)
+        lines += [f"u = ds[{_q(u)}]{sel}", f"v = ds[{_q(v)}]{sel}", "field = u"]
+    else:
+        lines.append(f"field = ds[{_q(_split(paths[0])[1])}]{sel}")
+
+    if run is not None:
+        lines += [
+            "# The run axis holds datetimes, the lead axis timedeltas.",
+            'run = next(d for d in field.dims if field[d].dtype.kind == "M")',
+            'lead = next(d for d in field.dims if field[d].dtype.kind == "m")',
+        ]
+        where = f"{{run: {_datetime64(run)}, lead: {_timedelta64(valid - run)}}}"
+    else:
+        lines += [
+            "# The time axis holds datetimes.",
+            'time = next(d for d in field.dims if field[d].dtype.kind == "M")',
+        ]
+        where = f"{{time: {_datetime64(valid)}}}"
+
+    lines.append(f"where = {where}")
+    if len(paths) == 2:
+        lines += ["u, v = u.sel(where), v.sel(where)"]
+        if transform == DIRECTION:
+            lines += [
+                "# Where the wind comes from, in degrees clockwise from north.",
+                "field = np.mod(np.degrees(np.arctan2(u, v)) + 180, 360)",
+            ]
+        else:
+            lines.append("field = np.hypot(u, v)")
+    else:
+        lines.append("field = field.sel(where)")
+    return "\n".join(lines) + "\n"
+
+
+def _place(prefix: str, region: str) -> tuple[str, str]:
+    """The icechunk store and anonymous credential of one Pinned location."""
+    if prefix.startswith("s3://"):
+        region_arg = f"region={_q(region)}, " if region else ""
+        return f"icechunk.s3_store({region_arg}anonymous=True)", "icechunk.s3_anonymous_credentials()"
+    if prefix.startswith("gs://"):
+        return "icechunk.gcs_store()", "icechunk.gcs_credentials(anonymous=True)"
+    return "icechunk.http_store()", "icechunk.credentials.HttpAccess"
+
+
+def _split(path: str) -> tuple[str, str]:
+    """An array path as its group and its name in it."""
+    group, _, name = path.rpartition("/")
+    return group, name
+
+
+def _sel_call(selection) -> str:
+    if not selection:
+        return ""
+    return ".sel(" + ", ".join(f"{axis}={_literal(value)}" for axis, value in selection) + ")"
+
+
+def _literal(value) -> str:
+    """A Selection value as Python: text quoted, a number as it is."""
+    if isinstance(value, str):
+        return _q(value)
+    return repr(value)
+
+
+def _q(text: str) -> str:
+    return json.dumps(text)
+
+
+def _utc(moment: datetime) -> datetime:
+    return moment.astimezone(UTC) if moment.tzinfo else moment
+
+
+def _iso(moment: datetime) -> str:
+    return _utc(moment).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _datetime64(moment: datetime) -> str:
+    # The store's times decode naive, in UTC.
+    return f'np.datetime64("{_utc(moment).strftime("%Y-%m-%dT%H:%M:%S")}")'
+
+
+def _timedelta64(lead) -> str:
+    seconds = int(lead.total_seconds())
+    if seconds % 3600 == 0:
+        return f'np.timedelta64({seconds // 3600}, "h")'
+    return f'np.timedelta64({seconds}, "s")'
+
+
+def _lead_label(lead) -> str:
+    hours = lead.total_seconds() / 3600
+    return f"+{hours:g}h"

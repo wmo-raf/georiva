@@ -455,42 +455,115 @@
         </section>
     {% endif %}
 
-    {# ── Store assets — read from the provider's store, not downloaded (ADR 0044 §3) ── #}
-    {% if store_assets %}
-        <section class="gr-section">
+    {# ── Open the data — a Store asset is read from the provider's store, not downloaded (ADR 0044 §3) ── #}
+    {% if open_data %}
+        <section class="gr-section gr-open-data">
             <div class="gr-container">
 
                 <div class="gr-section-header">
                     <h2 class="gr-section-title">{% trans "Open the data" %}</h2>
                 </div>
 
-                <p class="gr-catalog-header-desc">
+                <p class="gr-open-data-intro">
                     {% blocktrans trimmed %}
-                        This data is read from the provider's store, not kept here. Open the store and select the
-                        array below at this item's valid time and forecast reference time.
+                        This data is read from the provider's store, not kept here. Open the store and read each
+                        array at this slice.
                     {% endblocktrans %}
                 </p>
 
-                <dl class="gr-catalog-meta-grid gr-store-assets">
-                    {% for asset in store_assets %}
-                        <div class="gr-catalog-meta-item">
-                            <dt>{{ asset.variable.name }}</dt>
-                            <dd>
-                                <div>{% trans "Store" %}: <span class="gr-mono">{{ asset.href }}</span></div>
-                                {% if asset.store_array %}
-                                    <div>{% trans "Array" %}: <span class="gr-mono">{{ asset.store_array }}</span></div>
-                                {% else %}
-                                    {# A vector names no array of its own: it is computed from two (ADR 0048). #}
-                                    {% with parts=asset.store_vector %}
-                                        {% if parts %}
-                                            <div>{% trans "Computed from" %}: <span class="gr-mono">{{ parts.u }}</span>, <span class="gr-mono">{{ parts.v }}</span></div>
-                                        {% endif %}
-                                    {% endwith %}
+                {% for card in open_data %}
+                    <div class="gr-open-data-card">
+
+                        <div class="gr-open-data-store">
+                            <div class="gr-open-data-store-head">
+                                <span class="gr-open-data-badge">Icechunk</span>
+                                <span class="gr-open-data-host">{{ card.host }}</span>
+                            </div>
+                            <div class="gr-open-data-field">
+                                <code class="gr-mono">{{ card.href }}</code>
+                                <button type="button" class="gr-open-data-copy" data-copy="{{ card.href }}"
+                                        aria-label="{% trans "Copy store address" %}" title="{% trans "Copy" %}">
+                                    <i class="bi bi-clipboard"></i>
+                                </button>
+                            </div>
+                            <dl class="gr-open-data-slice">
+                                <div><dt>{% trans "Valid" %}</dt><dd class="gr-mono">{{ card.valid }}</dd></div>
+                                {% if card.run %}
+                                    <div><dt>{% trans "Run" %}</dt><dd class="gr-mono">{{ card.run }}</dd></div>
+                                    <div><dt>{% trans "Lead" %}</dt><dd class="gr-mono">{{ card.lead }}</dd></div>
                                 {% endif %}
-                            </dd>
+                            </dl>
                         </div>
-                    {% endfor %}
-                </dl>
+
+                        <table class="gr-open-data-table">
+                            <thead>
+                            <tr>
+                                <th scope="col">{% trans "Variable" %}</th>
+                                <th scope="col">{% trans "Array" %}</th>
+                                <th scope="col">{% trans "Selection" %}</th>
+                            </tr>
+                            </thead>
+                            <tbody>
+                            {% for row in card.rows %}
+                                <tr class="gr-open-data-row{% if row.on_map %} gr-open-data-row--on-map{% endif %}"
+                                    data-variable="{{ row.slug }}">
+                                    <td data-label="{% trans "Variable" %}">
+                                        <span class="gr-open-data-dot" aria-hidden="true"></span>
+                                        <span class="gr-open-data-name">{{ row.name }}</span>
+                                        {% if row.units %}<small class="gr-mono gr-open-data-units">{{ row.units }}</small>{% endif %}
+                                        <span class="gr-open-data-on-map">{% trans "on map" %}</span>
+                                    </td>
+                                    <td data-label="{% trans "Array" %}">
+                                        {% if row.vector %}
+                                            {# A vector names no array of its own: it is computed from two (ADR 0048). #}
+                                            <span class="gr-open-data-from">{% trans "from" %}</span>
+                                            <code class="gr-mono">{{ row.vector.0 }}</code>,
+                                            <code class="gr-mono">{{ row.vector.1 }}</code>
+                                        {% else %}
+                                            <span class="gr-open-data-field gr-open-data-field--inline">
+                                                <code class="gr-mono">{{ row.array }}</code>
+                                                <button type="button" class="gr-open-data-copy" data-copy="{{ row.array }}"
+                                                        aria-label="{% trans "Copy array path" %}" title="{% trans "Copy" %}">
+                                                    <i class="bi bi-clipboard"></i>
+                                                </button>
+                                            </span>
+                                        {% endif %}
+                                    </td>
+                                    <td data-label="{% trans "Selection" %}">
+                                        {% for axis, value in row.selection %}
+                                            <span class="gr-open-data-pill gr-mono">{{ axis }} = {{ value }}</span>
+                                        {% empty %}
+                                            <span class="gr-open-data-none">—</span>
+                                        {% endfor %}
+                                    </td>
+                                </tr>
+                            {% endfor %}
+                            </tbody>
+                        </table>
+
+                        <details class="gr-open-data-python">
+                            <summary>
+                                <i class="bi bi-filetype-py" aria-hidden="true"></i> {% trans "Open in Python" %}
+                                <i class="bi bi-chevron-down gr-open-data-chevron" aria-hidden="true"></i>
+                            </summary>
+                            <p class="gr-open-data-install"><code class="gr-mono">pip install icechunk xarray zarr</code></p>
+                            {% for row in card.rows %}
+                                <div class="gr-open-data-snippet" data-variable="{{ row.slug }}"
+                                     {% if row != card.shown %}hidden{% endif %}>
+                                    <div class="gr-open-data-snippet-head">
+                                        <span>{{ row.name }}</span>
+                                        <button type="button" class="gr-open-data-copy" data-copy="{{ row.snippet }}"
+                                                aria-label="{% trans "Copy code" %}" title="{% trans "Copy" %}">
+                                            <i class="bi bi-clipboard"></i>
+                                        </button>
+                                    </div>
+                                    <pre class="gr-open-data-pre"><code>{{ row.snippet }}</code></pre>
+                                </div>
+                            {% endfor %}
+                        </details>
+
+                    </div>
+                {% endfor %}
 
             </div>
         </section>
@@ -530,6 +603,38 @@
             {% endcomment %}
             "boundaryLevelsByVariable": {{ boundary_levels_by_variable|to_json|default:'{}'|safe }}
         }
+    </script>
+
+    <script>
+        // Open the data: copy buttons, and the row and snippet follow the map's variable.
+        document.addEventListener('DOMContentLoaded', function () {
+            const section = document.querySelector('.gr-open-data');
+            if (!section) return;
+
+            section.addEventListener('click', function (event) {
+                const btn = event.target.closest('[data-copy]');
+                if (!btn) return;
+                navigator.clipboard.writeText(btn.dataset.copy).then(function () {
+                    const icon = btn.querySelector('i');
+                    icon.className = 'bi bi-check2';
+                    setTimeout(function () { icon.className = 'bi bi-clipboard'; }, 1500);
+                });
+            });
+
+            document.addEventListener('gr:variable-change', function (event) {
+                const slug = event.detail.slug;
+                section.querySelectorAll('.gr-open-data-card').forEach(function (card) {
+                    const rows = card.querySelectorAll('.gr-open-data-row');
+                    if (![...rows].some(function (row) { return row.dataset.variable === slug; })) return;
+                    rows.forEach(function (row) {
+                        row.classList.toggle('gr-open-data-row--on-map', row.dataset.variable === slug);
+                    });
+                    card.querySelectorAll('.gr-open-data-snippet').forEach(function (snippet) {
+                        snippet.hidden = snippet.dataset.variable !== slug;
+                    });
+                });
+            });
+        });
     </script>
 
     <script src="{% static 'js/vendor/echarts.min.js' %}"></script>

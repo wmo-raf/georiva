@@ -426,3 +426,340 @@
         height: 360px;
     }
 }
+
+/* ==========================================================================
+   Open the data — a Store asset's store, slice, arrays and Python snippet
+   ========================================================================== */
+
+.gr-open-data-intro {
+    margin: 0 0 1.25rem;
+    color: var(--gr-text-2);
+    font-size: 0.9rem;
+}
+
+/* Names in the store read as values, not as the page's inline code */
+.gr-open-data-table code,
+.gr-open-data-install code {
+    padding: 0.1rem 0.4rem;
+    border-radius: var(--gr-radius);
+    background: var(--gr-light-2);
+    color: var(--gr-text-1);
+}
+
+.gr-open-data-card {
+    border: 1px solid var(--gr-light-border);
+    border-radius: var(--gr-radius-lg);
+    background: #fff;
+    overflow: hidden;
+}
+
+.gr-open-data-card + .gr-open-data-card {
+    margin-top: 1.25rem;
+}
+
+.gr-open-data-store {
+    display: grid;
+    gap: 0.75rem;
+    padding: 1.1rem 1.25rem;
+    background: linear-gradient(100deg, var(--gr-accent-dim), var(--gr-light) 60%);
+    border-bottom: 1px solid var(--gr-light-border);
+}
+
+.gr-open-data-store-head {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    min-width: 0;
+}
+
+.gr-open-data-badge {
+    flex-shrink: 0;
+    padding: 0.15rem 0.55rem;
+    border-radius: 999px;
+    background: linear-gradient(100deg, var(--gr-accent), var(--gr-accent-dark));
+    color: var(--gr-dark);
+    font-size: 0.7rem;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+}
+
+.gr-open-data-host {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--gr-text-2);
+    font-size: 0.85rem;
+    font-weight: 600;
+}
+
+.gr-open-data-store .gr-open-data-field code {
+    padding: 0;
+    background: none;
+}
+
+/* A value with its copy button: the store address, an array path */
+.gr-open-data-field {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.5rem;
+    padding: 0.5rem 0.6rem 0.5rem 0.75rem;
+    border: 1px solid var(--gr-light-border);
+    border-radius: var(--gr-radius);
+    background: #fff;
+}
+
+.gr-open-data-field code {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    font-size: 0.8rem;
+    color: var(--gr-text-1);
+}
+
+.gr-open-data-field--inline {
+    display: inline-flex;
+    align-items: center;
+    padding: 0;
+    border: 0;
+    background: none;
+}
+
+.gr-open-data-copy {
+    flex-shrink: 0;
+    padding: 0.1rem 0.3rem;
+    border: 0;
+    border-radius: var(--gr-radius);
+    background: none;
+    color: var(--gr-text-3);
+    cursor: pointer;
+}
+
+.gr-open-data-copy:hover {
+    background: var(--gr-light-2);
+    color: var(--gr-accent-dark);
+}
+
+.gr-open-data-slice {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin: 0;
+}
+
+.gr-open-data-slice > div {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 0.45rem;
+    padding: 0.25rem 0.7rem;
+    border: 1px solid var(--gr-light-border);
+    border-radius: 999px;
+    background: #fff;
+}
+
+.gr-open-data-slice dt {
+    color: var(--gr-text-3);
+    font-size: 0.65rem;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+}
+
+.gr-open-data-slice dd {
+    margin: 0;
+    font-size: 0.8rem;
+    color: var(--gr-text-1);
+}
+
+/* Arrays */
+.gr-open-data-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.85rem;
+}
+
+.gr-open-data-table th {
+    padding: 0.6rem 1.25rem;
+    border-bottom: 1px solid var(--gr-light-border);
+    color: var(--gr-text-3);
+    font-size: 0.68rem;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-align: left;
+    text-transform: uppercase;
+}
+
+.gr-open-data-table td {
+    padding: 0.6rem 1.25rem;
+    border-bottom: 1px solid var(--gr-light-border);
+    vertical-align: middle;
+}
+
+.gr-open-data-table code {
+    font-size: 0.8rem;
+    overflow-wrap: anywhere;
+}
+
+.gr-open-data-dot {
+    display: inline-block;
+    width: 0.5rem;
+    height: 0.5rem;
+    margin-right: 0.4rem;
+    border-radius: 50%;
+    background: transparent;
+    vertical-align: middle;
+}
+
+.gr-open-data-name {
+    font-weight: 600;
+    color: var(--gr-text-1);
+}
+
+.gr-open-data-units {
+    margin-left: 0.35rem;
+    color: var(--gr-text-3);
+}
+
+.gr-open-data-on-map {
+    display: none;
+    margin-left: 0.5rem;
+    padding: 0.05rem 0.45rem;
+    border-radius: 999px;
+    background: var(--gr-accent-dim);
+    color: var(--gr-accent-dark);
+    font-size: 0.65rem;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+}
+
+.gr-open-data-row--on-map {
+    background: linear-gradient(90deg, var(--gr-accent-dim), transparent 70%);
+}
+
+.gr-open-data-row--on-map .gr-open-data-dot {
+    background: var(--gr-accent);
+}
+
+.gr-open-data-row--on-map .gr-open-data-on-map {
+    display: inline-block;
+}
+
+.gr-open-data-from {
+    color: var(--gr-text-3);
+    margin-right: 0.25rem;
+}
+
+.gr-open-data-pill {
+    display: inline-block;
+    margin: 0.1rem 0.3rem 0.1rem 0;
+    padding: 0.1rem 0.55rem;
+    border: 1px solid var(--gr-accent-border);
+    border-radius: 999px;
+    background: var(--gr-accent-dim);
+    color: var(--gr-text-1);
+    font-size: 0.75rem;
+}
+
+.gr-open-data-none {
+    color: var(--gr-text-3);
+}
+
+/* Open in Python */
+.gr-open-data-python > summary {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.85rem 1.25rem;
+    cursor: pointer;
+    list-style: none;
+    color: var(--gr-text-1);
+    font-weight: 600;
+    font-size: 0.9rem;
+}
+
+.gr-open-data-python > summary::-webkit-details-marker {
+    display: none;
+}
+
+.gr-open-data-chevron {
+    margin-left: auto;
+    color: var(--gr-text-3);
+    transition: transform var(--gr-dur) var(--gr-ease);
+}
+
+.gr-open-data-python[open] .gr-open-data-chevron {
+    transform: rotate(180deg);
+}
+
+.gr-open-data-install {
+    margin: 0 1.25rem 0.75rem;
+    color: var(--gr-text-2);
+    font-size: 0.8rem;
+}
+
+.gr-open-data-snippet {
+    margin: 0 1.25rem 1.25rem;
+    border-radius: var(--gr-radius);
+    background: var(--gr-dark);
+    overflow: hidden;
+}
+
+.gr-open-data-snippet-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0.4rem 0.6rem 0.4rem 0.9rem;
+    border-bottom: 1px solid var(--gr-dark-border);
+    color: var(--gr-dark-text-2);
+    font-size: 0.75rem;
+}
+
+.gr-open-data-snippet-head .gr-open-data-copy {
+    color: var(--gr-dark-text-2);
+}
+
+.gr-open-data-snippet-head .gr-open-data-copy:hover {
+    background: var(--gr-dark-2);
+    color: var(--gr-accent);
+}
+
+.gr-open-data-pre {
+    margin: 0;
+    padding: 0.9rem;
+    overflow-x: auto;
+    background: none;
+    color: var(--gr-dark-text-1);
+    font-family: var(--gr-font-mono);
+    font-size: 0.78rem;
+    line-height: 1.55;
+}
+
+/* Narrow screens: each array row stacks into a small card */
+@media (max-width: 640px) {
+    .gr-open-data-table thead {
+        display: none;
+    }
+
+    .gr-open-data-table tr {
+        display: grid;
+        gap: 0.35rem;
+        padding: 0.75rem 1rem;
+        border-bottom: 1px solid var(--gr-light-border);
+    }
+
+    .gr-open-data-table td {
+        padding: 0;
+        border: 0;
+    }
+
+    .gr-open-data-table td[data-label]:not(:first-child)::before {
+        content: attr(data-label);
+        display: block;
+        color: var(--gr-text-3);
+        font-size: 0.62rem;
+        font-weight: 700;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+    }
+}
