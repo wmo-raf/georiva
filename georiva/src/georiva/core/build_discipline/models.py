@@ -2,7 +2,7 @@
 
 from datetime import timedelta
 
-from django.db import models
+from django.db import models, transaction
 from django.db.models import Case, F, Q, Value, When
 from django.utils import timezone
 from django_extensions.db.models import TimeStampedModel
@@ -179,11 +179,14 @@ class BuildDisciplinedModel(TimeStampedModel):
         reason = record.blocked_reason()
         rows = cls.objects.filter(pk=pk)
         if reason:
+            abandoned = {}
             if force:
                 rows = rows.exclude(cls._live_lock())
+                abandoned = cls._abandoned_started_claims(rows)
             else:
                 rows = rows.filter(status__in=(*cls.BUILDABLE_STATUSES, cls.Status.BLOCKED))
             cls._block(rows, reason)
+            cls._lose_workers(abandoned)
             return True
         rows.filter(status=cls.Status.BLOCKED).update(status=cls.Status.PENDING, blocked_because="")
         return False
@@ -274,12 +277,14 @@ class BuildDisciplinedModel(TimeStampedModel):
         died mid-build, and ``reset_stale_locks`` recovers both.
         """
         rows = cls.objects.filter(pk=pk)
+        abandoned = {}
         if force:
             rows = rows.exclude(cls._live_lock())
+            abandoned = cls._abandoned_started_claims(rows)
         else:
             rows = rows.filter(status__in=cls.BUILDABLE_STATUSES)
 
-        return bool(
+        claimed = bool(
             rows.update(
                 status=cls.Status.BUILDING,
                 locked_at=timezone.now(),
@@ -287,6 +292,8 @@ class BuildDisciplinedModel(TimeStampedModel):
                 error="",
             )
         )
+        cls._lose_workers(abandoned)
+        return claimed
 
     def refresh_build_lock(self, worker_id: str = "") -> None:
         """Re-stamp a lock this worker already holds, now that its build is
@@ -314,11 +321,67 @@ class BuildDisciplinedModel(TimeStampedModel):
         """Re-stamp a lock still held under ``claim``; the heartbeat's one write.
 
         Conditional, so a beat arriving after the build settled the record, or
-        after its claim was recycled, changes nothing.
+        after its claim was recycled, changes nothing. A row another transaction
+        holds is skipped, not waited for: that is almost always the build's own
+        transaction, writing the record it is building — so the build is alive,
+        and a save run from inside it would otherwise wait on itself.
         """
-        return bool(
-            cls.objects.filter(pk=pk, status=cls.Status.BUILDING, locked_by=claim).update(locked_at=timezone.now())
+        if not claim:
+            return False
+        held = cls.objects.filter(pk=pk, status=cls.Status.BUILDING, locked_by=claim)
+        with transaction.atomic(using=held.db):
+            return bool(
+                cls.objects.filter(pk__in=held.select_for_update(skip_locked=True).values("pk")).update(
+                    locked_at=timezone.now()
+                )
+            )
+
+    # =========================================================================
+    # Abandoned started claims (ADR 0054 §7, ADR 0055 §7)
+    # =========================================================================
+
+    @classmethod
+    def build_log_model(cls):
+        """The ``BuildAttemptLog`` subclass this record's attempts are kept in.
+
+        Found from the foreign key the log declares back to this model under
+        its ``TARGET_FIELD``; ``None`` when no log points here. Override it if
+        more than one does.
+        """
+        for relation in cls._meta.related_objects:
+            log_model = relation.related_model
+            if issubclass(log_model, BuildAttemptLog) and relation.field.name == log_model.TARGET_FIELD:
+                return log_model
+        return None
+
+    @classmethod
+    def _abandoned_started_claims(cls, rows) -> dict:
+        """``{pk: claim}`` of the rows among ``rows`` held under a started claim
+        nobody has refreshed for HEARTBEAT_TIMEOUT."""
+        return dict(
+            rows.filter(status=cls.Status.BUILDING, locked_by__startswith=cls.STARTED_CLAIM_PREFIX)
+            .exclude(cls._live_lock())
+            .values_list("pk", "locked_by")
         )
+
+    @classmethod
+    def _lose_workers(cls, abandoned: dict) -> None:
+        """Complete the ``running`` attempts of the claims in ``abandoned`` that
+        were taken back, as "worker lost".
+
+        Called after the UPDATE that took them back: a claim whose row still
+        holds it was not taken (a save revived it in between), and its build is
+        still running. A queued claim never reaches here — it has no attempt yet.
+        """
+        if not abandoned:
+            return
+        log_model = cls.build_log_model()
+        if log_model is None:
+            return
+        kept = set(
+            cls.objects.filter(pk__in=abandoned, locked_by__in=abandoned.values()).values_list("locked_by", flat=True)
+        )
+        log_model.complete_worker_lost([claim for claim in abandoned.values() if claim not in kept])
 
     @classmethod
     def reset_stale_locks(cls) -> int:
@@ -326,17 +389,18 @@ class BuildDisciplinedModel(TimeStampedModel):
 
         A started claim is abandoned once its heartbeat has been quiet for
         HEARTBEAT_TIMEOUT, a queued one once LOCK_TIMEOUT has passed. Back to
-        PENDING, so the next sweep re-dispatches them.
+        PENDING, so the next sweep re-dispatches them. The ``running`` attempt
+        of an abandoned started claim is completed as "worker lost".
         """
-        return (
-            cls.objects.filter(status=cls.Status.BUILDING, locked_at__isnull=False)
-            .exclude(cls._live_lock())
-            .update(
-                status=cls.Status.PENDING,
-                locked_at=None,
-                locked_by="",
-            )
+        rows = cls.objects.filter(status=cls.Status.BUILDING, locked_at__isnull=False).exclude(cls._live_lock())
+        abandoned = cls._abandoned_started_claims(rows)
+        reset = rows.update(
+            status=cls.Status.PENDING,
+            locked_at=None,
+            locked_by="",
         )
+        cls._lose_workers(abandoned)
+        return reset
 
     # =========================================================================
     # Transitions
@@ -461,22 +525,21 @@ class BuildDisciplinedModel(TimeStampedModel):
         blocked from busy.
         """
         reason = self.blocked_reason()
+        rows = type(self).objects.filter(pk=self.pk).exclude(self._live_lock())
+        abandoned = self._abandoned_started_claims(rows)
         if reason:
-            self._block(type(self).objects.filter(pk=self.pk).exclude(self._live_lock()), reason)
+            self._block(rows, reason)
+            self._lose_workers(abandoned)
             return False
-        updated = (
-            type(self)
-            .objects.filter(pk=self.pk)
-            .exclude(self._live_lock())
-            .update(
-                status=self.Status.PENDING,
-                locked_at=None,
-                locked_by="",
-                blocked_because="",
-                attempts=0,
-                retry_after=None,
-            )
+        updated = rows.update(
+            status=self.Status.PENDING,
+            locked_at=None,
+            locked_by="",
+            blocked_because="",
+            attempts=0,
+            retry_after=None,
         )
+        self._lose_workers(abandoned)
         return bool(updated)
 
     # =========================================================================
@@ -540,6 +603,9 @@ class BuildAttemptLog(models.Model):
     #: Name of the FK the subclass declares back to its built record.
     TARGET_FIELD = "target"
 
+    #: The error of an attempt whose worker died under it (ADR 0055 §7).
+    WORKER_LOST = "worker lost"
+
     class Kind(models.TextChoices):
         BUILD = "build", "Build"
         GC = "gc", "Garbage collection"
@@ -571,6 +637,10 @@ class BuildAttemptLog(models.Model):
     #: total and label. Saved while the attempt runs; see ``progress``. Empty
     #: for a builder that names none.
     phases = models.JSONField(default=list, blank=True)
+    #: The started claim (``celery-<task id>``) the build ran under, which is
+    #: how crash recovery finds the row of a claim it takes back (ADR 0055 §7).
+    #: Empty for a retention pass and a build run outside any claim.
+    claim = models.CharField(max_length=100, blank=True, default="")
 
     class Meta:
         abstract = True
@@ -581,6 +651,11 @@ class BuildAttemptLog(models.Model):
         return self.outcome == self.Outcome.RUNNING
 
     @property
+    def worker_lost(self) -> bool:
+        """Whether the attempt was completed by crash recovery, its worker gone."""
+        return self.outcome == self.Outcome.FAILURE and self.error == self.WORKER_LOST
+
+    @property
     def duration(self) -> timedelta | None:
         """How long the attempt took; ``None`` while it is still running."""
         if self.finished_at is None:
@@ -589,14 +664,45 @@ class BuildAttemptLog(models.Model):
 
     @classmethod
     def open(cls, target, kind, correlation_id=None) -> "BuildAttemptLog":
-        """The row of an attempt starting now: ``running``, not finished."""
+        """The row of an attempt starting now: ``running``, not finished.
+
+        A build keeps the claim its record is held under, so its row can be
+        completed if that claim is found abandoned.
+        """
+        is_build = kind == cls.Kind.BUILD and isinstance(target, BuildDisciplinedModel)
         return cls.objects.create(
             **{cls.TARGET_FIELD: target},
             kind=kind,
             outcome=cls.Outcome.RUNNING,
             started_at=timezone.now(),
             correlation_id=correlation_id,
+            claim=target.locked_by if is_build else "",
         )
+
+    @classmethod
+    def complete_worker_lost(cls, claims) -> int:
+        """Complete the ``running`` attempts of abandoned ``claims`` as failures,
+        "worker lost", keeping their phases (ADR 0055 §7).
+
+        The phase each stopped in is failed; the rest stay as the build last
+        saved them. Conditional on the row still running, so each is completed
+        once, and a worker that turns out to be alive cannot overwrite it.
+        Returns how many were completed.
+        """
+        from .progress import stopped
+
+        claims = [claim for claim in claims if claim]
+        if not claims:
+            return 0
+        completed = 0
+        for attempt in cls.objects.filter(outcome=cls.Outcome.RUNNING, claim__in=claims):
+            completed += cls.objects.filter(pk=attempt.pk, outcome=cls.Outcome.RUNNING).update(
+                outcome=cls.Outcome.FAILURE,
+                finished_at=timezone.now(),
+                error=cls.WORKER_LOST,
+                phases=stopped(attempt.phases),
+            )
+        return completed
 
     def complete(self, outcome, **fields) -> None:
         """Finish this attempt in place, with whatever it established.

@@ -19,6 +19,7 @@ from unittest import mock
 
 from django.db import connection, transaction
 from django.test import TransactionTestCase
+from django.utils import timezone
 
 from georiva.core.build_discipline import BuildFacts, build_attempt, progress
 
@@ -180,6 +181,178 @@ class CompletionTests(ProgressTestCase):
         self.assertEqual(len(log.phases), 1)
 
 
+class ProgressIsTheHeartbeatTests(ProgressTestCase):
+    """ADR 0055 §3: the progress save refreshes the lock, so a started claim is
+    kept alive by the build saying how far it has got."""
+
+    def started(self):
+        record = self.make(Buildable.Status.BUILDING, locked_at=timezone.now(), locked_by="sweep-1")
+        record.refresh_build_lock("celery-9")
+        Buildable.objects.filter(pk=record.pk).update(locked_at=timezone.now() - timedelta(minutes=1))
+        return record
+
+    def test_a_progress_save_restarts_the_clock_of_the_claim(self):
+        record = self.started()
+        before = self.reread(record).locked_at
+
+        with build_attempt(BuildableLog, record) as facts:
+            facts.phase("read")
+            during = self.reread(record).locked_at
+
+        self.assertGreater(during, before)
+
+    def test_a_progress_save_never_revives_a_claim_the_build_no_longer_holds(self):
+        record = self.started()
+
+        with build_attempt(BuildableLog, record) as facts:
+            Buildable.objects.filter(pk=record.pk).update(locked_by="celery-10")
+            before = self.reread(record).locked_at
+            facts.phase("read")
+            during = self.reread(record).locked_at
+
+        self.assertEqual(during, before)
+
+    def test_the_tick_writes_nothing_while_the_builder_saves_on_its_own(self):
+        interval = Buildable.HEARTBEAT_INTERVAL
+        with build_attempt(BuildableLog, self.started()) as facts:
+            facts.phase("read", total=10)
+            facts.advance(3)  # within SAVE_INTERVAL: held in memory
+            self.clock.tick(interval.total_seconds() - 1)
+            facts.save_if_quiet(interval)
+            position = self.saved()[0]["position"]
+
+        self.assertEqual(position, 0)
+
+    def test_the_tick_saves_a_build_gone_quiet_inside_one_long_call(self):
+        record = self.started()
+        interval = Buildable.HEARTBEAT_INTERVAL
+        with build_attempt(BuildableLog, record) as facts:
+            facts.phase("read", total=10)
+            facts.advance(3)
+            Buildable.objects.filter(pk=record.pk).update(locked_at=timezone.now() - timedelta(minutes=1))
+            before = self.reread(record).locked_at
+            self.clock.tick(interval.total_seconds())
+            facts.save_if_quiet(interval)
+            position = self.saved()[0]["position"]
+            during = self.reread(record).locked_at
+
+        self.assertEqual(position, 3)
+        self.assertGreater(during, before)
+
+
+class WorkerLostTests(ProgressTestCase):
+    """ADR 0055 §7: a started claim found abandoned has its ``running`` row
+    completed as a failure, "worker lost", with the phases it reached.
+
+    A dead worker is what it leaves behind: an open row whose facts saved some
+    phases, and a lock nobody has refreshed since."""
+
+    def died_while_reading(self, claim="celery-9"):
+        record = self.make(Buildable.Status.BUILDING, locked_at=timezone.now(), locked_by="sweep-1")
+        record.refresh_build_lock(claim)
+        facts = BuildFacts(BuildableLog.open(record, BuildableLog.Kind.BUILD))
+        facts.expect("plan", "read", "write")
+        facts.phase("plan")
+        self.clock.tick(3)
+        facts.phase("read", total=10)
+        facts.advance(4)
+        facts.phase("read", total=10)  # a phase change saves; nothing after it does
+        self.go_quiet(record)
+        return record
+
+    def go_quiet(self, record):
+        quiet = Buildable.HEARTBEAT_TIMEOUT + timedelta(seconds=10)
+        Buildable.objects.filter(pk=record.pk).update(locked_at=timezone.now() - quiet)
+
+    def test_recovering_the_claim_completes_its_row_as_worker_lost(self):
+        self.died_while_reading()
+
+        Buildable.reset_stale_locks()
+
+        log = BuildableLog.objects.get()
+        self.assertEqual(log.outcome, BuildableLog.Outcome.FAILURE)
+        self.assertEqual(log.error, "worker lost")
+        self.assertTrue(log.worker_lost)
+        self.assertIsNotNone(log.finished_at)
+
+    def test_the_row_keeps_the_phases_and_fails_the_one_it_stopped_in(self):
+        self.died_while_reading()
+
+        Buildable.reset_stale_locks()
+
+        phases = self.by_name(BuildableLog.objects.get().phases)
+        self.assertEqual(phases["plan"]["status"], "done")
+        self.assertEqual(phases["plan"]["duration"], 3.0)
+        self.assertEqual(phases["read"]["status"], "failed")
+        self.assertEqual(phases["read"]["total"], 10)
+        self.assertEqual(phases["write"]["status"], "pending")
+
+    def test_the_row_is_completed_once(self):
+        record = self.died_while_reading()
+        Buildable.reset_stale_locks()
+        first = BuildableLog.objects.get().finished_at
+
+        Buildable.claim_for_build(record.pk, "signal-1")
+        record.refresh_build_lock("celery-9")
+        self.go_quiet(record)
+        Buildable.reset_stale_locks()
+
+        self.assertEqual(BuildableLog.objects.get().finished_at, first)
+
+    def test_a_worker_that_was_not_dead_after_all_cannot_overwrite_it(self):
+        self.died_while_reading()
+        attempt = BuildableLog.objects.get()
+        Buildable.reset_stale_locks()
+
+        attempt.complete(BuildableLog.Outcome.SUCCESS)
+
+        self.assertTrue(BuildableLog.objects.get().worker_lost)
+
+    def test_an_operator_force_rebuild_completes_it(self):
+        record = self.died_while_reading()
+
+        self.assertTrue(Buildable.claim_for_build(record.pk, "operator-1", force=True))
+
+        self.assertTrue(BuildableLog.objects.get().worker_lost)
+
+    def test_an_operator_requeue_completes_it(self):
+        record = self.died_while_reading()
+
+        self.assertTrue(record.queue_rebuild())
+
+        self.assertTrue(BuildableLog.objects.get().worker_lost)
+
+    def test_a_live_build_keeps_its_running_row(self):
+        record = self.died_while_reading()
+        Buildable.objects.filter(pk=record.pk).update(locked_at=timezone.now())
+
+        Buildable.reset_stale_locks()
+        self.assertFalse(record.queue_rebuild())
+        self.assertFalse(Buildable.claim_for_build(record.pk, "operator-1", force=True))
+
+        self.assertTrue(BuildableLog.objects.get().is_running)
+
+    def test_only_the_abandoned_claims_row_is_completed(self):
+        self.died_while_reading("celery-9")
+        alive = self.make(Buildable.Status.BUILDING, locked_at=timezone.now(), locked_by="celery-7")
+        BuildableLog.open(alive, BuildableLog.Kind.BUILD)
+
+        Buildable.reset_stale_locks()
+
+        rows = {row.target_id: row for row in BuildableLog.objects.all()}
+        self.assertTrue(rows[alive.pk].is_running)
+        self.assertEqual(sum(row.worker_lost for row in rows.values()), 1)
+
+    def test_a_queued_claim_keeps_lock_timeout_and_has_no_row_to_complete(self):
+        """#836: a task waiting in a busy queue sends no heartbeat and is not dead."""
+        record = self.make(Buildable.Status.BUILDING, locked_at=timezone.now(), locked_by="signal-1a2b3c4d")
+        self.go_quiet(record)
+
+        self.assertEqual(Buildable.reset_stale_locks(), 0)
+        self.assertEqual(self.reread(record).locked_by, "signal-1a2b3c4d")
+        self.assertFalse(BuildableLog.objects.exists())
+
+
 class FactsTests(ProgressTestCase):
     def test_the_facts_name_the_attempt_they_belong_to(self):
         with build_attempt(BuildableLog, self.make()) as facts:
@@ -255,3 +428,26 @@ class ProgressOutsideTheBuildsTransactionTests(TransactionTestCase):
 
         self.assertEqual([phase["name"] for phase in watched], ["read"])
         self.assertEqual(watched[0]["status"], "running")
+
+    def test_a_save_inside_the_builds_transaction_does_not_wait_on_the_lock_the_build_holds(self):
+        """The build has written its record in its own transaction; the save's
+        heartbeat must not wait for that write to commit, or the build waits on
+        its own save forever. The build holding the row is alive anyway."""
+        record = Buildable.objects.create(status=Buildable.Status.BUILDING, locked_by="celery-9")
+        record.refresh_build_lock("celery-9")
+        saved = threading.Event()
+
+        def build():
+            try:
+                with build_attempt(BuildableLog, record) as facts:
+                    with transaction.atomic():
+                        Buildable.objects.filter(pk=record.pk).update(label="uncommitted")
+                        facts.phase("markers")
+                        saved.set()
+            finally:
+                connection.close()
+
+        thread = threading.Thread(target=build, daemon=True)
+        thread.start()
+        self.assertTrue(saved.wait(10), "the progress save waited on the build's own row lock")
+        thread.join(10)

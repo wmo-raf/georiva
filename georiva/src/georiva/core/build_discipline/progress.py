@@ -15,6 +15,11 @@ Two rules decide when progress reaches the row (ADR 0055 §3, §4):
   ``SAVE_INTERVAL``**, so a builder may advance per step without a write per
   step. Everything goes through :meth:`BuildFacts._save`, the one place an
   attempt writes while it runs.
+- **the save is the heartbeat** (ADR 0055 §3, ADR 0054 §7): it re-stamps the
+  lock of the started claim the attempt runs under, and nothing else in a build
+  writes to keep that lock alive. A build that goes quiet inside one long call
+  is saved anyway by :class:`~.heartbeat.Heartbeat`, which runs this same save
+  once the builder has made none for ``HEARTBEAT_INTERVAL``.
 - **a save is never held back by the build's own transaction.** Progress that
   only becomes visible when the build commits is no use to anyone watching, so
   inside a transaction the save goes over a connection of its own. The one
@@ -66,6 +71,9 @@ class BuildFacts(dict):
         self._current: dict | None = None
         self._current_since = None
         self._saved_at = None
+        # The heartbeat saves from a thread of its own while the build mutates
+        # the phases; both hold this while they touch them.
+        self._lock = threading.RLock()
 
     @property
     def attempt_pk(self):
@@ -74,7 +82,8 @@ class BuildFacts(dict):
 
     @property
     def phases(self) -> list[dict]:
-        return [dict(phase) for phase in self._phases]
+        with self._lock:
+            return [dict(phase) for phase in self._phases]
 
     def expect(self, *names: str) -> None:
         """Name the phases to come, in order, so a watcher sees what is left.
@@ -82,29 +91,32 @@ class BuildFacts(dict):
         Shown as pending until started. A phase started without being expected
         is added after the ones already listed.
         """
-        known = {phase["name"] for phase in self._phases}
-        self._phases.extend(_phase(name) for name in names if name not in known)
+        with self._lock:
+            known = {phase["name"] for phase in self._phases}
+            self._phases.extend(_phase(name) for name in names if name not in known)
         self._save()
 
     def phase(self, name: str, total: int | None = None) -> None:
         """Finish the phase in progress, if any, and start ``name``. Saved now."""
         now = _now()
-        self._close(DONE, now)
-        current = next((phase for phase in self._phases if phase["name"] == name), None)
-        if current is None:
-            current = _phase(name)
-            self._phases.append(current)
-        current.update(status=RUNNING, started_at=now.isoformat(), total=total, position=0, label="")
-        self._current, self._current_since = current, now
+        with self._lock:
+            self._close(DONE, now)
+            current = next((phase for phase in self._phases if phase["name"] == name), None)
+            if current is None:
+                current = _phase(name)
+                self._phases.append(current)
+            current.update(status=RUNNING, started_at=now.isoformat(), total=total, position=0, label="")
+            self._current, self._current_since = current, now
         self._save(now)
 
     def advance(self, n: int = 1, label: str | None = None) -> None:
         """Count ``n`` more of the phase in progress. Saved if the last save is old enough."""
         if self._current is None:
             raise RuntimeError("advance() needs a phase: call phase() first")
-        self._current["position"] += n
-        if label is not None:
-            self._current["label"] = label
+        with self._lock:
+            self._current["position"] += n
+            if label is not None:
+                self._current["label"] = label
         now = _now()
         if self._saved_at is None or now - self._saved_at >= SAVE_INTERVAL:
             self._save(now)
@@ -114,8 +126,16 @@ class BuildFacts(dict):
 
         Not saved: the attempt's completion writes them with its outcome.
         """
-        self._close(FAILED if failed else DONE, _now())
+        with self._lock:
+            self._close(FAILED if failed else DONE, _now())
         return self.phases
+
+    def save_if_quiet(self, quiet: timedelta) -> None:
+        """Save if the builder has saved nothing for ``quiet`` — the heartbeat's
+        tick, for a build inside one long call or naming no phases."""
+        now = _now()
+        if self._saved_at is None or now - self._saved_at >= quiet:
+            self._save(now)
 
     def _close(self, status: str, now) -> None:
         if self._current is None:
@@ -124,15 +144,38 @@ class BuildFacts(dict):
         self._current = None
 
     def _save(self, now=None) -> None:
-        """Write the phases to the running attempt's row — the only write a
-        running attempt makes."""
+        """Write the phases to the running attempt's row and re-stamp the lock
+        of the claim it runs under — the only write a running attempt makes."""
         self._saved_at = now or _now()
         if self._attempt is None:
             return
         log_model = type(self._attempt)
         rows = log_model.objects.filter(pk=self._attempt.pk, outcome=log_model.Outcome.RUNNING)
         phases = self.phases
-        _outside_the_build(lambda: rows.update(phases=phases), using=rows.db)
+        target_model, target_pk, claim = self._claim()
+
+        def write():
+            # Two writes, each logged on its own: a lock left to expire because
+            # the phases would not save would take a live build for a dead one.
+            _logged(lambda: rows.update(phases=phases))
+            if claim:
+                _logged(lambda: target_model.beat_lock(target_pk, claim))
+
+        _outside_the_build(write, using=rows.db)
+
+    def _claim(self):
+        """The record built, its pk and the claim the attempt runs under."""
+        attempt = self._attempt
+        field = attempt._meta.get_field(attempt.TARGET_FIELD)
+        return field.related_model, getattr(attempt, field.attname), attempt.claim
+
+
+def stopped(phases: list[dict]) -> list[dict]:
+    """``phases`` as an attempt that died left them: the one it was in, failed.
+
+    Its duration stays unknown — nobody saw it end.
+    """
+    return [{**phase, "status": FAILED} if phase.get("status") == RUNNING else phase for phase in phases]
 
 
 def _phase(name: str) -> dict:

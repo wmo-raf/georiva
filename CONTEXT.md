@@ -1063,8 +1063,9 @@ traceback. A record that cannot
 build until its configuration changes is **blocked**, not failed: the model's `blocked_reason()` is asked before every
 claim and on every sweep, and a build can refuse with `BuildBlocked`. `failed` is retried with backoff (5 min, 15 min,
 then hourly), reset by a re-queue, a configuration save or new inputs. Crash recovery depends on the claim: a
-**started** claim (`celery-…`) sends a heartbeat while its build runs and is abandoned after about two minutes of
-silence; a **queued** claim keeps the 30-minute lock expiry; a task that fails before its build starts releases its
+**started** claim (`celery-…`) is kept alive by its build's progress save — that save is the heartbeat, run by a tick
+when the builder goes quiet — and is abandoned after about two minutes of silence, its `running` attempt completed as a
+failure, "worker lost", with the phases it reached; a **queued** claim keeps the 30-minute lock expiry; a task that fails before its build starts releases its
 claim (`ChainedBuildTask`). Lives in `core.build_discipline` as abstract models (`BuildDisciplinedModel`,
 `BuildAttemptLog`) plus `dispatch_build` / `sweep_builds`; grain-free, so a per-`Variable` and a per-`Collection`
 builder use the same base. Deliberately **not** a writer abstraction — no `BasePublisher`, no registry.
