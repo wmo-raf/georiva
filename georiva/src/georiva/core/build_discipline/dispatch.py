@@ -185,7 +185,7 @@ def build_attempt(log_model, target, kind=None):
         correlation_id=context.correlation_id if context else None,
     )
     facts = BuildFacts(attempt)
-    heartbeat = Heartbeat.start(target, kind)
+    heartbeat = Heartbeat.start(target, facts, kind)
     build_started.set(True)
     with capture_lines(log_model.MAX_LOG_LINES) as captured:
         try:

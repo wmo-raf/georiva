@@ -17,9 +17,10 @@ What is shared is the *build discipline*, not the writer:
   record is in flight exactly once (ADR 0025)
 - a claim token that travels with the task, so a copy whose claim was recycled
   stands down rather than running beside its replacement
-- crash recovery by claim kind: a started claim (``celery-…``) sends a
-  heartbeat while ``build_attempt`` runs and is abandoned once it goes quiet for
-  ``HEARTBEAT_TIMEOUT``; a queued claim keeps ``LOCK_TIMEOUT``; a task that fails
+- crash recovery by claim kind: a started claim (``celery-…``) is kept alive
+  by its build's progress save while ``build_attempt`` runs and is abandoned
+  once it goes quiet for ``HEARTBEAT_TIMEOUT``, its ``running`` attempt
+  completed as "worker lost" (ADR 0055 §7); a queued claim keeps ``LOCK_TIMEOUT``; a task that fails
   before its build starts releases its claim (``ChainedBuildTask``)
 - FAILED retried with backoff (``BACKOFF``), reset by a re-queue, a
   configuration save (``reset_backoff``) or new inputs (``mark_stale``)
