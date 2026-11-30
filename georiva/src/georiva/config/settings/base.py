@@ -620,7 +620,8 @@ LOGGING = {
     "formatters": {
         "console": {
             "format": (
-                "%(levelname)s %(asctime)s [cid=%(correlation_id)s] %(name)s.%(funcName)s:%(lineno)s- %(message)s "
+                "%(levelname)s %(asctime)s [cid=%(correlation_id)s] %(task)s%(name)s.%(funcName)s:%(lineno)s- "
+                "%(message)s "
             )
         },
         "json": {"()": "georiva.events.logs.JsonFormatter"},
