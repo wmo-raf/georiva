@@ -9,16 +9,27 @@ machinery, and ``virtual_zarr`` had to debug that machinery once already
 
 What is shared is the *build discipline*, not the writer:
 
-- six states — ``pending / building / ready / stale / failed / no_data``
+- seven states — ``pending / building / ready / stale / failed / no_data /
+  blocked``; a record whose ``blocked_reason()`` — the function its app
+  registered in ``hooks`` — names something only a person can fix is BLOCKED,
+  not claimed, and the sweep asks again every pass (ADR 0054);
+  ``hooks.build_blocked`` is sent on the change into BLOCKED only;
+  a build that raises ``BuildNoData`` ends NO_DATA, its attempt too
 - a claim taken in the same conditional UPDATE that decides to dispatch, so a
   record is in flight exactly once (ADR 0025)
 - a claim token that travels with the task, so a copy whose claim was recycled
   stands down rather than running beside its replacement
-- lock expiry as the single crash-recovery path — a claim whose task never ran
-  is indistinguishable from a worker that died mid-build
+- crash recovery by claim kind: a started claim (``celery-…``) is kept alive
+  by its build's progress save while ``build_attempt`` runs and is abandoned
+  once it goes quiet for ``HEARTBEAT_TIMEOUT``, its ``running`` attempt
+  completed as "worker lost" (ADR 0055 §7); a queued claim keeps ``LOCK_TIMEOUT``; a task that fails
+  before its build starts releases its claim (``ChainedBuildTask``)
+- FAILED retried with backoff (``BACKOFF``), reset by a re-queue, a
+  configuration save (``reset_backoff``) or new inputs (``mark_stale``)
 - an input fingerprint, so an unchanged input skips the build
 - a durable per-attempt log with retention, because the record itself only ever
-  holds the *latest* state
+  holds the *latest* state, recorded from the attempt's start with the phases
+  its builder names, so a running build can be watched (ADR 0055)
 
 Two grains use it. ``VirtualZarrManifest`` is per-``Variable``; a publication is
 per-``Collection``. Nothing here knows which, and nothing here knows what a
@@ -30,11 +41,15 @@ together, but moving it is a separate decision with a migration attached.
 """
 
 from .dispatch import build_attempt, dispatch_build, stand_down, sweep_builds
-from .models import BuildAttemptLog, BuildDisciplinedModel
+from .models import BuildAttemptLog, BuildBlocked, BuildDisciplinedModel, BuildNoData
+from .progress import BuildFacts
 
 __all__ = [
     "BuildAttemptLog",
+    "BuildBlocked",
     "BuildDisciplinedModel",
+    "BuildFacts",
+    "BuildNoData",
     "build_attempt",
     "dispatch_build",
     "stand_down",

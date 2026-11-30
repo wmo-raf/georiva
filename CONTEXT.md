@@ -1051,14 +1051,30 @@ _Avoid_: ready file, sentinel, done marker
 
 **Build discipline**:
 The shared machinery for anything rebuilt from data that keeps arriving — a virtual-Zarr manifest over a variable's
-COGs, a publication over a collection's run. Six states (`pending → building → ready`, plus `stale`, `failed`,
-`no_data`), a lock claimed **at dispatch** in the same conditional UPDATE that decides to queue the build, a claim
-token that travels with the task so a copy whose claim was recycled stands down, lock expiry as the only crash
-recovery, an input fingerprint that skips an unchanged build, and a durable per-attempt log with retention. Lives in
-`core.build_discipline` as abstract models (`BuildDisciplinedModel`, `BuildAttemptLog`) plus `dispatch_build` /
-`sweep_builds`; grain-free, so a per-`Variable` and a per-`Collection` builder use the same base. Deliberately **not**
-a writer abstraction — no `BasePublisher`, no registry. `VirtualZarrManifest` is the shape it was extracted from and
-is not migrated onto it. See ADR 0027.
+COGs, a publication over a collection's run. Seven states (`pending → building → ready`, plus `stale`, `failed`,
+`no_data`, `blocked`), a lock claimed **at dispatch** in the same conditional UPDATE that decides to queue the build, a
+claim token that travels with the task so a copy whose claim was recycled stands down, an input fingerprint that skips
+an unchanged build, and a durable per-attempt log with retention. An attempt is recorded from its start — a `running`
+row, completed in place — and is linked to its chain by the Correlation it ran in (ADR 0055). It carries the
+**phases** its builder names, each with a status, a duration and its counters, saved as the build moves — on each phase
+change and at most every few seconds within one, outside the build's own transaction — so a running build can be
+watched. It keeps the warnings and errors logged in its context (capped, with a count of the rest) and a failure's full
+traceback — from the root logger and from `georiva` loggers that do not propagate, and from threads only when work is
+handed to them in the build's context (`contextvars.copy_context().run`); any other non-propagating logger, or a thread
+started bare, is not captured. An attempt is aged out by retention however it ended, a `running` one included. A record that cannot
+build until its configuration changes is **blocked**, not failed: the model's `blocked_reason()` — a function its app
+registers in `build_discipline.hooks` — is asked before every claim and on every sweep, a build can refuse with
+`BuildBlocked`, and the app hears of each change into blocked through the `build_blocked` signal. A build with nothing to
+build from raises `BuildNoData` and ends `no_data`, its attempt too. `failed` is retried with backoff (5 min, 15 min,
+then hourly), reset by a re-queue, a configuration save or new inputs. Crash recovery depends on the claim: a
+**started** claim (`celery-…`) is kept alive by its build's progress save — that save is the heartbeat; only a builder
+that names no phases gets a tick that saves for it — and is abandoned after about two minutes of silence, its `running` attempt completed as a
+failure, "worker lost", with the phases it reached; a **queued** claim keeps the 30-minute lock expiry; a task that fails before its build starts releases its
+claim (`ChainedBuildTask`), its attempt carrying the chain's Correlation, and sends `build_task_failed` for its app to record. Lives in `core.build_discipline` as abstract models (`BuildDisciplinedModel`,
+`BuildAttemptLog`) plus `dispatch_build` / `sweep_builds`; grain-free, so a per-`Variable` and a per-`Collection`
+builder use the same base. Deliberately **not** a writer abstraction — no `BasePublisher`, no registry.
+`VirtualZarrManifest` is the shape it was extracted from and is not migrated onto it. See ADR 0027, ADR 0054,
+ADR 0055.
 _Avoid_: publisher framework, build pipeline, BasePublisher
 
 ### Apps
