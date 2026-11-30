@@ -1,12 +1,12 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from django.contrib.auth import get_user_model
 from django.test import TestCase
 from django.urls import reverse
 
-from georiva.core.models import Catalog, Collection, Item
+from georiva.core.models import Asset, Catalog, Collection, Item
 from georiva.ingestion.models import FileIngestion
-from georiva.organisations.testing import dial_org, make_organisation
+from georiva.organisations.testing import dial_org, make_org_tree, make_organisation
 
 User = get_user_model()
 
@@ -113,3 +113,63 @@ class CollectionItemsRunColumnTests(TestCase):
         _make_item(self.collection, "")
 
         self.assertNotContains(self.client.get(self.url), "Reference time")
+
+
+class CollectionItemsOrderTests(TestCase):
+    """With runs the list leads with the run: newest run first, each run's valid
+    times read forward, items of no run after every run, newest first."""
+
+    RUN_A = datetime(2026, 12, 1, 0, tzinfo=UTC)
+    RUN_B = datetime(2026, 12, 1, 12, tzinfo=UTC)
+
+    def setUp(self):
+        dial_org(self.client)
+        self.client.force_login(User.objects.create_superuser("admin_order", "order@test.com", "pw"))
+        tree = make_org_tree(make_organisation())
+        self.collection, self.variable = tree["collection"], tree["variable"]
+        tree["item"].delete()
+        self.url = reverse("collection_items_list", args=[self.collection.pk])
+
+    def item(self, time, reference_time=None):
+        item = Item.objects.create(collection=self.collection, time=time, reference_time=reference_time)
+        Asset.objects.create(item=item, variable=self.variable, href=f"org/{item.pk}.tif")
+        return item
+
+    def listed(self, **params):
+        return list(self.client.get(self.url, params).context["page_obj"].object_list)
+
+    def test_runs_newest_first_lead_times_forward_runless_items_last(self):
+        a0 = self.item(self.RUN_A, self.RUN_A)
+        a6 = self.item(self.RUN_A + timedelta(hours=6), self.RUN_A)
+        b6 = self.item(self.RUN_B + timedelta(hours=6), self.RUN_B)
+        b0 = self.item(self.RUN_B, self.RUN_B)
+        older = self.item(datetime(2026, 11, 1, tzinfo=UTC))
+        newer = self.item(datetime(2026, 11, 2, tzinfo=UTC))
+
+        expected = [b0, b6, a0, a6, newer, older]
+        self.assertEqual(self.listed(), expected)
+        # The variable tab narrows with a DISTINCT, which must keep the same order.
+        self.assertEqual(self.listed(var=self.variable.slug), expected)
+
+    def test_reference_time_is_the_first_column_when_there_are_runs(self):
+        self.item(self.RUN_A, self.RUN_A)
+
+        html = self.client.get(self.url).content.decode()
+
+        self.assertLess(html.index("Reference time"), html.index("Valid time"))
+
+    def test_the_lead_time_sits_with_the_valid_time(self):
+        self.item(self.RUN_A + timedelta(hours=6), self.RUN_A)
+
+        html = self.client.get(self.url).content.decode()
+
+        lead = html.index("(+6h)")
+        cell = html[html.rindex("<td", 0, lead) : lead]
+        self.assertIn("2026-12-01 06:00", cell)
+        self.assertNotIn("2026-12-01 00:00", cell)
+
+    def test_without_runs_valid_times_read_newest_first(self):
+        older = self.item(datetime(2026, 11, 1, tzinfo=UTC))
+        newer = self.item(datetime(2026, 11, 2, tzinfo=UTC))
+
+        self.assertEqual(self.listed(), [newer, older])
