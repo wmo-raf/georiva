@@ -151,19 +151,12 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     gosu \
     git \
     && install -d /usr/share/postgresql-common/pgdg \
-    && curl --silent -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
+    && curl -fsSL --retry 3 -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
         https://www.postgresql.org/media/keys/ACCC4CF8.asc \
     && echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] http://apt.postgresql.org/pub/repos/apt/ $(lsb_release -cs)-pgdg main" \
         > /etc/apt/sources.list.d/pgdg.list \
     && apt-get update \
     && apt-get install -y --no-install-recommends postgresql-client-$POSTGRES_VERSION
-
-# Install docker-compose wait
-ARG DOCKER_COMPOSE_WAIT_VERSION=2.12.1
-ARG DOCKER_COMPOSE_WAIT_PLATFORM_SUFFIX=""
-
-ADD https://github.com/ufoscout/docker-compose-wait/releases/download/$DOCKER_COMPOSE_WAIT_VERSION/wait${DOCKER_COMPOSE_WAIT_PLATFORM_SUFFIX} /wait
-RUN chmod +x /wait
 
 ARG UID
 ARG GID
