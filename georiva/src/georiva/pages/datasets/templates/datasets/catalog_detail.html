@@ -148,21 +148,14 @@
                                     {% endif %}
                                     {% with var_count=collection.variables.count %}
                                         {% if var_count %}
-                                            <span class="gr-dataset-tag">{{ var_count }}
-                                                {% trans "variable" %}{{ var_count|pluralize }}</span>
+                                            <span class="gr-dataset-tag">{% blocktrans count counter=var_count trimmed %}{{ counter }} variable{% plural %}{{ counter }} variables{% endblocktrans %}</span>
                                         {% endif %}
                                     {% endwith %}
-                                    {% if collection.time_start %}
-                                        <span class="gr-dataset-tag">
-                                            {{ collection.time_start|date:"Y" }}
-                                            {% if collection.time_end %} – {{ collection.time_end|date:"Y" }}{% else %}
-                                                – {% trans "present" %}{% endif %}
-                                        </span>
-                                    {% endif %}
+                                    {% collection_card_time collection %}
                                     {% if collection.item_count %}
                                         <span class="gr-dataset-tag">
-                                            <i class="bi bi-calendar3"></i> {{ collection.item_count }}
-                                            {% trans "item" %}{{ collection.item_count|pluralize }}
+                                            <i class="bi bi-calendar3"></i>
+                                            {% blocktrans count counter=collection.item_count trimmed %}{{ counter }} item{% plural %}{{ counter }} items{% endblocktrans %}
                                         </span>
                                     {% endif %}
                                 </div>

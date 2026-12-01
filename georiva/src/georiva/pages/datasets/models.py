@@ -613,23 +613,8 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
         )
 
     def _base_catalogs_qs(self, request):
-        from django.db.models import Count, Max, Q
-
-        return (
-            scoped_queryset(request, Catalog.objects.filter(is_active=True))
-            .prefetch_related("topics")
-            .annotate(
-                collection_count=Count(
-                    "collections",
-                    filter=Q(
-                        collections__is_active=True,
-                        collections__visibility__in=visible_visibilities(request),
-                    ),
-                ),
-                latest_updated=Max("collections__time_end"),
-            )
-            .order_by("name")
-        )
+        catalogs = scoped_queryset(request, Catalog.objects.filter(is_active=True))
+        return catalogs.prefetch_related("topics").order_by("name")
 
     def _apply_catalog_filters(self, request, qs):
         from django.db.models import Q

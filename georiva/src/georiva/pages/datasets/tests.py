@@ -1425,3 +1425,168 @@ class DownloadSnippetTests(TestCase):
         import ast
 
         ast.parse(self._snippet(scale=1000.0, unit="mm", source="m"))
+
+
+class CardsFixture(ForecastRunsFixture):
+    """The forecast fixture, read as the text of the pages its cards are on."""
+
+    def _text(self, url):
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, 200)
+        return " ".join(re.sub(r"<[^>]+>", " ", response.content.decode()).split())
+
+    def _collection(self, slug, *, is_forecast, visibility=Collection.Visibility.PUBLIC, **extent):
+        collection = Collection.objects.create(
+            catalog=self.catalog, name=slug, slug=slug, is_forecast=is_forecast, visibility=visibility
+        )
+        Collection.objects.filter(pk=collection.pk).update(**extent)
+        return collection
+
+    def _run(self, collection, reference_time):
+        from georiva.ingestion.models import RunIngestion
+
+        Item.objects.create(collection=collection, time=reference_time, reference_time=reference_time)
+        RunIngestion.objects.create(
+            collection=collection, reference_time=reference_time, status=RunIngestion.Status.CLOSED
+        )
+
+
+@override_settings(GEORIVA_BASE_DOMAIN="georiva.test", ALLOWED_HOSTS=["*"])
+class CardTimeTests(CardsFixture):
+    """A dataset card holding a forecast collection says its latest run, not its
+    last valid time, which is days ahead. One holding none says the range its
+    data spans."""
+
+    LATEST = "Run 01 Mar 06:00 UTC"
+
+    def _make_climate(self):
+        Collection.objects.filter(pk=self.collection.pk).update(
+            is_forecast=False,
+            time_start=datetime(1981, 1, 1, tzinfo=UTC),
+            time_end=datetime(2026, 11, 30, tzinfo=UTC),
+        )
+
+    def test_the_datasets_index_card_shows_the_latest_complete_run(self):
+        # R3 is newer, but still arriving.
+        self.assertIn(self.LATEST, self._text(self.index.url))
+
+    def test_every_card_says_the_run_its_age_and_that_the_source_may_be_ahead_the_same_way(self):
+        from django.utils.timesince import timesince
+
+        from georiva.pages.datasets.cards import CardTime
+
+        short = CardTime(run=self.R2).run_age_short
+        tooltip = f"The newest complete run on this portal, from {timesince(self.R2, depth=1)} ago."
+        for url in (self.index.url, f"{self.index.url}{self.catalog.slug}/"):
+            response = self.client.get(url)
+            self.assertIn(f"{self.LATEST} · {short} ago", self._text(url), url)
+            self.assertContains(response, tooltip)
+            self.assertContains(response, "bi-arrow-repeat")
+
+    def test_the_home_page_cards_show_the_latest_complete_run(self):
+        from georiva.pages.home.models import FeaturedCatalog
+
+        home = self.organisation.site.root_page.specific
+        FeaturedCatalog.objects.create(page=home, catalog=self.catalog)
+        # Once under Featured, once under the latest datasets.
+        self.assertEqual(self._text(home.url).count(self.LATEST), 2)
+
+    def test_the_catalog_page_collection_card_shows_the_latest_complete_run(self):
+        self.assertIn(self.LATEST, self._text(f"{self.index.url}{self.catalog.slug}/"))
+
+    def test_a_catalog_with_any_forecast_collection_shows_a_run_not_a_range(self):
+        self._collection(
+            "climate",
+            is_forecast=False,
+            time_start=datetime(1981, 1, 1, tzinfo=UTC),
+            time_end=datetime(2026, 11, 30, tzinfo=UTC),
+        )
+        text = self._text(self.index.url)
+        self.assertIn(self.LATEST, text)
+        self.assertNotIn("1981", text)
+
+    def test_the_newest_latest_run_across_forecast_collections_is_shown(self):
+        self._run(self._collection("gfs-half", is_forecast=True), datetime(2026, 3, 2, 0, tzinfo=UTC))
+        self.assertIn("Run 02 Mar 00:00 UTC", self._text(self.index.url))
+
+    def test_a_run_of_a_collection_the_visitor_may_not_see_is_not_shown(self):
+        hidden = self._collection("gfs-private", is_forecast=True, visibility=Collection.Visibility.PRIVATE)
+        self._run(hidden, datetime(2026, 3, 2, 0, tzinfo=UTC))
+        text = self._text(self.index.url)
+        self.assertIn(self.LATEST, text)
+        self.assertNotIn("02 Mar 00:00", text)
+
+    def test_every_non_forecast_card_shows_the_years_its_data_spans(self):
+        self._make_climate()
+        for url in (self.index.url, f"{self.index.url}{self.catalog.slug}/"):
+            self.assertIn("1981 – 2026", self._text(url), url)
+
+
+class CardTimeValueTests(ForecastRunsFixture):
+    """What a card says when there is little to say, and how short its run age is."""
+
+    def test_the_short_age_is_minutes_then_hours_then_days(self):
+        from django.utils import timezone
+
+        from georiva.pages.datasets.cards import CardTime
+
+        now = timezone.now()
+        for ago, short in [
+            (timedelta(minutes=5), "5m"),
+            (timedelta(hours=8), "8h"),
+            (timedelta(hours=47), "47h"),
+            (timedelta(days=3), "3d"),
+        ]:
+            self.assertEqual(CardTime(run=now - ago).run_age_short, short)
+
+    def test_a_forecast_without_runs_says_nothing_rather_than_a_range(self):
+        from georiva.pages.datasets.cards import catalog_card_time, collection_card_time
+
+        Item.objects.filter(collection=self.collection).delete()
+        Collection.objects.filter(pk=self.collection.pk).update(
+            time_start=datetime(2026, 3, 1, tzinfo=UTC), time_end=datetime(2026, 3, 10, tzinfo=UTC)
+        )
+        self.collection.refresh_from_db()
+        self.assertFalse(catalog_card_time(Collection.objects.filter(pk=self.collection.pk)))
+        self.assertFalse(collection_card_time(self.collection))
+
+    def test_a_non_forecast_without_data_says_nothing(self):
+        from georiva.pages.datasets.cards import catalog_card_time
+
+        Collection.objects.filter(pk=self.collection.pk).update(is_forecast=False, time_start=None, time_end=None)
+        self.assertFalse(catalog_card_time(Collection.objects.filter(pk=self.collection.pk)))
+
+
+@override_settings(GEORIVA_BASE_DOMAIN="georiva.test", ALLOWED_HOSTS=["*"])
+class CardCountTests(CardsFixture):
+    """Every catalog card counts the collections its visitor may see, in the right number."""
+
+    def _cards(self):
+        from georiva.pages.home.models import FeaturedCatalog
+
+        home = self.organisation.site.root_page.specific
+        FeaturedCatalog.objects.get_or_create(page=home, catalog=self.catalog)
+        # The datasets index, and the home page's Featured and latest datasets.
+        return [(self.index.url, 1), (home.url, 2)]
+
+    def _assert_count(self, label):
+        for url, cards in self._cards():
+            text = self._text(url)
+            self.assertEqual(text.count(label), cards, url)
+
+    def test_one_collection_is_singular(self):
+        self._assert_count("1 collection ")
+
+    def test_more_collections_are_plural(self):
+        self._collection("climate", is_forecast=False)
+        self._assert_count("2 collections")
+
+    def test_a_collection_the_visitor_may_not_see_is_not_counted(self):
+        self._collection("hidden", is_forecast=False, visibility=Collection.Visibility.PRIVATE)
+        self._assert_count("1 collection ")
+
+    def test_collection_cards_count_variables_in_the_right_number(self):
+        text = self._text(f"{self.index.url}{self.catalog.slug}/")
+        self.assertIn(f"{self.collection.variables.count()} variables", text)
+        Variable.objects.filter(collection=self.collection).exclude(slug="t2m").delete()
+        self.assertIn("1 variable ", self._text(f"{self.index.url}{self.catalog.slug}/"))

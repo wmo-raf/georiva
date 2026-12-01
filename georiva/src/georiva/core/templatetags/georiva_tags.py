@@ -182,10 +182,31 @@ def get_catalog_icon(file_format):
 # -----------------------------------------------------------------------------
 
 
-@register.simple_tag
-def active_collection_count(catalog):
-    """Returns the number of active collections in a catalog."""
-    return catalog.collections.filter(is_active=True).count()
+def visible_collections_of(context, catalog):
+    """The collections of ``catalog`` this visitor may see: what a catalog card counts and dates."""
+    return Collection.objects.visible_to(require_request(context)).filter(catalog=catalog)
+
+
+@register.inclusion_tag("datasets/includes/card_time.html", takes_context=True)
+def catalog_card_time(context, catalog):
+    """A catalog card's time, over the collections of it this visitor may see."""
+    from georiva.pages.datasets.cards import catalog_card_time
+
+    return {"time": catalog_card_time(visible_collections_of(context, catalog)), "css": "gr-catalog-meta-item"}
+
+
+@register.inclusion_tag("datasets/includes/catalog_card_collections.html", takes_context=True)
+def catalog_card_collections(context, catalog):
+    """A catalog card's collection count, of the collections of it this visitor may see."""
+    return {"count": visible_collections_of(context, catalog).count()}
+
+
+@register.inclusion_tag("datasets/includes/card_time.html")
+def collection_card_time(collection):
+    """A collection card's time."""
+    from georiva.pages.datasets.cards import collection_card_time
+
+    return {"time": collection_card_time(collection), "css": "gr-dataset-tag"}
 
 
 @register.simple_tag(takes_context=True)

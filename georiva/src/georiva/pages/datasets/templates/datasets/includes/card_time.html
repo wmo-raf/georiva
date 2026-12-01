@@ -1,0 +1,17 @@
+{% load i18n %}{% comment %}
+    A dataset card's time, the same on every card: its latest available run and
+    the run's age, or the years its data spans. Short enough not to wrap.
+    Takes `time`, a pages.datasets.cards.CardTime, and `css`, the card's class
+    for a meta entry.
+{% endcomment %}{% if time.run %}
+    <span class="{{ css }}"
+          title="{% blocktrans with age=time.run_age %}The newest complete run on this portal, from {{ age }} ago. The source may have published a newer run that hasn't arrived yet.{% endblocktrans %}">
+        <i class="bi bi-arrow-repeat"></i>
+        {% trans "Run" %} {{ time.run|date:"d M H:i" }} UTC · {% blocktrans with age=time.run_age_short %}{{ age }} ago{% endblocktrans %}
+    </span>
+{% elif time.start %}
+    <span class="{{ css }}">
+        <i class="bi bi-calendar3"></i>
+        {{ time.start|date:"Y" }}{% if time.end|date:"Y" != time.start|date:"Y" %} – {% if time.end %}{{ time.end|date:"Y" }}{% else %}{% trans "present" %}{% endif %}{% endif %}
+    </span>
+{% endif %}
