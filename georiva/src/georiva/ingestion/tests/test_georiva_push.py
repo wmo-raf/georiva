@@ -497,3 +497,163 @@ class SendAgainstSiloTests(TestCase):
             for name in os.listdir(tmp):
                 os.remove(os.path.join(tmp, name))
             os.rmdir(tmp)
+
+
+SECRET_CFG = {**CFG, "access_key": "AKIAEXAMPLEKEY1234", "secret_key": "s3cr3t-not-for-any-log"}
+
+
+class LoggingTests(SimpleTestCase):
+    """What a run says at each verbosity, and what it never says."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir)
+        self.addCleanup(setattr, gp, "VERBOSITY", gp.VERBOSITY)
+        self.put = mock.Mock()
+
+    def _write(self, name, data=b"netcdf bytes", age=600):
+        path = os.path.join(self.dir, name)
+        with open(path, "wb") as fh:
+            fh.write(data)
+        stamp = time.time() - age
+        os.utime(path, (stamp, stamp))
+        return path
+
+    def _said(self, level, run):
+        """What ``run()`` printed at verbosity ``level``."""
+        gp.VERBOSITY = level
+        out = io.StringIO()
+        with mock.patch("sys.stdout", out):
+            run()
+        return out.getvalue()
+
+    def _pass(self, **kwargs):
+        return gp.send_dir(CFG, self.dir, put=self.put, sleep=mock.Mock(), **kwargs)
+
+    def test_a_pass_with_nothing_to_send_still_says_it_ran(self):
+        gp.send_file(CFG, self._write("wrf.nc"), put=self.put)
+
+        said = self._said(0, self._pass)
+
+        self.assertIn("1 file(s), 1 already sent, 0 sent, 0 failed", said)
+        self.assertEqual(said.count("\n"), 1, said)
+
+    def test_the_summary_counts_what_happened(self):
+        self._write("sent.nc", age=900)
+        self._write("refused.nc", age=800)
+        self._write("fresh.nc", age=5)
+        self.put.side_effect = lambda cfg, path, key, checksum: (
+            None if path.endswith("sent.nc") else (_ for _ in ()).throw(gp.SendError("HTTP 403", retry=False))
+        )
+
+        said = self._said(0, self._pass)
+
+        self.assertIn("3 file(s), 0 already sent, 1 sent, 1 failed, 1 still being written", said)
+
+    def test_removals_are_counted(self):
+        for age, name in ((900, "a.nc"), (800, "b.nc")):
+            gp.send_file(CFG, self._write(name, name.encode(), age=age), put=self.put)
+
+        said = self._said(0, lambda: self._pass(keep=1))
+
+        self.assertIn("1 removed", said)
+
+    def test_why_a_file_is_skipped_is_said_at_v_only(self):
+        gp.send_file(CFG, self._write("wrf.nc"), put=self.put)
+        self._write(".hidden")
+        self._write("next.nc.part")
+
+        quiet, verbose = self._said(0, self._pass), self._said(1, self._pass)
+
+        for reason in ("already sent (marker matches its size and mtime)", "a dot-file", "a partial name"):
+            self.assertNotIn(reason, quiet)
+            self.assertIn(reason, verbose)
+
+    def test_a_send_says_each_step_at_v(self):
+        said = self._said(1, lambda: gp.send_file(CFG, self._write("wrf.nc"), put=self.put))
+
+        for step in ("hashing", "sha256 ", "no marker, never sent from here", "attempt 1 of 5", "marker written"):
+            self.assertIn(step, said)
+        self.assertNotIn("[pid ", said)
+
+    def test_vv_names_the_process_on_every_line(self):
+        said = self._said(2, lambda: gp.send_file(CFG, self._write("wrf.nc"), put=self.put))
+
+        for line in said.splitlines():
+            self.assertIn(f"[pid {os.getpid()}] ", line)
+
+    def test_no_verbosity_logs_the_secret_or_the_signature(self):
+        path = self._write("wrf.nc")
+        response = mock.MagicMock(status=200)
+        response.getheaders.return_value = [("ETag", '"abc"')]
+        response.__enter__.return_value = response
+
+        def put():
+            with mock.patch.object(gp.urllib.request, "urlopen", return_value=response):
+                gp.put_stdlib(SECRET_CFG, path, "georiva-incoming/kmd/wrf/wrf.nc", "0" * 64)
+
+        said = self._said(2, put)
+
+        self.assertIn("PUT https://s3.example.org/georiva-incoming/kmd/wrf/wrf.nc", said)
+        self.assertIn("< HTTP 200", said)
+        self.assertIn("Authorization: (not logged)", said)
+        self.assertNotIn(SECRET_CFG["secret_key"], said)
+        self.assertNotIn("Signature=", said)
+        self.assertNotIn("AWS4-HMAC-SHA256", said)
+
+    def test_a_refusals_body_is_logged_in_full_at_vv(self):
+        path = self._write("wrf.nc")
+        body = "<Error><Code>AccessDenied</Code>" + "x" * 600 + "</Error>"
+        error = gp.urllib.error.HTTPError("u", 403, "Forbidden", {}, io.BytesIO(body.encode()))
+
+        def put():
+            with mock.patch.object(gp.urllib.request, "urlopen", side_effect=error), self.assertRaises(gp.SendError):
+                gp.put_stdlib(CFG, path, "georiva-incoming/kmd/wrf/wrf.nc", "0" * 64)
+
+        self.assertIn(body, self._said(2, put))
+
+    def test_the_config_is_logged_with_the_key_masked(self):
+        with (
+            mock.patch.object(gp, "load_config", return_value=SECRET_CFG),
+            mock.patch.object(gp, "send_dir", return_value=True),
+        ):
+            said = self._said(0, lambda: gp.main(["send", "-vv", "--dir", self.dir]))
+
+        self.assertEqual(gp.VERBOSITY, 2)
+        self.assertIn("access key ...1234", said)
+        self.assertIn("destination georiva-incoming/kmd/wrf", said)
+        self.assertNotIn("AKIAEXAMPLEKEY1234", said)
+        self.assertNotIn(SECRET_CFG["secret_key"], said)
+
+
+class ProgressTests(SimpleTestCase):
+    def setUp(self):
+        self.addCleanup(setattr, gp, "VERBOSITY", gp.VERBOSITY)
+
+    def _read(self, body, times=1):
+        out = io.StringIO()
+        with mock.patch("sys.stdout", out):
+            for _ in range(times):
+                body.seek(0)
+                while body.read(100):
+                    pass
+        return out.getvalue().splitlines()
+
+    def test_every_tenth_is_said_once_at_v(self):
+        gp.VERBOSITY = 1
+        lines = self._read(gp.Progress(io.BytesIO(b"x" * 1000), 1000, "wrf.nc"))
+
+        self.assertEqual(len(lines), 10)
+        self.assertIn("wrf.nc: 10% (100 B of 1.0 KB", lines[0])
+        self.assertIn("wrf.nc: 100% (1.0 KB of 1.0 KB", lines[-1])
+
+    def test_nothing_is_said_by_default(self):
+        gp.VERBOSITY = 0
+        self.assertEqual(self._read(gp.Progress(io.BytesIO(b"x" * 1000), 1000, "wrf.nc")), [])
+
+    def test_a_body_read_twice_counts_again_rather_than_past_100(self):
+        gp.VERBOSITY = 1
+        lines = self._read(gp.Progress(io.BytesIO(b"x" * 1000), 1000, "wrf.nc"), times=2)
+
+        self.assertEqual(len(lines), 20)
+        self.assertNotIn("110%", "".join(lines))
