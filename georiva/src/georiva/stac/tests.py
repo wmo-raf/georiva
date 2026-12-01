@@ -115,6 +115,7 @@ class STACRenderExtensionTests(TestCase):
             collection=collection,
             time=datetime(2026, 3, 1, 12, 0, tzinfo=UTC),
         )
+        Asset.objects.create(item=self.item, variable=self.variable, href="tas.tif", format=Asset.Format.COG)
         make_style(self.variable, "official")
         make_style(self.variable, "analyst", is_default=False, stops=ANALYST_STOPS)
 
@@ -424,3 +425,92 @@ class STACItemPathTests(TestCase):
             f"/api/stac/collections/{self.catalog.slug}/{self.collection.slug}/{self.variable.slug}"
             "/items/20260302T060000Z/",
         )
+
+
+class STACDataAssetFormatTests(TestCase):
+    """A variable's STAC Collection declares the data asset its Items actually
+    carry: a COG ingested here, or an array of an Upstream store (ADR 0044) —
+    under the key the Items serve it by, which its renders name too."""
+
+    COG = "image/tiff; application=geotiff; profile=cloud-optimized"
+    ICECHUNK = "application/x-icechunk"
+
+    def setUp(self):
+        dial_org(self.client)
+        catalog = Catalog.objects.create(organisation=make_organisation(), name="AIFS", slug="aifs", file_format="zarr")
+        collection = Collection.objects.create(
+            catalog=catalog, name="AIFS", slug="aifs", visibility=Collection.Visibility.PUBLIC
+        )
+        unit, _ = Unit.objects.get_or_create(symbol="mm", defaults={"name": "test mm"})
+        self.variable = Variable.objects.create(
+            collection=collection, slug="tp", name="Rain", source_unit=unit, unit=unit, value_min=0, value_max=50
+        )
+        make_style(self.variable, "official")
+        self.items = [
+            Item.objects.create(collection=collection, time=datetime(2026, 3, 1, hour, tzinfo=UTC)) for hour in (0, 6)
+        ]
+
+    def _asset(self, item, asset_format, media_type):
+        return Asset.objects.create(
+            item=item,
+            variable=self.variable,
+            href=f"https://data.example.org/{asset_format}/{item.pk}",
+            format=asset_format,
+            media_type=media_type,
+        )
+
+    def _collection(self):
+        response = self.client.get(reverse("stac:collection-detail", args=["aifs", "aifs", "tp"]))
+        self.assertEqual(response.status_code, 200)
+        return response.json()
+
+    def _item(self, item):
+        response = self.client.get(stac_item_path(item, self.variable))
+        self.assertEqual(response.status_code, 200)
+        return response.json()
+
+    def test_a_store_variable_declares_its_store_asset_not_a_cog(self):
+        for item in self.items:
+            self._asset(item, Asset.Format.ZARR, self.ICECHUNK)
+        collection = self._collection()
+        self.assertEqual(sorted(collection["item_assets"]), ["tp_visual", "tp_zarr"])
+        entry = collection["item_assets"]["tp_zarr"]
+        self.assertEqual(entry["type"], self.ICECHUNK)
+        self.assertEqual(entry["title"], "Rain (Icechunk store)")
+        self.assertEqual(entry["description"], "Rain, from an Icechunk store; open it at the item's time")
+        self.assertEqual(collection["renders"]["official"]["assets"], ["tp_zarr"])
+
+    def test_the_declared_key_is_the_one_the_items_serve(self):
+        for item in self.items:
+            self._asset(item, Asset.Format.ZARR, self.ICECHUNK)
+        item = self._item(self.items[0])
+        self.assertIn("tp_zarr", item["assets"])
+        self.assertIn("tp_zarr", self._collection()["item_assets"])
+        self.assertEqual(item["properties"]["renders"]["official"]["assets"], ["tp_zarr"])
+
+    def test_a_cog_variable_declares_its_cog(self):
+        self._asset(self.items[0], Asset.Format.COG, self.COG)
+        collection = self._collection()
+        entry = collection["item_assets"]["tp_cog"]
+        self.assertEqual((entry["type"], entry["title"]), (self.COG, "Rain (COG)"))
+        self.assertEqual(collection["renders"]["official"]["assets"], ["tp_cog"])
+
+    def test_a_variable_holding_nothing_yet_declares_no_data_asset_and_no_render(self):
+        collection = self._collection()
+        self.assertEqual(list(collection["item_assets"]), ["tp_visual"])
+        self.assertNotIn("renders", collection)
+
+    def test_a_variable_holding_both_declares_both_and_renders_the_newest(self):
+        self._asset(self.items[0], Asset.Format.COG, self.COG)
+        self._asset(self.items[1], Asset.Format.ZARR, self.ICECHUNK)
+        collection = self._collection()
+        self.assertEqual(sorted(collection["item_assets"]), ["tp_cog", "tp_visual", "tp_zarr"])
+        self.assertEqual(collection["renders"]["official"]["assets"], ["tp_zarr"])
+        # Each Item's renders name its own data asset.
+        self.assertEqual(self._item(self.items[0])["properties"]["renders"]["official"]["assets"], ["tp_cog"])
+
+    def test_the_visual_asset_does_not_say_cog(self):
+        self._asset(self.items[0], Asset.Format.ZARR, self.ICECHUNK)
+        description = self._item(self.items[0])["assets"]["tp_visual"]["description"]
+        self.assertIn("from the data asset", description)
+        self.assertNotIn("COG", description)
