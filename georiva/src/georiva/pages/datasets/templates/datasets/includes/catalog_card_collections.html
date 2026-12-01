@@ -1,0 +1,7 @@
+{% load i18n %}{% comment %}
+    A catalog card's collection count, of the collections its visitor may see.
+    Takes `count`.
+{% endcomment %}<span class="gr-catalog-meta-item">
+    <i class="bi bi-collection"></i>
+    {% blocktrans count counter=count trimmed %}{{ counter }} collection{% plural %}{{ counter }} collections{% endblocktrans %}
+</span>

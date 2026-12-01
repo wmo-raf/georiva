@@ -134,16 +134,8 @@
                                     <p class="gr-catalog-desc">{{ catalog.description }}</p>
 
                                     <div class="gr-catalog-meta">
-                                        <span class="gr-catalog-meta-item">
-                                            <i class="bi bi-collection"></i>
-                                            {{ catalog.collection_count }} collection{{ catalog.collection_count|pluralize }}
-                                        </span>
-                                        {% if catalog.latest_updated %}
-                                            <span class="gr-catalog-meta-item">
-                                                <i class="bi bi-calendar3"></i>
-                                                {{ catalog.latest_updated|date:"d M Y" }}
-                                            </span>
-                                        {% endif %}
+                                        {% catalog_card_collections catalog %}
+                                        {% catalog_card_time catalog %}
                                         {% for topic in catalog.topics.all %}
                                             <span class="gr-dataset-tag">
                                                 {% if topic.icon %}<i class="bi {{ topic.icon }}"></i>{% endif %}

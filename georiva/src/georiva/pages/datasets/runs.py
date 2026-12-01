@@ -122,6 +122,11 @@ def _default_run(collection, runs, variable_slug):
     return _newest(collection, runs)
 
 
+def latest_run(collection) -> datetime | None:
+    """``collection``'s latest run: its newest complete one, else its newest at all."""
+    return _newest(collection, Item.objects.filter(collection=collection, reference_time__isnull=False))
+
+
 def _newest(collection, runs):
     """The newest complete run among ``runs``, else the newest of them at all."""
     from georiva.ingestion.models import RunIngestion
