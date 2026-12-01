@@ -149,7 +149,7 @@ class ColourTableTests(TestCase):
         variable = self.style(CONTINUOUS)
         for curve in CURVES:
             curved = self.curved(variable, curve)
-            entry = build_style_renders(curved, with_colormap=True)["style"]
+            entry = build_style_renders(curved, with_colormap=True, asset_key="x_cog")["style"]
             payload = build_variable_payload(curved)
             for value in probes():
                 with self.subTest(curve=curve, value=value):
@@ -280,7 +280,7 @@ class EveryBrowserSurfaceCarriesTheTableTests(TestCase):
         self.assertContains(response, f"data-asset-encoding='{encoding}'")
 
     def test_each_stac_render_carries_its_styles_table(self):
-        renders = build_style_renders(self.variable, with_colormap=True)
+        renders = build_style_renders(self.variable, with_colormap=True, asset_key="x_cog")
         for style in self.variable.styles.all():
             with self.subTest(style=style.slug):
                 colormap = renders[style.slug]["colormap"]

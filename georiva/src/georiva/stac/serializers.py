@@ -26,7 +26,7 @@ from rest_framework import serializers
 from georiva.core.machine_plane import titiler_encoded_preview_url, titiler_preview_url
 from georiva.core.machine_plane.colour_table import as_colormap, colour_table, encoding_curve, render_expression
 from georiva.core.machine_plane.render_contract import render_contract
-from georiva.core.models import Variable, visible_visibilities
+from georiva.core.models import Asset, Variable, visible_visibilities
 from georiva.core.utils import get_base_stac_api_url, get_full_url_by_request
 from georiva.stac.ids import stac_item_id
 
@@ -37,11 +37,43 @@ from georiva.stac.ids import stac_item_id
 RENDER_EXTENSION_SCHEMA = "https://stac-extensions.github.io/render/v2.0.0/schema.json"
 
 
-def build_style_renders(variable, *, with_colormap: bool) -> dict:
+#: The formats of a data asset: what an Item's data entry and a render can name.
+DATA_FORMATS = (Asset.Format.COG, Asset.Format.GEOTIFF, Asset.Format.ZARR)
+
+
+def data_asset_key(variable, asset_format: str) -> str:
+    """The key an Item's asset of ``asset_format`` is served under, and the one
+    ``item_assets`` and ``renders`` name it by — the three must agree."""
+    return f"{variable.slug}_{asset_format}" if asset_format else variable.slug
+
+
+def data_asset_formats(variable) -> list[tuple[str, str]]:
+    """The (format, media type) of each kind of data asset ``variable`` holds, newest first.
+
+    What the Variable's Items actually carry: a COG ingested here, or an array
+    of an Upstream store (ADR 0044). One entry per format, at the media type of
+    its newest asset; empty while the Variable holds nothing yet.
+    """
+    from django.db.models import Max
+
+    rows = (
+        Asset.objects.filter(variable=variable, format__in=DATA_FORMATS)
+        .values("format", "media_type")
+        .annotate(newest=Max("pk"))
+        .order_by("-newest")
+    )
+    seen = {}
+    for row in rows:
+        seen.setdefault(row["format"], row["media_type"])
+    return list(seen.items())
+
+
+def build_style_renders(variable, *, with_colormap: bool, asset_key: str | None) -> dict:
     """``variable``'s named styles as a Render extension ``renders`` object.
 
-    One entry per style, keyed by slug, rendering the variable's COG asset
-    over its encoding range. The default carries a marker key — the spec has
+    One entry per style, keyed by slug, rendering the data asset served under
+    ``asset_key`` over its encoding range; nothing when there is no data asset
+    to name, as a render naming an asset no Item has is wrong. The default carries a marker key — the spec has
     no vocabulary for "served when unnamed", and clients need to know. The
     colormap is included on the collection, where each style appears once,
     and left off items, which list by the hundred; the render name is the
@@ -52,11 +84,13 @@ def build_style_renders(variable, *, with_colormap: bool) -> dict:
     has_range = variable.value_min is not None and variable.value_max is not None
     expression = has_range and render_expression(variable.value_min, variable.value_max, encoding_curve(variable))
     rescale = [[0.0, 1.0]] if expression else [[variable.value_min, variable.value_max]]
+    if asset_key is None:
+        return {}
     renders = {}
     for style in variable.styles.all():
         entry = {
             "title": style.name,
-            "assets": [f"{variable.slug}_cog"],
+            "assets": [asset_key],
             "rescale": rescale,
         }
         if expression:
@@ -68,6 +102,23 @@ def build_style_renders(variable, *, with_colormap: bool) -> dict:
             entry["georiva:default"] = True
         renders[style.slug] = entry
     return renders
+
+
+_DEFAULT_MEDIA_TYPES = {
+    Asset.Format.COG: "image/tiff; application=geotiff; profile=cloud-optimized",
+    Asset.Format.GEOTIFF: "image/tiff; application=geotiff",
+}
+
+
+def _data_asset_words(variable, asset_format: str, media_type: str) -> tuple[str, str]:
+    """The (title label, description) an ``item_assets`` data entry says of its format."""
+    if asset_format == Asset.Format.ZARR:
+        if "icechunk" in (media_type or ""):
+            return "Icechunk store", f"{variable.name}, from an Icechunk store; open it at the item's time"
+        return "Zarr store", f"{variable.name}, from a Zarr store; open it at the item's time"
+    if asset_format == Asset.Format.GEOTIFF:
+        return "GeoTIFF", f"{variable.name} GeoTIFF"
+    return "COG", f"{variable.name} Cloud-Optimized GeoTIFF"
 
 
 class STACBaseURLMixin:
@@ -277,7 +328,7 @@ class STACItemSerializer(serializers.Serializer, STACBaseURLMixin):
         # Render extension — the same names the parent collection's
         # `renders` enumerates, without repeating its colormaps.
         if variable is not None:
-            renders = build_style_renders(variable, with_colormap=False)
+            renders = build_style_renders(variable, with_colormap=False, asset_key=self._data_asset_key(obj, variable))
             if renders:
                 props["renders"] = renders
 
@@ -286,6 +337,13 @@ class STACItemSerializer(serializers.Serializer, STACBaseURLMixin):
             props.update(obj.properties)
 
         return {k: v for k, v in props.items() if v is not None}
+
+    def _data_asset_key(self, obj, variable) -> str | None:
+        """The key of this Item's own data asset of ``variable``, or None when it has none."""
+        for asset in obj.assets.all():
+            if asset.variable_id == variable.id and asset.format in DATA_FORMATS:
+                return data_asset_key(variable, asset.format)
+        return None
 
     def _get_time_range(self, obj):
         """Return (start_datetime, end_datetime) ISO strings based on time_resolution, or (None, None)."""
@@ -414,7 +472,7 @@ class STACItemSerializer(serializers.Serializer, STACBaseURLMixin):
                     "type": "image/png",
                     "title": f"{variable.name} (encoded texture)",
                     "description": (
-                        "Value-encoded texture rendered on demand from the COG; decode pixels through "
+                        "Value-encoded texture rendered on demand from the data asset; decode pixels through "
                         "georiva:encoding's curve and unscale them with imageUnscale."
                     ),
                     "roles": ["visual"],
@@ -500,7 +558,16 @@ class STACVariableCollectionSerializer(serializers.Serializer, STACBaseURLMixin)
         return extensions
 
     def get_renders(self, obj):
-        return build_style_renders(obj, with_colormap=True)
+        formats = self._data_asset_formats(obj)
+        asset_key = data_asset_key(obj, formats[0][0]) if formats else None
+        return build_style_renders(obj, with_colormap=True, asset_key=asset_key)
+
+    def _data_asset_formats(self, obj):
+        """``data_asset_formats``, asked once per serialization: renders and item_assets both read it."""
+        cache = self.context.setdefault("_data_asset_formats", {})
+        if obj.pk not in cache:
+            cache[obj.pk] = data_asset_formats(obj)
+        return cache[obj.pk]
 
     def get_id(self, obj):
         return f"{obj.collection.slug}/{obj.slug}"
@@ -572,16 +639,22 @@ class STACVariableCollectionSerializer(serializers.Serializer, STACBaseURLMixin)
         """Declare expected assets for this variable."""
         item_assets = {}
 
-        # Data asset (COG)
-        item_assets[f"{obj.slug}_cog"] = {
-            "title": f"{obj.name} (COG)",
-            "description": f"{obj.name} Cloud-Optimized GeoTIFF",
-            "type": "image/tiff; application=geotiff; profile=cloud-optimized",
-            "roles": ["data"],
-        }
-
-        if obj.unit:
-            item_assets[f"{obj.slug}_cog"]["unit"] = obj.unit.symbol
+        # The data asset(s) its Items actually carry — a COG, or an array of an
+        # Upstream store — under the key the Items serve them by. None is
+        # declared before the Variable holds any: guessing COG was the bug.
+        for asset_format, media_type in self._data_asset_formats(obj):
+            label, description = _data_asset_words(obj, asset_format, media_type)
+            entry = {
+                "title": f"{obj.name} ({label})",
+                "description": description,
+                "type": media_type or _DEFAULT_MEDIA_TYPES.get(asset_format, ""),
+                "roles": ["data"],
+            }
+            if not entry["type"]:
+                del entry["type"]
+            if obj.unit:
+                entry["unit"] = obj.unit.symbol
+            item_assets[data_asset_key(obj, asset_format)] = entry
 
         # Visual asset — encoded texture derived on demand by Titiler
         # (ADR 0021), advertised here as a contract, not a stored object.
