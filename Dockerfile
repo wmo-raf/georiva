@@ -1,27 +1,27 @@
-# syntax=docker/dockerfile:1.5
+# syntax=docker/dockerfile:1
+#
+# Layer order follows how often each input changes, so a small edit rebuilds
+# little:
+#
+#   OS packages  →  UID/GID user  →  core's locked deps + plugins  →  core source
+#
+# Nothing in the `deps` stage reads core's source. The dev image is built from
+# `deps` alone (it bind-mounts the source), so a code edit does not rebuild it;
+# prod adds the source and installs core on top as a thin layer of its own, so a
+# code-only release ships megabytes, not the whole venv.
 ARG UID=9999
 ARG GID=9999
 
+# uv — pinned. Copied into `deps` and bind-mounted into `prod`, never shipped.
+FROM ghcr.io/astral-sh/uv:0.11.25 AS uv
+
 # =============================================================================
-# Builder — install dependencies and compile everything
+# deps — core's locked dependencies and any baked-in plugins, in one venv
 # =============================================================================
-FROM ghcr.io/osgeo/gdal:ubuntu-small-3.12.1 AS builder
+FROM ghcr.io/osgeo/gdal:ubuntu-small-3.12.1 AS deps
 
-ARG UID
-ARG GID
-
-# Create group and user
-RUN if getent group $GID > /dev/null; then \
-        existing_group=$(getent group $GID | cut -d: -f1); \
-        if [ "$existing_group" != "georiva_docker_group" ]; then \
-            groupmod -n georiva_docker_group "$existing_group"; \
-        fi; \
-    else \
-        groupadd -g $GID georiva_docker_group; \
-    fi && \
-    useradd --shell /bin/bash -u $UID -g $GID -o -c "" -m georiva -l || exit 0
-
-# Install build-time dependencies
+# Install build-time dependencies. Above the UID/GID args, so builds for
+# different users share this layer.
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
     rm -f /etc/apt/sources.list.d/apache-arrow* && \
@@ -37,8 +37,21 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     python3-pip \
     python3-venv
 
-# uv — pinned
-COPY --from=ghcr.io/astral-sh/uv:0.11.25 /uv /usr/local/bin/uv
+COPY --from=uv /uv /usr/local/bin/uv
+
+ARG UID
+ARG GID
+
+# Create group and user
+RUN if getent group $GID > /dev/null; then \
+        existing_group=$(getent group $GID | cut -d: -f1); \
+        if [ "$existing_group" != "georiva_docker_group" ]; then \
+            groupmod -n georiva_docker_group "$existing_group"; \
+        fi; \
+    else \
+        groupadd -g $GID georiva_docker_group; \
+    fi && \
+    useradd --shell /bin/bash -u $UID -g $GID -o -c "" -m georiva -l || exit 0
 
 # Create /georiva owned by the build user before dropping privileges.
 RUN mkdir -p /georiva/app && chown -R $UID:$GID /georiva
@@ -59,24 +72,19 @@ ENV PIP_CACHE_DIR=/tmp/georiva_pip_cache \
     UV_LINK_MODE=copy \
     UV_PYTHON_DOWNLOADS=0
 
-# Install ONLY core's locked dependencies first, reproducibly
-# from georiva/uv.lock. Bind-mounting lock+pyproject keeps this expensive layer
-# cached until dependencies actually change.
+# Install ONLY core's locked dependencies, reproducibly from georiva/uv.lock.
+# Bind-mounting lock+pyproject keeps this expensive layer cached until
+# dependencies actually change.
+#
+# Then what a server-installed plugin may add but never move: core's locked
+# versions, as pip constraints (ADR 0035). The .pth puts the shared
+# plugin-dependency directory on the path *after* the venv's site-packages, so
+# core always wins.
 RUN --mount=type=cache,mode=777,target=$UV_CACHE_DIR,uid=$UID,gid=$GID \
     --mount=type=bind,source=georiva/uv.lock,target=/georiva/app/uv.lock \
     --mount=type=bind,source=georiva/pyproject.toml,target=/georiva/app/pyproject.toml \
-    uv sync --frozen --no-dev --no-install-project --inexact
-
-# Copy core source and install core itself (deps already satisfied), still frozen
-# to the lock. --no-editable installs it as a regular package into the venv.
-COPY --chown=$UID:$GID ./georiva /georiva/app
-RUN --mount=type=cache,mode=777,target=$UV_CACHE_DIR,uid=$UID,gid=$GID \
-    uv sync --frozen --no-dev --inexact --no-editable
-
-# What a server-installed plugin may add but never move: core's locked versions,
-# as pip constraints (ADR 0035). The .pth puts the shared plugin-dependency
-# directory on the path *after* the venv's site-packages, so core always wins.
-RUN uv export --frozen --no-dev --no-hashes --no-emit-project --output-file /georiva/constraints.txt \
+    uv sync --frozen --no-dev --no-install-project --inexact \
+    && uv export --frozen --no-dev --no-hashes --no-emit-project --output-file /georiva/constraints.txt \
     && echo /georiva/site-plugins/lib > "$(/georiva/venv/bin/python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')/georiva-site-plugins.pth"
 
 # Install plugins at build time
@@ -91,7 +99,8 @@ COPY --chown=$UID:$GID plugins.tom[l] /georiva/
 # Drop back to root so install_plugin.sh can chown + gosu
 USER root
 
-# Install any plugins declared in plugins.toml
+# Install any plugins declared in plugins.toml. Plugins never declare core as a
+# dependency, so they install here without core's source being present.
 ARG GEORIVA_PLUGIN_LIST_FILE=""
 RUN --mount=type=cache,mode=777,target=$PIP_CACHE_DIR,uid=$UID,gid=$GID \
     manifest="${GEORIVA_PLUGIN_LIST_FILE:-/georiva/plugins.toml}"; \
@@ -109,8 +118,16 @@ RUN --mount=type=cache,mode=777,target=$PIP_CACHE_DIR,uid=$UID,gid=$GID \
         echo "No plugins manifest found at $manifest, skipping."; \
     fi
 
-# Restore non-root user for the remainder of the builder stage
+# Restore non-root user for the remainder of the stage
 USER $UID:$GID
+
+# A plugin's pip install may have moved one of core's locked versions. Put the
+# lock back, so core wins in dev and prod alike (ADR 0035). A no-op when no
+# plugin touched a locked package.
+RUN --mount=type=cache,mode=777,target=$UV_CACHE_DIR,uid=$UID,gid=$GID \
+    --mount=type=bind,source=georiva/uv.lock,target=/georiva/app/uv.lock \
+    --mount=type=bind,source=georiva/pyproject.toml,target=/georiva/app/pyproject.toml \
+    uv sync --frozen --no-dev --no-install-project --inexact
 
 # =============================================================================
 # Runtime base — shared between prod and dev
@@ -118,28 +135,8 @@ USER $UID:$GID
 # =============================================================================
 FROM ghcr.io/osgeo/gdal:ubuntu-small-3.12.1 AS runtime-base
 
-ARG UID
-ARG GID
-
 ENV POSTGRES_VERSION=18 \
     DOCKER_USER=georiva
-
-# Create matching group and user
-RUN if getent group $GID > /dev/null; then \
-        existing_group=$(getent group $GID | cut -d: -f1); \
-        if [ "$existing_group" != "georiva_docker_group" ]; then \
-            groupmod -n georiva_docker_group "$existing_group"; \
-        fi; \
-    else \
-        groupadd -g $GID georiva_docker_group; \
-    fi && \
-    useradd --shell /bin/bash -u $UID -g $GID -o -c "" -m georiva -l || exit 0
-
-RUN mkdir -p /var/tmp/georiva && chown $UID:$GID /var/tmp/georiva
-
-# Mount point of the georiva-plugins volume. Owned by the app user so a fresh
-# named volume inherits it and the one-shot installer can write to it.
-RUN mkdir -p /georiva/site-plugins && chown $UID:$GID /georiva/site-plugins
 
 # Install runtime dependencies (no compilers, no -dev headers)
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
@@ -168,6 +165,27 @@ ARG DOCKER_COMPOSE_WAIT_PLATFORM_SUFFIX=""
 ADD https://github.com/ufoscout/docker-compose-wait/releases/download/$DOCKER_COMPOSE_WAIT_VERSION/wait${DOCKER_COMPOSE_WAIT_PLATFORM_SUFFIX} /wait
 RUN chmod +x /wait
 
+ARG UID
+ARG GID
+
+# Create matching group and user
+RUN if getent group $GID > /dev/null; then \
+        existing_group=$(getent group $GID | cut -d: -f1); \
+        if [ "$existing_group" != "georiva_docker_group" ]; then \
+            groupmod -n georiva_docker_group "$existing_group"; \
+        fi; \
+    else \
+        groupadd -g $GID georiva_docker_group; \
+    fi && \
+    useradd --shell /bin/bash -u $UID -g $GID -o -c "" -m georiva -l || exit 0
+
+# /var/tmp/georiva is scratch space. /georiva/site-plugins is the mount point of
+# the georiva-plugins volume, owned by the app user so a fresh named volume
+# inherits it and the one-shot installer can write to it. /georiva/app is where
+# prod copies the source and dev bind-mounts it.
+RUN mkdir -p /var/tmp/georiva /georiva/site-plugins /georiva/app \
+    && chown $UID:$GID /var/tmp/georiva /georiva/site-plugins /georiva/app
+
 ENV PATH="/georiva/venv/bin:$PATH" \
     PYTHONUNBUFFERED=1
 
@@ -182,15 +200,31 @@ ARG GID
 
 USER $UID:$GID
 
-# Copy the fully built venv, app code, and plugin scripts from the builder
-COPY --from=builder --chown=$UID:$GID /georiva/venv /georiva/venv
-COPY --from=builder --chown=$UID:$GID /georiva/app /georiva/app
-COPY --from=builder --chown=$UID:$GID /georiva/plugins /georiva/plugins
-COPY --from=builder --chown=$UID:$GID /georiva/constraints.txt /georiva/constraints.txt
-
-WORKDIR /georiva/app/src/georiva
+# The venv with core's deps and plugins, and the plugin scripts. These change
+# only with uv.lock or plugins.toml.
+COPY --from=deps --chown=$UID:$GID /georiva/venv /georiva/venv
+COPY --from=deps --chown=$UID:$GID /georiva/plugins /georiva/plugins
+COPY --from=deps --chown=$UID:$GID /georiva/constraints.txt /georiva/constraints.txt
 
 COPY --chown=$UID:$GID ./docker-entrypoint.sh /georiva/docker-entrypoint.sh
+
+# Core itself, installed non-editable on top of the deps already in the venv.
+# This layer holds only what the install adds (the package, its dist-info and
+# the `georiva` script). Bytecode is compiled for core alone: compiling the
+# whole site-packages, as UV_COMPILE_BYTECODE does, would rewrite files the
+# layer below already holds.
+COPY --chown=$UID:$GID ./georiva /georiva/app
+WORKDIR /georiva/app
+RUN --mount=type=bind,from=uv,source=/uv,target=/usr/local/bin/uv \
+    --mount=type=cache,mode=777,target=/tmp/georiva_uv_cache,uid=$UID,gid=$GID \
+    UV_CACHE_DIR=/tmp/georiva_uv_cache \
+    UV_PROJECT_ENVIRONMENT=/georiva/venv \
+    UV_LINK_MODE=copy \
+    UV_PYTHON_DOWNLOADS=0 \
+    uv sync --frozen --no-dev --inexact --no-editable \
+    && python -m compileall -q "$(python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')/georiva"
+
+WORKDIR /georiva/app/src/georiva
 
 ENV DJANGO_SETTINGS_MODULE='georiva.config.settings.production'
 
@@ -201,7 +235,8 @@ CMD ["gunicorn-wsgi"]
 # =============================================================================
 # Development target
 # Expects source code to be bind-mounted at /georiva/app.
-# Includes dev tools and auto-reload support.
+# Includes dev tools and auto-reload support. Built from `deps` alone, so
+# editing the source never rebuilds it.
 # =============================================================================
 FROM runtime-base AS dev
 
@@ -210,9 +245,9 @@ ARG GID
 
 USER $UID:$GID
 
-COPY --from=builder --chown=$UID:$GID /georiva/venv /georiva/venv
-COPY --from=builder --chown=$UID:$GID /georiva/plugins /georiva/plugins
-COPY --from=builder --chown=$UID:$GID /georiva/constraints.txt /georiva/constraints.txt
+COPY --from=deps --chown=$UID:$GID /georiva/venv /georiva/venv
+COPY --from=deps --chown=$UID:$GID /georiva/plugins /georiva/plugins
+COPY --from=deps --chown=$UID:$GID /georiva/constraints.txt /georiva/constraints.txt
 
 # Tools only this image needs. `watchfiles` drives the auto-reloaders; `lxml`
 # is what the XSD-validating tests need to run rather than skip — the WMTS
@@ -223,7 +258,14 @@ COPY --from=builder --chown=$UID:$GID /georiva/constraints.txt /georiva/constrai
 # carry test-only packages.
 ENV PIP_CACHE_DIR=/tmp/georiva_pip_cache
 RUN --mount=type=cache,mode=777,target=$PIP_CACHE_DIR,uid=$UID,gid=$GID \
-    /georiva/venv/bin/pip install --no-cache-dir watchfiles lxml
+    /georiva/venv/bin/pip install watchfiles lxml
+
+# Core is not installed here — the bind-mounted source is on PYTHONPATH. This
+# stands in for the `georiva` console script prod gets from [project.scripts].
+COPY --chown=$UID:$GID --chmod=0755 <<'EOF' /georiva/venv/bin/georiva
+#!/bin/sh
+exec /georiva/venv/bin/python /georiva/app/src/georiva/manage.py "$@"
+EOF
 
 # Source is bind-mounted — add it to PYTHONPATH directly
 ENV PYTHONPATH="/georiva/app/src:$PYTHONPATH"
