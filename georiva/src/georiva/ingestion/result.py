@@ -48,6 +48,10 @@ class IngestionResult:
     # Which write of the file was read (Bucket.version_of), None when nothing was stored
     read_version: str | None = None
 
+    # Turned away rather than broken: retrying the same file with the same feed
+    # settings cannot succeed (ADR 0056). Recorded as ``refused``, never retried by the Sweep.
+    refused: bool = False
+
     def add_error(self, msg: str):
         self.errors.append(msg)
         logger.error(msg)

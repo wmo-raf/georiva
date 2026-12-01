@@ -99,6 +99,20 @@ def _delivered_since_ingested(log) -> bool:
     return Delivery.accepted_since(log.file_path, log.completed_at)
 
 
+def _delivered_since_refused(log) -> bool:
+    """True when a delivery to ``log``'s key was accepted after its last attempt was refused (ADR 0056).
+
+    A refused file has its retries used up, so the Sweep leaves it; a sender's new
+    write to the key is a corrected file, and is ingested.
+    """
+    from georiva.ingestion.models import Delivery
+
+    if log.bucket != BucketType.INCOMING:
+        return False
+    refused_at = log.refused_at()
+    return refused_at is not None and Delivery.accepted_since(log.file_path, refused_at)
+
+
 def _waiting_person_delivery(key: str):
     """The Delivery GeoRiva itself recorded for a file it just wrote: a person's upload, or a Retry.
 
@@ -357,6 +371,10 @@ def _handle_event(ev: dict):
                     logger.info("Written again since it was ingested, re-ingesting: %s", key)
                 else:
                     return
+                FileIngestion.reset_for_reingest(origin_bucket, key)
+            elif _delivered_since_refused(log):
+                # A refusal is the Sweep's to leave alone, not a sender's resend (ADR 0056).
+                logger.info("Sent again since it was refused, ingesting the new write: %s", key)
                 FileIngestion.reset_for_reingest(origin_bucket, key)
 
         process_incoming_file.delay(

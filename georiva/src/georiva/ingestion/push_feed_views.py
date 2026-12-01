@@ -210,8 +210,18 @@ class PushFeedEditForm(forms.ModelForm):
 
     class Meta:
         model = PushFeed
-        fields = ["name", "is_forecast", "retain_past_forecasts", "valid_time_format", "files_per_run"]
-        labels = {"is_forecast": gettext_lazy("Forecast data")}
+        fields = [
+            "name",
+            "is_forecast",
+            "retain_past_forecasts",
+            "valid_time_format",
+            "reference_time_source",
+            "files_per_run",
+        ]
+        labels = {
+            "is_forecast": gettext_lazy("Forecast data"),
+            "reference_time_source": gettext_lazy("Run time from"),
+        }
         help_texts = {
             "is_forecast": gettext_lazy("A model run with a reference time. Applies to every collection of this feed.")
         }

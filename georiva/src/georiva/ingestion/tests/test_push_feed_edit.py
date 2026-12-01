@@ -116,6 +116,24 @@ class PushFeedEditTests(PushFeedEditBase):
         self.assertEqual((self.feed.name, self.feed.files_per_run), ("Renamed", 3))
         self.assertEqual(self.feed.expected_interval.total_seconds(), 6 * 3600)
 
+    def test_where_the_run_time_is_stated_is_saved(self):
+        response = self._post([self._row()], reference_time_source="filename:*_YYYYMMDDTHHZ.nc")
+        self.assertEqual(response.status_code, 302)
+        self.feed.refresh_from_db()
+        self.assertEqual(self.feed.reference_time_source, "filename:*_YYYYMMDDTHHZ.nc")
+
+    def test_left_empty_it_is_auto(self):
+        self._post([self._row()], reference_time_source="")
+        self.feed.refresh_from_db()
+        self.assertEqual(self.feed.reference_time_source, "auto")
+
+    def test_a_source_it_cannot_read_is_refused(self):
+        response = self._post([self._row()], reference_time_source="global:init")
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "is not a run time source")
+        self.feed.refresh_from_db()
+        self.assertEqual(self.feed.reference_time_source, "auto")
+
     def test_the_output_unit_and_range_are_saved(self):
         response = self._post([self._row(unit_id=self.celsius.pk, value_min=-23, value_max=47, long_name="Temp")])
         self.assertEqual(response.status_code, 302)

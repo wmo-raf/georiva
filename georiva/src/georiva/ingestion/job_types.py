@@ -142,11 +142,16 @@ class FileIngestionJobType(JobType):
             )
         else:
             error_msg = "; ".join(result.errors) if result else "No result returned"
-            FileIngestion.mark_failed(
-                bucket=job.bucket,
-                file_path=job.file_path,
-                error=error_msg,
-            )
+            if result and result.refused:
+                FileIngestion.mark_refused(
+                    bucket=job.bucket, file_path=job.file_path, error=error_msg, read_version=result.read_version
+                )
+            else:
+                FileIngestion.mark_failed(
+                    bucket=job.bucket,
+                    file_path=job.file_path,
+                    error=error_msg,
+                )
             raise RuntimeError(error_msg)
 
     def on_error(self, job: FileIngestionJob, exc: Exception) -> None:

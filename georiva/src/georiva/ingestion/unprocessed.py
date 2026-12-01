@@ -9,10 +9,11 @@ prefix. Classifies every conforming file in the incoming/sources buckets:
 - ``pending``   — registered but never processed (a lost dispatch)
 - ``reingest``  — completed-but-dead data or an operator-forced re-ingest
 - ``rewritten`` — an ``incoming`` key written again after it was ingested,
-  whose notification was lost (#549)
+  or refused (ADR 0056), whose notification was lost (#549)
 
 In-flight (processing) and failed records are not the scan's business —
-failures are the Sweep's bounded-retry phase.
+failures are the Sweep's bounded-retry phase. A refused record is, once its
+key holds a write the refusal never read.
 """
 
 from __future__ import annotations
@@ -107,16 +108,19 @@ def reingest_records(records) -> int:
 
 
 def _rewritten_since_ingested(bucket, record) -> bool:
-    """True when ``incoming`` holds a write of a completed key that its ingestion never read (#549).
+    """True when ``incoming`` holds a write of a completed or refused key that its ingestion never read (#549).
 
     A completed ingestion deletes the write it read, so another one stored there is a
     sender's later write whose notification was lost. A partial ingest keeps the write it
     read on purpose, and an ingestion that recorded no write cannot tell the two apart:
-    neither is one. ``sources`` is not a sender's bucket and keeps its own rules.
+    neither is one. A refused file stays in place, so the same comparison finds a corrected
+    file sent over it (ADR 0056). ``sources`` is not a sender's bucket and keeps its own rules.
     """
     from georiva.ingestion.models import FileIngestion
 
-    if record.bucket != BucketType.INCOMING or record.status != FileIngestion.Status.COMPLETED:
+    if record.bucket != BucketType.INCOMING:
+        return False
+    if record.status != FileIngestion.Status.COMPLETED and record.refused_at() is None:
         return False
     if not record.read_version:
         return False
