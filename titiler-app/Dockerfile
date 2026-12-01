@@ -2,9 +2,12 @@
 FROM ghcr.io/osgeo/gdal:ubuntu-small-3.12.1
 
 # install dependencies. Above the UID/GID args, so builds for different users
-# share this layer.
+# share this layer. docker-clean is removed so the apt cache mount keeps the
+# downloaded .debs (see the main Dockerfile).
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
+    rm -f /etc/apt/apt.conf.d/docker-clean && \
+    echo 'Binary::apt::APT::Keep-Downloaded-Packages "true";' > /etc/apt/apt.conf.d/keep-cache && \
     apt-get update && apt-get install -y --fix-missing \
     build-essential \
     lsb-release \

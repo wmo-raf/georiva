@@ -21,9 +21,14 @@ FROM ghcr.io/astral-sh/uv:0.11.25 AS uv
 FROM ghcr.io/osgeo/gdal:ubuntu-small-3.12.1 AS deps
 
 # Install build-time dependencies. Above the UID/GID args, so builds for
-# different users share this layer.
+# different users share this layer. The base image's docker-clean deletes every
+# downloaded .deb after an install, which would leave the apt cache mount
+# holding lists only; with it gone, a rebuild of this layer downloads nothing
+# it already has. The .debs stay in the cache mount, never in a layer.
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
+    rm -f /etc/apt/apt.conf.d/docker-clean && \
+    echo 'Binary::apt::APT::Keep-Downloaded-Packages "true";' > /etc/apt/apt.conf.d/keep-cache && \
     rm -f /etc/apt/sources.list.d/apache-arrow* && \
     apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
@@ -141,6 +146,8 @@ ENV POSTGRES_VERSION=18 \
 # Install runtime dependencies (no compilers, no -dev headers)
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
+    rm -f /etc/apt/apt.conf.d/docker-clean && \
+    echo 'Binary::apt::APT::Keep-Downloaded-Packages "true";' > /etc/apt/apt.conf.d/keep-cache && \
     rm -f /etc/apt/sources.list.d/apache-arrow* && \
     apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
