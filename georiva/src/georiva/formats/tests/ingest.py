@@ -30,6 +30,7 @@ def ingest_file(path: Path, plugin, variable_name: str):
         patch("georiva.ingestion.service.storage"),
         patch("georiva.ingestion.service.resolve_org_catalog", return_value=(catalog, None)),
         patch("georiva.ingestion.service.FileIngestion"),
+        patch("georiva.ingestion.service.PushFeed.forecast_feed_of", return_value=None),
         patch.object(IngestionService, "_resolve_collections", return_value=[collection]),
         patch.object(IngestionService, "_get_first_variable_name", return_value=variable_name),
     ):

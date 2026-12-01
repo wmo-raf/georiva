@@ -18,6 +18,7 @@ from django.test import TestCase
 
 from georiva.core.models import Catalog, Collection, Unit, Variable
 from georiva.core.storage import BucketType
+from georiva.core.storage.filename import parse_filename
 from georiva.formats.testing import RUN, wrf_like
 from georiva.ingestion.consumer import _handle_event
 from georiva.ingestion.job_types import FileIngestionJobType
@@ -78,7 +79,10 @@ class ForecastPushFixture(TestCase):
         """Register the file, as the consumer does, and run its job. Returns its row."""
         local = wrf_like(Path(self._tmp.name) / "local.nc", **file_kwargs)
         key = self.key(name)
-        FileIngestion.register(bucket=BucketType.INCOMING, file_path=key)
+        # As the consumer and the Sweep do: with the GR-- prefix's run time, if any.
+        FileIngestion.register(
+            bucket=BucketType.INCOMING, file_path=key, reference_time=parse_filename(name)["reference_time"]
+        )
         job = FileIngestionJob.objects.create(
             user=None,
             content_type=ContentType.objects.get_for_model(FileIngestionJob, for_concrete_model=False),
@@ -170,7 +174,7 @@ class TheRunTimeIsReadFromTheFileTests(ForecastPushFixture):
 class AForecastFileStatingNoRunIsRefusedTests(ForecastPushFixture):
     def assert_refused(self, log, *phrases):
         self.assertEqual(log.status, FileIngestion.Status.FAILED)
-        finished = FileIngestionFinished.objects.filter(file_ingestion_id=log.pk).latest("pk")
+        finished = FileIngestionFinished.objects.filter(file_ingestion_id=log.pk).latest("occurred_at")
         self.assertEqual(finished.outcome, FileIngestionFinished.Outcome.REFUSED)
         for phrase in phrases:
             self.assertIn(phrase, log.error)
