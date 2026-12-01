@@ -199,8 +199,6 @@ COPY --from=deps --chown=$UID:$GID /georiva/venv /georiva/venv
 COPY --from=deps --chown=$UID:$GID /georiva/plugins /georiva/plugins
 COPY --from=deps --chown=$UID:$GID /georiva/constraints.txt /georiva/constraints.txt
 
-COPY --chown=$UID:$GID ./docker-entrypoint.sh /georiva/docker-entrypoint.sh
-
 # Core itself, installed non-editable on top of the deps already in the venv.
 # This layer holds only what the install adds (the package, its dist-info and
 # the `georiva` script). Bytecode is compiled for core alone: compiling the
@@ -216,6 +214,9 @@ RUN --mount=type=bind,from=uv,source=/uv,target=/usr/local/bin/uv \
     UV_PYTHON_DOWNLOADS=0 \
     uv sync --frozen --no-dev --inexact --no-editable \
     && python -m compileall -q "$(python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')/georiva"
+
+# After core, so an entrypoint edit re-copies one small file and nothing else.
+COPY --chown=$UID:$GID ./docker-entrypoint.sh /georiva/docker-entrypoint.sh
 
 WORKDIR /georiva/app/src/georiva
 
