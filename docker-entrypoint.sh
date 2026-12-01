@@ -29,6 +29,33 @@ GEORIVA_LOG_LEVEL=${GEORIVA_LOG_LEVEL:-INFO}
 
 GEORIVA_PORT="${GEORIVA_PORT:-8000}"
 
+# Wait until every host:port in WAIT_HOSTS (comma-separated) accepts a TCP
+# connection, for at most WAIT_TIMEOUT seconds in all (default 30), then exit
+# non-zero so the restart policy tries again. compose's depends_on orders only
+# `docker compose up`; after a host reboot Docker starts every container at
+# once, and this is what still holds a worker back until the app has migrated
+# and opened its port. No WAIT_HOSTS, no wait.
+wait_for_hosts() {
+    [[ -z "${WAIT_HOSTS:-}" ]] && return 0
+    local timeout="${WAIT_TIMEOUT:-30}" hostport host port hosts
+    local deadline=$((SECONDS + timeout))
+    IFS=',' read -ra hosts <<< "$WAIT_HOSTS"
+    for hostport in "${hosts[@]}"; do
+        hostport="${hostport//[[:space:]]/}"
+        [[ -z "$hostport" ]] && continue
+        host="${hostport%:*}"
+        port="${hostport##*:}"
+        echo "Waiting for ${host}:${port}"
+        until timeout 5 bash -c 'exec 3<>"/dev/tcp/$1/$2"' _ "$host" "$port" 2>/dev/null; do
+            if (( SECONDS >= deadline )); then
+                echo "Timed out after ${timeout}s waiting for ${host}:${port}" >&2
+                exit 1
+            fi
+            sleep 1
+        done
+    done
+}
+
 show_help() {
     echo """
 The available GeoRiva related commands and services are shown below:
@@ -197,8 +224,7 @@ fi
 
 source /georiva/venv/bin/activate
 
-# wait for required services to be available, using docker-compose-wait
-/wait
+wait_for_hosts
 
 source /georiva/plugins/utils.sh
 

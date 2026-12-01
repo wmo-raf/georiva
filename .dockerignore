@@ -205,3 +205,6 @@ data/
 .git
 /dev-plugins
 /docs
+# Test suites never run from the image: CI and `just test` run them from the
+# bind-mounted source. Keeping them out means editing a test rebuilds nothing.
+georiva/src/**/tests
