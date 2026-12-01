@@ -36,6 +36,8 @@ import xarray as xr
 
 from georiva.utils.path import PathLike
 
+from .reference_time import SourceKind
+
 
 class UnsupportedGridError(ValueError):
     """The file's grid cannot be placed as bounds plus one resolution per axis.
@@ -144,6 +146,31 @@ class BaseFormatPlugin(ABC):
         proposal: the push feed wizard ticks "Forecast data?" on it (#851).
         A format with no time of its own says nothing."""
         return ""
+
+    #: The ``SourceKind``s this format can read besides ``auto`` and ``filename``
+    #: (which every format accepts): ``ATTRIBUTE``, ``VARIABLE``.
+    reference_time_hints: tuple[SourceKind, ...] = ()
+
+    #: Where ``auto`` looks for a run time, in an operator's words; empty when it
+    #: looks nowhere. Named in the message refusing a file whose run time was not found.
+    reference_time_auto_checks: str = ""
+
+    def get_reference_time(self, file_path: PathLike, hint=None) -> datetime | None:
+        """The model run time the file states, as one UTC datetime, or None.
+
+        ``hint`` is a ``ReferenceTimeSource`` of a kind in ``reference_time_hints``,
+        or None (or ``auto``) to look where this format usually says it. Raises
+        ``AmbiguousReferenceTime`` when the file holds more than one distinct run
+        time. A format with no time of its own says nothing.
+        """
+        return None
+
+    def _reference_time_kind(self, hint) -> SourceKind | None:
+        """What a hint asks this format to read: ``AUTO`` for no hint, and None for
+        a kind it cannot read — never a fallback to ``auto`` (ADR 0056)."""
+        if hint is None or hint.is_auto:
+            return SourceKind.AUTO
+        return hint.kind if hint.kind in self.reference_time_hints else None
 
     @abstractmethod
     @contextmanager

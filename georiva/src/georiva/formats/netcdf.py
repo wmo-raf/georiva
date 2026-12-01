@@ -36,6 +36,7 @@ from georiva.utils.path import PathLike
 
 from .base import BaseFormatPlugin, ExtractedVariable, UnsupportedGridError, VariableInfo
 from .grid import REPROJECT_ADVICE, recentre_longitudes, require_even_spacing
+from .reference_time import SourceKind, one_run_time, parse_stamp
 
 logger = logging.getLogger(__name__)
 
@@ -137,6 +138,61 @@ class NetCDFFormatPlugin(BaseFormatPlugin):
         if found is None:
             return ""
         return _("It has a “%(axis)s” axis, which forecasts carry.") % {"axis": found}
+
+    # ------------------------------------------------------------------
+    # Reference time (the model run)
+    # ------------------------------------------------------------------
+
+    reference_time_hints = (SourceKind.ATTRIBUTE, SourceKind.VARIABLE)
+    reference_time_auto_checks = (
+        "a variable whose standard_name is forecast_reference_time, a variable named forecast_reference_time, "
+        "the global attribute forecast_reference_time, and the WRF attributes SIMULATION_START_DATE and START_DATE"
+    )
+
+    #: Global attributes WRF writes its run's start into, in order.
+    _WRF_START_ATTRIBUTES = ("SIMULATION_START_DATE", "START_DATE")
+
+    def get_reference_time(self, file_path: PathLike, hint=None) -> datetime | None:
+        """The run time the file states. ``auto`` never reads ``time:units``:
+        its "hours since …" is usually an epoch, not the run."""
+        kind = self._reference_time_kind(hint)
+        if kind is None:
+            return None
+        with self._open(Path(file_path)) as ds:
+            if kind == SourceKind.ATTRIBUTE:
+                return self._run_time_attribute(ds, hint.name)
+            if kind == SourceKind.VARIABLE:
+                return self._run_time_variable(ds, hint.name)
+            return self._run_time_auto(ds)
+
+    def _run_time_auto(self, ds: xr.Dataset) -> datetime | None:
+        by_standard_name = [
+            name for name in ds.variables if ds[name].attrs.get("standard_name") == "forecast_reference_time"
+        ]
+        found = one_run_time(
+            (ds[name].values for name in by_standard_name), "The file's forecast_reference_time variables"
+        )
+        if found is not None:
+            return found
+        if "forecast_reference_time" in ds.variables:
+            found = self._run_time_variable(ds, "forecast_reference_time")
+            if found is not None:
+                return found
+        for name in ("forecast_reference_time", *self._WRF_START_ATTRIBUTES):
+            found = self._run_time_attribute(ds, name)
+            if found is not None:
+                return found
+        return None
+
+    @staticmethod
+    def _run_time_variable(ds: xr.Dataset, name: str) -> datetime | None:
+        if name not in ds.variables:
+            return None
+        return one_run_time([ds[name].values], f"The variable “{name}”")
+
+    @staticmethod
+    def _run_time_attribute(ds: xr.Dataset, name: str) -> datetime | None:
+        return parse_stamp(ds.attrs.get(name))
 
     @staticmethod
     def _ahead(ds: xr.Dataset, name) -> bool:

@@ -399,13 +399,14 @@ class FileIngestion(models.Model):
             logger.exception("RunIngestion bookkeeping failed for %s:%s", bucket, file_path)
 
     @classmethod
-    def mark_failed(cls, bucket: str, file_path: str, error: str, *, outcome=None, unattributed=False):
+    def mark_failed(cls, bucket: str, file_path: str, error: str, *, outcome=None, unattributed=False, **fields):
         """Mark a file as failed. Releases the lock for future retry.
 
         ``outcome`` is the event's ending: ``failed`` by default, ``refused`` for a
         file turned away rather than one that broke. ``unattributed`` records the
         event under no organisation at all — for a key whose organisation or
-        catalog cannot be trusted to exist, so it is nobody's to show.
+        catalog cannot be trusted to exist, so it is nobody's to show. ``fields``
+        are written in the same UPDATE.
         """
         outcome = outcome or FileIngestionFinished.Outcome.FAILED
         with ensure_context(actor="system:ingestion", organisation_id=organisation_id_for_key(file_path)):
@@ -420,9 +421,40 @@ class FileIngestion(models.Model):
                     locked_at=None,
                     locked_by="",
                     error=error[:2000],
+                    **fields,
                 )
                 if updated:
                     cls._record_finished(bucket, file_path, outcome)
+
+    @classmethod
+    def mark_refused(cls, bucket: str, file_path: str, error: str, *, read_version: str = ""):
+        """Refuse a file the pipeline read and turned away (ADR 0056).
+
+        Recorded as ``refused`` with its retries used up, in the same UPDATE, so the
+        Sweep never retries it: the same write under the same feed settings would be
+        refused again. The file stays where it is. A new write to its key ingests
+        again (the consumer, or the Sweep by ``read_version``); so does an
+        operator's Retry (``reset_for_reingest``). A run time an earlier write gave
+        the row is cleared: this write has none.
+        """
+        cls.mark_failed(
+            bucket,
+            file_path,
+            error,
+            outcome=FileIngestionFinished.Outcome.REFUSED,
+            retry_count=cls.MAX_RETRIES,
+            read_version=read_version or "",
+            reference_time=None,
+        )
+
+    def refused_at(self):
+        """When its last attempt was refused, or None when it was not (ADR 0056)."""
+        if self.status != self.Status.FAILED:
+            return None
+        last = FileIngestionFinished.objects.filter(file_ingestion=self).order_by("-occurred_at").first()
+        if last is None or last.outcome != FileIngestionFinished.Outcome.REFUSED:
+            return None
+        return last.occurred_at
 
     @classmethod
     def fail_if_held_by(cls, bucket: str, file_path: str, locked_by: str, error: str) -> bool:
@@ -1249,6 +1281,16 @@ class PushFeed(models.Model):
     name = models.CharField(max_length=255)
     is_forecast = models.BooleanField(default=False)
     valid_time_format = models.CharField(max_length=20, choices=ValidTimeFormat.choices)
+    reference_time_source = models.CharField(
+        max_length=255,
+        default="auto",
+        blank=True,
+        help_text=(
+            "Where a forecast's files state their model run time, when a file's name has no GR-- prefix: "
+            "auto, attribute:<name>, variable:<name>, or filename:<pattern> such as *_YYYYMMDDTHHZ.nc "
+            "(YYYY MM DD HH, mm for minutes, * for anything)."
+        ),
+    )
     files_per_run = models.PositiveIntegerField(
         default=1,
         validators=[MinValueValidator(1)],
@@ -1276,6 +1318,28 @@ class PushFeed(models.Model):
     def clean(self):
         super().clean()
         self.refuse_pull_fed_catalog()
+        self.check_reference_time_source()
+
+    def check_reference_time_source(self):
+        """The run time source must parse, and name a kind of place its format has (ADR 0056)."""
+        from georiva.formats.reference_time import ReferenceTimeSource, SourceKind
+        from georiva.formats.registry import format_registry
+
+        try:
+            source = ReferenceTimeSource.parse(self.reference_time_source)
+        except ValueError as e:
+            raise ValidationError({"reference_time_source": str(e)}) from e
+        self.reference_time_source = str(source)
+        if source.is_auto or source.kind == SourceKind.FILENAME or not self.catalog_id:
+            return
+        plugin = format_registry.get(self.catalog.file_format)
+        if plugin is not None and source.kind not in plugin.reference_time_hints:
+            raise ValidationError(
+                {
+                    "reference_time_source": _("A %(format)s file has no %(kind)s to read a run time from.")
+                    % {"format": plugin.display_name, "kind": source.kind}
+                }
+            )
 
     def refuse_pull_fed_catalog(self):
         """A catalog has one route in (ADR 0034): not a push feed beside a pull feed."""
@@ -1378,6 +1442,12 @@ class PushFeed(models.Model):
     def with_last_delivery(cls, queryset):
         """Annotate ``last_accepted`` so a list reads each feed's last delivery in one query."""
         return queryset.annotate(last_accepted=Max("deliveries__accepted_at", filter=Q(deliveries__status="accepted")))
+
+    @classmethod
+    def forecast_feed_of(cls, catalog) -> "PushFeed | None":
+        """The catalog's push feed when it is a forecast: the only feed whose files'
+        run time is read from the files themselves (ADR 0056)."""
+        return cls.objects.filter(catalog=catalog, is_forecast=True).first()
 
     def strptime_pattern(self) -> str | None:
         """Return the Python strptime pattern, or None for content-based formats."""

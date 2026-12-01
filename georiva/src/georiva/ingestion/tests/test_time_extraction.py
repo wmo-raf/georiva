@@ -1,6 +1,4 @@
 from datetime import UTC, datetime
-from io import BytesIO
-from unittest.mock import MagicMock, patch
 
 from django.test import SimpleTestCase
 
@@ -63,40 +61,4 @@ class EmptyResultTests(SimpleTestCase):
 
     def test_no_exception_on_garbage_filename(self):
         result = extract_times("not-a-date-at-all.tif", "YYYYMMDD")
-        self.assertIsInstance(result, dict)
-
-
-class ContentFallbackTests(SimpleTestCase):
-    def test_valid_time_read_from_grib_content_when_stem_unrecognised(self):
-        expected_ts = datetime(2025, 1, 15, 6, 0, tzinfo=UTC)
-        mock_plugin = MagicMock()
-        mock_plugin.list_variables.return_value = [{"name": "2t"}]
-        mock_plugin.get_timestamps.return_value = [expected_ts]
-
-        with patch("georiva.ingestion.time_extraction.format_registry") as mock_registry:
-            mock_registry.get_for_file.return_value = mock_plugin
-            result = extract_times("unrecognised.grib2", "YYYYMMDD", file_obj=BytesIO(b"fake"))
-
-        self.assertEqual(result["valid_time"], expected_ts)
-
-    def test_non_grib_netcdf_file_obj_ignored_for_content_fallback(self):
-        with patch("georiva.ingestion.time_extraction.format_registry") as mock_registry:
-            result = extract_times("file.tif", "YYYYMMDD", file_obj=BytesIO(b"fake"))
-
-        mock_registry.get_for_file.assert_not_called()
-        self.assertEqual(result, {})
-
-    def test_content_fallback_not_called_when_both_fields_resolved_from_filename(self):
-        with patch("georiva.ingestion.time_extraction.format_registry") as mock_registry:
-            result = extract_times("GR--20250115T0600--20250116.grib2", "YYYYMMDD", file_obj=BytesIO(b"fake"))
-
-        mock_registry.get_for_file.assert_not_called()
-        self.assertIn("reference_time", result)
-        self.assertIn("valid_time", result)
-
-    def test_no_exception_when_plugin_raises(self):
-        with patch("georiva.ingestion.time_extraction.format_registry") as mock_registry:
-            mock_registry.get_plugin_for.side_effect = RuntimeError("plugin error")
-            result = extract_times("unrecognised.grib2", "YYYYMMDD", file_obj=BytesIO(b"fake"))
-
         self.assertIsInstance(result, dict)

@@ -36,6 +36,7 @@ from georiva.utils.path import PathLike
 
 from .base import BaseFormatPlugin, VariableInfo
 from .grid import recentre_longitudes
+from .reference_time import SourceKind, one_run_time
 
 logger = logging.getLogger(__name__)
 
@@ -163,6 +164,21 @@ class GRIBFormatPlugin(BaseFormatPlugin):
         return _("Its fields are %(hours)s h ahead of their model run.") % {
             "hours": f"{ahead.total_seconds() / 3600:g}"
         }
+
+    reference_time_hints = (SourceKind.VARIABLE,)
+    reference_time_auto_checks = "the reference time of its GRIB messages (dataDate and dataTime)"
+
+    def get_reference_time(self, file_path: PathLike, hint=None) -> datetime | None:
+        """Every message's run time — cfgrib's ``time`` coordinate, or the
+        coordinate a ``variable:`` hint names — across the whole file."""
+        kind = self._reference_time_kind(hint)
+        if kind is None:
+            return None
+        coord = hint.name if kind == SourceKind.VARIABLE else "time"
+        return one_run_time(
+            (ds.coords[coord].values for ds in self._open_all(Path(file_path)) if coord in ds.coords),
+            f"The GRIB messages' “{coord}”",
+        )
 
     @contextmanager
     def open_variable(

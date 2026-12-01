@@ -19,7 +19,8 @@ from georiva.ingestion.handlers import (
     IngestionHandler,
     SourceFileManager,
 )
-from georiva.ingestion.models import FileIngestion
+from georiva.ingestion.models import FileIngestion, PushFeed
+from georiva.ingestion.reference_time import ReferenceTimeRefused, resolve_reference_time
 from georiva.ingestion.result import IngestionResult
 from georiva.ingestion.utils import ensure_utc
 
@@ -95,7 +96,9 @@ class IngestionService:
 
         The catalog and collection are resolved entirely from the file path.
         Reference time is extracted from the GR-- filename prefix if present,
-        or can be supplied explicitly (e.g. from a Celery task argument).
+        or can be supplied explicitly. Without either, a forecast push feed's
+        file is read for the run time it states, where the feed says it states
+        it; a file stating none is refused (``result.refused``, ADR 0056).
 
         Archive and cleanup behaviour is driven by the Catalog model:
             catalog.archive_source_files = True  →  copy to georiva-archive
@@ -207,6 +210,25 @@ class IngestionService:
                 sfm = self._source_file_manager
                 nothing_to_write = 0
                 with sfm.download_to_temp(origin, file_path) as local_path:
+                    if reference_time is None and (feed := PushFeed.forecast_feed_of(catalog)) is not None:
+                        try:
+                            reference_time = resolve_reference_time(
+                                filename=file_path,
+                                local_path=local_path,
+                                plugin=plugin,
+                                source=feed.reference_time_source,
+                            )
+                        except ReferenceTimeRefused as e:
+                            result.refused = True
+                            result.add_error(str(e))
+                            return result
+                        ctx.reference_time = reference_time
+                        # Before the run is recorded: run tracking reads the row (ADR 0026).
+                        if ingestion_log:
+                            FileIngestion.objects.filter(pk=ingestion_log.pk).update(reference_time=reference_time)
+                            ingestion_log.reference_time = reference_time
+                        self.logger.info("Run time %s read from the file: %s", reference_time.isoformat(), file_path)
+
                     for collection in collections:
                         first_variable_name = self._get_first_variable_name(collection)
                         if not first_variable_name:

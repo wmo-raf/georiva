@@ -2,6 +2,7 @@
 
 > Amends [ADR 0003](0003-acquisition-model-fetchrun-uploadsession.md) (`UploadedFile` gives way to `Delivery`) and
 > [ADR 0026](0026-a-model-run-is-a-first-class-ingestion-record.md) (a push feed closes a run as `declared_set`).
+> Amended by [ADR 0056](0056-a-forecast-push-states-its-run-or-is-refused.md) (where a forecast push's run time comes from).
 
 ## Status
 
