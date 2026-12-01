@@ -59,7 +59,7 @@ resolve_plugin_name(){
     resolved_plugin_name="${pkgs[0]}"
 }
 
-# The builder stage doesn't export DOCKER_USER (only runtime-base does), so
+# The deps stage doesn't export DOCKER_USER (only runtime-base does), so
 # default it to the user created in both stages.
 DOCKER_USER="${DOCKER_USER:-georiva}"
 
