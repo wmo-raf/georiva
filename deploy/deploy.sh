@@ -107,6 +107,23 @@ warn_missing_keys() {
     fi
 }
 
+# The database image the compose files here name, overrides included, or empty
+# if compose cannot read them.
+db_image() {
+    docker compose config --images georiva-db 2>/dev/null || true
+}
+
+# A different database image recreates the database container on it: a newer
+# Postgres or TimescaleDB going up, possibly an older one coming back on a
+# rollback. Only a warning — the pin changes on purpose, in a release.
+warn_db_image_change() {
+    local old="$1" new="$2"
+    [[ -n "$old" && -n "$new" && "$old" != "$new" ]] || return 0
+    warn "the database image changes: $old -> $new"
+    echo "  the database container is recreated on it. What to do after, and before a rollback" >&2
+    echo "  across it: README.md, \"Upgrading the database image\"" >&2
+}
+
 # The commit a version names, after fetching it.
 resolve_commit() {
     local version="$1"
@@ -277,9 +294,10 @@ main() {
     local commit
     commit="$(resolve_commit "$version")" || die "no such version: $version"
 
-    local old_commit old_tag
+    local old_commit old_tag old_db_image
     old_commit="$(git rev-parse HEAD)"
     old_tag="$(env_value GEORIVA_TAG)"
+    old_db_image="$(db_image)"
 
     info "checking out $version (${commit:0:12})"
     git -c advice.detachedHead=false checkout --quiet "$commit"
@@ -303,6 +321,8 @@ main() {
         restore
         die "$version's docker-compose.yml does not accept this .env: ${config_error}"
     fi
+
+    warn_db_image_change "$old_db_image" "$(db_image)"
 
     info "pulling images for $version"
     if ! docker compose pull; then

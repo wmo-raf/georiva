@@ -164,6 +164,29 @@ takes effect from the next run — a new subcommand is there as soon as the
 upgrade finishes, a change to how upgrades work applies to the upgrade after
 this one.
 
+## Upgrading the database image
+
+The database (`timescale/timescaledb-ha`) and Redis images are pinned to tags
+that never move, so a deploy changes them only when a release changes the pin.
+When it does, the release notes say so, `deploy.sh` warns
+`the database image changes: … -> …`, and the database container is recreated
+on the new image. Take the dump [above](#upgrade) first.
+
+A new image that ships a newer TimescaleDB or PostGIS keeps running the
+extension versions the database already has, because the image still carries
+the old libraries. To move to the new ones, update the extensions by hand,
+directly on `georiva-db` (not through PgBouncer), with
+`ALTER EXTENSION timescaledb UPDATE` as the first command of a fresh session:
+
+```bash
+docker compose exec georiva-db sh -c 'psql -X -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "ALTER EXTENSION timescaledb UPDATE;"'
+docker compose exec georiva-db sh -c 'psql -X -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT postgis_extensions_upgrade();"'
+docker compose exec georiva-db sh -c 'psql -X -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "\dx"'
+```
+
+**Extension updates are one-way.** Once updated, a database may not start on an
+older image that lacks the new libraries — see [Rollback](#rollback).
+
 ## Rollback
 
 The same command, with the version you came from:
@@ -179,6 +202,12 @@ the newer release migrated the database, the older code may not run against
 it. Restore the dump you took [before upgrading](#upgrade) before rolling back
 across a migration. Objects in MinIO are not
 touched by migrations; `docker/minio/` is backed up as plain files.
+
+**Database image pins roll back too.** If the older release pins an older
+database image, `deploy.sh` warns that the image changes, and the database is
+recreated on it. If you [updated the extensions](#upgrading-the-database-image)
+since, Postgres may refuse to start on the older image: deploy the newer
+release again, or restore the dump taken before the extension update.
 
 ## Overrides
 
