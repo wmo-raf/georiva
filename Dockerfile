@@ -254,7 +254,7 @@ COPY --from=deps --chown=$UID:$GID /georiva/constraints.txt /georiva/constraints
 # is what the XSD-validating tests need to run rather than skip — the WMTS
 # capabilities document is held to OGC's own schema, and a skipped schema test
 # reads exactly like a passing one. Installed here rather than declared as a
-# dependency group because the builder syncs `--no-dev` and prod copies that
+# dependency group because `deps` syncs `--no-dev` and prod copies that
 # same venv: a group would install nowhere, and the runtime image must not
 # carry test-only packages.
 ENV PIP_CACHE_DIR=/tmp/georiva_pip_cache
