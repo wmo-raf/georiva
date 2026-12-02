@@ -117,6 +117,20 @@ serves other tenants' data through the same resolver.
 - `georiva/api/urls.py` now has an ordering that is load-bearing rather than
   incidental. It is asserted by a test that resolves `/stac/` against core's real
   pattern table with a plugin declaring `stac/` appended.
+- **A plugin route answers to the same tenancy rule as core's, and core checks
+  only part of it** (#864, #870). Core's public-API sweep reads every plugin
+  route without a parameter on one organisation's host and fails if it names
+  another organisation. Core's fixtures have no plugin rows, though, so this
+  catches only a listing that leaks core's data, not one that leaks the
+  plugin's own. Core cannot drive a plugin's slug routes at all: the slug names
+  the plugin's own rows, which core's fixtures cannot make, and filling it with
+  a collection's slug failed the sweep's self-check on a route that was not
+  leaking. So a plugin with routes ships its own cross-organisation tests:
+  another organisation's row is neither served nor listed on this host, the
+  same row is served on its own, and a slug two organisations share serves each
+  its own. The plugin guide (`docs/plugins/installation.md`) gives the template.
+  Nothing in core enforces it. If plugins with slug routes become common, the
+  way back is a hook through which a plugin hands core's sweep its fixtures.
 - **ADR 0039 extends this to a plugin's *page* surface**, with the same
   discovery-only registration and the same "absent is not broken" import rule
   (now shared, as `plugins.import_plugin_module`). It differs where the surface

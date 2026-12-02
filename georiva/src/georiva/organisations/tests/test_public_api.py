@@ -33,7 +33,7 @@ from georiva.organisations.provisioning import provision_organisation
 
 from .factories import PASSWORD, add_member, make_user
 from .test_fail_closed import SHARED_SLUG, build_org_tree
-from .urlsweep import flatten_url_patterns
+from .urlsweep import api_routes
 
 #: A slug only Uganda uses. The colliding fixture proves the right row wins;
 #: this one proves a stranger's row is not found at all rather than served.
@@ -308,11 +308,11 @@ class PublicApiUrlSweepTests(TestCase):
     filled with a slug only Uganda owns, so any 200 is Kenya's host answering
     with Uganda's rows.
 
-    Core's routes only — its own and the apps it mounts, such as admin
-    boundaries — never a plugin's ``api_urls`` (ADR 0028). A plugin's slug
-    names whatever that plugin publishes, not a collection, so this fixture
-    cannot fill it, and the self-check below would fail on a route that is not
-    leaking (#864). A plugin proves its own routes' tenancy in its own tests.
+    The slug sweep drives core's routes only (its own and the apps it mounts,
+    such as admin boundaries), because this fixture cannot fill a plugin's slug.
+    The listing sweep needs no fill, so it reads a plugin's listings too. What
+    that leaves to the plugin's own tests is in ADR 0028's consequences (#864,
+    #870).
     """
 
     #: Routes the sweep cannot drive as data lookups. ``jobs`` is org-agnostic
@@ -343,24 +343,17 @@ class PublicApiUrlSweepTests(TestCase):
     #: ADR 0045) is that slug twice.
     _SWEEP_FILLS = {"slug": UGANDA_ONLY_SLUG, "edrid": f"{UGANDA_ONLY_SLUG}.{UGANDA_ONLY_SLUG}"}
 
-    def _core_api_routes(self):
-        """Every ``/api/`` route core registers and the sweep may drive.
-
-        A plugin's patterns are told apart by identity, not by route text, so a
-        plugin route that repeats a core one cannot hide core's from the sweep.
-        """
-        plugin_patterns = {id(pattern) for pattern, _ in flatten_url_patterns(plugin_api_urlpatterns())}
-        for pattern, prefix in flatten_url_patterns(get_resolver().url_patterns):
-            route = prefix + str(pattern.pattern)
-            if not route.startswith("api/") or route.startswith(self._SWEEP_EXEMPT_PREFIXES):
+    def _api_routes(self, *, plugins):
+        """Every ``/api/`` route the sweep may drive: core's, and the plugins' if ``plugins``."""
+        for route, from_plugin in api_routes(get_resolver().url_patterns, plugin_api_urlpatterns()):
+            if route.startswith(self._SWEEP_EXEMPT_PREFIXES) or (from_plugin and not plugins):
                 continue
-            if id(pattern) not in plugin_patterns:
-                yield route
+            yield route
 
     def _foreign_api_urls(self):
         """Every core ``/api/`` route whose parameters are all slugs, filled with Uganda's."""
         urls = []
-        for route in self._core_api_routes():
+        for route in self._api_routes(plugins=False):
             params = re.findall(r"<([a-z]+):(\w+)>", route)
             if not params or any(converter not in self._SWEEP_FILLS for converter, _ in params):
                 continue
@@ -383,9 +376,9 @@ class PublicApiUrlSweepTests(TestCase):
         self.assertGreater(checked, 4, "the sweep found too few API URLs to be meaningful")
 
     def test_no_public_api_listing_names_another_organisation(self):
-        """The half no pk or slug reaches: roots, listings and search."""
+        """The half no pk or slug reaches: roots, listings and search — a plugin's too."""
         checked = 0
-        for route in self._core_api_routes():
+        for route in self._api_routes(plugins=True):
             if re.search(r"<[^>]+>", route):
                 continue
             response = self.client.get("/" + route)
