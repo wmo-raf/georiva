@@ -28,6 +28,7 @@ from django.test import TestCase, override_settings
 from django.urls import get_resolver, reverse
 
 from georiva.core.models import Asset, Catalog, Collection, Item, Unit, Variable
+from georiva.core.plugins import api_urlpatterns as plugin_api_urlpatterns
 from georiva.organisations.provisioning import provision_organisation
 
 from .factories import PASSWORD, add_member, make_user
@@ -300,12 +301,18 @@ class CrossOrgPublicApiTests(TestCase):
 
 @override_settings(GEORIVA_BASE_DOMAIN="georiva.test", ALLOWED_HOSTS=["*"])
 class PublicApiUrlSweepTests(TestCase):
-    """Every registered public API URL, dialled for another organisation's data.
+    """Every public API URL core registers, dialled for another organisation's data.
 
     Generated rather than listed, for the same reason the admin sweep is: the
     endpoint that leaks is the one nobody remembered to test. Slug routes are
     filled with a slug only Uganda owns, so any 200 is Kenya's host answering
     with Uganda's rows.
+
+    Core's routes only — its own and the apps it mounts, such as admin
+    boundaries — never a plugin's ``api_urls`` (ADR 0028). A plugin's slug
+    names whatever that plugin publishes, not a collection, so this fixture
+    cannot fill it, and the self-check below would fail on a route that is not
+    leaking (#864). A plugin proves its own routes' tenancy in its own tests.
     """
 
     #: Routes the sweep cannot drive as data lookups. ``jobs`` is org-agnostic
@@ -336,13 +343,24 @@ class PublicApiUrlSweepTests(TestCase):
     #: ADR 0045) is that slug twice.
     _SWEEP_FILLS = {"slug": UGANDA_ONLY_SLUG, "edrid": f"{UGANDA_ONLY_SLUG}.{UGANDA_ONLY_SLUG}"}
 
-    def _foreign_api_urls(self):
-        """Every ``/api/`` route whose parameters are all slugs, filled with Uganda's."""
-        urls = []
+    def _core_api_routes(self):
+        """Every ``/api/`` route core registers and the sweep may drive.
+
+        A plugin's patterns are told apart by identity, not by route text, so a
+        plugin route that repeats a core one cannot hide core's from the sweep.
+        """
+        plugin_patterns = {id(pattern) for pattern, _ in flatten_url_patterns(plugin_api_urlpatterns())}
         for pattern, prefix in flatten_url_patterns(get_resolver().url_patterns):
             route = prefix + str(pattern.pattern)
             if not route.startswith("api/") or route.startswith(self._SWEEP_EXEMPT_PREFIXES):
                 continue
+            if id(pattern) not in plugin_patterns:
+                yield route
+
+    def _foreign_api_urls(self):
+        """Every core ``/api/`` route whose parameters are all slugs, filled with Uganda's."""
+        urls = []
+        for route in self._core_api_routes():
             params = re.findall(r"<([a-z]+):(\w+)>", route)
             if not params or any(converter not in self._SWEEP_FILLS for converter, _ in params):
                 continue
@@ -367,11 +385,8 @@ class PublicApiUrlSweepTests(TestCase):
     def test_no_public_api_listing_names_another_organisation(self):
         """The half no pk or slug reaches: roots, listings and search."""
         checked = 0
-        for pattern, prefix in flatten_url_patterns(get_resolver().url_patterns):
-            route = prefix + str(pattern.pattern)
-            if not route.startswith("api/") or re.search(r"<[^>]+>", route):
-                continue
-            if route.startswith(self._SWEEP_EXEMPT_PREFIXES):
+        for route in self._core_api_routes():
+            if re.search(r"<[^>]+>", route):
                 continue
             response = self.client.get("/" + route)
             if response.status_code != 200:
