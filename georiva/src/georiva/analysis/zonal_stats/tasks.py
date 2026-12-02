@@ -436,6 +436,11 @@ def sweep_missing_boundary_stats() -> None:
         logger.info("sweep_missing_boundary_stats: re-dispatched %d run(s)", dispatched)
 
 
+def redispatch_claim_key(asset_id: int | str) -> str:
+    """The cache key the sweep claims a re-dispatched asset under."""
+    return f"zonal-stats-redispatch:{asset_id}"
+
+
 def _claim_redispatch(asset_id: int) -> bool:
     """
     True if no sweep has re-dispatched this asset within ``MISSING_STATS_CLAIM``.
@@ -443,7 +448,7 @@ def _claim_redispatch(asset_id: int) -> bool:
     Without it, a deep ``georiva-bookkeeping`` backlog would receive the same
     asset every 5 minutes.
     """
-    return _try_claim(f"zonal-stats-redispatch:{asset_id}", MISSING_STATS_CLAIM)
+    return _try_claim(redispatch_claim_key(asset_id), MISSING_STATS_CLAIM)
 
 
 def _try_claim(key: str, period: timedelta) -> bool:
