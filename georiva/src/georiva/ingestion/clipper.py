@@ -5,6 +5,8 @@ from adminboundarymanager.models import AdminBoundary
 from rasterio.features import geometry_mask
 from rasterio.transform import from_bounds
 
+from georiva.geoprocessing.window import cells_under
+
 logger = logging.getLogger(__name__)
 
 
@@ -70,39 +72,24 @@ class BoundaryClipper:
             return None
 
         src_west, src_south, src_east, src_north = src_bounds
-        clip_west, clip_south, clip_east, clip_north = self.bbox
 
-        # Check intersection
-        if clip_east <= src_west or clip_west >= src_east or clip_north <= src_south or clip_south >= src_north:
+        # The cells the bbox covers, by the rule every read of an area uses
+        # (geoprocessing.window): a crop that keeps fewer cells than a read
+        # inside it expects moves that read's point list.
+        transform = from_bounds(*src_bounds, src_width, src_height)
+        x_off, y_off, win_width, win_height = cells_under(transform, src_width, src_height, self.bbox)
+        if win_width == 0 or win_height == 0:
             raise ValueError(f"Boundary bbox {self.bbox} does not intersect source bounds {src_bounds}")
 
-        # Compute intersection
-        int_west = max(src_west, clip_west)
-        int_south = max(src_south, clip_south)
-        int_east = min(src_east, clip_east)
-        int_north = min(src_north, clip_north)
-
-        # Pixel resolution
+        # The window's bounds on the source's own grid, cell edges counted from
+        # the source's origin with the source's cell size, so the stored COG's
+        # cell centres are the source's.
         res_x = (src_east - src_west) / src_width
         res_y = (src_north - src_south) / src_height
-
-        # Convert to pixel offsets (y is flipped in raster coordinates)
-        x_off = int((int_west - src_west) / res_x)
-        y_off = int((src_north - int_north) / res_y)
-        win_width = int(np.ceil((int_east - int_west) / res_x))
-        win_height = int(np.ceil((int_north - int_south) / res_y))
-
-        # Clamp to source dimensions
-        x_off = max(0, min(x_off, src_width - 1))
-        y_off = max(0, min(y_off, src_height - 1))
-        win_width = min(win_width, src_width - x_off)
-        win_height = min(win_height, src_height - y_off)
-
-        # Recompute exact bounds from pixel window
         exact_west = src_west + x_off * res_x
         exact_north = src_north - y_off * res_y
-        exact_east = exact_west + win_width * res_x
-        exact_south = exact_north - win_height * res_y
+        exact_east = src_west + (x_off + win_width) * res_x
+        exact_south = src_north - (y_off + win_height) * res_y
 
         self._logger.debug(f"Clip window: ({x_off}, {y_off}) {win_width}x{win_height} from {src_width}x{src_height}")
 
