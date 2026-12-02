@@ -252,15 +252,72 @@ separately.
 # src/georiva_my_plugin/api_urls.py
 from django.urls import path
 
-from .views import ThingView
+from .views import ThingListView, ThingView
 
 app_name = "georiva_my_plugin"
 
-urlpatterns = [path("things/", ThingView.as_view(), name="things")]
+urlpatterns = [
+    path("things/", ThingListView.as_view(), name="things"),
+    path("things/<slug:thing>/", ThingView.as_view(), name="thing"),
+]
 ```
 
 Core's own patterns are matched first, so a plugin declaring `stac/` gets a route that can never be
 reached. Between plugins the first match wins, in discovery order.
+
+**A plugin proves its own routes' tenancy.** `/api/` is one organisation's whole public service: the
+host names the organisation, and a route must never answer one host with another organisation's
+rows. Core checks only part of that for a plugin. Its public-API sweep reads every plugin route
+without a parameter (`things/` above) on one organisation's host and fails if another
+organisation's name appears. But core's test data has no rows of the plugin's, so this catches only
+a listing that leaks core's data. A slug route (`things/<slug:thing>/`) core cannot drive at all: the
+slug names the plugin's own rows, and only the plugin knows how to make them. So a plugin with
+routes ships tests like the ones below, one for each listing and slug route:
+
+- another organisation's row is not found on this host, and is not listed there;
+- the same row is served on its own organisation's host, which proves the first test is not passing
+  only because the route 404s everything;
+- where two organisations use the same slug, each host serves its own row. Slugs are unique only
+  within an organisation, so a lookup that ignores the host serves whichever row it finds first.
+
+```python
+# src/georiva_my_plugin/tests/test_api_tenancy.py
+from django.test import TestCase
+from django.urls import reverse
+
+from georiva.organisations.testing import make_organisation, org_host
+
+from ..models import Thing
+
+
+class ThingTenancyTests(TestCase):
+    def setUp(self):
+        self.kenya = make_organisation("kenya")
+        self.uganda = make_organisation("uganda")
+        Thing.objects.create(organisation=self.uganda, slug="uganda-only", name="Uganda's thing")
+
+    def get(self, host, *args):
+        name = "georiva_my_plugin:thing" if args else "georiva_my_plugin:things"
+        return self.client.get(reverse(name, args=args), HTTP_HOST=org_host(host))
+
+    def test_another_organisation_s_thing_is_not_found_on_this_host(self):
+        self.assertEqual(self.get("kenya", "uganda-only").status_code, 404)
+
+    def test_the_same_thing_is_served_on_its_own_organisation_s_host(self):
+        self.assertEqual(self.get("uganda", "uganda-only").status_code, 200)
+
+    def test_another_organisation_s_thing_is_not_listed_on_this_host(self):
+        self.assertNotContains(self.get("kenya"), "Uganda")
+
+    def test_a_shared_slug_serves_this_organisation_s_own_thing(self):
+        Thing.objects.create(organisation=self.kenya, slug="shared", name="Kenya's thing")
+        Thing.objects.create(organisation=self.uganda, slug="shared", name="Uganda's thing")
+        self.assertContains(self.get("kenya", "shared"), "Kenya's thing")
+        self.assertNotContains(self.get("kenya", "shared"), "Uganda")
+```
+
+The tests are anonymous, so a row that should be served must be one an anonymous caller may see:
+if your model has a visibility, make these rows public.
 
 **A page for a built bundle** (ADR 0039): ship the bundle in the package's `static/` folder, where
 `collectstatic` collects it, and publish a `web_app` module naming its entry document.
