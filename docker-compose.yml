@@ -82,7 +82,13 @@ x-backend-volumes: &backend-volumes
 
 services:
   georiva-db:
-    image: timescale/timescaledb-ha:pg18
+    # Pinned to a tag that never moves: `pg18` is re-pushed on every Timescale
+    # rebuild, so each deploy would download it and recreate the database on
+    # whatever it was that day. Bump by hand, deliberately, to the newest
+    # pg18.<minor>-ts<x.y.z>-r<build> tag on Docker Hub, in both compose files
+    # (dev and deploy/). A newer TimescaleDB or PostGIS needs a manual extension
+    # update afterwards: deploy/README.md#upgrading-the-database-image
+    image: timescale/timescaledb-ha:pg18.7-ts2.32.2-r632.1
     restart: unless-stopped
     command: postgres -c max_connections=${POSTGRES_MAX_CONNECTIONS:-200} -c shared_buffers=${POSTGRES_SHARED_BUFFERS:-1GB}
     environment:
@@ -128,7 +134,8 @@ services:
       - "5432"
 
   georiva-redis:
-    image: redis:alpine3.22
+    # Pinned to a version: `alpine3.22` moves with every Redis patch. Bump by hand.
+    image: redis:8.4.8-alpine3.22
     restart: unless-stopped
     healthcheck:
       test: [ "CMD", "redis-cli", "ping" ]
