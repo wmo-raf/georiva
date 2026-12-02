@@ -45,8 +45,11 @@ class SweepMissingBoundaryStatsTests(TestCase):
         cls.age(cls.asset, minutes=60)
 
     def setUp(self):
-        # The class shares one asset, and a claim outlives the test's transaction.
-        cache.delete(f"zonal-stats-redispatch:{self.asset.pk}")
+        # A claim outlives the test's transaction, and the run: the worker's Redis
+        # database is not emptied between runs, and a later run can hand a new
+        # asset the pk an earlier run claimed (#869). Clear every claim, not just
+        # the shared asset's.
+        cache.delete_pattern(tasks.redispatch_claim_key("*"))
 
     @staticmethod
     def age(asset, *, minutes):

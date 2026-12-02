@@ -283,7 +283,7 @@ class RecoveryAndTheSweepTests(DispatchRecorder, HarvestFeedMixin, TestCase):
         Asset.objects.filter(pk=asset.pk).update(created=timezone.now() - timedelta(hours=1))
 
         # The sweep's own claim, which may linger from an earlier run that had this pk.
-        sweep_claim = f"zonal-stats-redispatch:{asset.pk}"
+        sweep_claim = zonal_tasks.redispatch_claim_key(asset.pk)
         cache.delete(sweep_claim)
         self.addCleanup(cache.delete, sweep_claim)
         delay = zonal_tasks.compute_boundary_zonal_stats.delay
