@@ -21,7 +21,8 @@
 # docker-compose.override.yml, e.g. CDSAPI_KEY under the georiva services.
 # ─────────────────────────────────────────────────────────────────────────────
 
+# No tag below: georiva-source-cds has no release on the current plugin layout
+# yet, so it installs from its default branch. Add `tag = "..."` once one is cut.
 # [[plugins]]
 # name = "GeoRiva Copernicus Data Store Plugin"
 # git  = "https://github.com/wmo-raf/georiva-source-cds.git"
-# tag  = "1.0.0"

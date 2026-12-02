@@ -24,10 +24,11 @@
 # their latest release tags before editing.
 # ─────────────────────────────────────────────────────────────────────────────
 
+# No tag below: georiva-source-cds has no release on the current plugin layout
+# yet, so it installs from its default branch. Add `tag = "..."` once one is cut.
 # [[plugins]]
 # name = "GeoRiva Copernicus Data Store Plugin"
 # git  = "https://github.com/wmo-raf/georiva-source-cds.git"
-# tag  = "1.0.0"
 
 # ─────────────────────────────────────────────────────────────────────────────
 # LOCAL DEVELOPMENT — test a plugin from source against this GeoRiva stack
@@ -35,7 +36,8 @@
 # You do NOT need a plugins.toml entry for local dev. Copy
 # docker-compose.override.sample.yml to docker-compose.override.yml (it already
 # bind-mounts the whole dev-plugins/ folder: ./dev-plugins:/georiva/dev-plugins),
-# then clone your plugin repo(s) into dev-plugins/ and start with `make dev-up OV=1`:
+# then clone your plugin repo(s) into dev-plugins/ and start with `just up`
+# (it picks up docker-compose.override.yml when the file exists):
 #
 #      git clone https://github.com/wmo-raf/georiva-source-cds.git \
 #          dev-plugins/georiva-source-cds
