@@ -13,6 +13,7 @@ from django.db.models import Q, QuerySet
 
 from georiva.core.storage import BucketType, storage
 from georiva.core.storage.asset_location import AssetLocation, store_q
+from georiva.geoprocessing.window import cells_under
 
 from .store import Fetched, OpenStores, StoreSlice, store_slice
 from .units import Conversion, Conversions
@@ -28,9 +29,6 @@ SERIES_READ_WORKERS = 8
 AGGREGATIONS = ("mean", "sum", "min", "max", "std")
 
 WGS84 = "EPSG:4326"
-
-#: Below this, a bounding-box edge is on a cell edge rather than inside a cell.
-_EDGE = 1e-9
 
 
 class SessionClosed(RuntimeError):
@@ -352,18 +350,14 @@ def _in_crs_of(src, bbox: Sequence[float]) -> tuple[float, float, float, float]:
 
 
 def _window(src, bounds: Sequence[float]):
-    """The window of the cells under ``bounds`` (in the raster's CRS), clipped to the raster."""
+    """The window of the cells under ``bounds`` (in the raster's CRS), clipped to the raster.
+
+    By the rule ingestion crops with (``geoprocessing.window``), so a read inside
+    a catalog's boundary reads the same cells whether or not the catalog clips."""
     from rasterio.windows import Window
 
-    west, south, east, north = bounds
-    inverse = ~src.transform
-    corners = [inverse * corner for corner in ((west, south), (west, north), (east, south), (east, north))]
-    cols, rows = [c for c, _ in corners], [r for _, r in corners]
-    col0 = max(0, math.floor(min(cols) + _EDGE))
-    col1 = min(src.width, math.ceil(max(cols) - _EDGE))
-    row0 = max(0, math.floor(min(rows) + _EDGE))
-    row1 = min(src.height, math.ceil(max(rows) - _EDGE))
-    return Window(col0, row0, max(0, col1 - col0), max(0, row1 - row0))
+    col0, row0, cols, rows = cells_under(src.transform, src.width, src.height, bounds)
+    return Window(col0, row0, cols, rows)
 
 
 def _point(src, lon: float, lat: float, to: Conversion) -> float:
