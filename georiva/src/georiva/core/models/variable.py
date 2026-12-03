@@ -455,6 +455,14 @@ class Variable(TimeStampedModel, ClusterableModel, Orderable):
         else:
             errors.update(self._store_errors())
 
+        # A change of Download access must fit the assets bucket policy (ADR 0057 §6).
+        from georiva.downloads.bucket_policy import measure_change
+
+        try:
+            measure_change(self)
+        except ValidationError as e:
+            errors.update(e.error_dict)
+
         if errors:
             raise ValidationError(errors)
 
