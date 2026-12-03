@@ -19,6 +19,7 @@ from urllib.parse import urlencode
 from django.contrib import messages
 from django.contrib.auth import get_user_model
 from django.contrib.auth.forms import SetPasswordForm
+from django.core.exceptions import ValidationError
 from django.core.paginator import Paginator
 from django.db import transaction
 from django.db.models import Count, OuterRef, Subquery
@@ -273,9 +274,7 @@ def set_access(request):
     that stop working, the grants already in place).
     """
     if not is_org_admin(request):
-        # Answered here rather than raised: the admin turns a raised
-        # PermissionDenied into a redirect, which a script cannot tell from success.
-        return JsonResponse({"error": _("Only organisation admins can change download access.")}, status=403)
+        return _only_admins(_("Only organisation admins can change download access."))
     tree = DatasetTree.for_request(request)
     try:
         change = tree.propose(request.POST.getlist("nodes"), request.POST.get("setting", ""))
@@ -295,16 +294,21 @@ def set_access(request):
         )
         return JsonResponse({"confirm": html}, status=409)
 
-    changed = change.save()
+    try:
+        changed = change.save()
+    except ValidationError as refused:
+        # Measured in propose(); this is a concurrent change that grew the policy since.
+        return _invalid(" ".join(refused.messages))
     return JsonResponse({"changed": changed, "nodes": [node_json(tree, node) for node in change.nodes]})
 
 
-# -- Granting ------------------------------------------------------------------
-
-
 def _only_admins(message):
-    # Answered rather than raised, like :func:`set_access`.
+    # Answered here rather than raised: the admin turns a raised
+    # PermissionDenied into a redirect, which a script cannot tell from success.
     return JsonResponse({"error": message}, status=403)
+
+
+# -- Granting ------------------------------------------------------------------
 
 
 @require_POST
@@ -396,10 +400,6 @@ def _invalid(problem):
 # -- Data users tab ------------------------------------------------------------
 
 
-def _forbidden(message):
-    return HttpResponseForbidden(message)
-
-
 def _data_user_or_404(request, user_pk):
     """One of the people this organisation looks after; anyone else is not found here."""
     organisation = require_active_org(request)
@@ -423,7 +423,7 @@ def data_users(request):
 def data_user_add(request):
     require_org_member(request)
     if not is_org_admin(request):
-        return _forbidden(_("Only organisation admins can create data users."))
+        return HttpResponseForbidden(_("Only organisation admins can create data users."))
     organisation = require_active_org(request)
     form = DataUserForm(request.POST or None, organisation=organisation, created_by=request.user)
     if request.method == "POST" and form.is_valid():
@@ -460,7 +460,7 @@ def data_user_password(request, user_pk):
     person = _data_user_or_404(request, user_pk)
     organisation = require_active_org(request)
     if not is_org_admin(request) or not granting.may_reset_password(organisation, person):
-        return _forbidden(_("You cannot set this person's password."))
+        return HttpResponseForbidden(_("You cannot set this person's password."))
     form = SetPasswordForm(person, request.POST or None)
     if request.method == "POST" and form.is_valid():
         form.save()
@@ -495,7 +495,7 @@ def access_groups(request):
 def access_group_add(request):
     require_org_member(request)
     if not is_org_admin(request):
-        return _forbidden(_("Only organisation admins can create access groups."))
+        return HttpResponseForbidden(_("Only organisation admins can create access groups."))
     organisation = require_active_org(request)
     form = AccessGroupForm(request.POST or None, organisation=organisation, created_by=request.user)
     if request.method == "POST" and form.is_valid():
@@ -533,7 +533,7 @@ def access_group_edit(request, access_group_pk):
     require_org_member(request)
     group = _group_or_404(request, access_group_pk)
     if not is_org_admin(request):
-        return _forbidden(_("Only organisation admins can rename access groups."))
+        return HttpResponseForbidden(_("Only organisation admins can rename access groups."))
     form = AccessGroupForm(request.POST or None, instance=group)
     if request.method == "POST" and form.is_valid():
         form.save()
@@ -549,7 +549,7 @@ def access_group_delete(request, access_group_pk):
     require_org_member(request)
     group = _group_or_404(request, access_group_pk)
     if not is_org_admin(request):
-        return _forbidden(_("Only organisation admins can delete access groups."))
+        return HttpResponseForbidden(_("Only organisation admins can delete access groups."))
     if request.method == "POST":
         name = group.name
         group.delete()
@@ -574,7 +574,7 @@ def access_group_member_add(request, access_group_pk):
     require_org_member(request)
     group = _group_or_404(request, access_group_pk)
     if not is_org_admin(request):
-        return _forbidden(_("Only organisation admins can change access groups."))
+        return HttpResponseForbidden(_("Only organisation admins can change access groups."))
     if request.method != "POST":
         return redirect("data_access_group", group.pk)
 
@@ -617,7 +617,7 @@ def access_group_member_remove(request, access_group_pk, user_pk):
     require_org_member(request)
     group = _group_or_404(request, access_group_pk)
     if not is_org_admin(request):
-        return _forbidden(_("Only organisation admins can change access groups."))
+        return HttpResponseForbidden(_("Only organisation admins can change access groups."))
     membership = group.memberships.select_related("user").filter(user_id=user_pk).first()
     if membership is None:
         raise Http404("No such person in this group.")

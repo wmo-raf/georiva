@@ -59,9 +59,7 @@ class StacLinksTests(GateTestCase):
 
         body = self.stac_item(teaser)
 
-        self.assertEqual(
-            body["assets"]["teaser_cog"]["href"], f"http://kenya.georiva.test{download_gate_path(teaser)}"
-        )
+        self.assertEqual(body["assets"]["teaser_cog"]["href"], f"http://kenya.georiva.test{download_gate_path(teaser)}")
 
     def test_a_remote_asset_under_a_restricted_collection_keeps_its_upstream_href(self):
         remote = build_asset(self.restricted, "upstream")

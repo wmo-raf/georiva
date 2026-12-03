@@ -82,28 +82,35 @@ def restricted_prefixes(pending=None) -> list[str]:
     every variable :func:`~georiva.downloads.access.is_gated` names: the rule
     every link follows too, so no link points into a denied prefix.
 
-    ``pending`` is a catalog, collection or variable whose unsaved state counts
-    in place of its stored one, so a change can be measured before it is written.
-    The tree is loaded once and wired up in memory, so the pending node is the
-    one every prefix and every inheritance is read from.
+    ``pending`` is a catalog, collection or variable, or several, whose unsaved
+    state counts in place of the stored one, so a change can be measured before
+    it is written. The tree is loaded once and wired up in memory, so a pending
+    node is the one every prefix and every inheritance is read from.
     """
     from .access import effective_download_access, is_gated, vector_parts
 
-    catalogs = {c.pk: c for c in Catalog.objects.select_related("organisation").only("slug", "download_access", "organisation__slug")}
+    catalogs = {
+        c.pk: c
+        for c in Catalog.objects.select_related("organisation").only("slug", "download_access", "organisation__slug")
+    }
     collections = {c.pk: c for c in Collection.objects.only("catalog_id", "slug", "download_access", "harvested_by_id")}
     variables = {
-        v.pk: v
-        for v in Variable.objects.only("collection_id", "slug", "download_access", "transform_type", "sources")
+        v.pk: v for v in Variable.objects.only("collection_id", "slug", "download_access", "transform_type", "sources")
     }
 
-    # A copy, so wiring the tree up never rewires the caller's own instance.
-    pending = copy.copy(pending)
-    if isinstance(pending, Catalog) and pending.organisation_id is not None:
-        catalogs[pending.pk] = pending
-    elif isinstance(pending, Collection):
-        collections[pending.pk] = pending
-    elif isinstance(pending, Variable):
-        variables[pending.pk] = pending
+    if pending is None:
+        pending = []
+    elif isinstance(pending, Catalog | Collection | Variable):
+        pending = [pending]
+    for node in pending:
+        # A copy, so wiring the tree up never rewires the caller's own instance.
+        node = copy.copy(node)
+        if isinstance(node, Catalog) and node.organisation_id is not None:
+            catalogs[node.pk] = node
+        elif isinstance(node, Collection):
+            collections[node.pk] = node
+        elif isinstance(node, Variable):
+            variables[node.pk] = node
 
     for collection in list(collections.values()):
         if collection.catalog_id not in catalogs:
@@ -203,6 +210,16 @@ def _may_move_a_prefix(node, update_fields=None) -> bool:
         return True
     stored = type(node).objects.filter(pk=node.pk).values(*fields).first()
     return stored is None or any(stored[field] != getattr(node, field) for field in fields)
+
+
+def refuse_unless_they_fit(nodes) -> None:
+    """Raise ``ValidationError`` when saving ``nodes`` together, as they stand,
+    would push the policy past its ceiling.
+
+    Measured as one change, because each node may fit alone and not with the
+    others: what a change of several nodes asks before it saves any of them.
+    """
+    refuse_if_too_large(restricted_prefixes(), restricted_prefixes(nodes))
 
 
 def measure_change(node, update_fields=None) -> bool:
