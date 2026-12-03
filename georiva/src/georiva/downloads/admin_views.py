@@ -22,7 +22,7 @@ from django.contrib.auth.forms import SetPasswordForm
 from django.core.exceptions import ValidationError
 from django.core.paginator import Paginator
 from django.db import transaction
-from django.db.models import Count, OuterRef, Subquery
+from django.db.models import Count, OuterRef, Q, Subquery
 from django.db.models.functions import Coalesce
 from django.http import Http404, HttpResponseForbidden, JsonResponse
 from django.middleware.csrf import get_token
@@ -60,6 +60,7 @@ from .datasets import (
     kind_of,
     ref_of,
     shown,
+    with_grant_details,
 )
 from .forms import AccessGroupForm, DataUserForm, GrantForm
 from .models import RECENT_DAYS, AccessGroup, DownloadGrant, DownloadLog, recent_downloads
@@ -442,6 +443,18 @@ def _invalid(problem):
     return JsonResponse({"error": " ".join(problems), "errors": problem.errors}, status=400)
 
 
+#: Rows per page on every Data access list that grows without bound.
+PAGE_SIZE = 50
+
+
+def paginate(request, rows):
+    """One page of ``rows`` (``?page=``), and the request's other parameters to carry to the next."""
+    page = Paginator(rows, PAGE_SIZE).get_page(request.GET.get("page"))
+    query = request.GET.copy()
+    query.pop("page", None)
+    return page, query.urlencode()
+
+
 # -- Data users tab ------------------------------------------------------------
 
 
@@ -460,8 +473,25 @@ def data_users(request):
     context = tab_context(request, "users", _("Data users"))
     organisation = context["organisation"]
     people = granting.data_users(organisation)
-    live = DownloadGrant.objects.filter(organisation=organisation).live()
-    context["people"] = [{"user": person, "grants": live.granted_to(person).count()} for person in people]
+    search = request.GET.get("q", "").strip()
+    if search:
+        people = people.filter(
+            Q(email__icontains=search) | Q(first_name__icontains=search) | Q(last_name__icontains=search)
+        )
+    # Each person's live grants here, to them or through a group, in the same query.
+    live = (
+        DownloadGrant.objects.filter(organisation=organisation)
+        .live()
+        .filter(Q(user=OuterRef("pk")) | Q(group__memberships__user=OuterRef("pk"), group__organisation=organisation))
+        .values("organisation")
+        .annotate(n=Count("pk", distinct=True))
+        .values("n")
+    )
+    people = people.annotate(live_grants=Coalesce(Subquery(live), 0))
+    page, context["page_query"] = paginate(request, people)
+    context["page_obj"] = page
+    context["search"] = search
+    context["people"] = [{"user": person, "grants": person.live_grants} for person in page]
     return render(request, "downloads/data_access/data_users.html", context)
 
 
@@ -691,13 +721,14 @@ def access_group_delete(request, access_group_pk):
 def all_grants(request):
     require_org_member(request)
     context = tab_context(request, "grants", _("All grants"))
-    context["grants"] = shown(scope_rows(request, DownloadGrant.objects.all()))
+    grants = with_grant_details(scope_rows(request, DownloadGrant.objects.all())).order_by("-created_at", "-pk")
+    page, context["page_query"] = paginate(request, grants)
+    context["page_obj"] = page
+    context["grants"] = shown(page.object_list)
     return render(request, "downloads/data_access/all_grants.html", context)
 
 
 # -- Download log tab --------------------------------------------------------
-
-LOG_PAGE_SIZE = 50
 
 
 def _date_param(value: str) -> date | None:
@@ -747,14 +778,12 @@ def download_log(request):
     if end := _date_param(filters["to"]):
         rows = rows.on_or_before(end)
 
-    page = Paginator(rows, LOG_PAGE_SIZE).get_page(request.GET.get("page"))
-    query = request.GET.copy()
-    query.pop("page", None)
+    page, page_query = paginate(request, rows)
     context.update(
         {
             "rows": page.object_list,
             "page_obj": page,
-            "filter_query": query.urlencode(),
+            "page_query": page_query,
             "filters": filters,
             "collection_choices": collection_choices,
             "user_choices": user_choices,

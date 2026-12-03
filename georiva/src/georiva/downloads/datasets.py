@@ -91,10 +91,20 @@ class GrantShown:
         return self.grant.ends_at is not None and self.grant.ends_at <= timezone.now()
 
 
+def with_grant_details(grants):
+    """``grants`` with what a listing of them shows: grantee and node, in one query."""
+    return grants.select_related("user", "group", "catalog", "collection__catalog", "variable__collection__catalog")
+
+
 def shown(grants, *, at=None) -> list[GrantShown]:
-    """``grants`` ready to list, each marked inherited when set above ``at``."""
-    rows = grants.select_related("user", "group", "catalog", "collection__catalog", "variable__collection__catalog")
-    return [GrantShown(grant, inherited=at is not None and grant.node != at) for grant in rows]
+    """``grants`` ready to list, each marked inherited when set above ``at``.
+
+    ``grants`` is a queryset, or rows already fetched through :func:`with_grant_details`
+    (one page of them, say).
+    """
+    if hasattr(grants, "select_related"):
+        grants = with_grant_details(grants)
+    return [GrantShown(grant, inherited=at is not None and grant.node != at) for grant in grants]
 
 
 def grants_reaching(node) -> list[GrantShown]:

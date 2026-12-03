@@ -21,7 +21,6 @@
         .gr-log-filters label { display: flex; flex-direction: column; gap: 0.25rem; }
         .gr-log-key { font-family: var(--w-font-mono, monospace); font-size: 0.85em; word-break: break-all; }
         .gr-log-muted { color: var(--w-color-text-meta); }
-        .gr-log-pages { display: flex; gap: 1rem; align-items: center; margin-top: 1rem; }
     </style>
 {% endblock %}
 
@@ -86,17 +85,8 @@
                 {% endfor %}
             </tbody>
         </table>
-        {% if page_obj.has_other_pages %}
-            <nav class="gr-log-pages" aria-label="{% trans 'Pages' %}">
-                {% if page_obj.has_previous %}
-                    <a href="?{{ filter_query }}{% if filter_query %}&amp;{% endif %}page={{ page_obj.previous_page_number }}">{% trans "Newer" %}</a>
-                {% endif %}
-                <span>{% blocktrans with number=page_obj.number total=page_obj.paginator.num_pages %}Page {{ number }} of {{ total }}{% endblocktrans %}</span>
-                {% if page_obj.has_next %}
-                    <a href="?{{ filter_query }}{% if filter_query %}&amp;{% endif %}page={{ page_obj.next_page_number }}">{% trans "Older" %}</a>
-                {% endif %}
-            </nav>
-        {% endif %}
+        {% trans "Newer" as newer %}{% trans "Older" as older %}
+        {% include "downloads/data_access/_pager.html" with previous_label=newer next_label=older %}
     {% else %}
         <p class="gr-log-muted">{% trans "No downloads match." %}</p>
     {% endif %}

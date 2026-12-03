@@ -8,4 +8,5 @@
     {% trans "No grants yet. Grant access from the Datasets tab." as empty %}
     {% url 'data_access_grants' as next %}
     {% include "downloads/data_access/_grant_table.html" with show_grantee=True show_node=True %}
+    {% include "downloads/data_access/_pager.html" %}
 {% endblock %}
