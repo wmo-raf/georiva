@@ -37,6 +37,18 @@ def register_data_access_urls():
             name="data_access_variable",
         ),
         path("data-access/datasets/set/", admin_views.set_access, name="data_access_set"),
+        path("data-access/grants/", admin_views.all_grants, name="data_access_grants"),
+        path("data-access/grants/grant/", admin_views.grant_access, name="data_access_grant"),
+        path("data-access/grants/<int:grant_pk>/revoke/", admin_views.revoke_grant, name="data_access_revoke"),
+        path("data-access/people/find/", admin_views.find_user, name="data_access_find_user"),
+        path("data-access/users/", admin_views.data_users, name="data_access_users"),
+        path("data-access/users/add/", admin_views.data_user_add, name="data_access_user_add"),
+        path("data-access/users/<int:user_pk>/", admin_views.data_user, name="data_access_user"),
+        path(
+            "data-access/users/<int:user_pk>/password/",
+            admin_views.data_user_password,
+            name="data_access_user_password",
+        ),
         path("data-access/log/", admin_views.download_log, name="data_access_log"),
     ]
 

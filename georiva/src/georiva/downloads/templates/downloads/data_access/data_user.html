@@ -1,0 +1,19 @@
+{% extends "downloads/data_access/base.html" %}
+{% load i18n wagtailadmin_tags %}
+
+{% block tab_content %}
+    <div class="gr-access-actions">
+        <h2>{{ person.get_full_name|default:person.email }}</h2>
+        <span class="gr-grant__meta">{{ person.email }}</span>
+        {% if may_reset_password %}
+            <a href="{% url 'data_access_user_password' person.pk %}" class="button button-small button-secondary">
+                {% trans "Set password" %}
+            </a>
+        {% endif %}
+    </div>
+
+    <h3>{% trans "Granted here" %}</h3>
+    {% trans "Nothing of this organisation's is granted to them. Grant access from the Datasets tab." as empty %}
+    {% url 'data_access_user' person.pk as next %}
+    {% include "downloads/data_access/_grant_table.html" with show_node=True %}
+{% endblock %}
