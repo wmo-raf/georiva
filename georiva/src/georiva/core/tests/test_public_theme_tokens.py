@@ -4,8 +4,8 @@ Bulma follows ``prefers-color-scheme`` on its own. If a content token has no
 dark value, the page half-switches: Bulma's inputs and labels go dark while
 the surface they sit on stays white, and text becomes unreadable. So every
 "light surface" and "text on light" token in ``georiva.css`` must have a dark
-value, and the light island (``.gr-scheme-light``) must put back exactly the
-``:root`` values.
+value, and the light island (the overlays on a light basemap,
+``.gr-map-canvas--light > *``) must put back exactly the ``:root`` values.
 """
 
 import re
@@ -47,7 +47,7 @@ class PublicThemeTokensTests(SimpleTestCase):
         css = re.sub(r"/\*.*?\*/", "", CSS.read_text(), flags=re.S)
         cls.light = _switching_tokens(_block(css, ":root"))
         cls.dark = _switching_tokens(_block(_block(css, "@media (prefers-color-scheme: dark)"), ":root"))
-        cls.island = _switching_tokens(_block(css, ".gr-scheme-light"))
+        cls.island = _switching_tokens(_block(css, ".gr-map-canvas--light > *"))
 
     def test_the_light_tokens_are_found(self):
         # A guard on the guard: a renamed token group would pass the rest vacuously.

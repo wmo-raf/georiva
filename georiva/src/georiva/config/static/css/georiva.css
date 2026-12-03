@@ -94,10 +94,9 @@
     }
 }
 
-/* A light island: a region that stays light in both schemes, such as the
-   overlays on a light basemap (the canvas's children, not the canvas, whose
-   frame belongs to the page). It puts the light token values back. */
-.gr-scheme-light,
+/* A light island: the overlays on a light basemap stay light in both
+   schemes. The canvas's children, not the canvas, whose frame belongs to the
+   page. It puts the :root light values back. */
 .gr-map-canvas--light > * {
     --gr-light: #ffffff;
     --gr-light-1: #f7f9fc;
