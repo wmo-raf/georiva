@@ -106,8 +106,11 @@ humanitarian agency under an agreement. GeoRiva had no way to say this:
 - **Restricting something breaks the direct links already in circulation** for anyone without access. That is
   the intent, and it is why the confirmation step exists.
 - **Bucket policy size limits how many restricted prefixes the policy can hold.** An instance with very many
-  restricted variables may need to restrict whole collections instead. The limit is to be measured before
-  implementation.
+  restricted variables may need to restrict whole collections instead. Measured on MinIO (silo
+  RELEASE.2026-09-16): the largest policy accepted is 20,480 bytes (20 KiB, the same as AWS S3); one byte more is
+  refused with `PolicyTooLarge`. Written compactly, each prefix costs its own length plus about 20 bytes, so the
+  policy holds about 230 restricted collections with typical slugs, or about 170 variables with long ones,
+  across all organisations together. A change that would push it past that is refused, and never half-applied.
 - **Revoking access takes effect on the next download.** The download gate is not cached, unlike the Tile
   gateway's 60 s, though a presigned URL already handed out stays valid until it expires.
 - Deferred, not rejected: self-signup with access requests, email invitations, email password reset, shareable
