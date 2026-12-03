@@ -53,9 +53,11 @@ TILE_AUTH_PREFIX = "/internal/tile-auth/"
 #: own reason — none of them inherited from the others.
 #:
 #: ``wagtailadmin_logout`` is ours and is the oldest of the three. Wagtail keeps
-#: it *inside* ``require_admin_access``; we open it because the sign-out button
-#: on the refusal page is itself under ``/admin/``, so refusing it left a
-#: signed-in non-member no way out but clearing a cookie by hand.
+#: it *inside* ``require_admin_access``; we open it so a non-member who holds
+#: admin access (a member of another organisation) can still sign out through
+#: it. The refusal page's own button no longer posts here: Wagtail's check would
+#: refuse a Data user, who has no admin access, and leave them signed in. It
+#: posts to the ``/account/`` sign-out instead (``config.views.permission_denied``).
 #:
 #: The four after it are Wagtail's own. It applies ``require_admin_access`` to
 #: its admin urlconf and *then* appends them, under the comment "these url

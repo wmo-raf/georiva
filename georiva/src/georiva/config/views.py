@@ -19,9 +19,12 @@ database or a Wagtail hook. Django's own ``server_error`` already renders exactl
 that template with an empty context, so there is no handler for it here.
 """
 
+from urllib.parse import quote
+
 from django.conf import settings
 from django.http import HttpResponse
 from django.shortcuts import render
+from django.urls import reverse
 
 #: The shells the status templates extend, by plane.
 ADMIN_ERROR_BASE = "georiva/errors/base_admin.html"
@@ -85,6 +88,12 @@ def permission_denied(request, exception=None):
             "error_base": error_base_for(request),
             "non_member": is_non_member_refusal(request),
             "organisation": getattr(request, "active_org", None),
+            # The way out of a non-member refusal. The ``/account/`` sign-out,
+            # not Wagtail's: Wagtail wraps its own sign-out in the admin-access
+            # check, so a Data user, who has no admin access, is refused it and
+            # stays signed in. Afterwards, the admin sign-in, then back here.
+            "sign_out_url": reverse("account:logout"),
+            "sign_in_again_url": f"{reverse('wagtailadmin_login')}?next={quote(request.get_full_path(), safe='/')}",
         },
         status=403,
     )

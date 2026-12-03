@@ -24,6 +24,51 @@ UGANDA = {"host": "uganda.georiva.test"}
 
 
 @override_settings(GEORIVA_BASE_DOMAIN="georiva.test", ALLOWED_HOSTS=["*"], DEBUG=False)
+class DataUserRefusalTests(TestCase):
+    """A Data user (no membership, no admin access at all) who opens the admin.
+
+    Wagtail guards its own sign-out with the admin-access check, so a sign-out
+    posted there refuses a Data user and never signs them out. The refusal page's
+    way out has to be one that needs no admin access.
+    """
+
+    def setUp(self):
+        self.kenya = provision_organisation(name="Kenya Met", slug="kenya")
+        self.partner = make_user("partner")
+        self.staff = make_user("staff")
+        add_member(self.staff, self.kenya)
+        self.client.login(username="partner", password=PASSWORD)
+
+    def sign_out_from_the_refusal(self):
+        page = self.client.get(reverse("wagtailadmin_home"), headers=KENYA)
+        self.assertEqual(page.status_code, 403)
+        return self.client.post(
+            page.context["sign_out_url"], {"next": page.context["sign_in_again_url"]}, headers=KENYA
+        )
+
+    def test_signing_out_from_the_refusal_signs_them_out(self):
+        self.sign_out_from_the_refusal()
+
+        self.assertNotIn("_auth_user_id", self.client.session)
+
+    def test_they_land_on_the_admin_sign_in_form(self):
+        response = self.sign_out_from_the_refusal()
+
+        self.assertRedirects(response, f"{reverse('wagtailadmin_login')}?next=/admin/", fetch_redirect_response=False)
+        self.assertEqual(self.client.get(response["Location"], headers=KENYA).status_code, 200)
+
+    def test_signing_in_as_a_member_then_reaches_the_admin(self):
+        sign_in = self.sign_out_from_the_refusal()["Location"]
+
+        response = self.client.post(
+            sign_in, {"username": "staff", "password": PASSWORD, "next": "/admin/"}, headers=KENYA
+        )
+
+        self.assertRedirects(response, "/admin/", fetch_redirect_response=False)
+        self.assertEqual(self.client.get("/admin/", headers=KENYA).status_code, 200)
+
+
+@override_settings(GEORIVA_BASE_DOMAIN="georiva.test", ALLOWED_HOSTS=["*"], DEBUG=False)
 class NonMemberRefusalTests(TestCase):
     """A member of one organisation, knocking on another's admin."""
 
@@ -70,7 +115,7 @@ class NonMemberRefusalTests(TestCase):
     def test_the_page_offers_a_way_out(self):
         response = self.client.get(reverse("wagtailadmin_home"), headers=UGANDA)
 
-        self.assertContains(response, reverse("wagtailadmin_logout"), status_code=403)
+        self.assertContains(response, f'action="{reverse("account:logout")}"', status_code=403)
 
     def test_signing_out_works_from_the_organisation_that_refused_them(self):
         """The regression the auth-path exemption exists for.
