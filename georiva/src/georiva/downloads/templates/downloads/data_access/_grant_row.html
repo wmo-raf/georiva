@@ -1,0 +1,53 @@
+{% load i18n %}
+{% comment %}
+    One grant as a table row: who holds it (a person, or an access group), the node it is set on (linking to
+    that node in the Datasets tab), its end and window, and Revoke for an admin.
+    Takes `row` (a `datasets.GrantShown`), `can_change`, `show_grantee`,
+    `show_node` and `next` (where a revoke returns to).
+{% endcomment %}
+<tr class="gr-grant{% if row.has_ended %} gr-grant--ended{% endif %}" data-grant="{{ row.grant.pk }}">
+    {% if show_grantee %}
+        <td>
+            {% if row.grant.group %}
+                <a href="{% url 'data_access_group' row.grant.group.pk %}" data-grantee-group="{{ row.grant.group.pk }}">{{ row.grant.group.name }}</a>
+                <span class="gr-grant__meta">({% trans "access group" %})</span>
+            {% elif row.grant.user %}
+                <a href="{% url 'data_access_user' row.grant.user.pk %}">{{ row.grant.user.email|default:row.grant.user.get_username }}</a>
+            {% endif %}
+        </td>
+    {% endif %}
+    {% if show_node %}
+        <td>
+            <a href="{% url 'data_access' %}?node={{ row.ref }}" data-node-ref="{{ row.ref }}"
+               data-detail-url="{{ row.detail_url }}">{{ row.node.name }}</a>
+            <span class="gr-grant__meta">({{ row.kind_label }})</span>
+            {% if row.inherited %}
+                <span class="gr-grant__meta" data-inherited>{% trans "inherited" %}</span>
+            {% endif %}
+        </td>
+    {% endif %}
+    <td>
+        {% if row.grant.ends_at %}
+            {% if row.has_ended %}{% trans "Ended" %}{% else %}{% trans "Until" %}{% endif %}
+            {{ row.grant.ends_at|date:"SHORT_DATE_FORMAT" }}
+        {% else %}
+            {% trans "No end" %}
+        {% endif %}
+    </td>
+    <td>
+        {% if row.grant.valid_from or row.grant.valid_until %}
+            {{ row.grant.valid_from|date:"Y-m-d"|default:"…" }} – {{ row.grant.valid_until|date:"Y-m-d"|default:"…" }}
+        {% else %}
+            {% trans "All valid times" %}
+        {% endif %}
+    </td>
+    {% if can_change %}
+        <td>
+            <form method="post" action="{% url 'data_access_revoke' row.grant.pk %}" class="gr-grant__revoke">
+                {% csrf_token %}
+                <input type="hidden" name="next" value="{{ next }}">
+                <button type="submit" class="button button-small button-secondary no">{% trans "Revoke" %}</button>
+            </form>
+        </td>
+    {% endif %}
+</tr>

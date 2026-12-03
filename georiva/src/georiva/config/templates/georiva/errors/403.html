@@ -39,8 +39,9 @@
             {% endblocktrans %}
         </p>
 
-        <form method="post" action="{% url 'wagtailadmin_logout' %}">
+        <form method="post" action="{{ sign_out_url }}">
             {% csrf_token %}
+            <input type="hidden" name="next" value="{{ sign_in_again_url }}">
             <div class="gr-error-actions">
                 <button class="button" type="submit">
                     {% trans "Sign in with different account" %}

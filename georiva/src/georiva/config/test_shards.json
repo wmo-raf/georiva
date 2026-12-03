@@ -43,7 +43,8 @@
       "georiva.organisations",
       "georiva.pages",
       "georiva.edr",
-      "georiva.ingestion"
+      "georiva.ingestion",
+      "georiva.downloads"
     ],
     [
       "georiva.sources",

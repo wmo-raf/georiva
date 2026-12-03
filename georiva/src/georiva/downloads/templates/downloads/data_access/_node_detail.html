@@ -1,0 +1,79 @@
+{% load i18n wagtailadmin_tags %}
+{% comment %}
+    The detail pane for one node, fetched into the Datasets tab when a node is
+    selected. Sections: the node, its setting, its effective setting and where
+    it comes from, its files, and the grants that reach it.
+{% endcomment %}
+<div class="gr-access-detail" data-ref="{{ ref }}">
+    <p class="gr-access-node__path">
+        {{ kind_label|capfirst }}{% for ancestor in path %} · {{ ancestor.name }}{% endfor %}
+    </p>
+    <h2>{{ node.name }}</h2>
+
+    <section class="gr-access-detail__effective">
+        <h3>{% trans "Download access" %}</h3>
+        <p data-effective="{{ effective.setting.value }}">
+            {% if effective.is_restricted %}{% icon name="lock" classname="w-w-4 w-h-4" %}{% endif %}
+            {% if source_is_self %}
+                {% blocktrans with setting=effective.setting.label %}{{ setting }} — set here{% endblocktrans %}
+            {% elif source %}
+                {% blocktrans with setting=effective.setting.label kind=source_kind_label name=source.name %}{{ setting }} — inherited from {{ kind }} {{ name }}{% endblocktrans %}
+            {% else %}
+                {% blocktrans with setting=effective.setting.label %}{{ setting }} — the default; nothing above this sets it{% endblocktrans %}
+            {% endif %}
+        </p>
+    </section>
+
+    <section class="gr-access-detail__setting">
+        <h3>{% trans "Setting" %}</h3>
+        {% if can_change %}
+            <form class="gr-access-setting-form" data-ref="{{ ref }}">
+                {% for value, label in choices %}
+                    <label>
+                        <input type="radio" name="setting" value="{{ value }}" {% if value == own %}checked{% endif %}>
+                        {{ label }}
+                    </label>
+                {% endfor %}
+                <button type="submit" class="button button-small">{% trans "Save" %}</button>
+            </form>
+        {% else %}
+            {% for value, label in choices %}{% if value == own %}<p>{{ label }}</p>{% endif %}{% endfor %}
+        {% endif %}
+    </section>
+
+    <section class="gr-access-detail__files">
+        <h3>{% trans "Files" %}</h3>
+        <p data-file-count="{{ file_count }}">
+            {% blocktrans count counter=file_count %}{{ counter }} file in GeoRiva's storage{% plural %}{{ counter }} files in GeoRiva's storage{% endblocktrans %}
+        </p>
+    </section>
+
+    <section class="gr-access-detail__downloads">
+        <h3>{% trans "Downloads" %}</h3>
+        <p data-recent-downloads="{{ recent_downloads }}">
+            {% blocktrans count counter=recent_downloads with days=recent_days %}{{ counter }} download in the last {{ days }} days{% plural %}{{ counter }} downloads in the last {{ days }} days{% endblocktrans %}
+            · <a href="{{ log_url }}">{% trans "Download log" %}</a>
+        </p>
+    </section>
+
+    {% comment %}
+        Grants that reach this node: set here, or inherited from a node above,
+        which is marked and links to that node. The Grant access button opens
+        the grant dialog in datasets.html for this node alone.
+    {% endcomment %}
+    <section class="gr-access-detail__grants" id="gr-access-grants">
+        <div class="gr-access-actions">
+            <h3>{% trans "Grants" %}</h3>
+            {% if can_change %}
+                <button type="button" class="button button-small bicolor button--icon" data-grant-nodes="{{ ref }}"
+                        data-grant-names="{{ node.name }}">
+                    {% icon name="plus" wrapped=1 %}
+                    {% trans "Grant access" %}
+                </button>
+            {% endif %}
+        </div>
+        {% url 'data_access' as next %}
+        {% trans "No grants reach this yet." as empty %}
+        {% include "downloads/data_access/_grant_table.html" with show_grantee=True show_node=True %}
+    </section>
+</div>

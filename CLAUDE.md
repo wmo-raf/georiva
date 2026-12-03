@@ -118,13 +118,17 @@ georiva/src/georiva/          # Main Django application
 ├── virtual_zarr/             # Per-Variable virtual Zarr (kerchunk / Icechunk) manifests over COG assets
 ├── visualization/            # Wagtail admin hooks (views are a stub; viz via tile-config/Titiler/Martin)
 ├── accounts/                 # Per-user identity: API keys (grv_…) + DRF auth + account panel
+├── downloads/                # Download access (ADR 0057): access.py is the one resolver (`effective_download_access`,
+│                             #   `is_restricted`, `may_download`, `asset_public_url`, `download_gate_path`); views.py is
+│                             #   the Download gate; models.py the DownloadLog. Never read `download_access` fields directly
 ├── pages/                    # Wagtail CMS pages (home, datasets)
 └── utils/                    # Shared utilities
 ```
 
 **Other top-level directories:**
 
-- `titiler-app/` — Custom Titiler tile server (FastAPI); `app/store.py` reads a Store asset's field from its
+- `titiler-app/` — Custom Titiler tile server (FastAPI); `app/assets.py` reads our own COGs over `/vsis3/`, signed
+  with the service's MinIO keys, so a Restricted prefix still draws (ADR 0057 §6); `app/store.py` reads a Store asset's field from its
   Upstream store, following only the feed's pinned places (ADR 0044 §9, §11), and computes a vector one from its
   u and v (ADR 0048); `app/warm.py` opens each published
   store as a worker starts, in the background (#684; `GEORIVA_STORE_WARM`)
@@ -204,6 +208,8 @@ Defined in `api/urls.py`:
 - `/api/analysis/` — Analysis API (e.g. `timeseries/point`, `timeseries/area`)
 - `/api/tile-config/<org>/<catalog>/<collection>/<variable>/` — Tile/render config (machine plane; see ADR 0013)
 - `/api/datasets/` — Dataset pages API
+- `/api/downloads/<catalog>/<collection>/<stac item id>/<stac asset key>/` — the Download gate (ADR 0057): a
+  restricted asset's href; logs and redirects to a short-lived presigned URL. Build it with `download_gate_path`
 - `/admin/` — Wagtail CMS admin (mounted in `config/urls.py`)
 
 > Bucket notifications arrive via a Redis list consumed by `minio-consumer`, **not** an HTTP webhook
@@ -234,8 +240,9 @@ Defined in `api/urls.py`:
   newer tasks (e.g. `zonal_stats`) use bounded `max_retries`
 - **Wagtail hooks**: Each app owns its admin integration via `wagtail_hooks.py`
 - **Serving visibility**: never filter `visibility` by hand — go through `Collection.objects.visible_to(request)`
-  (or `visible_visibilities(request)` where you need the tiers). `public` → anyone, `private` → members of the
-  host's org, `internal` → nobody. Membership is `organisations.access.may_see_private` (ADR 0014). Titiler and
+  (or `visible_q(request, prefix=...)` across a relation). `public` → anyone, `private` → members of the
+  host's org and holders of a live Download grant reaching into it (ADR 0057 §3), `internal` → nobody. Membership
+  is `organisations.access.may_see_private` (ADR 0014); grants are `downloads.models.DownloadGrant`. Titiler and
   Martin are gated at the proxy instead, by the nginx `auth_request` into `core/machine_plane/auth_view.py` (ADR 0015) —
   never add tenancy logic to either tile server. The one exception is `core/machine_plane/config_view.py`: Titiler forwards
   no credential on that callback, so there is nobody to ask and it stays `public`-only

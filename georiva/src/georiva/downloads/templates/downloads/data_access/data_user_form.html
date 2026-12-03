@@ -1,0 +1,29 @@
+{% extends "downloads/data_access/base.html" %}
+{% load i18n wagtailadmin_tags %}
+{% comment %}
+    Creating a data user, or setting one's password. There is no outgoing
+    email, so the admin sets the password and tells the person out of band.
+{% endcomment %}
+
+{% block tab_content %}
+    <form method="post" action="" class="gr-access-form">
+        {% csrf_token %}
+        <p class="help-block help-info">
+            {% trans "There is no outgoing email: tell the person their password yourself." %}
+        </p>
+        {% for field in form %}
+            {% if field.is_hidden %}
+                {{ field }}
+            {% else %}
+                {% include "wagtailadmin/shared/field.html" %}
+            {% endif %}
+        {% endfor %}
+        <div class="gr-access-actions">
+            <button type="submit" class="button bicolor button--icon">
+                {% icon name="tick" wrapped=1 %}
+                {% trans "Save" %}
+            </button>
+            <a href="{{ cancel_url }}" class="button button-secondary">{% trans "Cancel" %}</a>
+        </div>
+    </form>
+{% endblock %}

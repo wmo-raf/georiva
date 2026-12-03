@@ -18,6 +18,8 @@ from georiva.core.panels import StylingSummaryPanel
 from georiva.core.time_statistic import Declared
 from georiva.core.unit_utils import Conversion, ConversionRefused
 
+from .download_access import download_access_field
+
 logger = logging.getLogger(__name__)
 
 
@@ -291,6 +293,11 @@ class Variable(TimeStampedModel, ClusterableModel, Orderable):
         ),
     )
 
+    # Download access (ADR 0057 §1): empty inherits the collection's. A derived
+    # variable takes it from where it sits, never from its inputs. Read through
+    # ``georiva.downloads.access``, never directly.
+    download_access = download_access_field()
+
     sources = StreamField(
         VariableSourceStreamBlock(),
         use_json_field=True,
@@ -447,6 +454,14 @@ class Variable(TimeStampedModel, ClusterableModel, Orderable):
             errors.update(self._sources_errors())
         else:
             errors.update(self._store_errors())
+
+        # A change of Download access must fit the assets bucket policy (ADR 0057 §6).
+        from georiva.downloads.bucket_policy import measure_change
+
+        try:
+            measure_change(self)
+        except ValidationError as e:
+            errors.update(e.error_dict)
 
         if errors:
             raise ValidationError(errors)

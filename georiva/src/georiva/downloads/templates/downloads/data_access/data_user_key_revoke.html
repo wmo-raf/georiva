@@ -1,0 +1,18 @@
+{% extends "downloads/data_access/base.html" %}
+{% load i18n %}
+
+{% block tab_content %}
+    <form method="post" action="" class="gr-access-form">
+        {% csrf_token %}
+        <p>
+            {% blocktrans with name=key.name prefix=key.prefix who=person.email %}Revoke <strong>{{ name }}</strong> (<code>{{ prefix }}…</code>), {{ who }}'s key?{% endblocktrans %}
+        </p>
+        <p class="help-block help-warning">
+            {% blocktrans with who=person.get_full_name|default:person.email %}This key stops working everywhere, for every organisation's data, not just this one's. {{ who }} can create a new one on their account page.{% endblocktrans %}
+        </p>
+        <div class="gr-access-actions">
+            <button type="submit" class="button no">{% trans "Revoke key" %}</button>
+            <a href="{{ cancel_url }}" class="button button-secondary">{% trans "Cancel" %}</a>
+        </div>
+    </form>
+{% endblock %}

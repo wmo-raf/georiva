@@ -31,7 +31,8 @@ humanitarian agency under an agreement. GeoRiva had no way to say this:
    most specific setting wins in both directions, so an `open` variable can sit in a `restricted` collection and
    the reverse. `open` behaves exactly as GeoRiva did before. Restriction does not flow through derivation: a
    derived variable takes its setting from where it sits, not from its inputs. A vector variable's files are its
-   u and v, so a holder needs both.
+   u and v, so a holder needs both. It fails closed: a vector variable is restricted when it or either of its u
+   and v is, even if its own setting is `open`, and the bucket policy denies its prefix too.
 
 2. **Who may download restricted files.** Members of the owning Organisation always may. Anyone else needs a
    **Download grant**. A grant:
@@ -52,10 +53,11 @@ humanitarian agency under an agreement. GeoRiva had no way to say this:
    creates one, or finds an existing one by exact email; there is no browsing or searching another
    Organisation's people. There is one account per person across the instance, so grants from two Organisations
    land on the same account. Data users sign in at a new `/account/` area, outside the admin, where they see
-   their grants and mint and revoke their own API keys. An admin resets their password, because there is no
-   outgoing email (#257). The account is how they prove identity: a browser session or one of their own `grv_`
-   keys, never a shareable token, so every download is traceable to a person and revoking one person cuts off
-   no-one else.
+   their grants and mint and revoke their own API keys. An admin of the organisation that created the account
+   resets their password, because there is no outgoing email (#257). No other organisation may, even one that
+   grants to them: setting a password it knows would let it sign in as them and take what others granted. The
+   account is how they prove identity: a browser session or one of their own `grv_` keys, never a shareable
+   token, so every download is traceable to a person and revoking one person cuts off no-one else.
 
 5. **The gate is a redirect, not a stream.** A restricted asset's `href`, and every download button for it,
    point at a GeoRiva download URL. That is a DRF view, so it accepts a session or an API key. It decides
@@ -106,8 +108,11 @@ humanitarian agency under an agreement. GeoRiva had no way to say this:
 - **Restricting something breaks the direct links already in circulation** for anyone without access. That is
   the intent, and it is why the confirmation step exists.
 - **Bucket policy size limits how many restricted prefixes the policy can hold.** An instance with very many
-  restricted variables may need to restrict whole collections instead. The limit is to be measured before
-  implementation.
+  restricted variables may need to restrict whole collections instead. Measured on MinIO (silo
+  RELEASE.2026-09-16): the largest policy accepted is 20,480 bytes (20 KiB, the same as AWS S3); one byte more is
+  refused with `PolicyTooLarge`. Written compactly, each prefix costs its own length plus about 20 bytes, so the
+  policy holds about 230 restricted collections with typical slugs, or about 170 variables with long ones,
+  across all organisations together. A change that would push it past that is refused, and never half-applied.
 - **Revoking access takes effect on the next download.** The download gate is not cached, unlike the Tile
   gateway's 60 s, though a presigned URL already handed out stays valid until it expires.
 - Deferred, not rejected: self-signup with access requests, email invitations, email password reset, shareable

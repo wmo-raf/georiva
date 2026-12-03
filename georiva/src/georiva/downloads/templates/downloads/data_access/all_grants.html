@@ -1,0 +1,12 @@
+{% extends "downloads/data_access/base.html" %}
+{% load i18n %}
+
+{% block tab_content %}
+    <p class="gr-access-actions">
+        {% trans "Every grant of this organisation's data, newest first. Ended grants are greyed out; they no longer let anyone download." %}
+    </p>
+    {% trans "No grants yet. Grant access from the Datasets tab." as empty %}
+    {% url 'data_access_grants' as next %}
+    {% include "downloads/data_access/_grant_table.html" with show_grantee=True show_node=True %}
+    {% include "downloads/data_access/_pager.html" %}
+{% endblock %}

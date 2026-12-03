@@ -450,10 +450,29 @@ class Bucket:
         """
         Presigned PUT URL for a client outside the stack, such as a browser.
 
+        Signed against ``MINIO_PUBLIC_ENDPOINT`` (see :meth:`_sign_public`).
+        None when the backend is not S3.
+        """
+        return self._sign_public("put_object", path, expiration)
+
+    def get_download_url(self, path: str, expiration: int) -> str | None:
+        """
+        Presigned GET URL for a client outside the stack: what the Download gate
+        hands a caller it lets through (ADR 0057 §5).
+
+        Signed against ``MINIO_PUBLIC_ENDPOINT`` (see :meth:`_sign_public`), so it
+        works from wherever the caller is, and good for ``expiration`` seconds
+        only. None when the backend is not S3.
+        """
+        return self._sign_public("get_object", path, expiration)
+
+    def _sign_public(self, method: str, path: str, expiration: int) -> str | None:
+        """A presigned URL for ``method`` on ``path``, usable outside the stack.
+
         Signed against ``MINIO_PUBLIC_ENDPOINT``, not the endpoint the app reaches
         MinIO by: the signature covers the Host header, and a URL signed for
         ``georiva-minio:9000`` cannot be used from anywhere else. Signing is
-        offline, so MinIO is not contacted. None when the backend is not S3.
+        offline, so MinIO is not contacted.
         """
         if not self.is_s3:
             return None
@@ -475,7 +494,7 @@ class Bucket:
             ),
         )
         return client.generate_presigned_url(
-            "put_object",
+            method,
             Params={"Bucket": self.storage.bucket_name, "Key": path},
             ExpiresIn=expiration,
         )

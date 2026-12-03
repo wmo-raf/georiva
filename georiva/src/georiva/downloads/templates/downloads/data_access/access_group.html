@@ -1,0 +1,47 @@
+{% extends "downloads/data_access/base.html" %}
+{% load i18n wagtailadmin_tags %}
+{% comment %}
+    One access group: its people and the grants it holds. People are put in and
+    taken out from their own page under Data users; here an admin only renames
+    or deletes the group. A member sees it read-only.
+{% endcomment %}
+
+{% block tab_content %}
+    <div class="gr-access-actions">
+        <h2>{{ group.name }}</h2>
+        {% if can_change %}
+            <a href="{% url 'data_access_group_edit' group.pk %}" class="button button-small button-secondary">{% trans "Rename" %}</a>
+            <a href="{% url 'data_access_group_delete' group.pk %}" class="button button-small button-secondary no">{% trans "Delete" %}</a>
+        {% endif %}
+    </div>
+
+    <h3>{% trans "People" %}</h3>
+    <p class="gr-grant__meta">{% trans "Add or take someone out from their page under Data users." %}</p>
+    <table class="listing">
+        <thead>
+            <tr>
+                <th>{% trans "Email" %}</th>
+                <th>{% trans "Name" %}</th>
+                <th>{% trans "Added" %}</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for membership in memberships %}
+                <tr data-user="{{ membership.user.pk }}">
+                    <td>
+                        <a href="{% url 'data_access_user' membership.user.pk %}">{{ membership.user.email|default:membership.user.get_username }}</a>
+                    </td>
+                    <td>{{ membership.user.get_full_name|default:"—" }}</td>
+                    <td>{{ membership.added_at|date:"SHORT_DATE_FORMAT" }}</td>
+                </tr>
+            {% empty %}
+                <tr><td colspan="3">{% trans "Nobody is in this group yet." %}</td></tr>
+            {% endfor %}
+        </tbody>
+    </table>
+
+    <h3>{% trans "Granted to this group" %}</h3>
+    {% trans "Nothing is granted to this group. Grant it access from the Datasets tab." as empty %}
+    {% url 'data_access_group' group.pk as next %}
+    {% include "downloads/data_access/_grant_table.html" with show_node=True %}
+{% endblock %}

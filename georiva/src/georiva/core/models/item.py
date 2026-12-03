@@ -459,8 +459,14 @@ class Asset(AbstractAsset, HarvestProvenance, TimeStampedModel, Orderable):
 
     @cached_property
     def url(self) -> str:
-        """Public URL to this asset — the upstream href itself for a Remote asset."""
-        return self.location.public_url()
+        """The URL a consumer is given for this asset's file.
+
+        The Download gate's when its Download access is Restricted (ADR 0057 §5);
+        otherwise the bucket URL, or the upstream href itself for a Remote asset.
+        """
+        from georiva.downloads.access import asset_public_url
+
+        return asset_public_url(self)
 
     @property
     def preview_url(self) -> str:

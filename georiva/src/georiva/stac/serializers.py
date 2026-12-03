@@ -26,8 +26,9 @@ from rest_framework import serializers
 from georiva.core.machine_plane import titiler_encoded_preview_url, titiler_preview_url
 from georiva.core.machine_plane.colour_table import as_colormap, colour_table, encoding_curve, render_expression
 from georiva.core.machine_plane.render_contract import render_contract
-from georiva.core.models import Asset, Variable, visible_visibilities
+from georiva.core.models import Asset, Variable, visible_q
 from georiva.core.utils import get_base_stac_api_url, get_full_url_by_request
+from georiva.downloads.access import is_gated, is_restricted
 from georiva.stac.ids import stac_item_id
 
 #: The standard Render extension (ADR 0023): named styles are discovered
@@ -35,6 +36,34 @@ from georiva.stac.ids import stac_item_id
 #: understand, rather than through any bespoke vocabulary. Declared only where
 #: a `renders` object actually appears — the extension requires the field.
 RENDER_EXTENSION_SCHEMA = "https://stac-extensions.github.io/render/v2.0.0/schema.json"
+
+#: The standard Authentication extension (ADR 0057 §5): a restricted asset's
+#: ``href`` is the Download gate, and this is how STAC Browser and pystac learn
+#: to send credentials there. Declared only where an asset is restricted.
+AUTHENTICATION_EXTENSION_SCHEMA = "https://stac-extensions.github.io/authentication/v1.1.0/schema.json"
+
+#: The names a restricted asset's ``auth:refs`` point at in ``auth:schemes``.
+API_KEY_SCHEME = "georiva_api_key"
+SESSION_SCHEME = "georiva_session"
+
+
+def download_auth_schemes() -> dict:
+    """The ``auth:schemes`` the Download gate accepts: an API key, or a browser session."""
+    from django.conf import settings
+
+    return {
+        API_KEY_SCHEME: {
+            "type": "http",
+            "scheme": "bearer",
+            "description": "A GeoRiva API key (grv_...), as `Authorization: Bearer <key>` or `?api_key=<key>`.",
+        },
+        SESSION_SCHEME: {
+            "type": "apiKey",
+            "in": "cookie",
+            "name": settings.SESSION_COOKIE_NAME,
+            "description": "A signed-in GeoRiva browser session.",
+        },
+    }
 
 
 #: The formats of a data asset: what an Item's data entry and a render can name.
@@ -167,6 +196,10 @@ class STACAssetSerializer(serializers.Serializer):
         else:
             data["href"] = instance.url
 
+        # A restricted asset's href is the Download gate; say what opens it (ADR 0057 §5).
+        if is_restricted(instance):
+            data["auth:refs"] = [API_KEY_SCHEME, SESSION_SCHEME]
+
         # A Store asset's href is a whole store. The array is named beside it,
         # and the slice is the Item's own datetime and forecast reference time,
         # so a consumer's tools can open the same field (ADR 0044 §3).
@@ -257,7 +290,26 @@ class STACItemSerializer(serializers.Serializer, STACBaseURLMixin):
         variable = self._get_variable()
         if variable is not None and variable.styles.all():
             extensions.append(RENDER_EXTENSION_SCHEMA)
+        if self._has_restricted_asset(obj):
+            extensions.append(AUTHENTICATION_EXTENSION_SCHEMA)
         return extensions
+
+    def _served_assets(self, obj):
+        """The Item's assets this document carries: the context Variable's, or all.
+
+        Each is handed the context Variable itself, which arrived with its
+        collection and catalog, so asking an asset's Download access reads no row.
+        """
+        variable = self._get_variable()
+        for asset in obj.assets.all():
+            if variable is not None:
+                if asset.variable_id != variable.id:
+                    continue
+                asset.variable = variable
+            yield asset
+
+    def _has_restricted_asset(self, obj) -> bool:
+        return any(is_restricted(asset) for asset in self._served_assets(obj))
 
     def get_id(self, obj):
         return stac_item_id(obj)
@@ -331,6 +383,10 @@ class STACItemSerializer(serializers.Serializer, STACBaseURLMixin):
             renders = build_style_renders(variable, with_colormap=False, asset_key=self._data_asset_key(obj, variable))
             if renders:
                 props["renders"] = renders
+
+        # Authentication extension: what opens a restricted asset's href (ADR 0057 §5).
+        if self._has_restricted_asset(obj):
+            props["auth:schemes"] = download_auth_schemes()
 
         # Merge custom properties
         if obj.properties:
@@ -445,9 +501,7 @@ class STACItemSerializer(serializers.Serializer, STACBaseURLMixin):
         variable = self._get_variable()
         assets = {}
 
-        for asset in obj.assets.all():
-            if variable and asset.variable_id != variable.id:
-                continue
+        for asset in self._served_assets(obj):
             key = f"{asset.variable.slug}_{asset.format}" if asset.format else asset.variable.slug
             assets[key] = STACAssetSerializer(asset, context=self.context).data
 
@@ -539,6 +593,11 @@ class STACVariableCollectionSerializer(serializers.Serializer, STACBaseURLMixin)
         # URI: `renders` is required wherever the extension is declared.
         if not data.get("renders"):
             data.pop("renders", None)
+        # A restricted Variable's items link their files through the Download
+        # gate; the collection names what opens it (ADR 0057 §5).
+        if is_gated(instance):
+            data["stac_extensions"].append(AUTHENTICATION_EXTENSION_SCHEMA)
+            data["auth:schemes"] = download_auth_schemes()
         return data
 
     def get_type(self, obj):
@@ -761,8 +820,8 @@ class STACCatalogAsCollectionSerializer(serializers.Serializer, STACBaseURLMixin
         through the parent catalog to a caller who cannot fetch it (#273).
         """
         return obj.collections.filter(
+            visible_q(self.context["request"]),
             is_active=True,
-            visibility__in=visible_visibilities(self.context["request"]),
         )
 
     def get_extent(self, obj):

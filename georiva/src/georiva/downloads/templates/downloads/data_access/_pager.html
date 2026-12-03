@@ -1,0 +1,17 @@
+{% load i18n %}
+{% comment %}
+    Page links under a paged list. Takes `page_obj`, `page_query` (the other
+    parameters, kept from page to page) and optional `previous_label` /
+    `next_label` (the Download log says Newer / Older).
+{% endcomment %}
+{% if page_obj.has_other_pages %}
+    <nav class="gr-access-pages" aria-label="{% trans 'Pages' %}">
+        {% if page_obj.has_previous %}
+            <a href="?{{ page_query }}{% if page_query %}&amp;{% endif %}page={{ page_obj.previous_page_number }}">{{ previous_label|default:_("Previous") }}</a>
+        {% endif %}
+        <span>{% blocktrans with number=page_obj.number total=page_obj.paginator.num_pages %}Page {{ number }} of {{ total }}{% endblocktrans %}</span>
+        {% if page_obj.has_next %}
+            <a href="?{{ page_query }}{% if page_query %}&amp;{% endif %}page={{ page_obj.next_page_number }}">{{ next_label|default:_("Next") }}</a>
+        {% endif %}
+    </nav>
+{% endif %}

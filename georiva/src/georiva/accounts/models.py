@@ -153,6 +153,16 @@ class ApiKey(models.Model):
         help_text="Optional. After this moment the key stops working.",
     )
     revoked_at = models.DateTimeField(null=True, blank=True, editable=False)
+    #: Who revoked it: its owner, or an org admin who looks after a Data user
+    #: (ADR 0057 §4), so the owner can tell which happened.
+    revoked_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        editable=False,
+        related_name="+",
+    )
     last_used_at = models.DateTimeField(null=True, blank=True, editable=False)
 
     class Meta:
@@ -179,8 +189,8 @@ class ApiKey(models.Model):
     def is_expired(self):
         return self.expires_at is not None and self.expires_at <= timezone.now()
 
-    def revoke(self):
-        """Retire the key, keeping the row.
+    def revoke(self, by=None):
+        """Retire the key, keeping the row, and remember who did (``by``).
 
         Kept rather than deleted so ``last_used_at`` survives the revocation: the
         question after a leak is what the key was doing, and deleting the row
@@ -190,7 +200,13 @@ class ApiKey(models.Model):
         """
         if self.revoked_at is None:
             self.revoked_at = timezone.now()
-            self.save(update_fields=["revoked_at"])
+            self.revoked_by = by
+            self.save(update_fields=["revoked_at", "revoked_by"])
+
+    @property
+    def revoked_by_someone_else(self):
+        """Revoked by an administrator rather than by its owner."""
+        return self.revoked_by_id is not None and self.revoked_by_id != self.user_id
 
     def touch(self, now=None):
         """Record use, at :data:`LAST_USED_RESOLUTION` granularity."""

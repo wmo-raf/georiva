@@ -1,0 +1,371 @@
+{% extends "downloads/data_access/base.html" %}
+{% load i18n static wagtailadmin_tags %}
+
+{% block extra_css %}
+    {{ block.super }}
+    <style>
+        .gr-access-readonly { margin-top: 1rem; }
+        .gr-access-layout {
+            display: grid;
+            grid-template-columns: minmax(18rem, 2fr) minmax(18rem, 3fr);
+            gap: 1.5rem;
+            margin-top: 1.5rem;
+            align-items: start;
+        }
+        .gr-access-panel {
+            border: 1px solid var(--w-color-border-furniture);
+            border-radius: 0.5rem;
+            background: var(--w-color-surface-page);
+        }
+        .gr-access-panel__header {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.75rem;
+            align-items: center;
+            padding: 0.75rem 1rem;
+            background: var(--w-color-surface-header);
+            border-bottom: 1px solid var(--w-color-border-furniture);
+            border-radius: 0.5rem 0.5rem 0 0;
+        }
+        .gr-access-panel__body { padding: 1rem; }
+        .gr-access-search { flex: 1 1 12rem; }
+        .gr-access-bulk {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.5rem;
+            align-items: center;
+            padding: 0.5rem 1rem;
+            border-bottom: 1px solid var(--w-color-border-furniture);
+            color: var(--w-color-text-meta);
+            /* Pinned while a long tree scrolls under it. */
+            position: sticky;
+            top: 0;
+            z-index: 2;
+            background: var(--w-color-surface-header);
+        }
+        .gr-access-bulk .button:disabled { opacity: 0.5; }
+        .gr-access-select-toggle { margin-inline-start: auto; }
+
+        /* The tree: rows with a kind icon, guide lines down each branch. */
+        .gr-access-tree, .gr-access-tree ul { list-style: none; margin: 0; padding: 0; }
+        .gr-access-tree ul {
+            margin-inline-start: 0.95rem;
+            padding-inline-start: 0.6rem;
+            border-inline-start: 1px solid var(--w-color-border-furniture);
+        }
+        /* The row shows focus, not the whole branch beneath it (Wagtail outlines any focused element). */
+        .gr-access-layout .gr-access-tree li[role="treeitem"]:focus,
+        .gr-access-layout .gr-access-tree li[role="treeitem"]:focus-visible { outline: none; }
+        .gr-access-layout .gr-access-tree li[role="treeitem"]:focus-visible > .gr-access-node {
+            outline: 2px solid var(--w-color-focus);
+            outline-offset: -2px;
+        }
+        .gr-access-node {
+            display: flex;
+            gap: 0.5rem;
+            align-items: center;
+            min-height: 2.25rem;
+            padding: 0.25rem 0.5rem 0.25rem 0.25rem;
+            border-radius: 0.25rem;
+            box-shadow: inset 3px 0 0 transparent;
+            cursor: pointer;
+        }
+        .gr-access-node:hover {
+            background: color-mix(in srgb, var(--w-color-text-label) 7%, transparent);
+        }
+        .gr-access-node--active {
+            background: color-mix(in srgb, var(--w-color-secondary) 18%, transparent);
+            box-shadow: inset 3px 0 0 var(--w-color-secondary);
+        }
+        .gr-access-node--active .gr-access-node__name { font-weight: 600; }
+        .gr-access-node--ticked {
+            background: color-mix(in srgb, var(--w-color-secondary) 10%, transparent);
+        }
+        .gr-access-node__toggle {
+            flex: none;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            width: 1.5rem;
+            height: 1.5rem;
+            padding: 0;
+            background: none;
+            border: 0;
+            border-radius: 0.25rem;
+            color: var(--w-color-text-meta);
+            cursor: pointer;
+        }
+        .gr-access-node__toggle:hover:not(:disabled) {
+            background: color-mix(in srgb, var(--w-color-text-label) 12%, transparent);
+            color: var(--w-color-text-label);
+        }
+        .gr-access-node__toggle:disabled { visibility: hidden; }
+        .gr-access-node__toggle svg { width: 0.9rem; height: 0.9rem; transition: transform 0.15s; }
+        li[aria-expanded="true"] > .gr-access-node .gr-access-node__toggle svg { transform: rotate(90deg); }
+        /* Specific enough to beat Wagtail's own checkbox display. */
+        .gr-access-tree input.gr-access-node__check { display: none; flex: none; margin: 0; }
+        .gr-access-tree.gr-access-tree--selecting input.gr-access-node__check { display: block; }
+        .gr-access-node__kind { flex: none; display: inline-flex; color: var(--w-color-text-meta); }
+        .gr-access-node__kind svg { width: 1rem; height: 1rem; }
+        .gr-access-node__label { flex: 1 1 auto; min-width: 0; display: grid; }
+        .gr-access-node__name { color: var(--w-color-text-label); overflow-wrap: anywhere; }
+        .gr-access-node__path { color: var(--w-color-text-meta); font-size: 0.8em; }
+        .gr-access-tree--flat .gr-access-node__toggle { display: none; }
+        .gr-access-node__badges { flex: none; display: inline-flex; gap: 0.35rem; align-items: center; }
+
+        .gr-access-badge {
+            display: inline-flex;
+            gap: 0.25rem;
+            align-items: center;
+            padding: 0.05rem 0.45rem;
+            border: 1px solid transparent;
+            border-radius: 1rem;
+            font-size: 0.75rem;
+            line-height: 1.4;
+            white-space: nowrap;
+        }
+        .gr-access-badge svg { width: 0.75rem; height: 0.75rem; }
+        .gr-access-badge--restricted {
+            background: var(--w-color-critical-200);
+            border-color: var(--w-color-critical-200);
+            color: var(--w-color-white);
+        }
+        .gr-access-badge--restricted-inherited {
+            border-color: var(--w-color-critical-200);
+            color: var(--w-color-critical-200);
+        }
+        .gr-access-badge--open {
+            border-color: var(--w-color-border-field-default);
+            color: var(--w-color-text-meta);
+        }
+        .gr-access-badge--grants {
+            background: color-mix(in srgb, var(--w-color-secondary) 20%, transparent);
+            color: var(--w-color-text-label);
+        }
+
+        .gr-access-setting-form {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.5rem 1.25rem;
+            align-items: center;
+        }
+        .gr-access-setting-form label {
+            display: inline-flex;
+            gap: 0.4rem;
+            align-items: center;
+            margin: 0;
+        }
+        .gr-access-setting-form .button { margin-inline-start: auto; }
+
+        /* The detail pane before anything is chosen. */
+        .gr-access-start {
+            display: grid;
+            justify-items: center;
+            gap: 0.75rem;
+            padding: 3rem 1rem;
+            text-align: center;
+            color: var(--w-color-text-meta);
+        }
+        .gr-access-start svg { width: 2.5rem; height: 2.5rem; opacity: 0.6; }
+        .gr-access-start p { margin: 0; max-width: 22rem; }
+        .gr-access-empty { color: var(--w-color-text-meta); }
+        .gr-access-dialog {
+            width: min(42rem, calc(100vw - 2rem));
+            padding: 1.5rem;
+            border: 1px solid var(--w-color-border-furniture);
+            border-radius: 0.5rem;
+            background: var(--w-color-surface-page);
+            color: var(--w-color-text-label);
+        }
+        .gr-access-dialog__actions { display: flex; gap: 0.5rem; margin-top: 1.25rem; }
+        .gr-access-grant-form h2 { margin: 0 0 1rem; }
+        .gr-access-grant-form fieldset {
+            display: grid;
+            gap: 0.75rem;
+            margin: 1rem 0 0;
+            padding: 0.75rem 1rem 1rem;
+            border: 1px solid var(--w-color-border-furniture);
+            border-radius: 0.25rem;
+        }
+        .gr-access-grant-form legend { padding: 0 0.25rem; font-weight: 600; }
+        .gr-access-grant-form label { display: grid; gap: 0.25rem; font-weight: 600; }
+        .gr-access-grant-form input:not([type="radio"]),
+        .gr-access-grant-form select { width: 100%; min-width: 0; }
+        .gr-access-grant-form .gr-access-grant-form__grantee {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.5rem 1.5rem;
+        }
+        .gr-access-grant-form .gr-access-grant-form__grantee label {
+            display: inline-flex;
+            gap: 0.5rem;
+            align-items: center;
+            font-weight: normal;
+        }
+        .gr-access-grant-form__field { display: grid; gap: 0.25rem; margin-top: 1rem; }
+        .gr-access-grant-form__field > label { font-weight: 600; }
+        .gr-access-grant-form__row { display: flex; gap: 0.5rem; align-items: stretch; }
+        .gr-access-grant-form__row input,
+        .gr-access-grant-form__row select { flex: 1; }
+        .gr-access-grant-form__row .button { flex: none; height: auto; }
+        .gr-access-grant-form__dates {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+            gap: 0.75rem;
+        }
+        .gr-access-grant-form__names {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 0.75rem;
+        }
+        .gr-access-grant-form .help-block { margin: 0; padding: 0; color: var(--w-color-text-meta); }
+        .gr-access-grant-form .help-critical { color: var(--w-color-critical-200); }
+        /* The display rules above would otherwise show what is hidden. */
+        .gr-access-grant-form [hidden] { display: none; }
+    </style>
+{% endblock %}
+
+{% block tab_content %}
+    <div class="gr-access-layout">
+        <section class="gr-access-panel" aria-labelledby="gr-access-tree-title">
+            <div class="gr-access-panel__header">
+                <h2 id="gr-access-tree-title" class="w-sr-only">{% trans "Datasets" %}</h2>
+                <input type="search" class="gr-access-search" id="gr-access-search"
+                       placeholder="{% trans 'Search catalogs, collections and variables' %}"
+                       aria-label="{% trans 'Search' %}">
+                <label>
+                    <input type="checkbox" id="gr-access-restricted-only">
+                    {% trans "Restricted only" %}
+                </label>
+                {% if can_change %}
+                    <button type="button" class="button button-small button-secondary gr-access-select-toggle"
+                            id="gr-access-select">
+                        {% trans "Select several" %}
+                    </button>
+                {% endif %}
+            </div>
+            {% if can_change %}
+                <div class="gr-access-bulk" id="gr-access-bulk" hidden>
+                    <span id="gr-access-bulk-count"></span>
+                    <button type="button" class="button button-small button-secondary" data-bulk-setting="open">
+                        {% trans "Set Open" %}
+                    </button>
+                    <button type="button" class="button button-small button-secondary" data-bulk-setting="restricted">
+                        {% trans "Set Restricted" %}
+                    </button>
+                    <button type="button" class="button button-small button-secondary" data-bulk-setting="inherit">
+                        {% trans "Set Inherit" %}
+                    </button>
+                    <button type="button" class="button button-small" id="gr-access-bulk-grant">
+                        {% trans "Grant access" %}
+                    </button>
+                    <button type="button" class="button button-small button-secondary" id="gr-access-bulk-done">
+                        {% trans "Done" %}
+                    </button>
+                </div>
+            {% endif %}
+            <div class="gr-access-panel__body">
+                <ul class="gr-access-tree" id="gr-access-tree" role="tree" aria-labelledby="gr-access-tree-title"></ul>
+                <p class="gr-access-empty" id="gr-access-tree-empty" hidden>{% trans "Nothing matches." %}</p>
+            </div>
+        </section>
+
+        <section class="gr-access-panel" aria-live="polite">
+            <div class="gr-access-panel__body" id="gr-access-detail">
+                <div class="gr-access-start">
+                    {% icon name="folder-open-inverse" %}
+                    <p>{% trans "Click a dataset on the left to see and change who can download it." %}</p>
+                </div>
+            </div>
+        </section>
+    </div>
+
+    <dialog class="gr-access-dialog" id="gr-access-confirm">
+        <div id="gr-access-confirm-body"></div>
+        <div class="gr-access-dialog__actions">
+            <button type="button" class="button" id="gr-access-confirm-yes">{% trans "Restrict" %}</button>
+            <button type="button" class="button button-secondary" id="gr-access-confirm-no">{% trans "Cancel" %}</button>
+        </div>
+    </dialog>
+
+    {% if can_change %}
+        {% comment %}
+            The grant dialog, for the node in the detail pane or every ticked
+            node. The grantee is a person or one of this organisation's access
+            groups. A person is found by exact email only; with no match, the
+            admin creates a data user (no membership) in the same step.
+        {% endcomment %}
+        <dialog class="gr-access-dialog" id="gr-access-grant">
+            <form id="gr-access-grant-form" class="gr-access-grant-form">
+                <h2 id="gr-access-grant-title"></h2>
+                <fieldset class="gr-access-grant-form__grantee">
+                    <legend>{% trans "Grant to" %}</legend>
+                    <label><input type="radio" name="grantee" value="person" checked> {% trans "A person" %}</label>
+                    <label><input type="radio" name="grantee" value="group" {% if not access_groups %}disabled{% endif %}> {% trans "A group" %}</label>
+                </fieldset>
+                <div class="gr-access-grant-form__field" id="gr-grant-group-row" hidden>
+                    <label for="gr-grant-group">{% trans "Group" %}</label>
+                    <select id="gr-grant-group" name="group" disabled>
+                        {% for group in access_groups %}
+                            <option value="{{ group.pk }}">{{ group.name }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="gr-access-grant-form__field" id="gr-grant-person-row">
+                    <label for="gr-grant-email">{% trans "Email" %}</label>
+                    <div class="gr-access-grant-form__row">
+                        <input type="email" id="gr-grant-email" name="email" required autocomplete="off"
+                               placeholder="{% trans 'name@example.org' %}">
+                        <button type="button" class="button button-secondary" id="gr-grant-find">
+                            {% trans "Find" %}
+                        </button>
+                    </div>
+                    <p class="help-block" id="gr-grant-found" hidden></p>
+                </div>
+                <fieldset id="gr-grant-create" hidden disabled>
+                    <legend>{% trans "New data user" %}</legend>
+                    <p class="help-block">
+                        {% trans "An account with no membership: it can sign in and download what it is granted, nothing else. There is no outgoing email: tell them their password yourself." %}
+                    </p>
+                    <input type="hidden" name="create" value="1">
+                    <div class="gr-access-grant-form__names">
+                        <label>{% trans "First name" %} <input type="text" name="first_name"></label>
+                        <label>{% trans "Last name" %} <input type="text" name="last_name"></label>
+                        <label>{% trans "Password" %} <input type="password" name="password1" autocomplete="new-password" required></label>
+                        <label>{% trans "Password again" %} <input type="password" name="password2" autocomplete="new-password" required></label>
+                    </div>
+                </fieldset>
+                <fieldset>
+                    <legend>{% trans "Limits (optional)" %}</legend>
+                    <div class="gr-access-grant-form__dates">
+                        <label>{% trans "Ends after" %} <input type="date" name="ends_on"></label>
+                        <label>{% trans "Valid times from" %} <input type="date" name="valid_from"></label>
+                        <label>{% trans "Valid times until" %} <input type="date" name="valid_until"></label>
+                    </div>
+                    <p class="help-block">
+                        {% trans "Empty end: the grant does not end. Empty window: every valid time." %}
+                    </p>
+                </fieldset>
+                <p class="help-block help-critical" id="gr-grant-error" hidden></p>
+                <div class="gr-access-dialog__actions">
+                    <button type="submit" class="button">{% trans "Grant" %}</button>
+                    <button type="button" class="button button-secondary" id="gr-grant-cancel">{% trans "Cancel" %}</button>
+                </div>
+            </form>
+        </dialog>
+    {% endif %}
+
+    {% comment %}Icons the tree script clones into each row.{% endcomment %}
+    <template id="gr-access-icon-catalog">{% icon name="globe" %}</template>
+    <template id="gr-access-icon-collection">{% icon name="folder-open-inverse" %}</template>
+    <template id="gr-access-icon-variable">{% icon name="table" %}</template>
+    <template id="gr-access-icon-arrow">{% icon name="arrow-right" %}</template>
+    <template id="gr-access-icon-lock">{% icon name="lock" %}</template>
+    <template id="gr-access-icon-user">{% icon name="user" %}</template>
+    {{ data_access_config|json_script:"gr-access-config" }}
+{% endblock %}
+
+{% block extra_js %}
+    {{ block.super }}
+    <script src="{% static 'downloads/data_access_datasets.js' %}"></script>
+{% endblock %}

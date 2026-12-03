@@ -19,7 +19,7 @@ the field cache nor reopens a store.
 from typing import Annotated
 
 import rasterio
-from fastapi import Body, Depends, Path
+from fastapi import Body, Depends, HTTPException, Path, Request
 from geojson_pydantic.features import Feature, FeatureCollection
 from rio_tiler.constants import WGS84_CRS
 from titiler.core.dependencies import CoordCRSParams, CoverScaleParams, DstCRSParams
@@ -81,13 +81,53 @@ class ServedPoint(Point):
     unit: str | None = None
 
 
+#: What a tile or preview may be drawn in: pictures, never the data (ADR 0057 §8).
+PICTURE_FORMATS = frozenset({"png", "webp", "jpg", "jpeg"})
+
+#: The factory's routes that draw a picture in a requested ``format``.
+_PICTURE_ROUTES = frozenset({"tile", "preview"})
+
+
+def picture_format_only(request: Request) -> None:
+    """Refuse a tile or preview asked for in a raw format (GeoTIFF, NumPy, JPEG 2000, ``pngraw``).
+
+    The format comes in the path (``.tif``) or, on the routes without a suffix,
+    as ``?format=``; both are read. No format at all lets the factory pick png
+    or jpeg, as it always has.
+    """
+    requested = request.path_params.get("format") or request.query_params.get("format")
+    if requested is not None and requested.lower() not in PICTURE_FORMATS:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Tiles and previews are drawn as {', '.join(sorted(PICTURE_FORMATS))} only; "
+            "the data itself is a Download.",
+        )
+
+
 class ServedTilerFactory(TilerFactory):
     """The tile factory, its numbers answering in the served unit (ADR 0046 §15).
 
     The point read and statistics are served; ``/info`` names the unit. Every
     other route is the factory's own: they draw with the raw range and stops
     the render config already holds.
+
+    It hands out pictures of the data, never the data (ADR 0057 §8): a Download
+    can be restricted to grantees while the map stays open, so no route here may
+    be a way round that gate. ``/bbox`` and ``/feature`` are not registered, and
+    a tile or preview is drawn in a picture format only. No tenancy or access
+    decision is taken here — none is needed when nothing exports.
     """
+
+    def part(self):
+        """``/bbox`` and ``/feature`` cut the COG at native resolution, in any format: not served."""
+
+    def register_routes(self):
+        super().register_routes()
+        for route in self.router.routes:
+            if route.name in _PICTURE_ROUTES:
+                # By route name rather than by a sample path. The app's ``include_router``
+                # rebuilds each route from ``route.dependencies``, so that is the list that counts.
+                route.dependencies.append(Depends(picture_format_only))
 
     def info(self):
         @self.router.get(

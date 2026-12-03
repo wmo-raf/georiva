@@ -1,0 +1,104 @@
+{% extends "downloads/data_access/base.html" %}
+{% load i18n wagtailadmin_tags %}
+
+{% block tab_content %}
+    <div class="gr-access-actions">
+        <h2>{{ person.get_full_name|default:person.email }}</h2>
+        <span class="gr-grant__meta">{{ person.email }}</span>
+        {% if may_reset_password %}
+            <a href="{% url 'data_access_user_password' person.pk %}" class="button button-small button-secondary">
+                {% trans "Set password" %}
+            </a>
+        {% endif %}
+    </div>
+
+    <h3>{% trans "Granted here" %}</h3>
+    <p class="gr-grant__meta">{% trans "Granted to them, or to an access group they are in." %}</p>
+    {% trans "Nothing of this organisation's is granted to them. Grant access from the Datasets tab." as empty %}
+    {% url 'data_access_user' person.pk as next %}
+    {% include "downloads/data_access/_grant_table.html" with show_grantee=True show_node=True %}
+
+    {% if keys is not None %}
+        <h3>{% trans "API keys" %}</h3>
+        <p class="gr-grant__meta">
+            {% trans "Keys they made on their account page. Each works for every organisation's data they may download, not just this one's." %}
+        </p>
+        {% if keys %}
+            <table class="listing">
+                <thead>
+                <tr>
+                    <th>{% trans "Name" %}</th>
+                    <th>{% trans "Key" %}</th>
+                    <th>{% trans "Created" %}</th>
+                    <th>{% trans "Expires" %}</th>
+                    <th>{% trans "Last used" %}</th>
+                    <th>{% trans "Status" %}</th>
+                    {% if may_revoke_keys %}<th></th>{% endif %}
+                </tr>
+                </thead>
+                <tbody>
+                {% for key in keys %}
+                    <tr>
+                        <td>{{ key.name }}</td>
+                        <td><code>{{ key.prefix }}…</code></td>
+                        <td>{{ key.created|date:"Y-m-d" }}</td>
+                        <td>{{ key.expires_at|date:"Y-m-d"|default:"—" }}</td>
+                        <td>{{ key.last_used_at|date:"Y-m-d H:i"|default:"—" }}</td>
+                        <td>
+                            {% if key.revoked_at %}
+                                {% if key.revoked_by_someone_else %}
+                                    {% blocktrans with when=key.revoked_at|date:"Y-m-d" %}Revoked by an administrator, {{ when }}{% endblocktrans %}
+                                {% else %}
+                                    {% blocktrans with when=key.revoked_at|date:"Y-m-d" %}Revoked, {{ when }}{% endblocktrans %}
+                                {% endif %}
+                            {% elif key.is_expired %}{% trans "Expired" %}
+                            {% else %}{% trans "Active" %}{% endif %}
+                        </td>
+                        {% if may_revoke_keys %}
+                            <td>
+                                {% if not key.revoked_at %}
+                                    <a class="button button-small button-secondary no"
+                                       href="{% url 'data_access_user_key_revoke' person.pk key.pk %}">{% trans "Revoke key" %}</a>
+                                {% endif %}
+                            </td>
+                        {% endif %}
+                    </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        {% else %}
+            <p class="gr-access-empty">{% trans "No API keys." %}</p>
+        {% endif %}
+    {% endif %}
+
+    <h3>{% trans "Access groups" %}</h3>
+    {% if can_change %}
+        {% if all_groups %}
+            <form method="post" action="{% url 'data_access_user_groups' person.pk %}">
+                {% csrf_token %}
+                <div class="gr-access-groups">
+                    {% for group in all_groups %}
+                        <label>
+                            <input type="checkbox" name="groups" value="{{ group.pk }}"{% if group.pk in member_of %} checked{% endif %}>
+                            <a href="{% url 'data_access_group' group.pk %}">{{ group.name }}</a>
+                        </label>
+                    {% endfor %}
+                </div>
+                <button type="submit" class="button button-small">{% trans "Save groups" %}</button>
+            </form>
+        {% else %}
+            <p class="gr-access-empty">
+                {% trans "This organisation has no access groups yet." %}
+                <a href="{% url 'data_access_group_add' %}">{% trans "Create one" %}</a>
+            </p>
+        {% endif %}
+    {% elif access_groups %}
+        <ul>
+            {% for group in access_groups %}
+                <li><a href="{% url 'data_access_group' group.pk %}">{{ group.name }}</a></li>
+            {% endfor %}
+        </ul>
+    {% else %}
+        <p class="gr-access-empty">{% trans "In none of this organisation's access groups." %}</p>
+    {% endif %}
+{% endblock %}

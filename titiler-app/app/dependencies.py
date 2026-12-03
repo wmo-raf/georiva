@@ -10,11 +10,10 @@ from rio_tiler.models import ImageData
 from rio_tiler.types import ColorMapType
 from titiler.core.algorithm.base import BaseAlgorithm
 
+from app import assets
 from app.boundary import crop
 from app.config import (
     DJANGO_BASE_URL,
-    MINIO_BUCKET_NAME,
-    MINIO_HOST,
     PALETTE_KEY_PREFIX,
     PATH_RE,
     REDIS_URL,
@@ -120,7 +119,7 @@ def build_cog_url(
     reftime_dt: datetime | None,
 ) -> str:
     """
-    Construct the MinIO COG URL from path components.
+    The address of the COG in our storage that the path components spell.
 
     Path convention (org-first, matching the storage grammar every bucket key
     follows — see georiva/core/path_resolution.py):
@@ -146,7 +145,7 @@ def build_cog_url(
     if not PATH_RE.match(dataset_path):
         raise HTTPException(status_code=400, detail=f"Invalid constructed path: {dataset_path}")
 
-    return f"{MINIO_HOST}/{MINIO_BUCKET_NAME}/{dataset_path}"
+    return assets.address(dataset_path)
 
 
 #: How a timestep is spelled in a remote-assets hash field. Django writes the

@@ -23,6 +23,7 @@ core_urlpatterns = [
     path("runs/<slug:catalog_slug>/<slug:collection_slug>/", RunListView.as_view(), name="run-list"),
     path("analysis/", include("georiva.analysis.urls")),
     path("datasets/", include("georiva.pages.datasets.urls", namespace="datasets")),
+    path("downloads/", include("georiva.downloads.urls", namespace="downloads")),
     path("upload-sessions/<int:session_id>/status/", upload_session_status_api, name="upload_session_status_api"),
 ]
 
