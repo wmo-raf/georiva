@@ -1,0 +1,145 @@
+{% extends "downloads/data_access/base.html" %}
+{% load i18n static wagtailadmin_tags %}
+
+{% block extra_css %}
+    {{ block.super }}
+    <style>
+        .gr-access-readonly { margin-top: 1rem; }
+        .gr-access-layout {
+            display: grid;
+            grid-template-columns: minmax(18rem, 2fr) minmax(18rem, 3fr);
+            gap: 1.5rem;
+            margin-top: 1.5rem;
+            align-items: start;
+        }
+        .gr-access-panel {
+            border: 1px solid var(--w-color-border-furniture);
+            border-radius: 0.5rem;
+            background: var(--w-color-surface-page);
+        }
+        .gr-access-panel__header {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.75rem;
+            align-items: center;
+            padding: 0.75rem 1rem;
+            background: var(--w-color-surface-header);
+            border-bottom: 1px solid var(--w-color-border-furniture);
+            border-radius: 0.5rem 0.5rem 0 0;
+        }
+        .gr-access-panel__body { padding: 1rem; }
+        .gr-access-search { flex: 1 1 12rem; }
+        .gr-access-bulk {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.5rem;
+            align-items: center;
+            padding: 0.5rem 1rem;
+            border-bottom: 1px solid var(--w-color-border-furniture);
+            color: var(--w-color-text-meta);
+        }
+        .gr-access-tree, .gr-access-tree ul { list-style: none; margin: 0; padding: 0; }
+        .gr-access-tree ul { padding-inline-start: 1.25rem; }
+        .gr-access-node {
+            display: flex;
+            gap: 0.5rem;
+            align-items: center;
+            padding: 0.25rem 0.25rem;
+            border-radius: 0.25rem;
+        }
+        .gr-access-node:hover {
+            background: color-mix(in srgb, var(--w-color-text-label) 6%, var(--w-color-surface-header));
+        }
+        .gr-access-node--selected {
+            background: color-mix(in srgb, var(--w-color-secondary) 15%, transparent);
+        }
+        .gr-access-node__toggle {
+            width: 1.5rem;
+            background: none;
+            border: 0;
+            color: var(--w-color-text-meta);
+            cursor: pointer;
+        }
+        .gr-access-node__toggle:disabled { visibility: hidden; }
+        .gr-access-node__name {
+            flex: 1;
+            background: none;
+            border: 0;
+            text-align: start;
+            color: var(--w-color-text-label);
+            cursor: pointer;
+        }
+        .gr-access-node__path { color: var(--w-color-text-meta); font-size: 0.85em; }
+        .gr-access-node__own { color: var(--w-color-text-meta); font-size: 0.85em; }
+        .gr-access-node__lock { color: var(--w-color-critical-200); }
+        .gr-access-empty { color: var(--w-color-text-meta); }
+        .gr-access-dialog {
+            max-width: 40rem;
+            border: 1px solid var(--w-color-border-furniture);
+            border-radius: 0.5rem;
+            background: var(--w-color-surface-page);
+            color: var(--w-color-text-label);
+        }
+        .gr-access-dialog__actions { display: flex; gap: 0.5rem; margin-top: 1rem; }
+    </style>
+{% endblock %}
+
+{% block tab_content %}
+    <div class="gr-access-layout">
+        <section class="gr-access-panel" aria-labelledby="gr-access-tree-title">
+            <div class="gr-access-panel__header">
+                <h2 id="gr-access-tree-title" class="w-sr-only">{% trans "Datasets" %}</h2>
+                <input type="search" class="gr-access-search" id="gr-access-search"
+                       placeholder="{% trans 'Search catalogs, collections and variables' %}"
+                       aria-label="{% trans 'Search' %}">
+                <label>
+                    <input type="checkbox" id="gr-access-restricted-only">
+                    {% trans "Restricted only" %}
+                </label>
+            </div>
+            {% if can_change %}
+                <div class="gr-access-bulk" id="gr-access-bulk" hidden>
+                    <span id="gr-access-bulk-count"></span>
+                    <button type="button" class="button button-small button-secondary" data-bulk-setting="open">
+                        {% trans "Set Open" %}
+                    </button>
+                    <button type="button" class="button button-small button-secondary" data-bulk-setting="restricted">
+                        {% trans "Set Restricted" %}
+                    </button>
+                    <button type="button" class="button button-small button-secondary" data-bulk-setting="inherit">
+                        {% trans "Set Inherit" %}
+                    </button>
+                    <button type="button" class="button button-small button-secondary" id="gr-access-bulk-clear">
+                        {% trans "Clear selection" %}
+                    </button>
+                </div>
+            {% endif %}
+            <div class="gr-access-panel__body">
+                <ul class="gr-access-tree" id="gr-access-tree" role="tree"></ul>
+                <p class="gr-access-empty" id="gr-access-tree-empty" hidden>{% trans "Nothing matches." %}</p>
+            </div>
+        </section>
+
+        <section class="gr-access-panel" aria-live="polite">
+            <div class="gr-access-panel__body" id="gr-access-detail">
+                <p class="gr-access-empty">{% trans "Select a catalog, collection or variable to see its download access." %}</p>
+            </div>
+        </section>
+    </div>
+
+    <dialog class="gr-access-dialog" id="gr-access-confirm">
+        <div id="gr-access-confirm-body"></div>
+        <div class="gr-access-dialog__actions">
+            <button type="button" class="button" id="gr-access-confirm-yes">{% trans "Restrict" %}</button>
+            <button type="button" class="button button-secondary" id="gr-access-confirm-no">{% trans "Cancel" %}</button>
+        </div>
+    </dialog>
+
+    <template id="gr-access-lock-icon">{% icon name="lock" %}</template>
+    {{ data_access_config|json_script:"gr-access-config" }}
+{% endblock %}
+
+{% block extra_js %}
+    {{ block.super }}
+    <script src="{% static 'downloads/data_access_datasets.js' %}"></script>
+{% endblock %}

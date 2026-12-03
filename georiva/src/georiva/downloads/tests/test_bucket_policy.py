@@ -1,0 +1,272 @@
+"""The assets bucket's anonymous-read policy denies every restricted prefix (ADR 0057 §6).
+
+Every assertion is what S3 is sent: the policy document put on the assets
+bucket, read back as the key prefixes it denies. The S3 client is mocked, in the
+style of the ``setup_minio`` tests.
+"""
+
+import json
+from io import StringIO
+from unittest.mock import MagicMock, patch
+
+from django.core.exceptions import ValidationError
+from django.core.management import call_command
+from django.test import TestCase, override_settings
+
+from georiva.core.models import Catalog, Collection, DownloadAccess, Unit, Variable
+from georiva.organisations.provisioning import provision_organisation
+
+OPEN = DownloadAccess.OPEN
+RESTRICTED = DownloadAccess.RESTRICTED
+ASSETS = "georiva-assets"
+BUCKETS = {"assets": {"name": ASSETS}}
+
+
+def build_catalog(organisation, slug="forecast", *, access=None):
+    return Catalog.objects.create(
+        organisation=organisation,
+        name=f"{organisation.name} {slug}",
+        slug=slug,
+        file_format=Catalog.FileFormat.GEOTIFF,
+        download_access=access,
+    )
+
+
+def build_collection(catalog, slug, *, access=None):
+    return Collection.objects.create(catalog=catalog, name=slug, slug=slug, download_access=access)
+
+
+def build_variable(collection, slug, *, access=None):
+    unit, _ = Unit.objects.get_or_create(name="Celsius", symbol="C")
+    return Variable.objects.create(
+        collection=collection, name=slug, slug=slug, source_unit=unit, unit=unit, download_access=access
+    )
+
+
+@override_settings(GEORIVA_STORAGE_BACKEND="s3", GEORIVA_BUCKETS=BUCKETS)
+class BucketPolicyTestCase(TestCase):
+    """Kenya and Uganda, each with a catalog of two collections, nothing restricted yet."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.kenya = provision_organisation(name="Kenya Met", slug="kenya")
+        cls.uganda = provision_organisation(name="Uganda Met", slug="uganda")
+        cls.catalog = build_catalog(cls.kenya)
+        cls.rain = build_collection(cls.catalog, "rain")
+        cls.precip = build_variable(cls.rain, "precip")
+        cls.temp = build_collection(cls.catalog, "temp")
+        cls.t2m = build_variable(cls.temp, "t2m")
+        cls.d2m = build_variable(cls.temp, "d2m")
+        cls.uganda_catalog = build_catalog(cls.uganda, access=RESTRICTED)
+        cls.uganda_rain = build_collection(cls.uganda_catalog, "rain")
+
+    def setUp(self):
+        self.s3 = MagicMock()
+        self.s3.get_bucket_versioning.return_value = {"Status": "Enabled"}
+        for target in (
+            "georiva.core.management.commands.setup_minio.boto3.client",
+            "georiva.downloads.bucket_policy.boto3.client",
+        ):
+            patcher = patch(target, return_value=self.s3)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def policies_put(self):
+        return [
+            json.loads(c.kwargs["Policy"])
+            for c in self.s3.put_bucket_policy.call_args_list
+            if c.kwargs["Bucket"] == ASSETS
+        ]
+
+    @staticmethod
+    def denied(policy):
+        """The key prefixes ``policy`` denies to anonymous readers."""
+        resources = [
+            resource
+            for statement in policy["Statement"]
+            if statement["Effect"] == "Deny"
+            for resource in statement["Resource"]
+        ]
+        arn = f"arn:aws:s3:::{ASSETS}/"
+        return {resource.removeprefix(arn).removesuffix("*") for resource in resources}
+
+    @staticmethod
+    def allows_anonymous_reads(policy):
+        return any(
+            s["Effect"] == "Allow" and s["Principal"] == "*" and s["Resource"] == [f"arn:aws:s3:::{ASSETS}/*"]
+            for s in policy["Statement"]
+        )
+
+
+class SetupMinioAppliesTheGeneratedPolicyTests(BucketPolicyTestCase):
+    def setup_minio(self):
+        call_command("setup_minio", stdout=StringIO())
+        (policy,) = self.policies_put()
+        return policy
+
+    def test_restricted_prefixes_are_denied(self):
+        Collection.objects.filter(pk=self.rain.pk).update(download_access=RESTRICTED)
+
+        policy = self.setup_minio()
+
+        self.assertTrue(self.allows_anonymous_reads(policy))
+        self.assertEqual(self.denied(policy), {"kenya/forecast/rain/", "uganda/forecast/rain/"})
+
+    def test_nothing_restricted_is_a_plain_anonymous_read(self):
+        Catalog.objects.filter(pk=self.uganda_catalog.pk).update(download_access=None)
+
+        policy = self.setup_minio()
+
+        self.assertTrue(self.allows_anonymous_reads(policy))
+        self.assertEqual(self.denied(policy), set())
+
+
+class AChangeOfDownloadAccessRewritesThePolicyTests(BucketPolicyTestCase):
+    """Every change commits, then one rewrite task puts the regenerated policy."""
+
+    def change(self, node, access):
+        from georiva.downloads.tasks import rewrite_assets_bucket_policy
+
+        node.download_access = access
+        with (
+            patch.object(rewrite_assets_bucket_policy, "delay", side_effect=rewrite_assets_bucket_policy.apply),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            node.save()
+        put = self.policies_put()
+        return put[-1] if put else None
+
+    def test_restricting_a_collection_denies_its_prefix(self):
+        policy = self.change(self.rain, RESTRICTED)
+
+        self.assertTrue(self.allows_anonymous_reads(policy))
+        self.assertEqual(self.denied(policy), {"kenya/forecast/rain/", "uganda/forecast/rain/"})
+
+    def test_restricting_a_variable_denies_its_prefix_alone(self):
+        policy = self.change(self.t2m, RESTRICTED)
+
+        self.assertEqual(self.denied(policy), {"kenya/forecast/temp/t2m/", "uganda/forecast/rain/"})
+
+    def test_restricting_a_catalog_denies_every_collection_inheriting_from_it(self):
+        Collection.objects.filter(pk=self.temp.pk).update(download_access=OPEN)
+
+        policy = self.change(self.catalog, RESTRICTED)
+
+        self.assertEqual(self.denied(policy), {"kenya/forecast/rain/", "uganda/forecast/rain/"})
+
+    def test_an_open_variable_in_a_restricted_collection_stays_under_the_collections_deny(self):
+        Variable.objects.filter(pk=self.t2m.pk).update(download_access=OPEN)
+
+        policy = self.change(self.temp, RESTRICTED)
+
+        self.assertEqual(self.denied(policy), {"kenya/forecast/temp/", "uganda/forecast/rain/"})
+
+    def test_a_restricted_variable_in_a_restricted_collection_moves_nothing_so_rewrites_nothing(self):
+        Collection.objects.filter(pk=self.temp.pk).update(download_access=RESTRICTED)
+
+        self.change(self.t2m, RESTRICTED)
+
+        self.assertEqual(self.policies_put(), [])
+
+    def test_reverting_to_open_removes_the_prefix(self):
+        self.change(self.rain, RESTRICTED)
+
+        policy = self.change(self.rain, OPEN)
+
+        self.assertEqual(self.denied(policy), {"uganda/forecast/rain/"})
+
+    def test_reverting_to_inherit_removes_the_prefix(self):
+        self.change(self.t2m, RESTRICTED)
+
+        policy = self.change(self.t2m, None)
+
+        self.assertEqual(self.denied(policy), {"uganda/forecast/rain/"})
+
+    def test_another_organisations_prefixes_are_unaffected(self):
+        policy = self.change(self.catalog, RESTRICTED)
+        self.assertIn("uganda/forecast/rain/", self.denied(policy))
+
+        policy = self.change(self.catalog, None)
+        self.assertEqual(self.denied(policy), {"uganda/forecast/rain/"})
+
+    def test_a_save_that_changes_no_access_dispatches_nothing(self):
+        from georiva.downloads.tasks import rewrite_assets_bucket_policy
+
+        self.rain.name = "Rainfall"
+        with (
+            patch.object(rewrite_assets_bucket_policy, "delay") as delay,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            self.rain.save()
+
+        delay.assert_not_called()
+
+    def test_the_rewrite_runs_on_the_default_queue(self):
+        from georiva.downloads.tasks import rewrite_assets_bucket_policy
+
+        self.assertEqual(rewrite_assets_bucket_policy.queue, "georiva-default")
+
+
+class APolicyOverTheCeilingIsRefusedTests(AChangeOfDownloadAccessRewritesThePolicyTests):
+    """The ceiling here holds what is restricted now (Uganda's one collection) and no more."""
+
+    def setUp(self):
+        super().setUp()
+        from georiva.downloads.bucket_policy import policy_document
+
+        ceiling = override_settings(GEORIVA_ASSETS_POLICY_MAX_BYTES=len(policy_document(["uganda/forecast/rain/"])))
+        ceiling.enable()
+        self.addCleanup(ceiling.disable)
+
+    # Inherited tests that grow the policy cannot pass under this ceiling.
+    test_restricting_a_collection_denies_its_prefix = None
+    test_restricting_a_variable_denies_its_prefix_alone = None
+    test_restricting_a_catalog_denies_every_collection_inheriting_from_it = None
+    test_an_open_variable_in_a_restricted_collection_stays_under_the_collections_deny = None
+    test_reverting_to_open_removes_the_prefix = None
+    test_reverting_to_inherit_removes_the_prefix = None
+    test_another_organisations_prefixes_are_unaffected = None
+
+    def test_a_change_past_the_ceiling_is_refused_and_suggests_collections(self):
+        with self.assertRaisesMessage(ValidationError, "Restrict whole collections"):
+            self.change(self.t2m, RESTRICTED)
+
+    def test_a_refused_change_leaves_the_setting_unchanged(self):
+        with self.assertRaises(ValidationError):
+            self.change(self.rain, RESTRICTED)
+
+        self.rain.refresh_from_db()
+        self.assertIsNone(self.rain.download_access)
+
+    def test_a_refused_change_leaves_the_policy_unchanged(self):
+        with self.assertRaises(ValidationError):
+            self.change(self.catalog, RESTRICTED)
+
+        self.assertEqual(self.policies_put(), [])
+
+    def test_a_form_hears_of_it_before_saving(self):
+        self.rain.download_access = RESTRICTED
+
+        with self.assertRaises(ValidationError) as refused:
+            self.rain.full_clean()
+
+        self.assertIn("download_access", refused.exception.error_dict)
+
+    def test_a_change_that_shrinks_the_policy_still_applies_over_the_ceiling(self):
+        from georiva.downloads.bucket_policy import policy_document
+
+        # Room for nothing restricted at all: Uganda's collection is already over it.
+        with override_settings(GEORIVA_ASSETS_POLICY_MAX_BYTES=len(policy_document([]))):
+            policy = self.change(self.uganda_catalog, None)
+
+        self.assertEqual(self.denied(policy), set())
+
+    def test_the_rewrite_never_applies_part_of_a_policy(self):
+        from georiva.downloads.tasks import rewrite_assets_bucket_policy
+
+        # Two changes that raced past the check leave more restricted than fits.
+        Collection.objects.filter(pk=self.rain.pk).update(download_access=RESTRICTED)
+
+        rewrite_assets_bucket_policy.apply()
+
+        self.assertEqual(self.policies_put(), [])

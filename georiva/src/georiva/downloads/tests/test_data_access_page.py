@@ -1,0 +1,348 @@
+"""The Data access page's Datasets tab, over HTTP (ADR 0057 §9).
+
+What an org admin, a member and another organisation's admin observe: the page,
+the tree's lazy children and search, a node's detail, and setting Download
+access on one node or several, behind a confirmation before anything becomes
+Restricted. The effective setting a node shows is compared with what the
+resolver says, never recomputed here.
+"""
+
+from django.test import TestCase, override_settings
+from django.urls import reverse
+
+from georiva.core.models import Collection, DownloadAccess
+from georiva.downloads.access import effective_download_access
+from georiva.organisations.models import OrganisationMembership
+from georiva.organisations.provisioning import provision_organisation
+from georiva.organisations.tests.factories import PASSWORD, add_member, make_user
+
+from .test_gate import build_asset, build_catalog, build_collection
+
+OPEN = DownloadAccess.OPEN
+RESTRICTED = DownloadAccess.RESTRICTED
+ADMIN = OrganisationMembership.Role.ADMIN
+
+
+@override_settings(GEORIVA_BASE_DOMAIN="georiva.test", ALLOWED_HOSTS=["*"])
+class DataAccessTestCase(TestCase):
+    """Kenya runs a "Models" catalog with two collections; Uganda runs its own."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.kenya = provision_organisation(name="Kenya Met", slug="kenya")
+        cls.uganda = provision_organisation(name="Uganda Met", slug="uganda")
+
+        cls.models = build_catalog(cls.kenya, "models")
+        cls.models.name = "Models"
+        cls.models.save()
+        cls.licensed = build_collection(cls.models, "licensed", access=RESTRICTED)
+        cls.rainfall = build_asset(cls.licensed, "rainfall").variable
+        cls.open_data = build_collection(cls.models, "open-data")
+        cls.temperature = build_asset(cls.open_data, "temperature").variable
+        build_asset(cls.open_data, "humidity")
+
+        cls.uganda_catalog = build_catalog(cls.uganda, "uganda-forecast")
+        cls.uganda_collection = build_collection(cls.uganda_catalog, "uganda-rain")
+
+        cls.admin = make_user("kenya-admin")
+        add_member(cls.admin, cls.kenya, role=ADMIN)
+        cls.member = make_user("kenya-member")
+        add_member(cls.member, cls.kenya)
+        cls.uganda_admin = make_user("uganda-admin")
+        add_member(cls.uganda_admin, cls.uganda, role=ADMIN)
+
+    def setUp(self):
+        self.client.defaults["HTTP_HOST"] = "kenya.georiva.test"
+
+    def login(self, user):
+        self.client.login(username=user.username, password=PASSWORD)
+
+
+class DataAccessPageTests(DataAccessTestCase):
+    def test_an_admin_sees_the_datasets_tab_with_controls(self):
+        self.login(self.admin)
+
+        response = self.client.get(reverse("data_access"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Datasets")
+        self.assertTrue(response.context["can_change"])
+
+    def test_a_member_sees_the_page_read_only(self):
+        self.login(self.member)
+
+        response = self.client.get(reverse("data_access"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.context["can_change"])
+
+    def test_another_organisations_admin_cannot_open_it(self):
+        self.login(self.uganda_admin)
+
+        response = self.client.get(reverse("data_access"))
+
+        self.assertEqual(response.status_code, 403)
+
+
+def refs(response):
+    return [node["ref"] for node in response.json()["nodes"]]
+
+
+class DatasetsTreeTests(DataAccessTestCase):
+    def setUp(self):
+        super().setUp()
+        self.login(self.member)
+
+    def test_the_tree_starts_at_this_organisations_catalogs(self):
+        response = self.client.get(reverse("data_access_nodes"))
+
+        self.assertEqual(refs(response), [f"catalog:{self.models.pk}"])
+
+    def test_expanding_a_catalog_loads_its_collections(self):
+        catalog = self.client.get(reverse("data_access_nodes")).json()["nodes"][0]
+
+        response = self.client.get(catalog["children_url"])
+
+        self.assertEqual(
+            sorted(refs(response)),
+            sorted([f"collection:{self.licensed.pk}", f"collection:{self.open_data.pk}"]),
+        )
+
+    def test_expanding_a_collection_loads_its_variables(self):
+        response = self.client.get(reverse("data_access_collection_children", args=[self.licensed.pk]))
+
+        self.assertEqual(refs(response), [f"variable:{self.rainfall.pk}"])
+        self.assertIsNone(response.json()["nodes"][0]["children_url"])
+
+    def test_each_node_shows_its_own_setting_and_its_effective_lock(self):
+        response = self.client.get(reverse("data_access_collection_children", args=[self.licensed.pk]))
+        rainfall = response.json()["nodes"][0]
+
+        self.assertIsNone(rainfall["own"])
+        self.assertEqual(rainfall["effective"], "restricted")
+        self.assertTrue(rainfall["restricted"])
+        self.assertEqual(rainfall["source"], f"collection:{self.licensed.pk}")
+
+    def test_another_organisations_children_are_not_found(self):
+        catalog = self.client.get(reverse("data_access_catalog_children", args=[self.uganda_catalog.pk]))
+        collection = self.client.get(reverse("data_access_collection_children", args=[self.uganda_collection.pk]))
+
+        self.assertEqual(catalog.status_code, 404)
+        self.assertEqual(collection.status_code, 404)
+
+    def test_search_finds_nodes_at_any_level_with_their_path(self):
+        response = self.client.get(reverse("data_access_nodes"), {"q": "rain"})
+
+        nodes = response.json()["nodes"]
+        self.assertEqual([n["ref"] for n in nodes], [f"variable:{self.rainfall.pk}"])
+        self.assertEqual(nodes[0]["path"], ["Models", "licensed"])
+
+    def test_search_never_finds_another_organisations_nodes(self):
+        response = self.client.get(reverse("data_access_nodes"), {"q": "uganda"})
+
+        self.assertEqual(refs(response), [])
+
+    def test_restricted_only_lists_what_is_effectively_restricted(self):
+        response = self.client.get(reverse("data_access_nodes"), {"restricted": "1"})
+
+        self.assertEqual(
+            sorted(refs(response)),
+            sorted([f"collection:{self.licensed.pk}", f"variable:{self.rainfall.pk}"]),
+        )
+
+
+class NodeDetailTests(DataAccessTestCase):
+    def setUp(self):
+        super().setUp()
+        self.login(self.admin)
+
+    def detail(self, node):
+        kind = type(node).__name__.lower()
+        return self.client.get(reverse(f"data_access_{kind}", args=[node.pk]))
+
+    def test_an_inherited_setting_names_the_node_it_comes_from(self):
+        response = self.detail(self.rainfall)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context["effective"], effective_download_access(self.rainfall))
+        self.assertContains(response, "Restricted — inherited from collection licensed")
+
+    def test_an_overridden_setting_says_it_is_set_here(self):
+        self.temperature.download_access = RESTRICTED
+        self.temperature.save(update_fields=["download_access"])
+
+        response = self.detail(self.temperature)
+
+        self.assertEqual(response.context["effective"], effective_download_access(self.temperature))
+        self.assertContains(response, "Restricted — set here")
+
+    def test_a_catalog_that_says_nothing_is_open_by_default(self):
+        response = self.detail(self.models)
+
+        self.assertContains(response, "Open — the default")
+
+    def test_a_catalog_offers_only_open_or_restricted(self):
+        response = self.detail(self.models)
+
+        self.assertEqual([value for value, _ in response.context["choices"]], ["open", "restricted"])
+
+    def test_a_collection_offers_inherit_too(self):
+        response = self.detail(self.open_data)
+
+        self.assertEqual([value for value, _ in response.context["choices"]], ["inherit", "open", "restricted"])
+
+    def test_the_file_count_covers_everything_beneath_the_node(self):
+        self.assertEqual(self.detail(self.open_data).context["file_count"], 2)
+        self.assertEqual(self.detail(self.models).context["file_count"], 3)
+
+    def test_another_organisations_node_is_not_found(self):
+        self.assertEqual(self.detail(self.uganda_catalog).status_code, 404)
+        self.assertEqual(self.detail(self.uganda_collection).status_code, 404)
+
+
+class SettingDownloadAccessTests(DataAccessTestCase):
+    def set_access(self, nodes, setting, *, confirmed=False):
+        data = {"nodes": [f"{type(n).__name__.lower()}:{n.pk}" for n in nodes], "setting": setting}
+        if confirmed:
+            data["confirmed"] = "1"
+        return self.client.post(reverse("data_access_set"), data)
+
+    def reload(self, node):
+        node.refresh_from_db()
+        return node.download_access
+
+    def test_an_admin_opens_a_node(self):
+        self.login(self.admin)
+
+        response = self.set_access([self.licensed], "open")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.reload(self.licensed), OPEN)
+
+    def test_an_admin_sets_a_node_back_to_inherit(self):
+        self.login(self.admin)
+
+        self.set_access([self.licensed], "inherit", confirmed=True)
+
+        self.assertIsNone(self.reload(self.licensed))
+
+    def test_an_admin_sets_several_nodes_at_once(self):
+        self.login(self.admin)
+
+        response = self.set_access([self.licensed, self.temperature, self.models], "open")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            [self.reload(self.licensed), self.reload(self.temperature), self.reload(self.models)],
+            [OPEN, OPEN, OPEN],
+        )
+
+    def test_restricting_asks_for_confirmation_and_changes_nothing(self):
+        self.login(self.admin)
+
+        response = self.set_access([self.open_data], "restricted")
+
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("2 files become restricted", response.json()["confirm"])
+        self.assertIn("will stop working", response.json()["confirm"])
+        self.assertIn("no grants in place", response.json()["confirm"])
+        self.assertIsNone(self.reload(self.open_data))
+
+    def test_a_confirmed_restriction_is_saved(self):
+        self.login(self.admin)
+
+        response = self.set_access([self.open_data], "restricted", confirmed=True)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.reload(self.open_data), RESTRICTED)
+        self.assertTrue(effective_download_access(self.temperature).is_restricted)
+
+    def test_restricting_several_nodes_confirms_each_ones_files(self):
+        self.login(self.admin)
+
+        response = self.set_access([self.open_data, self.models], "restricted")
+
+        self.assertEqual(response.status_code, 409)
+        confirm = response.json()["confirm"]
+        self.assertIn("open-data", confirm)
+        self.assertIn("Models", confirm)
+        self.assertIsNone(self.reload(self.models))
+
+    def test_inheriting_into_a_restriction_also_needs_confirmation(self):
+        self.temperature.download_access = OPEN
+        self.temperature.save(update_fields=["download_access"])
+        self.licensed.download_access = None
+        self.licensed.save(update_fields=["download_access"])
+        self.models.download_access = RESTRICTED
+        self.models.save(update_fields=["download_access"])
+        self.login(self.admin)
+
+        response = self.set_access([self.temperature], "inherit")
+
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(self.reload(self.temperature), OPEN)
+
+    def test_setting_what_is_already_restricted_needs_no_confirmation(self):
+        self.login(self.admin)
+
+        response = self.set_access([self.rainfall], "restricted")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.reload(self.rainfall), RESTRICTED)
+
+    def test_a_catalog_cannot_inherit(self):
+        self.login(self.admin)
+
+        response = self.set_access([self.models], "inherit")
+
+        self.assertEqual(response.status_code, 400)
+
+    def test_a_member_cannot_change_a_setting(self):
+        self.login(self.member)
+
+        response = self.set_access([self.licensed], "open")
+
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(self.reload(self.licensed), RESTRICTED)
+
+    def test_the_instance_admin_can_change_a_setting(self):
+        self.login(make_user("root", superuser=True))
+
+        response = self.set_access([self.licensed], "open")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.reload(self.licensed), OPEN)
+
+    def test_another_organisations_admin_cannot_change_these_nodes(self):
+        self.login(self.uganda_admin)
+
+        response = self.set_access([self.licensed], "open")
+
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(self.reload(self.licensed), RESTRICTED)
+
+    def test_this_organisations_admin_cannot_reach_another_organisations_node(self):
+        self.login(self.admin)
+
+        response = self.set_access([self.licensed, self.uganda_collection], "open")
+
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(self.reload(self.licensed), RESTRICTED)
+        self.assertIsNone(self.reload(self.uganda_collection))
+
+    def test_a_change_goes_through_the_models_own_save(self):
+        """The path every other change takes, so whatever reacts to a saved setting sees this one."""
+        from django.db.models.signals import post_save
+
+        saved = []
+
+        def record(sender, instance, update_fields, **kwargs):
+            saved.append((instance, update_fields))
+
+        post_save.connect(record, sender=Collection)
+        self.addCleanup(post_save.disconnect, record, sender=Collection)
+        self.login(self.admin)
+
+        self.set_access([self.licensed], "open")
+
+        self.assertEqual(saved, [(self.licensed, frozenset({"download_access"}))])

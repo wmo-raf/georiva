@@ -1,0 +1,30 @@
+{% extends "wagtailadmin/generic/base.html" %}
+{% load i18n %}
+{% comment %}
+    The Data access page's frame: the tab strip, then the active tab's body in
+    `tab_content`. Each tab is its own URL; the views list them in
+    `downloads.admin_views.TABS` and pass `tabs` and `can_change`.
+{% endcomment %}
+
+{% block titletag %}{{ header_title }}{% endblock %}
+
+{% block main_content %}
+    <div class="w-tabs">
+        <div class="w-tabs__list" role="tablist">
+            {% for tab in tabs %}
+                <a href="{{ tab.url }}"
+                   class="w-tabs__tab {% if tab.active %}w-tabs__tab--active{% endif %}"
+                   role="tab"
+                   aria-selected="{% if tab.active %}true{% else %}false{% endif %}">
+                    {{ tab.label }}
+                </a>
+            {% endfor %}
+        </div>
+    </div>
+    {% if not can_change %}
+        <p class="help-block help-info gr-access-readonly">
+            {% trans "You can see this organisation's download access. Only organisation admins can change it." %}
+        </p>
+    {% endif %}
+    {% block tab_content %}{% endblock %}
+{% endblock %}
