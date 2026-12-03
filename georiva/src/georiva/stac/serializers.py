@@ -26,7 +26,7 @@ from rest_framework import serializers
 from georiva.core.machine_plane import titiler_encoded_preview_url, titiler_preview_url
 from georiva.core.machine_plane.colour_table import as_colormap, colour_table, encoding_curve, render_expression
 from georiva.core.machine_plane.render_contract import render_contract
-from georiva.core.models import Asset, Variable, visible_visibilities
+from georiva.core.models import Asset, Variable, visible_q
 from georiva.core.utils import get_base_stac_api_url, get_full_url_by_request
 from georiva.downloads.access import effective_download_access, is_restricted
 from georiva.stac.ids import stac_item_id
@@ -820,8 +820,8 @@ class STACCatalogAsCollectionSerializer(serializers.Serializer, STACBaseURLMixin
         through the parent catalog to a caller who cannot fetch it (#273).
         """
         return obj.collections.filter(
+            visible_q(self.context["request"]),
             is_active=True,
-            visibility__in=visible_visibilities(self.context["request"]),
         )
 
     def get_extent(self, obj):

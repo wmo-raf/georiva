@@ -19,7 +19,7 @@ from georiva.core.machine_plane import (
     org_slug_of,
     titiler_encoded_preview_url,
 )
-from georiva.core.models import Asset, Catalog, Collection, Item, Variable, visible_visibilities
+from georiva.core.models import Asset, Catalog, Collection, Item, Variable, visible_q
 from georiva.core.storage.asset_location import drawable_q, store_q
 from georiva.core.topics import topics_of
 from georiva.core.utils import get_full_url_by_request
@@ -633,9 +633,9 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
 
         if filters["resolution"]:
             qs = qs.filter(
+                visible_q(request, prefix="collections__"),
                 collections__time_resolution=filters["resolution"],
                 collections__is_active=True,
-                collections__visibility__in=visible_visibilities(request),
             ).distinct()
 
         return qs, filters
