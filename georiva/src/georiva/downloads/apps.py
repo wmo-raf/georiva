@@ -6,3 +6,8 @@ class DownloadsConfig(AppConfig):
     name = "georiva.downloads"
     label = "georivadownloads"
     verbose_name = "Downloads"
+
+    def ready(self):
+        from georiva.downloads import signals
+
+        signals.connect()

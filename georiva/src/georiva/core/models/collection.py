@@ -289,6 +289,13 @@ class Collection(AbstractCollection, HarvestProvenance, TimeStampedModel, Cluste
     def __str__(self):
         return f"{self.catalog.slug}/{self.slug}"
 
+    def clean(self):
+        super().clean()
+        # A change of Download access must fit the assets bucket policy (ADR 0057 §6).
+        from georiva.downloads.bucket_policy import measure_change
+
+        measure_change(self)
+
     panels = [
         MultiFieldPanel(
             [
