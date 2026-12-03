@@ -45,6 +45,11 @@ def register_data_access_urls():
         path("data-access/users/add/", admin_views.data_user_add, name="data_access_user_add"),
         path("data-access/users/<int:user_pk>/", admin_views.data_user, name="data_access_user"),
         path(
+            "data-access/users/<int:user_pk>/keys/<int:key_pk>/revoke/",
+            admin_views.data_user_key_revoke,
+            name="data_access_user_key_revoke",
+        ),
+        path(
             "data-access/users/<int:user_pk>/password/",
             admin_views.data_user_password,
             name="data_access_user_password",

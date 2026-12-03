@@ -118,6 +118,6 @@ def home(request):
 def key_revoke(request, pk):
     """Retire one of the person's own keys. Somebody else's is reported as absent."""
     key = own_key(request, pk)
-    key.revoke()
+    key.revoke(by=request.user)
     messages.success(request, _("'%s' will no longer be accepted.") % key.name)
     return redirect("account:home")

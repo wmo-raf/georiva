@@ -127,7 +127,10 @@
                                 <td>{{ key.created|date:"Y-m-d" }}</td>
                                 <td>{{ key.last_used_at|date:"Y-m-d H:i"|default:"—" }}</td>
                                 <td>
-                                    {% if key.revoked_at %}{% trans "Revoked" %}
+                                    {% if key.revoked_at %}
+                                        {% if key.revoked_by_someone_else %}
+                                            {% blocktrans with when=key.revoked_at|date:"Y-m-d" %}Revoked by an administrator, {{ when }}{% endblocktrans %}
+                                        {% else %}{% trans "Revoked" %}{% endif %}
                                     {% elif key.is_expired %}{% trans "Expired" %}
                                     {% else %}{% trans "Active" %}{% endif %}
                                 </td>

@@ -18,6 +18,59 @@
     {% url 'data_access_user' person.pk as next %}
     {% include "downloads/data_access/_grant_table.html" with show_grantee=True show_node=True %}
 
+    {% if keys is not None %}
+        <h3>{% trans "API keys" %}</h3>
+        <p class="gr-grant__meta">
+            {% trans "Keys they made on their account page. Each works for every organisation's data they may download, not just this one's." %}
+        </p>
+        {% if keys %}
+            <table class="listing">
+                <thead>
+                <tr>
+                    <th>{% trans "Name" %}</th>
+                    <th>{% trans "Key" %}</th>
+                    <th>{% trans "Created" %}</th>
+                    <th>{% trans "Expires" %}</th>
+                    <th>{% trans "Last used" %}</th>
+                    <th>{% trans "Status" %}</th>
+                    {% if may_revoke_keys %}<th></th>{% endif %}
+                </tr>
+                </thead>
+                <tbody>
+                {% for key in keys %}
+                    <tr>
+                        <td>{{ key.name }}</td>
+                        <td><code>{{ key.prefix }}…</code></td>
+                        <td>{{ key.created|date:"Y-m-d" }}</td>
+                        <td>{{ key.expires_at|date:"Y-m-d"|default:"—" }}</td>
+                        <td>{{ key.last_used_at|date:"Y-m-d H:i"|default:"—" }}</td>
+                        <td>
+                            {% if key.revoked_at %}
+                                {% if key.revoked_by_someone_else %}
+                                    {% blocktrans with when=key.revoked_at|date:"Y-m-d" %}Revoked by an administrator, {{ when }}{% endblocktrans %}
+                                {% else %}
+                                    {% blocktrans with when=key.revoked_at|date:"Y-m-d" %}Revoked, {{ when }}{% endblocktrans %}
+                                {% endif %}
+                            {% elif key.is_expired %}{% trans "Expired" %}
+                            {% else %}{% trans "Active" %}{% endif %}
+                        </td>
+                        {% if may_revoke_keys %}
+                            <td>
+                                {% if not key.revoked_at %}
+                                    <a class="button button-small button-secondary no"
+                                       href="{% url 'data_access_user_key_revoke' person.pk key.pk %}">{% trans "Revoke" %}</a>
+                                {% endif %}
+                            </td>
+                        {% endif %}
+                    </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        {% else %}
+            <p class="gr-access-empty">{% trans "No API keys." %}</p>
+        {% endif %}
+    {% endif %}
+
     <h3>{% trans "Access groups" %}</h3>
     {% if access_groups %}
         <ul>

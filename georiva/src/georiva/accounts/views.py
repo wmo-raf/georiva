@@ -97,6 +97,6 @@ def api_key_revoke(request, pk):
             },
         )
 
-    key.revoke()
+    key.revoke(by=request.user)
     messages.success(request, _("'%s' will no longer be accepted.") % key.name)
     return redirect("api_keys")

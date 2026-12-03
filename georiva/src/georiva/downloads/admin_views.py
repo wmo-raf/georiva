@@ -34,6 +34,7 @@ from django.utils.translation import gettext as _
 from django.utils.translation import gettext_lazy
 from django.views.decorators.http import require_GET, require_POST
 
+from georiva.accounts.models import ApiKey
 from georiva.core.models import DownloadAccess
 from georiva.organisations.access import (
     get_org_object_or_404,
@@ -494,8 +495,36 @@ def data_user(request, user_pk):
     context["person"] = person
     context["grants"] = shown(DownloadGrant.objects.filter(organisation=organisation).granted_to(person))
     context["access_groups"] = AccessGroup.objects.filter(organisation=organisation, members=person)
-    context["may_reset_password"] = context["can_change"] and granting.may_reset_password(organisation, person)
+    looked_after = granting.looks_after(organisation, person)
+    context["may_reset_password"] = context["can_change"] and looked_after
+    # A member of any organisation keeps their keys to that organisation.
+    context["keys"] = ApiKey.objects.filter(user=person).order_by("-created") if looked_after else None
+    context["may_revoke_keys"] = context["can_change"] and looked_after
     return render(request, "downloads/data_access/data_user.html", context)
+
+
+def data_user_key_revoke(request, user_pk, key_pk):
+    """Revoke one of a data user's API keys, everywhere, after a confirmation page.
+
+    The key works for every organisation the person has grants from, so this
+    cuts all of them off; the person can create a new one on ``/account/``.
+    """
+    require_org_member(request)
+    person = _data_user_or_404(request, user_pk)
+    key = ApiKey.objects.filter(user=person, pk=key_pk).first()
+    if key is None:
+        raise Http404("No such key for this person.")
+    if not is_org_admin(request) or not granting.looks_after(require_active_org(request), person):
+        return HttpResponseForbidden(_("You cannot revoke this person's keys."))
+    if request.method == "POST":
+        key.revoke(by=request.user)
+        messages.success(request, _("'%(name)s' no longer works anywhere.") % {"name": key.name})
+        return redirect("data_access_user", person.pk)
+    context = tab_context(request, "users", _("Revoke key — %s") % person.email)
+    context["person"] = person
+    context["key"] = key
+    context["cancel_url"] = reverse("data_access_user", args=[person.pk])
+    return render(request, "downloads/data_access/data_user_key_revoke.html", context)
 
 
 def data_user_password(request, user_pk):
@@ -503,7 +532,7 @@ def data_user_password(request, user_pk):
     require_org_member(request)
     person = _data_user_or_404(request, user_pk)
     organisation = require_active_org(request)
-    if not is_org_admin(request) or not granting.may_reset_password(organisation, person):
+    if not is_org_admin(request) or not granting.looks_after(organisation, person):
         return HttpResponseForbidden(_("You cannot set this person's password."))
     form = SetPasswordForm(person, request.POST or None)
     if request.method == "POST" and form.is_valid():

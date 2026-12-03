@@ -55,12 +55,14 @@ def data_users(organisation):
     )
 
 
-def may_reset_password(organisation, user) -> bool:
-    """Whether ``organisation``'s admins may set ``user``'s password (ADR 0057 §4).
+def looks_after(organisation, user) -> bool:
+    """Whether ``organisation`` answers for ``user`` as a Data user (ADR 0057 §4).
 
-    Only a data user's, and only one this organisation answers for: it holds
-    one of its grants, is in one of its Access groups, or it created the account. Never anyone who belongs to
-    an organisation (their own admins look after them) or the instance admin.
+    Only a data user, and only one this organisation answers for: it holds one of
+    its grants, is in one of its Access groups, or it created the account. Never
+    anyone who belongs to an organisation (their own admins look after them) or
+    the instance admin. Its admins may then set the person's password and revoke
+    their API keys.
     """
     if user.is_superuser or user.is_staff or user.organisation_memberships.exists():
         return False
