@@ -81,11 +81,51 @@ def may_download(user, asset) -> bool:
 
     An Open asset: anyone. A Restricted one: members of the owning organisation
     (the instance admin included), through the same membership check every
-    plane uses. Grants extend this, here and nowhere else.
+    plane uses; anyone else through a live Download grant that reaches the
+    asset's variable and, if it has a window, covers the item's valid time. A
+    vector variable's file is computed from its u and v, so they must pass too
+    (ADR 0057 §1).
     """
     if not is_restricted(asset):
         return True
-    return resolve_org_role(owning_organisation(asset), user) is not None
+    if resolve_org_role(owning_organisation(asset), user) is not None:
+        return True
+    valid_time = asset.item.time
+    return all(
+        _variable_passes(user, variable, valid_time) for variable in (asset.variable, *vector_parts(asset.variable))
+    )
+
+
+def _variable_passes(user, variable, valid_time) -> bool:
+    """Whether ``user``, not a member, may take ``variable``'s file at ``valid_time``."""
+    from .models import DownloadGrant
+
+    if not effective_download_access(variable).is_restricted:
+        return True
+    return DownloadGrant.objects.held_by(user).live().reaching(variable).covering(valid_time).exists()
+
+
+def vector_parts(variable) -> list[Variable]:
+    """The Variables a vector Variable is computed from, those that exist.
+
+    In a store collection its parts are the Variables its feed maps them to
+    (ADR 0048); otherwise they are its siblings whose primary source is the band
+    it names as u or v. A part no Variable stands for has no file to protect and
+    is not asked about. Empty for a Variable that is not a vector.
+    """
+    vector = variable.vector_components
+    if vector is None:
+        return []
+    mapping = variable.collection.store_mapping()
+    if mapping is not None:
+        return [mapping[name] for name in vector.arrays if name in mapping]
+    by_source = {}
+    for sibling in variable.collection.variables.exclude(pk=variable.pk):
+        if sibling.vector_components is None:
+            primary = sibling._named_sources().get("primary")
+            if primary:
+                by_source.setdefault(primary, sibling)
+    return [by_source[name] for name in vector.arrays if name in by_source]
 
 
 def download_gate_path(asset) -> str:

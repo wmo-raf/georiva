@@ -105,20 +105,51 @@ def _not_file_read_variable_form(form_class, collection):
 
 
 def visible_visibilities(request):
-    """The visibility tiers ``request`` may be served, most-open first.
+    """The visibility tiers ``request`` sees *by membership*, most-open first.
 
-    The audience rule on its own, for the handful of places that need the tiers
-    rather than a queryset of collections — a ``Count(..., filter=Q(...))``
-    annotation over a catalog's collections cannot go through
-    :meth:`CollectionQuerySet.visible_to`, but it must agree with it.
+    Narrower than :func:`visible_q` since ADR 0057 §3: a grantee sees a
+    ``private`` collection their grant reaches, which no tuple of tiers can say.
+    Core no longer reads it; it stays for plugins that filter their own rows by
+    tier, which therefore show a grantee only what is public. New code asks
+    :func:`visible_q` or :meth:`CollectionQuerySet.visible_to`.
     """
-    # Late import: ``access`` reads the organisation models, and importing it
-    # while the core models are still being defined would close that circle.
     from georiva.organisations.access import may_see_private
 
     if may_see_private(request):
         return (Collection.Visibility.PUBLIC, Collection.Visibility.PRIVATE)
     return (Collection.Visibility.PUBLIC,)
+
+
+def visible_q(request, prefix=""):
+    """The audience rule as a ``Q`` over collections, ``prefix`` naming the path to one.
+
+    For the places that cannot take a queryset of collections — a filter across a
+    relation (``prefix="collections__"``) or a ``Count(..., filter=...)`` — and
+    must still agree with :meth:`CollectionQuerySet.visible_to`, which is this
+    rule applied. It says nothing about ``is_active`` or ``internal``: that is
+    :meth:`CollectionQuerySet.servable`'s, and a caller across a relation adds it.
+
+    ``public`` goes to anyone. ``private`` goes to members of the organisation the
+    request is served for, and to the holders of a live Download grant reaching
+    something in that collection — only that collection (ADR 0057 §3, amending
+    ADR 0014).
+    """
+    # Late imports: ``access`` reads the organisation models, and the grants live
+    # in an app built on core; importing either while the core models are still
+    # being defined would close that circle.
+    from georiva.organisations.access import may_see_private
+
+    public = models.Q(**{f"{prefix}visibility": Collection.Visibility.PUBLIC})
+    private = models.Q(**{f"{prefix}visibility": Collection.Visibility.PRIVATE})
+    if may_see_private(request):
+        return public | private
+    user = getattr(request, "user", None)
+    if user is None or not user.is_authenticated:
+        return public
+    from georiva.downloads.models import DownloadGrant
+
+    granted = DownloadGrant.objects.held_by(user).live().collections().values("pk")
+    return public | (private & models.Q(**{f"{prefix}pk__in": granted}))
 
 
 class CollectionQuerySet(models.QuerySet):
@@ -163,8 +194,9 @@ class CollectionQuerySet(models.QuerySet):
 
         The seam every serving surface reaches for. ``public`` goes to anyone;
         ``private`` goes to authenticated members of the organisation the
-        request is being served for, and to nobody else; ``internal`` goes
-        nowhere. A caller who may not see a private collection does not get a
+        request is being served for and to the holders of a live Download grant
+        reaching into that collection (ADR 0057 §3), and to nobody else;
+        ``internal`` goes nowhere, granted or not. A caller who may not see a private collection does not get a
         403 out of this — the collection is simply absent from the queryset, so
         listings omit it and a fetch by name 404s, which is the whole point of
         the tier (#273).
@@ -174,7 +206,7 @@ class CollectionQuerySet(models.QuerySet):
         ``scoped_queryset`` (ADR 0011). Membership is decided by
         ``organisations.access``, one implementation shared with the admin.
         """
-        return self.servable().filter(visibility__in=visible_visibilities(request))
+        return self.servable().filter(visible_q(request))
 
 
 class Collection(AbstractCollection, HarvestProvenance, TimeStampedModel, ClusterableModel):

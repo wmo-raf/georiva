@@ -239,8 +239,9 @@ Defined in `api/urls.py`:
   newer tasks (e.g. `zonal_stats`) use bounded `max_retries`
 - **Wagtail hooks**: Each app owns its admin integration via `wagtail_hooks.py`
 - **Serving visibility**: never filter `visibility` by hand — go through `Collection.objects.visible_to(request)`
-  (or `visible_visibilities(request)` where you need the tiers). `public` → anyone, `private` → members of the
-  host's org, `internal` → nobody. Membership is `organisations.access.may_see_private` (ADR 0014). Titiler and
+  (or `visible_q(request, prefix=...)` across a relation). `public` → anyone, `private` → members of the
+  host's org and holders of a live Download grant reaching into it (ADR 0057 §3), `internal` → nobody. Membership
+  is `organisations.access.may_see_private` (ADR 0014); grants are `downloads.models.DownloadGrant`. Titiler and
   Martin are gated at the proxy instead, by the nginx `auth_request` into `core/machine_plane/auth_view.py` (ADR 0015) —
   never add tenancy logic to either tile server. The one exception is `core/machine_plane/config_view.py`: Titiler forwards
   no credential on that callback, so there is nobody to ask and it stays `public`-only

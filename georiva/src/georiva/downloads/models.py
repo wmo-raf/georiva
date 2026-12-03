@@ -1,7 +1,8 @@
-"""What the Download gate records (ADR 0057 §5)."""
+"""What the Download gate records (ADR 0057 §5) and the grants it reads (§2)."""
 
 from django.conf import settings
 from django.db import models
+from django.utils import timezone
 
 
 class DownloadLog(models.Model):
@@ -57,3 +58,157 @@ class DownloadLog(models.Model):
     def __str__(self):
         who = self.user or "anonymous"
         return f"{who} took {self.key} at {self.downloaded_at:%Y-%m-%d %H:%M}"
+
+
+class DownloadGrantQuerySet(models.QuerySet):
+    """The questions asked of grants, so no caller spells the filters itself.
+
+    Two halves later surfaces read: :meth:`held_by` (the grants a person holds:
+    their ``/account/`` page) and :meth:`reaching` (the grants that reach a node:
+    the admin's Datasets tree). The gate and visibility combine them with
+    :meth:`live`.
+    """
+
+    def live(self, at=None):
+        """Grants not past their end: no end date, or one still ahead."""
+        at = at or timezone.now()
+        return self.filter(models.Q(ends_at__isnull=True) | models.Q(ends_at__gt=at))
+
+    def held_by(self, user):
+        """Grants ``user`` holds. Access groups (#886) widen this, and only this."""
+        if user is None or not user.is_authenticated or not user.is_active:
+            return self.none()
+        return self.filter(user=user)
+
+    def reaching(self, node):
+        """Grants that reach ``node``: made on it or on a node above it."""
+        from georiva.core.models import Catalog, Collection, Variable
+
+        if isinstance(node, Variable):
+            collection = node.collection
+            return self.filter(
+                models.Q(variable=node) | models.Q(collection=collection) | models.Q(catalog_id=collection.catalog_id)
+            )
+        if isinstance(node, Collection):
+            return self.filter(models.Q(collection=node) | models.Q(catalog_id=node.catalog_id))
+        if isinstance(node, Catalog):
+            return self.filter(catalog=node)
+        raise TypeError(f"A grant names a catalog, collection or variable, not {type(node).__name__}")
+
+    def covering(self, valid_time):
+        """Grants whose valid-time window, if they have one, contains ``valid_time``."""
+        return self.filter(
+            models.Q(valid_from__isnull=True) | models.Q(valid_from__lte=valid_time),
+            models.Q(valid_until__isnull=True) | models.Q(valid_until__gte=valid_time),
+        )
+
+    def collections(self):
+        """Every collection these grants reach anything in, as a queryset.
+
+        A grant on a catalog reaches all its collections, present and future; one
+        on a collection, that collection; one on a variable, the collection it
+        sits in.
+        """
+        from georiva.core.models import Collection
+
+        return Collection.objects.filter(
+            models.Q(catalog_id__in=self.filter(catalog__isnull=False).values("catalog_id"))
+            | models.Q(pk__in=self.filter(collection__isnull=False).values("collection_id"))
+            | models.Q(pk__in=self.filter(variable__isnull=False).values("variable__collection_id"))
+        )
+
+
+class DownloadGrant(models.Model):
+    """Permission for one person to take what is restricted beneath one node (ADR 0057 §2).
+
+    Names exactly one catalog, collection or variable and covers everything
+    restricted beneath it, including what is added later: it is resolved at
+    request time and never copied down. Optional: an end (``ends_at``) and a
+    window of valid times (``valid_from`` / ``valid_until``, both inclusive) the
+    item must fall in. Holding one also lets its holder see the ``private``
+    collection it reaches (ADR 0057 §3).
+
+    Org-owned through the node it names. ``organisation`` is that node's, copied
+    on every save so the tenancy dispatcher scopes grants with one ORM path; it
+    is never set by hand.
+
+    The grantee is a user. An Access group (#886) will be a second, nullable
+    grantee beside ``user``, which is why ``user`` is nullable now; the "exactly
+    one grantee" constraint belongs to that change.
+    """
+
+    ORGANISATION_LOOKUP = "organisation"
+
+    organisation = models.ForeignKey(
+        "organisations.Organisation",
+        on_delete=models.CASCADE,
+        related_name="download_grants",
+        editable=False,
+    )
+    catalog = models.ForeignKey(
+        "georivacore.Catalog", on_delete=models.CASCADE, null=True, blank=True, related_name="download_grants"
+    )
+    collection = models.ForeignKey(
+        "georivacore.Collection", on_delete=models.CASCADE, null=True, blank=True, related_name="download_grants"
+    )
+    variable = models.ForeignKey(
+        "georivacore.Variable", on_delete=models.CASCADE, null=True, blank=True, related_name="download_grants"
+    )
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="download_grants",
+    )
+    ends_at = models.DateTimeField(null=True, blank=True, help_text="Empty: the grant does not end.")
+    valid_from = models.DateTimeField(null=True, blank=True, help_text="Earliest valid time it covers.")
+    valid_until = models.DateTimeField(null=True, blank=True, help_text="Latest valid time it covers.")
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="download_grants_made",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    objects = DownloadGrantQuerySet.as_manager()
+
+    class Meta:
+        ordering = ["-created_at"]
+        constraints = [
+            models.CheckConstraint(
+                name="download_grant_names_one_node",
+                condition=(
+                    models.Q(catalog__isnull=False, collection__isnull=True, variable__isnull=True)
+                    | models.Q(catalog__isnull=True, collection__isnull=False, variable__isnull=True)
+                    | models.Q(catalog__isnull=True, collection__isnull=True, variable__isnull=False)
+                ),
+            ),
+            models.CheckConstraint(
+                name="download_grant_window_in_order",
+                condition=(
+                    models.Q(valid_from__isnull=True)
+                    | models.Q(valid_until__isnull=True)
+                    | models.Q(valid_from__lte=models.F("valid_until"))
+                ),
+            ),
+        ]
+
+    @property
+    def node(self):
+        """The catalog, collection or variable it names."""
+        return self.catalog or self.collection or self.variable
+
+    def save(self, *args, **kwargs):
+        node = self.node
+        if node is None:
+            raise ValueError("A download grant names a catalog, a collection or a variable.")
+        from georiva.organisations.access import organisation_of
+
+        self.organisation = organisation_of(node)
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.user} may download {self.node}"
