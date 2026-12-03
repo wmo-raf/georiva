@@ -1,6 +1,6 @@
 {% load i18n %}
 {% comment %}
-    One grant as a table row: who holds it, the node it is set on (linking to
+    One grant as a table row: who holds it (a person, or an access group), the node it is set on (linking to
     that node in the Datasets tab), its end and window, and Revoke for an admin.
     Takes `row` (a `datasets.GrantShown`), `can_change`, `show_grantee`,
     `show_node` and `next` (where a revoke returns to).
@@ -8,7 +8,10 @@
 <tr class="gr-grant{% if row.has_ended %} gr-grant--ended{% endif %}" data-grant="{{ row.grant.pk }}">
     {% if show_grantee %}
         <td>
-            {% if row.grant.user %}
+            {% if row.grant.group %}
+                <a href="{% url 'data_access_group' row.grant.group.pk %}" data-grantee-group="{{ row.grant.group.pk }}">{{ row.grant.group.name }}</a>
+                <span class="gr-grant__meta">({% trans "access group" %})</span>
+            {% elif row.grant.user %}
                 <a href="{% url 'data_access_user' row.grant.user.pk %}">{{ row.grant.user.email|default:row.grant.user.get_username }}</a>
             {% endif %}
         </td>

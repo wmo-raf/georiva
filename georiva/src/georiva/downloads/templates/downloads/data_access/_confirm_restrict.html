@@ -21,7 +21,7 @@
                     <ul>
                         {% for shown in row.grants %}
                             <li data-grant="{{ shown.grant.pk }}">
-                                {% blocktrans with who=shown.grant.user.email kind=shown.kind_label name=shown.node.name %}{{ who }}, granted on {{ kind }} {{ name }}{% endblocktrans %}{% if shown.has_ended %} ({% trans "ended" %}){% endif %}
+                                {% blocktrans with who=shown.grant.grantee_name kind=shown.kind_label name=shown.node.name %}{{ who }}, granted on {{ kind }} {{ name }}{% endblocktrans %}{% if shown.has_ended %} ({% trans "ended" %}){% endif %}
                             </li>
                         {% endfor %}
                     </ul>

@@ -13,7 +13,19 @@
     </div>
 
     <h3>{% trans "Granted here" %}</h3>
+    <p class="gr-grant__meta">{% trans "Granted to them, or to an access group they are in." %}</p>
     {% trans "Nothing of this organisation's is granted to them. Grant access from the Datasets tab." as empty %}
     {% url 'data_access_user' person.pk as next %}
-    {% include "downloads/data_access/_grant_table.html" with show_node=True %}
+    {% include "downloads/data_access/_grant_table.html" with show_grantee=True show_node=True %}
+
+    <h3>{% trans "Access groups" %}</h3>
+    {% if access_groups %}
+        <ul>
+            {% for group in access_groups %}
+                <li><a href="{% url 'data_access_group' group.pk %}">{{ group.name }}</a></li>
+            {% endfor %}
+        </ul>
+    {% else %}
+        <p class="gr-access-empty">{% trans "In none of this organisation's access groups." %}</p>
+    {% endif %}
 {% endblock %}

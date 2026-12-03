@@ -34,7 +34,7 @@
                         </h4>
                         <ul>
                             {% for grant in grants %}
-                                <li>{{ grant.user.get_username|default:_("Nobody") }} — {{ grant.node.name }}{% if grant.ends_at %} ({% blocktrans with date=grant.ends_at|date:"Y-m-d" %}ends {{ date }}{% endblocktrans %}){% endif %}</li>
+                                <li>{{ grant.grantee_name|default:_("Nobody") }} — {{ grant.node.name }}{% if grant.ends_at %} ({% blocktrans with date=grant.ends_at|date:"Y-m-d" %}ends {{ date }}{% endblocktrans %}){% endif %}</li>
                             {% endfor %}
                         </ul>
                     {% endif %}
@@ -49,7 +49,7 @@
             {% if summary.expiring_soon %}
                 <ul>
                     {% for grant in summary.expiring_soon %}
-                        <li>{{ grant.user.get_username|default:_("Nobody") }} — {{ grant.node.name }}, {{ grant.ends_at|date:"Y-m-d" }}</li>
+                        <li>{{ grant.grantee_name|default:_("Nobody") }} — {{ grant.node.name }}, {{ grant.ends_at|date:"Y-m-d" }}</li>
                     {% endfor %}
                 </ul>
             {% else %}

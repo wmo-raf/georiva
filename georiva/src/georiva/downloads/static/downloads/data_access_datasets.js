@@ -262,12 +262,26 @@ document.addEventListener('DOMContentLoaded', function () {
         grantRefs = refs;
         const form = document.getElementById('gr-access-grant-form');
         form.reset();
-        setCreating(false);
+        setGrantee('person');
         document.getElementById('gr-grant-found').hidden = true;
         document.getElementById('gr-grant-error').hidden = true;
         document.getElementById('gr-access-grant-title').textContent =
             config.text.grantTo.replace('%(names)s', names.join(', '));
         grantDialog.showModal();
+    }
+
+    // A grant goes to a person (found by email) or to an access group: only
+    // the chosen half is enabled, so only it is posted.
+    function setGrantee(kind) {
+        const toGroup = kind === 'group';
+        const personRow = document.getElementById('gr-grant-person-row');
+        const groupRow = document.getElementById('gr-grant-group-row');
+        personRow.hidden = toGroup;
+        document.getElementById('gr-grant-email').disabled = toGroup;
+        groupRow.hidden = !toGroup;
+        document.getElementById('gr-grant-group').disabled = !toGroup;
+        document.getElementById('gr-grant-found').hidden = true;
+        setCreating(false);
     }
 
     function setCreating(creating) {
@@ -325,6 +339,11 @@ document.addEventListener('DOMContentLoaded', function () {
         document.getElementById('gr-grant-find').addEventListener('click', findPerson);
         document.getElementById('gr-grant-email').addEventListener('change', findPerson);
         document.getElementById('gr-access-grant-form').addEventListener('submit', submitGrant);
+        grantDialog.querySelectorAll('input[name="grantee"]').forEach(function (radio) {
+            radio.addEventListener('change', function () {
+                setGrantee(radio.value);
+            });
+        });
         document.getElementById('gr-grant-cancel').addEventListener('click', function () {
             grantDialog.close();
         });

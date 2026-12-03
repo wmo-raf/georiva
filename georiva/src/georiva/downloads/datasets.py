@@ -90,7 +90,7 @@ class GrantShown:
 
 def shown(grants, *, at=None) -> list[GrantShown]:
     """``grants`` ready to list, each marked inherited when set above ``at``."""
-    rows = grants.select_related("user", "catalog", "collection__catalog", "variable__collection__catalog")
+    rows = grants.select_related("user", "group", "catalog", "collection__catalog", "variable__collection__catalog")
     return [GrantShown(grant, inherited=at is not None and grant.node != at) for grant in rows]
 
 
