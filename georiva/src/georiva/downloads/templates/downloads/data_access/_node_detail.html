@@ -1,0 +1,65 @@
+{% load i18n wagtailadmin_tags %}
+{% comment %}
+    The detail pane for one node, fetched into the Datasets tab when a node is
+    selected. Sections: the node, its setting, its effective setting and where
+    it comes from, its files, and the grants that reach it.
+{% endcomment %}
+<div class="gr-access-detail" data-ref="{{ ref }}">
+    <p class="gr-access-node__path">
+        {{ kind_label|capfirst }}{% for ancestor in path %} · {{ ancestor.name }}{% endfor %}
+    </p>
+    <h2>{{ node.name }}</h2>
+
+    <section class="gr-access-detail__effective">
+        <h3>{% trans "Download access" %}</h3>
+        <p data-effective="{{ effective.setting.value }}">
+            {% if effective.is_restricted %}{% icon name="lock" %}{% endif %}
+            {% if source_is_self %}
+                {% blocktrans with setting=effective.setting.label %}{{ setting }} — set here{% endblocktrans %}
+            {% elif source %}
+                {% blocktrans with setting=effective.setting.label kind=source_kind_label name=source.name %}{{ setting }} — inherited from {{ kind }} {{ name }}{% endblocktrans %}
+            {% else %}
+                {% blocktrans with setting=effective.setting.label %}{{ setting }} — the default; nothing above this sets it{% endblocktrans %}
+            {% endif %}
+        </p>
+    </section>
+
+    <section class="gr-access-detail__setting">
+        <h3>{% trans "Setting" %}</h3>
+        {% if can_change %}
+            <form class="gr-access-setting-form" data-ref="{{ ref }}">
+                {% for value, label in choices %}
+                    <label>
+                        <input type="radio" name="setting" value="{{ value }}" {% if value == own %}checked{% endif %}>
+                        {{ label }}
+                    </label>
+                {% endfor %}
+                <button type="submit" class="button button-small">{% trans "Save" %}</button>
+            </form>
+        {% else %}
+            {% for value, label in choices %}{% if value == own %}<p>{{ label }}</p>{% endif %}{% endfor %}
+        {% endif %}
+    </section>
+
+    <section class="gr-access-detail__files">
+        <h3>{% trans "Files" %}</h3>
+        <p data-file-count="{{ file_count }}">
+            {% blocktrans count counter=file_count %}{{ counter }} file in GeoRiva's storage{% plural %}{{ counter }} files in GeoRiva's storage{% endblocktrans %}
+        </p>
+    </section>
+
+    {% comment %}
+        Grants that reach this node, each with where it comes from. Filled by
+        `grants_reaching` once grants exist (#882); its dialogs come with #885.
+    {% endcomment %}
+    <section class="gr-access-detail__grants" id="gr-access-grants">
+        <h3>{% trans "Grants" %}</h3>
+        {% if grants %}
+            <ul>
+                {% for grant in grants %}<li>{{ grant }}</li>{% endfor %}
+            </ul>
+        {% else %}
+            <p class="gr-access-empty">{% trans "No grants reach this yet." %}</p>
+        {% endif %}
+    </section>
+</div>
