@@ -13,7 +13,7 @@
     <section class="gr-access-detail__effective">
         <h3>{% trans "Download access" %}</h3>
         <p data-effective="{{ effective.setting.value }}">
-            {% if effective.is_restricted %}{% icon name="lock" %}{% endif %}
+            {% if effective.is_restricted %}{% icon name="lock" classname="w-w-4 w-h-4" %}{% endif %}
             {% if source_is_self %}
                 {% blocktrans with setting=effective.setting.label %}{{ setting }} — set here{% endblocktrans %}
             {% elif source %}

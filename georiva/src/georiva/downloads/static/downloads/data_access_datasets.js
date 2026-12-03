@@ -102,7 +102,10 @@ document.addEventListener('DOMContentLoaded', function () {
 
         const own = document.createElement('span');
         own.className = 'gr-access-node__own';
-        own.textContent = node.own ? config.settingLabels[node.own] : config.text.inherits;
+        // A catalog has nothing above it: unset means Open, not "inherits".
+        own.textContent = node.own
+            ? config.settingLabels[node.own]
+            : node.kind === 'catalog' ? config.settingLabels.open : config.text.inherits;
         row.appendChild(own);
 
         if (node.restricted) {

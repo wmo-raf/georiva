@@ -10,7 +10,7 @@
         <section>
             <h3>{% trans "Download access" %}</h3>
             <p data-effective="{{ summary.effective.setting.value }}">
-                {% if summary.effective.is_restricted %}{% icon name="lock" %}{% endif %}
+                {% if summary.effective.is_restricted %}{% icon name="lock" classname="w-w-4 w-h-4" %}{% endif %}
                 {% if summary.source_is_self %}
                     {% blocktrans with setting=summary.effective.setting.label %}{{ setting }} — set here{% endblocktrans %}
                 {% elif summary.effective.source %}
