@@ -820,7 +820,8 @@ _Avoid_: tenant model, scoped model, owned model
 
 **Visibility tier**:
 What audience a Published `Collection` is served to, and the only thing that decides it: `public` to anyone,
-`private` to authenticated members of the owning Organisation, `internal` to nobody — a derivation intermediate,
+`private` to authenticated members of the owning Organisation and to holders of a **Download grant** reaching it
+(ADR 0057), `internal` to nobody — a derivation intermediate,
 read by the engine as an input and served on no plane. `private` is *not* a smaller `public` and `internal` is not a
 smaller `private`; the three are separate audiences, so widening one never publishes another by accident. Defined
 once as `Collection.objects.visible_to(request)` and reached by every serving surface through it. A caller who may
@@ -884,6 +885,41 @@ ExceptionReport body on the WMTS KVP endpoint alone, whose clients parse nothing
 everywhere else. Cached ~60s per collection-and-credential, so revocation lags on tiles and nowhere else.
 See ADR 0015.
 _Avoid_: tile auth middleware, tile permission check, signed tile URL
+
+### Download access
+
+**Download access**:
+Whether a catalog's, collection's or variable's *files* may be taken by anyone who can see them (`open`) or only
+by members of the owning Organisation and holders of a **Download grant** (`restricted`). It is a separate axis
+from the **Visibility tier**: visibility decides who sees that the data exists; download access decides who takes
+its files. A level that says nothing inherits from the one above, and the most specific wins in either direction.
+Derived variables do not inherit it from their inputs. It governs files only; viewing on a map, point queries,
+EDR and analysis follow visibility alone, so a restricted collection's values are still visible to anyone who can
+see it. See ADR 0057.
+_Avoid_: private (that is a Visibility tier), locked, protected collection, access level
+
+**Download grant**:
+Permission for one **Data user**, member or **Access group** to download what is restricted beneath one catalog,
+collection or variable, including what is added later. May end on a date and may be confined to a window of valid
+times. Created only by org admins. Also lets its holder see a `private` collection it reaches.
+_Avoid_: share, licence, ACL entry, token
+
+**Data user**:
+A person given access to an Organisation's restricted data without belonging to it: an account with no
+**Organisation Membership**, which holds Download grants and nothing else. One account per person across the
+instance, whichever Organisations grant to it. Signs in outside the admin and keeps their own **API keys** there.
+_Avoid_: guest, external member, partner account
+
+**Access group**:
+A named set of people an Organisation grants to as one, so adding or removing someone changes their access to
+everything the group holds. Owned by one Organisation. Unrelated to Wagtail's permission groups, which govern
+what admins may do.
+_Avoid_: team, role, Wagtail group
+
+**Download gate**:
+The URL every restricted asset's `href` and download button point at. It decides whether the caller may take
+the file, records the download, and redirects to a short-lived signed address the file is fetched from.
+_Avoid_: download proxy, signed URL (that is what it hands out)
 
 ### Values and units
 
