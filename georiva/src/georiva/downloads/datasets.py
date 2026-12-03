@@ -16,15 +16,24 @@ from dataclasses import dataclass, field
 
 from django.db import transaction
 from django.db.models import Count
+from django.urls import reverse
+from django.utils import timezone
+from django.utils.translation import gettext_lazy
 
 from georiva.core.models import Asset, Catalog, Collection, DownloadAccess, Variable
 from georiva.core.storage.asset_location import remote_q
 from georiva.organisations.ownership import scope_rows
 
 from .access import effective_download_access
+from .models import DownloadGrant
 
 CATALOG, COLLECTION, VARIABLE = "catalog", "collection", "variable"
 KINDS = {Catalog: CATALOG, Collection: COLLECTION, Variable: VARIABLE}
+KIND_LABELS = {
+    CATALOG: gettext_lazy("catalog"),
+    COLLECTION: gettext_lazy("collection"),
+    VARIABLE: gettext_lazy("variable"),
+}
 
 #: What a setting control posts: one of the two settings, or "inherit" (empty).
 INHERIT = "inherit"
@@ -47,13 +56,47 @@ def choices_for(node) -> tuple[str, ...]:
     return CHOICES
 
 
-def grants_reaching(node) -> list:
-    """The Download grants that reach ``node``, with where each comes from.
+@dataclass(frozen=True)
+class GrantShown:
+    """A grant as the Data access page lists it: where it is set, and whether it was inherited here."""
 
-    Empty until grants exist (#882); the detail pane and the confirmation
-    already show this list, so grants appear in both without a template change.
-    """
-    return []
+    grant: DownloadGrant
+    inherited: bool = False
+
+    @property
+    def node(self):
+        return self.grant.node
+
+    @property
+    def kind(self) -> str:
+        return kind_of(self.node)
+
+    @property
+    def kind_label(self):
+        return KIND_LABELS[self.kind]
+
+    @property
+    def ref(self) -> str:
+        return ref_of(self.node)
+
+    @property
+    def detail_url(self) -> str:
+        return reverse(f"data_access_{self.kind}", args=[self.node.pk])
+
+    @property
+    def has_ended(self) -> bool:
+        return self.grant.ends_at is not None and self.grant.ends_at <= timezone.now()
+
+
+def shown(grants, *, at=None) -> list[GrantShown]:
+    """``grants`` ready to list, each marked inherited when set above ``at``."""
+    rows = grants.select_related("user", "catalog", "collection__catalog", "variable__collection__catalog")
+    return [GrantShown(grant, inherited=at is not None and grant.node != at) for grant in rows]
+
+
+def grants_reaching(node) -> list[GrantShown]:
+    """The Download grants that reach ``node``, each with the node it is set on."""
+    return shown(DownloadGrant.objects.reaching(node), at=node)
 
 
 class InvalidChange(ValueError):

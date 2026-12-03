@@ -60,6 +60,47 @@ class DownloadLog(models.Model):
         return f"{who} took {self.key} at {self.downloaded_at:%Y-%m-%d %H:%M}"
 
 
+class CreatedDataUser(models.Model):
+    """That an organisation created this Data user's account (ADR 0057 §4).
+
+    A data user is whoever holds an organisation's grants without belonging to
+    it, so mostly they are found through those grants. This row is for the
+    moment before the first grant, or after the last is revoked: it keeps the
+    person on the organisation's Data users list, and lets its admins reset the
+    password they handed out. The account itself stays instance-wide; another
+    organisation that grants to it reaches the same account.
+    """
+
+    ORGANISATION_LOOKUP = "organisation"
+
+    organisation = models.ForeignKey(
+        "organisations.Organisation",
+        on_delete=models.CASCADE,
+        related_name="created_data_users",
+    )
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="created_as_data_user",
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="data_users_created",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["organisation", "user"], name="created_data_user_once_per_organisation")
+        ]
+
+    def __str__(self):
+        return f"{self.user} created by {self.organisation}"
+
+
 class DownloadGrantQuerySet(models.QuerySet):
     """The questions asked of grants, so no caller spells the filters itself.
 

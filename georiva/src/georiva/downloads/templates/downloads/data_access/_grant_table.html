@@ -1,0 +1,26 @@
+{% load i18n %}
+{% comment %}
+    A list of grants as a table. Takes `grants` (`datasets.GrantShown` rows),
+    `can_change`, `show_grantee`, `show_node`, `next` and `empty` (what to say
+    when there are none). An ended grant is greyed out.
+{% endcomment %}
+{% if grants %}
+    <table class="listing gr-grants">
+        <thead>
+            <tr>
+                {% if show_grantee %}<th>{% trans "Grantee" %}</th>{% endif %}
+                {% if show_node %}<th>{% trans "Set on" %}</th>{% endif %}
+                <th>{% trans "Ends" %}</th>
+                <th>{% trans "Valid times" %}</th>
+                {% if can_change %}<th><span class="w-sr-only">{% trans "Actions" %}</span></th>{% endif %}
+            </tr>
+        </thead>
+        <tbody>
+            {% for row in grants %}
+                {% include "downloads/data_access/_grant_row.html" %}
+            {% endfor %}
+        </tbody>
+    </table>
+{% else %}
+    <p class="gr-access-empty">{{ empty }}</p>
+{% endif %}

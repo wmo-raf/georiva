@@ -81,6 +81,17 @@
             color: var(--w-color-text-label);
         }
         .gr-access-dialog__actions { display: flex; gap: 0.5rem; margin-top: 1rem; }
+        .gr-access-grant-form fieldset {
+            display: grid;
+            gap: 0.5rem;
+            margin: 1rem 0 0;
+            padding: 0.75rem;
+            border: 1px solid var(--w-color-border-furniture);
+            border-radius: 0.25rem;
+        }
+        .gr-access-grant-form label { display: grid; gap: 0.25rem; }
+        .gr-access-grant-form__row { display: flex; gap: 0.5rem; align-items: end; }
+        .gr-access-grant-form__row input { flex: 1; }
     </style>
 {% endblock %}
 
@@ -109,6 +120,9 @@
                     <button type="button" class="button button-small button-secondary" data-bulk-setting="inherit">
                         {% trans "Set Inherit" %}
                     </button>
+                    <button type="button" class="button button-small" id="gr-access-bulk-grant">
+                        {% trans "Grant access" %}
+                    </button>
                     <button type="button" class="button button-small button-secondary" id="gr-access-bulk-clear">
                         {% trans "Clear selection" %}
                     </button>
@@ -134,6 +148,52 @@
             <button type="button" class="button button-secondary" id="gr-access-confirm-no">{% trans "Cancel" %}</button>
         </div>
     </dialog>
+
+    {% if can_change %}
+        {% comment %}
+            The grant dialog, for the node in the detail pane or every ticked
+            node. A person is found by exact email only; with no match, the
+            admin creates a data user (no membership) in the same step.
+        {% endcomment %}
+        <dialog class="gr-access-dialog" id="gr-access-grant">
+            <form id="gr-access-grant-form" class="gr-access-grant-form">
+                <h2 id="gr-access-grant-title"></h2>
+                <div class="gr-access-grant-form__row">
+                    <label for="gr-grant-email">{% trans "Email" %}</label>
+                    <input type="email" id="gr-grant-email" name="email" required autocomplete="off">
+                    <button type="button" class="button button-small button-secondary" id="gr-grant-find">
+                        {% trans "Find" %}
+                    </button>
+                </div>
+                <p class="help-block" id="gr-grant-found" hidden></p>
+                <fieldset id="gr-grant-create" hidden disabled>
+                    <legend>{% trans "New data user" %}</legend>
+                    <p class="help-block help-info">
+                        {% trans "An account with no membership: it can sign in and download what it is granted, nothing else. There is no outgoing email: tell them their password yourself." %}
+                    </p>
+                    <input type="hidden" name="create" value="1">
+                    <label>{% trans "First name" %} <input type="text" name="first_name"></label>
+                    <label>{% trans "Last name" %} <input type="text" name="last_name"></label>
+                    <label>{% trans "Password" %} <input type="password" name="password1" autocomplete="new-password" required></label>
+                    <label>{% trans "Password again" %} <input type="password" name="password2" autocomplete="new-password" required></label>
+                </fieldset>
+                <fieldset>
+                    <legend>{% trans "Limits (optional)" %}</legend>
+                    <label>{% trans "Ends after" %} <input type="date" name="ends_on"></label>
+                    <label>{% trans "Valid times from" %} <input type="date" name="valid_from"></label>
+                    <label>{% trans "Valid times until" %} <input type="date" name="valid_until"></label>
+                    <p class="help-block">
+                        {% trans "Empty end: the grant does not end. Empty window: every valid time." %}
+                    </p>
+                </fieldset>
+                <p class="help-block help-critical" id="gr-grant-error" hidden></p>
+                <div class="gr-access-dialog__actions">
+                    <button type="submit" class="button">{% trans "Grant" %}</button>
+                    <button type="button" class="button button-secondary" id="gr-grant-cancel">{% trans "Cancel" %}</button>
+                </div>
+            </form>
+        </dialog>
+    {% endif %}
 
     <template id="gr-access-lock-icon">{% icon name="lock" %}</template>
     {{ data_access_config|json_script:"gr-access-config" }}
