@@ -36,10 +36,10 @@ def build_collection(catalog, slug, *, access=None):
     return Collection.objects.create(catalog=catalog, name=slug, slug=slug, download_access=access)
 
 
-def build_variable(collection, slug, *, access=None):
+def build_variable(collection, slug, *, access=None, **extra):
     unit, _ = Unit.objects.get_or_create(name="Celsius", symbol="C")
     return Variable.objects.create(
-        collection=collection, name=slug, slug=slug, source_unit=unit, unit=unit, download_access=access
+        collection=collection, name=slug, slug=slug, source_unit=unit, unit=unit, download_access=access, **extra
     )
 
 
@@ -168,6 +168,25 @@ class AChangeOfDownloadAccessRewritesThePolicyTests(BucketPolicyTestCase):
 
         self.assertEqual(self.policies_put(), [])
 
+    def test_restricting_a_vectors_part_denies_the_vector_too(self):
+        # A wind speed computed from t2m and d2m (as its u and v) hands out what they hold.
+        for variable, source in ((self.t2m, "t2m"), (self.d2m, "d2m")):
+            variable.sources = [("primary", {"source_name": source})]
+            variable.save()
+        build_variable(
+            self.temp,
+            "wind-speed",
+            transform_type=Variable.TransformType.VECTOR_MAGNITUDE,
+            sources=[("u_component", {"source_name": "t2m"}), ("v_component", {"source_name": "d2m"})],
+        )
+
+        policy = self.change(self.t2m, RESTRICTED)
+
+        self.assertEqual(
+            self.denied(policy),
+            {"kenya/forecast/temp/t2m/", "kenya/forecast/temp/wind-speed/", "uganda/forecast/rain/"},
+        )
+
     def test_reverting_to_open_removes_the_prefix(self):
         self.change(self.rain, RESTRICTED)
 
@@ -224,6 +243,7 @@ class APolicyOverTheCeilingIsRefusedTests(AChangeOfDownloadAccessRewritesThePoli
     test_restricting_a_catalog_denies_every_collection_inheriting_from_it = None
     test_an_open_variable_in_a_restricted_collection_stays_under_the_collections_deny = None
     test_reverting_to_open_removes_the_prefix = None
+    test_restricting_a_vectors_part_denies_the_vector_too = None
     test_reverting_to_inherit_removes_the_prefix = None
     test_another_organisations_prefixes_are_unaffected = None
 

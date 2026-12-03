@@ -12,8 +12,13 @@ What is denied:
 - a collection whose effective setting is Restricted: ``{org}/{catalog}/{collection}/``;
 - a variable set Restricted under an effectively Open collection:
   ``{org}/{catalog}/{collection}/{variable}/``;
+- under an effectively Open collection, a vector variable either of whose u
+  and v is Restricted (ADR 0057 §1): ``{org}/{catalog}/{collection}/{variable}/``;
 - an Open variable under a Restricted collection stays under the collection's
   deny, and is reached through the gate only.
+
+Which variables are denied is :func:`georiva.downloads.access.is_gated`, the
+rule every link follows too, so no link points at a key denied here.
 
 The policy is a whole document: it is regenerated from every organisation's
 settings and put in one call, never patched, so a rewrite that fails leaves the
@@ -30,6 +35,7 @@ restricting whole collections is the way back under it.
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 
@@ -38,11 +44,9 @@ from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.utils.translation import gettext_lazy as _
 
-from georiva.core.models import Catalog, Collection, DownloadAccess, Variable
+from georiva.core.models import Catalog, Collection, Variable
 
 logger = logging.getLogger(__name__)
-
-RESTRICTED = DownloadAccess.RESTRICTED.value
 
 #: MinIO's (and S3's) bucket policy size limit, in bytes, measured (see above).
 DEFAULT_MAX_POLICY_BYTES = 20 * 1024
@@ -61,57 +65,67 @@ def assets_bucket_name() -> str:
 # =============================================================================
 
 
-def _row(node, *fields):
-    return tuple(getattr(node, field) for field in fields)
+def collection_prefix(collection) -> str:
+    """The key prefix holding ``collection``'s files, from ``Catalog.storage_prefix``."""
+    return f"{collection.catalog.storage_prefix}/{collection.slug}/"
+
+
+def variable_prefix(variable) -> str:
+    """The key prefix holding ``variable``'s files: ``{collection prefix}{variable}/``."""
+    return f"{collection_prefix(variable.collection)}{variable.slug}/"
 
 
 def restricted_prefixes(pending=None) -> list[str]:
     """Every key prefix the assets bucket denies, across all organisations, sorted.
 
+    A Restricted collection's prefix, and under an Open collection the prefix of
+    every variable :func:`~georiva.downloads.access.is_gated` names: the rule
+    every link follows too, so no link points into a denied prefix.
+
     ``pending`` is a catalog, collection or variable whose unsaved state counts
     in place of its stored one, so a change can be measured before it is written.
+    The tree is loaded once and wired up in memory, so the pending node is the
+    one every prefix and every inheritance is read from.
     """
-    catalogs = {
-        pk: (org, slug, access)
-        for pk, org, slug, access in Catalog.objects.values_list("pk", "organisation__slug", "slug", "download_access")
-    }
-    collections = {
-        pk: (catalog_id, slug, access)
-        for pk, catalog_id, slug, access in Collection.objects.values_list(
-            "pk", "catalog_id", "slug", "download_access"
-        )
-    }
+    from .access import effective_download_access, is_gated, vector_parts
+
+    catalogs = {c.pk: c for c in Catalog.objects.select_related("organisation").only("slug", "download_access", "organisation__slug")}
+    collections = {c.pk: c for c in Collection.objects.only("catalog_id", "slug", "download_access", "harvested_by_id")}
     variables = {
-        pk: (collection_id, slug, access)
-        for pk, collection_id, slug, access in Variable.objects.values_list(
-            "pk", "collection_id", "slug", "download_access"
-        )
+        v.pk: v
+        for v in Variable.objects.only("collection_id", "slug", "download_access", "transform_type", "sources")
     }
 
+    # A copy, so wiring the tree up never rewires the caller's own instance.
+    pending = copy.copy(pending)
     if isinstance(pending, Catalog) and pending.organisation_id is not None:
-        catalogs[pending.pk] = (pending.organisation.slug, pending.slug, pending.download_access)
+        catalogs[pending.pk] = pending
     elif isinstance(pending, Collection):
-        collections[pending.pk] = _row(pending, "catalog_id", "slug", "download_access")
+        collections[pending.pk] = pending
     elif isinstance(pending, Variable):
-        variables[pending.pk] = _row(pending, "collection_id", "slug", "download_access")
+        variables[pending.pk] = pending
+
+    for collection in list(collections.values()):
+        if collection.catalog_id not in catalogs:
+            del collections[collection.pk]
+        else:
+            collection.catalog = catalogs[collection.catalog_id]
 
     prefixes = set()
-    restricted_collections = set()
-    collection_prefixes = {}
-    for pk, (catalog_id, slug, access) in collections.items():
-        if catalog_id not in catalogs:
-            continue
-        org, catalog_slug, catalog_access = catalogs[catalog_id]
-        collection_prefixes[pk] = f"{org}/{catalog_slug}/{slug}/"
-        if (access or catalog_access) == RESTRICTED:
-            restricted_collections.add(pk)
-            prefixes.add(collection_prefixes[pk])
+    for collection in collections.values():
+        if effective_download_access(collection).is_restricted:
+            prefixes.add(collection_prefix(collection))
 
-    for collection_id, slug, access in variables.values():
-        if access != RESTRICTED or collection_id not in collection_prefixes:
+    for variable in variables.values():
+        collection = collections.get(variable.collection_id)
+        if collection is None or effective_download_access(collection).is_restricted:
             continue
-        if collection_id not in restricted_collections:
-            prefixes.add(f"{collection_prefixes[collection_id]}{slug}/")
+        variable.collection = collection
+        parts = [variables.get(part.pk, part) for part in vector_parts(variable)]
+        for part in parts:
+            part.collection = collections.get(part.collection_id, collection)
+        if is_gated(variable, parts):
+            prefixes.add(variable_prefix(variable))
 
     return sorted(prefixes)
 

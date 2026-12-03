@@ -28,7 +28,7 @@ from georiva.core.machine_plane.colour_table import as_colormap, colour_table, e
 from georiva.core.machine_plane.render_contract import render_contract
 from georiva.core.models import Asset, Variable, visible_q
 from georiva.core.utils import get_base_stac_api_url, get_full_url_by_request
-from georiva.downloads.access import effective_download_access, is_restricted
+from georiva.downloads.access import is_gated, is_restricted
 from georiva.stac.ids import stac_item_id
 
 #: The standard Render extension (ADR 0023): named styles are discovered
@@ -595,7 +595,7 @@ class STACVariableCollectionSerializer(serializers.Serializer, STACBaseURLMixin)
             data.pop("renders", None)
         # A restricted Variable's items link their files through the Download
         # gate; the collection names what opens it (ADR 0057 §5).
-        if effective_download_access(instance).is_restricted:
+        if is_gated(instance):
             data["stac_extensions"].append(AUTHENTICATION_EXTENSION_SCHEMA)
             data["auth:schemes"] = download_auth_schemes()
         return data

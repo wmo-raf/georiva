@@ -189,6 +189,39 @@ class VectorNeedsBothPartsTests(GrantTestCase):
         self.assertEqual(self.download(self.speed_asset).status_code, 200)
 
 
+class AnOpenVectorOverARestrictedPartTests(GrantTestCase):
+    """An Open wind speed in an Open collection, computed from a Restricted u: it
+    would hand out what u restricts, so it fails closed (ADR 0057 §1)."""
+
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        cls.breeze = build_collection(cls.catalog, "breeze")
+        cls.u_asset = build_asset(cls.breeze, "u10", access=RESTRICTED)
+        cls.v_asset = build_asset(cls.breeze, "v10")
+        cls.speed_asset = build_asset(cls.breeze, "wind-speed", payload=b"wind speed")
+        for variable, source in ((cls.u_asset.variable, "u10"), (cls.v_asset.variable, "v10")):
+            variable.sources = [("primary", {"source_name": source})]
+            variable.save()
+        speed = cls.speed_asset.variable
+        speed.transform_type = Variable.TransformType.VECTOR_MAGNITUDE
+        speed.sources = [("u_component", {"source_name": "u10"}), ("v_component", {"source_name": "v10"})]
+        speed.save()
+
+    def test_its_link_is_the_gate(self):
+        from georiva.downloads.access import download_gate_path
+
+        self.assertEqual(self.speed_asset.url, download_gate_path(self.speed_asset))
+
+    def test_an_anonymous_caller_is_refused(self):
+        self.assertEqual(self.download(self.speed_asset).status_code, 401)
+
+    def test_a_holder_of_u_and_v_gets_it(self):
+        grant(self.partner, self.u_asset.variable)
+        grant(self.partner, self.v_asset.variable)
+        self.assertServesFile(self.download(self.speed_asset, key=self.key_for(self.partner)), b"wind speed")
+
+
 class GrantIsOrgOwnedTests(GrantTestCase):
     """A grant belongs to the organisation that owns the node it names."""
 

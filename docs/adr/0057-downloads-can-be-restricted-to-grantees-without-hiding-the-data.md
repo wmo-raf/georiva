@@ -31,7 +31,8 @@ humanitarian agency under an agreement. GeoRiva had no way to say this:
    most specific setting wins in both directions, so an `open` variable can sit in a `restricted` collection and
    the reverse. `open` behaves exactly as GeoRiva did before. Restriction does not flow through derivation: a
    derived variable takes its setting from where it sits, not from its inputs. A vector variable's files are its
-   u and v, so a holder needs both.
+   u and v, so a holder needs both. It fails closed: a vector variable is restricted when it or either of its u
+   and v is, even if its own setting is `open`, and the bucket policy denies its prefix too.
 
 2. **Who may download restricted files.** Members of the owning Organisation always may. Anyone else needs a
    **Download grant**. A grant:
