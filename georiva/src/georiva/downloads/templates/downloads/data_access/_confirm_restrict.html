@@ -1,0 +1,28 @@
+{% load i18n %}
+{% comment %}
+    The confirmation shown before anything becomes Restricted (ADR 0057 §9):
+    per selected node, the files that become gated and the grants already in
+    place, and that existing direct links stop working.
+{% endcomment %}
+<div class="gr-access-confirm">
+    <h2>{% blocktrans %}Set to {{ setting_label }}?{% endblocktrans %}</h2>
+    <p>
+        {% trans "Direct links to these files that are already in circulation will stop working for anyone without access. Members of this organisation, and holders of a grant, download them through GeoRiva instead." %}
+    </p>
+    <ul class="gr-access-confirm__rows">
+        {% for row in rows %}
+            <li data-ref="{{ row.kind }}:{{ row.node.pk }}">
+                <strong>{{ row.node.name }}</strong>
+                ({{ row.kind_label }}):
+                <span data-files="{{ row.files }}">
+                    {% blocktrans count counter=row.files %}{{ counter }} file becomes restricted{% plural %}{{ counter }} files become restricted{% endblocktrans %}
+                </span>
+                {% if row.grants %}
+                    <ul>{% for grant in row.grants %}<li>{{ grant }}</li>{% endfor %}</ul>
+                {% else %}
+                    — {% trans "no grants in place" %}
+                {% endif %}
+            </li>
+        {% endfor %}
+    </ul>
+</div>
