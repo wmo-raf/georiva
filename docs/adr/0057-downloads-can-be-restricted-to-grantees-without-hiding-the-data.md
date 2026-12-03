@@ -1,0 +1,129 @@
+# Downloads can be restricted to grantees without hiding the data
+
+> Amends [ADR 0014](0014-private-tier-and-per-user-api-keys.md) (who a `private` collection is served to) and
+> closes, for restricted data, the side door [ADR 0015](0015-nginx-auth-request-gateway-for-tiles.md) left open
+> (the anonymously readable `georiva-assets` bucket).
+
+## Status
+
+accepted
+
+## Context
+
+An institution often wants a dataset that anyone can find, browse and look at on a map, but whose files only
+named partners may take away. Examples are a reanalysis licensed to one university, or radar shared with a
+humanitarian agency under an agreement. GeoRiva had no way to say this:
+
+- The only control was the **Visibility tier**, which decides who may *see* a collection at all. A `private`
+  collection is invisible to outsiders, so a partner cannot be shown it without also showing it to everyone.
+- A local asset's STAC `href` and every download button pointed at an unsigned URL on the `georiva-assets`
+  bucket, which MinIO serves to anyone. Hiding a button would have protected nothing.
+- People outside an Organisation could not get in at all. Accounts are created only as members, a membership
+  means the person belongs to that institution and sees all of its `private` collections, the only sign-in was
+  the Wagtail admin's, and API keys could be minted only inside the admin.
+- Titiler's stock factory served native-resolution GeoTIFF crops (`/bbox`, `/feature`) and `.tif`/`.npy` tiles
+  and previews. Nothing in GeoRiva called them, but anyone could.
+
+## Decision
+
+1. **Download access is its own setting, separate from visibility.** It is `open` or `restricted`, and can be
+   set on a catalog, a collection or a variable. A level that sets nothing inherits from the level above. The
+   most specific setting wins in both directions, so an `open` variable can sit in a `restricted` collection and
+   the reverse. `open` behaves exactly as GeoRiva did before. Restriction does not flow through derivation: a
+   derived variable takes its setting from where it sits, not from its inputs. A vector variable's files are its
+   u and v, so a holder needs both.
+
+2. **Who may download restricted files.** Members of the owning Organisation always may. Anyone else needs a
+   **Download grant**. A grant:
+   - goes to one user or to an **Access group**;
+   - names a catalog, collection or variable, and covers everything restricted beneath it, including what is
+     added later;
+   - can carry an end date and a valid-time window, both optional.
+
+   Only org admins and the instance admin create, change or revoke grants. Members can see them.
+
+3. **A grant also confers visibility.** Holding a grant on anything in a `private` collection lets the holder
+   see that collection, on every plane `visible_to()` serves, the Tile gateway included. It does not let them
+   see the Organisation's other `private` collections or open its admin. This amends ADR 0014: `private` now
+   means members *and* grant holders. Without it, a grant on unpublished data, the likeliest case, would be
+   useless.
+
+4. **Outsiders are Data users, not members.** A data user is an account with no membership. An org admin
+   creates one, or finds an existing one by exact email; there is no browsing or searching another
+   Organisation's people. There is one account per person across the instance, so grants from two Organisations
+   land on the same account. Data users sign in at a new `/account/` area, outside the admin, where they see
+   their grants and mint and revoke their own API keys. An admin resets their password, because there is no
+   outgoing email (#257). The account is how they prove identity: a browser session or one of their own `grv_`
+   keys, never a shareable token, so every download is traceable to a person and revoking one person cuts off
+   no-one else.
+
+5. **The gate is a redirect, not a stream.** A restricted asset's `href`, and every download button for it,
+   point at a GeoRiva download URL. That is a DRF view, so it accepts a session or an API key. It decides
+   access, writes one **download log** row (user, key, asset, time) and redirects to a short-lived presigned
+   MinIO URL. MinIO still moves the bytes, so a 2 GB GRIB file never ties up a Django worker, and a leaked link
+   goes stale within minutes. Restricted assets carry the STAC Authentication extension (`auth:schemes`), so STAC
+   Browser and pystac know to send credentials. `open` assets keep their direct URLs.
+
+6. **Files stay where they are; the bucket policy changes.** The `georiva-assets` anonymous-read policy denies
+   the key prefix of every restricted collection and variable (`{org}/{catalog}/{collection}/` and
+   `…/{variable}/`). Switching a node's setting is a policy rewrite: instant, no copying, and Titiler's storage
+   paths unchanged. This is why a variable is the finest level that can be restricted. A single file has no
+   prefix of its own, and ingestion creates thousands of them a month, more than a bucket policy can list one
+   by one. The valid-time window narrows who passes the gate; it never touches the policy.
+
+7. **When someone is refused.**
+   - The download button is always shown, with a lock.
+   - A browser that is not signed in is sent to `/account/` sign-in and back to the download.
+   - A signed-in browser without a grant gets a 403 naming the owner's contact.
+   - An API client gets a JSON 401 (no key or a bad key) or 403 (a valid key with no grant).
+
+8. **Titiler's export routes are switched off for everyone.** `/bbox` and `/feature` are removed, and `/preview`
+   and tiles serve image formats only. Nothing in GeoRiva used them, and leaving them on would have let one
+   `/bbox/…tif` request bypass the gate. No per-collection logic is added to the Tile gateway.
+
+9. **One central admin page.** A **Data access** menu item opens one page with five tabs:
+   - **Datasets**: a lazily loaded catalog → collection → variable tree with search and a "restricted only"
+     filter. It shows each node's own and effective setting, and the grants that reach it with where each one
+     comes from. Several nodes can be selected at once to change their setting or grant access to all of them.
+   - **Data users**.
+   - **Access groups**.
+   - **All grants**.
+   - **Download log**.
+
+   Before anything is restricted, a confirmation lists what it affects: file counts, direct links that will stop
+   working, and grants already in place. Catalog and Collection edit pages get an **Access** tab that summarises
+   access and links to the node on the central page. Members see everything read-only.
+
+## Consequences
+
+- **The gate protects files, not values.** Map tiles, the encoded textures the viewer decodes in the browser
+  (ADR 0021), point queries, EDR and analysis still follow visibility alone. Anyone who can *see* a restricted
+  collection can extract values from it, but not take its files. An institution whose values themselves must
+  stay closed keeps the collection `private` and grants visibility (point 3).
+- **Remote assets are not gated.** A harvested Remote asset keeps its upstream `href` (ADR 0042, 0043).
+  GeoRiva never serves its bytes, so restricting the link here would protect nothing. Once materialized, it is
+  an ordinary local asset and the gate applies.
+- **Restricting something breaks the direct links already in circulation** for anyone without access. That is
+  the intent, and it is why the confirmation step exists.
+- **Bucket policy size limits how many restricted prefixes the policy can hold.** An instance with very many
+  restricted variables may need to restrict whole collections instead. The limit is to be measured before
+  implementation.
+- **Revoking access takes effect on the next download.** The download gate is not cached, unlike the Tile
+  gateway's 60 s, though a presigned URL already handed out stays valid until it expires.
+- Deferred, not rejected: self-signup with access requests, email invitations, email password reset, shareable
+  expiring links, and per-file grants.
+
+## Considered options
+
+- **A fourth visibility tier.** Rejected. It would make "see" and "download" one axis again, and it could not
+  express a `public` collection with restricted files or a `private` one shared with one partner.
+- **Grants to "any signed-in user" or "all members".** Rejected as the only levels. The real case is named
+  partners, and membership already covers staff.
+- **Shareable tokens or links as the grant.** Rejected. They get forwarded, cannot be traced to a person, and
+  revoking one cuts off everyone holding it.
+- **Streaming bytes through Django.** Rejected. Multi-gigabyte files would tie up workers that serve the API.
+- **Moving restricted files to a private bucket.** Rejected. Every switch becomes a copy job and a rewrite of
+  asset keys, and Titiler's paths change under it.
+- **nginx `auth_request` on `/georiva-assets/`.** Rejected. It would need the same policy change anyway, gives no
+  download log, and keeps an unsigned URL in STAC that a client cannot tell is gated.
+- **Per-collection gating of Titiler's export routes.** Rejected in favour of removing routes nobody uses.
