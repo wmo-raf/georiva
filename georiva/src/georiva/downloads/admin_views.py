@@ -32,7 +32,6 @@ from georiva.organisations.access import is_org_admin, require_active_org, requi
 from georiva.organisations.ownership import scope_rows
 
 from .access import effective_download_access
-from .models import RECENT_DAYS, DownloadLog, recent_downloads
 from .datasets import (
     CATALOG,
     COLLECTION,
@@ -45,6 +44,7 @@ from .datasets import (
     kind_of,
     ref_of,
 )
+from .models import RECENT_DAYS, DownloadLog, recent_downloads
 
 
 @dataclass(frozen=True)
@@ -91,11 +91,32 @@ def tab_context(request, active: str, label: str) -> dict:
 # -- Datasets tab ------------------------------------------------------------
 
 
+def _initial_node(request) -> dict | None:
+    """The node ``?node=<kind>:<pk>`` names, to select on load: the Access tab's link lands here.
+
+    ``path`` lists the refs to expand to reach it. A ref this organisation has no
+    node for selects nothing.
+    """
+    ref = request.GET.get("node")
+    if not ref:
+        return None
+    tree = DatasetTree.for_request(request)
+    node = tree.get(ref)
+    if node is None:
+        return None
+    return {
+        "ref": ref_of(node),
+        "detailUrl": reverse(f"data_access_{kind_of(node)}", args=[node.pk]),
+        "path": [ref_of(ancestor) for ancestor in tree.ancestors(node)],
+    }
+
+
 @require_GET
 def datasets(request):
     require_org_member(request)
     context = tab_context(request, "datasets", _("Datasets"))
     context["data_access_config"] = {
+        "initialNode": _initial_node(request),
         "nodesUrl": reverse("data_access_nodes"),
         "setUrl": reverse("data_access_set"),
         "canChange": context["can_change"],
