@@ -119,8 +119,10 @@ class DownloadGateView(APIView):
                 raise exceptions.NotAuthenticated("This file is restricted. Present an API key.")
             raise exceptions.PermissionDenied("This file is restricted and your account has no access to it.")
         if not authenticated:
-            # The existing sign-in until the ``/account/`` area exists (#878).
-            return redirect_to_login(request.get_full_path(), reverse("wagtailadmin_login"))
+            # The ``/account/`` sign-in, not the admin's: most people refused here
+            # are Data users, who have no admin. It returns them here afterwards,
+            # following only a safe address on this host.
+            return redirect_to_login(request.get_full_path(), reverse("account:login"))
         return render(
             request,
             "downloads/restricted.html",

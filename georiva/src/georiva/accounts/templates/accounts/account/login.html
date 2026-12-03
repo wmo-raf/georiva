@@ -1,0 +1,47 @@
+{% extends "accounts/account/base.html" %}
+{% load i18n %}
+
+{% block account_title %}{% trans "Sign in" %}{% endblock %}
+{% block account_width %}gr-account-narrow{% endblock %}
+
+{% block account_content %}
+    <h1>{% trans "Sign in" %}</h1>
+    <p class="gr-account-lead">
+        {% trans "Sign in to download data you have been given access to and to manage your API keys." %}
+    </p>
+
+    <form method="post" action="{{ request.path }}" novalidate>
+        {% csrf_token %}
+        <input type="hidden" name="next" value="{{ next }}">
+
+        {% if form.non_field_errors %}
+            <div class="notification is-danger is-light">
+                {% for error in form.non_field_errors %}{{ error }}{% endfor %}
+            </div>
+        {% endif %}
+
+        <div class="field">
+            <label class="label" for="{{ form.username.id_for_label }}">{{ form.username.label }}</label>
+            <div class="control">
+                <input class="input" type="text" name="username" id="{{ form.username.id_for_label }}"
+                       value="{{ form.username.value|default:'' }}" autocomplete="username" autofocus required>
+            </div>
+        </div>
+
+        <div class="field">
+            <label class="label" for="{{ form.password.id_for_label }}">{{ form.password.label }}</label>
+            <div class="control">
+                <input class="input" type="password" name="password" id="{{ form.password.id_for_label }}"
+                       autocomplete="current-password" required>
+            </div>
+        </div>
+
+        <div class="field">
+            <button class="button is-dark" type="submit">{% trans "Sign in" %}</button>
+        </div>
+
+        <p class="gr-account-muted">
+            {% trans "Forgotten your password? Ask the organisation that gave you access to reset it." %}
+        </p>
+    </form>
+{% endblock %}
