@@ -48,18 +48,32 @@
         </p>
     </section>
 
+    <section class="gr-access-detail__downloads">
+        <h3>{% trans "Downloads" %}</h3>
+        <p data-recent-downloads="{{ recent_downloads }}">
+            {% blocktrans count counter=recent_downloads with days=recent_days %}{{ counter }} download in the last {{ days }} days{% plural %}{{ counter }} downloads in the last {{ days }} days{% endblocktrans %}
+            · <a href="{{ log_url }}">{% trans "Download log" %}</a>
+        </p>
+    </section>
+
     {% comment %}
-        Grants that reach this node, each with where it comes from. Filled by
-        `grants_reaching` once grants exist (#882); its dialogs come with #885.
+        Grants that reach this node: set here, or inherited from a node above,
+        which is marked and links to that node. The Grant access button opens
+        the grant dialog in datasets.html for this node alone.
     {% endcomment %}
     <section class="gr-access-detail__grants" id="gr-access-grants">
-        <h3>{% trans "Grants" %}</h3>
-        {% if grants %}
-            <ul>
-                {% for grant in grants %}<li>{{ grant }}</li>{% endfor %}
-            </ul>
-        {% else %}
-            <p class="gr-access-empty">{% trans "No grants reach this yet." %}</p>
-        {% endif %}
+        <div class="gr-access-actions">
+            <h3>{% trans "Grants" %}</h3>
+            {% if can_change %}
+                <button type="button" class="button button-small bicolor button--icon" data-grant-nodes="{{ ref }}"
+                        data-grant-names="{{ node.name }}">
+                    {% icon name="plus" wrapped=1 %}
+                    {% trans "Grant access" %}
+                </button>
+            {% endif %}
+        </div>
+        {% url 'data_access' as next %}
+        {% trans "No grants reach this yet." as empty %}
+        {% include "downloads/data_access/_grant_table.html" with show_grantee=True show_node=True %}
     </section>
 </div>

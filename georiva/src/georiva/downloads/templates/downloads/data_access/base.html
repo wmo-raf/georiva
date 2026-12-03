@@ -8,6 +8,19 @@
 
 {% block titletag %}{{ header_title }}{% endblock %}
 
+{% block extra_css %}
+    {{ block.super }}
+    <style>
+        /* Grant lists, on every tab that shows them (_grant_table.html). */
+        .gr-grants { margin-top: 0.5rem; }
+        .gr-grant__meta { color: var(--w-color-text-meta); font-size: 0.85em; }
+        .gr-grant--ended td { color: var(--w-color-text-meta); opacity: 0.6; }
+        .gr-grant__revoke { margin: 0; }
+        .gr-access-empty { color: var(--w-color-text-meta); }
+        .gr-access-actions { display: flex; gap: 0.75rem; align-items: center; margin: 1.5rem 0 1rem; }
+    </style>
+{% endblock %}
+
 {% block main_content %}
     <div class="w-tabs">
         <div class="w-tabs__list" role="tablist">

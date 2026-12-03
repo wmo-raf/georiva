@@ -1,0 +1,90 @@
+"""The forms behind granting on the Data access page (ADR 0057 §2, §4).
+
+Dates, not times: an admin grants "until 30 June" or "for 2024", and the form
+turns each date into the instant the grant reads. An end date lasts through
+that day in the instance's timezone; a window covers whole UTC days, because
+valid times are UTC.
+"""
+
+from datetime import UTC, datetime, time, timedelta
+
+from django import forms
+from django.contrib.auth import get_user_model
+from django.contrib.auth.forms import BaseUserCreationForm
+from django.db import transaction
+from django.utils import timezone
+from django.utils.translation import gettext_lazy as _
+
+from .models import CreatedDataUser
+
+
+class DataUserForm(BaseUserCreationForm):
+    """A new Data user: an account with no membership (ADR 0057 §4).
+
+    The account is instance-wide, so an email that already has one is refused
+    here; grant to that account instead. Its username is its email, which is
+    what a data user signs in with. Like a member, a data user is given their
+    first password by the admin, out of band: there is no outgoing email (#257).
+    """
+
+    class Meta:
+        model = get_user_model()
+        fields = ["email", "first_name", "last_name"]
+
+    def __init__(self, *args, organisation=None, created_by=None, **kwargs):
+        self.organisation = organisation
+        self.created_by = created_by
+        super().__init__(*args, **kwargs)
+        self.fields["email"].required = True
+
+    def clean_email(self):
+        email = self.cleaned_data["email"].strip()
+        User = get_user_model()
+        if User.objects.filter(email__iexact=email).exists() or User.objects.filter(username__iexact=email).exists():
+            raise forms.ValidationError(_("That email already has an account. Grant to it instead."))
+        return email
+
+    @transaction.atomic
+    def save(self, commit=True):
+        user = super().save(commit=False)
+        user.username = user.email.lower()
+        user.save()
+        CreatedDataUser.objects.create(organisation=self.organisation, user=user, created_by=self.created_by)
+        return user
+
+
+class GrantForm(forms.Form):
+    email = forms.EmailField(label=_("Email"))
+    ends_on = forms.DateField(label=_("Ends after"), required=False, help_text=_("Empty: the grant does not end."))
+    valid_from = forms.DateField(label=_("Valid times from"), required=False)
+    valid_until = forms.DateField(label=_("Valid times until"), required=False)
+
+    def clean_ends_on(self):
+        day = self.cleaned_data["ends_on"]
+        if day is not None and day < timezone.localdate():
+            raise forms.ValidationError(_("The end date has already passed."))
+        return day
+
+    def clean(self):
+        data = super().clean()
+        start, end = data.get("valid_from"), data.get("valid_until")
+        if start and end and start > end:
+            raise forms.ValidationError(_("The window ends before it starts."))
+        return data
+
+    @property
+    def ends_at(self):
+        """The first instant the grant no longer holds: midnight after its end date."""
+        day = self.cleaned_data.get("ends_on")
+        if day is None:
+            return None
+        return timezone.make_aware(datetime.combine(day + timedelta(days=1), time.min))
+
+    @property
+    def window(self) -> dict:
+        """``valid_from`` / ``valid_until`` as the grant stores them, both inclusive."""
+        start, end = self.cleaned_data.get("valid_from"), self.cleaned_data.get("valid_until")
+        return {
+            "valid_from": datetime.combine(start, time.min, tzinfo=UTC) if start else None,
+            "valid_until": datetime.combine(end, time.max, tzinfo=UTC) if end else None,
+        }

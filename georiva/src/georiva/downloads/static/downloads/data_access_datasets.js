@@ -99,7 +99,7 @@ document.addEventListener('DOMContentLoaded', function () {
             li.appendChild(children);
             li.setAttribute('aria-expanded', 'false');
             let loaded = false;
-            toggle.addEventListener('click', async function () {
+            async function setExpanded(open) {
                 if (!loaded) {
                     const data = await getJson(node.children_url);
                     data.nodes.forEach(function (child) {
@@ -107,9 +107,16 @@ document.addEventListener('DOMContentLoaded', function () {
                     });
                     loaded = true;
                 }
-                children.hidden = !children.hidden;
-                li.setAttribute('aria-expanded', String(!children.hidden));
-                toggle.textContent = children.hidden ? '▸' : '▾';
+                children.hidden = !open;
+                li.setAttribute('aria-expanded', String(open));
+                toggle.textContent = open ? '▾' : '▸';
+            }
+            // Lets the page open the tree down to a node it was asked to select.
+            li.expand = function () {
+                return setExpanded(true);
+            };
+            toggle.addEventListener('click', function () {
+                setExpanded(children.hidden);
             });
         }
         return li;
@@ -237,6 +244,130 @@ document.addEventListener('DOMContentLoaded', function () {
         });
     }
 
+    // -- Grants: the dialog, revoking in the pane, following an inherited grant --
+
+    const grantDialog = document.getElementById('gr-access-grant');
+    let grantRefs = [];
+
+    async function refreshDetail() {
+        if (activeDetailUrl) {
+            await showDetail(activeRef, activeDetailUrl);
+        }
+    }
+
+    function openGrantDialog(refs, names) {
+        if (!grantDialog) {
+            return;
+        }
+        grantRefs = refs;
+        const form = document.getElementById('gr-access-grant-form');
+        form.reset();
+        setCreating(false);
+        document.getElementById('gr-grant-found').hidden = true;
+        document.getElementById('gr-grant-error').hidden = true;
+        document.getElementById('gr-access-grant-title').textContent =
+            config.text.grantTo.replace('%(names)s', names.join(', '));
+        grantDialog.showModal();
+    }
+
+    function setCreating(creating) {
+        const fieldset = document.getElementById('gr-grant-create');
+        fieldset.hidden = !creating;
+        fieldset.disabled = !creating;
+    }
+
+    async function findPerson() {
+        const email = document.getElementById('gr-grant-email').value.trim();
+        const found = document.getElementById('gr-grant-found');
+        if (!email) {
+            return;
+        }
+        const data = await getJson(config.findUserUrl + '?' + new URLSearchParams({email: email}));
+        found.textContent = data.found
+            ? config.text.found.replace('%(email)s', data.email)
+            : config.text.notFound;
+        found.hidden = false;
+        setCreating(!data.found);
+    }
+
+    async function submitGrant(event) {
+        event.preventDefault();
+        const form = event.target;
+        const body = new URLSearchParams(new FormData(form));
+        grantRefs.forEach(function (ref) {
+            body.append('nodes', ref);
+        });
+        const response = await fetch(config.grantUrl, {
+            method: 'POST',
+            headers: {'X-CSRFToken': config.csrfToken, Accept: 'application/json'},
+            body: body,
+        });
+        const data = await response.json();
+        const error = document.getElementById('gr-grant-error');
+        if (!response.ok) {
+            if (data.no_account) {
+                document.getElementById('gr-grant-found').textContent = config.text.notFound;
+                document.getElementById('gr-grant-found').hidden = false;
+                setCreating(true);
+            }
+            error.textContent = data.error || config.text.failed;
+            error.hidden = false;
+            return;
+        }
+        grantDialog.close();
+        selected.clear();
+        updateBulk();
+        await loadTree();
+        await refreshDetail();
+    }
+
+    if (grantDialog) {
+        document.getElementById('gr-grant-find').addEventListener('click', findPerson);
+        document.getElementById('gr-grant-email').addEventListener('change', findPerson);
+        document.getElementById('gr-access-grant-form').addEventListener('submit', submitGrant);
+        document.getElementById('gr-grant-cancel').addEventListener('click', function () {
+            grantDialog.close();
+        });
+        document.getElementById('gr-access-bulk-grant').addEventListener('click', function () {
+            const nodes = Array.from(selected.values());
+            openGrantDialog(
+                nodes.map(function (node) { return node.ref; }),
+                nodes.map(function (node) { return node.name; }),
+            );
+        });
+    }
+
+    detail.addEventListener('click', function (event) {
+        const grantButton = event.target.closest('[data-grant-nodes]');
+        if (grantButton) {
+            openGrantDialog([grantButton.dataset.grantNodes], [grantButton.dataset.grantNames]);
+            return;
+        }
+        const nodeLink = event.target.closest('a[data-node-ref]');
+        if (nodeLink) {
+            event.preventDefault();
+            showDetail(nodeLink.dataset.nodeRef, nodeLink.dataset.detailUrl);
+        }
+    });
+
+    detail.addEventListener('submit', async function (event) {
+        const form = event.target.closest('.gr-grant__revoke');
+        if (!form) {
+            return;
+        }
+        event.preventDefault();
+        const response = await fetch(form.action, {
+            method: 'POST',
+            headers: {'X-CSRFToken': config.csrfToken, Accept: 'application/json'},
+        });
+        if (!response.ok) {
+            const data = await response.json().catch(function () { return {}; });
+            window.alert(data.error || config.text.failed);
+            return;
+        }
+        await refreshDetail();
+    });
+
     let searchTimer = null;
     search.addEventListener('input', function () {
         clearTimeout(searchTimer);
@@ -244,5 +375,27 @@ document.addEventListener('DOMContentLoaded', function () {
     });
     restrictedOnly.addEventListener('change', loadTree);
 
-    loadTree();
+    /**
+     * Open the tree down to the node the page was asked to select (`?node=`,
+     * the Access tab's "Manage access" link) and show its detail.
+     */
+    async function selectInitialNode(initial) {
+        for (const ref of initial.path) {
+            const li = tree.querySelector('li[data-ref="' + ref + '"]');
+            if (li && li.expand) {
+                await li.expand();
+            }
+        }
+        await showDetail(initial.ref, initial.detailUrl);
+        const row = tree.querySelector('li[data-ref="' + initial.ref + '"] > .gr-access-node');
+        if (row) {
+            row.scrollIntoView({block: 'nearest'});
+        }
+    }
+
+    loadTree().then(function () {
+        if (config.initialNode) {
+            selectInitialNode(config.initialNode);
+        }
+    });
 });

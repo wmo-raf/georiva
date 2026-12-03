@@ -13,24 +13,41 @@ is simply not found.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import date
+from urllib.parse import urlencode
 
-from django.http import Http404, JsonResponse
+from django.contrib import messages
+from django.contrib.auth import get_user_model
+from django.contrib.auth.forms import SetPasswordForm
+from django.core.paginator import Paginator
+from django.db import transaction
+from django.http import Http404, HttpResponseForbidden, JsonResponse
 from django.middleware.csrf import get_token
-from django.shortcuts import render
+from django.shortcuts import redirect, render
 from django.template.loader import render_to_string
 from django.urls import reverse
+from django.utils.http import url_has_allowed_host_and_scheme
 from django.utils.translation import gettext as _
 from django.utils.translation import gettext_lazy
 from django.views.decorators.http import require_GET, require_POST
 
 from georiva.core.models import DownloadAccess
-from georiva.organisations.access import is_org_admin, require_active_org, require_org_member
+from georiva.organisations.access import (
+    get_org_object_or_404,
+    is_org_admin,
+    require_active_org,
+    require_org_member,
+    resolve_org_role,
+)
+from georiva.organisations.ownership import scope_rows
 
+from . import granting
 from .access import effective_download_access
 from .datasets import (
     CATALOG,
     COLLECTION,
     INHERIT,
+    KIND_LABELS,
     VARIABLE,
     DatasetTree,
     InvalidChange,
@@ -38,7 +55,10 @@ from .datasets import (
     grants_reaching,
     kind_of,
     ref_of,
+    shown,
 )
+from .forms import DataUserForm, GrantForm
+from .models import RECENT_DAYS, DownloadGrant, DownloadLog, recent_downloads
 
 
 @dataclass(frozen=True)
@@ -50,17 +70,15 @@ class Tab:
 
 TABS = [
     Tab("datasets", gettext_lazy("Datasets"), "data_access"),
+    Tab("users", gettext_lazy("Data users"), "data_access_users"),
+    Tab("grants", gettext_lazy("All grants"), "data_access_grants"),
+    Tab("log", gettext_lazy("Download log"), "data_access_log"),
 ]
 
 SETTING_LABELS = {
     INHERIT: gettext_lazy("Inherit"),
     DownloadAccess.OPEN.value: DownloadAccess.OPEN.label,
     DownloadAccess.RESTRICTED.value: DownloadAccess.RESTRICTED.label,
-}
-KIND_LABELS = {
-    CATALOG: gettext_lazy("catalog"),
-    COLLECTION: gettext_lazy("collection"),
-    VARIABLE: gettext_lazy("variable"),
 }
 
 
@@ -84,13 +102,36 @@ def tab_context(request, active: str, label: str) -> dict:
 # -- Datasets tab ------------------------------------------------------------
 
 
+def _initial_node(request) -> dict | None:
+    """The node ``?node=<kind>:<pk>`` names, to select on load: the Access tab's link lands here.
+
+    ``path`` lists the refs to expand to reach it. A ref this organisation has no
+    node for selects nothing.
+    """
+    ref = request.GET.get("node")
+    if not ref:
+        return None
+    tree = DatasetTree.for_request(request)
+    node = tree.get(ref)
+    if node is None:
+        return None
+    return {
+        "ref": ref_of(node),
+        "detailUrl": reverse(f"data_access_{kind_of(node)}", args=[node.pk]),
+        "path": [ref_of(ancestor) for ancestor in tree.ancestors(node)],
+    }
+
+
 @require_GET
 def datasets(request):
     require_org_member(request)
     context = tab_context(request, "datasets", _("Datasets"))
     context["data_access_config"] = {
+        "initialNode": _initial_node(request),
         "nodesUrl": reverse("data_access_nodes"),
         "setUrl": reverse("data_access_set"),
+        "grantUrl": reverse("data_access_grant"),
+        "findUserUrl": reverse("data_access_find_user"),
         "canChange": context["can_change"],
         "csrfToken": get_token(request),
         "settingLabels": {key: str(label) for key, label in SETTING_LABELS.items()},
@@ -99,6 +140,9 @@ def datasets(request):
             "inherits": _("inherits"),
             "restricted": _("Restricted"),
             "failed": _("That change could not be saved."),
+            "found": _("Account found: %(email)s. The grant goes to it."),
+            "notFound": _("No account has that email. Create a data user for them below."),
+            "grantTo": _("Grant access to %(names)s"),
         },
     }
     return render(request, "downloads/data_access/datasets.html", context)
@@ -184,9 +228,20 @@ def _detail(request, kind, pk):
             "source_kind_label": KIND_LABELS[kind_of(source)] if source is not None else "",
             "file_count": tree.file_count(node),
             "grants": grants_reaching(node),
+            "recent_downloads": recent_downloads(node),
+            "recent_days": RECENT_DAYS,
+            "log_url": log_url_for(node),
             "can_change": is_org_admin(request),
         },
     )
+
+
+def log_url_for(node) -> str:
+    """The Download log tab, narrowed to ``node``'s collection when it has one."""
+    collection = node.collection if kind_of(node) == VARIABLE else node
+    if kind_of(collection) != COLLECTION:
+        return reverse("data_access_log")
+    return f"{reverse('data_access_log')}?{urlencode({'collection': f'{collection.catalog.slug}/{collection.slug}'})}"
 
 
 @require_GET
@@ -238,3 +293,249 @@ def set_access(request):
 
     changed = change.save()
     return JsonResponse({"changed": changed, "nodes": [node_json(tree, node) for node in change.nodes]})
+
+
+# -- Granting ------------------------------------------------------------------
+
+
+def _only_admins(message):
+    # Answered rather than raised, like :func:`set_access`.
+    return JsonResponse({"error": message}, status=403)
+
+
+@require_POST
+def grant_access(request):
+    """Grant one person access to one node or several (ADR 0057 §2, §4)."""
+    if not is_org_admin(request):
+        return _only_admins(_("Only organisation admins can grant access."))
+    organisation = require_active_org(request)
+    tree = DatasetTree.for_request(request)
+    nodes = []
+    for ref in dict.fromkeys(request.POST.getlist("nodes")):
+        node = tree.get(ref)
+        if node is None:
+            raise Http404("No such node in this organisation.")
+        nodes.append(node)
+    if not nodes:
+        return _invalid(_("Select at least one catalog, collection or variable."))
+
+    form = GrantForm(request.POST)
+    if not form.is_valid():
+        return _invalid(form)
+    user = granting.find_account(form.cleaned_data["email"])
+    if user is not None and resolve_org_role(organisation, user) is not None:
+        return _invalid(_("%s is a member of this organisation and already downloads everything.") % user.email)
+
+    with transaction.atomic():
+        if user is None:
+            if request.POST.get("create") != "1":
+                return JsonResponse(
+                    {"error": _("No account has that email. Create a data user for them."), "no_account": True},
+                    status=400,
+                )
+            person = DataUserForm(request.POST, organisation=organisation, created_by=request.user)
+            if not person.is_valid():
+                return _invalid(person)
+            user = person.save()
+        grants = granting.grant(nodes, user, ends_at=form.ends_at, created_by=request.user, **form.window)
+    return JsonResponse({"granted": [grant.pk for grant in grants], "user": user.email})
+
+
+@require_GET
+def find_user(request):
+    """Whether one exact email has an account: ``found`` and that email, or ``found: false`` and nothing else.
+
+    No partial matches and no other details, so an admin cannot browse or
+    search another organisation's people (ADR 0057 §4).
+    """
+    if not is_org_admin(request):
+        return _only_admins(_("Only organisation admins can grant access."))
+    user = granting.find_account(request.GET.get("email", ""))
+    if user is None:
+        return JsonResponse({"found": False})
+    return JsonResponse({"found": True, "email": user.email})
+
+
+@require_POST
+def revoke_grant(request, grant_pk):
+    """Revoke one of this organisation's grants. Takes effect on the grantee's next download."""
+    if not is_org_admin(request):
+        return _only_admins(_("Only organisation admins can revoke access."))
+    grant = get_org_object_or_404(request, DownloadGrant, pk=grant_pk)
+    grant.delete()
+    if request.headers.get("Accept", "").startswith("application/json"):
+        return JsonResponse({"revoked": grant_pk})
+    messages.success(request, _("Grant revoked."))
+    return redirect(_safe_next(request) or reverse("data_access_grants"))
+
+
+def _safe_next(request):
+    target = request.POST.get("next", "")
+    if target and url_has_allowed_host_and_scheme(target, allowed_hosts={request.get_host()}):
+        return target
+    return None
+
+
+def _invalid(problem):
+    """A 400 naming what is wrong: a message, or a form's errors."""
+    if isinstance(problem, str):
+        return JsonResponse({"error": problem}, status=400)
+    problems = [str(m) for errors in problem.errors.values() for m in errors]
+    return JsonResponse({"error": " ".join(problems), "errors": problem.errors}, status=400)
+
+
+# -- Data users tab ------------------------------------------------------------
+
+
+def _forbidden(message):
+    return HttpResponseForbidden(message)
+
+
+def _data_user_or_404(request, user_pk):
+    """One of the people this organisation looks after; anyone else is not found here."""
+    organisation = require_active_org(request)
+    user = granting.data_users(organisation).filter(pk=user_pk).first()
+    if user is None:
+        raise Http404("No such data user in this organisation.")
+    return user
+
+
+@require_GET
+def data_users(request):
+    require_org_member(request)
+    context = tab_context(request, "users", _("Data users"))
+    organisation = context["organisation"]
+    people = granting.data_users(organisation)
+    live = DownloadGrant.objects.filter(organisation=organisation).live()
+    context["people"] = [{"user": person, "grants": live.filter(user=person).count()} for person in people]
+    return render(request, "downloads/data_access/data_users.html", context)
+
+
+def data_user_add(request):
+    require_org_member(request)
+    if not is_org_admin(request):
+        return _forbidden(_("Only organisation admins can create data users."))
+    organisation = require_active_org(request)
+    form = DataUserForm(request.POST or None, organisation=organisation, created_by=request.user)
+    if request.method == "POST" and form.is_valid():
+        user = form.save()
+        messages.success(
+            request,
+            _("%(email)s can now sign in with the password you set. Grant them access from Datasets.")
+            % {"email": user.email},
+        )
+        return redirect("data_access_user", user.pk)
+    context = tab_context(request, "users", _("Create a data user"))
+    context["form"] = form
+    context["cancel_url"] = reverse("data_access_users")
+    return render(request, "downloads/data_access/data_user_form.html", context)
+
+
+@require_GET
+def data_user(request, user_pk):
+    """Everything one person has been granted across this organisation's data."""
+    require_org_member(request)
+    person = _data_user_or_404(request, user_pk)
+    context = tab_context(request, "users", person.email)
+    organisation = context["organisation"]
+    context["person"] = person
+    context["grants"] = shown(DownloadGrant.objects.filter(organisation=organisation, user=person))
+    context["may_reset_password"] = context["can_change"] and granting.may_reset_password(organisation, person)
+    return render(request, "downloads/data_access/data_user.html", context)
+
+
+def data_user_password(request, user_pk):
+    """Set a data user's password; the admin hands it over (there is no outgoing email, #257)."""
+    require_org_member(request)
+    person = _data_user_or_404(request, user_pk)
+    organisation = require_active_org(request)
+    if not is_org_admin(request) or not granting.may_reset_password(organisation, person):
+        return _forbidden(_("You cannot set this person's password."))
+    form = SetPasswordForm(person, request.POST or None)
+    if request.method == "POST" and form.is_valid():
+        form.save()
+        messages.success(request, _("Password set for %s. Tell them out of band.") % person.email)
+        return redirect("data_access_user", person.pk)
+    context = tab_context(request, "users", _("Set password — %s") % person.email)
+    context["form"] = form
+    context["cancel_url"] = reverse("data_access_user", args=[person.pk])
+    return render(request, "downloads/data_access/data_user_form.html", context)
+
+
+# -- All grants tab ------------------------------------------------------------
+
+
+@require_GET
+def all_grants(request):
+    require_org_member(request)
+    context = tab_context(request, "grants", _("All grants"))
+    context["grants"] = shown(scope_rows(request, DownloadGrant.objects.all()))
+    return render(request, "downloads/data_access/all_grants.html", context)
+
+
+# -- Download log tab --------------------------------------------------------
+
+LOG_PAGE_SIZE = 50
+
+
+def _date_param(value: str) -> date | None:
+    try:
+        return date.fromisoformat(value)
+    except ValueError:
+        return None
+
+
+@require_GET
+def download_log(request):
+    """Every download this organisation's gate let through, newest first (ADR 0057 §5).
+
+    Filters, each optional and each ignored when malformed: ``collection``
+    (``<catalog slug>/<collection slug>``), ``user`` (a user's pk), and ``from`` /
+    ``to`` (dates, inclusive). Rows are filtered on their own slugs, so a row is
+    still found after the asset it names is deleted.
+    """
+    require_org_member(request)
+    context = tab_context(request, "log", _("Download log"))
+    log = scope_rows(request, DownloadLog.objects.all())
+
+    collection_choices = [
+        (f"{catalog}/{collection}", f"{catalog} / {collection}")
+        for catalog, collection in log.order_by("catalog_slug", "collection_slug")
+        .values_list("catalog_slug", "collection_slug")
+        .distinct()
+    ]
+    user_choices = [
+        (user.pk, user.get_username())
+        for user in get_user_model().objects.filter(pk__in=log.values("user")).order_by("username")
+    ]
+
+    rows = log.select_related("user", "api_key")
+    filters = {
+        "collection": request.GET.get("collection", ""),
+        "user": request.GET.get("user", ""),
+        "from": request.GET.get("from", ""),
+        "to": request.GET.get("to", ""),
+    }
+    if "/" in filters["collection"]:
+        rows = rows.in_collection(*filters["collection"].split("/", 1))
+    if filters["user"].isdigit():
+        rows = rows.filter(user_id=int(filters["user"]))
+    if start := _date_param(filters["from"]):
+        rows = rows.on_or_after(start)
+    if end := _date_param(filters["to"]):
+        rows = rows.on_or_before(end)
+
+    page = Paginator(rows, LOG_PAGE_SIZE).get_page(request.GET.get("page"))
+    query = request.GET.copy()
+    query.pop("page", None)
+    context.update(
+        {
+            "rows": page.object_list,
+            "page_obj": page,
+            "filter_query": query.urlencode(),
+            "filters": filters,
+            "collection_choices": collection_choices,
+            "user_choices": user_choices,
+        }
+    )
+    return render(request, "downloads/data_access/log.html", context)

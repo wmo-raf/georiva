@@ -1,0 +1,103 @@
+{% extends "downloads/data_access/base.html" %}
+{% load i18n %}
+{% comment %}
+    The Download log tab (ADR 0057 §5, §9): every download this organisation's
+    gate let through, newest first, filtered by collection, user and date range.
+    A row names what was taken by its own slugs and key, so it still reads after
+    the asset is deleted.
+{% endcomment %}
+
+{% block extra_css %}
+    {{ block.super }}
+    <style>
+        .gr-access-readonly { margin-top: 1rem; }
+        .gr-log-filters {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 1rem;
+            align-items: flex-end;
+            margin: 1.5rem 0 1rem;
+        }
+        .gr-log-filters label { display: flex; flex-direction: column; gap: 0.25rem; }
+        .gr-log-key { font-family: var(--w-font-mono, monospace); font-size: 0.85em; word-break: break-all; }
+        .gr-log-muted { color: var(--w-color-text-meta); }
+        .gr-log-pages { display: flex; gap: 1rem; align-items: center; margin-top: 1rem; }
+    </style>
+{% endblock %}
+
+{% block tab_content %}
+    <form method="get" class="gr-log-filters">
+        <label>
+            {% trans "Collection" %}
+            <select name="collection">
+                <option value="">{% trans "All collections" %}</option>
+                {% for value, label in collection_choices %}
+                    <option value="{{ value }}" {% if value == filters.collection %}selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+            </select>
+        </label>
+        <label>
+            {% trans "User" %}
+            <select name="user">
+                <option value="">{% trans "Everyone" %}</option>
+                {% for value, label in user_choices %}
+                    <option value="{{ value }}" {% if value|stringformat:"s" == filters.user %}selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+            </select>
+        </label>
+        <label>
+            {% trans "From" %}
+            <input type="date" name="from" value="{{ filters.from }}">
+        </label>
+        <label>
+            {% trans "To" %}
+            <input type="date" name="to" value="{{ filters.to }}">
+        </label>
+        <button type="submit" class="button button-small">{% trans "Filter" %}</button>
+        <a href="{% url 'data_access_log' %}" class="button button-small button-secondary">{% trans "Clear" %}</a>
+    </form>
+
+    {% if rows %}
+        <table class="listing">
+            <thead>
+                <tr>
+                    <th>{% trans "When" %}</th>
+                    <th>{% trans "User" %}</th>
+                    <th>{% trans "API key" %}</th>
+                    <th>{% trans "Collection" %}</th>
+                    <th>{% trans "Variable" %}</th>
+                    <th>{% trans "File" %}</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for row in rows %}
+                    <tr>
+                        <td>{{ row.downloaded_at|date:"Y-m-d H:i" }}</td>
+                        <td>
+                            {% if row.user %}{{ row.user.get_username }}{% else %}<span class="gr-log-muted">{% trans "Anonymous" %}</span>{% endif %}
+                        </td>
+                        <td>
+                            {% if row.api_key %}{{ row.api_key.name }}{% else %}<span class="gr-log-muted">{% trans "Browser" %}</span>{% endif %}
+                        </td>
+                        <td>{{ row.catalog_slug }} / {{ row.collection_slug }}</td>
+                        <td>{{ row.variable_slug }}</td>
+                        <td class="gr-log-key">{{ row.key }}</td>
+                    </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+        {% if page_obj.has_other_pages %}
+            <nav class="gr-log-pages" aria-label="{% trans 'Pages' %}">
+                {% if page_obj.has_previous %}
+                    <a href="?{{ filter_query }}{% if filter_query %}&amp;{% endif %}page={{ page_obj.previous_page_number }}">{% trans "Newer" %}</a>
+                {% endif %}
+                <span>{% blocktrans with number=page_obj.number total=page_obj.paginator.num_pages %}Page {{ number }} of {{ total }}{% endblocktrans %}</span>
+                {% if page_obj.has_next %}
+                    <a href="?{{ filter_query }}{% if filter_query %}&amp;{% endif %}page={{ page_obj.next_page_number }}">{% trans "Older" %}</a>
+                {% endif %}
+            </nav>
+        {% endif %}
+    {% else %}
+        <p class="gr-log-muted">{% trans "No downloads match." %}</p>
+    {% endif %}
+{% endblock %}
