@@ -64,6 +64,10 @@ core_urlpatterns = [
     path(ADMIN_PREFIX, include(wagtailadmin_urls)),
     path("documents/", include(wagtaildocs_urls)),
     path("api/", include(georiva_urls), name="georiva_api"),
+    # Where a person signs in and manages their own access outside the admin
+    # (ADR 0057 §4). Deliberately not under the admin prefix: a Data user has no
+    # membership, and the admin guard would refuse them everything there.
+    path("account/", include("georiva.accounts.account_urls")),
     # Nginx's tile gateway (#274). Deliberately not under "api/": that prefix is
     # one organisation's whole public service (ADR 0012), and this answers no
     # part of it — it is the proxy asking the proxy's own question, and nginx

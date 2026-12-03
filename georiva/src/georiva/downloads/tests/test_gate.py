@@ -175,7 +175,7 @@ class RefusalsTests(GateTestCase):
 
         self.assertRefusedWithoutLog(response, 302)
         target = urlparse(response["Location"])
-        self.assertEqual(target.path, "/admin/login/")
+        self.assertEqual(target.path, "/account/login/")
         self.assertEqual(parse_qs(target.query)["next"], [path])
 
     def test_a_signed_in_non_member_browser_is_shown_whom_to_ask(self):
