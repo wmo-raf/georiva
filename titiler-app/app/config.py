@@ -11,8 +11,14 @@ import re
 #: override it from the environment.
 GDAL_DISABLE_READDIR_ON_OPEN = os.environ.setdefault("GDAL_DISABLE_READDIR_ON_OPEN", "EMPTY_DIR")
 
+#: Where our own COGs are read: the internal MinIO endpoint, signed with the
+#: credentials below (``app.assets``, ADR 0057 §6). A directory instead of a
+#: URL is read as files — what the test harness does.
 MINIO_HOST = os.getenv("MINIO_HOST", "http://georiva-minio:9000")
 MINIO_BUCKET_NAME = os.getenv("MINIO_BUCKET_NAME", "georiva-assets")
+MINIO_ACCESS_KEY = os.getenv("MINIO_ACCESS_KEY", "")
+MINIO_SECRET_KEY = os.getenv("MINIO_SECRET_KEY", "")
+MINIO_REGION_NAME = os.getenv("MINIO_REGION_NAME", "us-east-1")
 REDIS_URL = os.getenv("REDIS_URL", "redis://georiva-redis:6379/0")
 DJANGO_BASE_URL = os.getenv("DJANGO_BASE_URL", "http://georiva:8000")
 TTL_ROOT_PATH = os.getenv("TTL_ROOT_PATH", "/titiler")
