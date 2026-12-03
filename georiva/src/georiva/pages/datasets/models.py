@@ -494,9 +494,9 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
         # Group downloadable assets by vertical level for the downloads section
         ungrouped_downloads, download_groups = _group_assets_by_level(downloadable_assets)
         # As rows: format, size, link, and Python that reads each in the page's unit.
-        ungrouped_downloads = download_rows(ungrouped_downloads, active_var_slug, set(map_slugs))
+        ungrouped_downloads = download_rows(ungrouped_downloads, active_var_slug, set(map_slugs), request)
         for group in download_groups:
-            group["rows"] = download_rows(group["assets"], active_var_slug, set(map_slugs))
+            group["rows"] = download_rows(group["assets"], active_var_slug, set(map_slugs), request)
         all_downloads = ungrouped_downloads + [row for group in download_groups for row in group["rows"]]
         shown_download = next((row for row in all_downloads if row.on_map), all_downloads[0] if all_downloads else None)
         active_dl_marked = False

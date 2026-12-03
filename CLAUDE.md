@@ -118,6 +118,9 @@ georiva/src/georiva/          # Main Django application
 ├── virtual_zarr/             # Per-Variable virtual Zarr (kerchunk / Icechunk) manifests over COG assets
 ├── visualization/            # Wagtail admin hooks (views are a stub; viz via tile-config/Titiler/Martin)
 ├── accounts/                 # Per-user identity: API keys (grv_…) + DRF auth + account panel
+├── downloads/                # Download access (ADR 0057): access.py is the one resolver (`effective_download_access`,
+│                             #   `is_restricted`, `may_download`, `asset_public_url`, `download_gate_path`); views.py is
+│                             #   the Download gate; models.py the DownloadLog. Never read `download_access` fields directly
 ├── pages/                    # Wagtail CMS pages (home, datasets)
 └── utils/                    # Shared utilities
 ```
@@ -204,6 +207,8 @@ Defined in `api/urls.py`:
 - `/api/analysis/` — Analysis API (e.g. `timeseries/point`, `timeseries/area`)
 - `/api/tile-config/<org>/<catalog>/<collection>/<variable>/` — Tile/render config (machine plane; see ADR 0013)
 - `/api/datasets/` — Dataset pages API
+- `/api/downloads/<catalog>/<collection>/<stac item id>/<stac asset key>/` — the Download gate (ADR 0057): a
+  restricted asset's href; logs and redirects to a short-lived presigned URL. Build it with `download_gate_path`
 - `/admin/` — Wagtail CMS admin (mounted in `config/urls.py`)
 
 > Bucket notifications arrive via a Redis list consumed by `minio-consumer`, **not** an HTTP webhook

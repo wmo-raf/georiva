@@ -11,6 +11,7 @@ from wagtail.admin.panels import FieldPanel, InlinePanel, MultiFieldPanel, Objec
 from georiva.core.widget import ConditionalCheckbox
 
 from .base import AbstractCollection, HarvestProvenance
+from .download_access import download_access_field
 
 ADM_LEVEL_CHOICES = [
     (1, "Level 1"),
@@ -237,6 +238,9 @@ class Collection(AbstractCollection, HarvestProvenance, TimeStampedModel, Cluste
             "— read by the engine as inputs but never served."
         ),
     )
+    # Download access (ADR 0057 §1): empty inherits the catalog's. A separate axis
+    # from ``visibility``. Read through ``georiva.downloads.access``, never directly.
+    download_access = download_access_field()
 
     # --- Forecast config ---
     is_forecast = models.BooleanField(

@@ -46,3 +46,19 @@ def stac_item_path(item, variable) -> str:
             "item_id": stac_item_id(item),
         },
     )
+
+
+class StacItemIdConverter:
+    """A STAC item id in a URL path: one time, or a run's and a valid time.
+
+    Registered as ``stacitem`` where a route addresses an item by its STAC id.
+    It matches the shape only; :func:`parse_stac_item_id` still reads the times.
+    """
+
+    regex = r"[0-9]{8}T[0-9]{6}Z(?:_[0-9]{8}T[0-9]{6}Z)?"
+
+    def to_python(self, value: str) -> str:
+        return value
+
+    def to_url(self, value: str) -> str:
+        return value

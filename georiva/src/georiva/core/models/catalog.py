@@ -8,6 +8,8 @@ from wagtail.search.index import Indexed
 
 from georiva.organisations.lookups import SHARED_REFERENCE_DATA
 
+from .download_access import download_access_field
+
 
 class Topic(Indexed, TimeStampedModel):
     """
@@ -100,6 +102,9 @@ class Catalog(Indexed, TimeStampedModel):
     file_format = models.CharField(max_length=20, choices=FileFormat.choices)
     archive_source_files = models.BooleanField(default=False, help_text="Should archive source files")
     is_active = models.BooleanField(default=True)
+    # Who may take this catalog's files: the root of the Download access chain
+    # (ADR 0057 §1). Read through ``georiva.downloads.access``, never directly.
+    download_access = download_access_field()
 
     boundary = models.ForeignKey(
         "adminboundarymanager.AdminBoundary",
