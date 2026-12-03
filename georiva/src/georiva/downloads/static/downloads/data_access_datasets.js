@@ -3,10 +3,14 @@
  *
  * The tree starts at the organisation's catalogs and loads a node's children
  * when it is first expanded. Searching or "Restricted only" swaps it for a flat
- * list of matches from the same endpoint. Selecting a node's name loads its
- * detail pane; ticking nodes selects them for one bulk change. A change that
- * would restrict anything comes back 409 with a confirmation to show, and is
- * re-sent with `confirmed=1` only if the admin confirms.
+ * list of matches from the same endpoint, each with its path. Clicking a row
+ * opens its detail pane; the arrow only expands. "Select several" turns on
+ * checkboxes and the bulk bar, and while it is on a click ticks a row instead.
+ * A change that would restrict anything comes back 409 with a confirmation to
+ * show, and is re-sent with `confirmed=1` only if the admin confirms.
+ *
+ * The tree follows the WAI-ARIA tree pattern: one row is tabbable at a time,
+ * and the arrow keys move, expand and collapse.
  */
 document.addEventListener('DOMContentLoaded', function () {
     const config = JSON.parse(document.getElementById('gr-access-config').textContent);
@@ -16,8 +20,10 @@ document.addEventListener('DOMContentLoaded', function () {
     const search = document.getElementById('gr-access-search');
     const restrictedOnly = document.getElementById('gr-access-restricted-only');
     const bulk = document.getElementById('gr-access-bulk');
+    const selectToggle = document.getElementById('gr-access-select');
     const dialog = document.getElementById('gr-access-confirm');
     const selected = new Map();
+    let selecting = false;
     let activeRef = null;
     let activeDetailUrl = null;
 
@@ -52,74 +58,130 @@ document.addEventListener('DOMContentLoaded', function () {
         return data;
     }
 
-    function nodeRow(node) {
+    // A server-rendered Wagtail icon from one of the page's <template>s.
+    function icon(name) {
+        return document.getElementById('gr-access-icon-' + name).content.cloneNode(true);
+    }
+
+    function badge(modifier, iconName, text, title) {
+        const span = document.createElement('span');
+        span.className = 'gr-access-badge gr-access-badge--' + modifier;
+        if (iconName) {
+            span.appendChild(icon(iconName));
+        }
+        span.appendChild(document.createTextNode(text));
+        span.title = title;
+        return span;
+    }
+
+    // What a row says about access: Restricted (set here or inherited), an Open
+    // set on purpose below the catalog, and the live grants set on it.
+    function badges(node) {
+        const box = document.createElement('span');
+        box.className = 'gr-access-node__badges';
+        if (node.restricted) {
+            const here = node.source === node.ref;
+            box.appendChild(badge(
+                here ? 'restricted' : 'restricted-inherited',
+                'lock',
+                config.text.restricted,
+                here ? config.text.setHere : config.text.inheritedFrom.replace('%(name)s', node.source_name || ''),
+            ));
+        } else if (node.own === 'open' && node.kind !== 'catalog') {
+            box.appendChild(badge('open', null, config.settingLabels.open, config.text.openHere));
+        }
+        if (node.grants) {
+            box.appendChild(badge(
+                'grants',
+                'user',
+                String(node.grants),
+                (node.grants === 1 ? config.text.grantsOne : config.text.grantsMany).replace('%(count)s', node.grants),
+            ));
+        }
+        return box;
+    }
+
+    function setTicked(li, node, ticked) {
+        if (ticked) {
+            selected.set(node.ref, node);
+        } else {
+            selected.delete(node.ref);
+        }
+        li.querySelector(':scope > .gr-access-node .gr-access-node__check').checked = ticked;
+        li.querySelector(':scope > .gr-access-node').classList.toggle('gr-access-node--ticked', ticked);
+        updateBulk();
+    }
+
+    function nodeRow(node, level) {
         const li = document.createElement('li');
         li.setAttribute('role', 'treeitem');
+        li.setAttribute('aria-level', String(level));
+        li.setAttribute('aria-selected', String(activeRef === node.ref));
+        li.tabIndex = -1;
         li.dataset.ref = node.ref;
+        li.node = node;
 
         const row = document.createElement('div');
         row.className = 'gr-access-node';
+        if (activeRef === node.ref) {
+            row.classList.add('gr-access-node--active');
+        }
 
         const toggle = document.createElement('button');
         toggle.type = 'button';
         toggle.className = 'gr-access-node__toggle';
-        toggle.textContent = '▸';
-        toggle.disabled = !node.children_url;
-        toggle.setAttribute('aria-label', node.name);
+        toggle.tabIndex = -1;
+        toggle.setAttribute('aria-hidden', 'true');
+        if (node.children_url) {
+            toggle.appendChild(icon('arrow'));
+        } else {
+            toggle.disabled = true;
+        }
         row.appendChild(toggle);
 
-        if (config.canChange) {
-            const box = document.createElement('input');
-            box.type = 'checkbox';
-            box.checked = selected.has(node.ref);
-            box.setAttribute('aria-label', node.name);
-            box.addEventListener('change', function () {
-                if (box.checked) {
-                    selected.set(node.ref, node);
-                } else {
-                    selected.delete(node.ref);
-                }
-                updateBulk();
-            });
-            row.appendChild(box);
+        const box = document.createElement('input');
+        box.type = 'checkbox';
+        box.className = 'gr-access-node__check';
+        box.tabIndex = -1;
+        box.checked = selected.has(node.ref);
+        box.setAttribute('aria-label', node.name);
+        box.addEventListener('change', function () {
+            setTicked(li, node, box.checked);
+        });
+        row.appendChild(box);
+        if (box.checked) {
+            row.classList.add('gr-access-node--ticked');
         }
 
-        const name = document.createElement('button');
-        name.type = 'button';
+        const kind = document.createElement('span');
+        kind.className = 'gr-access-node__kind';
+        kind.title = config.kindLabels[node.kind];
+        kind.appendChild(icon(node.kind));
+        row.appendChild(kind);
+
+        const label = document.createElement('span');
+        label.className = 'gr-access-node__label';
+        const name = document.createElement('span');
         name.className = 'gr-access-node__name';
         name.textContent = node.name;
-        name.addEventListener('click', function () {
-            showDetail(node.ref, node.detail_url);
-        });
-        row.appendChild(name);
-
+        label.appendChild(name);
         if (node.path && node.path.length) {
             const path = document.createElement('span');
             path.className = 'gr-access-node__path';
-            path.textContent = node.path.join(' / ');
-            row.appendChild(path);
+            path.textContent = node.path.join(' › ');
+            label.appendChild(path);
         }
+        row.appendChild(label);
+        row.appendChild(badges(node));
 
-        const own = document.createElement('span');
-        own.className = 'gr-access-node__own';
-        // A catalog has nothing above it: unset means Open, not "inherits".
-        own.textContent = node.own
-            ? config.settingLabels[node.own]
-            : node.kind === 'catalog' ? config.settingLabels.open : config.text.inherits;
-        row.appendChild(own);
-
-        if (node.restricted) {
-            const lock = document.createElement('span');
-            lock.className = 'gr-access-node__lock';
-            lock.appendChild(document.getElementById('gr-access-lock-icon').content.cloneNode(true));
-            lock.title = config.text.restricted;
-            row.appendChild(lock);
-        }
-
+        row.addEventListener('click', function (event) {
+            if (event.target.closest('.gr-access-node__toggle, .gr-access-node__check')) {
+                return;
+            }
+            li.focus();
+            activate(li);
+        });
         li.appendChild(row);
-        if (activeRef === node.ref) {
-            row.classList.add('gr-access-node--selected');
-        }
 
         if (node.children_url) {
             const children = document.createElement('ul');
@@ -129,29 +191,41 @@ document.addEventListener('DOMContentLoaded', function () {
             li.setAttribute('aria-expanded', 'false');
             let loaded = false;
             async function setExpanded(open) {
-                if (!loaded) {
+                if (open && !loaded) {
                     const data = await getJson(node.children_url);
                     if (!data) {
                         return;
                     }
                     data.nodes.forEach(function (child) {
-                        children.appendChild(nodeRow(child));
+                        children.appendChild(nodeRow(child, level + 1));
                     });
                     loaded = true;
                 }
                 children.hidden = !open;
                 li.setAttribute('aria-expanded', String(open));
-                toggle.textContent = open ? '▾' : '▸';
             }
-            // Lets the page open the tree down to a node it was asked to select.
+            // Lets the page and the keyboard open and close this branch.
             li.expand = function () {
                 return setExpanded(true);
             };
+            li.collapse = function () {
+                return setExpanded(false);
+            };
             toggle.addEventListener('click', function () {
+                li.focus();
                 setExpanded(children.hidden);
             });
         }
         return li;
+    }
+
+    // A click, Enter or Space on a row: tick it while selecting, else open it.
+    function activate(li) {
+        if (selecting) {
+            setTicked(li, li.node, !selected.has(li.node.ref));
+        } else {
+            showDetail(li.node.ref, li.node.detail_url);
+        }
     }
 
     async function loadTree() {
@@ -172,8 +246,9 @@ document.addEventListener('DOMContentLoaded', function () {
             return li.dataset.ref;
         });
         tree.replaceChildren();
+        tree.classList.toggle('gr-access-tree--flat', Boolean(data.flat));
         data.nodes.forEach(function (node) {
-            tree.appendChild(nodeRow(node));
+            tree.appendChild(nodeRow(node, 1));
         });
         empty.hidden = data.nodes.length > 0;
         for (const ref of open) {
@@ -182,16 +257,19 @@ document.addEventListener('DOMContentLoaded', function () {
                 await li.expand();
             }
         }
+        const first = tree.querySelector('li[aria-selected="true"]') || tree.querySelector('li[role="treeitem"]');
+        if (first) {
+            first.tabIndex = 0;
+        }
     }
 
     async function showDetail(ref, url) {
         activeRef = ref;
         activeDetailUrl = url;
-        tree.querySelectorAll('.gr-access-node--selected').forEach(function (row) {
-            row.classList.remove('gr-access-node--selected');
-        });
-        tree.querySelectorAll('li[data-ref="' + ref + '"] > .gr-access-node').forEach(function (row) {
-            row.classList.add('gr-access-node--selected');
+        tree.querySelectorAll('li[role="treeitem"]').forEach(function (li) {
+            const active = li.dataset.ref === ref;
+            li.setAttribute('aria-selected', String(active));
+            li.querySelector(':scope > .gr-access-node').classList.toggle('gr-access-node--active', active);
         });
         const response = await fetch(url);
         if (!response.ok) {
@@ -201,17 +279,117 @@ document.addEventListener('DOMContentLoaded', function () {
         detail.innerHTML = await response.text();
     }
 
+    // -- Keyboard: the WAI-ARIA tree pattern --
+
+    // Rows a person can see now, in order: none inside a collapsed branch.
+    function visibleRows() {
+        return Array.from(tree.querySelectorAll('li[role="treeitem"]')).filter(function (li) {
+            return !li.parentElement.closest('ul[hidden]') && !li.parentElement.hidden;
+        });
+    }
+
+    function focusRow(li) {
+        if (!li) {
+            return;
+        }
+        tree.querySelectorAll('li[role="treeitem"]').forEach(function (other) {
+            other.tabIndex = -1;
+        });
+        li.tabIndex = 0;
+        li.focus();
+        li.querySelector(':scope > .gr-access-node').scrollIntoView({block: 'nearest'});
+    }
+
+    tree.addEventListener('keydown', async function (event) {
+        const li = event.target.closest('li[role="treeitem"]');
+        if (!li || event.target !== li) {
+            return;
+        }
+        const rows = visibleRows();
+        const at = rows.indexOf(li);
+        const expanded = li.getAttribute('aria-expanded') === 'true';
+        switch (event.key) {
+        case 'ArrowDown':
+            focusRow(rows[at + 1]);
+            break;
+        case 'ArrowUp':
+            focusRow(rows[at - 1]);
+            break;
+        case 'Home':
+            focusRow(rows[0]);
+            break;
+        case 'End':
+            focusRow(rows[rows.length - 1]);
+            break;
+        case 'ArrowRight':
+            if (li.expand && !expanded) {
+                await li.expand();
+            } else if (expanded) {
+                focusRow(li.querySelector(':scope > ul > li[role="treeitem"]'));
+            }
+            break;
+        case 'ArrowLeft':
+            if (expanded) {
+                await li.collapse();
+            } else {
+                focusRow(li.parentElement.closest('li[role="treeitem"]'));
+            }
+            break;
+        case 'Enter':
+            showDetail(li.node.ref, li.node.detail_url);
+            break;
+        case ' ':
+            activate(li);
+            break;
+        default:
+            return;
+        }
+        event.preventDefault();
+    });
+
+    tree.addEventListener('focusin', function (event) {
+        const li = event.target.closest('li[role="treeitem"]');
+        if (li && event.target === li) {
+            tree.querySelectorAll('li[role="treeitem"]').forEach(function (other) {
+                other.tabIndex = other === li ? 0 : -1;
+            });
+        }
+    });
+
+    // -- Selecting several --
+
+    function setSelecting(on) {
+        selecting = on;
+        tree.classList.toggle('gr-access-tree--selecting', on);
+        if (selectToggle) {
+            selectToggle.hidden = on;
+        }
+        if (!on) {
+            selected.clear();
+            tree.querySelectorAll('.gr-access-node__check').forEach(function (box) {
+                box.checked = false;
+            });
+            tree.querySelectorAll('.gr-access-node--ticked').forEach(function (row) {
+                row.classList.remove('gr-access-node--ticked');
+            });
+        }
+        updateBulk();
+    }
+
     function updateBulk() {
         if (!bulk) {
             return;
         }
-        bulk.hidden = selected.size === 0;
+        bulk.hidden = !selecting;
         document.getElementById('gr-access-bulk-count').textContent =
             config.text.selected.replace('%(count)s', selected.size);
         const anyCatalog = Array.from(selected.values()).some(function (node) {
             return node.kind === 'catalog';
         });
-        bulk.querySelector('[data-bulk-setting="inherit"]').disabled = anyCatalog;
+        bulk.querySelectorAll('[data-bulk-setting], #gr-access-bulk-grant').forEach(function (button) {
+            button.disabled = selected.size === 0;
+        });
+        bulk.querySelector('[data-bulk-setting="inherit"]').disabled = selected.size === 0 || anyCatalog;
     }
 
     function confirmRestrict(html) {
@@ -302,10 +480,13 @@ document.addEventListener('DOMContentLoaded', function () {
                 }
             });
         });
-        document.getElementById('gr-access-bulk-clear').addEventListener('click', function () {
-            selected.clear();
-            updateBulk();
-            loadTree();
+        document.getElementById('gr-access-bulk-done').addEventListener('click', function () {
+            setSelecting(false);
+        });
+    }
+    if (selectToggle) {
+        selectToggle.addEventListener('click', function () {
+            setSelecting(true);
         });
     }
 

@@ -140,10 +140,15 @@ def datasets(request):
         "canChange": context["can_change"],
         "csrfToken": get_token(request),
         "settingLabels": {key: str(label) for key, label in SETTING_LABELS.items()},
+        "kindLabels": {key: str(label) for key, label in KIND_LABELS.items()},
         "text": {
             "selected": _("%(count)s selected"),
-            "inherits": _("inherits"),
             "restricted": _("Restricted"),
+            "setHere": _("Restricted — set here"),
+            "inheritedFrom": _("Restricted — inherited from %(name)s"),
+            "openHere": _("Open — set here, whatever is above it"),
+            "grantsOne": _("1 grant set here"),
+            "grantsMany": _("%(count)s grants set here"),
             "failed": _("That change could not be saved."),
             "found": _("Account found: %(email)s. The grant goes to it."),
             "notFound": _("No account has that email. Create a data user for them below."),
@@ -153,8 +158,31 @@ def datasets(request):
     return render(request, "downloads/data_access/datasets.html", context)
 
 
-def node_json(tree: DatasetTree, node, *, with_path: bool = False) -> dict:
-    """A node as the tree draws it: its own setting and its effective lock."""
+def live_grant_counts(nodes) -> dict[str, int]:
+    """How many live grants are set on each of ``nodes`` itself, by ref; one query per kind.
+
+    Inherited grants are counted only where they are set, so a parent and its
+    children never show the same grant twice.
+    """
+    counts = {ref_of(node): 0 for node in nodes}
+    by_kind: dict[str, list[int]] = {}
+    for node in nodes:
+        by_kind.setdefault(kind_of(node), []).append(node.pk)
+    for kind, pks in by_kind.items():
+        rows = (
+            DownloadGrant.objects.live()
+            .filter(**{f"{kind}__in": pks})
+            .values(kind)
+            .annotate(n=Count("pk"))
+            .values_list(kind, "n")
+        )
+        for pk, n in rows:
+            counts[f"{kind}:{pk}"] = n
+    return counts
+
+
+def node_json(tree: DatasetTree, node, *, with_path: bool = False, grants: int | None = None) -> dict:
+    """A node as the tree draws it: its own setting, its effective lock and the live grants set on it."""
     effective = effective_download_access(node)
     kind = kind_of(node)
     data = {
@@ -165,6 +193,8 @@ def node_json(tree: DatasetTree, node, *, with_path: bool = False) -> dict:
         "effective": effective.setting.value,
         "restricted": effective.is_restricted,
         "source": ref_of(effective.source) if effective.source is not None else None,
+        "source_name": effective.source.name if effective.source is not None else None,
+        "grants": live_grant_counts([node])[ref_of(node)] if grants is None else grants,
         "detail_url": reverse(f"data_access_{kind}", args=[node.pk]),
         "children_url": None,
         "choices": list(choices_for(node)),
@@ -176,6 +206,13 @@ def node_json(tree: DatasetTree, node, *, with_path: bool = False) -> dict:
     return data
 
 
+def nodes_json(tree: DatasetTree, nodes, *, with_path: bool = False) -> list[dict]:
+    """:func:`node_json` for a list, counting grants for all of it at once."""
+    nodes = list(nodes)
+    counts = live_grant_counts(nodes)
+    return [node_json(tree, node, with_path=with_path, grants=counts[ref_of(node)]) for node in nodes]
+
+
 @require_GET
 def dataset_nodes(request):
     """The tree's top level (its catalogs), or a flat list of matches when searching or filtering."""
@@ -185,8 +222,8 @@ def dataset_nodes(request):
     restricted_only = request.GET.get("restricted") in ("1", "true", "on")
     if query.strip() or restricted_only:
         nodes = tree.search(query, restricted_only=restricted_only)
-        return JsonResponse({"nodes": [node_json(tree, n, with_path=True) for n in nodes], "flat": True})
-    return JsonResponse({"nodes": [node_json(tree, n) for n in tree.catalogs], "flat": False})
+        return JsonResponse({"nodes": nodes_json(tree, nodes, with_path=True), "flat": True})
+    return JsonResponse({"nodes": nodes_json(tree, tree.catalogs), "flat": False})
 
 
 def _children(request, kind, pk):
@@ -195,7 +232,7 @@ def _children(request, kind, pk):
     node = tree.node(kind, pk)
     if node is None:
         raise Http404("No such node in this organisation.")
-    return JsonResponse({"nodes": [node_json(tree, child) for child in tree.children(node)]})
+    return JsonResponse({"nodes": nodes_json(tree, tree.children(node))})
 
 
 @require_GET
@@ -299,7 +336,7 @@ def set_access(request):
     except ValidationError as refused:
         # Measured in propose(); this is a concurrent change that grew the policy since.
         return _invalid(" ".join(refused.messages))
-    return JsonResponse({"changed": changed, "nodes": [node_json(tree, node) for node in change.nodes]})
+    return JsonResponse({"changed": changed, "nodes": nodes_json(tree, change.nodes)})
 
 
 def _only_admins(message):

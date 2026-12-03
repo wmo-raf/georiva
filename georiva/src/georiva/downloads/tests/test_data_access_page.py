@@ -67,6 +67,8 @@ class DataAccessPageTests(DataAccessTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "Datasets")
         self.assertTrue(response.context["can_change"])
+        self.assertContains(response, "Select several")
+        self.assertContains(response, "Click a dataset on the left")
 
     def test_a_member_sees_the_page_read_only(self):
         self.login(self.member)
@@ -75,6 +77,8 @@ class DataAccessPageTests(DataAccessTestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertFalse(response.context["can_change"])
+        self.assertNotContains(response, "Select several")
+        self.assertContains(response, "Click a dataset on the left")
 
     def test_another_organisations_admin_cannot_open_it(self):
         self.login(self.uganda_admin)
@@ -122,6 +126,44 @@ class DatasetsTreeTests(DataAccessTestCase):
         self.assertEqual(rainfall["effective"], "restricted")
         self.assertTrue(rainfall["restricted"])
         self.assertEqual(rainfall["source"], f"collection:{self.licensed.pk}")
+
+    def test_an_inherited_lock_names_the_node_it_comes_from(self):
+        response = self.client.get(reverse("data_access_collection_children", args=[self.licensed.pk]))
+
+        self.assertEqual(response.json()["nodes"][0]["source_name"], "licensed")
+
+    def test_each_node_counts_the_live_grants_set_on_it(self):
+        from datetime import timedelta
+
+        from django.utils import timezone
+
+        from georiva.downloads.models import AccessGroup, DownloadGrant
+
+        partner = make_user("partner")
+        group = AccessGroup.objects.create(organisation=self.kenya, name="Researchers")
+        DownloadGrant.objects.create(user=partner, collection=self.licensed)
+        DownloadGrant.objects.create(group=group, collection=self.licensed)
+        DownloadGrant.objects.create(
+            user=make_user("former"), collection=self.licensed, ends_at=timezone.now() - timedelta(days=1)
+        )
+
+        collections = self.client.get(reverse("data_access_catalog_children", args=[self.models.pk])).json()
+        variables = self.client.get(reverse("data_access_collection_children", args=[self.licensed.pk])).json()
+
+        counts = {node["ref"]: node["grants"] for node in collections["nodes"] + variables["nodes"]}
+        self.assertEqual(counts[f"collection:{self.licensed.pk}"], 2)
+        self.assertEqual(counts[f"collection:{self.open_data.pk}"], 0)
+        # Inherited grants are counted where they are set, not again beneath.
+        self.assertEqual(counts[f"variable:{self.rainfall.pk}"], 0)
+
+    def test_search_results_carry_their_grant_count(self):
+        from georiva.downloads.models import DownloadGrant
+
+        DownloadGrant.objects.create(user=make_user("partner"), variable=self.rainfall)
+
+        nodes = self.client.get(reverse("data_access_nodes"), {"q": "rain"}).json()["nodes"]
+
+        self.assertEqual(nodes[0]["grants"], 1)
 
     def test_another_organisations_children_are_not_found(self):
         catalog = self.client.get(reverse("data_access_catalog_children", args=[self.uganda_catalog.pk]))
