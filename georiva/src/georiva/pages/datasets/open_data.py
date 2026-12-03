@@ -292,6 +292,8 @@ class DownloadRow:
     remote_host: str
     file_size: int | None
     url: str
+    #: Whether the file goes through the Download gate (ADR 0057): the button shows a lock.
+    restricted: bool
     on_map: bool
     drawable: bool
     #: Python that reads this file's values, in the unit the page shows.
@@ -302,12 +304,22 @@ class DownloadRow:
 _SHORT_FORMATS = {"cog": "COG", "geotiff": "GeoTIFF"}
 
 
-def download_rows(assets, on_map_slug: str, map_slugs=frozenset()) -> list[DownloadRow]:
-    """The item's downloadable assets as rows, in the order given."""
+def download_rows(assets, on_map_slug: str, map_slugs=frozenset(), request=None) -> list[DownloadRow]:
+    """The item's downloadable assets as rows, in the order given.
+
+    A restricted asset's URL is the Download gate's, made absolute on ``request``'s
+    host so it can be copied into a script.
+    """
+    from georiva.core.utils import get_full_url_by_request
+    from georiva.downloads.access import is_restricted
+
     rows = []
     for asset in assets:
         variable = asset.variable
+        restricted = is_restricted(asset)
         url = asset.url
+        if restricted and request is not None:
+            url = get_full_url_by_request(request, url)
         rows.append(
             DownloadRow(
                 slug=variable.slug,
@@ -317,6 +329,7 @@ def download_rows(assets, on_map_slug: str, map_slugs=frozenset()) -> list[Downl
                 remote_host=urlparse(url).netloc if asset.location.is_remote else "",
                 file_size=asset.file_size,
                 url=url,
+                restricted=restricted,
                 on_map=variable.slug == on_map_slug,
                 drawable=variable.slug in map_slugs,
                 snippet=download_snippet(
@@ -325,26 +338,44 @@ def download_rows(assets, on_map_slug: str, map_slugs=frozenset()) -> list[Downl
                     offset=variable.offset,
                     source=variable.source_unit.symbol if variable.source_unit_id else "",
                     unit=variable.unit.symbol if variable.unit_id else "",
+                    restricted=restricted,
                 ),
             )
         )
     return rows
 
 
-def download_snippet(*, url, scale, offset, source, unit) -> str:
+def download_snippet(*, url, scale, offset, source, unit, restricted=False) -> str:
     """Python that reads a file over HTTP, nodata masked, in the unit the page shows.
 
     The file holds the source unit; the page shows it converted by the
     Variable's ``scale`` and ``offset`` (ADR 0046 §18), so the snippet does too.
+
+    A restricted file is fetched once through the Download gate with an API key
+    and read from memory: read in place, every range request would pass the gate
+    again and each be recorded as a download (ADR 0057).
     """
-    lines = [
-        "import rasterio",
-        "",
-        f"url = {_q(url)}",
-        "# Read over HTTP: only the parts needed are fetched.",
-        "with rasterio.open(url) as src:",
-        "    field = src.read(1, masked=True)  # nodata masked",
-    ]
+    if restricted:
+        lines = [
+            "import rasterio",
+            "import requests",
+            "",
+            f"url = {_q(url)}",
+            "# Restricted: send your GeoRiva API key. The file is fetched once, then read.",
+            'response = requests.get(url, headers={"Authorization": "Bearer YOUR_API_KEY"})',
+            "response.raise_for_status()",
+            "with rasterio.MemoryFile(response.content) as memfile, memfile.open() as src:",
+            "    field = src.read(1, masked=True)  # nodata masked",
+        ]
+    else:
+        lines = [
+            "import rasterio",
+            "",
+            f"url = {_q(url)}",
+            "# Read over HTTP: only the parts needed are fetched.",
+            "with rasterio.open(url) as src:",
+            "    field = src.read(1, masked=True)  # nodata masked",
+        ]
     if (scale, offset) != (1.0, 0.0):
         lines.append(f"field = field * {scale!r} + {offset!r}  # {source} → {unit}, the unit shown here")
     return "\n".join(lines) + "\n"

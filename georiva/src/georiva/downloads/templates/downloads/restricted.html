@@ -1,0 +1,51 @@
+{% extends error_base %}
+{% comment %}
+    A signed-in browser refused by the Download gate (ADR 0057 §7).
+
+    The data stays visible; only its files are restricted. So the page says so,
+    and names whom to ask: the owning organisation, and its contact if it has one.
+{% endcomment %}
+{% load i18n %}
+
+{% block error_title %}{% trans "Restricted download" %}{% endblock %}
+
+{% block error_content %}
+    <div class="gr-error-code">{% trans "403 — Restricted download" %}</div>
+    <h1>
+        {% blocktrans trimmed with name=variable.name %}
+            Downloading {{ name }} is restricted
+        {% endblocktrans %}
+    </h1>
+
+    <div class="gr-error-identity">
+        {% blocktrans trimmed with who=user.get_username %}
+            Signed in as <strong>{{ who }}</strong>
+        {% endblocktrans %}
+    </div>
+
+    <p>
+        {% blocktrans trimmed with owner=organisation.name %}
+            The files of this dataset are available only to people {{ owner }} has given access to.
+            You can still browse it and view it on the map.
+        {% endblocktrans %}
+    </p>
+
+    {% if organisation.contact_email %}
+        <p>
+            {% blocktrans trimmed with owner=organisation.name %}
+                To ask for access, contact {{ owner }} at
+            {% endblocktrans %}
+            <a href="mailto:{{ organisation.contact_email }}">{{ organisation.contact_email }}</a>.
+        </p>
+    {% else %}
+        <p>
+            {% blocktrans trimmed with owner=organisation.name %}
+                To ask for access, contact {{ owner }}.
+            {% endblocktrans %}
+        </p>
+    {% endif %}
+
+    <div class="gr-error-actions">
+        <a class="button" href="/">{% trans "Go to the home page" %}</a>
+    </div>
+{% endblock %}

@@ -83,6 +83,7 @@ INSTALLED_APPS = [
     "georiva.harvest",
     "georiva.organisations",
     "georiva.accounts",
+    "georiva.downloads",
     # pages
     "georiva.pages.home",
     "georiva.pages.datasets",
@@ -304,6 +305,10 @@ MINIO_STAGING_REDIS_KEY = env("MINIO_STAGING_REDIS_KEY", default="georiva:minio:
 
 MINIO_PUBLIC_ENDPOINT = env.str("MINIO_PUBLIC_ENDPOINT", default="localhost:9000")
 MINIO_PUBLIC_ENDPOINT_USE_SSL = env.bool("MINIO_PUBLIC_ENDPOINT_USE_SSL", default=False)
+
+# How long a presigned URL the Download gate hands out stays good, in minutes
+# (ADR 0057 §5). Short on purpose: a forwarded link should go stale quickly.
+GEORIVA_DOWNLOAD_URL_EXPIRY_MINUTES = env.int("GEORIVA_DOWNLOAD_URL_EXPIRY_MINUTES", default=5)
 
 # =============================================================================
 # Bucket Configuration

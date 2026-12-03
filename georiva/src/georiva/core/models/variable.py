@@ -18,6 +18,8 @@ from georiva.core.panels import StylingSummaryPanel
 from georiva.core.time_statistic import Declared
 from georiva.core.unit_utils import Conversion, ConversionRefused
 
+from .download_access import download_access_field
+
 logger = logging.getLogger(__name__)
 
 
@@ -290,6 +292,11 @@ class Variable(TimeStampedModel, ClusterableModel, Orderable):
             "Existing assets for this variable are retained."
         ),
     )
+
+    # Download access (ADR 0057 §1): empty inherits the collection's. A derived
+    # variable takes it from where it sits, never from its inputs. Read through
+    # ``georiva.downloads.access``, never directly.
+    download_access = download_access_field()
 
     sources = StreamField(
         VariableSourceStreamBlock(),

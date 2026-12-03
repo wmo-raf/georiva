@@ -24,11 +24,13 @@ the bottom check routes nobody thought to write a test for.
 import json
 import re
 
+from django.core.files.base import ContentFile
 from django.test import TestCase, override_settings
 from django.urls import get_resolver, reverse
 
 from georiva.core.models import Asset, Catalog, Collection, Item, Unit, Variable
 from georiva.core.plugins import api_urlpatterns as plugin_api_urlpatterns
+from georiva.core.storage.manager import storage
 from georiva.organisations.provisioning import provision_organisation
 
 from .factories import PASSWORD, add_member, make_user
@@ -65,6 +67,10 @@ def build_uganda_only_tree(organisation):
     )
     item = Item.objects.create(collection=collection, time="2026-01-01T00:00:00Z")
     Asset.objects.create(item=item, variable=variable, href="uganda.tif")
+    # The file itself, so the Download gate has bytes to answer with on Uganda's
+    # own host: the sweep's proof that it would notice a leak.
+    if not storage.assets.exists("uganda.tif"):
+        storage.assets.save("uganda.tif", ContentFile(b"uganda bytes"))
     return {"catalog": catalog, "collection": collection, "variable": variable}
 
 
@@ -340,8 +346,14 @@ class PublicApiUrlSweepTests(TestCase):
 
     #: What each swept converter is filled with. Uganda's catalog and collection
     #: share ``UGANDA_ONLY_SLUG``, so an EDR collection id (``{catalog}.{collection}``,
-    #: ADR 0045) is that slug twice.
-    _SWEEP_FILLS = {"slug": UGANDA_ONLY_SLUG, "edrid": f"{UGANDA_ONLY_SLUG}.{UGANDA_ONLY_SLUG}"}
+    #: ADR 0045) is that slug twice. Its one item's STAC id is its time, and its
+    #: asset, of no format, is keyed by the variable's slug alone, which is
+    #: ``UGANDA_ONLY_SLUG`` too: so the Download gate is swept as well (ADR 0057).
+    _SWEEP_FILLS = {
+        "slug": UGANDA_ONLY_SLUG,
+        "edrid": f"{UGANDA_ONLY_SLUG}.{UGANDA_ONLY_SLUG}",
+        "stacitem": "20260101T000000Z",
+    }
 
     def _api_routes(self, *, plugins):
         """Every ``/api/`` route the sweep may drive: core's, and the plugins' if ``plugins``."""
@@ -359,6 +371,10 @@ class PublicApiUrlSweepTests(TestCase):
                 continue
             urls.append("/" + re.sub(r"<([a-z]+):\w+>", lambda match: self._SWEEP_FILLS[match.group(1)], route))
         return urls
+
+    def test_the_download_gate_is_swept(self):
+        gate = f"/api/downloads/{UGANDA_ONLY_SLUG}/{UGANDA_ONLY_SLUG}/20260101T000000Z/{UGANDA_ONLY_SLUG}/"
+        self.assertIn(gate, self._foreign_api_urls())
 
     def test_no_public_api_url_serves_another_organisations_row(self):
         checked = 0

@@ -37,9 +37,17 @@
                 {% if row.file_size %}{{ row.file_size|filesizeformat }}{% else %}<span class="gr-open-data-none">—</span>{% endif %}
             </td>
             <td class="gr-downloads-actions">
-                <a href="{{ row.url }}" class="gr-downloads-btn" download target="_blank" rel="noopener">
-                    <i class="bi bi-download" aria-hidden="true"></i> {% trans "Download" %}
-                </a>
+                {% if row.restricted %}
+                    <a href="{{ row.url }}" class="gr-downloads-btn gr-downloads-btn--restricted" target="_blank" rel="noopener"
+                       title="{% trans "Restricted: sign in or use an API key with access" %}">
+                        <i class="bi bi-lock" aria-hidden="true"></i> {% trans "Download" %}
+                        <span class="gr-visually-hidden">{% trans "(restricted)" %}</span>
+                    </a>
+                {% else %}
+                    <a href="{{ row.url }}" class="gr-downloads-btn" download target="_blank" rel="noopener">
+                        <i class="bi bi-download" aria-hidden="true"></i> {% trans "Download" %}
+                    </a>
+                {% endif %}
                 <button type="button" class="gr-open-data-copy" data-copy="{{ row.url }}"
                         aria-label="{% trans "Copy file URL" %}" title="{% trans "Copy URL" %}">
                     <i class="bi bi-link-45deg"></i>
