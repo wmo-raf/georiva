@@ -105,6 +105,7 @@ def home(request):
         "accounts/account/home.html",
         {
             "grants": held_grants(request.user),
+            "memberships": request.user.organisation_memberships.select_related("organisation"),
             "keys": ApiKey.objects.filter(user=request.user).order_by("-created"),
             "form": form,
             "new_secret": new_secret,

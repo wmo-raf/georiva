@@ -166,11 +166,22 @@ document.addEventListener('DOMContentLoaded', function () {
         if (!data) {
             return;
         }
+        // What was open stays open: a save reloads the tree, and the admin is
+        // usually working deep inside it. Document order opens parents first.
+        const open = Array.from(tree.querySelectorAll('li[aria-expanded="true"]')).map(function (li) {
+            return li.dataset.ref;
+        });
         tree.replaceChildren();
         data.nodes.forEach(function (node) {
             tree.appendChild(nodeRow(node));
         });
         empty.hidden = data.nodes.length > 0;
+        for (const ref of open) {
+            const li = tree.querySelector('li[data-ref="' + ref + '"]');
+            if (li && li.expand) {
+                await li.expand();
+            }
+        }
     }
 
     async function showDetail(ref, url) {

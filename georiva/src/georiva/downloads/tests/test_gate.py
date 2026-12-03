@@ -118,6 +118,11 @@ class MembersDownloadRestrictedFilesTests(GateTestCase):
         self.login(self.member)
         self.assertServesFile(self.download(self.restricted_asset), b"licensed rainfall")
 
+    def test_a_member_accepting_only_html_gets_the_file(self):
+        self.login(self.member)
+        response = self.client.get(download_gate_path(self.restricted_asset), HTTP_ACCEPT="text/html")
+        self.assertServesFile(response, b"licensed rainfall")
+
     def test_a_members_api_key_gets_the_file(self):
         self.assertServesFile(self.download(self.restricted_asset, key=self.key_for(self.member)), b"licensed rainfall")
 
@@ -177,6 +182,12 @@ class RefusalsTests(GateTestCase):
         target = urlparse(response["Location"])
         self.assertEqual(target.path, "/account/login/")
         self.assertEqual(parse_qs(target.query)["next"], [path])
+
+    def test_a_client_accepting_only_html_is_sent_to_sign_in_not_refused_as_406(self):
+        response = self.client.get(download_gate_path(self.restricted_asset), HTTP_ACCEPT="text/html")
+
+        self.assertRefusedWithoutLog(response, 302)
+        self.assertEqual(urlparse(response["Location"]).path, "/account/login/")
 
     def test_a_signed_in_non_member_browser_is_shown_whom_to_ask(self):
         self.login(self.outsider)

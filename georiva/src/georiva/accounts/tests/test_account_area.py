@@ -137,6 +137,24 @@ class GrantsListTests(AccountTestCase):
         self.assertNotContains(page, "outlooks")
         self.assertNotContains(page, "licensed")
 
+    def test_a_member_is_told_they_download_their_organisations_data(self):
+        self.sign_in(self.member)
+
+        page = self.client.get(ACCOUNT)
+        self.assertContains(page, "As a member of <strong>Kenya Met</strong>")
+        self.assertNotContains(page, "You have not been given access to any restricted data yet.")
+
+    def test_the_instance_admin_is_told_they_download_everything(self):
+        self.sign_in(make_user("instance-admin", superuser=True))
+
+        page = self.client.get(ACCOUNT)
+        self.assertContains(page, "As the instance administrator")
+        self.assertNotContains(page, "You have not been given access to any restricted data yet.")
+
+    def test_a_data_user_is_not_told_of_any_membership(self):
+        self.sign_in(self.partner)
+        self.assertNotContains(self.client.get(ACCOUNT), "As a member of")
+
 
 class ApiKeyTests(AccountTestCase):
     def create_key(self, name="laptop"):

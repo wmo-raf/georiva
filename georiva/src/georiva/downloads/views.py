@@ -31,6 +31,7 @@ from django.urls import reverse
 from django.utils.cache import add_never_cache_headers
 from rest_framework import exceptions
 from rest_framework.authentication import SessionAuthentication
+from rest_framework.negotiation import DefaultContentNegotiation
 from rest_framework.permissions import AllowAny
 from rest_framework.renderers import JSONRenderer
 from rest_framework.views import APIView
@@ -58,12 +59,28 @@ def wants_html(request) -> bool:
     return "text/html" in request.META.get("HTTP_ACCEPT", "")
 
 
+class AnswerWhateverIsAccepted(DefaultContentNegotiation):
+    """Never refuse with 406 for what the caller accepts.
+
+    The gate's answers are mostly not rendered at all (a redirect, a file, the
+    sign-in redirect, an HTML page). Only a refusal to an API client is JSON, and
+    such a client is better served a JSON refusal than a 406 about formats.
+    """
+
+    def select_renderer(self, request, renderers, format_suffix=None):
+        try:
+            return super().select_renderer(request, renderers, format_suffix)
+        except exceptions.NotAcceptable:
+            return renderers[0], renderers[0].media_type
+
+
 class DownloadGateView(APIView):
     """``GET /api/downloads/{catalog}/{collection}/{item}/{asset}/``."""
 
     authentication_classes = [ApiKeyAuthentication, SessionAuthentication]
     permission_classes = [AllowAny]
     renderer_classes = [JSONRenderer]
+    content_negotiation_class = AnswerWhateverIsAccepted
 
     def get(self, request, catalog_slug, collection_slug, item_id, asset_key):
         asset = self._visible_asset(request, catalog_slug, collection_slug, item_id, asset_key)

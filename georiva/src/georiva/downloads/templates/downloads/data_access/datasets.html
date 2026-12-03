@@ -62,16 +62,34 @@
         }
         .gr-access-node__toggle:disabled { visibility: hidden; }
         .gr-access-node__name {
-            flex: 1;
+            flex: 1 1 auto;
+            min-width: 0;
+            padding: 0;
             background: none;
             border: 0;
+            font: inherit;
             text-align: start;
             color: var(--w-color-text-label);
             cursor: pointer;
+            overflow-wrap: anywhere;
         }
-        .gr-access-node__path { color: var(--w-color-text-meta); font-size: 0.85em; }
-        .gr-access-node__own { color: var(--w-color-text-meta); font-size: 0.85em; }
-        .gr-access-node__lock { color: var(--w-color-critical-200); }
+        .gr-access-node--selected .gr-access-node__name { font-weight: 600; }
+        .gr-access-node__path,
+        .gr-access-node__own { flex: none; white-space: nowrap; color: var(--w-color-text-meta); font-size: 0.85em; }
+        .gr-access-node__lock { flex: none; display: inline-flex; color: var(--w-color-critical-200); }
+        .gr-access-setting-form {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.5rem 1.25rem;
+            align-items: center;
+        }
+        .gr-access-setting-form label {
+            display: inline-flex;
+            gap: 0.4rem;
+            align-items: center;
+            margin: 0;
+        }
+        .gr-access-setting-form .button { margin-inline-start: auto; }
         .gr-access-empty { color: var(--w-color-text-meta); }
         .gr-access-dialog {
             max-width: 40rem;

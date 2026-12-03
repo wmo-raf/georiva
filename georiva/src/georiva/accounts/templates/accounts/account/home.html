@@ -15,6 +15,18 @@
             <span class="gr-account-panel-note">{% trans "Restricted data you may download, from every organisation." %}</span>
         </header>
         <div class="gr-account-panel-body">
+            {% if user.is_superuser %}
+                <p class="gr-account-membership">
+                    {% trans "As the instance administrator, you may download all data from every organisation." %}
+                </p>
+            {% endif %}
+            {% for membership in memberships %}
+                <p class="gr-account-membership">
+                    {% blocktrans trimmed with name=membership.organisation.name %}
+                        As a member of <strong>{{ name }}</strong>, you may download all of its data, restricted or not.
+                    {% endblocktrans %}
+                </p>
+            {% endfor %}
             {% if grants %}
                 <div class="table-container">
                     <table class="table is-fullwidth is-narrow">
@@ -73,7 +85,7 @@
                         </tbody>
                     </table>
                 </div>
-            {% else %}
+            {% elif not memberships and not user.is_superuser %}
                 <p class="gr-account-empty">
                     {% trans "You have not been given access to any restricted data yet." %}
                 </p>
