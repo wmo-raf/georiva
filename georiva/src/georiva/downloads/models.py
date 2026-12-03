@@ -16,25 +16,11 @@ class DownloadLogQuerySet(models.QuerySet):
 
     def of_node(self, node):
         """Downloads of anything beneath ``node``: a catalog, collection or variable."""
-        from georiva.core.models import Catalog, Collection, Variable
+        from .nodes import lineage
 
-        if isinstance(node, Variable):
-            collection = node.collection
-            return self.filter(
-                organisation_id=collection.catalog.organisation_id,
-                catalog_slug=collection.catalog.slug,
-                collection_slug=collection.slug,
-                variable_slug=node.slug,
-            )
-        if isinstance(node, Collection):
-            return self.filter(
-                organisation_id=node.catalog.organisation_id,
-                catalog_slug=node.catalog.slug,
-                collection_slug=node.slug,
-            )
-        if isinstance(node, Catalog):
-            return self.filter(organisation_id=node.organisation_id, catalog_slug=node.slug)
-        raise TypeError(f"Downloads are of a catalog, collection or variable, not {type(node).__name__}")
+        catalog, *below = lineage(node)
+        slugs = dict(zip(("collection_slug", "variable_slug"), (n.slug for n in below), strict=False))
+        return self.filter(organisation_id=catalog.organisation_id, catalog_slug=catalog.slug, **slugs)
 
     def in_collection(self, catalog_slug, collection_slug):
         return self.filter(catalog_slug=catalog_slug, collection_slug=collection_slug)
@@ -265,18 +251,12 @@ class DownloadGrantQuerySet(models.QuerySet):
 
     def reaching(self, node):
         """Grants that reach ``node``: made on it or on a node above it."""
-        from georiva.core.models import Catalog, Collection, Variable
+        from .nodes import lineage
 
-        if isinstance(node, Variable):
-            collection = node.collection
-            return self.filter(
-                models.Q(variable=node) | models.Q(collection=collection) | models.Q(catalog_id=collection.catalog_id)
-            )
-        if isinstance(node, Collection):
-            return self.filter(models.Q(collection=node) | models.Q(catalog_id=node.catalog_id))
-        if isinstance(node, Catalog):
-            return self.filter(catalog=node)
-        raise TypeError(f"A grant names a catalog, collection or variable, not {type(node).__name__}")
+        reached = models.Q()
+        for field, above in zip(("catalog", "collection", "variable"), lineage(node), strict=False):
+            reached |= models.Q(**{field: above})
+        return self.filter(reached)
 
     def covering(self, valid_time):
         """Grants whose valid-time window, if they have one, contains ``valid_time``."""

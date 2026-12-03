@@ -28,6 +28,7 @@ from georiva.organisations.ownership import scope_rows
 from .access import effective_download_access
 from .bucket_policy import refuse_unless_they_fit
 from .models import DownloadGrant
+from .nodes import lineage
 
 CATALOG, COLLECTION, VARIABLE = "catalog", "collection", "variable"
 KINDS = {Catalog: CATALOG, Collection: COLLECTION, Variable: VARIABLE}
@@ -157,11 +158,7 @@ class DatasetTree:
         return found
 
     def ancestors(self, node) -> list:
-        if isinstance(node, Variable):
-            return [node.collection.catalog, node.collection]
-        if isinstance(node, Collection):
-            return [node.catalog]
-        return []
+        return lineage(node)[:-1]
 
     def search(self, query: str = "", *, restricted_only: bool = False) -> list:
         """Nodes at any level whose name holds ``query``, optionally only the restricted ones."""

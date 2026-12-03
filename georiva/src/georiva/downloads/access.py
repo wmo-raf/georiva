@@ -31,6 +31,8 @@ from django.urls import reverse
 from georiva.core.models import Catalog, Collection, DownloadAccess, Variable
 from georiva.organisations.access import resolve_org_role
 
+from .nodes import lineage
+
 
 @dataclass(frozen=True)
 class EffectiveDownloadAccess:
@@ -50,15 +52,10 @@ class EffectiveDownloadAccess:
 
 def effective_download_access(node: Catalog | Collection | Variable) -> EffectiveDownloadAccess:
     """``node``'s effective Download access, with the node it comes from."""
-    if node.download_access:
-        return EffectiveDownloadAccess(DownloadAccess(node.download_access), node)
-    if isinstance(node, Variable):
-        return effective_download_access(node.collection)
-    if isinstance(node, Collection):
-        return effective_download_access(node.catalog)
-    if isinstance(node, Catalog):
-        return EffectiveDownloadAccess(DownloadAccess.OPEN, None)
-    raise TypeError(f"Download access is set on a catalog, collection or variable, not {type(node).__name__}")
+    for source in reversed(lineage(node)):
+        if source.download_access:
+            return EffectiveDownloadAccess(DownloadAccess(source.download_access), source)
+    return EffectiveDownloadAccess(DownloadAccess.OPEN, None)
 
 
 def is_restricted(asset) -> bool:
