@@ -127,7 +127,8 @@ georiva/src/georiva/          # Main Django application
 
 **Other top-level directories:**
 
-- `titiler-app/` — Custom Titiler tile server (FastAPI); `app/store.py` reads a Store asset's field from its
+- `titiler-app/` — Custom Titiler tile server (FastAPI); `app/assets.py` reads our own COGs over `/vsis3/`, signed
+  with the service's MinIO keys, so a Restricted prefix still draws (ADR 0057 §6); `app/store.py` reads a Store asset's field from its
   Upstream store, following only the feed's pinned places (ADR 0044 §9, §11), and computes a vector one from its
   u and v (ADR 0048); `app/warm.py` opens each published
   store as a worker starts, in the background (#684; `GEORIVA_STORE_WARM`)

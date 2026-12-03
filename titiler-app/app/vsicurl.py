@@ -102,12 +102,16 @@ def _vsi_name(path: str) -> str | None:
     """``path`` as GDAL filed it, or ``None`` if GDAL caches nothing for it.
 
     rasterio hands GDAL ``/vsicurl/`` + the URL, and the cache is keyed on that
-    whole string. A local filesystem path — what the test harness reads through
+    whole string. Our own COGs are opened by their ``/vsis3/`` name (signed,
+    :mod:`app.assets`), cached under that same name by the same machinery.
+    A local filesystem path — what the test harness reads through
     — is not something GDAL can be holding a stale answer about, so it is
     reported as nothing to do rather than as a failure.
     """
     if path.startswith(("http://", "https://")):
         return f"/vsicurl/{path}"
+    if path.startswith("/vsis3/"):
+        return path
     return None
 
 

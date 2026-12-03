@@ -323,6 +323,16 @@ def seed_cog():
     return write
 
 
+#: How MinIO answers a GET for a key it does not hold.
+_NO_SUCH_KEY = (
+    b'<?xml version="1.0" encoding="UTF-8"?>\n<Error><Code>NoSuchKey</Code>'
+    b"<Message>The specified key does not exist.</Message></Error>"
+)
+
+#: The access key a signed read is made with in the storage suites.
+SIGNING_ACCESS_KEY = "titiler-test-key"
+
+
 class ObjectStore:
     """An HTTP object store that can be made to fail, and counts what it is asked.
 
@@ -337,12 +347,17 @@ class ObjectStore:
         #: Per path, either a status to keep answering or a queue of statuses
         #: to answer once each.
         self._failures: dict[str, int | list[int]] = {}
+        self._refuses_unsigned = False
         self.requests: list[str] = []
 
     # -- what a test arranges ------------------------------------------------
 
+    @property
+    def base_url(self) -> str:
+        return f"http://127.0.0.1:{self._port}"
+
     def url_for(self, path: str) -> str:
-        return f"http://127.0.0.1:{self._port}/{path}"
+        return f"{self.base_url}/{path}"
 
     def unique_path(self) -> str:
         """A path no earlier test can have taught GDAL anything about.
@@ -364,11 +379,28 @@ class ObjectStore:
         """Whatever was wrong with ``path`` stops being wrong."""
         self._failures.pop(path, None)
 
+    def refuse_unsigned(self) -> None:
+        """Answer 403 to any request not signed with SigV4, as the assets bucket
+        does under a Restricted prefix (its Deny names ``Principal: *``, ADR 0057 §6).
+
+        The signature itself is not checked — that it is there, and made with
+        the access key the service holds, is what is under test here; that
+        MinIO accepts it is GDAL's business and the dev check's.
+        """
+        self._refuses_unsigned = True
+
     # -- what the store answers ----------------------------------------------
 
-    def answer(self, path: str, byte_range: str | None) -> tuple[int, bytes, str | None]:
+    def answer(
+        self, path: str, byte_range: str | None, authorization: str | None = None
+    ) -> tuple[int, bytes, str | None]:
         """``(status, body, content_range)`` for one request, recording it."""
         self.requests.append(path)
+
+        if self._refuses_unsigned and not (authorization or "").startswith(
+            f"AWS4-HMAC-SHA256 Credential={SIGNING_ACCESS_KEY}/"
+        ):
+            return 403, b"", None
 
         pending = self._failures.get(path)
         if isinstance(pending, int):
@@ -380,7 +412,9 @@ class ObjectStore:
 
         body = self._objects.get(path)
         if body is None:
-            return 404, b"", None
+            # Spoken as S3 speaks it once this is an S3 store: GDAL's /vsis3/
+            # reads the error document, and says so in what it raises.
+            return 404, (_NO_SUCH_KEY if self._refuses_unsigned else b""), None
         if not (byte_range or "").startswith("bytes="):
             return 200, body, None
 
@@ -407,6 +441,7 @@ def store():
             status, body, content_range = holder["store"].answer(
                 self.path.lstrip("/"),
                 self.headers.get("Range"),
+                self.headers.get("Authorization"),
             )
             self.send_response(status)
             self.send_header("Accept-Ranges", "bytes")
