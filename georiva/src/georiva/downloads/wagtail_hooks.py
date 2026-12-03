@@ -49,6 +49,7 @@ def register_data_access_urls():
             admin_views.data_user_password,
             name="data_access_user_password",
         ),
+        path("data-access/log/", admin_views.download_log, name="data_access_log"),
     ]
 
 

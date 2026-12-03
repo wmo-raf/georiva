@@ -6,7 +6,8 @@ Sets up:
                          versions and bare delete markers expire after a day
     georiva-sources    → Redis notifications (triggers ingestion)
     georiva-archive    → no notifications, private
-    georiva-assets     → public read access (serves processed data)
+    georiva-assets     → public read access (serves processed data), except under
+                         every restricted prefix (ADR 0057 §6)
     georiva-publications → no notifications, private (re-exported for foreign readers)
     georiva-quarantine   → no notifications, private, objects expire after 30 days
 
@@ -55,8 +56,11 @@ BUCKET_CONFIGS = {
         "notify_on_create": False,
         "description": "Raw data preservation",
     },
+    # Anyone may read, except under the prefixes Download access restricts: the
+    # policy is generated from the database (``georiva.downloads.bucket_policy``).
     "assets": {
         "public_read": True,
+        "download_access_policy": True,
         "notify_on_create": False,
         "description": "Processed datasets (public)",
     },
@@ -137,7 +141,9 @@ class Command(BaseCommand):
             self._ensure_bucket(s3, bucket_name, dry_run)
 
             # 2. Set bucket policy
-            if config.get("public_read"):
+            if config.get("download_access_policy"):
+                self._set_download_access_policy(s3, bucket_name, dry_run)
+            elif config.get("public_read"):
                 self._set_public_read_policy(s3, bucket_name, dry_run)
             else:
                 self._set_private_policy(s3, bucket_name, dry_run)
@@ -220,6 +226,30 @@ class Command(BaseCommand):
             self.stdout.write(self.style.SUCCESS("  ✓ Public read policy set"))
         except Exception as e:
             self.stdout.write(self.style.ERROR(f"  ✗ Failed to set policy: {e}"))
+
+    def _set_download_access_policy(self, s3, bucket_name: str, dry_run: bool):
+        """Anonymous read, denied under every restricted prefix (ADR 0057 §6).
+
+        The same document a change of Download access puts, generated from the
+        database; never a blanket anonymous read, which would reopen every
+        restricted file's direct URL.
+        """
+        from georiva.downloads.bucket_policy import PolicyTooLarge, apply_assets_policy, restricted_prefixes
+
+        if dry_run:
+            denied = len(restricted_prefixes())
+            self.stdout.write(f"  → Would set public read policy denying {denied} restricted prefixes")
+            return
+
+        try:
+            prefixes = apply_assets_policy(s3, bucket_name)
+        except PolicyTooLarge as e:
+            self.stdout.write(self.style.ERROR(f"  ✗ Restricted-download policy not set, too large: {e}"))
+            return
+        except Exception as e:
+            self.stdout.write(self.style.ERROR(f"  ✗ Failed to set policy: {e}"))
+            return
+        self.stdout.write(self.style.SUCCESS(f"  ✓ Public read policy set, {len(prefixes)} restricted prefixes denied"))
 
     def _set_private_policy(self, s3, bucket_name: str, dry_run: bool):
         """Remove any public policy (private bucket)."""

@@ -1,8 +1,63 @@
 """What the Download gate records (ADR 0057 §5) and the grants it reads (§2)."""
 
+from datetime import timedelta
+
 from django.conf import settings
 from django.db import models
 from django.utils import timezone
+
+
+class DownloadLogQuerySet(models.QuerySet):
+    """The questions the Data access page asks of the log (ADR 0057 §9).
+
+    Every filter reads the row's own slugs, never its asset, so a row still
+    answers after the asset, item or variable it names is deleted.
+    """
+
+    def of_node(self, node):
+        """Downloads of anything beneath ``node``: a catalog, collection or variable."""
+        from georiva.core.models import Catalog, Collection, Variable
+
+        if isinstance(node, Variable):
+            collection = node.collection
+            return self.filter(
+                organisation_id=collection.catalog.organisation_id,
+                catalog_slug=collection.catalog.slug,
+                collection_slug=collection.slug,
+                variable_slug=node.slug,
+            )
+        if isinstance(node, Collection):
+            return self.filter(
+                organisation_id=node.catalog.organisation_id,
+                catalog_slug=node.catalog.slug,
+                collection_slug=node.slug,
+            )
+        if isinstance(node, Catalog):
+            return self.filter(organisation_id=node.organisation_id, catalog_slug=node.slug)
+        raise TypeError(f"Downloads are of a catalog, collection or variable, not {type(node).__name__}")
+
+    def in_collection(self, catalog_slug, collection_slug):
+        return self.filter(catalog_slug=catalog_slug, collection_slug=collection_slug)
+
+    def since(self, when):
+        return self.filter(downloaded_at__gte=when)
+
+    def on_or_after(self, day):
+        """Downloads on ``day`` (a date, in the site's time zone) or later."""
+        return self.filter(downloaded_at__date__gte=day)
+
+    def on_or_before(self, day):
+        """Downloads on ``day`` (a date, in the site's time zone) or earlier."""
+        return self.filter(downloaded_at__date__lte=day)
+
+
+#: How far back "recent downloads" look, on the detail pane and the Access tab.
+RECENT_DAYS = 30
+
+
+def recent_downloads(node, *, days=RECENT_DAYS) -> int:
+    """How many downloads of anything beneath ``node`` the log holds from the last ``days`` days."""
+    return DownloadLog.objects.of_node(node).since(timezone.now() - timedelta(days=days)).count()
 
 
 class DownloadLog(models.Model):
@@ -50,6 +105,8 @@ class DownloadLog(models.Model):
     variable_slug = models.SlugField(max_length=100)
     key = models.CharField(max_length=500, help_text="The asset's key in the assets bucket.")
     downloaded_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    objects = DownloadLogQuerySet.as_manager()
 
     class Meta:
         ordering = ["-downloaded_at"]

@@ -1,0 +1,161 @@
+{% extends "accounts/account/base.html" %}
+{% load i18n %}
+
+{% block account_content %}
+    <h1>{% trans "Your account" %}</h1>
+    <p class="gr-account-lead">
+        {% blocktrans trimmed with who=user.get_username %}
+            Signed in as <strong>{{ who }}</strong>.
+        {% endblocktrans %}
+    </p>
+
+    <section class="gr-account-panel" id="gr-account-grants">
+        <header class="gr-account-panel-header">
+            <h2>{% trans "Your access" %}</h2>
+            <span class="gr-account-panel-note">{% trans "Restricted data you may download, from every organisation." %}</span>
+        </header>
+        <div class="gr-account-panel-body">
+            {% if grants %}
+                <div class="table-container">
+                    <table class="table is-fullwidth is-narrow">
+                        <thead>
+                        <tr>
+                            <th>{% trans "Organisation" %}</th>
+                            <th>{% trans "Dataset" %}</th>
+                            <th>{% trans "Covers" %}</th>
+                            <th>{% trans "Ends" %}</th>
+                            <th>{% trans "Valid times" %}</th>
+                        </tr>
+                        </thead>
+                        <tbody>
+                        {% for grant in grants %}
+                            <tr>
+                                <td>{{ grant.organisation.name }}</td>
+                                <td>
+                                    {% if grant.catalog %}
+                                        {{ grant.catalog.name }}
+                                    {% elif grant.collection %}
+                                        {{ grant.collection.catalog.name }} / {{ grant.collection.name }}
+                                    {% else %}
+                                        {{ grant.variable.collection.catalog.name }} / {{ grant.variable.collection.name }} / {{ grant.variable.name }}
+                                    {% endif %}
+                                </td>
+                                <td>
+                                    {% if grant.catalog %}{% trans "The whole catalog" %}
+                                    {% elif grant.collection %}{% trans "The whole collection" %}
+                                    {% else %}{% trans "One variable" %}{% endif %}
+                                </td>
+                                <td>
+                                    {% if grant.ends_at %}
+                                        {{ grant.ends_at|date:"Y-m-d H:i" }}
+                                        {% if grant.ended %}<span class="tag is-light">{% trans "Ended" %}</span>{% endif %}
+                                    {% else %}
+                                        <span class="gr-account-muted">{% trans "No end date" %}</span>
+                                    {% endif %}
+                                </td>
+                                <td>
+                                    {% if grant.valid_from or grant.valid_until %}
+                                        {{ grant.valid_from|date:"Y-m-d H:i"|default:"…" }} – {{ grant.valid_until|date:"Y-m-d H:i"|default:"…" }}
+                                    {% else %}
+                                        <span class="gr-account-muted">{% trans "All" %}</span>
+                                    {% endif %}
+                                </td>
+                            </tr>
+                        {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            {% else %}
+                <p class="gr-account-empty">
+                    {% trans "You have not been given access to any restricted data yet." %}
+                </p>
+            {% endif %}
+        </div>
+    </section>
+
+    <section class="gr-account-panel" id="gr-account-keys">
+        <header class="gr-account-panel-header">
+            <h2>{% trans "API keys" %}</h2>
+            <span class="gr-account-panel-note">{% trans "For scripts, QGIS and notebooks. A key acts as you." %}</span>
+        </header>
+        <div class="gr-account-panel-body">
+            {% if new_secret %}
+                <div class="gr-account-secret">
+                    <p><strong>{% trans "Your new key. Copy it now: it is shown once." %}</strong></p>
+                    <code>{{ new_secret }}</code>
+                </div>
+            {% endif %}
+
+            {% if keys %}
+                <div class="table-container">
+                    <table class="table is-fullwidth is-narrow">
+                        <thead>
+                        <tr>
+                            <th>{% trans "Name" %}</th>
+                            <th>{% trans "Key" %}</th>
+                            <th>{% trans "Created" %}</th>
+                            <th>{% trans "Last used" %}</th>
+                            <th>{% trans "Status" %}</th>
+                            <th></th>
+                        </tr>
+                        </thead>
+                        <tbody>
+                        {% for key in keys %}
+                            <tr>
+                                <td>{{ key.name }}</td>
+                                <td><code>{{ key.prefix }}…</code></td>
+                                <td>{{ key.created|date:"Y-m-d" }}</td>
+                                <td>{{ key.last_used_at|date:"Y-m-d H:i"|default:"—" }}</td>
+                                <td>
+                                    {% if key.revoked_at %}{% trans "Revoked" %}
+                                    {% elif key.is_expired %}{% trans "Expired" %}
+                                    {% else %}{% trans "Active" %}{% endif %}
+                                </td>
+                                <td>
+                                    {% if not key.revoked_at %}
+                                        <form method="post" action="{% url 'account:key_revoke' key.pk %}">
+                                            {% csrf_token %}
+                                            <button class="button is-small is-danger is-light" type="submit">
+                                                {% trans "Revoke" %}
+                                            </button>
+                                        </form>
+                                    {% endif %}
+                                </td>
+                            </tr>
+                        {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            {% endif %}
+
+            <form method="post" novalidate>
+                {% csrf_token %}
+                <div class="field">
+                    <label class="label" for="{{ form.name.id_for_label }}">{% trans "New key name" %}</label>
+                    <div class="control">
+                        <input class="input" type="text" name="name" id="{{ form.name.id_for_label }}" maxlength="80"
+                               value="{{ form.name.value|default:'' }}" placeholder="{% trans 'QGIS on my laptop' %}" required>
+                    </div>
+                    {% for error in form.name.errors %}<p class="help is-danger">{{ error }}</p>{% endfor %}
+                </div>
+                <div class="field">
+                    <label class="label" for="{{ form.expires_at.id_for_label }}">{{ form.expires_at.label }}</label>
+                    <div class="control">
+                        <input class="input" type="datetime-local" name="expires_at" id="{{ form.expires_at.id_for_label }}">
+                    </div>
+                    <p class="help">{{ form.expires_at.help_text }}</p>
+                    {% for error in form.expires_at.errors %}<p class="help is-danger">{{ error }}</p>{% endfor %}
+                </div>
+                <button class="button is-dark" type="submit">{% trans "Create key" %}</button>
+            </form>
+        </div>
+    </section>
+
+    <div class="gr-account-actions">
+        <a class="button" href="{% url 'account:password_change' %}">{% trans "Change password" %}</a>
+        <form method="post" action="{% url 'account:logout' %}">
+            {% csrf_token %}
+            <button class="button" type="submit">{% trans "Sign out" %}</button>
+        </form>
+    </div>
+{% endblock %}

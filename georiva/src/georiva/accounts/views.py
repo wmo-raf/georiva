@@ -19,7 +19,7 @@ from .forms import ApiKeyCreateForm
 from .models import ApiKey
 
 
-def _own_key(request, pk):
+def own_key(request, pk):
     """One of the signed-in user's own keys, or 404.
 
     Written out rather than reaching for ``get_object_or_404`` on the whole
@@ -80,7 +80,7 @@ def api_keys(request):
 @login_required
 def api_key_revoke(request, pk):
     """Retire one of the user's own keys. POST only — a GET must not change anything."""
-    key = _own_key(request, pk)
+    key = own_key(request, pk)
 
     if request.method != "POST":
         return render(

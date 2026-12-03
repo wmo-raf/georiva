@@ -1,0 +1,117 @@
+{% extends "georiva/base.html" %}
+{% comment %}
+    Shell for the /account/ area (ADR 0057 §4). On the public plane, not in the
+    admin: a Data user has no membership and never reaches the admin. So it uses
+    the public site's base and its --gr-* tokens.
+{% endcomment %}
+{% load i18n %}
+
+{% block title %}{% block account_title %}{% trans "Your account" %}{% endblock %}{% endblock %}
+
+{% block extra_css %}
+    <style>
+        .gr-account {
+            max-width: 56rem;
+            margin: 0 auto;
+            padding: 3rem 1rem 4rem;
+        }
+
+        .gr-account-narrow {
+            max-width: 26rem;
+        }
+
+        .gr-account h1 {
+            margin: 0 0 0.5rem;
+            font-family: var(--gr-font-sans);
+            font-size: 1.75rem;
+            color: var(--gr-text-1);
+        }
+
+        .gr-account-lead {
+            margin: 0 0 2rem;
+            color: var(--gr-text-2);
+        }
+
+        .gr-account-panel {
+            margin-bottom: 2rem;
+            border: 1px solid var(--gr-light-border);
+            border-radius: var(--gr-radius-lg);
+            background: var(--gr-light);
+        }
+
+        .gr-account-panel-header {
+            display: flex;
+            align-items: baseline;
+            justify-content: space-between;
+            gap: 1rem;
+            padding: 0.875rem 1.25rem;
+            border-bottom: 1px solid var(--gr-light-border);
+            background: var(--gr-light-1);
+            border-radius: var(--gr-radius-lg) var(--gr-radius-lg) 0 0;
+        }
+
+        .gr-account-panel-header h2 {
+            margin: 0;
+            font-size: 1.0625rem;
+            font-weight: 600;
+            color: var(--gr-text-1);
+        }
+
+        .gr-account-panel-note {
+            font-size: 0.875rem;
+            color: var(--gr-text-3);
+        }
+
+        .gr-account-panel-body {
+            padding: 1.25rem;
+        }
+
+        .gr-account-empty {
+            margin: 0;
+            color: var(--gr-text-3);
+        }
+
+        .gr-account-secret {
+            padding: 1rem;
+            margin-bottom: 1.25rem;
+            border-radius: var(--gr-radius);
+            background: var(--gr-light-2);
+        }
+
+        .gr-account-secret code {
+            font-family: var(--gr-font-mono);
+            word-break: break-all;
+            color: var(--gr-text-1);
+        }
+
+        .gr-account-muted {
+            color: var(--gr-text-3);
+        }
+
+        .gr-account-actions {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.75rem;
+            align-items: center;
+        }
+
+        .gr-account-messages {
+            margin-bottom: 1.5rem;
+        }
+    </style>
+{% endblock %}
+
+{% block content %}
+    <div class="gr-account {% block account_width %}{% endblock %}">
+        {% if messages %}
+            <div class="gr-account-messages">
+                {% for message in messages %}
+                    <div class="notification is-light {% if message.tags == 'error' %}is-danger{% else %}is-success{% endif %}">
+                        {{ message }}
+                    </div>
+                {% endfor %}
+            </div>
+        {% endif %}
+        {% block account_content %}{% endblock %}
+    </div>
+{% endblock %}

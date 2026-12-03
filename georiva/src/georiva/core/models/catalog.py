@@ -205,6 +205,13 @@ class Catalog(Indexed, TimeStampedModel):
     def __str__(self):
         return self.name
 
+    def clean(self):
+        super().clean()
+        # A change of Download access must fit the assets bucket policy (ADR 0057 §6).
+        from georiva.downloads.bucket_policy import measure_change
+
+        measure_change(self)
+
     @property
     def storage_prefix(self) -> str:
         """``{org}/{catalog}`` — the first two segments of every key holding this

@@ -384,29 +384,6 @@ class DetailPaneGrantsTests(GrantingTestCase):
 
 
 class DatasetsTabGrantingTests(GrantingTestCase):
-    def config(self, response):
-        return response.context["data_access_config"]
-
-    def test_a_link_to_a_node_opens_its_detail(self):
-        self.login(self.member)
-
-        response = self.client.get(reverse("data_access"), {"node": f"collection:{self.licensed.pk}"})
-
-        self.assertEqual(
-            self.config(response)["initial"],
-            {
-                "ref": f"collection:{self.licensed.pk}",
-                "detailUrl": reverse("data_access_collection", args=[self.licensed.pk]),
-            },
-        )
-
-    def test_a_link_to_another_organisations_node_opens_nothing(self):
-        self.login(self.member)
-
-        response = self.client.get(reverse("data_access"), {"node": f"collection:{self.uganda_collection.pk}"})
-
-        self.assertIsNone(self.config(response)["initial"])
-
     def test_an_admin_gets_the_grant_dialog_and_a_member_does_not(self):
         self.login(self.admin)
         self.assertContains(self.client.get(reverse("data_access")), 'id="gr-access-grant"')

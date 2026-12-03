@@ -48,6 +48,14 @@
         </p>
     </section>
 
+    <section class="gr-access-detail__downloads">
+        <h3>{% trans "Downloads" %}</h3>
+        <p data-recent-downloads="{{ recent_downloads }}">
+            {% blocktrans count counter=recent_downloads with days=recent_days %}{{ counter }} download in the last {{ days }} days{% plural %}{{ counter }} downloads in the last {{ days }} days{% endblocktrans %}
+            · <a href="{{ log_url }}">{% trans "Download log" %}</a>
+        </p>
+    </section>
+
     {% comment %}
         Grants that reach this node: set here, or inherited from a node above,
         which is marked and links to that node. The Grant access button opens

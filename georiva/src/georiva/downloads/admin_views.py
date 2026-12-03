@@ -13,9 +13,13 @@ is simply not found.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import date
+from urllib.parse import urlencode
 
 from django.contrib import messages
+from django.contrib.auth import get_user_model
 from django.contrib.auth.forms import SetPasswordForm
+from django.core.paginator import Paginator
 from django.db import transaction
 from django.http import Http404, HttpResponseForbidden, JsonResponse
 from django.middleware.csrf import get_token
@@ -54,7 +58,7 @@ from .datasets import (
     shown,
 )
 from .forms import DataUserForm, GrantForm
-from .models import DownloadGrant
+from .models import RECENT_DAYS, DownloadGrant, DownloadLog, recent_downloads
 
 
 @dataclass(frozen=True)
@@ -68,6 +72,7 @@ TABS = [
     Tab("datasets", gettext_lazy("Datasets"), "data_access"),
     Tab("users", gettext_lazy("Data users"), "data_access_users"),
     Tab("grants", gettext_lazy("All grants"), "data_access_grants"),
+    Tab("log", gettext_lazy("Download log"), "data_access_log"),
 ]
 
 SETTING_LABELS = {
@@ -97,22 +102,36 @@ def tab_context(request, active: str, label: str) -> dict:
 # -- Datasets tab ------------------------------------------------------------
 
 
+def _initial_node(request) -> dict | None:
+    """The node ``?node=<kind>:<pk>`` names, to select on load: the Access tab's link lands here.
+
+    ``path`` lists the refs to expand to reach it. A ref this organisation has no
+    node for selects nothing.
+    """
+    ref = request.GET.get("node")
+    if not ref:
+        return None
+    tree = DatasetTree.for_request(request)
+    node = tree.get(ref)
+    if node is None:
+        return None
+    return {
+        "ref": ref_of(node),
+        "detailUrl": reverse(f"data_access_{kind_of(node)}", args=[node.pk]),
+        "path": [ref_of(ancestor) for ancestor in tree.ancestors(node)],
+    }
+
+
 @require_GET
 def datasets(request):
     require_org_member(request)
     context = tab_context(request, "datasets", _("Datasets"))
-    # A link from elsewhere (an inherited grant, the All grants tab) opens one node's detail.
-    initial = DatasetTree.for_request(request).get(request.GET["node"]) if request.GET.get("node") else None
     context["data_access_config"] = {
+        "initialNode": _initial_node(request),
         "nodesUrl": reverse("data_access_nodes"),
         "setUrl": reverse("data_access_set"),
         "grantUrl": reverse("data_access_grant"),
         "findUserUrl": reverse("data_access_find_user"),
-        "initial": (
-            {"ref": ref_of(initial), "detailUrl": reverse(f"data_access_{kind_of(initial)}", args=[initial.pk])}
-            if initial is not None
-            else None
-        ),
         "canChange": context["can_change"],
         "csrfToken": get_token(request),
         "settingLabels": {key: str(label) for key, label in SETTING_LABELS.items()},
@@ -209,9 +228,20 @@ def _detail(request, kind, pk):
             "source_kind_label": KIND_LABELS[kind_of(source)] if source is not None else "",
             "file_count": tree.file_count(node),
             "grants": grants_reaching(node),
+            "recent_downloads": recent_downloads(node),
+            "recent_days": RECENT_DAYS,
+            "log_url": log_url_for(node),
             "can_change": is_org_admin(request),
         },
     )
+
+
+def log_url_for(node) -> str:
+    """The Download log tab, narrowed to ``node``'s collection when it has one."""
+    collection = node.collection if kind_of(node) == VARIABLE else node
+    if kind_of(collection) != COLLECTION:
+        return reverse("data_access_log")
+    return f"{reverse('data_access_log')}?{urlencode({'collection': f'{collection.catalog.slug}/{collection.slug}'})}"
 
 
 @require_GET
@@ -441,3 +471,71 @@ def all_grants(request):
     context = tab_context(request, "grants", _("All grants"))
     context["grants"] = shown(scope_rows(request, DownloadGrant.objects.all()))
     return render(request, "downloads/data_access/all_grants.html", context)
+
+
+# -- Download log tab --------------------------------------------------------
+
+LOG_PAGE_SIZE = 50
+
+
+def _date_param(value: str) -> date | None:
+    try:
+        return date.fromisoformat(value)
+    except ValueError:
+        return None
+
+
+@require_GET
+def download_log(request):
+    """Every download this organisation's gate let through, newest first (ADR 0057 §5).
+
+    Filters, each optional and each ignored when malformed: ``collection``
+    (``<catalog slug>/<collection slug>``), ``user`` (a user's pk), and ``from`` /
+    ``to`` (dates, inclusive). Rows are filtered on their own slugs, so a row is
+    still found after the asset it names is deleted.
+    """
+    require_org_member(request)
+    context = tab_context(request, "log", _("Download log"))
+    log = scope_rows(request, DownloadLog.objects.all())
+
+    collection_choices = [
+        (f"{catalog}/{collection}", f"{catalog} / {collection}")
+        for catalog, collection in log.order_by("catalog_slug", "collection_slug")
+        .values_list("catalog_slug", "collection_slug")
+        .distinct()
+    ]
+    user_choices = [
+        (user.pk, user.get_username())
+        for user in get_user_model().objects.filter(pk__in=log.values("user")).order_by("username")
+    ]
+
+    rows = log.select_related("user", "api_key")
+    filters = {
+        "collection": request.GET.get("collection", ""),
+        "user": request.GET.get("user", ""),
+        "from": request.GET.get("from", ""),
+        "to": request.GET.get("to", ""),
+    }
+    if "/" in filters["collection"]:
+        rows = rows.in_collection(*filters["collection"].split("/", 1))
+    if filters["user"].isdigit():
+        rows = rows.filter(user_id=int(filters["user"]))
+    if start := _date_param(filters["from"]):
+        rows = rows.on_or_after(start)
+    if end := _date_param(filters["to"]):
+        rows = rows.on_or_before(end)
+
+    page = Paginator(rows, LOG_PAGE_SIZE).get_page(request.GET.get("page"))
+    query = request.GET.copy()
+    query.pop("page", None)
+    context.update(
+        {
+            "rows": page.object_list,
+            "page_obj": page,
+            "filter_query": query.urlencode(),
+            "filters": filters,
+            "collection_choices": collection_choices,
+            "user_choices": user_choices,
+        }
+    )
+    return render(request, "downloads/data_access/log.html", context)

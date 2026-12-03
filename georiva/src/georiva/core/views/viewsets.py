@@ -11,6 +11,7 @@ from wagtail.snippets.views.snippets import IndexView, SnippetViewSet
 
 from georiva.core.models import Asset, Catalog, Collection, ColorRamp, Item, Town
 from georiva.core.models.catalog import Topic
+from georiva.downloads.panels import with_access_tab
 from georiva.organisations.access import may_change_org_object, require_active_org
 from georiva.organisations.permissions import SuperuserOnlyPermissionPolicy
 from georiva.organisations.scoping import OrgScopedChooserViewSetMixin, OrgScopedViewSetMixin
@@ -108,6 +109,9 @@ class CatalogViewSet(OrgScopedViewSetMixin, ModelViewSet):
     edit_view_class = CatalogEditView
     delete_view_class = CatalogDeleteView
 
+    def get_edit_handler(self):
+        return with_access_tab(Catalog.edit_handler).bind_to_model(Catalog)
+
 
 class CatalogChooserViewSet(OrgScopedChooserViewSetMixin, ChooserViewSet):
     model = Catalog
@@ -140,6 +144,9 @@ class CollectionViewSet(OrgScopedViewSetMixin, ModelViewSet):
     add_view_class = CollectionCreateView
     edit_view_class = CollectionEditView
     delete_view_class = CollectionDeleteView
+
+    def get_edit_handler(self):
+        return with_access_tab(Collection.edit_handler).bind_to_model(Collection)
 
 
 class ItemIndexView(IndexView):
