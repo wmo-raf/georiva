@@ -37,6 +37,7 @@ def register_data_access_urls():
             name="data_access_variable",
         ),
         path("data-access/datasets/set/", admin_views.set_access, name="data_access_set"),
+        path("data-access/log/", admin_views.download_log, name="data_access_log"),
     ]
 
 

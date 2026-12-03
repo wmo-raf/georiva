@@ -99,7 +99,7 @@ document.addEventListener('DOMContentLoaded', function () {
             li.appendChild(children);
             li.setAttribute('aria-expanded', 'false');
             let loaded = false;
-            toggle.addEventListener('click', async function () {
+            async function setExpanded(open) {
                 if (!loaded) {
                     const data = await getJson(node.children_url);
                     data.nodes.forEach(function (child) {
@@ -107,9 +107,16 @@ document.addEventListener('DOMContentLoaded', function () {
                     });
                     loaded = true;
                 }
-                children.hidden = !children.hidden;
-                li.setAttribute('aria-expanded', String(!children.hidden));
-                toggle.textContent = children.hidden ? '▸' : '▾';
+                children.hidden = !open;
+                li.setAttribute('aria-expanded', String(open));
+                toggle.textContent = open ? '▾' : '▸';
+            }
+            // Lets the page open the tree down to a node it was asked to select.
+            li.expand = function () {
+                return setExpanded(true);
+            };
+            toggle.addEventListener('click', function () {
+                setExpanded(children.hidden);
             });
         }
         return li;
@@ -244,5 +251,27 @@ document.addEventListener('DOMContentLoaded', function () {
     });
     restrictedOnly.addEventListener('change', loadTree);
 
-    loadTree();
+    /**
+     * Open the tree down to the node the page was asked to select (`?node=`,
+     * the Access tab's "Manage access" link) and show its detail.
+     */
+    async function selectInitialNode(initial) {
+        for (const ref of initial.path) {
+            const li = tree.querySelector('li[data-ref="' + ref + '"]');
+            if (li && li.expand) {
+                await li.expand();
+            }
+        }
+        await showDetail(initial.ref, initial.detailUrl);
+        const row = tree.querySelector('li[data-ref="' + initial.ref + '"] > .gr-access-node');
+        if (row) {
+            row.scrollIntoView({block: 'nearest'});
+        }
+    }
+
+    loadTree().then(function () {
+        if (config.initialNode) {
+            selectInitialNode(config.initialNode);
+        }
+    });
 });
