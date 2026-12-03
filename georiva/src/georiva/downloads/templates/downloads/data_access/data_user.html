@@ -58,7 +58,7 @@
                             <td>
                                 {% if not key.revoked_at %}
                                     <a class="button button-small button-secondary no"
-                                       href="{% url 'data_access_user_key_revoke' person.pk key.pk %}">{% trans "Revoke" %}</a>
+                                       href="{% url 'data_access_user_key_revoke' person.pk key.pk %}">{% trans "Revoke key" %}</a>
                                 {% endif %}
                             </td>
                         {% endif %}
