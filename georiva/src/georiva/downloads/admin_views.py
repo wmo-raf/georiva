@@ -466,12 +466,37 @@ def data_users(request):
 
 
 def data_user_add(request):
+    """Add a data user by exact email: an existing account joins the list, a new one is created.
+
+    Exact email only, as everywhere (ADR 0057 §4). An existing account is only
+    added: this organisation did not make it, so it may not set its password.
+    """
     require_org_member(request)
     if not is_org_admin(request):
-        return HttpResponseForbidden(_("Only organisation admins can create data users."))
+        return HttpResponseForbidden(_("Only organisation admins can add data users."))
     organisation = require_active_org(request)
-    form = DataUserForm(request.POST or None, organisation=organisation, created_by=request.user)
-    if request.method == "POST" and form.is_valid():
+    context = tab_context(request, "users", _("Add a data user"))
+    context["cancel_url"] = reverse("data_access_users")
+    context["email"] = request.POST.get("email", "").strip()
+    if request.method != "POST" or not context["email"]:
+        return render(request, "downloads/data_access/data_user_add.html", context)
+
+    user = granting.find_account(context["email"])
+    if user is not None:
+        if resolve_org_role(organisation, user) is not None:
+            context["error"] = _("%s is a member of this organisation and already downloads everything.") % user.email
+            return render(request, "downloads/data_access/data_user_add.html", context)
+        granting.add_data_user(organisation, user, added_by=request.user)
+        messages.success(request, _("%s is now one of this organisation's data users.") % user.email)
+        return redirect("data_access_user", user.pk)
+
+    form = DataUserForm(
+        request.POST if request.POST.get("create") == "1" else None,
+        initial={"email": context["email"]},
+        organisation=organisation,
+        created_by=request.user,
+    )
+    if form.is_bound and form.is_valid():
         user = form.save()
         messages.success(
             request,
@@ -479,10 +504,9 @@ def data_user_add(request):
             % {"email": user.email},
         )
         return redirect("data_access_user", user.pk)
-    context = tab_context(request, "users", _("Create a data user"))
     context["form"] = form
-    context["cancel_url"] = reverse("data_access_users")
-    return render(request, "downloads/data_access/data_user_form.html", context)
+    context["error"] = None if form.is_bound else _("No account has that email. Create a data user for them.")
+    return render(request, "downloads/data_access/data_user_add.html", context)
 
 
 @require_GET
@@ -496,11 +520,30 @@ def data_user(request, user_pk):
     context["grants"] = shown(DownloadGrant.objects.filter(organisation=organisation).granted_to(person))
     context["access_groups"] = AccessGroup.objects.filter(organisation=organisation, members=person)
     looked_after = granting.looks_after(organisation, person)
-    context["may_reset_password"] = context["can_change"] and looked_after
+    context["may_reset_password"] = context["can_change"] and granting.may_set_password(organisation, person)
+    context["all_groups"] = AccessGroup.objects.filter(organisation=organisation).order_by("name")
+    context["member_of"] = set(context["access_groups"].values_list("pk", flat=True))
     # A member of any organisation keeps their keys to that organisation.
     context["keys"] = ApiKey.objects.filter(user=person).order_by("-created") if looked_after else None
     context["may_revoke_keys"] = context["can_change"] and looked_after
     return render(request, "downloads/data_access/data_user.html", context)
+
+
+@require_POST
+def data_user_groups(request, user_pk):
+    """Set which of this organisation's Access groups one data user is in."""
+    require_org_member(request)
+    person = _data_user_or_404(request, user_pk)
+    if not is_org_admin(request):
+        return HttpResponseForbidden(_("Only organisation admins can change access groups."))
+    organisation = require_active_org(request)
+    wanted = set(request.POST.getlist("groups"))
+    groups = list(AccessGroup.objects.filter(organisation=organisation, pk__in=[p for p in wanted if p.isdigit()]))
+    if len(groups) != len(wanted):
+        return _invalid(_("Pick only this organisation's access groups."))
+    granting.set_groups(organisation, person, groups, added_by=request.user)
+    messages.success(request, _("Groups saved for %s.") % person.email)
+    return redirect("data_access_user", person.pk)
 
 
 def data_user_key_revoke(request, user_pk, key_pk):
@@ -532,7 +575,7 @@ def data_user_password(request, user_pk):
     require_org_member(request)
     person = _data_user_or_404(request, user_pk)
     organisation = require_active_org(request)
-    if not is_org_admin(request) or not granting.looks_after(organisation, person):
+    if not is_org_admin(request) or not granting.may_set_password(organisation, person):
         return HttpResponseForbidden(_("You cannot set this person's password."))
     form = SetPasswordForm(person, request.POST or None)
     if request.method == "POST" and form.is_valid():
@@ -573,27 +616,29 @@ def access_group_add(request):
     form = AccessGroupForm(request.POST or None, organisation=organisation, created_by=request.user)
     if request.method == "POST" and form.is_valid():
         group = form.save()
-        messages.success(request, _("Group created. Add people to it, then grant it access from Datasets."))
+        messages.success(
+            request, _("Group created. Add people to it from their pages under Data users, then grant it access.")
+        )
         return redirect("data_access_group", group.pk)
     context = tab_context(request, "groups", _("Create an access group"))
     context.update({"form": form, "cancel_url": reverse("data_access_groups")})
     return render(request, "downloads/data_access/access_group_form.html", context)
 
 
-def _group_page(request, group, *, add_form_data=None, add_error=None, creating=False, status=200):
-    """The group page: its people, its grants, and (for an admin) adding someone."""
+def _group_page(request, group):
+    """The group page: its people (each linking to their page) and its grants.
+
+    People are put in and taken out of groups from their own page, not here.
+    """
     context = tab_context(request, "groups", group.name)
     context.update(
         {
             "group": group,
             "memberships": group.memberships.select_related("user").order_by("user__email"),
             "grants": shown(group.grants.all()),
-            "add_form_data": add_form_data or {},
-            "add_error": add_error,
-            "creating": creating,
         }
     )
-    return render(request, "downloads/data_access/access_group.html", context, status=status)
+    return render(request, "downloads/data_access/access_group.html", context)
 
 
 @require_GET
@@ -637,68 +682,6 @@ def access_group_delete(request, access_group_pk):
         }
     )
     return render(request, "downloads/data_access/access_group_delete.html", context)
-
-
-def access_group_member_add(request, access_group_pk):
-    """Add one person to a group by their exact email, or create them as a data user and add them.
-
-    A member of this organisation is not added: they already download everything.
-    """
-    require_org_member(request)
-    group = _group_or_404(request, access_group_pk)
-    if not is_org_admin(request):
-        return HttpResponseForbidden(_("Only organisation admins can change access groups."))
-    if request.method != "POST":
-        return redirect("data_access_group", group.pk)
-
-    organisation = require_active_org(request)
-    email = request.POST.get("email", "").strip()
-    form_data = {"email": email}
-    user = granting.find_account(email)
-    if user is not None and resolve_org_role(organisation, user) is not None:
-        return _group_page(
-            request,
-            group,
-            add_form_data=form_data,
-            add_error=_("%s is a member of this organisation and already downloads everything.") % user.email,
-        )
-    with transaction.atomic():
-        if user is None:
-            if request.POST.get("create") != "1":
-                return _group_page(
-                    request,
-                    group,
-                    add_form_data=form_data,
-                    add_error=_("No account has that email. Create a data user for them below."),
-                    creating=True,
-                )
-            person = DataUserForm(request.POST, organisation=organisation, created_by=request.user)
-            if not person.is_valid():
-                problems = " ".join(str(m) for errors in person.errors.values() for m in errors)
-                return _group_page(request, group, add_form_data=form_data, add_error=problems, creating=True)
-            user = person.save()
-        added = granting.add_to_group(group, user, added_by=request.user)
-    if added:
-        messages.success(request, _("%(email)s is now in %(group)s.") % {"email": user.email, "group": group.name})
-    else:
-        messages.info(request, _("%(email)s was already in %(group)s.") % {"email": user.email, "group": group.name})
-    return redirect("data_access_group", group.pk)
-
-
-@require_POST
-def access_group_member_remove(request, access_group_pk, user_pk):
-    require_org_member(request)
-    group = _group_or_404(request, access_group_pk)
-    if not is_org_admin(request):
-        return HttpResponseForbidden(_("Only organisation admins can change access groups."))
-    membership = group.memberships.select_related("user").filter(user_id=user_pk).first()
-    if membership is None:
-        raise Http404("No such person in this group.")
-    granting.remove_from_group(group, membership.user)
-    messages.success(
-        request, _("%(email)s is no longer in %(group)s.") % {"email": membership.user.email, "group": group.name}
-    )
-    return redirect("data_access_group", group.pk)
 
 
 # -- All grants tab ------------------------------------------------------------

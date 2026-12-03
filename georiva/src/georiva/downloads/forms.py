@@ -15,7 +15,7 @@ from django.db import transaction
 from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
 
-from .models import AccessGroup, CreatedDataUser
+from .models import AccessGroup, DataUserLink
 
 
 class DataUserForm(BaseUserCreationForm):
@@ -49,7 +49,9 @@ class DataUserForm(BaseUserCreationForm):
         user = super().save(commit=False)
         user.username = user.email.lower()
         user.save()
-        CreatedDataUser.objects.create(organisation=self.organisation, user=user, created_by=self.created_by)
+        DataUserLink.objects.create(
+            organisation=self.organisation, user=user, created_account=True, added_by=self.created_by
+        )
         return user
 
 

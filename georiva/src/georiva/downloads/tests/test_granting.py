@@ -15,7 +15,7 @@ from django.utils import timezone
 
 from georiva.accounts.models import ApiKey
 from georiva.downloads.access import download_gate_path
-from georiva.downloads.models import DownloadGrant
+from georiva.downloads.models import DataUserLink, DownloadGrant
 from georiva.organisations.models import OrganisationMembership
 from georiva.organisations.tests.factories import PASSWORD, add_member, make_user
 
@@ -343,11 +343,29 @@ class CreatingADataUserTests(GrantingTestCase):
         self.assertFalse(OrganisationMembership.objects.filter(user=person).exists())
         self.assertFalse(DownloadGrant.objects.exists())
 
-    def test_the_data_users_tab_will_not_create_a_second_account_for_an_email(self):
-        response = self.client.post(reverse("data_access_user_add"), {**NEW_PERSON, "email": self.partner.email})
+    def test_adding_an_email_that_has_an_account_adds_that_account(self):
+        response = self.client.post(reverse("data_access_user_add"), {"email": self.partner.email.upper()})
+
+        self.assertRedirects(
+            response, reverse("data_access_user", args=[self.partner.pk]), fetch_redirect_response=False
+        )
+        self.assertEqual(get_user_model().objects.filter(email__iexact=self.partner.email).count(), 1)
+        listed = self.client.get(reverse("data_access_users")).context["people"]
+        self.assertIn(self.partner, {entry["user"] for entry in listed})
+
+    def test_an_email_with_no_account_asks_for_the_new_persons_details(self):
+        response = self.client.post(reverse("data_access_user_add"), {"email": "nobody@example.test"})
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(get_user_model().objects.filter(email__iexact=self.partner.email).count(), 1)
+        self.assertContains(response, "No account has that email")
+        self.assertContains(response, 'name="password1"')
+        self.assertFalse(get_user_model().objects.filter(email__iexact="nobody@example.test").exists())
+
+    def test_a_member_of_this_organisation_is_not_added_as_a_data_user(self):
+        response = self.client.post(reverse("data_access_user_add"), {"email": self.member.email})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "is a member of this organisation")
 
     def test_a_member_may_not_create_a_data_user(self):
         self.login(self.member)
@@ -539,7 +557,8 @@ class PasswordResetTests(GrantingTestCase):
         user.refresh_from_db()
         self.assertTrue(user.check_password(PASSWORD))
 
-    def test_an_admin_sets_a_data_users_password(self):
+    def test_an_admin_sets_the_password_of_a_data_user_created_here(self):
+        DataUserLink.objects.create(organisation=self.kenya, user=self.partner, created_account=True)
         grant_row(self.partner, self.licensed)
         self.login(self.admin)
 
@@ -549,6 +568,34 @@ class PasswordResetTests(GrantingTestCase):
             response, reverse("data_access_user", args=[self.partner.pk]), fetch_redirect_response=False
         )
         self.assertTrue(self.client.login(username="partner", password="another-long-pass-phrase"))
+
+    def test_granting_to_someone_does_not_let_you_set_their_password(self):
+        """The takeover: Uganda created this person; Kenya grants them something and
+        must not then be able to set a password it knows and sign in as them."""
+        DataUserLink.objects.create(organisation=self.uganda, user=self.partner, created_account=True)
+        grant_row(self.partner, self.licensed)
+        self.login(self.admin)
+
+        self.assertEqual(self.reset(self.partner).status_code, 403)
+        self.assertPasswordUnchanged(self.partner)
+        page = self.client.get(reverse("data_access_user", args=[self.partner.pk]))
+        self.assertNotContains(page, reverse("data_access_user_password", args=[self.partner.pk]))
+
+    def test_adding_an_existing_account_does_not_let_you_set_its_password(self):
+        DataUserLink.objects.create(organisation=self.uganda, user=self.partner, created_account=True)
+        self.login(self.admin)
+        self.client.post(reverse("data_access_user_add"), {"email": self.partner.email})
+
+        self.assertEqual(self.reset(self.partner).status_code, 403)
+        self.assertPasswordUnchanged(self.partner)
+
+    def test_the_organisation_that_created_them_still_may(self):
+        DataUserLink.objects.create(organisation=self.uganda, user=self.partner, created_account=True)
+        grant_row(self.partner, self.licensed)
+        self.client.defaults["HTTP_HOST"] = "uganda.georiva.test"
+        self.login(self.uganda_admin)
+
+        self.assertEqual(self.reset(self.partner).status_code, 302)
 
     def test_an_admin_sets_the_password_of_a_data_user_created_here_before_any_grant(self):
         self.login(self.admin)
@@ -583,6 +630,7 @@ class PasswordResetTests(GrantingTestCase):
         self.assertPasswordUnchanged(self.partner)
 
     def test_the_person_page_offers_it_only_when_allowed(self):
+        DataUserLink.objects.create(organisation=self.kenya, user=self.partner, created_account=True)
         grant_row(self.partner, self.licensed)
         grant_row(self.uganda_admin, self.licensed)
         self.login(self.admin)

@@ -1,0 +1,39 @@
+{% extends "downloads/data_access/base.html" %}
+{% load i18n wagtailadmin_tags %}
+{% comment %}
+    Adding a data user: an exact email first. An existing account joins this
+    organisation's Data users; an email with no account opens the create form.
+    No browsing or searching other organisations' people (ADR 0057 §4).
+{% endcomment %}
+
+{% block tab_content %}
+    <form method="post" action="" class="gr-access-form">
+        {% csrf_token %}
+        {% if form %}
+            <input type="hidden" name="create" value="1">
+            {% if error %}<p class="help-block help-info">{{ error }}</p>{% endif %}
+            <p class="help-block help-info">
+                {% trans "An account with no membership: it can sign in and download what it is granted, nothing else. There is no outgoing email: tell them their password yourself." %}
+            </p>
+            {% for field in form %}
+                {% include "wagtailadmin/shared/field.html" %}
+            {% endfor %}
+        {% else %}
+            <p class="gr-grant__meta">
+                {% trans "Their exact email. If they already have an account, it is added to this organisation's data users; if not, you create one next." %}
+            </p>
+            {% if error %}<p class="help-block help-critical">{{ error }}</p>{% endif %}
+            <div class="w-field__wrapper">
+                <label class="w-field__label" for="id_email">{% trans "Email" %}</label>
+                <input type="email" name="email" id="id_email" value="{{ email }}" required autocomplete="off">
+            </div>
+        {% endif %}
+        <div class="gr-access-actions">
+            <button type="submit" class="button bicolor button--icon">
+                {% icon name="tick" wrapped=1 %}
+                {% if form %}{% trans "Create data user" %}{% else %}{% trans "Continue" %}{% endif %}
+            </button>
+            <a href="{{ cancel_url }}" class="button button-secondary">{% trans "Cancel" %}</a>
+        </div>
+    </form>
+{% endblock %}

@@ -53,10 +53,11 @@ humanitarian agency under an agreement. GeoRiva had no way to say this:
    creates one, or finds an existing one by exact email; there is no browsing or searching another
    Organisation's people. There is one account per person across the instance, so grants from two Organisations
    land on the same account. Data users sign in at a new `/account/` area, outside the admin, where they see
-   their grants and mint and revoke their own API keys. An admin resets their password, because there is no
-   outgoing email (#257). The account is how they prove identity: a browser session or one of their own `grv_`
-   keys, never a shareable token, so every download is traceable to a person and revoking one person cuts off
-   no-one else.
+   their grants and mint and revoke their own API keys. An admin of the organisation that created the account
+   resets their password, because there is no outgoing email (#257). No other organisation may, even one that
+   grants to them: setting a password it knows would let it sign in as them and take what others granted. The
+   account is how they prove identity: a browser session or one of their own `grv_` keys, never a shareable
+   token, so every download is traceable to a person and revoking one person cuts off no-one else.
 
 5. **The gate is a redirect, not a stream.** A restricted asset's `href`, and every download button for it,
    point at a GeoRiva download URL. That is a DRF view, so it accepts a session or an API key. It decides

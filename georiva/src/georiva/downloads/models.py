@@ -103,15 +103,20 @@ class DownloadLog(models.Model):
         return f"{who} took {self.key} at {self.downloaded_at:%Y-%m-%d %H:%M}"
 
 
-class CreatedDataUser(models.Model):
-    """That an organisation created this Data user's account (ADR 0057 §4).
+class DataUserLink(models.Model):
+    """That an organisation looks after this Data user (ADR 0057 §4).
 
     A data user is whoever holds an organisation's grants without belonging to
     it, so mostly they are found through those grants. This row is for the
     moment before the first grant, or after the last is revoked: it keeps the
-    person on the organisation's Data users list, and lets its admins reset the
-    password they handed out. The account itself stays instance-wide; another
-    organisation that grants to it reaches the same account.
+    person on the organisation's Data users list. The account itself stays
+    instance-wide; another organisation that grants to it reaches the same one.
+
+    ``created_account`` says this organisation made the account and handed out
+    its first password; only then may its admins set the password again. An
+    organisation that merely added an existing account, or granted it something,
+    may not: it could otherwise set a password it knows and sign in as someone
+    another organisation looks after.
     """
 
     ORGANISATION_LOOKUP = "organisation"
@@ -119,29 +124,31 @@ class CreatedDataUser(models.Model):
     organisation = models.ForeignKey(
         "organisations.Organisation",
         on_delete=models.CASCADE,
-        related_name="created_data_users",
+        related_name="data_user_links",
     )
     user = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.CASCADE,
-        related_name="created_as_data_user",
+        related_name="data_user_links",
     )
-    created_by = models.ForeignKey(
+    created_account = models.BooleanField(default=False)
+    added_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,
         null=True,
         blank=True,
-        related_name="data_users_created",
+        related_name="+",
     )
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
         constraints = [
-            models.UniqueConstraint(fields=["organisation", "user"], name="created_data_user_once_per_organisation")
+            models.UniqueConstraint(fields=["organisation", "user"], name="data_user_link_once_per_organisation")
         ]
 
     def __str__(self):
-        return f"{self.user} created by {self.organisation}"
+        how = "created" if self.created_account else "added"
+        return f"{self.user} {how} by {self.organisation}"
 
 
 class AccessGroup(models.Model):

@@ -2,14 +2,14 @@
 {% load i18n wagtailadmin_tags %}
 
 {% block tab_content %}
-    <div class="gr-access-actions">
+    <div class="gr-access-intro">
         <p>
-            {% trans "People this organisation has granted access to, or created an account for, who are not its members. They sign in outside the admin and see only what they have been granted." %}
+            {% trans "People this organisation has granted access to, created an account for or added, who are not its members. They sign in outside the admin and see only what they have been granted." %}
         </p>
         {% if can_change %}
             <a href="{% url 'data_access_user_add' %}" class="button bicolor button--icon">
                 {% icon name="plus" wrapped=1 %}
-                {% trans "Create data user" %}
+                {% trans "Add data user" %}
             </a>
         {% endif %}
     </div>

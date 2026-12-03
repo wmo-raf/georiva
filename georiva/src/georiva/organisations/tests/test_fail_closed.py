@@ -429,7 +429,8 @@ class AdminUrlSweepTests(TestCase):
 
     def test_the_sweep_reaches_the_access_group_views(self):
         group_urls = [url for url in self._foreign_admin_urls() if url.startswith("/admin/data-access/groups/")]
-        self.assertGreaterEqual(len(group_urls), 5)
+        # The group page, rename and delete; people join groups from their own page.
+        self.assertGreaterEqual(len(group_urls), 3)
 
     def test_no_admin_url_serves_another_organisations_row(self):
         checked = 0

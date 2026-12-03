@@ -44,6 +44,7 @@ def register_data_access_urls():
         path("data-access/users/", admin_views.data_users, name="data_access_users"),
         path("data-access/users/add/", admin_views.data_user_add, name="data_access_user_add"),
         path("data-access/users/<int:user_pk>/", admin_views.data_user, name="data_access_user"),
+        path("data-access/users/<int:user_pk>/groups/", admin_views.data_user_groups, name="data_access_user_groups"),
         path(
             "data-access/users/<int:user_pk>/keys/<int:key_pk>/revoke/",
             admin_views.data_user_key_revoke,
@@ -66,16 +67,6 @@ def register_data_access_urls():
             "data-access/groups/<int:access_group_pk>/delete/",
             admin_views.access_group_delete,
             name="data_access_group_delete",
-        ),
-        path(
-            "data-access/groups/<int:access_group_pk>/people/add/",
-            admin_views.access_group_member_add,
-            name="data_access_group_member_add",
-        ),
-        path(
-            "data-access/groups/<int:access_group_pk>/people/<int:user_pk>/remove/",
-            admin_views.access_group_member_remove,
-            name="data_access_group_member_remove",
         ),
         path("data-access/log/", admin_views.download_log, name="data_access_log"),
     ]

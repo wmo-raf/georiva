@@ -72,7 +72,27 @@
     {% endif %}
 
     <h3>{% trans "Access groups" %}</h3>
-    {% if access_groups %}
+    {% if can_change %}
+        {% if all_groups %}
+            <form method="post" action="{% url 'data_access_user_groups' person.pk %}">
+                {% csrf_token %}
+                <div class="gr-access-groups">
+                    {% for group in all_groups %}
+                        <label>
+                            <input type="checkbox" name="groups" value="{{ group.pk }}"{% if group.pk in member_of %} checked{% endif %}>
+                            <a href="{% url 'data_access_group' group.pk %}">{{ group.name }}</a>
+                        </label>
+                    {% endfor %}
+                </div>
+                <button type="submit" class="button button-small">{% trans "Save groups" %}</button>
+            </form>
+        {% else %}
+            <p class="gr-access-empty">
+                {% trans "This organisation has no access groups yet." %}
+                <a href="{% url 'data_access_group_add' %}">{% trans "Create one" %}</a>
+            </p>
+        {% endif %}
+    {% elif access_groups %}
         <ul>
             {% for group in access_groups %}
                 <li><a href="{% url 'data_access_group' group.pk %}">{{ group.name }}</a></li>

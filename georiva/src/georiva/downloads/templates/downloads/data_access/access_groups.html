@@ -2,9 +2,9 @@
 {% load i18n wagtailadmin_tags %}
 
 {% block tab_content %}
-    <div class="gr-access-actions">
+    <div class="gr-access-intro">
         <p>
-            {% trans "Named sets of people this organisation grants to as one. Adding or removing someone changes their access everywhere the group is granted, from their next request." %}
+            {% trans "Named sets of people this organisation grants to as one. Put people in groups from their own page under Data users; it changes their access everywhere the group is granted, from their next request." %}
         </p>
         {% if can_change %}
             <a href="{% url 'data_access_group_add' %}" class="button bicolor button--icon">
