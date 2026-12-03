@@ -332,7 +332,10 @@ def grant_access(request):
         return _invalid(form)
     group = form.cleaned_data["group"]
     if group is not None:
-        grants = granting.grant(nodes, group, ends_at=form.ends_at, created_by=request.user, **form.window)
+        try:
+            grants = granting.grant(nodes, group, ends_at=form.ends_at, created_by=request.user, **form.window)
+        except granting.RepeatedGrant as repeated:
+            return _invalid(" ".join(repeated.messages))
         return JsonResponse({"granted": [grant.pk for grant in grants], "group": group.name})
 
     user = granting.find_account(form.cleaned_data["email"])
@@ -350,7 +353,11 @@ def grant_access(request):
             if not person.is_valid():
                 return _invalid(person)
             user = person.save()
-        grants = granting.grant(nodes, user, ends_at=form.ends_at, created_by=request.user, **form.window)
+        try:
+            grants = granting.grant(nodes, user, ends_at=form.ends_at, created_by=request.user, **form.window)
+        except granting.RepeatedGrant as repeated:
+            # Only an existing account can hold one, so no data user was just created.
+            return _invalid(" ".join(repeated.messages))
     return JsonResponse({"granted": [grant.pk for grant in grants], "user": user.email})
 
 

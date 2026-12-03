@@ -14,7 +14,9 @@ created it, lands on that account.
 from __future__ import annotations
 
 from django.contrib.auth import get_user_model
+from django.core.exceptions import ValidationError
 from django.db import models, transaction
+from django.utils.translation import gettext as _
 
 from .models import AccessGroup, AccessGroupMembership, CreatedDataUser, DownloadGrant
 
@@ -69,23 +71,36 @@ def may_reset_password(organisation, user) -> bool:
     )
 
 
+class RepeatedGrant(ValidationError):
+    """The grantee already holds this exact grant (same node, end and window) on some of the nodes."""
+
+
 @transaction.atomic
 def grant(nodes, grantee, *, ends_at=None, valid_from=None, valid_until=None, created_by=None) -> list[DownloadGrant]:
-    """One grant to ``grantee`` (a user or an Access group) on each of ``nodes``, all made or none."""
+    """One grant to ``grantee`` (a user or an Access group) on each of ``nodes``, all made or none.
+
+    An exact repeat of a grant the grantee holds, same node, end and window, is
+    refused with :class:`RepeatedGrant`, and then nothing is granted. One that
+    differs in its end or its window is a second grant: two windows on one
+    dataset are a real case.
+    """
     to = {"group": grantee} if isinstance(grantee, AccessGroup) else {"user": grantee}
+    limits = {"ends_at": ends_at, "valid_from": valid_from, "valid_until": valid_until}
+    held = [
+        node
+        for node in nodes
+        if DownloadGrant.objects.filter(**to, **limits, **{type(node).__name__.lower(): node}).exists()
+    ]
+    if held:
+        name = grantee.name if isinstance(grantee, AccessGroup) else (grantee.email or grantee.get_username())
+        raise RepeatedGrant(
+            _("%(grantee)s already has this grant on %(nodes)s.")
+            % {"grantee": name, "nodes": ", ".join(node.name for node in held)}
+        )
     grants = []
     for node in nodes:
         field = type(node).__name__.lower()
-        grants.append(
-            DownloadGrant.objects.create(
-                **to,
-                ends_at=ends_at,
-                valid_from=valid_from,
-                valid_until=valid_until,
-                created_by=created_by,
-                **{field: node},
-            )
-        )
+        grants.append(DownloadGrant.objects.create(**to, **limits, created_by=created_by, **{field: node}))
     return grants
 
 

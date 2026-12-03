@@ -361,6 +361,13 @@ class DownloadGrant(models.Model):
                     models.Q(user__isnull=False, group__isnull=True) | models.Q(user__isnull=True, group__isnull=False)
                 ),
             ),
+            # An exact repeat grants nothing more and leaves access behind when
+            # one copy is revoked. Empty dates count as equal here.
+            models.UniqueConstraint(
+                name="download_grant_not_repeated",
+                fields=["user", "group", "catalog", "collection", "variable", "ends_at", "valid_from", "valid_until"],
+                nulls_distinct=False,
+            ),
             models.CheckConstraint(
                 name="download_grant_window_in_order",
                 condition=(

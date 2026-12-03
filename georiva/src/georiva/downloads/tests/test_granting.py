@@ -162,6 +162,82 @@ class GrantEndsAndWindowsTests(GrantingTestCase):
         self.assertFalse(DownloadGrant.objects.exists())
 
 
+class DuplicateGrantsTests(GrantingTestCase):
+    """An exact repeat (same grantee, node, end and window) is refused; a grant
+    that differs in its end or its window is a second grant."""
+
+    def setUp(self):
+        super().setUp()
+        self.login(self.admin)
+
+    def test_the_same_grant_twice_is_refused_and_says_so(self):
+        self.grant(self.licensed)
+
+        response = self.grant(self.licensed)
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("already", response.json()["error"])
+        self.assertIn(self.licensed.name, response.json()["error"])
+        self.assertEqual(DownloadGrant.objects.count(), 1)
+
+    def test_the_same_limits_again_are_refused(self):
+        limits = {"ends_on": (timezone.localdate() + timedelta(days=5)).isoformat(), "valid_from": "2025-01-01"}
+        self.grant(self.licensed, **limits)
+
+        self.assertEqual(self.grant(self.licensed, **limits).status_code, 400)
+        self.assertEqual(DownloadGrant.objects.count(), 1)
+
+    def test_a_different_window_on_the_same_node_is_a_second_grant(self):
+        self.grant(self.licensed, valid_from="2015-01-01", valid_until="2018-12-31")
+
+        response = self.grant(self.licensed, valid_from="2022-01-01", valid_until="2024-12-31")
+
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(DownloadGrant.objects.count(), 2)
+
+    def test_a_different_end_is_a_second_grant(self):
+        self.grant(self.licensed)
+
+        response = self.grant(self.licensed, ends_on=(timezone.localdate() + timedelta(days=5)).isoformat())
+
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(DownloadGrant.objects.count(), 2)
+
+    def test_several_nodes_with_one_already_granted_grant_nothing(self):
+        self.grant(self.rainfall)
+
+        response = self.grant(self.licensed, self.rainfall)
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn(self.rainfall.name, response.json()["error"])
+        self.assertEqual(DownloadGrant.objects.count(), 1)
+
+    def test_the_same_group_grant_twice_is_refused(self):
+        from georiva.downloads.models import AccessGroup
+
+        group = AccessGroup.objects.create(organisation=self.kenya, name="Researchers")
+        self.grant(self.licensed, email="", group=group.pk)
+
+        response = self.grant(self.licensed, email="", group=group.pk)
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("Researchers", response.json()["error"])
+        self.assertEqual(DownloadGrant.objects.count(), 1)
+
+    def test_a_revoked_grant_can_be_made_again(self):
+        self.grant(self.licensed)
+        DownloadGrant.objects.get().delete()
+
+        self.assertEqual(self.grant(self.licensed).status_code, 200)
+
+    def test_the_database_refuses_an_exact_repeat_too(self):
+        from django.db import IntegrityError, transaction
+
+        DownloadGrant.objects.create(user=self.partner, collection=self.licensed)
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            DownloadGrant.objects.create(user=self.partner, collection=self.licensed)
+
+
 class WhoMayGrantTests(GrantingTestCase):
     def test_a_member_may_not_grant(self):
         self.login(self.member)
