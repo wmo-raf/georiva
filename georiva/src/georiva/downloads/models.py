@@ -158,6 +158,77 @@ class CreatedDataUser(models.Model):
         return f"{self.user} created by {self.organisation}"
 
 
+class AccessGroup(models.Model):
+    """A named set of people an organisation grants to as one (ADR 0057 §2).
+
+    Whoever is in the group holds every grant made to it, so adding or removing
+    someone changes their access everywhere the group is granted, on their next
+    request. Deleting the group ends its grants. Owned by one organisation, and
+    granted only that organisation's data. Unrelated to Wagtail's and Django's
+    permission groups, which govern what admins may do.
+    """
+
+    ORGANISATION_LOOKUP = "organisation"
+
+    organisation = models.ForeignKey(
+        "organisations.Organisation",
+        on_delete=models.CASCADE,
+        related_name="access_groups",
+    )
+    name = models.CharField(max_length=150)
+    members = models.ManyToManyField(
+        settings.AUTH_USER_MODEL,
+        through="AccessGroupMembership",
+        through_fields=("group", "user"),
+        related_name="access_groups",
+        blank=True,
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="access_groups_created",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["name"]
+        constraints = [
+            models.UniqueConstraint(fields=["organisation", "name"], name="access_group_name_once_per_organisation")
+        ]
+
+    def __str__(self):
+        return self.name
+
+
+class AccessGroupMembership(models.Model):
+    """That one person is in one Access group."""
+
+    ORGANISATION_LOOKUP = "group__organisation"
+
+    group = models.ForeignKey(AccessGroup, on_delete=models.CASCADE, related_name="memberships")
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="access_group_memberships",
+    )
+    added_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="access_group_members_added",
+    )
+    added_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["group", "user"], name="access_group_member_once")]
+
+    def __str__(self):
+        return f"{self.user} in {self.group}"
+
+
 class DownloadGrantQuerySet(models.QuerySet):
     """The questions asked of grants, so no caller spells the filters itself.
 
@@ -173,10 +244,24 @@ class DownloadGrantQuerySet(models.QuerySet):
         return self.filter(models.Q(ends_at__isnull=True) | models.Q(ends_at__gt=at))
 
     def held_by(self, user):
-        """Grants ``user`` holds. Access groups (#886) widen this, and only this."""
+        """Grants ``user`` holds: made to them, or to an Access group they are in.
+
+        The one place a person's grants are widened to their groups. A group's
+        grant counts only on its own organisation's data; :meth:`DownloadGrant.save`
+        refuses any other, and the filter says so again.
+        """
         if user is None or not user.is_authenticated or not user.is_active:
             return self.none()
-        return self.filter(user=user)
+        return self.granted_to(user)
+
+    def granted_to(self, user):
+        """Grants made to ``user`` or to an Access group they are in, whether or not they may use them now.
+
+        What the admin lists against a person; :meth:`held_by` is what the gate asks.
+        """
+        return self.filter(
+            models.Q(user=user) | models.Q(group__memberships__user=user, group__organisation=models.F("organisation"))
+        )
 
     def reaching(self, node):
         """Grants that reach ``node``: made on it or on a node above it."""
@@ -230,9 +315,8 @@ class DownloadGrant(models.Model):
     on every save so the tenancy dispatcher scopes grants with one ORM path; it
     is never set by hand.
 
-    The grantee is a user. An Access group (#886) will be a second, nullable
-    grantee beside ``user``, which is why ``user`` is nullable now; the "exactly
-    one grantee" constraint belongs to that change.
+    The grantee is exactly one of a user or an Access group of the same
+    organisation. Deleting the group deletes its grants.
     """
 
     ORGANISATION_LOOKUP = "organisation"
@@ -258,6 +342,13 @@ class DownloadGrant(models.Model):
         null=True,
         blank=True,
         related_name="download_grants",
+    )
+    group = models.ForeignKey(
+        AccessGroup,
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="grants",
     )
     ends_at = models.DateTimeField(null=True, blank=True, help_text="Empty: the grant does not end.")
     valid_from = models.DateTimeField(null=True, blank=True, help_text="Earliest valid time it covers.")
@@ -285,6 +376,12 @@ class DownloadGrant(models.Model):
                 ),
             ),
             models.CheckConstraint(
+                name="download_grant_has_one_grantee",
+                condition=(
+                    models.Q(user__isnull=False, group__isnull=True) | models.Q(user__isnull=True, group__isnull=False)
+                ),
+            ),
+            models.CheckConstraint(
                 name="download_grant_window_in_order",
                 condition=(
                     models.Q(valid_from__isnull=True)
@@ -299,6 +396,20 @@ class DownloadGrant(models.Model):
         """The catalog, collection or variable it names."""
         return self.catalog or self.collection or self.variable
 
+    @property
+    def grantee(self):
+        """The user or the Access group it is made to."""
+        return self.user or self.group
+
+    @property
+    def grantee_name(self) -> str:
+        """How a page names the grantee: a user's email (or username), a group's name."""
+        if self.group_id:
+            return self.group.name
+        if self.user_id:
+            return self.user.email or self.user.get_username()
+        return ""
+
     def save(self, *args, **kwargs):
         node = self.node
         if node is None:
@@ -306,7 +417,9 @@ class DownloadGrant(models.Model):
         from georiva.organisations.access import organisation_of
 
         self.organisation = organisation_of(node)
+        if self.group is not None and self.group.organisation_id != self.organisation.pk:
+            raise ValueError("An Access group is granted only its own organisation's data.")
         super().save(*args, **kwargs)
 
     def __str__(self):
-        return f"{self.user} may download {self.node}"
+        return f"{self.grantee_name} may download {self.node}"

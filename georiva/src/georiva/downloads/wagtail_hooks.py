@@ -49,6 +49,29 @@ def register_data_access_urls():
             admin_views.data_user_password,
             name="data_access_user_password",
         ),
+        path("data-access/groups/", admin_views.access_groups, name="data_access_groups"),
+        path("data-access/groups/add/", admin_views.access_group_add, name="data_access_group_add"),
+        path("data-access/groups/<int:access_group_pk>/", admin_views.access_group, name="data_access_group"),
+        path(
+            "data-access/groups/<int:access_group_pk>/edit/",
+            admin_views.access_group_edit,
+            name="data_access_group_edit",
+        ),
+        path(
+            "data-access/groups/<int:access_group_pk>/delete/",
+            admin_views.access_group_delete,
+            name="data_access_group_delete",
+        ),
+        path(
+            "data-access/groups/<int:access_group_pk>/people/add/",
+            admin_views.access_group_member_add,
+            name="data_access_group_member_add",
+        ),
+        path(
+            "data-access/groups/<int:access_group_pk>/people/<int:user_pk>/remove/",
+            admin_views.access_group_member_remove,
+            name="data_access_group_member_remove",
+        ),
         path("data-access/log/", admin_views.download_log, name="data_access_log"),
     ]
 

@@ -1,0 +1,19 @@
+{% extends "downloads/data_access/base.html" %}
+{% load i18n wagtailadmin_tags %}
+
+{% block tab_content %}
+    <form method="post" action="" class="gr-access-form">
+        {% csrf_token %}
+        <p>
+            {% blocktrans with name=group.name %}Delete the access group {{ name }}?{% endblocktrans %}
+        </p>
+        <p class="help-block help-warning" data-grant-count="{{ grant_count }}">
+            {% blocktrans count counter=grant_count %}Its {{ counter }} grant ends with it.{% plural %}Its {{ counter }} grants end with it.{% endblocktrans %}
+            {% blocktrans count counter=member_count %}{{ counter }} person loses whatever they held only through it.{% plural %}{{ counter }} people lose whatever they held only through it.{% endblocktrans %}
+        </p>
+        <div class="gr-access-actions">
+            <button type="submit" class="button no">{% trans "Delete group" %}</button>
+            <a href="{% url 'data_access_group' group.pk %}" class="button button-secondary">{% trans "Cancel" %}</a>
+        </div>
+    </form>
+{% endblock %}

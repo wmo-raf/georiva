@@ -84,7 +84,9 @@ class AccessSummary:
     def of(cls, node) -> AccessSummary:
         variables = _variables_beneath(node)
         now = timezone.now()
-        grants = list(_grants_in_play(node).live(at=now).select_related("user", "catalog", "collection", "variable"))
+        grants = list(
+            _grants_in_play(node).live(at=now).select_related("user", "group", "catalog", "collection", "variable")
+        )
         grants_by_level = {
             CATALOG: [g for g in grants if g.catalog_id],
             COLLECTION: [g for g in grants if g.collection_id],

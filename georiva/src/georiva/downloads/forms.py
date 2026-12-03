@@ -15,7 +15,7 @@ from django.db import transaction
 from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
 
-from .models import CreatedDataUser
+from .models import AccessGroup, CreatedDataUser
 
 
 class DataUserForm(BaseUserCreationForm):
@@ -53,11 +53,41 @@ class DataUserForm(BaseUserCreationForm):
         return user
 
 
+class AccessGroupForm(forms.ModelForm):
+    """An Access group's name, unique within its organisation (ADR 0057 §2)."""
+
+    class Meta:
+        model = AccessGroup
+        fields = ["name"]
+
+    def __init__(self, *args, organisation=None, created_by=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.organisation = organisation or self.instance.organisation
+        if self.instance.pk is None:
+            self.instance.organisation = self.organisation
+            self.instance.created_by = created_by
+
+    def clean_name(self):
+        name = self.cleaned_data["name"].strip()
+        taken = AccessGroup.objects.filter(organisation=self.organisation, name__iexact=name)
+        if taken.exclude(pk=self.instance.pk).exists():
+            raise forms.ValidationError(_("This organisation already has a group with that name."))
+        return name
+
+
 class GrantForm(forms.Form):
-    email = forms.EmailField(label=_("Email"))
+    """Who a grant goes to (a person by exact email, or an Access group) and its limits."""
+
+    email = forms.EmailField(label=_("Email"), required=False)
+    group = forms.ModelChoiceField(label=_("Group"), queryset=AccessGroup.objects.none(), required=False)
     ends_on = forms.DateField(label=_("Ends after"), required=False, help_text=_("Empty: the grant does not end."))
     valid_from = forms.DateField(label=_("Valid times from"), required=False)
     valid_until = forms.DateField(label=_("Valid times until"), required=False)
+
+    def __init__(self, *args, organisation=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        # Only this organisation's groups: another's is "not one of the choices".
+        self.fields["group"].queryset = AccessGroup.objects.filter(organisation=organisation)
 
     def clean_ends_on(self):
         day = self.cleaned_data["ends_on"]
@@ -70,6 +100,10 @@ class GrantForm(forms.Form):
         start, end = data.get("valid_from"), data.get("valid_until")
         if start and end and start > end:
             raise forms.ValidationError(_("The window ends before it starts."))
+        if "group" in self.errors:
+            return data
+        if bool(data.get("email")) == bool(data.get("group")):
+            raise forms.ValidationError(_("Grant to one person or to one group."))
         return data
 
     @property

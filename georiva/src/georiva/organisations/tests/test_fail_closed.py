@@ -19,6 +19,7 @@ from django.test import TestCase, override_settings
 from django.urls import get_resolver, reverse
 
 from georiva.core.models import Asset, Catalog, Collection, Item, Unit, Variable
+from georiva.downloads.models import AccessGroup
 from georiva.events.testing import event_context
 from georiva.ingestion.models import (
     FileIngestion,
@@ -151,9 +152,14 @@ def build_org_tree(organisation, *, name):
         attempt = DerivationRun.acquire(
             recipe_type="promotion", recipe_version="1", unit_key={}, unit_hash=organisation.slug.ljust(64, "0")
         ).mark_failed("x")
+    # An Access group, named after the organisation like everything else, so the
+    # sweeps reach the Data access page's group views.
+    access_group = AccessGroup.objects.create(organisation=organisation, name=name)
+    access_group.members.add(make_user(f"{organisation.slug}-group-member"))
     return {
         "catalog": catalog,
         "collection": collection,
+        "access_group": access_group,
         "variable": variable,
         "item": item,
         "asset": asset,
@@ -337,6 +343,10 @@ class AdminUrlSweepTests(TestCase):
         """Uganda's primary keys, keyed by the URL id names that name them."""
         tree = self.uganda_tree
         return {
+            # Before "user", "page" and the rest: the group views name it outright.
+            "access_group": tree["access_group"].pk,
+            # The Data access page's people: someone only the other organisation looks after.
+            "user_pk": tree["access_group"].members.get().pk,
             "catalog": tree["catalog"].pk,
             "collection": tree["collection"].pk,
             "collection_pk": tree["collection"].pk,
@@ -416,6 +426,10 @@ class AdminUrlSweepTests(TestCase):
         """Pages are the one org-owned thing with no FK, so prove they are swept."""
         page_urls = [url for url in self._foreign_admin_urls() if url.startswith("/admin/pages/")]
         self.assertGreater(len(page_urls), 5)
+
+    def test_the_sweep_reaches_the_access_group_views(self):
+        group_urls = [url for url in self._foreign_admin_urls() if url.startswith("/admin/data-access/groups/")]
+        self.assertGreaterEqual(len(group_urls), 5)
 
     def test_no_admin_url_serves_another_organisations_row(self):
         checked = 0

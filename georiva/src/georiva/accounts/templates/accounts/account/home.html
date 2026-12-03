@@ -25,6 +25,7 @@
                             <th>{% trans "Covers" %}</th>
                             <th>{% trans "Ends" %}</th>
                             <th>{% trans "Valid times" %}</th>
+                            <th>{% trans "Through" %}</th>
                         </tr>
                         </thead>
                         <tbody>
@@ -58,6 +59,13 @@
                                         {{ grant.valid_from|date:"Y-m-d H:i"|default:"…" }} – {{ grant.valid_until|date:"Y-m-d H:i"|default:"…" }}
                                     {% else %}
                                         <span class="gr-account-muted">{% trans "All" %}</span>
+                                    {% endif %}
+                                </td>
+                                <td>
+                                    {% if grant.group %}
+                                        {% blocktrans with name=grant.group.name %}The group {{ name }}{% endblocktrans %}
+                                    {% else %}
+                                        <span class="gr-account-muted">{% trans "You" %}</span>
                                     {% endif %}
                                 </td>
                             </tr>

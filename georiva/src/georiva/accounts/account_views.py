@@ -59,12 +59,15 @@ class PasswordChangeView(auth_views.PasswordChangeView):
 def held_grants(user):
     """Every grant ``user`` holds, across all organisations, each marked ``ended`` or not.
 
+    Grants held through an Access group are listed too; ``grant.group`` names it.
+
     Ended grants stay listed, so a person can see that access they had has run
     out rather than wonder where it went.
     """
     grants = list(
         DownloadGrant.objects.held_by(user).select_related(
             "organisation",
+            "group",
             "catalog",
             "collection__catalog",
             "variable__collection__catalog",

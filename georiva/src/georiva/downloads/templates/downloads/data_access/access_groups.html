@@ -1,0 +1,37 @@
+{% extends "downloads/data_access/base.html" %}
+{% load i18n wagtailadmin_tags %}
+
+{% block tab_content %}
+    <div class="gr-access-actions">
+        <p>
+            {% trans "Named sets of people this organisation grants to as one. Adding or removing someone changes their access everywhere the group is granted, from their next request." %}
+        </p>
+        {% if can_change %}
+            <a href="{% url 'data_access_group_add' %}" class="button bicolor button--icon">
+                {% icon name="plus" wrapped=1 %}
+                {% trans "Create group" %}
+            </a>
+        {% endif %}
+    </div>
+
+    <table class="listing">
+        <thead>
+            <tr>
+                <th>{% trans "Group" %}</th>
+                <th>{% trans "People" %}</th>
+                <th>{% trans "Live grants" %}</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for group in groups %}
+                <tr data-group="{{ group.pk }}">
+                    <td><a href="{% url 'data_access_group' group.pk %}">{{ group.name }}</a></td>
+                    <td>{{ group.member_count }}</td>
+                    <td>{{ group.live_grants }}</td>
+                </tr>
+            {% empty %}
+                <tr><td colspan="3">{% trans "No access groups yet." %}</td></tr>
+            {% endfor %}
+        </tbody>
+    </table>
+{% endblock %}

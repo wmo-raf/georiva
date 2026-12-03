@@ -91,7 +91,10 @@
         }
         .gr-access-grant-form label { display: grid; gap: 0.25rem; }
         .gr-access-grant-form__row { display: flex; gap: 0.5rem; align-items: end; }
-        .gr-access-grant-form__row input { flex: 1; }
+        .gr-access-grant-form__row input,
+        .gr-access-grant-form__row select { flex: 1; }
+        /* The display rules above would otherwise show what is hidden. */
+        .gr-access-grant-form [hidden] { display: none; }
     </style>
 {% endblock %}
 
@@ -152,13 +155,27 @@
     {% if can_change %}
         {% comment %}
             The grant dialog, for the node in the detail pane or every ticked
-            node. A person is found by exact email only; with no match, the
+            node. The grantee is a person or one of this organisation's access
+            groups. A person is found by exact email only; with no match, the
             admin creates a data user (no membership) in the same step.
         {% endcomment %}
         <dialog class="gr-access-dialog" id="gr-access-grant">
             <form id="gr-access-grant-form" class="gr-access-grant-form">
                 <h2 id="gr-access-grant-title"></h2>
-                <div class="gr-access-grant-form__row">
+                <fieldset class="gr-access-grant-form__grantee">
+                    <legend>{% trans "Grant to" %}</legend>
+                    <label><span><input type="radio" name="grantee" value="person" checked> {% trans "A person" %}</span></label>
+                    <label><span><input type="radio" name="grantee" value="group" {% if not access_groups %}disabled{% endif %}> {% trans "A group" %}</span></label>
+                </fieldset>
+                <div class="gr-access-grant-form__row" id="gr-grant-group-row" hidden>
+                    <label for="gr-grant-group">{% trans "Group" %}</label>
+                    <select id="gr-grant-group" name="group" disabled>
+                        {% for group in access_groups %}
+                            <option value="{{ group.pk }}">{{ group.name }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="gr-access-grant-form__row" id="gr-grant-person-row">
                     <label for="gr-grant-email">{% trans "Email" %}</label>
                     <input type="email" id="gr-grant-email" name="email" required autocomplete="off">
                     <button type="button" class="button button-small button-secondary" id="gr-grant-find">

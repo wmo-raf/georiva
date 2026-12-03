@@ -1,0 +1,96 @@
+{% extends "downloads/data_access/base.html" %}
+{% load i18n wagtailadmin_tags %}
+{% comment %}
+    One access group: its people and the grants it holds. An admin adds someone
+    by exact email (or creates them as a data user in the same step), removes
+    people, renames or deletes the group; a member sees it read-only.
+{% endcomment %}
+
+{% block extra_css %}
+    {{ block.super }}
+    <style>
+        .gr-group-add { display: grid; gap: 0.75rem; max-width: 36rem; margin-bottom: 1.5rem; }
+        .gr-group-add fieldset { display: grid; gap: 0.5rem; border: 1px solid var(--w-color-border-furniture); padding: 0.75rem; }
+        .gr-group-add label { display: grid; gap: 0.25rem; }
+        .gr-group-add__row { display: flex; gap: 0.5rem; align-items: end; }
+        .gr-group-add__row input { flex: 1; }
+        .gr-group-remove { margin: 0; }
+    </style>
+{% endblock %}
+
+{% block tab_content %}
+    <div class="gr-access-actions">
+        <h2>{{ group.name }}</h2>
+        {% if can_change %}
+            <a href="{% url 'data_access_group_edit' group.pk %}" class="button button-small button-secondary">{% trans "Rename" %}</a>
+            <a href="{% url 'data_access_group_delete' group.pk %}" class="button button-small button-secondary no">{% trans "Delete" %}</a>
+        {% endif %}
+    </div>
+
+    <h3>{% trans "People" %}</h3>
+    {% if can_change %}
+        <form method="post" action="{% url 'data_access_group_member_add' group.pk %}" class="gr-group-add">
+            {% csrf_token %}
+            <div class="gr-group-add__row">
+                <label>{% trans "Add a person by their exact email" %}
+                    <input type="email" name="email" required autocomplete="off" value="{{ add_form_data.email }}">
+                </label>
+                <button type="submit" class="button button-small bicolor button--icon">
+                    {% icon name="plus" wrapped=1 %}
+                    {% trans "Add" %}
+                </button>
+            </div>
+            {% if add_error %}
+                <p class="help-block help-critical">{{ add_error }}</p>
+            {% endif %}
+            <details {% if creating %}open{% endif %}>
+                <summary>{% trans "No account yet? Create a data user and add them" %}</summary>
+                <fieldset>
+                    <p class="help-block help-info">
+                        {% trans "An account with no membership: it can sign in and download what it is granted, nothing else. There is no outgoing email: tell them their password yourself." %}
+                    </p>
+                    <label><span><input type="checkbox" name="create" value="1" {% if creating %}checked{% endif %}> {% trans "Create this person" %}</span></label>
+                    <label>{% trans "First name" %} <input type="text" name="first_name"></label>
+                    <label>{% trans "Last name" %} <input type="text" name="last_name"></label>
+                    <label>{% trans "Password" %} <input type="password" name="password1" autocomplete="new-password"></label>
+                    <label>{% trans "Password again" %} <input type="password" name="password2" autocomplete="new-password"></label>
+                </fieldset>
+            </details>
+        </form>
+    {% endif %}
+
+    <table class="listing">
+        <thead>
+            <tr>
+                <th>{% trans "Email" %}</th>
+                <th>{% trans "Name" %}</th>
+                <th>{% trans "Added" %}</th>
+                {% if can_change %}<th><span class="w-sr-only">{% trans "Actions" %}</span></th>{% endif %}
+            </tr>
+        </thead>
+        <tbody>
+            {% for membership in memberships %}
+                <tr data-user="{{ membership.user.pk }}">
+                    <td>{{ membership.user.email|default:membership.user.get_username }}</td>
+                    <td>{{ membership.user.get_full_name|default:"—" }}</td>
+                    <td>{{ membership.added_at|date:"SHORT_DATE_FORMAT" }}</td>
+                    {% if can_change %}
+                        <td>
+                            <form method="post" action="{% url 'data_access_group_member_remove' group.pk membership.user.pk %}" class="gr-group-remove">
+                                {% csrf_token %}
+                                <button type="submit" class="button button-small button-secondary no">{% trans "Remove" %}</button>
+                            </form>
+                        </td>
+                    {% endif %}
+                </tr>
+            {% empty %}
+                <tr><td colspan="{% if can_change %}4{% else %}3{% endif %}">{% trans "Nobody is in this group yet." %}</td></tr>
+            {% endfor %}
+        </tbody>
+    </table>
+
+    <h3>{% trans "Granted to this group" %}</h3>
+    {% trans "Nothing is granted to this group. Grant it access from the Datasets tab." as empty %}
+    {% url 'data_access_group' group.pk as next %}
+    {% include "downloads/data_access/_grant_table.html" with show_node=True %}
+{% endblock %}

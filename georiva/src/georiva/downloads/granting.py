@@ -16,7 +16,7 @@ from __future__ import annotations
 from django.contrib.auth import get_user_model
 from django.db import models, transaction
 
-from .models import CreatedDataUser, DownloadGrant
+from .models import AccessGroup, AccessGroupMembership, CreatedDataUser, DownloadGrant
 
 
 def find_account(email: str):
@@ -35,14 +35,16 @@ def find_account(email: str):
 def data_users(organisation):
     """The people ``organisation`` looks after without their belonging to it.
 
-    Everyone it has granted to, and everyone it created as a data user, less its
-    own members (they need no grant). Someone who belongs to *another*
-    organisation and holds this one's grant is listed: here they are a data user.
+    Everyone it has granted to, everyone in one of its Access groups, and everyone
+    it created as a data user, less its own members (they need no grant). Someone
+    who belongs to *another* organisation and holds this one's grant is listed:
+    here they are a data user.
     """
     return (
         get_user_model()
         .objects.filter(
             models.Q(download_grants__organisation=organisation)
+            | models.Q(access_group_memberships__group__organisation=organisation)
             | models.Q(created_as_data_user__organisation=organisation)
         )
         .exclude(organisation_memberships__organisation=organisation)
@@ -55,26 +57,28 @@ def may_reset_password(organisation, user) -> bool:
     """Whether ``organisation``'s admins may set ``user``'s password (ADR 0057 §4).
 
     Only a data user's, and only one this organisation answers for: it holds
-    one of its grants, or it created the account. Never anyone who belongs to
+    one of its grants, is in one of its Access groups, or it created the account. Never anyone who belongs to
     an organisation (their own admins look after them) or the instance admin.
     """
     if user.is_superuser or user.is_staff or user.organisation_memberships.exists():
         return False
     return (
         DownloadGrant.objects.filter(organisation=organisation, user=user).exists()
+        or AccessGroupMembership.objects.filter(group__organisation=organisation, user=user).exists()
         or CreatedDataUser.objects.filter(organisation=organisation, user=user).exists()
     )
 
 
 @transaction.atomic
-def grant(nodes, user, *, ends_at=None, valid_from=None, valid_until=None, created_by=None) -> list[DownloadGrant]:
-    """One grant to ``user`` on each of ``nodes``, all made or none."""
+def grant(nodes, grantee, *, ends_at=None, valid_from=None, valid_until=None, created_by=None) -> list[DownloadGrant]:
+    """One grant to ``grantee`` (a user or an Access group) on each of ``nodes``, all made or none."""
+    to = {"group": grantee} if isinstance(grantee, AccessGroup) else {"user": grantee}
     grants = []
     for node in nodes:
         field = type(node).__name__.lower()
         grants.append(
             DownloadGrant.objects.create(
-                user=user,
+                **to,
                 ends_at=ends_at,
                 valid_from=valid_from,
                 valid_until=valid_until,
@@ -83,3 +87,18 @@ def grant(nodes, user, *, ends_at=None, valid_from=None, valid_until=None, creat
             )
         )
     return grants
+
+
+def add_to_group(group: AccessGroup, user, *, added_by=None) -> bool:
+    """Put ``user`` in ``group``; ``False`` when they were in it already.
+
+    From their next request they hold everything the group is granted.
+    """
+    _, created = AccessGroupMembership.objects.get_or_create(group=group, user=user, defaults={"added_by": added_by})
+    return created
+
+
+def remove_from_group(group: AccessGroup, user) -> bool:
+    """Take ``user`` out of ``group``; from their next request its grants are not theirs."""
+    deleted, _ = AccessGroupMembership.objects.filter(group=group, user=user).delete()
+    return bool(deleted)
