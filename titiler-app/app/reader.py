@@ -35,12 +35,15 @@ from app.config import GDAL_DISABLE_READDIR_ON_OPEN  # noqa: F401
 logger = logging.getLogger(__name__)
 
 #: How storage spells *there is nothing at this address*. MinIO answers a
-#: missing object with HTTP 404; the local-filesystem backend the tests read
-#: through says ENOENT. Matched on the whole phrase and never on the bare
-#: number, which appears in perfectly ordinary asset paths — ``t_140400.tif``
-#: contains "404" and has nothing to do with one.
+#: missing object with HTTP 404, which GDAL's ``/vsis3/`` — how our own COGs are
+#: read, signed (``app.assets``) — raises as ``ObjectNotFound`` with S3's own
+#: words; the local-filesystem backend the tests read through says ENOENT.
+#: Matched on the whole phrase and never on the bare number, which appears in
+#: perfectly ordinary asset paths — ``t_140400.tif`` contains "404" and has
+#: nothing to do with one.
 _NOT_FOUND_PHRASES = (
     "HTTP response code: 404",
+    "The specified key does not exist",
     "No such file or directory",
     "does not exist in the file system",
 )
