@@ -20,7 +20,6 @@ from typing import Annotated
 
 import rasterio
 from fastapi import Body, Depends, HTTPException, Path, Request
-from fastapi.dependencies.utils import get_parameterless_sub_dependant
 from geojson_pydantic.features import Feature, FeatureCollection
 from rio_tiler.constants import WGS84_CRS
 from titiler.core.dependencies import CoordCRSParams, CoverScaleParams, DstCRSParams
@@ -126,11 +125,8 @@ class ServedTilerFactory(TilerFactory):
         super().register_routes()
         for route in self.router.routes:
             if route.name in _PICTURE_ROUTES:
-                # As the factory's own ``add_route_dependencies`` does it, but by route name
-                # rather than by a sample path; solved before the endpoint's own parameters.
-                route.dependant.dependencies.insert(
-                    0, get_parameterless_sub_dependant(depends=Depends(picture_format_only), path=route.path_format)
-                )
+                # By route name rather than by a sample path. The app's ``include_router``
+                # rebuilds each route from ``route.dependencies``, so that is the list that counts.
                 route.dependencies.append(Depends(picture_format_only))
 
     def info(self):

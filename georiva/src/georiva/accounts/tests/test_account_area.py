@@ -109,6 +109,18 @@ class GrantsListTests(AccountTestCase):
         self.assertContains(page, "2025-01-01")
         self.assertContains(page, "2025-12-31")
 
+    def test_a_grant_held_through_an_access_group_is_listed_with_the_group(self):
+        from georiva.downloads.models import AccessGroup
+
+        researchers = AccessGroup.objects.create(organisation=self.kenya, name="University researchers")
+        researchers.members.add(self.partner)
+        DownloadGrant.objects.create(group=researchers, collection=self.restricted)
+        self.sign_in(self.partner)
+
+        page = self.client.get(ACCOUNT)
+        self.assertContains(page, "licensed")
+        self.assertContains(page, "University researchers")
+
     def test_an_ended_grant_is_listed_as_ended(self):
         grant(self.partner, self.restricted, ends_at=timezone.now() - timedelta(days=1))
         self.sign_in(self.partner)

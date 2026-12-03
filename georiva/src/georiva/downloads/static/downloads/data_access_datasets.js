@@ -21,9 +21,35 @@ document.addEventListener('DOMContentLoaded', function () {
     let activeRef = null;
     let activeDetailUrl = null;
 
+    // A response's JSON body, or null when it has none: a login page after the
+    // session ended, a proxy's error page. Never throws.
+    async function readJson(response) {
+        const type = response.headers.get('Content-Type') || '';
+        if (type.indexOf('application/json') === -1) {
+            return null;
+        }
+        return response.json().catch(function () { return null; });
+    }
+
+    function failed(data) {
+        window.alert((data && data.error) || config.text.failed);
+    }
+
+    // GET a JSON answer; on any failure say so and answer null.
     async function getJson(url) {
-        const response = await fetch(url, {headers: {Accept: 'application/json'}});
-        return response.json();
+        let response;
+        try {
+            response = await fetch(url, {headers: {Accept: 'application/json'}});
+        } catch (error) {
+            failed(null);
+            return null;
+        }
+        const data = await readJson(response);
+        if (!response.ok || !data) {
+            failed(data);
+            return null;
+        }
+        return data;
     }
 
     function nodeRow(node) {
@@ -102,6 +128,9 @@ document.addEventListener('DOMContentLoaded', function () {
             async function setExpanded(open) {
                 if (!loaded) {
                     const data = await getJson(node.children_url);
+                    if (!data) {
+                        return;
+                    }
                     data.nodes.forEach(function (child) {
                         children.appendChild(nodeRow(child));
                     });
@@ -131,6 +160,9 @@ document.addEventListener('DOMContentLoaded', function () {
             params.set('restricted', '1');
         }
         const data = await getJson(config.nodesUrl + (params.toString() ? '?' + params : ''));
+        if (!data) {
+            return;
+        }
         tree.replaceChildren();
         data.nodes.forEach(function (node) {
             tree.appendChild(nodeRow(node));
@@ -148,6 +180,10 @@ document.addEventListener('DOMContentLoaded', function () {
             row.classList.add('gr-access-node--selected');
         });
         const response = await fetch(url);
+        if (!response.ok) {
+            failed(null);
+            return;
+        }
         detail.innerHTML = await response.text();
     }
 
@@ -169,16 +205,31 @@ document.addEventListener('DOMContentLoaded', function () {
         return new Promise(function (resolve) {
             const yes = document.getElementById('gr-access-confirm-yes');
             const no = document.getElementById('gr-access-confirm-no');
+            let settled = false;
+            // Settles once, however the dialog ends: Yes, No, Escape (`cancel`)
+            // or any other close. Only Yes is a confirmation, so a dismissed
+            // change is never re-sent by a later answer.
             function done(answer) {
+                if (settled) {
+                    return;
+                }
+                settled = true;
                 yes.removeEventListener('click', onYes);
                 no.removeEventListener('click', onNo);
-                dialog.close();
+                dialog.removeEventListener('cancel', onDismiss);
+                dialog.removeEventListener('close', onDismiss);
+                if (dialog.open) {
+                    dialog.close();
+                }
                 resolve(answer);
             }
             function onYes() { done(true); }
             function onNo() { done(false); }
+            function onDismiss() { done(false); }
             yes.addEventListener('click', onYes);
             no.addEventListener('click', onNo);
+            dialog.addEventListener('cancel', onDismiss);
+            dialog.addEventListener('close', onDismiss);
             dialog.showModal();
         });
     }
@@ -197,15 +248,15 @@ document.addEventListener('DOMContentLoaded', function () {
             headers: {'X-CSRFToken': config.csrfToken, Accept: 'application/json'},
             body: body,
         });
-        const data = await response.json();
-        if (response.status === 409 && data.confirm) {
+        const data = await readJson(response);
+        if (response.status === 409 && data && data.confirm) {
             if (await confirmRestrict(data.confirm)) {
                 return setAccess(refs, setting, true);
             }
             return false;
         }
-        if (!response.ok) {
-            window.alert(data.error || config.text.failed);
+        if (!response.ok || !data) {
+            failed(data);
             return false;
         }
         await loadTree();
@@ -297,6 +348,9 @@ document.addEventListener('DOMContentLoaded', function () {
             return;
         }
         const data = await getJson(config.findUserUrl + '?' + new URLSearchParams({email: email}));
+        if (!data) {
+            return;
+        }
         found.textContent = data.found
             ? config.text.found.replace('%(email)s', data.email)
             : config.text.notFound;
@@ -316,15 +370,15 @@ document.addEventListener('DOMContentLoaded', function () {
             headers: {'X-CSRFToken': config.csrfToken, Accept: 'application/json'},
             body: body,
         });
-        const data = await response.json();
+        const data = await readJson(response);
         const error = document.getElementById('gr-grant-error');
-        if (!response.ok) {
-            if (data.no_account) {
+        if (!response.ok || !data) {
+            if (data && data.no_account) {
                 document.getElementById('gr-grant-found').textContent = config.text.notFound;
                 document.getElementById('gr-grant-found').hidden = false;
                 setCreating(true);
             }
-            error.textContent = data.error || config.text.failed;
+            error.textContent = (data && data.error) || config.text.failed;
             error.hidden = false;
             return;
         }
@@ -379,9 +433,9 @@ document.addEventListener('DOMContentLoaded', function () {
             method: 'POST',
             headers: {'X-CSRFToken': config.csrfToken, Accept: 'application/json'},
         });
-        if (!response.ok) {
-            const data = await response.json().catch(function () { return {}; });
-            window.alert(data.error || config.text.failed);
+        const data = await readJson(response);
+        if (!response.ok || !data) {
+            failed(data);
             return;
         }
         await refreshDetail();

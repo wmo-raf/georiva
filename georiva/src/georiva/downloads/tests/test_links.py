@@ -11,7 +11,7 @@ from django.urls import reverse
 from georiva.core.models import Asset
 from georiva.downloads.access import download_gate_path
 
-from .test_gate import RESTRICTED, GateTestCase, build_asset
+from .test_gate import OPEN, RESTRICTED, GateTestCase, build_asset
 
 AUTH_EXTENSION = "https://stac-extensions.github.io/authentication/v1.1.0/schema.json"
 
@@ -52,6 +52,14 @@ class StacLinksTests(GateTestCase):
         self.assertNotIn("auth:refs", stac_asset)
         self.assertNotIn("auth:schemes", body["properties"])
         self.assertNotIn(AUTH_EXTENSION, body["stac_extensions"])
+
+    def test_an_open_variable_in_a_restricted_collection_is_linked_through_the_gate(self):
+        # Its key is under the collection's denied prefix, so a direct URL would be dead.
+        teaser = build_asset(self.restricted, "teaser", access=OPEN)
+
+        body = self.stac_item(teaser)
+
+        self.assertEqual(body["assets"]["teaser_cog"]["href"], f"http://kenya.georiva.test{download_gate_path(teaser)}")
 
     def test_a_remote_asset_under_a_restricted_collection_keeps_its_upstream_href(self):
         remote = build_asset(self.restricted, "upstream")
@@ -96,6 +104,14 @@ class DatasetPageLinksTests(GateTestCase):
 
         self.assertIn(f"url = &quot;{gate}&quot;", section)
         self.assertIn("Authorization", section)
+
+    def test_an_open_variable_in_a_restricted_collection_links_to_the_gate(self):
+        teaser = build_asset(self.restricted, "teaser", access=OPEN)
+
+        section = self.downloads_section(teaser)
+
+        self.assertIn(f'href="http://kenya.georiva.test{download_gate_path(teaser)}"', section)
+        self.assertNotIn("/storage/georiva-assets/", section)
 
     def test_an_open_row_has_no_lock(self):
         section = self.downloads_section(self.open_asset)

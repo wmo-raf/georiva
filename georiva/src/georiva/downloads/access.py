@@ -7,7 +7,8 @@ The one module that answers, for the rest of GeoRiva:
   collection → variable and the most specific setting wins in either direction.
   A derived variable takes its setting from where it sits, never from its
   inputs: the chain is the containment tree and nothing else.
-- :func:`is_restricted`: whether an asset's files go only through the gate.
+- :func:`is_restricted`: whether an asset's files go only through the gate,
+  by :func:`is_gated`, the rule the assets bucket policy denies by too.
 - :func:`may_download`: whether a user may take an asset's file.
 - :func:`asset_public_url` and :func:`download_gate_path`: the address a
   consumer is given for an asset's file, the gate's when it is restricted.
@@ -30,6 +31,8 @@ from django.urls import reverse
 from georiva.core.models import Catalog, Collection, DownloadAccess, Variable
 from georiva.organisations.access import resolve_org_role
 
+from .nodes import lineage
+
 
 @dataclass(frozen=True)
 class EffectiveDownloadAccess:
@@ -49,15 +52,10 @@ class EffectiveDownloadAccess:
 
 def effective_download_access(node: Catalog | Collection | Variable) -> EffectiveDownloadAccess:
     """``node``'s effective Download access, with the node it comes from."""
-    if node.download_access:
-        return EffectiveDownloadAccess(DownloadAccess(node.download_access), node)
-    if isinstance(node, Variable):
-        return effective_download_access(node.collection)
-    if isinstance(node, Collection):
-        return effective_download_access(node.catalog)
-    if isinstance(node, Catalog):
-        return EffectiveDownloadAccess(DownloadAccess.OPEN, None)
-    raise TypeError(f"Download access is set on a catalog, collection or variable, not {type(node).__name__}")
+    for source in reversed(lineage(node)):
+        if source.download_access:
+            return EffectiveDownloadAccess(DownloadAccess(source.download_access), source)
+    return EffectiveDownloadAccess(DownloadAccess.OPEN, None)
 
 
 def is_restricted(asset) -> bool:
@@ -69,7 +67,30 @@ def is_restricted(asset) -> bool:
     """
     if asset.location.is_remote:
         return False
-    return effective_download_access(asset.variable).is_restricted
+    return is_gated(asset.variable)
+
+
+def is_gated(variable, parts=None) -> bool:
+    """Whether ``variable``'s files are reached only through the Download gate.
+
+    The one rule the links and the assets bucket policy share, so a link never
+    points at a key the policy denies (ADR 0057 §5, §6). A variable is gated
+    when:
+
+    - its collection is effectively Restricted: the whole collection's prefix is
+      denied, so even an Open variable under it (a teaser) links through the
+      gate, which then lets anyone who can see it through;
+    - it is effectively Restricted itself;
+    - it is a vector and either of its u and v is effectively Restricted: its
+      file is computed from them, so it fails closed (ADR 0057 §1).
+
+    ``parts`` stands in for :func:`vector_parts` when the caller already holds
+    them (the bucket policy, measuring unsaved state).
+    """
+    if effective_download_access(variable.collection).is_restricted:
+        return True
+    parts = vector_parts(variable) if parts is None else parts
+    return any(effective_download_access(node).is_restricted for node in (variable, *parts))
 
 
 def owning_organisation(asset):

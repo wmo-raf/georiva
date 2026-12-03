@@ -346,3 +346,52 @@ class SettingDownloadAccessTests(DataAccessTestCase):
         self.set_access([self.licensed], "open")
 
         self.assertEqual(saved, [(self.licensed, frozenset({"download_access"}))])
+
+
+class AChangeThePolicyCannotHoldTests(SettingDownloadAccessTests):
+    """The assets bucket policy has room for what is restricted now and no more (ADR 0057 §6)."""
+
+    def setUp(self):
+        super().setUp()
+        from georiva.downloads.bucket_policy import policy_document
+
+        ceiling = override_settings(GEORIVA_ASSETS_POLICY_MAX_BYTES=len(policy_document(["kenya/models/licensed/"])))
+        ceiling.enable()
+        self.addCleanup(ceiling.disable)
+
+    # Inherited tests that grow the policy cannot pass under this ceiling.
+    test_restricting_asks_for_confirmation_and_changes_nothing = None
+    test_a_confirmed_restriction_is_saved = None
+    test_restricting_several_nodes_confirms_each_ones_files = None
+    test_inheriting_into_a_restriction_also_needs_confirmation = None
+
+    def assertRefusedAsTooLarge(self, response):
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("Restrict whole collections", response.json()["error"])
+
+    def test_a_confirmed_change_past_the_ceiling_is_a_400_naming_why(self):
+        self.login(self.admin)
+
+        response = self.set_access([self.temperature], "restricted", confirmed=True)
+
+        self.assertRefusedAsTooLarge(response)
+        self.assertIsNone(self.reload(self.temperature))
+
+    def test_it_is_refused_before_asking_for_confirmation(self):
+        self.login(self.admin)
+
+        self.assertRefusedAsTooLarge(self.set_access([self.temperature], "restricted"))
+
+    def test_several_nodes_that_fit_one_by_one_but_not_together_are_refused_whole(self):
+        from georiva.downloads.bucket_policy import policy_document
+
+        self.login(self.admin)
+        one_more = len(policy_document(["kenya/models/licensed/", "kenya/models/open-data/temperature/"]))
+
+        with override_settings(GEORIVA_ASSETS_POLICY_MAX_BYTES=one_more):
+            response = self.set_access(
+                [self.temperature, self.open_data.variables.get(slug="humidity")], "restricted", confirmed=True
+            )
+
+        self.assertRefusedAsTooLarge(response)
+        self.assertIsNone(self.reload(self.temperature))

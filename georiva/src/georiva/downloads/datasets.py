@@ -14,6 +14,7 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass, field
 
+from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.db.models import Count
 from django.urls import reverse
@@ -25,7 +26,9 @@ from georiva.core.storage.asset_location import remote_q
 from georiva.organisations.ownership import scope_rows
 
 from .access import effective_download_access
+from .bucket_policy import refuse_unless_they_fit
 from .models import DownloadGrant
+from .nodes import lineage
 
 CATALOG, COLLECTION, VARIABLE = "catalog", "collection", "variable"
 KINDS = {Catalog: CATALOG, Collection: COLLECTION, Variable: VARIABLE}
@@ -155,11 +158,7 @@ class DatasetTree:
         return found
 
     def ancestors(self, node) -> list:
-        if isinstance(node, Variable):
-            return [node.collection.catalog, node.collection]
-        if isinstance(node, Collection):
-            return [node.catalog]
-        return []
+        return lineage(node)[:-1]
 
     def search(self, query: str = "", *, restricted_only: bool = False) -> list:
         """Nodes at any level whose name holds ``query``, optionally only the restricted ones."""
@@ -190,7 +189,9 @@ class DatasetTree:
         """``setting`` tried on the nodes named ``refs``, in memory only.
 
         Raises ``LookupError`` for a ref this organisation has no node for, and
-        :class:`InvalidChange` for a setting a node cannot take.
+        :class:`InvalidChange` for a setting a node cannot take, or for a change
+        the assets bucket policy could not hold (ADR 0057 §6), measured for all
+        the nodes together.
         """
         if setting not in CHOICES:
             raise InvalidChange(f"{setting!r} is not a Download access setting.")
@@ -211,6 +212,12 @@ class DatasetTree:
         previous = {ref_of(node): node.download_access for node in nodes}
         for node in nodes:
             node.download_access = value
+        try:
+            refuse_unless_they_fit(nodes)
+        except ValidationError as refused:
+            for node in nodes:
+                node.download_access = previous[ref_of(node)]
+            raise InvalidChange(" ".join(refused.messages)) from None
         newly_restricted = [n for n in affected if effective_download_access(n).is_restricted and not before[ref_of(n)]]
         return AccessChange(
             tree=self, nodes=nodes, setting=setting, previous=previous, newly_restricted=newly_restricted
