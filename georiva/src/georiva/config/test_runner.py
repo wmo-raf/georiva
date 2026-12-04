@@ -16,6 +16,7 @@ It also swaps in a fast password hasher, builds the test-only tables (see
 database (see ``use_redis_database``).
 """
 
+import importlib.util
 import multiprocessing
 import os
 import shutil
@@ -175,6 +176,18 @@ def _init_worker(counter, *args, **kwargs):
     use_redis_database(worker_redis_url(settings.REDIS_URL, django_runner._worker_id))
 
 
+def _suite_present(package):
+    """Whether a core test package can be imported in this run.
+
+    The published image leaves every ``tests`` folder out (``.dockerignore``),
+    and a plugin's CI runs the plugin's own suite inside that image with this
+    runner. The test-only tables below belong to core's suites; where those
+    suites are absent, nothing in the run declares the models, so there is
+    nothing to build them for.
+    """
+    return importlib.util.find_spec(package) is not None
+
+
 class GeoRivaParallelTestSuite(ParallelTestSuite):
     """Workers started from a fresh interpreter (forkserver), never forked from the runner.
 
@@ -216,7 +229,9 @@ class GeoRivaTestRunner(DiscoverRunner):
         the whole run: *every* ``DataFeed`` or organisation deletion has its
         cascade collector walk their tables, including in suites that sort before
         the tests that declare them. Their tables are built here, at database
-        setup, which decouples their lifetime from test ordering.
+        setup, which decouples their lifetime from test ordering — and only
+        where those suites are present: a plugin's run in the published image
+        has neither (``_suite_present``).
 
         Django would take the parallel clones inside its own setup, before those
         tables exist, so the database is built as for a serial run and cloned
@@ -260,11 +275,15 @@ class GeoRivaTestRunner(DiscoverRunner):
 
     def _create_plugin_event_table(self):
         """The plugin-shaped event type the events suite declares (events/tests/plugin_event.py)."""
+        if not _suite_present("georiva.events.tests"):
+            return
         from georiva.events.tests.plugin_event import create_table
 
         create_table()
 
     def _create_stub_feed_table(self):
+        if not _suite_present("georiva.sources.tests"):
+            return
         from georiva.sources.tests.test_health_states import StubPluginFeed
 
         if StubPluginFeed._meta.db_table in connection.introspection.table_names():
