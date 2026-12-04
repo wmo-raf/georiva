@@ -92,6 +92,27 @@
         --bulma-scheme-h: 222;
         --bulma-scheme-s: 40%;
     }
+
+    /* Bulma keeps its `is-light` variants at 90% lightness in its dark scheme
+       too, so a flash message or a Revoke button is a bright block on the
+       navy page. Flip them to a dark tint with light text: hue and
+       saturation still come from the colour class (`is-danger`, …). The
+       repeated `.is-light` outranks Bulma's `.notification.is-danger.is-light`
+       (0,3,0) whatever the colour. */
+    .notification.is-light.is-light.is-light {
+        --bulma-notification-background-l: 13%;
+        --bulma-notification-color-l: 82%;
+    }
+
+    .button.is-light.is-light.is-light {
+        --bulma-button-background-l: 13%;
+        --bulma-button-color-l: 82%;
+    }
+
+    .tag.is-light.is-light.is-light {
+        --bulma-tag-background-l: 13%;
+        --bulma-tag-color-l: 82%;
+    }
 }
 
 /* A light island: the overlays on a light basemap stay light in both

@@ -166,6 +166,8 @@ in the `@media (prefers-color-scheme: dark)` block of `georiva.css`. So:
 - **On an always-dark surface** (navbar, hero, footer) use the `--gr-dark*` / `--gr-dark-text-*` tokens, never
   `--gr-light` for white text — it turns dark under the dark scheme.
 - **Light islands** (the overlays on a light basemap, `.gr-map-canvas--light > *`) re-declare the light values.
+- **Bulma follows the scheme on its own**, tinted to the same navy. Its `is-light` notifications, buttons and tags
+  are flipped to a dark tint under dark in `georiva.css`; use them as usual.
 - **Enforced** by `core/tests/test_public_theme_tokens.py`: each switching token has a dark value, and the island
   matches `:root`.
 - **Done means checked in both schemes**: run headless Chrome with `--blink-settings=preferredColorScheme=0`
