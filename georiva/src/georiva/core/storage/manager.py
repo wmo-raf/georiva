@@ -164,13 +164,18 @@ class Bucket:
         object to a temporary file on first read. GDAL is handed an fsspec
         filesystem instead, which serves each block it asks for as one ranged
         request (a seek and read on a local file).
+
+        GDAL is told not to list the object's folder for sidecar files: a COG has none,
+        each listing is an S3 LIST, and a listing a long-lived worker kept hid every
+        object written into that folder after it (the next forecast step).
         """
         import fsspec
         import rasterio
 
-        if self.is_local:
-            return rasterio.open(self.storage.path(path), opener=fsspec.filesystem("file"))
-        return rasterio.open(f"{self.bucket_name}/{path}", opener=storage.get_zarr_fs())
+        with rasterio.Env(GDAL_DISABLE_READDIR_ON_OPEN="EMPTY_DIR"):
+            if self.is_local:
+                return rasterio.open(self.storage.path(path), opener=fsspec.filesystem("file"))
+            return rasterio.open(f"{self.bucket_name}/{path}", opener=storage.get_zarr_fs())
 
     def delete(self, path: str) -> bool:
         """Delete a file. Returns True if it existed."""
@@ -627,6 +632,10 @@ class StorageManager:
 
         ZarrWriter uses this to build a zarr.storage.FsspecStore that
         bypasses Django's storage layer (required for zarr v3 chunked writes).
+
+        It keeps no folder listings: fsspec hands every caller in a process the same
+        instance, and a kept listing never expires, so an object written after a
+        folder was listed would stay "missing" until the worker restarts.
         """
         if settings.GEORIVA_STORAGE_BACKEND == "local":
             import fsspec
@@ -640,6 +649,7 @@ class StorageManager:
             endpoint_url=settings.AWS_S3_ENDPOINT_URL,
             use_ssl=getattr(settings, "MINIO_PUBLIC_ENDPOINT_USE_SSL", False),
             client_kwargs={"endpoint_url": settings.AWS_S3_ENDPOINT_URL},
+            use_listings_cache=False,
         )
 
     def bucket(self, bucket_type: str) -> Bucket:
