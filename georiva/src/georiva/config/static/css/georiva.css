@@ -59,6 +59,74 @@
     /* Motion */
     --gr-ease: cubic-bezier(0.4, 0, 0.2, 1);
     --gr-dur: 180ms;
+
+    /* Native controls and scrollbars follow the same scheme as the tokens. */
+    color-scheme: light dark;
+}
+
+/* ==========================================================================
+   Dark scheme (#890)
+   The site follows the visitor's system theme. Bulma follows it on its own,
+   so the content tokens must switch with it, or half the page goes dark.
+   Only the "light surface" and "text on light" tokens change: the dark
+   surfaces (navbar, hero, footer) are dark in both schemes already.
+   Every token in this block must also be in :root above, and the other way
+   round for these two groups (core/tests/test_public_theme_tokens.py).
+   ========================================================================== */
+@media (prefers-color-scheme: dark) {
+    :root {
+        /* Light surfaces — content sections */
+        --gr-light: #0f172a;
+        --gr-light-1: #131d33;
+        --gr-light-2: #1a2540;
+        --gr-light-border: #243049;
+        --gr-light-border-2: #314060;
+
+        /* Text on light */
+        --gr-text-1: #edf2fa;
+        --gr-text-2: #a7b4cf;
+        --gr-text-3: #6f7f9f;
+
+        /* Bulma's dark scheme, tinted to the same navy as the tokens, so
+           its inputs, tables and boxes sit on the page rather than beside it. */
+        --bulma-scheme-h: 222;
+        --bulma-scheme-s: 40%;
+    }
+
+    /* Bulma keeps its `is-light` variants at 90% lightness in its dark scheme
+       too, so a flash message or a Revoke button is a bright block on the
+       navy page. Flip them to a dark tint with light text: hue and
+       saturation still come from the colour class (`is-danger`, …). The
+       repeated `.is-light` outranks Bulma's `.notification.is-danger.is-light`
+       (0,3,0) whatever the colour. */
+    .notification.is-light.is-light.is-light {
+        --bulma-notification-background-l: 13%;
+        --bulma-notification-color-l: 82%;
+    }
+
+    .button.is-light.is-light.is-light {
+        --bulma-button-background-l: 13%;
+        --bulma-button-color-l: 82%;
+    }
+
+    .tag.is-light.is-light.is-light {
+        --bulma-tag-background-l: 13%;
+        --bulma-tag-color-l: 82%;
+    }
+}
+
+/* A light island: the overlays on a light basemap stay light in both
+   schemes. The canvas's children, not the canvas, whose frame belongs to the
+   page. It puts the :root light values back. */
+.gr-map-canvas--light > * {
+    --gr-light: #ffffff;
+    --gr-light-1: #f7f9fc;
+    --gr-light-2: #eef2f7;
+    --gr-light-border: #e2e8f0;
+    --gr-light-border-2: #cbd5e1;
+    --gr-text-1: #0f172a;
+    --gr-text-2: #475569;
+    --gr-text-3: #94a3b8;
 }
 
 /* ==========================================================================

@@ -17,7 +17,7 @@
 }
 
 /* Brand column */
-.gr-footer-name {
+.gr-footer-brand-name {
     font-family: var(--gr-font-display);
     font-size: 1rem;
     font-weight: 700;

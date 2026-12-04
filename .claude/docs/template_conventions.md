@@ -154,6 +154,25 @@ Key `--gr-*` tokens for public templates (full list in `georiva.css`):
 - Text on light: `--gr-text-1`, `--gr-text-2`, `--gr-text-3`
 - Light surfaces: `--gr-light`, `--gr-light-1`, `--gr-light-2`
 
+### Public site: light and dark
+
+The public site follows the visitor's system theme (`prefers-color-scheme`), as Bulma does (#890). The "light
+surface" and "text on light" tokens are *roles*, not colours: under dark they hold dark surfaces and light text, set
+in the `@media (prefers-color-scheme: dark)` block of `georiva.css`. So:
+
+- **Content colour comes from `--gr-light*` / `--gr-text-*`**, never a fixed `#fff` or a dark hex, or the page
+  half-switches. A region that must stay white in both schemes keeps its fixed colour with a one-line comment saying
+  why. A chart drawn in JS reads the tokens with `getComputedStyle` (see `_chartColours` in `item-detail.js`).
+- **On an always-dark surface** (navbar, hero, footer) use the `--gr-dark*` / `--gr-dark-text-*` tokens, never
+  `--gr-light` for white text — it turns dark under the dark scheme.
+- **Light islands** (the overlays on a light basemap, `.gr-map-canvas--light > *`) re-declare the light values.
+- **Bulma follows the scheme on its own**, tinted to the same navy. Its `is-light` notifications, buttons and tags
+  are flipped to a dark tint under dark in `georiva.css`; use them as usual.
+- **Enforced** by `core/tests/test_public_theme_tokens.py`: each switching token has a dark value, and the island
+  matches `:root`.
+- **Done means checked in both schemes**: run headless Chrome with `--blink-settings=preferredColorScheme=0`
+  (dark) and `=1` (light).
+
 `visualization/templates/visualization/item_preview.html` defines its own `--geo-*` variables
 locally on top of the generic base — leave them as-is.
 
@@ -178,6 +197,6 @@ never from fixed values.
   `color-mix(in srgb, var(--w-color-text-label) 6%, var(--w-color-surface-header))`.
 - **Allowed exceptions**, each with a one-line comment saying why: colours that are data (palettes, legends, chart
   series), overlays that sit on a map and are dark by design, and elements inside the always-dark sidebar.
-- **The public site is out of scope.** It uses the separate `--gr-*` system and has no theme switch.
+- **The public site is out of scope here.** It uses the separate `--gr-*` system; see *Public site: light and dark*.
 - **Done means checked in both themes.** In dev, swap the `<html>` class `w-theme-system` for `w-theme-dark` in the
   console, and include both in PR evidence for a UI change.

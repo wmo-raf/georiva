@@ -245,7 +245,7 @@
 .gr-timeseries-chart {
     height: 300px;
     width: 100%;
-    background: #fff;
+    background: var(--gr-light);
     border: 1px solid var(--gr-light-border);
     border-radius: var(--gr-radius-lg);
 }
@@ -449,7 +449,7 @@
 .gr-open-data-card {
     border: 1px solid var(--gr-light-border);
     border-radius: var(--gr-radius-lg);
-    background: #fff;
+    background: var(--gr-light);
     overflow: hidden;
 }
 
@@ -506,7 +506,7 @@
     padding: 0.5rem 0.6rem 0.5rem 0.75rem;
     border: 1px solid var(--gr-light-border);
     border-radius: var(--gr-radius);
-    background: #fff;
+    background: var(--gr-light);
 }
 
 .gr-open-data-field code {
@@ -539,7 +539,7 @@
     padding: 0.25rem 0.7rem;
     border: 1px solid var(--gr-light-border);
     border-radius: 999px;
-    background: #fff;
+    background: var(--gr-light);
 }
 
 .gr-open-data-slice dt {

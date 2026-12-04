@@ -59,7 +59,7 @@
     border-radius: var(--gr-radius-lg);
     border-collapse: separate;
     border-spacing: 0;
-    background: #fff;
+    background: var(--gr-light);
     overflow: hidden;
     font-size: 0.85rem;
 }

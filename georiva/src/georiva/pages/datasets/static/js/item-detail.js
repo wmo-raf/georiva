@@ -818,12 +818,36 @@ class ItemDetailMap {
         }
     }
 
+    // The chart's neutrals come from the page's --gr-* tokens, so it follows the
+    // visitor's light or dark scheme like the rest of the page (#890).
+    _chartColours() {
+        const css = getComputedStyle(document.documentElement);
+        const token = name => css.getPropertyValue(name).trim();
+        return {
+            surface: token('--gr-light'),
+            text: token('--gr-text-1'),
+            label: token('--gr-text-2'),
+            muted: token('--gr-text-3'),
+            axis: token('--gr-light-border-2'),
+            grid: token('--gr-light-border'),
+        };
+    }
+
     _renderTimeseriesChart(responseData) {
         const chartEl = document.getElementById('grTsChart');
 
         if (!this.tsChart) {
             this.tsChart = echarts.init(chartEl);
         }
+        if (!this._schemeQuery) {
+            // Redraw an open chart when the visitor's scheme changes under it.
+            this._schemeQuery = window.matchMedia('(prefers-color-scheme: dark)');
+            this._schemeQuery.addEventListener('change', () => {
+                if (this.tsChart && this._tsData) this._renderTimeseriesChart(this._tsData);
+            });
+        }
+        this._tsData = responseData;
+        const c = this._chartColours();
 
         const units = responseData.units || '';
         const seriesData = (responseData.data || []).map(d => [d.time, d.value]);
@@ -834,6 +858,9 @@ class ItemDetailMap {
             grid: {left: '72px', right: '24px', top: '36px', bottom: '48px'},
             tooltip: {
                 trigger: 'axis',
+                backgroundColor: c.surface,
+                borderColor: c.axis,
+                textStyle: {color: c.text},
                 formatter: params => {
                     const p = params[0];
                     if (!p) return '';
@@ -847,8 +874,11 @@ class ItemDetailMap {
             },
             xAxis: {
                 type: 'time',
+                axisLine: {lineStyle: {color: c.axis}},
+                axisTick: {lineStyle: {color: c.axis}},
                 axisLabel: {
                     fontSize: 11,
+                    color: c.label,
                     formatter: value => {
                         const d = new Date(value);
                         return `${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
@@ -860,8 +890,9 @@ class ItemDetailMap {
                 name: units,
                 nameLocation: 'end',
                 nameGap: 8,
-                nameTextStyle: {fontSize: 11, color: '#94a3b8'},
-                axisLabel: {fontSize: 11},
+                nameTextStyle: {fontSize: 11, color: c.muted},
+                axisLabel: {fontSize: 11, color: c.label},
+                splitLine: {lineStyle: {color: c.grid}},
             },
             series: [{
                 type: 'line',
@@ -893,6 +924,7 @@ class ItemDetailMap {
             this.tsChart.dispose();
             this.tsChart = null;
         }
+        this._tsData = null;
         if (this.currentPopup) {
             this.currentPopup.remove();
             this.currentPopup = null;

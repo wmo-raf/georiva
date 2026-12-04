@@ -21,7 +21,8 @@ Shadows (``box-shadow``) are not scanned: a shadow is black in either theme.
 Scanned: admin templates, the apps' own stylesheets and the Vue sources of the
 admin dashboard. Not scanned: the public site (``pages/``,
 ``config/templates/georiva/``, ``config/static/css/``, the datetime selector
-the dataset pages use) — a separate design system with no theme switch —
+the dataset pages use) — a separate design system, whose ``--gr-*`` tokens
+follow the visitor's system theme instead (``test_public_theme_tokens``) —
 vendored and built files, and collectstatic's output.
 """
 
