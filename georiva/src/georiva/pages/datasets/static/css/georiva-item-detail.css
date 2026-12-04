@@ -245,8 +245,7 @@
 .gr-timeseries-chart {
     height: 300px;
     width: 100%;
-    /* White in both schemes: ECharts draws its axes for a light ground. */
-    background: #fff;
+    background: var(--gr-light);
     border: 1px solid var(--gr-light-border);
     border-radius: var(--gr-radius-lg);
 }

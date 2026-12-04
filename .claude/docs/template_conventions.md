@@ -161,8 +161,8 @@ surface" and "text on light" tokens are *roles*, not colours: under dark they ho
 in the `@media (prefers-color-scheme: dark)` block of `georiva.css`. So:
 
 - **Content colour comes from `--gr-light*` / `--gr-text-*`**, never a fixed `#fff` or a dark hex, or the page
-  half-switches. A region that must stay white in both schemes (the ECharts timeseries ground) keeps its fixed colour
-  with a one-line comment saying why.
+  half-switches. A region that must stay white in both schemes keeps its fixed colour with a one-line comment saying
+  why. A chart drawn in JS reads the tokens with `getComputedStyle` (see `_chartColours` in `item-detail.js`).
 - **On an always-dark surface** (navbar, hero, footer) use the `--gr-dark*` / `--gr-dark-text-*` tokens, never
   `--gr-light` for white text — it turns dark under the dark scheme.
 - **Light islands** (the overlays on a light basemap, `.gr-map-canvas--light > *`) re-declare the light values.
