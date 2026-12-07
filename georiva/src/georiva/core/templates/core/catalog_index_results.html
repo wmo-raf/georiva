@@ -30,8 +30,11 @@
                                     {% trans "Add Collection" %}
                                 </a>
                             {% endif %}
-                            {% if panel.edit_url or panel.delete_url %}
+                            {% if panel.settings_url or panel.edit_url or panel.delete_url %}
                                 {% dropdown toggle_icon="dots-horizontal" toggle_aria_label=_("More catalog options") %}
+                                    {% if panel.settings_url %}
+                                        <a href="{{ panel.settings_url }}">{% icon name="cog" %}{% trans "Settings" %}</a>
+                                    {% endif %}
                                     {% if panel.edit_url %}
                                         <a href="{{ panel.edit_url }}">{% icon name="edit" %}{% trans "Edit catalog" %}</a>
                                     {% endif %}

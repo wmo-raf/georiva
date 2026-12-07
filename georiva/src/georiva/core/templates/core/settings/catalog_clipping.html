@@ -1,0 +1,15 @@
+{% extends "core/settings/tab.html" %}
+{% load i18n %}
+
+{% block tab_explain %}
+    <dl class="gr-settings-tab__explain">
+        <dt>{% trans "No clipping" %}</dt>
+        <dd>{% trans "Data is stored as it arrives, over its whole extent. The boundary is not used." %}</dd>
+        <dt>{% trans "Bounding box only" %}</dt>
+        <dd>{% trans "Data is cut to the rectangle around the boundary. Everything inside the rectangle is kept, including what lies outside the boundary's outline." %}</dd>
+        <dt>{% trans "Precise geometry mask" %}</dt>
+        <dd>{% trans "Data is cut to the rectangle, and everything outside the boundary's outline is blanked in the stored data. Maps, downloads and analysis all see only what is inside the boundary." %}</dd>
+        <dt>{% trans "Bounding box, masked on the map only" %}</dt>
+        <dd>{% trans "The whole rectangle is stored, and only the map is cut to the boundary's outline. Downloads and analysis still get the complete rectangle." %}</dd>
+    </dl>
+{% endblock %}
