@@ -1,4 +1,4 @@
-"""The Data access page: where an organisation decides who takes its files (ADR 0057 §9).
+"""The Download access page: where an organisation decides who takes its files (ADR 0057 §9).
 
 One page, several tabs, each its own URL under ``data-access/``. :data:`TABS`
 names them in order; a later tab (Data users, Groups, All grants, Download log)
@@ -94,10 +94,10 @@ def tab_context(request, active: str, label: str) -> dict:
     return {
         "breadcrumbs_items": [
             {"url": reverse("wagtailadmin_home"), "label": _("Home")},
-            {"url": reverse("data_access"), "label": _("Data access")},
+            {"url": reverse("data_access"), "label": _("Download access")},
             {"url": None, "label": label},
         ],
-        "header_title": _("Data access — %s") % label,
+        "header_title": _("Download access — %s") % label,
         "header_icon": "lock",
         "organisation": organisation,
         "tabs": [{"label": tab.label, "url": reverse(tab.url_name), "active": tab.key == active} for tab in TABS],
@@ -443,7 +443,7 @@ def _invalid(problem):
     return JsonResponse({"error": " ".join(problems), "errors": problem.errors}, status=400)
 
 
-#: Rows per page on every Data access list that grows without bound.
+#: Rows per page on every Download access list that grows without bound.
 PAGE_SIZE = 50
 
 

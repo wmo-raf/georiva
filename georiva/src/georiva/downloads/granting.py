@@ -1,6 +1,6 @@
 """Granting access and looking after Data users (ADR 0057 §2, §4).
 
-What the Data access page does when an org admin grants, revokes, finds or
+What the Download access page does when an org admin grants, revokes, finds or
 creates a person, or resets a Data user's password. The views decide who may;
 this module decides what happens, so another surface (a shell, a later API)
 does the same.

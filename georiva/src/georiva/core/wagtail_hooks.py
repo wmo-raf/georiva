@@ -77,10 +77,12 @@ def urlconf_georivacore():
 
 
 # The "Data" menu group holds every data surface: creation (Add Data) first,
-# then Catalogs, then the acquisition surfaces. Catalogs is the Catalog
-# viewset's own menu item, so who sees it is still decided by the viewset's
-# permission policy. Derived products are reached from each pull feed's
-# dashboard, not from a menu item.
+# then Catalogs, then the acquisition surfaces, then Download access — who may
+# take the files. Catalogs is the Catalog viewset's own menu item, so who sees
+# it is still decided by the viewset's permission policy. Download access is
+# shown to every member, who see it read-only unless an org admin (ADR 0057 §9).
+# Derived products are reached from each pull feed's dashboard, not from a menu
+# item.
 @hooks.register("register_admin_menu_item")
 def register_data_menu():
     return SubmenuMenuItem(
@@ -91,6 +93,7 @@ def register_data_menu():
                 catalog_viewset.get_menu_item(order=20),
                 MenuItem(_("Pull feeds"), reverse_lazy("data_feed_list"), icon_name="file-import", order=30),
                 MenuItem(_("Push feeds"), reverse_lazy("push_feed_list"), icon_name="upload", order=40),
+                MenuItem(_("Download access"), reverse_lazy("data_access"), icon_name="lock", order=50),
             ]
         ),
         icon_name="folder-open-inverse",

@@ -56,7 +56,7 @@ georiva/src/georiva/          # Main Django application
 │   │                         #   "Settings" button). The index is one tree of Catalog → Collection → Variable
 │   │                         #   (catalog_tree.py builds its rows; `index_url(node)` opens it at a row), changing
 │   │                         #   nothing itself. Its look and behaviour are the shared tree's — static/core/css/tree.css,
-│   │                         #   static/core/js/tree.js, templates/core/tree/ — which the Data access page uses too;
+│   │                         #   static/core/js/tree.js, templates/core/tree/ — which the Download access page uses too;
 │   │                         #   viewsets.py — Catalog keeps its index and delete, Collection its delete, Item and
 │   │                         #   Asset their listings; closed_forms.py (`NoDefaultFormsViewSetMixin`) takes the
 │   │                         #   add and edit routes out, and core/tests/test_no_default_forms.py fails if one
@@ -249,7 +249,7 @@ Defined in `api/urls.py`:
   Variable, Item or Asset — there is none, for the instance admin too (ADR 0059). Link to the Collection page
   (`collection_items_list`) to look, or to a Settings tab to change (`collection_settings.tab_url(obj, slug)`, shown
   only when `collection_settings.may_change(user)`; likewise `catalog_settings`, `variable_settings`). A new field on
-  one of these models is not editable until it is put on a tab. Download access is set only on the Data access page
+  one of these models is not editable until it is put on a tab. Download access is set only on the Download access page
 - **Singletons**: `storage`, `format_registry`, `loader_profile_viewset_registry` — import from their modules
 - **Celery tasks**: Late imports inside task body to avoid circular imports; `bind=True` + `acks_late=True`
 - **Celery queues**: split by what waits on the task, not by weight (ADR 0025). `georiva-ingestion` carries fetch

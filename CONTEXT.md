@@ -610,8 +610,8 @@ _Avoid_: STAC client (generic), harvester client
 
 **Data Menu**:
 The single Wagtail admin sidebar group holding every data surface, in order: "Add Data" (the Add Data Front Door),
-"Catalogs", "Pull feeds" and "Push feeds". None of these exist as separate top-level sidebar items. Derived Products
-are not in the menu: they are reached from a pull feed's dashboard.
+"Catalogs", "Pull feeds", "Push feeds" and "Download access" (the Download access page). None of these exist as
+separate top-level sidebar items. Derived Products are not in the menu: they are reached from a pull feed's dashboard.
 _Avoid_: data submenu, sources menu
 
 **Add Data Front Door**:
@@ -664,8 +664,8 @@ _Avoid_: time parsing, date detection
 The admin page listing an organisation's Catalogs, Collections and Variables as one tree, three levels deep, rendered
 whole with a filter box over it. It changes nothing itself: a Catalog row opens and closes and holds the Catalog's
 Settings and Delete, a Collection's name opens its Collection page, a Variable's name opens its Settings. Every
-branch starts closed, nothing is remembered between visits, and the address can name the row to open at. It is the same tree as the Data access page's — one shared look and behaviour — without the ticking, the bulk
-actions and the detail pane, which are Data access's own; download access is not shown on it (ADR 0059 §2).
+branch starts closed, nothing is remembered between visits, and the address can name the row to open at. It is the same tree as the Download access page's — one shared look and behaviour — without the ticking, the bulk
+actions and the detail pane, which are the Download access page's own; download access is not shown on it (ADR 0059 §2).
 _Avoid_: catalog accordion, catalog list, catalog listing
 
 **Collection page**:
@@ -680,7 +680,7 @@ _Avoid_: collection items page, items list, collection detail page, collection e
 One concern of a Catalog, Collection or Variable, as a page of its own: one short form in the data manager's
 language, one Save, one address (ADR 0059). An object's tabs are joined by a tab strip, which is navigation only — a
 tab saves its own fields and no others. A tab that does not apply to an object is absent from its strip. The only
-way to change these objects in the admin besides the styling surface, correct-source-unit, the Data access page and
+way to change these objects in the admin besides the styling surface, correct-source-unit, the Download access page and
 the feed's page for what the feed owns; a field on no tab cannot be changed. Not Wagtail's tabbed interface, which
 is one form with one Save.
 _Avoid_: edit form, settings form, settings page (for one tab), tabbed form
@@ -917,6 +917,13 @@ A named set of people an Organisation grants to as one, so adding or removing so
 everything the group holds. Owned by one Organisation. Unrelated to Wagtail's permission groups, which govern
 what admins may do.
 _Avoid_: team, role, Wagtail group
+
+**Download access page**:
+The one admin page where an Organisation decides who takes its files: the last item of the Data Menu. Five tabs —
+Datasets (the shared Catalog → Collection → Variable tree, with ticking, bulk actions and a detail pane), Data users,
+Access groups, All grants and Download log. Every member opens it; only org admins change anything on it. The only
+place **Download access** is set. Its addresses stay under `/admin/data-access/`. See ADR 0057 §9.
+_Avoid_: Data access page, access page
 
 **Download gate**:
 The URL every restricted asset's `href` and download button point at. It decides whether the caller may take

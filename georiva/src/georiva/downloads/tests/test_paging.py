@@ -1,4 +1,4 @@
-"""The Data access lists that grow without bound are paged (ADR 0057 §9).
+"""The Download access lists that grow without bound are paged (ADR 0057 §9).
 
 The Download log, the Data users tab and the All grants tab show one page at a
 time, keep their filters from page to page, and the Data users tab counts each

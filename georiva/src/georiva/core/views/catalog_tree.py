@@ -6,7 +6,7 @@ changes nothing: a row leads out to the Collection page or to a Settings tab,
 and it offers only what its reader may use.
 
 The address names the row the index opens at (``?node=catalog:12``), the way
-the Data access page's does; nothing is stored between visits.
+the Download access page's does; nothing is stored between visits.
 """
 
 from __future__ import annotations

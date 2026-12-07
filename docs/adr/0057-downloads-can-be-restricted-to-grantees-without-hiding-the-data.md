@@ -101,6 +101,9 @@ humanitarian agency under an agreement. GeoRiva had no way to say this:
    Collection page says the effective setting and links to the node on the central page, which is the only place
    it is set._
 
+   _The page was renamed **Download access** and moved into the Data menu, after Push feeds
+   ([#935](https://github.com/wmo-raf/georiva/issues/935)); its addresses under `/admin/data-access/` did not change._
+
 ## Consequences
 
 - **The gate protects files, not values.** Map tiles, the encoded textures the viewer decodes in the browser

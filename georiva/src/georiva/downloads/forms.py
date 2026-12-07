@@ -1,4 +1,4 @@
-"""The forms behind granting on the Data access page (ADR 0057 §2, §4).
+"""The forms behind granting on the Download access page (ADR 0057 §2, §4).
 
 Dates, not times: an admin grants "until 30 June" or "for 2024", and the form
 turns each date into the instant the grant reads. An end date lasts through

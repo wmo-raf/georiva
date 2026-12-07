@@ -151,7 +151,7 @@ def build_org_tree(organisation, *, name):
             recipe_type="promotion", recipe_version="1", unit_key={}, unit_hash=organisation.slug.ljust(64, "0")
         ).mark_failed("x")
     # An Access group, named after the organisation like everything else, so the
-    # sweeps reach the Data access page's group views.
+    # sweeps reach the Download access page's group views.
     access_group = AccessGroup.objects.create(organisation=organisation, name=name)
     access_group.members.add(make_user(f"{organisation.slug}-group-member"))
     return {
@@ -341,7 +341,7 @@ class AdminUrlSweepTests(TestCase):
         return {
             # Before "user", "page" and the rest: the group views name it outright.
             "access_group": tree["access_group"].pk,
-            # The Data access page's people: someone only the other organisation looks after.
+            # The Download access page's people: someone only the other organisation looks after.
             "user_pk": tree["access_group"].members.get().pk,
             "catalog": tree["catalog"].pk,
             "collection": tree["collection"].pk,

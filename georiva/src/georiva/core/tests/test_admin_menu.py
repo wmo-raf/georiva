@@ -8,8 +8,8 @@ User = get_user_model()
 
 class DataMenuTests(TestCase):
     """Every data surface lives under the "Data" menu group: Add Data, Catalogs,
-    then the feeds. Derived products have no menu item at all — they are
-    reached from each pull feed's dashboard."""
+    the feeds, then Download access. Derived products have no menu item at all —
+    they are reached from each pull feed's dashboard."""
 
     def setUp(self):
         self.user = User.objects.create_superuser("admin", "a@a.com", "pw")
@@ -38,7 +38,7 @@ class DataMenuTests(TestCase):
         user.user_permissions.add(*Permission.objects.filter(codename__in=codenames))
         return user
 
-    def test_data_group_lists_add_data_catalogs_and_the_feeds_in_order(self):
+    def test_data_group_lists_add_data_catalogs_the_feeds_and_download_access_in_order(self):
         self.assertEqual(
             self._data_labels(self._request()),
             [
@@ -46,8 +46,18 @@ class DataMenuTests(TestCase):
                 "Catalogs",
                 "Pull feeds",
                 "Push feeds",
+                "Download access",
             ],
         )
+
+    def test_download_access_leads_to_the_download_access_page(self):
+        from django.urls import reverse
+        from wagtail.admin.menu import admin_menu
+
+        request = self._request()
+        data_item = next(i for i in admin_menu.menu_items_for_request(request) if str(i.label) == "Data")
+        item = next(i for i in data_item.menu.menu_items_for_request(request) if str(i.label) == "Download access")
+        self.assertEqual(str(item.url), reverse("data_access"))
 
     def test_catalogs_leads_to_the_catalogs_index(self):
         from django.urls import reverse
@@ -66,13 +76,14 @@ class DataMenuTests(TestCase):
         user = self._member_with("access_admin")
         labels = self._data_labels(self._request(user))
         self.assertNotIn("Catalogs", labels)
-        self.assertEqual(labels, ["Add Data", "Pull feeds", "Push feeds"])
+        # Every member opens Download access, read-only unless an org admin (ADR 0057 §9).
+        self.assertEqual(labels, ["Add Data", "Pull feeds", "Push feeds", "Download access"])
 
     def test_no_data_surface_is_a_top_level_item(self):
         from wagtail.admin.menu import admin_menu
 
         labels = [str(i.label) for i in admin_menu.menu_items_for_request(self._request())]
-        for old in ("Catalogs", "Pull feeds", "Push feeds", "Derived Products"):
+        for old in ("Catalogs", "Pull feeds", "Push feeds", "Derived Products", "Data access", "Download access"):
             self.assertNotIn(old, labels)
 
 

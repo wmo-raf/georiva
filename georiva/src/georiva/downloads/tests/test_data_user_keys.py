@@ -1,4 +1,4 @@
-"""A data user's API keys on the Data access page, over HTTP (ADR 0057 §4).
+"""A data user's API keys on the Download access page, over HTTP (ADR 0057 §4).
 
 An org admin who looks after a data user sees their keys and may revoke any of
 them; a revoked key stops working everywhere, for every organisation's data, and

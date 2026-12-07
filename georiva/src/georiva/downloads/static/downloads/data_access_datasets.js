@@ -1,5 +1,5 @@
 /**
- * The Data access page's Datasets tab (ADR 0057 §9).
+ * The Download access page's Datasets tab (ADR 0057 §9).
  *
  * The tree starts at the organisation's catalogs and loads a node's children
  * when it is first expanded. Searching or "Restricted only" swaps it for a flat
@@ -11,7 +11,7 @@
  *
  * The tree's look, its opening and closing and its keyboard are the shared
  * tree's (core/js/tree.js, loaded before this script; ADR 0059 §2). What is
- * here is Data access's own: building rows from the server's answers, ticking,
+ * here is Download access's own: building rows from the server's answers, ticking,
  * the bulk bar, the detail pane and the grant dialog.
  */
 document.addEventListener('DOMContentLoaded', function () {

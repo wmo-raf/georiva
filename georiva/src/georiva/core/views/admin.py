@@ -166,7 +166,7 @@ def collection_items_list(request, collection_pk):
                     collection.pk, reference_time=item.reference_time, var=active_var_slug
                 )
 
-    # Download access is read here and set on the Data access page (ADR 0057 §9), which every member opens.
+    # Download access is read here and set on the Download access page (ADR 0057 §9), which every member opens.
     from georiva.downloads.access import effective_download_access
     from georiva.downloads.summary import manage_url
 
