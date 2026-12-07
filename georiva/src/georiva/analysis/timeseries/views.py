@@ -30,7 +30,7 @@ from .serializers import (
     PointRequestSerializer,
     PointResponseSerializer,
 )
-from .service import ManifestNotReady, NotOfferedOverStore, RemoteRangeTooLarge, TimeseriesService
+from .service import NotOfferedOverStore, RangeTooLarge, TimeseriesService
 
 logger = logging.getLogger(__name__)
 
@@ -42,7 +42,7 @@ def _series_to_data(series) -> list[dict]:
 
 class PointTimeseriesView(APIView):
     """
-    Extract a point time series from a virtual Zarr manifest.
+    A point time series, read directly from the variable's assets.
 
     GET /api/analysis/timeseries/point/
         ?variable=chirps/chirps-monthly/precipitation
@@ -73,7 +73,7 @@ class PointTimeseriesView(APIView):
         time_end = data.get("time_end")
 
         try:
-            service = TimeseriesService(internal=True)
+            service = TimeseriesService()
             series = service.point(
                 variable=variable,
                 lat=lat,
@@ -81,17 +81,12 @@ class PointTimeseriesView(APIView):
                 time_start=time_start,
                 time_end=time_end,
             )
-        except ManifestNotReady as exc:
-            return Response(
-                {"detail": str(exc)},
-                status=status.HTTP_503_SERVICE_UNAVAILABLE,
-            )
         except NotOfferedOverStore as exc:
             return Response(
                 {"detail": str(exc)},
                 status=status.HTTP_501_NOT_IMPLEMENTED,
             )
-        except RemoteRangeTooLarge as exc:
+        except RangeTooLarge as exc:
             return Response(
                 {"detail": str(exc)},
                 status=status.HTTP_400_BAD_REQUEST,
@@ -161,7 +156,7 @@ class AreaTimeseriesView(APIView):
         time_end = data.get("time_end")
 
         try:
-            service = TimeseriesService(internal=True)
+            service = TimeseriesService()
             series = service.area(
                 variable=variable,
                 geometry=geometry,
@@ -169,17 +164,12 @@ class AreaTimeseriesView(APIView):
                 time_start=time_start,
                 time_end=time_end,
             )
-        except ManifestNotReady as exc:
-            return Response(
-                {"detail": str(exc)},
-                status=status.HTTP_503_SERVICE_UNAVAILABLE,
-            )
         except NotOfferedOverStore as exc:
             return Response(
                 {"detail": str(exc)},
                 status=status.HTTP_501_NOT_IMPLEMENTED,
             )
-        except RemoteRangeTooLarge as exc:
+        except RangeTooLarge as exc:
             return Response(
                 {"detail": str(exc)},
                 status=status.HTTP_400_BAD_REQUEST,
