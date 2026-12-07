@@ -76,23 +76,53 @@ class VariablePathField(serializers.CharField):
 # Request serializers
 # ---------------------------------------------------------------------------
 
+REFERENCE_TIME_HELP = (
+    "The forecast run to read: its reference time (ISO 8601), or 'latest' for the Collection's newest "
+    "complete (closed) run, as the runs API's latest_complete. Omitted: one value per valid time, from "
+    "the newest run holding it. A 400 if the Collection has no runs, names no such run, or has no "
+    "complete run for 'latest'."
+)
 
-class PointRequestSerializer(serializers.Serializer):
+
+class RunSelectionMixin(serializers.Serializer):
+    """``reference_time``: which forecast run the series is read from (#903).
+
+    Validated against the resolved Variable's Collection, so it is resolved in
+    :meth:`validate` to the run's reference time — a ``datetime``, or None when
+    no run was asked for.
+    """
+
+    reference_time = serializers.CharField(required=False, allow_blank=True, default="", help_text=REFERENCE_TIME_HELP)
+
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        start = attrs.get("time_start")
+        end = attrs.get("time_end")
+        if start and end and start >= end:
+            raise serializers.ValidationError("time_start must be before time_end.")
+
+        from .service import RunNotSelectable, selected_run
+
+        asked = attrs.get("reference_time") or ""
+        if not asked.strip():
+            attrs["reference_time"] = None
+            return attrs
+        try:
+            attrs["reference_time"] = selected_run(attrs["variable"].collection, asked)
+        except RunNotSelectable as exc:
+            raise serializers.ValidationError({"reference_time": str(exc)}) from None
+        return attrs
+
+
+class PointRequestSerializer(RunSelectionMixin, serializers.Serializer):
     variable = VariablePathField(help_text="catalog_slug/collection_slug/variable_slug")
     lat = serializers.FloatField(min_value=-90.0, max_value=90.0)
     lon = serializers.FloatField(min_value=-180.0, max_value=180.0)
     time_start = serializers.DateTimeField(required=False, default=None)
     time_end = serializers.DateTimeField(required=False, default=None)
 
-    def validate(self, attrs):
-        start = attrs.get("time_start")
-        end = attrs.get("time_end")
-        if start and end and start >= end:
-            raise serializers.ValidationError("time_start must be before time_end.")
-        return attrs
 
-
-class AreaRequestSerializer(serializers.Serializer):
+class AreaRequestSerializer(RunSelectionMixin, serializers.Serializer):
     AGGREGATIONS = ["mean", "sum", "min", "max", "std"]
 
     variable = VariablePathField(help_text="catalog_slug/collection_slug/variable_slug")
@@ -128,13 +158,6 @@ class AreaRequestSerializer(serializers.Serializer):
 
         return value
 
-    def validate(self, attrs):
-        start = attrs.get("time_start")
-        end = attrs.get("time_end")
-        if start and end and start >= end:
-            raise serializers.ValidationError("time_start must be before time_end.")
-        return attrs
-
 
 # ---------------------------------------------------------------------------
 # Response serializers
@@ -151,6 +174,10 @@ class PointResponseSerializer(serializers.Serializer):
     units = serializers.CharField()
     lat = serializers.FloatField()
     lon = serializers.FloatField()
+    reference_time = serializers.DateTimeField(
+        allow_null=True,
+        help_text="The forecast run the series was read from, when one was selected; null otherwise.",
+    )
     time_start = serializers.DateTimeField(allow_null=True)
     time_end = serializers.DateTimeField(allow_null=True)
     count = serializers.IntegerField()
@@ -161,6 +188,10 @@ class AreaResponseSerializer(serializers.Serializer):
     variable = serializers.CharField()
     units = serializers.CharField()
     aggregation = serializers.CharField()
+    reference_time = serializers.DateTimeField(
+        allow_null=True,
+        help_text="The forecast run the series was read from, when one was selected; null otherwise.",
+    )
     time_start = serializers.DateTimeField(allow_null=True)
     time_end = serializers.DateTimeField(allow_null=True)
     count = serializers.IntegerField()

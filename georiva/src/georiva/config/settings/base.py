@@ -466,6 +466,8 @@ REST_FRAMEWORK = {
         "georiva.accounts.authentication.ApiKeyAuthentication",
         "rest_framework.authentication.SessionAuthentication",
     ],
+    # The OpenAPI description of DRF views (``@extend_schema``), drf-spectacular's.
+    "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
 }
 
 # Tests run against a host that must belong to an organisation, so the runner
