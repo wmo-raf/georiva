@@ -9,7 +9,9 @@ Two pieces:
 
 - :class:`SettingsTab` — one tab. Declare ``slug``, ``label`` and ``fields``;
   the form is built from the model's own fields, so the tab accepts those
-  fields and no others, and validates through the model's own cleaning.
+  fields and no others, and validates through the model's own cleaning —
+  whose faults in fields the tab does not hold are not the tab's to raise
+  (:class:`OwnFieldsForm`).
 - :class:`SettingsArea` — one kind of object's settings: which object an
   address names (through the tenancy dispatcher), the permission that gates
   it, its tabs in strip order, and where a save returns to.
@@ -43,14 +45,17 @@ SETTINGS_OF_LOG_KEY = "settings_of"
 
 
 class OwnFieldsForm(WagtailAdminModelForm):
-    """A tab's form on a model whose own cleaning judges fields the tab does not hold.
+    """Every tab's form: a fault in a field the tab does not hold is not this tab's to raise.
 
-    A model's ``clean()`` reports a fault against the field at fault. When that
-    field is another surface's (a Variable's range is the Styling surface's,
-    its sources its feed's), the tab neither changed it nor can show it, so the
-    fault is not this tab's to raise: it is left out, and a change on this tab
-    is not blocked by it. Faults against the tab's own fields, and faults
-    against no field, are reported as usual. Set as a tab's ``form_class``.
+    A model's ``clean()`` judges the whole object and reports each fault
+    against the field at fault. When that field is another tab's or another
+    surface's (a Collection's chunk override is its Timeseries tab's, a
+    Variable's range the Styling surface's, its sources its feed's), this tab
+    neither changed it nor can show it: the fault is left out, and a change on
+    this tab is not blocked by it. Faults against the tab's own fields, and
+    faults against no field, are reported as usual.
+
+    A tab that needs a form of its own (``SettingsTab.form_class``) extends it.
     """
 
     def _update_errors(self, errors):
@@ -79,8 +84,8 @@ class SettingsTab:
     intro = ""
     #: Extends ``core/settings/tab.html``; override to explain a field beside it.
     template_name = "core/settings/tab.html"
-    #: The form's base class, for a tab whose fields need cleaning of their own.
-    form_class = WagtailAdminModelForm
+    #: The form's base class. A tab whose fields need cleaning of their own extends :class:`OwnFieldsForm`.
+    form_class = OwnFieldsForm
     #: Passed to the form factory: ``{field: widget}``, ``{field: label}``, ``{field: help text}``.
     widgets = None
     labels = None

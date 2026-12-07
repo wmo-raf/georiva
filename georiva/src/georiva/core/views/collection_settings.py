@@ -10,13 +10,12 @@ from django.shortcuts import redirect
 from django.urls import reverse
 from django.utils.translation import gettext_lazy as _
 from wagtail.admin import messages
-from wagtail.admin.forms import WagtailAdminModelForm
 
 from georiva.core.models import Collection
 from georiva.core.models.collection import ADM_LEVEL_CHOICES
 from georiva.organisations.access import get_org_object_or_404
 
-from .settings_tabs import SettingsArea, SettingsTab
+from .settings_tabs import OwnFieldsForm, SettingsArea, SettingsTab
 
 #: The advanced fields of the Timeseries tab: an override of the store's chunk (#915).
 CHUNK_OVERRIDE_FIELDS = ("timeseries_tile_height", "timeseries_tile_width", "timeseries_chunk_period")
@@ -76,7 +75,7 @@ class ForecastRetentionTab(SettingsTab):
         return collection.is_forecast
 
 
-class _BoundaryLevelsForm(WagtailAdminModelForm):
+class _BoundaryLevelsForm(OwnFieldsForm):
     """The levels as tick boxes; the model's own form field for an array is a line of comma-separated text."""
 
     boundary_stats_levels = forms.TypedMultipleChoiceField(

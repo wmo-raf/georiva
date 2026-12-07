@@ -212,6 +212,43 @@ class ModelCleaningTests(_Settings):
         self.assertEqual(self.saved().visibility, "public")
 
 
+class AnotherTabsFaultTests(_Settings):
+    """A change on one tab is not blocked by a fault in what another tab holds."""
+
+    def setUp(self):
+        super().setUp()
+        # A chunk override the Timeseries tab would refuse: a tile needs both its sides (#915).
+        Collection.objects.filter(pk=self.collection.pk).update(is_forecast=True, timeseries_tile_height=64)
+
+    def test_each_other_tab_still_saves(self):
+        posts = {
+            "describe": DESCRIBE,
+            "publishing": {"is_active": "on", "visibility": "private"},
+            "forecast-retention": {"forecast_horizon_hours": "240"},
+            "area-statistics": {"boundary_stats_levels": ["1"]},
+        }
+        for tab, data in posts.items():
+            with self.subTest(tab=tab):
+                response = self.client.post(self.tab_url(tab), data)
+
+                self.assertRedirects(response, self.page_url, fetch_redirect_response=False)
+
+        saved = self.saved()
+        self.assertEqual(saved.name, "Renamed")
+        self.assertEqual(saved.visibility, "private")
+        self.assertEqual(saved.forecast_horizon_hours, 240)
+        self.assertEqual(saved.boundary_stats_levels, [1])
+        self.assertEqual(saved.timeseries_tile_height, 64)
+
+    def test_the_tab_that_holds_the_fault_still_reports_it(self):
+        response = self.client.post(
+            self.tab_url("timeseries"), {"timeseries_route": "direct", "timeseries_tile_height": "64"}
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Give both the tile")
+
+
 class PermissionTests(_Settings):
     def assertRefused(self, response):
         # Wagtail's admin answers a PermissionDenied with a redirect home and a message.
