@@ -62,3 +62,15 @@
     margin: 0 0 0.75rem;
     color: var(--w-color-text-meta);
 }
+
+/* Fields a tab keeps behind a disclosure until they are asked for. */
+.gr-settings-tab__advanced {
+    margin: 0 0 1.5rem;
+}
+
+.gr-settings-tab__advanced > summary {
+    margin-bottom: 1rem;
+    color: var(--w-color-text-label);
+    font-weight: 600;
+    cursor: pointer;
+}
