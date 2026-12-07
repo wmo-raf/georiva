@@ -84,7 +84,11 @@ is dropped. (D) stays what it is: boundary statistics.
 5. **Layout.**
    - A forecast Collection's store is `reference_time × step × y × x`; one chunk spans one run's steps.
    - A non-forecast Collection's store is `time × y × x`; one time chunk spans one calendar period (day, month or
-     year), chosen from the Collection's cadence.
+     year, in UTC), chosen from the Collection's cadence (`time_resolution`). Each period has a fixed number of time
+     slots, the most steps that cadence can put in one (744 for an hourly month, 366 for a daily year); slots a
+     period does not fill are NaN. The period is the longest whose spatial tile stays reasonable (at least 32 × 32,
+     or the whole grid): an hourly archive is chunked by month, a daily one by year. A Collection without a time
+     resolution keeps no store: it is blocked until one is set. Only assets of no run are stored this way.
 
 6. **Chunk shape is computed, not chosen.** A chunk targets about 4–8 MB uncompressed
    (`time-extent × tile-h × tile-w × 4 bytes`): the time extent is the run or period, and the spatial tile is fitted
@@ -95,6 +99,11 @@ is dropped. (D) stays what it is: boundary statistics.
    it ends. Each write is one Icechunk commit, so a reader never sees a partial one. Appending step by step is
    rejected: with time-long chunks, every new step would rewrite every spatial tile's partial chunk, and Icechunk
    keeps every old version until its snapshots expire.
+
+   A calendar period has **ended** once its end and a grace for late files have passed
+   (`GEORIVA_TIMESERIES_STORE_PERIOD_GRACE_HOURS`, 48 by default): a period `[start, end)` is written at the first
+   store sweep at or after `end + grace`. Nothing announces that moment, so the sweep (every 5 minutes) notices it.
+   A file arriving in a period after it was written is read directly until the period is rewritten (§8).
 
 8. **Revisions and retention work in whole chunks.** A revision to a closed run or period rewrites that run's or
    period's chunks. Retention drops whole runs or periods, so the store never holds data the COGs no longer have.

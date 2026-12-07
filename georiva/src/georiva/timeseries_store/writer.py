@@ -30,14 +30,23 @@ import numpy as np
 from django.utils import timezone
 
 from georiva.core import values
-from georiva.core.values.timeseries_store import GRID, REFERENCE_TIME, STEP, epoch_seconds, repository
+from georiva.core.values.timeseries_store import (
+    GRID,
+    PERIOD,
+    REFERENCE_TIME,
+    STEP,
+    TIME,
+    epoch_seconds,
+    repository,
+)
 
 from .layout import chunk_shape
 
 logger = logging.getLogger(__name__)
 
-#: The coordinate arrays; every other array in the store is a Variable's.
-COORDINATES = (REFERENCE_TIME, STEP)
+#: The coordinate arrays — of a store by run, and of one by period (``periods``);
+#: every other array in the store is a Variable's.
+COORDINATES = (REFERENCE_TIME, STEP, PERIOD, TIME)
 
 
 def pending_runs(store) -> list:
@@ -80,9 +89,16 @@ def run_assets(collection, reference_time, slugs=None) -> list:
 
 
 def needs_update(store) -> bool:
-    """Whether the store has a closed run, a kept Variable or a left-out one still to write or drop."""
+    """Whether the store has a closed run (or, for a Collection without runs, an
+    ended period), a kept Variable or a left-out one still to write or drop."""
+    from . import periods
+
     kept = kept_variables(store.collection)
-    return bool(pending_runs(store)) or set(store.held_variables) != kept
+    if set(store.held_variables) != kept:
+        return True
+    if periods.keeps_periods(store.collection):
+        return periods.needs_update(store)
+    return bool(pending_runs(store))
 
 
 def write_run(store, run) -> str | None:
@@ -293,12 +309,17 @@ def bring_up_to_date(store, facts, *, at_most: int | None = None) -> int:
     does not hold, then write the closed runs the store does not hold at their
     revision, oldest first — ``at_most`` of them, or all; how many runs were written.
 
-    A store whose Collection is back on Direct is blocked: nothing is written."""
+    A Collection without runs is written by period instead (``periods``). A
+    store whose Collection is back on Direct is blocked: nothing is written."""
     from georiva.core.build_discipline import BuildBlocked
+
+    from . import periods
 
     reason = store.blocked_reason()
     if reason:
         raise BuildBlocked(reason)
+    if periods.keeps_periods(store.collection):
+        return periods.bring_up_to_date(store, facts, at_most=at_most)
     drop_left_out(store)
     for slug in sorted(kept_variables(store.collection) - set(store.held_variables)):
         backfill(store, slug)

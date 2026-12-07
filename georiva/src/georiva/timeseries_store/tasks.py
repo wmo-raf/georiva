@@ -1,8 +1,10 @@
 """Keeping Timeseries stores up to date (ADR 0058), under Build discipline (ADR 0027, 0054, 0055).
 
-A run closing dispatches its Collection's store update (``signals``); the
-sweep is the safety net for a dispatch that was dropped, a worker that died
-and a run that closed while a build was already running. Both claim before
+A run closing dispatches its Collection's store update (``signals``); a
+calendar period ending, for a Collection without runs, is noticed by the sweep
+(``periods``), which marks the store stale. The sweep is also the safety net
+for a dispatch that was dropped, a worker that died and a run that closed while
+a build was already running. Both claim before
 queueing (``dispatch_build``) and dispatch with ``delay``.
 
 The update is bookkeeping nothing waits on — a read fills whatever the store
@@ -71,8 +73,9 @@ def update_timeseries_store(self, store_id: int, claim: str = "") -> None:
         return  # BuildBlocked or BuildNoData settled it
     store.mark_ready(size_bytes=writer.repo_size(store))
     if writer.needs_update(store):
-        # The next run of a backfill, or a run that closed or a Variable kept or
-        # left out while this build ran (its dispatch found the record claimed).
+        # The next run (or period) of a backfill, or a run that closed, a period
+        # that ended or a Variable kept or left out while this build ran (its
+        # dispatch found the record claimed).
         store.mark_stale()
         dispatch_update(store, claimed_by="next-run")
 
@@ -88,7 +91,11 @@ def dispatch_update(store, claimed_by: str = "dispatch") -> bool:
     queue="georiva-default",
 )
 def sweep_timeseries_stores() -> None:
-    """Recover abandoned claims, then dispatch every store needing an update."""
+    """Notice the periods that have ended (#909), recover abandoned claims, then
+    dispatch every store needing an update."""
+    from . import periods
+
+    periods.notice_ended_periods()
     sweep_builds(TimeseriesStore, update_timeseries_store)
 
 
