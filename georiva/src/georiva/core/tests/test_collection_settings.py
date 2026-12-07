@@ -307,6 +307,26 @@ class HistoryTests(_Settings):
         self.assertContains(response, "Publishing settings saved")
         self.assertContains(response, "amina")
 
+    def test_the_tab_is_named_as_it_is_called_when_history_is_read_not_when_it_was_saved(self):
+        from georiva.core.views.collection_settings import PublishingTab
+
+        self.client.post(self.tab_url("publishing"), {"is_active": "on", "visibility": "private"})
+
+        # Read by someone whose language calls the tab something else.
+        with mock.patch.object(PublishingTab, "label", "Diffusion"):
+            response = self.client.get(self.page_url)
+
+        self.assertEqual([row.summary for row in response.context["history"].rows], ["Diffusion settings saved"])
+
+    def test_a_save_logged_under_the_tabs_label_is_still_read(self):
+        from wagtail.log_actions import log
+
+        log(self.collection, "wagtail.edit", user=self.user, data={"settings_tab": "Describe"})
+
+        response = self.client.get(self.page_url)
+
+        self.assertEqual([row.summary for row in response.context["history"].rows], ["Describe settings saved"])
+
     def test_it_is_in_the_full_history_too(self):
         self.client.post(self.tab_url("describe"), DESCRIBE)
 

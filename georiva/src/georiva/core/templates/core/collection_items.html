@@ -231,8 +231,13 @@
                 {% endif %}
             </div>
         </div>
-        {% if collection.description %}
-            <p class="help-text ci-description">{{ collection.description }}</p>
+        {% if collection.description or settings_links.describe %}
+            <p class="help-text ci-description">
+                {{ collection.description }}
+                {% if settings_links.describe %}
+                    <a href="{{ settings_links.describe }}">{% trans "Change name and description" %}</a>
+                {% endif %}
+            </p>
         {% endif %}
         <table class="listing ci-table ci-details-table">
             <tbody>
@@ -268,6 +273,9 @@
                         {% status label=collection.get_visibility_display classname="w-status--primary" %}
                     {% else %}
                         {% status label=collection.get_visibility_display %}
+                    {% endif %}
+                    {% if settings_links.publishing %}
+                        <a href="{{ settings_links.publishing }}">{% trans "Change" %}</a>
                     {% endif %}
                 </td>
             </tr>
@@ -314,9 +322,38 @@
             {% if collection.is_forecast and collection.forecast_horizon_hours %}
                 <tr>
                     <th scope="row">{% trans "Horizon" %}</th>
-                    <td>{{ collection.forecast_horizon_hours }}h</td>
+                    <td>
+                        {{ collection.forecast_horizon_hours }}h
+                        {% if settings_links.forecast_retention %}
+                            <a href="{{ settings_links.forecast_retention }}">{% trans "Change" %}</a>
+                        {% endif %}
+                    </td>
                 </tr>
             {% endif %}
+            {% if collection.is_forecast %}
+                <tr>
+                    <th scope="row">{% trans "Past forecasts" %}</th>
+                    <td>
+                        {% if collection.retain_past_forecasts %}{% trans "Kept" %}{% else %}{% trans "Deleted once their time has passed" %}{% endif %}
+                        {% if settings_links.forecast_retention %}
+                            <a href="{{ settings_links.forecast_retention }}">{% trans "Change" %}</a>
+                        {% endif %}
+                    </td>
+                </tr>
+            {% endif %}
+            <tr>
+                <th scope="row">{% trans "Area statistics" %}</th>
+                <td>
+                    {% if collection.boundary_stats_levels %}
+                        {% blocktrans with levels=collection.boundary_stats_levels|join:", " %}Boundary levels {{ levels }}{% endblocktrans %}
+                    {% else %}
+                        <span class="ci-muted">{% trans "None computed" %}</span>
+                    {% endif %}
+                    {% if settings_links.area_statistics %}
+                        <a href="{{ settings_links.area_statistics }}">{% trans "Change" %}</a>
+                    {% endif %}
+                </td>
+            </tr>
             <tr>
                 <th scope="row">{% trans "Bounds (W S E N)" %}</th>
                 <td class="w-font-mono">
@@ -368,7 +405,8 @@
                 <thead>
                 <tr>
                     <th>{% trans "Variable" %}</th>
-                    <th>{% trans "Units" %}</th>
+                    <th>{% trans "Made from" %}</th>
+                    <th>{% trans "Units (source → served)" %}</th>
                     <th>{% trans "Range" %}</th>
                     <th>{% trans "Statistic" %}</th>
                     <th>{% trans "Style" %}</th>
@@ -392,7 +430,16 @@
                             </div>
                             <code class="w-font-mono ci-variable__slug">{{ var.slug }}</code>
                         </td>
-                        <td>{{ var.units|default:"—" }}</td>
+                        <td>
+                            {{ var.get_transform_type_display }}
+                            {% if var.sources_param_list %}
+                                <div><code class="w-font-mono ci-variable__slug">{{ var.sources_param_list|join:", " }}</code></div>
+                            {% endif %}
+                        </td>
+                        <td>
+                            {% if var.source_unit %}{{ var.source_unit.symbol }}{% else %}<span class="ci-muted">{% trans "not set" %}</span>{% endif %}
+                            → {{ var.units|default:"—" }}
+                        </td>
                         <td class="w-font-mono">{{ var.value_min|floatformat:"-3" }} – {{ var.value_max|floatformat:"-3" }}</td>
                         <td>
                             {% if var.time_statistic == "instant" %}

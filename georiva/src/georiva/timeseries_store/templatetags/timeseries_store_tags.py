@@ -32,10 +32,12 @@ def timeseries_store_panel(context, collection):
     if request is None or not is_org_admin(request):
         return {"shown": False}
 
+    from georiva.core.views.collection_settings import collection_settings
+
     from ..layout import period_end
     from ..models import TimeseriesStore
     from ..periods import keeps_periods
-    from ..views import discard_url
+    from ..views import discard_url, may_discard
 
     full_zarr = collection.keeps_timeseries_store
     store = TimeseriesStore.objects.filter(collection=collection).first()
@@ -44,10 +46,12 @@ def timeseries_store_panel(context, collection):
         "collection": collection,
         "full_zarr": full_zarr,
         "store": store if full_zarr else None,
+        # The Timeseries tab changes what this panel shows: offered to whoever it would let in (ADR 0059).
+        "settings_url": collection_settings.tab_links(collection, request.user).get("timeseries"),
     }
     if not full_zarr:
         context["kept_store"] = store
-        context["discard_url"] = discard_url(collection) if store else None
+        context["discard_url"] = discard_url(collection) if store and may_discard(request.user) else None
         return context
     if store is None:
         context["by_period"] = keeps_periods(collection)

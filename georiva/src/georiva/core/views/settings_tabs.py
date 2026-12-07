@@ -22,8 +22,10 @@ that does not apply to an object (``applies_to``) is absent from its strip and
 its address is "not found".
 """
 
+from dataclasses import dataclass
 from urllib.parse import urlencode
 
+from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import NON_FIELD_ERRORS, FieldDoesNotExist, PermissionDenied, ValidationError
 from django.db import transaction
 from django.forms.models import modelform_factory
@@ -37,11 +39,41 @@ from wagtail.admin.utils import get_valid_next_url_from_request
 from wagtail.log_actions import log
 from wagtail.permission_policies import ModelPermissionPolicy
 
-#: The key, in an admin log entry's data, naming the Settings tab a save came from.
-#: The History panel reads it to say which settings were saved.
+#: The key, in an admin log entry's data, naming the Settings tab a save came from: its slug.
+#: Read back by :func:`tab_save_of`, the one reader of these keys.
 SETTINGS_TAB_LOG_KEY = "settings_tab"
 #: The key naming whose settings they were, where the History shown is not that object's own.
 SETTINGS_OF_LOG_KEY = "settings_of"
+
+#: Each model's area, by the model its tabs change: how a logged save finds its tab again.
+_AREAS = {}
+
+
+@dataclass(frozen=True)
+class TabSave:
+    """What an admin log entry says of a Settings tab's save."""
+
+    #: What the tab is called now, in the reader's language.
+    tab: str
+    #: Whose settings they were, where the entry names it; else ``""``.
+    of: str
+
+
+def tab_save_of(entry) -> TabSave | None:
+    """The Settings tab save an admin log entry records, or ``None`` when it records something else.
+
+    The entry keeps the tab's slug, and its label is looked up here, as it is
+    read: a History is in its reader's language, not its saver's. A slug no tab
+    answers to any more — a tab since removed, or an entry written when the
+    label itself was kept — is shown as it was written.
+    """
+    data = entry.data or {}
+    named = data.get(SETTINGS_TAB_LOG_KEY)
+    if not named:
+        return None
+    area = _AREAS.get(ContentType.objects.get_for_id(entry.content_type_id).model_class())
+    tab = next((tab for tab in area.tabs if tab.slug == named), None) if area else None
+    return TabSave(tab=str(tab.label) if tab else named, of=data.get(SETTINGS_OF_LOG_KEY, ""))
 
 
 class OwnFieldsForm(WagtailAdminModelForm):
@@ -138,7 +170,7 @@ class SettingsTab:
                 user=request.user,
                 content_changed=form.has_changed(),
                 data={
-                    SETTINGS_TAB_LOG_KEY: str(self.label),
+                    SETTINGS_TAB_LOG_KEY: self.slug,
                     "fields": list(form.changed_data),
                     **self.log_data(obj),
                 },
@@ -160,8 +192,8 @@ class SettingsTab:
         """
         return None
 
-    def get_context(self, request) -> dict:
-        """Extra template context, for a tab with a template of its own."""
+    def get_context(self, request, form) -> dict:
+        """Extra template context, for a tab with a template of its own. ``form`` is the one being shown."""
         return {}
 
 
@@ -188,6 +220,9 @@ class SettingsArea:
     #: The tab route's name; the area's own address (which opens the first tab) is ``<url_name>_home``.
     url_name = ""
     icon = "cog"
+
+    def __init__(self):
+        _AREAS[self.model] = self
 
     # -- what a subclass says about its object ---------------------------------
 
@@ -226,6 +261,20 @@ class SettingsArea:
     def tab_url(self, obj, slug, *, next_url="") -> str:
         surface = next((tab.surface_url(obj) for tab in self.tabs if tab.slug == slug), None)
         return _with_next(surface or reverse(self.url_name, kwargs={**self.url_kwargs(obj), "tab": slug}), next_url)
+
+    def tab_links(self, obj, user, *, next_url="") -> dict[str, str]:
+        """The address of each tab ``obj`` has, for a page that shows what the tabs change.
+
+        Keyed by the tab's slug with ``_`` for ``-``, so a template can ask for
+        ``links.forecast_retention``. Empty for a user the tabs would refuse, and
+        without a tab that does not apply: a link is offered exactly when its
+        address would open.
+        """
+        if not self.may_change(user):
+            return {}
+        return {
+            tab.slug.replace("-", "_"): self.tab_url(obj, tab.slug, next_url=next_url) for tab in self.tabs_for(obj)
+        }
 
     def strip(self, obj, *, active="", next_url="") -> list[dict]:
         """The tab strip: one entry per tab that applies to ``obj``.
@@ -294,7 +343,7 @@ class SettingsArea:
                 ],
                 "header_title": _("%(tab)s settings — %(object)s") % {"tab": current.label, "object": title},
                 "header_icon": self.icon,
-                **current.get_context(request),
+                **current.get_context(request, form),
             },
         )
 

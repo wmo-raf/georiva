@@ -130,6 +130,15 @@ class TimeseriesTab(SettingsTab):
         ),
     }
 
+    def get_context(self, request, form):
+        # The chunk overrides are shown without being asked for when one is in force, was just
+        # posted, or was refused: each of which the manager must see.
+        return {
+            "advanced_open": any(
+                form[name].value() not in (None, "") or form[name].errors for name in CHUNK_OVERRIDE_FIELDS
+            )
+        }
+
     def after_save(self, request, collection, form):
         # A chunk override the model's cleaning found unwise is saved, and the manager told why (#915).
         for warning in getattr(collection, "timeseries_chunk_warnings", ()):

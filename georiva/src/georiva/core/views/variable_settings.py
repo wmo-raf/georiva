@@ -52,7 +52,7 @@ class UnitsTab(VariableTab):
         ),
     }
 
-    def get_context(self, request):
+    def get_context(self, request, form):
         variable = self.object
         return {
             "source_unit": variable.source_unit,

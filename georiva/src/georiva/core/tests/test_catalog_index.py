@@ -45,6 +45,15 @@ class CatalogIndexTests(TestCase):
         self.assertIn("Precip", html)
         self.assertIn("Wind", html)
 
+    def test_a_catalog_with_no_collections_still_shows_its_slug_and_file_format(self):
+        # Neither has a form (ADR 0059), so the index is where they are read.
+        self._catalog("Empty", "empty-one")
+
+        response = self.client.get(self.url)
+
+        self.assertContains(response, '<code class="ccl-slug">empty-one</code>', html=True)
+        self.assertContains(response, '<span class="ccl-format">GRIB/GRIB2</span>', html=True)
+
     def test_badge_counts_collections_and_active(self):
         cat = self._catalog("Counts", "counts")
         Collection.objects.create(catalog=cat, name="C1", slug="c1", is_active=True)

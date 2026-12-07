@@ -88,20 +88,20 @@ class AdminLogEvent:
         # Log entries are numbered; Domain events and cursors are keyed by UUID.
         self.pk = uuid.UUID(int=entry.pk)
         self.actor = entry.user_display_name
-        self.label = _("Settings saved") if self._tab() else entry.formatter.label
+        # A Settings tab's save (ADR 0059), read by the module that wrote it.
+        from georiva.core.views.settings_tabs import tab_save_of
 
-    def _tab(self):
-        return (self.entry.data or {}).get("settings_tab")
+        self.tab_save = tab_save_of(entry)
+        self.label = _("Settings saved") if self.tab_save else entry.formatter.label
 
     def summary(self):
-        tab = self._tab()
-        if not tab:
+        saved = self.tab_save
+        if saved is None:
             return str(self.entry.message)
         # Named when the save was of something within the History's subject: a Collection's Variable.
-        of = (self.entry.data or {}).get("settings_of")
-        if of:
-            return _("%(tab)s settings of %(object)s saved") % {"tab": tab, "object": of}
-        return _("%(tab)s settings saved") % {"tab": tab}
+        if saved.of:
+            return _("%(tab)s settings of %(object)s saved") % {"tab": saved.tab, "object": saved.of}
+        return _("%(tab)s settings saved") % {"tab": saved.tab}
 
     def snapshot_items(self):
         fields = (self.entry.data or {}).get("fields")

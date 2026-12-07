@@ -20,6 +20,8 @@ from georiva.core.unit_utils import ConversionRefused
 from georiva.events.recording import record
 from georiva.organisations.access import get_org_object_or_404
 
+from .variable_settings import variable_settings
+
 
 class CorrectSourceUnitForm(forms.Form):
     source_unit = forms.ModelChoiceField(
@@ -74,7 +76,8 @@ def correct_source_unit(request, collection_pk, variable_pk):
         pk=variable_pk,
         collection=collection,
     )
-    if not request.user.has_perm("georivacore.change_collection"):
+    # The link here is on the Variable's Units tab: the one answer gates both (ADR 0059 §5).
+    if not variable_settings.may_change(request.user):
         raise PermissionDenied
 
     collection_url = reverse("collection_items_list", args=[collection.pk])

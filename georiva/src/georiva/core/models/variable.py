@@ -632,7 +632,7 @@ class Variable(TimeStampedModel, ClusterableModel, Orderable):
     @cached_property
     def sources_param_list(self):
         """Return a list of source variable names for this variable."""
-        return [block.value["source_name"] for block in self.sources]
+        return [block.value["source_name"] for block in self.sources or []]
 
     @property
     def default_style(self):
