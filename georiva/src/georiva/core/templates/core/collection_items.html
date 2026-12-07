@@ -224,6 +224,11 @@
                 {% if collection.is_forecast %}
                     {% status label=_("Forecast") %}
                 {% endif %}
+                {% if settings_url %}
+                    <a href="{{ settings_url }}" class="button button-small button-secondary bicolor button--icon">
+                        {% icon name="cog" wrapped=1 %}{% trans "Settings" %}
+                    </a>
+                {% endif %}
             </div>
         </div>
         {% if collection.description %}

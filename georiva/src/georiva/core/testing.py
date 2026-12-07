@@ -23,3 +23,30 @@ def make_style(variable, slug="official", *, is_default=True, stops=None):
         is_default=is_default,
         stops=stops or [{"value": 0.0, "color": "#000000"}, {"value": 50.0, "color": "#ff0000"}],
     )
+
+
+def sign_in_member(client, *codenames, username="member", slug=None):
+    """Sign ``client`` in as a member of ``slug`` holding exactly these permissions.
+
+    ``codenames`` are permissions of core's models (``"change_collection"``);
+    the member can also enter the admin and holds nothing else — joining an
+    organisation puts a user in Data Managers, which this takes away again, so a
+    test says which permissions its user has. The client still has to be dialled
+    to the organisation (``dial_org``). Returns the user.
+    """
+    from django.contrib.auth import get_user_model
+    from django.contrib.auth.models import Permission
+
+    from georiva.organisations.testing import DEFAULT_TEST_ORG_SLUG, join_org
+
+    user = get_user_model().objects.create_user(username, f"{username}@example.com", "pw")
+    join_org(user, slug or DEFAULT_TEST_ORG_SLUG)
+    user.groups.clear()
+    user.user_permissions.set(
+        [
+            Permission.objects.get(content_type__app_label="wagtailadmin", codename="access_admin"),
+            *Permission.objects.filter(content_type__app_label="georivacore", codename__in=codenames),
+        ]
+    )
+    client.force_login(user)
+    return user

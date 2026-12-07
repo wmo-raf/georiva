@@ -658,6 +658,25 @@ Upload Page, success pre-fills the time fields and failure shows manual entry fi
 cannot be extracted is rejected.
 _Avoid_: time parsing, date detection
 
+### Looking at and changing catalog objects
+
+**Collection page**:
+The one admin page for looking at a Collection and its Variables: a single scrolling page of read-only panels —
+details, variables, timeseries store, items, history. Every Collection has it, whatever fills it (a pull feed, a
+push feed, a harvest feed or a recipe). It is where the fields with no form are read (slug, catalog, CRS, bounds,
+time resolution, the forecast flag) and where the Collection's Settings are opened from, by one "Settings" button. It
+is not tabbed, and nothing is changed on it but the deletion of items (ADR 0053, ADR 0059).
+_Avoid_: collection items page, items list, collection detail page, collection edit form
+
+**Settings tab**:
+One concern of a Catalog, Collection or Variable, as a page of its own: one short form in the data manager's
+language, one Save, one address (ADR 0059). An object's tabs are joined by a tab strip, which is navigation only — a
+tab saves its own fields and no others. A tab that does not apply to an object is absent from its strip. The only
+way to change these objects in the admin besides the styling surface, correct-source-unit, the Data access page and
+the feed's page for what the feed owns; a field on no tab cannot be changed. Not Wagtail's tabbed interface, which
+is one form with one Save.
+_Avoid_: edit form, settings form, settings page (for one tab), tabbed form
+
 ### Operator-facing monitoring surfaces
 
 **Collection Health Panel**:

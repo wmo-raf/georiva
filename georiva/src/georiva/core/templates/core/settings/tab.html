@@ -1,0 +1,44 @@
+{% extends "wagtailadmin/generic/base.html" %}
+{% load i18n wagtailadmin_tags %}
+
+{% comment %}
+    One Settings tab (ADR 0059): the strip, then one short form with its own
+    Save. A tab that explains a field extends this and fills `tab_explain`.
+{% endcomment %}
+
+{% block titletag %}{{ header_title }}{% endblock %}
+
+{% block main_content %}
+    {% include "core/settings/_tab_strip.html" %}
+
+    <div class="gr-settings-tab">
+        {% if tab.intro %}
+            <p class="gr-settings-tab__intro">{{ tab.intro }}</p>
+        {% endif %}
+
+        <form method="post" novalidate>
+            {% csrf_token %}
+            {% if next_url %}<input type="hidden" name="next" value="{{ next_url }}">{% endif %}
+
+            {% if form.non_field_errors %}
+                <div class="help-block help-critical">
+                    {% icon name="warning" %}
+                    {% for error in form.non_field_errors %}{{ error }} {% endfor %}
+                </div>
+            {% endif %}
+
+            {% block tab_fields %}
+                {% for field in form %}
+                    {% formattedfield field %}
+                {% endfor %}
+            {% endblock %}
+
+            {% block tab_explain %}{% endblock %}
+
+            <div class="gr-settings-tab__actions">
+                <button type="submit" class="button">{% trans "Save" %}</button>
+                <a href="{{ cancel_url }}" class="button button-secondary">{% trans "Cancel" %}</a>
+            </div>
+        </form>
+    </div>
+{% endblock %}

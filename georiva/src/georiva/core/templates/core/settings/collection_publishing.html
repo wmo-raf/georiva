@@ -1,0 +1,13 @@
+{% extends "core/settings/tab.html" %}
+{% load i18n %}
+
+{% block tab_explain %}
+    <dl class="gr-settings-tab__explain">
+        <dt>{% trans "Public" %}</dt>
+        <dd>{% trans "Anyone can find it and use it: on the website, on maps and through the data services, without signing in." %}</dd>
+        <dt>{% trans "Private" %}</dt>
+        <dd>{% trans "Only signed-in members of your organisation, and people you have granted download access to it, can find it and use it. Everybody else is told it does not exist." %}</dd>
+        <dt>{% trans "Internal" %}</dt>
+        <dd>{% trans "Nobody is served it. It is kept only as an input for products computed from it." %}</dd>
+    </dl>
+{% endblock %}
