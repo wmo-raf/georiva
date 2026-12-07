@@ -310,6 +310,41 @@ class Collection(AbstractCollection, HarvestProvenance, TimeStampedModel, Cluste
         ),
     )
 
+    # An advanced override of the Timeseries store's chunk (#915, ADR 0058).
+    # Blank: GeoRiva chooses. The time extent of a forecast chunk is one run and
+    # is not overridable; a Collection without runs may name its period.
+    class TimeseriesChunkPeriod(models.TextChoices):
+        DAY = "day", "Day"
+        MONTH = "month", "Month"
+        YEAR = "year", "Year"
+
+    timeseries_tile_height = models.PositiveIntegerField(
+        "Timeseries store tile height",
+        null=True,
+        blank=True,
+        help_text=(
+            "Advanced. The rows of the grid one chunk of the timeseries store spans. Leave blank, with the width, "
+            "to let GeoRiva choose a tile that keeps each chunk about 4–8 MB. Changing it rewrites the store."
+        ),
+    )
+    timeseries_tile_width = models.PositiveIntegerField(
+        "Timeseries store tile width",
+        null=True,
+        blank=True,
+        help_text="Advanced. The columns of the grid one chunk of the timeseries store spans.",
+    )
+    timeseries_chunk_period = models.CharField(
+        "Timeseries store period",
+        max_length=5,
+        choices=TimeseriesChunkPeriod.choices,
+        blank=True,
+        default="",
+        help_text=(
+            "Advanced, for a collection without forecast runs: the calendar period one chunk of the timeseries "
+            "store spans. Leave blank to let GeoRiva choose from the collection's cadence."
+        ),
+    )
+
     # Provenance (derivation): the recipe whose output this collection is, set
     # once, when a recipe or its product creates the row, and never rewritten —
     # the derivation counterpart of ``harvested_by``. Blank: no recipe made it.
@@ -346,6 +381,10 @@ class Collection(AbstractCollection, HarvestProvenance, TimeStampedModel, Cluste
         from georiva.downloads.bucket_policy import measure_change
 
         measure_change(self)
+        # An override of the Timeseries store's chunk must fit the store (#915).
+        from georiva.timeseries_store.override import check_override
+
+        self.timeseries_chunk_warnings = check_override(self)
 
     panels = [
         MultiFieldPanel(
@@ -388,6 +427,15 @@ class Collection(AbstractCollection, HarvestProvenance, TimeStampedModel, Cluste
             "boundary_stats_levels",
         ),
         FieldPanel("timeseries_route"),
+        MultiFieldPanel(
+            [
+                FieldPanel("timeseries_tile_height"),
+                FieldPanel("timeseries_tile_width"),
+                FieldPanel("timeseries_chunk_period"),
+            ],
+            heading="Timeseries store chunk (advanced)",
+            classname="collapsed",
+        ),
         InlinePanel("variables", label="Variables"),
     ]
 

@@ -16,11 +16,18 @@ it has ended (:func:`period_has_ended`). Its time axis holds a fixed number of
 **slots** per period, the most steps the Collection's cadence can put in one,
 so chunk ``p`` is period ``p``; slots a period does not fill hold NaN.
 :func:`period_layout` chooses the period from the cadence (#909).
+
+An admin may override the tile, and a Collection without runs its period
+(#915): :func:`check_tile` says whether an overriding tile can be used, and
+what is unwise about it; :func:`retiled` puts a tile — the override, or the
+automatic one — on a chunk shape, any chunk whose last two terms are the tile.
+A forecast chunk's time extent, one run, is never the admin's to change.
 """
 
 from __future__ import annotations
 
 import calendar
+import math
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
@@ -29,6 +36,17 @@ VALUE_BYTES = 4
 
 #: The most one chunk may hold, uncompressed.
 MAX_CHUNK_BYTES = 8 * 1024 * 1024
+
+MB = 1024 * 1024
+
+#: The range a chunk is aimed at; an override outside :data:`FAR_FROM_TARGET` is warned about.
+TARGET_CHUNK_MB = (4, 8)
+#: Half the low end, twice the high end: a chunk this far off reads or writes noticeably slower.
+FAR_FROM_TARGET = (2 * MB, 16 * MB)
+
+
+class ChunkOverrideInvalid(ValueError):
+    """An overriding tile or period that cannot be used."""
 
 
 def chunk_shape(*, steps: int, height: int, width: int) -> tuple[int, int, int, int]:
@@ -40,10 +58,48 @@ def chunk_shape(*, steps: int, height: int, width: int) -> tuple[int, int, int, 
     """
     if min(steps, height, width) < 1:
         raise ValueError(f"A chunk needs at least one step and one cell, not {steps} × {height} × {width}.")
-    side = 1
-    while steps * (side * 2) ** 2 * VALUE_BYTES <= MAX_CHUNK_BYTES:
-        side *= 2
-    return (1, steps, min(side, height), min(side, width))
+    return (1, steps, *automatic_tile(steps, height=height, width=width))
+
+
+def automatic_tile(time_extent: int, *, height: int, width: int) -> tuple[int, int]:
+    """The largest power-of-two square tile keeping a chunk of ``time_extent``
+    values per cell within :data:`MAX_CHUNK_BYTES`, clipped to the grid."""
+    side = _tile_side(time_extent)
+    return (min(side, height), min(side, width))
+
+
+def retiled(shape, tile: tuple[int, int] | None, *, height: int, width: int) -> tuple[int, ...]:
+    """``shape`` with its tile (its last two terms) replaced by ``tile`` — or,
+    with no override, by the automatic tile for its time extent — clipped to
+    the ``height × width`` grid. The time extent is kept as it is."""
+    leading = tuple(int(term) for term in shape[:-2])
+    if tile is None:
+        tile = automatic_tile(math.prod(leading), height=height, width=width)
+    return (*leading, min(int(tile[0]), height), min(int(tile[1]), width))
+
+
+def check_tile(tile: tuple[int, int], *, time_extent: int | None, height: int | None, width: int | None) -> list[str]:
+    """Whether ``tile`` can override a store's tile: raises
+    :class:`ChunkOverrideInvalid` when it cannot, and returns warnings — empty
+    when it is fine. ``time_extent`` is the values per cell one chunk holds
+    (a run's steps, a period's slots); the grid and the time extent may not be
+    known yet, and what is not known is not checked."""
+    tile_height, tile_width = tile
+    if tile_height < 1 or tile_width < 1:
+        raise ChunkOverrideInvalid(f"A tile needs at least one cell each way, not {tile_height} × {tile_width}.")
+    if height is not None and width is not None and (tile_height > height or tile_width > width):
+        raise ChunkOverrideInvalid(f"A {tile_height} × {tile_width} tile is larger than the grid ({height} × {width}).")
+    if not time_extent:
+        return []
+    size = time_extent * tile_height * tile_width * VALUE_BYTES
+    low, high = FAR_FROM_TARGET
+    if low <= size <= high:
+        return []
+    lowest, highest = TARGET_CHUNK_MB
+    return [
+        f"A {tile_height} × {tile_width} tile makes each chunk {size / MB:.2f} MB, far from the "
+        f"{lowest}–{highest} MB aimed at: timeseries will read {'slower' if size > high else 'in many small pieces'}."
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -108,14 +164,24 @@ def _period_chunk(slots: int, height: int, width: int) -> tuple[tuple[int, int, 
     return (slots, min(side, height), min(side, width)), side >= MIN_TILE
 
 
-def period_layout(*, time_resolution: str | None, height: int, width: int) -> PeriodLayout:
+def period_layout(
+    *,
+    time_resolution: str | None,
+    height: int,
+    width: int,
+    period: str | None = None,
+    tile: tuple[int, int] | None = None,
+) -> PeriodLayout:
     """The period a store of a ``time_resolution`` Collection over a ``height × width``
     grid is chunked by: the longest whose tile is reasonable, else the shortest.
+    An admin's override (#915) may name the ``period`` — one the cadence can be
+    stored by — and the ``tile``.
 
     >>> period_layout(time_resolution="hourly", height=1000, width=1000)  # about 3 MB
     PeriodLayout(period='month', slots=744, chunk=(744, 32, 32))
 
-    Raises NoPeriod for a cadence it does not know, a blank one included.
+    Raises NoPeriod for a cadence it does not know, a blank one included, and
+    ChunkOverrideInvalid for a ``period`` the cadence cannot be stored by.
     """
     slots_by_period = SLOTS.get(time_resolution or "")
     if not slots_by_period:
@@ -125,13 +191,24 @@ def period_layout(*, time_resolution: str | None, height: int, width: int) -> Pe
         )
     if min(height, width) < 1:
         raise ValueError(f"A chunk needs at least one cell, not {height} × {width}.")
-    candidates = [period for period in PERIODS if period in slots_by_period]
-    for period in candidates:
-        chunk, reasonable = _period_chunk(slots_by_period[period], height, width)
-        if reasonable:
-            return PeriodLayout(period, slots_by_period[period], chunk)
-    period = candidates[-1]
-    return PeriodLayout(period, slots_by_period[period], _period_chunk(slots_by_period[period], height, width)[0])
+    candidates = [candidate for candidate in PERIODS if candidate in slots_by_period]
+    if period:
+        if period not in slots_by_period:
+            raise ChunkOverrideInvalid(
+                f"A {time_resolution} collection cannot be stored by {period}: choose "
+                f"{' or '.join(candidates)}, or leave it blank."
+            )
+        chosen = period
+    else:
+        chosen = next(
+            (candidate for candidate in candidates if _period_chunk(slots_by_period[candidate], height, width)[1]),
+            candidates[-1],
+        )
+    slots = slots_by_period[chosen]
+    chunk = _period_chunk(slots, height, width)[0]
+    if tile is not None:
+        chunk = retiled(chunk, tile, height=height, width=width)
+    return PeriodLayout(chosen, slots, chunk)
 
 
 def period_start(moment: datetime, period: str) -> datetime:

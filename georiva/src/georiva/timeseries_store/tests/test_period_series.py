@@ -146,3 +146,31 @@ class PeriodStoreThatCannotBeKeptTests(PeriodCollectionMixin, TestCase):
         self.assertIn("time resolution", store.blocked_because)
         self.assertEqual(self.values(self.point()), EVERY_VALUE)
         self.assertEqual(len(self.opened), 4)
+
+
+class PeriodOverrideRewriteTests(PeriodCollectionMixin, TestCase):
+    """An admin overrides the period and tile of a store chunked by year (#915)."""
+
+    def test_overriding_the_period_and_tile_rewrites_the_store_and_answers_the_same(self):
+        self.sweep(datetime(2026, 1, 10, tzinfo=UTC))
+        self.dispatched.clear()
+        self.collection.timeseries_chunk_period = Collection.TimeseriesChunkPeriod.MONTH
+        self.collection.timeseries_tile_height, self.collection.timeseries_tile_width = 5, 4
+        with self.captureOnCommitCallbacks(execute=True):
+            self.collection.save()
+        self.opened.clear()
+
+        store = TimeseriesStore.objects.get(collection=self.collection)
+        self.assertEqual((store.period, store.chunk_shape, store.rewrite), ("month", [31, 5, 4], {}))
+        self.assertEqual(
+            sorted(store.committed_periods),
+            [
+                "2024-06-01T00:00:00+00:00",
+                "2024-07-01T00:00:00+00:00",
+                "2025-03-01T00:00:00+00:00",
+                "2026-01-01T00:00:00+00:00",
+            ],
+        )
+        self.assertEqual(len(self.dispatched), 4, "one update task per period")
+        self.assertEqual(self.values(self.point()), EVERY_VALUE)
+        self.assertEqual(self.opened, [])
