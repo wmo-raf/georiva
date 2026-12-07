@@ -1,6 +1,6 @@
 """
 
-TimeseriesService — point and area time series, by Direct read.
+TimeseriesService — point and area time series, by Direct read (ADR 0058).
 
 A series is read from each COG asset in the requested window through
 ``core.values``: a local COG from our assets bucket, a Remote asset (ADR 0042)
