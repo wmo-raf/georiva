@@ -14,10 +14,21 @@ layout, as ``georiva.timeseries_store.writer`` writes it:
   and converted as they are read, like every other read (ADR 0046 §11).
 
 One chunk spans one run's steps, so a point series over a run is one chunk
-read. What is read is named by :class:`TimeseriesStoreStep`: the store at the
-snapshot its record committed, an array, a run and a valid time. A session
-opens each store once, at that snapshot, and reads each run's column of steps
-under a point once, however many of its steps were asked for.
+read.
+
+A Collection without runs is stored ``time × y × x`` instead (#909): its root
+``layout`` attribute names the calendar ``period`` and the ``slots`` per
+period; ``period`` is the int64 coordinate of the periods written (their
+starts, epoch seconds), and ``time`` holds each slot's valid time (epoch
+seconds, :data:`NO_TIME` for a slot the period does not fill). Period ``p``
+is the slots ``p × slots`` up to ``(p + 1) × slots``: one time chunk. Such a
+store's steps carry no ``reference_time``.
+
+What is read is named by :class:`TimeseriesStoreStep`: the store at the
+snapshot its record committed, an array, a run (or none) and a valid time. A
+session opens each store once, at that snapshot, and reads each run's or
+period's column of steps under a point once, however many of its steps were
+asked for.
 
 The repository is reached by :func:`repository` — the writer opens it there
 too — over the zarr bucket's own storage: a folder for a local bucket, MinIO
@@ -40,6 +51,12 @@ GRID = "grid"
 #: The run and lead-time coordinate arrays.
 REFERENCE_TIME = "reference_time"
 STEP = "step"
+#: A store without runs: its ``layout`` attribute, its period and time coordinates,
+#: and the time of a slot no step fills.
+LAYOUT = "layout"
+PERIOD = "period"
+TIME = "time"
+NO_TIME = np.iinfo(np.int64).min
 
 
 class TimeseriesStoreUnreadable(ValueError):
@@ -49,7 +66,8 @@ class TimeseriesStoreUnreadable(ValueError):
 
 @dataclass(frozen=True)
 class TimeseriesStoreStep:
-    """One valid time of one run of one Variable, as a Timeseries store holds it.
+    """One valid time of one run of one Variable, as a Timeseries store holds it;
+    of a store without runs, ``reference_time`` is None.
 
     ``repo_path`` and ``snapshot_id`` are the store's record's: the store is read
     at the snapshot that committed the run. ``variable_id`` names the Variable
@@ -59,7 +77,7 @@ class TimeseriesStoreStep:
     repo_path: str
     snapshot_id: str
     array: str
-    reference_time: datetime
+    reference_time: datetime | None
     time: datetime
     variable_id: int | None = None
 
@@ -112,8 +130,13 @@ class _OpenSeriesStore:
             session = repository(repo_path).readonly_session(snapshot_id=snapshot_id)
             self.group = zarr.open_group(session.store, mode="r")
             grid = dict(self.group.attrs[GRID])
-            self.runs = {int(s): i for i, s in enumerate(self.group[REFERENCE_TIME][:])}
-            self.steps = {int(s): i for i, s in enumerate(self.group[STEP][:])}
+            self.runs, self.steps, self.times, self.slots = {}, {}, {}, 0
+            if PERIOD in self.group:
+                self.slots = int(self.group.attrs[LAYOUT]["slots"])
+                self.times = {int(t): i for i, t in enumerate(self.group[TIME][:]) if int(t) != NO_TIME}
+            else:
+                self.runs = {int(s): i for i, s in enumerate(self.group[REFERENCE_TIME][:])}
+                self.steps = {int(s): i for i, s in enumerate(self.group[STEP][:])}
         except Exception as exc:
             raise TimeseriesStoreUnreadable(f"The timeseries store at {repo_path} cannot be read: {exc}") from exc
         self.transform = Affine(*grid["transform"][:6])
@@ -134,12 +157,34 @@ class _OpenSeriesStore:
             return None
         return row, col
 
-    def column(self, array: str, reference_time: datetime, row: int, col: int) -> np.ndarray:
-        """Every step of one run at one cell: one chunk read."""
-        run = self.runs.get(epoch_seconds(reference_time))
-        if run is None or array not in self.group:
-            raise TimeseriesStoreUnreadable(f"The timeseries store holds no {array!r} for the run {reference_time}.")
-        return np.asarray(self.group[array][run, :, row, col], dtype=np.float32)
+    def locate(self, step: TimeseriesStoreStep) -> tuple[tuple, int]:
+        """Where ``step`` is held: the time chunk holding it — ``("run", index)``
+        or ``("period", index)`` — and its position along that chunk's time."""
+        if step.reference_time is None:
+            index = self.times.get(epoch_seconds(step.time))
+            if index is None:
+                raise TimeseriesStoreUnreadable(f"The timeseries store holds no time {step.time}.")
+            return ("period", index // self.slots), index % self.slots
+        run = self.runs.get(epoch_seconds(step.reference_time))
+        if run is None:
+            raise TimeseriesStoreUnreadable(f"The timeseries store holds no run {step.reference_time}.")
+        position = self.steps.get(step.step_seconds)
+        if position is None:
+            raise TimeseriesStoreUnreadable(
+                f"The timeseries store holds no step {step.time - step.reference_time} "
+                f"of the run {step.reference_time}."
+            )
+        return ("run", run), position
+
+    def column(self, array: str, chunk: tuple, row: int, col: int) -> np.ndarray:
+        """Every step of one time chunk (a run, or a period) at one cell: one chunk read."""
+        if array not in self.group:
+            raise TimeseriesStoreUnreadable(f"The timeseries store holds no {array!r}.")
+        kind, index = chunk
+        if kind == "period":
+            times = slice(index * self.slots, (index + 1) * self.slots)
+            return np.asarray(self.group[array][times, row, col], dtype=np.float32)
+        return np.asarray(self.group[array][index, :, row, col], dtype=np.float32)
 
 
 class OpenTimeseriesStores:
@@ -164,20 +209,17 @@ class OpenTimeseriesStores:
         answered = []
         for step in steps:
             store = self._store(step)
-            key = (step.repo_path, step.snapshot_id, step.array, step.reference_time, step.variable_id)
+            chunk, index = store.locate(step)
+            key = (step.repo_path, step.snapshot_id, step.array, chunk, step.variable_id)
             if key not in columns:
                 cell = store.cell(lon, lat)
-                column = None if cell is None else store.column(step.array, step.reference_time, *cell)
+                column = None if cell is None else store.column(step.array, chunk, *cell)
                 columns[key] = None if column is None else convert(step).array(column)
             column = columns[key]
             if column is None:
                 answered.append(math.nan)
                 continue
-            index = store.steps.get(step.step_seconds)
-            if index is None or index >= column.shape[0]:
-                raise TimeseriesStoreUnreadable(
-                    f"The timeseries store holds no step {step.time - step.reference_time} "
-                    f"of the run {step.reference_time}."
-                )
+            if index >= column.shape[0]:
+                raise TimeseriesStoreUnreadable(f"The timeseries store holds no {step.time} in its chunk {chunk}.")
             answered.append(float(column[index]))
         return answered

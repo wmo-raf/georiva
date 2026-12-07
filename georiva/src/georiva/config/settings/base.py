@@ -550,6 +550,12 @@ GEORIVA_TIMESERIES_MAX_REMOTE_ASSETS = env.int("GEORIVA_TIMESERIES_MAX_REMOTE_AS
 # the Remote bound above: a local read is cheaper than an upstream one.
 GEORIVA_TIMESERIES_MAX_DIRECT_ASSETS = env.int("GEORIVA_TIMESERIES_MAX_DIRECT_ASSETS", default=500)
 
+# How long after a calendar period ends its Timeseries store chunk waits for
+# late files before it is written (ADR 0058 §7, #909) — for a Collection without
+# runs on Full Zarr. A file arriving later still is read directly until its
+# period is rewritten.
+GEORIVA_TIMESERIES_STORE_PERIOD_GRACE_HOURS = env.int("GEORIVA_TIMESERIES_STORE_PERIOD_GRACE_HOURS", default=48)
+
 CELERY_BROKER_URL = REDIS_URL
 CELERY_BROKER_CONNECTION_RETRY_ON_STARTUP = True
 CELERY_BEAT_SCHEDULER = "django_celery_beat.schedulers:DatabaseScheduler"

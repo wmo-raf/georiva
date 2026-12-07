@@ -202,8 +202,24 @@ def repo_size(store) -> int:
         return 0
 
 
+def pending(store) -> bool:
+    """Whether the store has anything left to write: a closed run, or for a
+    Collection without runs an ended period (``periods``)."""
+    from . import periods
+
+    if periods.keeps_periods(store.collection):
+        return periods.needs_update(store)
+    return bool(pending_runs(store))
+
+
 def bring_up_to_date(store, facts) -> int:
-    """Write every closed run the store does not hold at its revision; how many were written."""
+    """Write every closed run the store does not hold at its revision; how many were written.
+
+    A Collection without runs is written by period instead (``periods``)."""
+    from . import periods
+
+    if periods.keeps_periods(store.collection):
+        return periods.bring_up_to_date(store, facts)
     runs = pending_runs(store)
     facts.expect("runs")
     facts.phase("runs", total=len(runs))

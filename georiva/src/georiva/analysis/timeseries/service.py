@@ -16,7 +16,9 @@ A Variable whose data is Upstream Store assets (ADR 0044) is not offered.
 A Collection on the Full Zarr route keeps a Timeseries store (ADR 0058,
 ``georiva.timeseries_store``). A point series is stitched: the steps of runs
 the store has committed are read from it, every other step by Direct read, and
-the newest run wins (or ``reference_time`` selects) across both. Only the
+the newest run wins (or ``reference_time`` selects) across both. A Collection
+without runs is stitched by calendar period: the periods its store has
+committed from it, the current one (and any not yet written) by Direct read. Only the
 Direct-read part counts toward the step cap. A store that is unbuilt, behind
 or unreadable answers fewer runs, never an error. Area series are read
 directly for now.
@@ -260,12 +262,16 @@ class TimeseriesService:
 
         Only a local asset of a run the store holds at the run's current
         revision, still closed, is read from the store: an open, reopened or
-        unwritten run, a Remote asset and an asset of no run are read directly.
+        unwritten run and a Remote asset are read directly. Of a Collection
+        without runs, whose store is written by calendar period (#909), a local
+        asset of no run is read from the store when its period is committed;
+        the current period is read directly.
         A Collection on Direct, or whose store has committed nothing, reads
         every row directly.
         """
         from georiva.core import values
         from georiva.ingestion.models import RunIngestion
+        from georiva.timeseries_store.layout import period_start
         from georiva.timeseries_store.models import TimeseriesStore
 
         assets = [asset for _, asset in rows]
@@ -278,7 +284,16 @@ class TimeseriesService:
         committed = store.committed()
         closed = RunIngestion.closed(collection).filter(reference_time__in=list(committed))
         runs = {run.reference_time for run in closed if committed.get(run.reference_time) == run.revision}
+        periods = store.committed_period_starts() if store.period else set()
         local_ids = {asset.pk for asset in local}
+
+        def stored(asset) -> bool:
+            if asset.pk not in local_ids:
+                return False
+            if asset.item.reference_time is None:
+                return bool(periods) and period_start(asset.item.time, store.period) in periods
+            return asset.item.reference_time in runs
+
         return [
             values.TimeseriesStoreStep(
                 repo_path=store.repo_path,
@@ -288,7 +303,7 @@ class TimeseriesService:
                 time=asset.item.time,
                 variable_id=asset.variable_id,
             )
-            if asset.pk in local_ids and asset.item.reference_time in runs
+            if stored(asset)
             else asset
             for asset in assets
         ]

@@ -42,13 +42,32 @@ class TimeseriesStore(BuildDisciplinedModel):
         default=list,
         blank=True,
         editable=False,
-        help_text="The chunk the store was built with: (runs, steps, tile height, tile width).",
+        help_text=(
+            "The chunk the store was built with: (runs, steps, tile height, tile width), or for a collection "
+            "without runs (period slots, tile height, tile width)."
+        ),
     )
     committed_runs = models.JSONField(
         default=dict,
         blank=True,
         editable=False,
         help_text="The runs committed in the store: each run's reference time (ISO 8601) → the revision written.",
+    )
+    period = models.CharField(
+        max_length=10,
+        blank=True,
+        default="",
+        editable=False,
+        help_text="For a collection without runs: the calendar period one time chunk spans (day, month or year).",
+    )
+    committed_periods = models.JSONField(
+        default=dict,
+        blank=True,
+        editable=False,
+        help_text=(
+            "For a collection without runs: the periods committed in the store, each period's start (ISO 8601) "
+            "→ the fingerprint of the assets written (how many, and when the newest last changed)."
+        ),
     )
     committed_snapshot_id = models.CharField(
         max_length=64,
@@ -84,6 +103,10 @@ class TimeseriesStore(BuildDisciplinedModel):
     def committed(self) -> dict[datetime, int]:
         """The committed runs, by reference time: the revision of each that was written."""
         return {parse_datetime(stamp): revision for stamp, revision in self.committed_runs.items()}
+
+    def committed_period_starts(self) -> set[datetime]:
+        """The start of each committed period."""
+        return {parse_datetime(stamp) for stamp in self.committed_periods}
 
 
 class TimeseriesStoreBuildLog(BuildAttemptLog):

@@ -17,8 +17,12 @@ def keeps_a_store(collection) -> bool:
 
 @hooks.blocked_reason_for(TimeseriesStore)
 def store_blocked_reason(store) -> str | None:
+    from . import periods
+
     if not keeps_a_store(store.collection):
         return "This collection's timeseries route is Direct: it keeps no timeseries store."
+    if periods.keeps_periods(store.collection):
+        return periods.blocked_reason(store.collection)
     return None
 
 
