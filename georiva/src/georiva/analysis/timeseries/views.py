@@ -30,7 +30,7 @@ from .serializers import (
     PointRequestSerializer,
     PointResponseSerializer,
 )
-from .service import NotOfferedOverStore, RemoteRangeTooLarge, TimeseriesService
+from .service import NotOfferedOverStore, RangeTooLarge, TimeseriesService
 
 logger = logging.getLogger(__name__)
 
@@ -86,7 +86,7 @@ class PointTimeseriesView(APIView):
                 {"detail": str(exc)},
                 status=status.HTTP_501_NOT_IMPLEMENTED,
             )
-        except RemoteRangeTooLarge as exc:
+        except RangeTooLarge as exc:
             return Response(
                 {"detail": str(exc)},
                 status=status.HTTP_400_BAD_REQUEST,
@@ -169,7 +169,7 @@ class AreaTimeseriesView(APIView):
                 {"detail": str(exc)},
                 status=status.HTTP_501_NOT_IMPLEMENTED,
             )
-        except RemoteRangeTooLarge as exc:
+        except RangeTooLarge as exc:
             return Response(
                 {"detail": str(exc)},
                 status=status.HTTP_400_BAD_REQUEST,
