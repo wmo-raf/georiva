@@ -43,7 +43,13 @@ logger = logging.getLogger(__name__)
     build_log_model="georivatimeseriesstore.TimeseriesStoreBuildLog",
 )
 def update_timeseries_store(self, store_id: int, claim: str = "") -> None:
-    """Write every closed run the store does not hold at its revision, one commit per run."""
+    """Write the oldest closed run the store does not hold at its revision, in one commit,
+    and queue the next if any is left.
+
+    One run per task: a backfill (a route switched to Full Zarr) is a chain of
+    tasks, so it makes its progress run by run, shares the bookkeeping queue
+    with the work behind it, and a failure costs one run — the sweep retries it.
+    """
     from . import writer
 
     store = TimeseriesStore.objects.select_related("collection__catalog__organisation").filter(pk=store_id).first()
@@ -52,7 +58,7 @@ def update_timeseries_store(self, store_id: int, claim: str = "") -> None:
     store.refresh_build_lock(f"{TimeseriesStore.STARTED_CLAIM_PREFIX}{self.request.id or 'unknown'}")
     try:
         with build_attempt(TimeseriesStoreBuildLog, store) as facts:
-            writer.bring_up_to_date(store, facts)
+            writer.bring_up_to_date(store, facts, at_most=1)
     except Exception as exc:
         logger.exception("Timeseries store %s: update failed", store.repo_path)
         store.mark_failed(str(exc))
@@ -62,8 +68,10 @@ def update_timeseries_store(self, store_id: int, claim: str = "") -> None:
         return  # BuildBlocked or BuildNoData settled it
     store.mark_ready(size_bytes=writer.repo_size(store))
     if writer.pending_runs(store):
-        # A run closed while this build ran: its dispatch found the record claimed.
+        # The next run of a backfill, or one that closed while this build ran
+        # (its dispatch found the record claimed).
         store.mark_stale()
+        dispatch_update(store, claimed_by="next-run")
 
 
 def dispatch_update(store, claimed_by: str = "dispatch") -> bool:

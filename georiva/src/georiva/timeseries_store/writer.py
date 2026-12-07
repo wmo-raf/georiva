@@ -202,9 +202,17 @@ def repo_size(store) -> int:
         return 0
 
 
-def bring_up_to_date(store, facts) -> int:
-    """Write every closed run the store does not hold at its revision; how many were written."""
-    runs = pending_runs(store)
+def bring_up_to_date(store, facts, *, at_most: int | None = None) -> int:
+    """Write the closed runs the store does not hold at their revision, oldest first —
+    ``at_most`` of them, or all; how many were written.
+
+    A store whose Collection is back on Direct is blocked: nothing is written."""
+    from georiva.core.build_discipline import BuildBlocked
+
+    reason = store.blocked_reason()
+    if reason:
+        raise BuildBlocked(reason)
+    runs = pending_runs(store)[:at_most]
     facts.expect("runs")
     facts.phase("runs", total=len(runs))
     written = 0
