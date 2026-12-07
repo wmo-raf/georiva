@@ -27,7 +27,11 @@
             </p>
         {% elif not store %}
             <p class="help-text ci-panel-note">
-                {% trans "No run has been written yet: the store is written when the next run closes. Until then timeseries are read directly." %}
+                {% if by_period %}
+                    {% trans "No period has been written yet: the store is written once the current calendar period ends. Until then timeseries are read directly." %}
+                {% else %}
+                    {% trans "No run has been written yet: the store is written when the next run closes. Until then timeseries are read directly." %}
+                {% endif %}
             </p>
         {% else %}
             <table class="listing ci-table ci-details-table">

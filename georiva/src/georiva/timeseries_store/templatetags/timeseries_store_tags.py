@@ -34,6 +34,7 @@ def timeseries_store_panel(context, collection):
 
     from ..layout import period_end
     from ..models import TimeseriesStore
+    from ..periods import keeps_periods
     from ..views import discard_url
 
     full_zarr = collection.keeps_timeseries_store
@@ -49,6 +50,7 @@ def timeseries_store_panel(context, collection):
         context["discard_url"] = discard_url(collection) if store else None
         return context
     if store is None:
+        context["by_period"] = keeps_periods(collection)
         return context
 
     chunk_shape = " × ".join(str(n) for n in store.chunk_shape) if store.chunk_shape else ""

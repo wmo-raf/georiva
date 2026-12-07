@@ -98,14 +98,27 @@ class TimeseriesStorePanelTests(TestCase):
         self.assertContains(response, reverse("timeseries_store_discard", args=[self.collection.pk]))
         self.assertNotContains(response, "nothing is built or stored")
 
-    def test_a_full_zarr_collection_with_no_store_yet_says_none_is_written(self):
+    def test_a_full_zarr_forecast_with_no_store_yet_says_none_is_written_until_its_next_run(self):
         self.full_zarr()
+        Collection.objects.filter(pk=self.collection.pk).update(is_forecast=True)
 
         response = self.client.get(self.url)
 
         self.assertContains(response, "Full Zarr")
         self.assertContains(response, "No run has been written yet")
+        self.assertContains(response, "when the next run closes")
+        self.assertNotContains(response, "calendar period ends")
         self.assertFalse(TimeseriesStore.objects.filter(collection=self.collection).exists())
+
+    def test_a_full_zarr_collection_without_runs_and_no_store_yet_waits_for_its_period_to_end(self):
+        self.full_zarr()
+        Collection.objects.filter(pk=self.collection.pk).update(is_forecast=False)
+
+        response = self.client.get(self.url)
+
+        self.assertContains(response, "once the current calendar period ends")
+        self.assertNotContains(response, "No run has been written yet")
+        self.assertNotContains(response, "next run closes")
 
     def test_a_member_who_is_not_an_admin_does_not_see_it(self):
         self.full_zarr()
