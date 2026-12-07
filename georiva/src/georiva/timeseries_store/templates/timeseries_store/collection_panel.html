@@ -16,7 +16,12 @@
                 {% endif %}
             </div>
         </div>
-        {% if not full_zarr %}
+        {% if not full_zarr and kept_store %}
+            <p class="help-text ci-panel-note">
+                {% blocktrans with size=kept_store.size_bytes|filesizeformat %}Timeseries are read directly from its assets. A Timeseries store from when it was on Full Zarr is kept but not used: {{ size }} on the zarr bucket.{% endblocktrans %}
+                {% if discard_url %}<a href="{{ discard_url }}">{% trans "Delete the store" %}</a>{% endif %}
+            </p>
+        {% elif not full_zarr %}
             <p class="help-text ci-panel-note">
                 {% trans "Timeseries are read directly from its assets: nothing is built or stored for them. Switch the Timeseries route to Full Zarr to keep a time-chunked store." %}
             </p>
@@ -41,17 +46,17 @@
                     </td>
                 </tr>
                 <tr>
-                    <th scope="row">{% trans "Committed until" %}</th>
+                    <th scope="row">{% if by_period %}{% trans "Covered until" %}{% else %}{% trans "Committed until" %}{% endif %}</th>
                     <td class="w-font-mono">
                         {% if committed_until %}
                             {{ committed_until|date:"Y-m-d H:i" }}
                         {% else %}
-                            <span class="ci-muted">{% trans "No run committed yet" %}</span>
+                            <span class="ci-muted">{% if by_period %}{% trans "No period committed yet" %}{% else %}{% trans "No run committed yet" %}{% endif %}</span>
                         {% endif %}
                     </td>
                 </tr>
                 <tr>
-                    <th scope="row">{% trans "Runs committed" %}</th>
+                    <th scope="row">{{ committed_label }}</th>
                     <td class="w-font-mono">{{ committed_count }}</td>
                 </tr>
                 <tr>
@@ -63,7 +68,7 @@
                     <td class="w-font-mono">
                         {% if chunk_shape %}
                             {{ chunk_shape }}
-                            <span class="ci-muted">({% trans "runs × steps × rows × columns" %})</span>
+                            <span class="ci-muted">({{ chunk_dims }})</span>
                         {% else %}
                             <span class="ci-muted">—</span>
                         {% endif %}

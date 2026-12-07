@@ -63,6 +63,41 @@ class TimeseriesStorePanelTests(TestCase):
         self.assertContains(response, "2026-03-02 09:15")
         self.assertContains(response, "Icechunk commit conflict")
 
+    def test_a_period_store_shows_the_periods_it_has_committed(self):
+        self.full_zarr()
+        store = TimeseriesStore.of(self.collection)
+        TimeseriesStore.objects.filter(pk=store.pk).update(
+            status=TimeseriesStore.Status.READY,
+            period="year",
+            committed_periods={"2024-01-01T00:00:00+00:00": "12@x", "2025-01-01T00:00:00+00:00": "12@y"},
+            chunk_shape=[12, 256, 256],
+        )
+
+        response = self.client.get(self.url)
+
+        self.assertContains(response, "Covered until")
+        self.assertContains(response, "2026-01-01 00:00")
+        self.assertContains(response, "Years committed")
+        self.assertContains(response, '<td class="w-font-mono">2</td>', html=True)
+        self.assertContains(response, "12 × 256 × 256")
+        self.assertContains(response, "time × rows × columns")
+        self.assertNotContains(response, "No run committed yet")
+        self.assertNotContains(response, "Runs committed")
+        self.assertNotContains(response, "runs × steps")
+
+    def test_a_direct_collection_that_kept_its_store_offers_to_delete_it(self):
+        self.full_zarr()
+        store = TimeseriesStore.of(self.collection)
+        TimeseriesStore.objects.filter(pk=store.pk).update(size_bytes=3 * 1024 * 1024)
+        Collection.objects.filter(pk=self.collection.pk).update(timeseries_route=Collection.TimeseriesRoute.DIRECT)
+
+        response = self.client.get(self.url)
+
+        self.assertContains(response, "is kept but not used")
+        self.assertContains(response, "3.0\xa0MB")
+        self.assertContains(response, reverse("timeseries_store_discard", args=[self.collection.pk]))
+        self.assertNotContains(response, "nothing is built or stored")
+
     def test_a_full_zarr_collection_with_no_store_yet_says_none_is_written(self):
         self.full_zarr()
 
