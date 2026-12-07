@@ -93,6 +93,24 @@ a.gr-tree-node__name:hover { text-decoration: underline; }
    space is always kept, so the row does not shift; it shows under the pointer,
    on keyboard focus, and always where there is no pointer to hover with. */
 .gr-tree-node__label--with-action { display: flex; gap: 0.6rem; align-items: center; }
+
+/* A branch whose rows share their columns: every action starts where the
+   longest name of the branch ends, so the actions make one straight column
+   and no name is cut. A name wraps before its action or its badges give way. */
+.gr-tree .gr-tree-group--aligned:not([hidden]) {
+    display: grid;
+    grid-template-columns: auto auto minmax(0, max-content) auto minmax(max-content, 1fr);
+}
+.gr-tree .gr-tree-group--aligned > li:not([hidden]),
+.gr-tree .gr-tree-group--aligned > li > .gr-tree-node {
+    display: grid;
+    grid-column: 1 / -1;
+    grid-template-columns: subgrid;
+}
+.gr-tree .gr-tree-group--aligned > li > .gr-tree-node { column-gap: 0.5rem; }
+.gr-tree-group--aligned .gr-tree-node__label--with-action { display: contents; }
+.gr-tree-group--aligned .gr-tree-node__action { justify-self: start; }
+.gr-tree-group--aligned .gr-tree-node__badges { justify-self: end; }
 .gr-tree-node__action {
     flex: none;
     display: inline-flex;

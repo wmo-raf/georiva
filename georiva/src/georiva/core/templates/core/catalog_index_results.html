@@ -47,7 +47,8 @@
                                         {% include "core/tree/_menu.html" with row=collection %}
                                     </div>
                                     {% if collection.children %}
-                                    <ul role="group"{% if not collection.is_open %} hidden{% endif %}>
+                                    {# One column for the names and one for their action, shared by this Collection's Variables. #}
+                                    <ul role="group" class="gr-tree-group--aligned"{% if not collection.is_open %} hidden{% endif %}>
                                         {% for variable in collection.children %}
                                             <li role="treeitem" aria-level="3" tabindex="-1"
                                                 data-ref="{{ variable.ref }}" data-gr-tree-text="{{ variable.filter_text }}"
