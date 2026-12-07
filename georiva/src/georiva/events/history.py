@@ -95,7 +95,13 @@ class AdminLogEvent:
 
     def summary(self):
         tab = self._tab()
-        return _("%(tab)s settings saved") % {"tab": tab} if tab else str(self.entry.message)
+        if not tab:
+            return str(self.entry.message)
+        # Named when the save was of something within the History's subject: a Collection's Variable.
+        of = (self.entry.data or {}).get("settings_of")
+        if of:
+            return _("%(tab)s settings of %(object)s saved") % {"tab": tab, "object": of}
+        return _("%(tab)s settings saved") % {"tab": tab}
 
     def snapshot_items(self):
         fields = (self.entry.data or {}).get("fields")

@@ -1,0 +1,13 @@
+{% extends "core/settings/tab.html" %}
+{% load i18n %}
+
+{% block tab_explain %}
+    <dl class="gr-settings-tab__explain">
+        <dt>{% trans "Source unit" %}</dt>
+        <dd>
+            {{ source_unit }}.
+            {% trans "The unit this variable's data is stored in, as its source produces it. It cannot be changed here." %}
+            <a href="{{ correct_source_unit_url }}">{% trans "Correct source unit" %}</a>
+        </dd>
+    </dl>
+{% endblock %}

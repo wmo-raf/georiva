@@ -292,6 +292,12 @@ def collection_items_list(request, collection_pk):
     # Context
     # ------------------------------------------------------------------
     from .collection_settings import collection_settings
+    from .variable_settings import variable_settings
+
+    # Each Variable, active or not, leads to its own Settings tabs for someone they would let in.
+    if variable_settings.may_change(request.user):
+        for variable in all_variables:
+            variable.settings_url = variable_settings.settings_url(variable)
 
     context = {
         "breadcrumbs_items": _collection_breadcrumbs(collection),
@@ -335,7 +341,7 @@ def _collection_breadcrumbs(collection, *, leaf_url=None):
 
 def _collection_history_sources(collection):
     """Each time new data was published into the collection, each run it closed or
-    reopened, and each save of one of its Settings tabs (ADR 0059)."""
+    reopened, and each save of one of its Settings tabs or of its Variables' (ADR 0059)."""
     from georiva.core.models import ProductPublished
     from georiva.ingestion.models import RunIngestionClosed, RunIngestionReopened
 
@@ -343,7 +349,7 @@ def _collection_history_sources(collection):
         (ProductPublished, {"collection": collection}),
         (RunIngestionClosed, {"run__collection": collection}),
         (RunIngestionReopened, {"run__collection": collection}),
-        AdminLog([collection]),
+        AdminLog([collection, *collection.variables.all()]),
     ]
 
 

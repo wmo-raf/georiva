@@ -30,6 +30,7 @@ from .views.source_unit import correct_source_unit
 from .views.style_templates import StyleTemplateViewSet
 from .views.summary_items import CatalogSummaryItem, CollectionSummaryItem, PluginSummaryItem
 from .views.trace import item_trace
+from .views.variable_settings import variable_settings
 from .views.viewsets import AssetViewSet, BoundaryChooserViewSet, ItemViewSet, admin_viewsets, catalog_viewset
 
 
@@ -71,6 +72,7 @@ def urlconf_georivacore():
         # Settings tabs (ADR 0059): one area per kind of object, each with its own addresses.
         *collection_settings.urls(),
         *catalog_settings.urls(),
+        *variable_settings.urls(),
     ]
 
 
