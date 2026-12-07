@@ -285,10 +285,13 @@ def backfill(store, slug: str) -> int:
     return commits
 
 
-def bring_up_to_date(store, facts) -> int:
+def bring_up_to_date(store, facts, *, at_most: int | None = None) -> int:
     """Drop every left-out Variable's array, backfill every kept Variable the store
-    does not hold, then write every ended period the store has not committed;
-    how many periods were written."""
+    does not hold, then write the ended periods the store has not committed,
+    oldest first — ``at_most`` of them, or all; how many periods were written.
+
+    The update task asks for one (#910): a long archive is a chain of tasks, one
+    period each, the next queued while any is left (``writer.needs_update``)."""
     from .writer import drop_left_out, kept_variables
 
     facts.expect("periods")
@@ -298,7 +301,7 @@ def bring_up_to_date(store, facts) -> int:
     drop_left_out(store)
     for slug in sorted(kept_variables(store.collection) - set(store.held_variables)):
         backfill(store, slug)
-    starts = pending_periods(store)
+    starts = pending_periods(store)[:at_most]
     facts.phase("periods", total=len(starts))
     written = 0
     for start in starts:

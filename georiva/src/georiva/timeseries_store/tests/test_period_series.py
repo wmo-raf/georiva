@@ -84,6 +84,13 @@ class EndedPeriodsFromTheStoreTests(PeriodCollectionMixin, TestCase):
         self.assertEqual(store.chunk_shape, [366, 10, 10])
         self.assertEqual(sorted(store.committed_periods), ["2024-01-01T00:00:00+00:00", "2025-01-01T00:00:00+00:00"])
 
+    def test_each_update_writes_one_period_and_queues_the_next(self):
+        self.sweep(datetime(2026, 1, 10, tzinfo=UTC))
+
+        store = TimeseriesStore.objects.get(collection=self.collection)
+        self.assertEqual(len(self.dispatched), 2)
+        self.assertEqual(store.build_logs.filter(runs_written=1).count(), 2)
+
     def test_a_window_inside_a_committed_period_answers_only_its_steps(self):
         self.sweep(datetime(2026, 1, 10, tzinfo=UTC))
 

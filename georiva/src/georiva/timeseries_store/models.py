@@ -115,6 +115,18 @@ class TimeseriesStore(BuildDisciplinedModel):
         )
         return store
 
+    def discard(self) -> None:
+        """Delete the store: its repository's objects on the zarr bucket, then this record.
+
+        An admin's confirmed choice, once the Collection is back on Direct
+        (ADR 0058). Switching to Full Zarr again starts a fresh store."""
+        from georiva.core.storage import storage
+
+        bucket = storage.zarr
+        for key in bucket.list_keys(self.repo_path):
+            bucket.delete(key)
+        self.delete()
+
     def committed(self) -> dict[datetime, int]:
         """The committed runs, by reference time: the revision of each that was written."""
         return {parse_datetime(stamp): revision for stamp, revision in self.committed_runs.items()}
