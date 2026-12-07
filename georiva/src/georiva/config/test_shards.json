@@ -36,7 +36,8 @@
       "georiva.formats",
       "georiva.site_plugins",
       "georiva.visualization",
-      "georiva.wmts"
+      "georiva.wmts",
+      "georiva.timeseries_store"
     ],
     [
       "georiva.organisations",

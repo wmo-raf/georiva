@@ -128,6 +128,7 @@ class CollectionEditorTests(NotFileReadFixture, TestCase):
                 "is_forecast": "on",
                 "forecast_horizon_hours": "",
                 "boundary_stats_levels": [],
+                "timeseries_route": collection.timeseries_route,
                 "slug": collection.slug,
                 "variables": inline_formset(variables, initial=sum(1 for row in variables if row.get("id"))),
             }

@@ -83,6 +83,7 @@ INSTALLED_APPS = [
     "georiva.organisations",
     "georiva.accounts",
     "georiva.downloads",
+    "georiva.timeseries_store",
     # pages
     "georiva.pages.home",
     "georiva.pages.datasets",

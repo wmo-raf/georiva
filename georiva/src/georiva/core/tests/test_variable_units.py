@@ -216,6 +216,7 @@ class SourceUnitLockTests(AdminFixture, TestCase):
                 "sort_order": 0,
                 "forecast_horizon_hours": "",
                 "boundary_stats_levels": [],
+                "timeseries_route": self.collection.timeseries_route,
                 "slug": self.collection.slug,
                 "variables": inline_formset([row], initial=1),
             }

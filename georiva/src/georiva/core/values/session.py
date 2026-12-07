@@ -18,6 +18,7 @@ from georiva.core.storage.manager import RASTER_OPEN_OPTIONS
 from georiva.geoprocessing.window import cells_under
 
 from .store import Fetched, OpenStores, StoreSlice, store_slice
+from .timeseries_store import OpenTimeseriesStores, TimeseriesStoreStep
 from .units import Conversion, Conversions
 
 #: A read in the unit its session reads in.
@@ -110,6 +111,7 @@ class Session:
     def __init__(self, *, in_unit: str | None = None):
         self._open = True
         self._stores = OpenStores()
+        self._timeseries_stores = OpenTimeseriesStores()
         self._raster_env = _RasterEnv()
         #: The unit every value is returned in; ``None`` for each Variable's served unit.
         self.in_unit = in_unit
@@ -143,6 +145,7 @@ class Session:
     def close(self) -> None:
         self._open = False
         self._stores.close()
+        self._timeseries_stores.close()
 
     # ---- reads ---------------------------------------------------------------
 
@@ -176,8 +179,27 @@ class Session:
             return _area(src, geometry, aggregation, to)
 
     def point_series(self, assets: Sequence, lon: float, lat: float) -> list[float]:
-        """:meth:`point` of each asset, in the order given. A read that fails raises."""
-        return self._each(assets, lambda asset: self.point(asset, lon, lat))
+        """:meth:`point` of each asset, in the order given. A read that fails raises.
+
+        A :class:`TimeseriesStoreStep` among them is read from its Timeseries
+        store (ADR 0058), each run's steps under the point in one read."""
+        assets = list(assets)
+        stored = [i for i, asset in enumerate(assets) if isinstance(asset, TimeseriesStoreStep)]
+        if not stored:
+            return self._each(assets, lambda asset: self.point(asset, lon, lat))
+        for asset in assets:
+            # Every conversion first: one that is refused is refused before any read.
+            self._conversion(asset)
+        answered: list[float] = [math.nan] * len(assets)
+        from_store = self._timeseries_stores.points([assets[i] for i in stored], lon, lat, convert=self._conversion)
+        for i, value in zip(stored, from_store, strict=True):
+            answered[i] = value
+        taken = set(stored)
+        rest = [i for i in range(len(assets)) if i not in taken]
+        direct = self._each([assets[i] for i in rest], lambda asset: self.point(asset, lon, lat))
+        for i, value in zip(rest, direct, strict=True):
+            answered[i] = value
+        return answered
 
     def area_series(self, assets: Sequence, geometry: dict, aggregation: str) -> list[float]:
         """:meth:`area` of each asset, in the order given. A read that fails raises."""
