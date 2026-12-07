@@ -24,19 +24,10 @@
                             &middot; {{ panel.active_count }} {% trans "active" %}
                         </span>
                         <span class="ccl-actions">
-                            {% if panel.add_collection_url %}
-                                <a href="{{ panel.add_collection_url }}" class="button button-small bicolor button--icon">
-                                    {% icon name="plus" wrapped=1 %}
-                                    {% trans "Add Collection" %}
-                                </a>
-                            {% endif %}
-                            {% if panel.settings_url or panel.edit_url or panel.delete_url %}
+                            {% if panel.settings_url or panel.delete_url %}
                                 {% dropdown toggle_icon="dots-horizontal" toggle_aria_label=_("More catalog options") %}
                                     {% if panel.settings_url %}
                                         <a href="{{ panel.settings_url }}">{% icon name="cog" %}{% trans "Settings" %}</a>
-                                    {% endif %}
-                                    {% if panel.edit_url %}
-                                        <a href="{{ panel.edit_url }}">{% icon name="edit" %}{% trans "Edit catalog" %}</a>
                                     {% endif %}
                                     {% if panel.delete_url %}
                                         <a href="{{ panel.delete_url }}">{% icon name="bin" %}{% trans "Delete catalog" %}</a>
@@ -52,13 +43,12 @@
                             </div>
                         {% else %}
                             <div class="ccl-empty">
-                                {% if panel.add_collection_url %}
-                                    <p>{% trans "There are no collections to display for this catalog. Why not" %}
-                                        <a href="{{ panel.add_collection_url }}">{% trans "add one" %}</a>?
-                                    </p>
-                                {% else %}
-                                    <p>{% trans "There are no collections to display for this catalog." %}</p>
-                                {% endif %}
+                                <p>
+                                    {% blocktrans trimmed %}
+                                        This catalog has no collections yet. Collections are not added here: they
+                                        come from the feed that fills the catalog.
+                                    {% endblocktrans %}
+                                </p>
                             </div>
                         {% endif %}
                     </div>

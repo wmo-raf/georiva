@@ -4,8 +4,8 @@ Only a Variable read out of ingested files names its bands (`sources`), a
 transform over them, and the unit they arrive in. A harvested collection's
 Variables are reached through the feed's Variable mapping (ADR 0042 §7), and a
 recipe's output Variables are written by the recipe (ADR 0010 §2) — so neither
-must be refused for having no source, and the collection editor does not offer
-those fields for them. Each says so by its Provenance: ``harvested_by``, or
+must be refused for having no source, and no Settings tab offers those fields
+(ADR 0059). Each says so by its Provenance: ``harvested_by``, or
 ``derived_by_recipe`` (#711).
 """
 
@@ -15,11 +15,9 @@ from django.apps import apps
 from django.core.exceptions import ValidationError
 from django.test import TestCase
 from django.urls import reverse
-from wagtail.test.utils.form_data import inline_formset, nested_form_data
 
 from georiva.core.derived_products import DerivedProductDefinition, OutputRef
 from georiva.core.models import Catalog, Collection, Unit, Variable
-from georiva.core.models.collection import FILE_READ_VARIABLE_FIELDS
 from georiva.organisations.models import OrganisationMembership
 from georiva.organisations.testing import dial_org, make_organisation
 from georiva.organisations.tests.factories import PASSWORD, grant_everything, make_user
@@ -101,8 +99,12 @@ class VariableCleanTests(NotFileReadFixture, TestCase):
         self.assertIn("value_max", ctx.exception.message_dict)
 
 
-class CollectionEditorTests(NotFileReadFixture, TestCase):
-    """The collection editor, driven through the admin as an operator would."""
+class VariableSettingsTests(NotFileReadFixture, TestCase):
+    """A Variable's Settings tabs, driven through the admin as an operator would.
+
+    No tab holds the file-reading fields (ADR 0059), so a Variable that needs
+    none — harvested, or a derived product's output — saves there as it stands.
+    """
 
     def setUp(self):
         user = grant_everything(make_user("amina"))
@@ -110,100 +112,35 @@ class CollectionEditorTests(NotFileReadFixture, TestCase):
         dial_org(self.client)
         self.client.login(username="amina", password=PASSWORD)
 
-    def edit_url(self, collection):
-        return reverse("collection:edit", args=[collection.pk])
-
-    def posted(self, collection, variables):
-        return nested_form_data(
-            {
-                "name": collection.name,
-                "catalog": collection.catalog_id,
-                "description": "",
-                "bounds": "",
-                "crs": collection.crs,
-                "time_resolution": "",
-                "is_active": "on",
-                "visibility": collection.visibility,
-                "sort_order": 0,
-                "is_forecast": "on",
-                "forecast_horizon_hours": "",
-                "boundary_stats_levels": [],
-                "timeseries_route": collection.timeseries_route,
-                "slug": collection.slug,
-                "variables": inline_formset(variables, initial=sum(1 for row in variables if row.get("id"))),
-            }
-        )
-
-    def row(self, variable=None, slug="tas"):
-        return {
-            "id": variable.pk if variable else "",
-            "name": variable.name if variable else slug,
-            "slug": variable.slug if variable else slug,
-            "is_active": "on",
-            "description": "",
-            "source_unit": self.unit.pk,
-            "unit": self.unit.pk,
-            "time_statistic": "instant",
-            "statistic_window": "",
-        }
-
-    def errors(self, response):
-        if response.context is None or "form" not in response.context:
-            return ""
-        form = response.context["form"]
-        return " ".join([str(form.errors)] + [str(row.errors) for row in form.formsets["variables"].forms])
-
-    def test_a_harvested_collection_saves_with_its_sourceless_variable(self):
-        variable = Variable.objects.create(
-            collection=self.harvested, name="tas", slug="tas", source_unit=self.unit, unit=self.unit
-        )
-
-        response = self.client.post(self.edit_url(self.harvested), self.posted(self.harvested, [self.row(variable)]))
-
-        self.assertEqual(response.status_code, 302, self.errors(response))
-        self.harvested.refresh_from_db()
-        self.assertTrue(self.harvested.is_forecast)
-
-    def test_a_variable_added_to_a_harvested_collection_needs_no_source(self):
-        response = self.client.post(self.edit_url(self.harvested), self.posted(self.harvested, [self.row(slug="pr")]))
-
-        self.assertEqual(response.status_code, 302, self.errors(response))
-        self.assertTrue(self.harvested.variables.filter(slug="pr").exists())
-
-    def test_a_file_read_collection_still_refuses_a_sourceless_variable(self):
-        variable = Variable.objects.create(
-            collection=self.file_read, name="tas", slug="tas", source_unit=self.unit, unit=self.unit
-        )
-        row = self.row(variable) | {"transform_type": Variable.TransformType.PASSTHROUGH, "source_unit": ""}
-        row["sources"] = {"count": 0}  # an empty stream
-
-        response = self.client.post(self.edit_url(self.file_read), self.posted(self.file_read, [row]))
-
-        self.assertEqual(response.status_code, 200)
-        self.assertIn("At least one source must be defined", self.errors(response))
-
-    def test_the_file_reading_fields_are_not_offered_on_a_harvested_or_derived_collection(self):
+    def test_a_sourceless_variable_of_a_harvested_or_derived_collection_saves(self):
         for collection in (self.harvested, self.derived):
-            Variable.objects.create(
+            variable = Variable.objects.create(
                 collection=collection, name="tas", slug="tas", source_unit=self.unit, unit=self.unit
             )
             with self.subTest(collection=collection.slug):
-                form = self.client.get(self.edit_url(collection)).context["form"]
-                formset = form.formsets["variables"]
-                for child in [*formset.forms, formset.empty_form]:
-                    for name in FILE_READ_VARIABLE_FIELDS:
-                        self.assertNotIn(name, child.fields)
+                response = self.client.post(
+                    reverse("variable_settings", args=[collection.pk, variable.pk, "describe"]),
+                    {"name": "Air temperature", "description": "", "is_active": "on", "in_timeseries_store": "on"},
+                )
 
-    def test_they_are_still_offered_on_a_file_read_collection(self):
-        Variable.objects.create(
-            collection=self.file_read, name="tas", slug="tas", source_unit=self.unit, unit=self.unit
-        )
+                self.assertEqual(response.status_code, 302)
+                variable.refresh_from_db()
+                self.assertEqual(variable.name, "Air temperature")
+                self.assertFalse(variable.sources)
 
-        form = self.client.get(self.edit_url(self.file_read)).context["form"]
+    def test_no_tab_offers_the_file_reading_fields(self):
+        for collection in (self.file_read, self.harvested, self.derived):
+            variable = Variable.objects.create(
+                collection=collection, name="tas", slug="tas", source_unit=self.unit, unit=self.unit
+            )
+            for tab in ("describe", "units", "time-statistic"):
+                with self.subTest(collection=collection.slug, tab=tab):
+                    form = self.client.get(
+                        reverse("variable_settings", args=[collection.pk, variable.pk, tab])
+                    ).context["form"]
 
-        for child in [*form.formsets["variables"].forms, form.formsets["variables"].empty_form]:
-            for name in FILE_READ_VARIABLE_FIELDS:
-                self.assertIn(name, child.fields)
+                    self.assertNotIn("sources", form.fields)
+                    self.assertNotIn("transform_type", form.fields)
 
 
 class DerivationProvenanceTests(NotFileReadFixture, TestCase):

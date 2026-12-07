@@ -77,7 +77,7 @@ def correct_source_unit(request, collection_pk, variable_pk):
     if not request.user.has_perm("georivacore.change_collection"):
         raise PermissionDenied
 
-    edit_url = reverse("collection:edit", args=[collection.pk])
+    collection_url = reverse("collection_items_list", args=[collection.pk])
     form = CorrectSourceUnitForm(request.POST or None, variable=variable)
     if request.method == "POST" and form.is_valid():
         before = variable.source_unit.symbol
@@ -98,7 +98,7 @@ def correct_source_unit(request, collection_pk, variable_pk):
             _("%(variable)s's source unit is now %(unit)s. No data was converted.")
             % {"variable": variable.name, "unit": variable.source_unit},
         )
-        return redirect(edit_url)
+        return redirect(collection_url)
 
     return render(
         request,
@@ -108,10 +108,10 @@ def correct_source_unit(request, collection_pk, variable_pk):
             "variable": variable,
             "form": form,
             "reinterpreted": reinterpreted(variable),
-            "cancel_url": edit_url,
+            "cancel_url": collection_url,
             "breadcrumbs_items": [
                 {"url": reverse("wagtailadmin_home"), "label": _("Home")},
-                {"url": edit_url, "label": collection.name},
+                {"url": collection_url, "label": collection.name},
                 {"url": None, "label": _("Correct source unit — %(variable)s") % {"variable": variable.name}},
             ],
             "header_title": _("Correct source unit"),

@@ -30,25 +30,26 @@ def discard_store(request, collection_pk):
     collection = get_org_object_or_404(request, Collection.objects.select_related("catalog"), pk=collection_pk)
     if not request.user.has_perm("georivacore.change_collection"):
         raise PermissionDenied
-    edit_url = reverse("collection:edit", args=[collection.pk])
+    # The question is asked from the Collection's Timeseries tab; either answer returns to its page.
+    collection_url = reverse("collection_items_list", args=[collection.pk])
     store = TimeseriesStore.objects.filter(collection=collection).first()
     if store is None:
         messages.info(request, _("%(collection)s keeps no timeseries store.") % {"collection": collection.name})
-        return redirect(edit_url)
+        return redirect(collection_url)
     if collection.keeps_timeseries_store:
         messages.error(
             request,
             _("%(collection)s reads its timeseries from this store: switch it to Direct before deleting it.")
             % {"collection": collection.name},
         )
-        return redirect(edit_url)
+        return redirect(collection_url)
 
     if request.method == "POST":
         store.discard()
         messages.success(
             request, _("Deleted the timeseries store of %(collection)s.") % {"collection": collection.name}
         )
-        return redirect(edit_url)
+        return redirect(collection_url)
 
     return render(
         request,
@@ -56,13 +57,13 @@ def discard_store(request, collection_pk):
         {
             "collection": collection,
             "store": store,
-            "edit_url": edit_url,
+            "collection_url": collection_url,
             "header_title": _("Delete the timeseries store of %(collection)s") % {"collection": collection.name},
             "header_icon": "warning",
             "breadcrumbs_items": [
                 {"url": reverse("wagtailadmin_home"), "label": gettext_lazy("Home")},
                 {"url": reverse("catalog:index"), "label": gettext_lazy("Catalogs")},
-                {"url": edit_url, "label": collection.name},
+                {"url": collection_url, "label": collection.name},
                 {"url": None, "label": gettext_lazy("Delete timeseries store")},
             ],
         },

@@ -69,39 +69,27 @@ class CatalogIndexTests(TestCase):
     def test_catalog_with_no_collections_shows_empty_state(self):
         self._catalog("Barren", "barren")
         response = self.client.get(self.url)
-        self.assertContains(response, "There are no collections to display for this catalog")
+        self.assertContains(response, "This catalog has no collections yet")
 
     def test_catalog_action_urls_present(self):
-        from georiva.core.views.viewsets import CatalogViewSet, CollectionViewSet
-
         cat = self._catalog("Acts", "acts")
         Collection.objects.create(catalog=cat, name="Coll", slug="coll")
 
         response = self.client.get(self.url)
         html = response.content.decode()
 
-        edit_url = reverse(CatalogViewSet().get_url_name("edit"), kwargs={"pk": cat.pk})
-        delete_url = reverse(CatalogViewSet().get_url_name("delete"), kwargs={"pk": cat.pk})
-        add_url = reverse(CollectionViewSet().get_url_name("add"))
-
-        self.assertIn(edit_url, html)
-        self.assertIn(delete_url, html)
-        self.assertIn(add_url, html)
+        self.assertIn(reverse("catalog_settings_home", args=[cat.pk]), html)
+        self.assertIn(reverse("catalog:delete", args=[cat.pk]), html)
 
     def test_collection_action_urls_present(self):
-        from georiva.core.views.viewsets import CollectionViewSet
-
         cat = self._catalog("CollActs", "collacts")
         coll = Collection.objects.create(catalog=cat, name="Coll", slug="coll")
 
         response = self.client.get(self.url)
         html = response.content.decode()
 
-        coll_edit = reverse(CollectionViewSet().get_url_name("edit"), kwargs={"pk": coll.pk})
-        items_url = reverse("collection_items_list", args=[coll.pk])
-
-        self.assertIn(coll_edit, html)
-        self.assertIn(items_url, html)
+        self.assertIn(reverse("collection_items_list", args=[coll.pk]), html)
+        self.assertIn(reverse("collection:delete", args=[coll.pk]), html)
 
     def test_query_count_independent_of_catalog_count(self):
         # Lock in the prefetch fix: the page must issue a flat number of
@@ -187,20 +175,17 @@ class CatalogIndexAffordanceTests(TestCase):
         user.groups.add(Group.objects.get(name="Data Managers"))
         html = self._get_index_as(user)
 
-        self.assertNotIn(reverse("catalog:edit", args=[self.catalog.pk]), html)
+        self.assertNotIn(reverse("catalog_settings_home", args=[self.catalog.pk]), html)
         self.assertNotIn(reverse("catalog:delete", args=[self.catalog.pk]), html)
-        self.assertNotIn(reverse("collection:add"), html)
-        self.assertNotIn(reverse("collection:edit", args=[self.collection.pk]), html)
         self.assertNotIn(reverse("collection:delete", args=[self.collection.pk]), html)
-        # The collection name stays useful: it links to the items list instead
+        # The collection name opens the Collection page, for them as for anyone.
         self.assertIn(reverse("collection_items_list", args=[self.collection.pk]), html)
 
     def test_advanced_user_sees_all_affordances(self):
         user = User.objects.create_superuser("root-idx", "ri@x.com", "pw")
         html = self._get_index_as(user)
 
-        self.assertIn(reverse("catalog:edit", args=[self.catalog.pk]), html)
+        self.assertIn(reverse("catalog_settings_home", args=[self.catalog.pk]), html)
         self.assertIn(reverse("catalog:delete", args=[self.catalog.pk]), html)
-        self.assertIn(reverse("collection:add"), html)
-        self.assertIn(reverse("collection:edit", args=[self.collection.pk]), html)
+        self.assertIn(reverse("collection_items_list", args=[self.collection.pk]), html)
         self.assertIn(reverse("collection:delete", args=[self.collection.pk]), html)

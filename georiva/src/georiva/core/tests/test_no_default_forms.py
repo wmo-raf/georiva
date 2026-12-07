@@ -11,20 +11,25 @@ admin as much as anyone: an address that does not exist refuses everybody.
 To guard another model, add it to :data:`GUARDED`.
 """
 
+import re
+
 from django.contrib.auth import get_user_model
 from django.test import SimpleTestCase, TestCase
-from django.urls import get_resolver, include, path, reverse
+from django.urls import Resolver404, get_resolver, include, path, resolve, reverse
 from wagtail.admin.admin_url_finder import AdminURLFinder
 from wagtail.admin.viewsets.model import ModelViewSet
 
-from georiva.core.models import Asset, Item
+from georiva.core.models import Asset, Catalog, Collection, Item, Variable
+from georiva.core.views.catalog_settings import catalog_settings
+from georiva.core.views.collection_settings import collection_settings
+from georiva.core.views.variable_settings import variable_settings
 from georiva.organisations.testing import dial_org, make_org_tree, make_organisation
 from georiva.organisations.tests.urlsweep import flatten_url_patterns
 
 User = get_user_model()
 
 #: Models with no add or edit address.
-GUARDED = (Item, Asset)
+GUARDED = (Catalog, Collection, Variable, Item, Asset)
 
 #: The names Wagtail's viewsets give the routes of the two default forms.
 DEFAULT_FORM_ROUTE_NAMES = {"add", "edit"}
@@ -124,3 +129,150 @@ class ItemAndAssetAdminTests(TestCase):
         for model, row in self.rows.items():
             with self.subTest(model=model):
                 self.assertIsNone(finder.get_edit_url(row))
+
+
+def admin_links(response) -> set[str]:
+    """Every address inside the admin that a page links or posts to, without its query string."""
+    return set(re.findall(r'(?:href|action)="(/admin/[^"#?]*)', response.content.decode()))
+
+
+class CatalogAndCollectionAdminTests(TestCase):
+    """What is left for a Catalog and a Collection: the index, the Collection page, and their deletes."""
+
+    def setUp(self):
+        tree = make_org_tree(make_organisation())
+        self.catalog, self.collection, self.variable = tree["catalog"], tree["collection"], tree["variable"]
+        self.empty = Catalog.objects.create(
+            organisation=tree["organisation"], name="Empty", slug="empty", file_format=Catalog.FileFormat.GEOTIFF
+        )
+        dial_org(self.client)
+        self.root = User.objects.create_superuser("root", "root@x.com", "pw")
+        self.client.force_login(self.root)
+        self.index = reverse("catalog:index")
+        self.collection_page = reverse("collection_items_list", args=[self.collection.pk])
+        self.old_addresses = [
+            "/admin/catalog/new/",
+            f"/admin/catalog/edit/{self.catalog.pk}/",
+            "/admin/collection/new/",
+            f"/admin/collection/edit/{self.collection.pk}/",
+        ]
+
+    def test_the_old_addresses_are_not_found_for_the_instance_admin_too(self):
+        for address in self.old_addresses:
+            with self.subTest(address=address):
+                self.assertEqual(self.client.get(address).status_code, 404)
+                self.assertEqual(self.client.post(address, {"name": "Renamed"}).status_code, 404)
+
+        self.catalog.refresh_from_db()
+        self.assertNotEqual(self.catalog.name, "Renamed")
+        self.assertEqual(Catalog.objects.count(), 2)
+        self.assertEqual(Collection.objects.count(), 1)
+
+    def test_the_catalogs_index_offers_no_way_to_add(self):
+        response = self.client.get(self.index)
+
+        self.assertEqual(response.status_code, 200)
+        for affordance in ("Add catalog", "Add Catalog", "Add collection", "Add Collection", "add one", "Edit catalog"):
+            self.assertNotContains(response, affordance)
+        for address in self.old_addresses:
+            self.assertNotContains(response, address)
+
+    def test_the_index_with_no_catalogs_offers_no_way_to_add_one(self):
+        Catalog.objects.all().delete()
+
+        response = self.client.get(self.index)
+
+        self.assertContains(response, "There are no Catalogs to display")
+        self.assertNotContains(response, "add one")
+        self.assertNotContains(response, "/admin/catalog/new/")
+
+    def test_an_empty_catalog_says_its_collections_come_from_its_feed(self):
+        response = self.client.get(self.index)
+
+        self.assertContains(response, "they come from the feed that fills the catalog")
+
+    def test_a_collections_name_opens_the_collection_page(self):
+        response = self.client.get(self.index)
+
+        self.assertRegex(
+            response.content.decode(),
+            rf'<a href="{re.escape(self.collection_page)}"[^>]*>\s*{re.escape(self.collection.name)}\s*</a>',
+        )
+        self.assertNotContains(response, f"Edit &#x27;{self.collection}&#x27;")
+
+    def test_the_index_and_the_collection_page_link_nowhere_that_does_not_resolve(self):
+        for page in (self.index, self.collection_page):
+            links = admin_links(self.client.get(page))
+            self.assertTrue(links)
+            for link in sorted(links):
+                with self.subTest(page=page, link=link):
+                    try:
+                        resolve(link)
+                    except Resolver404:
+                        self.fail(f"{page} links to {link}, which does not resolve")
+
+    def test_deleting_a_collection_asks_then_deletes(self):
+        delete = reverse("collection:delete", args=[self.collection.pk])
+        self.assertContains(self.client.get(self.index), delete)
+
+        asked = self.client.get(delete)
+        self.assertEqual(asked.status_code, 200)
+        self.assertTrue(Collection.objects.filter(pk=self.collection.pk).exists())
+
+        response = self.client.post(delete)
+
+        self.assertRedirects(response, self.index)
+        self.assertFalse(Collection.objects.filter(pk=self.collection.pk).exists())
+
+    def test_deleting_a_catalog_asks_then_deletes(self):
+        delete = reverse("catalog:delete", args=[self.empty.pk])
+        self.assertContains(self.client.get(self.index), delete)
+
+        asked = self.client.get(delete)
+        self.assertEqual(asked.status_code, 200)
+        self.assertTrue(Catalog.objects.filter(pk=self.empty.pk).exists())
+
+        response = self.client.post(delete)
+
+        self.assertRedirects(response, self.index)
+        self.assertFalse(Catalog.objects.filter(pk=self.empty.pk).exists())
+
+    def test_the_pages_beside_them_link_to_no_removed_address(self):
+        pages = [
+            reverse("catalog:delete", args=[self.catalog.pk]),
+            reverse("catalog:history", args=[self.catalog.pk]),
+            reverse("catalog:usage", args=[self.catalog.pk]),
+            reverse("collection:delete", args=[self.collection.pk]),
+            reverse("collection:history", args=[self.collection.pk]),
+            reverse("collection:usage", args=[self.collection.pk]),
+            reverse("catalog_chooser:choose"),
+        ]
+        for page in pages:
+            with self.subTest(page=page):
+                response = self.client.get(page)
+
+                self.assertEqual(response.status_code, 200)
+                for address in ("/admin/catalog/new/", "/admin/catalog/edit/", "/admin/collection/new/"):
+                    self.assertNotContains(response, address)
+                self.assertNotContains(response, "/admin/collection/edit/")
+
+    def test_the_rest_of_the_admin_is_given_no_edit_address(self):
+        finder = AdminURLFinder(self.root)
+
+        for row in (self.catalog, self.collection):
+            with self.subTest(model=type(row).__name__):
+                self.assertIsNone(finder.get_edit_url(row))
+
+    def test_no_settings_tab_offers_download_access(self):
+        # It is set on the Data access page and nowhere else (ADR 0057, ADR 0059).
+        for area, row in (
+            (catalog_settings, self.catalog),
+            (collection_settings, self.collection),
+            (variable_settings, self.variable),
+        ):
+            for tab in area.tabs_for(row):
+                with self.subTest(area=type(area).__name__, tab=tab.slug):
+                    response = self.client.get(area.tab_url(row, tab.slug))
+
+                    self.assertEqual(response.status_code, 200)
+                    self.assertNotContains(response, 'name="download_access"')

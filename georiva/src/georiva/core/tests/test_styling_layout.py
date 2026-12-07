@@ -15,11 +15,8 @@ the map; what is tested here is the state the page opens in.
 
 import re
 
-from django.template.loader import render_to_string
-
 from georiva.core.models import VariableStyle
 from georiva.core.tests.test_styling_surface import StylingSurfaceTestCase
-from georiva.core.views.styling import styling_summary
 
 
 def stops(*values):
@@ -208,14 +205,9 @@ class SharedRangeSectionTests(StylingSurfaceTestCase):
 
 
 class SharedEncodingWordingTests(StylingSurfaceTestCase):
-    """The overview and the Variable edit panel say what the Styling page does
-    (#798): the range and curve are shared by every style, and a variable with
-    none is pointed at the guided start."""
-
-    def summary_panel(self):
-        return render_to_string(
-            "core/panels/styling_summary.html", {"variable": self.variable, **styling_summary(self.variable)}
-        )
+    """The overview says what the Styling page does (#798): the range and curve
+    are shared by every style, and a variable with none is pointed at the
+    guided start."""
 
     def test_the_overview_says_the_range_and_curve_are_shared_and_points_to_set_up(self):
         response = self.client.get(self.page_url)
@@ -229,19 +221,3 @@ class SharedEncodingWordingTests(StylingSurfaceTestCase):
         )
 
         self.assertNotContains(self.client.get(self.page_url), "Set up styling")
-
-    def test_the_panel_says_the_range_and_curve_are_shared_and_points_to_set_up(self):
-        html = self.summary_panel()
-
-        self.assertIn("shared by every style", html)
-        self.assertIn("Set up styling", html)
-
-    def test_the_panel_edits_styling_once_a_style_exists(self):
-        VariableStyle.objects.create(
-            variable=self.variable, name="Official", slug="official", is_default=True, stops=stops(0, 50)
-        )
-        html = self.summary_panel()
-
-        self.assertIn("shared by every style", html)
-        self.assertIn("Edit styling", html)
-        self.assertNotIn("Set up styling", html)

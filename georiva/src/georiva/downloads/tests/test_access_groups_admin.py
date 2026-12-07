@@ -9,7 +9,7 @@ gate, or are refused.
 from django.urls import reverse
 
 from georiva.downloads.models import AccessGroup, DownloadGrant
-from georiva.organisations.tests.factories import PASSWORD, add_member, grant_everything, make_user
+from georiva.organisations.tests.factories import PASSWORD, add_member, make_user
 
 from .test_access_groups import grant_to_group, group_of
 from .test_data_access_page import ADMIN
@@ -278,14 +278,6 @@ class GroupGrantsAreListedNamingTheGroupTests(AccessGroupsTestCase):
         response = self.client.get(reverse("data_access_user", args=[self.partner.pk]))
 
         self.assertIn(self.grant, [row.grant for row in response.context["grants"]])
-        self.assertContains(response, "University researchers")
-
-    def test_the_access_tab_names_the_group(self):
-        grant_everything(self.admin)
-        self.login(self.admin)
-
-        response = self.client.get(reverse("collection:edit", args=[self.licensed.pk]))
-
         self.assertContains(response, "University researchers")
 
     def test_my_grants_on_the_account_page_name_the_group(self):

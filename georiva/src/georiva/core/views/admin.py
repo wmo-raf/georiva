@@ -34,17 +34,6 @@ def _build_collection_columns(collection_viewset, perms):
     class CollectionButtonsColumn(ButtonsColumnMixin, TitleColumn):
         def get_buttons(self, instance, parent_context):
             more_buttons = []
-            if perms["can_change_collection"]:
-                edit_url = reverse(collection_viewset.get_url_name("edit"), kwargs={"pk": instance.pk})
-                more_buttons.append(
-                    Button(
-                        _("Edit"),
-                        url=edit_url,
-                        icon_name="edit",
-                        attrs={"aria-label": _("Edit '%(title)s'") % {"title": str(instance)}},
-                        priority=10,
-                    )
-                )
             if perms["can_delete_collection"]:
                 delete_url = reverse(collection_viewset.get_url_name("delete"), kwargs={"pk": instance.pk})
                 more_buttons.append(
@@ -70,14 +59,9 @@ def _build_collection_columns(collection_viewset, perms):
                 )
             ]
 
-    def get_url(instance):
-        # View-only users get a useful destination instead of the gated edit form.
-        if perms["can_change_collection"]:
-            return reverse(collection_viewset.get_url_name("edit"), kwargs={"pk": instance.pk})
-        return get_collection_items_url(instance)
-
     return [
-        CollectionButtonsColumn("name", label=_("Collection"), get_url=get_url),
+        # A Collection's name opens the Collection page: looking comes before changing (ADR 0059).
+        CollectionButtonsColumn("name", label=_("Collection"), get_url=get_collection_items_url),
         BooleanColumn("is_active", label=_("Active")),
         LinkColumnWithIcon("Items", label=_("Items"), icon_name="view", get_url=get_collection_items_url),
         LinkColumnWithIcon("Styling", label=_("Styling"), icon_name="palette", get_url=get_collection_styling_url),
@@ -113,17 +97,13 @@ class CatalogIndexView(IndexView):
         catalog_policy = catalog_viewset.permission_policy
         collection_policy = collection_viewset.permission_policy
         perms = {
-            "can_change_catalog": catalog_policy.user_has_permission(user, "change"),
             "can_delete_catalog": catalog_policy.user_has_permission(user, "delete"),
-            "can_add_collection": collection_policy.user_has_permission(user, "add"),
-            "can_change_collection": collection_policy.user_has_permission(user, "change"),
             "can_delete_collection": collection_policy.user_has_permission(user, "delete"),
         }
 
         columns = _build_collection_columns(collection_viewset, perms)
         # A Catalog's Settings (ADR 0059): the link is gated by the answer its address gives.
         may_change_settings = catalog_settings.may_change(user)
-        add_collection_url = reverse(collection_viewset.get_url_name("add")) if perms["can_add_collection"] else None
 
         ids = [c.pk for c in catalogs]
         cols_by_cat = defaultdict(list)
@@ -143,17 +123,11 @@ class CatalogIndexView(IndexView):
                 {
                     "catalog": catalog,
                     "settings_url": catalog_settings.settings_url(catalog) if may_change_settings else None,
-                    "edit_url": (
-                        reverse(catalog_viewset.get_url_name("edit"), kwargs={"pk": catalog.pk})
-                        if perms["can_change_catalog"]
-                        else None
-                    ),
                     "delete_url": (
                         reverse(catalog_viewset.get_url_name("delete"), kwargs={"pk": catalog.pk})
                         if perms["can_delete_catalog"]
                         else None
                     ),
-                    "add_collection_url": add_collection_url,
                     "collection_count": len(collections),
                     "active_count": active_count,
                     "has_collections": bool(collections),

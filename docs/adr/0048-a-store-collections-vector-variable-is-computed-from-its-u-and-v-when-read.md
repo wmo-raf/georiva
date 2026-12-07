@@ -40,6 +40,10 @@ every step where both are held, and its values are computed from the two when it
 3. **The collection editor offers the transform and its sources on a store collection's Variables**, which other
    harvested and derived collections still hide.
 
+   _Withdrawn by [ADR-0059](0059-catalog-objects-are-created-by-a-wizard-and-changed-one-settings-tab-at-a-time.md)
+   §4, §7: the collection editor is gone, and a Variable's transform and sources have no form. A vector Variable is
+   declared in the Harvest Feed Wizard (point 4)._
+
 4. **The Harvest Feed Wizard offers it.** When two fields chosen in step 4 are a wind's u and v — paths alike word
    for word but one, `u` in one where the other has `v` (`wind_u_10m` / `wind_v_10m`, `10u` / `10v`) — it offers to
    show the wind's speed and the direction it blows from too, each unticked until the operator ticks it. A speed is

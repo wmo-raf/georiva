@@ -109,7 +109,7 @@ def tab_context(request, active: str, label: str) -> dict:
 
 
 def _initial_node(request) -> dict | None:
-    """The node ``?node=<kind>:<pk>`` names, to select on load: the Access tab's link lands here.
+    """The node ``?node=<kind>:<pk>`` names, to select on load: the Collection page's link lands here.
 
     ``path`` lists the refs to expand to reach it. A ref this organisation has no
     node for selects nothing.

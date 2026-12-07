@@ -9,12 +9,10 @@ from django.utils.translation import gettext_lazy as _
 from django_extensions.db.models import TimeStampedModel
 from modelcluster.fields import ParentalKey
 from modelcluster.models import ClusterableModel
-from wagtail.admin.panels import FieldPanel, TitleFieldPanel
 from wagtail.blocks import CharBlock, FloatBlock, StreamBlock, StructBlock
 from wagtail.fields import StreamField
 from wagtail.models import Orderable
 
-from georiva.core.panels import StylingSummaryPanel
 from georiva.core.time_statistic import Declared
 from georiva.core.unit_utils import Conversion, ConversionRefused
 
@@ -316,24 +314,6 @@ class Variable(TimeStampedModel, ClusterableModel, Orderable):
         blank=True,
         verbose_name="Sources",
     )
-
-    panels = [
-        TitleFieldPanel("name", placeholder=False),
-        FieldPanel("slug"),
-        FieldPanel("is_active"),
-        FieldPanel("description"),
-        FieldPanel("source_unit"),
-        FieldPanel("unit"),
-        FieldPanel("water"),
-        FieldPanel("time_statistic"),
-        FieldPanel("statistic_window"),
-        # Range and styling are read-only here (issue #323): the Styling
-        # surface is the one place that tunes them (ADR 0022).
-        StylingSummaryPanel(heading="Styling"),
-        FieldPanel("transform_type"),
-        FieldPanel("sources"),
-        FieldPanel("in_timeseries_store"),
-    ]
 
     class Meta:
         constraints = [
