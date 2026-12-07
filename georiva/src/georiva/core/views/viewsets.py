@@ -1,4 +1,3 @@
-from django.contrib import messages
 from django.urls import reverse
 from django.utils.functional import cached_property
 from django.utils.translation import gettext_lazy as _
@@ -12,12 +11,13 @@ from wagtail.snippets.views.snippets import IndexView, SnippetViewSet
 
 from georiva.core.models import Asset, Catalog, Collection, ColorRamp, Item, Town
 from georiva.core.models.catalog import Topic
-from georiva.downloads.panels import with_access_tab
 from georiva.organisations.access import may_change_org_object, require_active_org
 from georiva.organisations.permissions import SuperuserOnlyPermissionPolicy
 from georiva.organisations.scoping import OrgScopedChooserViewSetMixin, OrgScopedViewSetMixin
 
 from .admin import CatalogIndexView
+from .catalog_tree import index_url
+from .closed_forms import NoDefaultFormsViewSetMixin
 from .item_deletion import ItemDeleteView
 
 
@@ -52,7 +52,7 @@ class TopicViewSet(ModelViewSet):
     Topics are shared reference data (decision #259): one vocabulary across the
     instance, so that "Rainfall" means the same thing on every organisation's
     portal. Editing that vocabulary is therefore an instance-admin act, and org
-    members meet topics only as options on the catalog form.
+    members meet topics only as options on a Catalog's Describe tab.
     """
 
     model = Topic
@@ -68,50 +68,33 @@ class TopicViewSet(ModelViewSet):
         return SuperuserOnlyPermissionPolicy(self.model)
 
 
-class CatalogCreateView(generic.CreateView):
-    def save_instance(self):
-        # The owning organisation is the host's, not a form field: letting an
-        # operator pick one would be a way to write into another institution's
-        # storage prefix. Set here rather than on the panel set so there is no
-        # editable widget to post around.
-        self.form.instance.organisation = require_active_org(self.request)
-        return super().save_instance()
-
-    def get_success_url(self):
-        url = reverse("catalog:index")
-        return self._set_locale_query_param(url)
-
-
-class CatalogEditView(generic.EditView):
-    def get_success_url(self):
-        return reverse("catalog:index")
-
-
 class CatalogDeleteView(generic.DeleteView):
     def get_success_url(self):
-        return reverse("catalog:index")
+        # Asked and not deleted, the Catalog is still there to return to: the index opens at its row.
+        # Deleted, there is no row left to name.
+        return index_url(None if self.request.method == "POST" else self.object)
 
 
-class CatalogViewSet(OrgScopedViewSetMixin, ModelViewSet):
+class CatalogViewSet(NoDefaultFormsViewSetMixin, OrgScopedViewSetMixin, ModelViewSet):
+    """The Catalogs index and a Catalog's delete: no add, no edit (ADR 0059).
+
+    A Catalog is created by an Add Data wizard and changed on its Settings
+    tabs (``catalog_settings.py``).
+    """
+
     model = Catalog
     icon = "globe"
     menu_label = _("Catalogs")
     menu_icon = "globe"
-    # Top-level, just above the "Data" menu group (order 400). Visibility is
-    # permission-gated by the viewset policy: groups need a Catalog model
-    # permission (view is enough) to see this entry.
-    menu_order = 390
-    add_to_admin_menu = True
-    exclude_form_fields = ["created_at", "updated_at"]
+    # Not top-level: the "Data" menu group places this viewset's own menu item
+    # (core/wagtail_hooks.py), so the entry stays permission-gated by the
+    # viewset policy — a group needs a Catalog model permission (view is
+    # enough) to see it.
+    add_to_admin_menu = False
     index_view_class = CatalogIndexView
     index_template_name = "core/catalog_index.html"
     index_results_template_name = "core/catalog_index_results.html"
-    add_view_class = CatalogCreateView
-    edit_view_class = CatalogEditView
     delete_view_class = CatalogDeleteView
-
-    def get_edit_handler(self):
-        return with_access_tab(Catalog.edit_handler).bind_to_model(Catalog)
 
 
 class CatalogChooserViewSet(OrgScopedChooserViewSetMixin, ChooserViewSet):
@@ -122,50 +105,23 @@ class CatalogChooserViewSet(OrgScopedChooserViewSetMixin, ChooserViewSet):
     edit_item_text = "Edit this catalog"
 
 
-class TimeseriesChunkWarningsMixin:
-    """Shows the warnings ``Collection.clean`` found in a Timeseries store
-    chunk override (#915): it is saved, but the admin is told why it is unwise."""
-
-    def form_valid(self, form):
-        response = super().form_valid(form)
-        for warning in getattr(form.instance, "timeseries_chunk_warnings", ()):
-            messages.warning(self.request, warning)
-        return response
-
-
-class CollectionCreateView(TimeseriesChunkWarningsMixin, generic.CreateView):
-    def get_success_url(self):
-        return reverse("catalog:index")
-
-
-class CollectionEditView(TimeseriesChunkWarningsMixin, generic.EditView):
-    def get_success_url(self):
-        if "timeseries_route" in self.form.changed_data:
-            # Switched back to Direct: ask whether to delete the store it kept (ADR 0058).
-            from georiva.timeseries_store.views import discard_url
-
-            url = discard_url(self.object)
-            if url:
-                return url
-        return reverse("catalog:index")
-
-
 class CollectionDeleteView(generic.DeleteView):
     def get_success_url(self):
-        return reverse("catalog:index")
+        # Deleted or not, the index opens at the Catalog the Collection is (or was) in.
+        return index_url(self.object.catalog)
 
 
-class CollectionViewSet(OrgScopedViewSetMixin, ModelViewSet):
+class CollectionViewSet(NoDefaultFormsViewSetMixin, OrgScopedViewSetMixin, ModelViewSet):
+    """A Collection's delete, and nothing else: no add, no edit (ADR 0059).
+
+    A Collection is looked at on the Collection page and changed on its
+    Settings tabs (``collection_settings.py``).
+    """
+
     model = Collection
     icon = "folder-open-inverse"
     add_to_admin_menu = False
-    exclude_form_fields = ["created_at", "updated_at"]
-    add_view_class = CollectionCreateView
-    edit_view_class = CollectionEditView
     delete_view_class = CollectionDeleteView
-
-    def get_edit_handler(self):
-        return with_access_tab(Collection.edit_handler).bind_to_model(Collection)
 
 
 class ItemIndexView(IndexView):
@@ -195,19 +151,21 @@ class ItemFilterSet(WagtailFilterSet):
         fields = ["collection"]
 
 
-class ItemViewSet(OrgScopedViewSetMixin, SnippetViewSet):
+class ItemViewSet(NoDefaultFormsViewSetMixin, OrgScopedViewSetMixin, SnippetViewSet):
+    """A listing of what the pipeline wrote: no add, no edit (#920)."""
+
     model = Item
     icon = "snippet"
-    exclude_form_fields = ["created_at", "updated_at"]
     index_view_class = ItemIndexView
     # Deleting goes through the collection items page's delete (ADR 0053 §2).
     delete_view_class = ItemDeleteView
     list_filter = ["collection"]
 
 
-class AssetViewSet(OrgScopedViewSetMixin, SnippetViewSet):
+class AssetViewSet(NoDefaultFormsViewSetMixin, OrgScopedViewSetMixin, SnippetViewSet):
+    """A listing of what the pipeline wrote: no add, no edit (#920)."""
+
     model = Asset
-    exclude_form_fields = ["created_at", "updated_at"]
     list_filter = ["format", "variable"]
 
 
@@ -315,11 +273,16 @@ class TownViewSet(OrgScopedViewSetMixin, ModelViewSet):
 
 CatalogChooserViewSetObject = CatalogChooserViewSet("catalog_chooser")
 
+# Named so the "Data" menu group can place its menu item (core/wagtail_hooks.py).
+catalog_viewset = CatalogViewSet()
+# Named so the Catalogs index asks the policy that guards a Collection's delete.
+collection_viewset = CollectionViewSet()
+
 admin_viewsets = [
     TopicViewSet(),
-    CatalogViewSet(),
+    catalog_viewset,
     CatalogChooserViewSetObject,
-    CollectionViewSet(),
+    collection_viewset,
     ColorRampModelViewSet(),
     TownViewSet(),
 ]

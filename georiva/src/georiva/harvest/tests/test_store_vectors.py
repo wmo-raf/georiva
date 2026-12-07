@@ -16,11 +16,9 @@ from django_redis import get_redis_connection
 
 from georiva.core.machine_plane import remote_assets
 from georiva.core.models import Asset, Collection, Unit, Variable
-from georiva.harvest.models import HarvestFeed, UpstreamShape, VariableMapping
+from georiva.harvest.models import VariableMapping
 from georiva.harvest.upstream import CubeDimension
-from georiva.organisations.models import OrganisationMembership
 from georiva.organisations.testing import dial_org
-from georiva.organisations.tests.factories import PASSWORD, grant_everything, make_user
 
 from .test_store_harvest import RUN_STEP_GRID, STORE, WHOLE_FIELD, StoreFeedMixin, hours
 from .test_store_runs import STEPS, StoreRunsMixin
@@ -229,36 +227,6 @@ class VectorVariableCleanTests(VectorFeedMixin, TestCase):
             speed.clean()
 
         self.assertIn("source_unit", refused.exception.message_dict)
-
-
-class StoreCollectionEditorTests(VectorFeedMixin, TestCase):
-    """The collection editor offers a store collection's Variables a transform and its u and v."""
-
-    def setUp(self):
-        super().setUp()
-        user = grant_everything(make_user("amina"))
-        OrganisationMembership.objects.create(
-            user=user, organisation=self.organisation, role=OrganisationMembership.Role.ADMIN
-        )
-        dial_org(self.client)
-        self.client.login(username="amina", password=PASSWORD)
-
-    def test_the_transform_and_its_parts_are_offered(self):
-        form = self.client.get(reverse("collection:edit", args=[self.feed.collection.pk])).context["form"]
-        formset = form.formsets["variables"]
-
-        for child in [*formset.forms, formset.empty_form]:
-            self.assertIn("transform_type", child.fields)
-            self.assertIn("sources", child.fields)
-
-    def test_an_items_harvest_still_offers_neither(self):
-        HarvestFeed.objects.filter(pk=self.feed.pk).update(upstream_shape=UpstreamShape.ITEMS)
-
-        form = self.client.get(reverse("collection:edit", args=[self.feed.collection.pk])).context["form"]
-
-        for child in form.formsets["variables"].forms:
-            self.assertNotIn("transform_type", child.fields)
-            self.assertNotIn("sources", child.fields)
 
 
 class VectorPublishedEntryTests(VectorFeedMixin, TestCase):

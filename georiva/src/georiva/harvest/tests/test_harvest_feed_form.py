@@ -383,6 +383,12 @@ class EditStoreFeedTests(StoreFeedFormMixin, TestCase):
         self.assertContains(page, "Rolling: runs from the last 3 days")
         self.assertContains(page, GFS)
 
+    def test_the_feeds_page_leads_to_its_collections_page_and_to_no_edit_form(self):
+        page = self.client.get(reverse("data_feed_detail", kwargs={"pk": self.feed.pk}))
+
+        self.assertContains(page, f'href="{reverse("collection_items_list", args=[self.collection.pk])}"')
+        self.assertNotContains(page, "/admin/collection/edit/")
+
 
 class EditStoreFeedWithWindTests(StoreFeedFormMixin, TestCase):
     """A store feed whose collection shows a wind's speed from two mapped arrays (ADR 0048)."""

@@ -6,10 +6,12 @@ the store's committed snapshot: which Variables have an array in it.
 
 from unittest import mock
 
+from django.contrib.auth import get_user_model
 from django.test import TestCase
+from django.urls import reverse
 
 from georiva.analysis.timeseries.tests import at
-from georiva.core.models import Collection, Variable
+from georiva.core.models import Variable
 from georiva.core.values.timeseries_store import repository
 from georiva.timeseries_store.models import TimeseriesStore
 from georiva.timeseries_store.tasks import update_timeseries_store
@@ -45,7 +47,7 @@ class VariableOptOutTests(FullZarrCollectionMixin, TestCase):
         self.opened.clear()
 
     def save_variable(self, variable):
-        """Save ``variable`` as the Collection form does, letting what it dispatches on commit run."""
+        """Save ``variable`` as its Describe tab does, letting what it dispatches on commit run."""
         with self.captureOnCommitCallbacks(execute=True):
             variable.save()
         return variable
@@ -68,11 +70,16 @@ class VariableOptOutTests(FullZarrCollectionMixin, TestCase):
         session = repository(store.repo_path).readonly_session(snapshot_id=store.committed_snapshot_id)
         return set(zarr.open_group(session.store, mode="r").array_keys()) - {"reference_time", "step"}
 
-    def test_the_variable_form_offers_keep_in_timeseries_store_on_by_default(self):
-        form_class = Collection.edit_handler.bind_to_model(Collection).get_form_class()
-        field = form_class.formsets["variables"].form.base_fields["in_timeseries_store"]
+    def test_a_variables_describe_tab_offers_keep_in_timeseries_store_on_by_default(self):
+        self.client.force_login(get_user_model().objects.create_superuser("root", "r@x.com", "pw"))
 
-        self.assertEqual(field.label, "Keep in timeseries store")
+        def field(variable):
+            address = reverse("variable_settings", args=[self.collection.pk, variable.pk, "describe"])
+            return self.client.get(address).context["form"]["in_timeseries_store"]
+
+        self.assertEqual(field(self.variable).label, "Keep in timeseries store")
+        self.assertTrue(field(self.variable).value())
+        self.assertFalse(field(self.rh).value())
         self.assertTrue(Variable._meta.get_field("in_timeseries_store").default)
 
     def test_a_left_out_variable_is_read_directly_while_the_others_come_from_the_store(self):

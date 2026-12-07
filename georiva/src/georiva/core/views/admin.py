@@ -1,166 +1,52 @@
-from collections import defaultdict
-
 from django.core.paginator import InvalidPage
 from django.db.models import Case, Count, F, OuterRef, Subquery, When
 from django.shortcuts import render
 from django.urls import reverse
+from django.utils.functional import cached_property
 from django.utils.translation import gettext_lazy as _
 from wagtail.admin.paginator import WagtailPaginator
-from wagtail.admin.ui.tables import BooleanColumn, ButtonsColumnMixin, Table, TitleColumn
 from wagtail.admin.views.generic import IndexView
-from wagtail.admin.widgets import Button, ButtonWithDropdown
+from wagtail.admin.widgets.button import HeaderButton
 
 from georiva.core.models import Catalog, Collection, Item, Variable
-from georiva.events.history import build_history
-from georiva.organisations.access import get_org_object_or_404
-
-from .tables import LinkColumnWithIcon
+from georiva.events.history import AdminLog, build_history
+from georiva.organisations.access import get_org_object_or_404, org_role
 
 
 def get_collection_items_url(collection):
     return reverse("collection_items_list", args=[collection.pk])
 
 
-def get_collection_styling_url(collection):
-    return reverse("collection_styling", args=[collection.pk])
-
-
-def _build_collection_columns(collection_viewset, perms):
-    """Columns for the per-catalog collections table rendered inside each
-    accordion panel. Affordances the user cannot use are not rendered —
-    ``perms`` carries the booleans computed from the viewset permission
-    policies (the same objects that enforce server-side)."""
-
-    class CollectionButtonsColumn(ButtonsColumnMixin, TitleColumn):
-        def get_buttons(self, instance, parent_context):
-            more_buttons = []
-            if perms["can_change_collection"]:
-                edit_url = reverse(collection_viewset.get_url_name("edit"), kwargs={"pk": instance.pk})
-                more_buttons.append(
-                    Button(
-                        _("Edit"),
-                        url=edit_url,
-                        icon_name="edit",
-                        attrs={"aria-label": _("Edit '%(title)s'") % {"title": str(instance)}},
-                        priority=10,
-                    )
-                )
-            if perms["can_delete_collection"]:
-                delete_url = reverse(collection_viewset.get_url_name("delete"), kwargs={"pk": instance.pk})
-                more_buttons.append(
-                    Button(
-                        _("Delete"),
-                        url=delete_url,
-                        icon_name="bin",
-                        attrs={"aria-label": _("Delete '%(title)s'") % {"title": str(instance)}},
-                        priority=20,
-                    )
-                )
-
-            if not more_buttons:
-                return []
-
-            return [
-                ButtonWithDropdown(
-                    buttons=more_buttons,
-                    icon_name="dots-horizontal",
-                    attrs={
-                        "aria-label": _("More options for '%(title)s'") % {"title": str(instance)},
-                    },
-                )
-            ]
-
-    def get_url(instance):
-        # View-only users get a useful destination instead of the gated edit form.
-        if perms["can_change_collection"]:
-            return reverse(collection_viewset.get_url_name("edit"), kwargs={"pk": instance.pk})
-        return get_collection_items_url(instance)
-
-    return [
-        CollectionButtonsColumn("name", label=_("Collection"), get_url=get_url),
-        BooleanColumn("is_active", label=_("Active")),
-        LinkColumnWithIcon("Items", label=_("Items"), icon_name="view", get_url=get_collection_items_url),
-        LinkColumnWithIcon("Styling", label=_("Styling"), icon_name="palette", get_url=get_collection_styling_url),
-    ]
-
-
 class CatalogIndexView(IndexView):
-    """Catalog listing rendered as an accordion of catalog panels, each
-    containing its collections. Built on Wagtail's generic IndexView so the
-    admin header search (AJAX results swap) and server-side pagination work
-    out of the box. Search matches catalog names and collection names — see
-    Catalog.search_fields."""
+    """The Catalogs index: one tree of Catalog → Collection → Variable (ADR 0059 §2).
+
+    The organisation's whole tree is rendered in one request, so there is no
+    pagination and no header search: a filter box over the tree narrows it in
+    the page. Built on Wagtail's generic IndexView for its header, breadcrumbs
+    and permission check (any Catalog permission opens it); the tree itself is
+    ``catalog_tree.py``'s.
+    """
 
     model = Catalog
-    paginate_by = 20
+    paginate_by = None
+    is_searchable = False
     page_title = _("Catalogs")
 
-    def _build_catalog_panels(self, catalogs):
-        """For the catalogs on the current page, build the render context for
-        each accordion panel. Issues at most two queries (the page of catalogs
-        plus one batched query for all their collections) regardless of how
-        many catalogs are on the page — no N+1."""
-        # Local import to avoid a circular import (viewsets imports this view).
-        from .viewsets import CatalogViewSet, CollectionViewSet
+    @cached_property
+    def header_buttons(self):
+        # The one way to make a Catalog or a Collection (ADR 0059 §1), open to whoever the admin lets in.
+        return [HeaderButton(_("Add data"), url=reverse("add_data"), icon_name="plus")]
 
-        catalog_viewset = CatalogViewSet()
-        collection_viewset = CollectionViewSet()
-
-        # Computed once per request from the same permission policies that
-        # enforce server-side, so visibility and enforcement cannot drift.
-        user = self.request.user
-        catalog_policy = catalog_viewset.permission_policy
-        collection_policy = collection_viewset.permission_policy
-        perms = {
-            "can_change_catalog": catalog_policy.user_has_permission(user, "change"),
-            "can_delete_catalog": catalog_policy.user_has_permission(user, "delete"),
-            "can_add_collection": collection_policy.user_has_permission(user, "add"),
-            "can_change_collection": collection_policy.user_has_permission(user, "change"),
-            "can_delete_collection": collection_policy.user_has_permission(user, "delete"),
-        }
-
-        columns = _build_collection_columns(collection_viewset, perms)
-        add_collection_url = reverse(collection_viewset.get_url_name("add")) if perms["can_add_collection"] else None
-
-        ids = [c.pk for c in catalogs]
-        cols_by_cat = defaultdict(list)
-        if ids:
-            # select_related("catalog") because Collection.__str__ (used in the
-            # row buttons' aria-labels) dereferences self.catalog — without it
-            # rendering the tables would trigger one query per collection.
-            collections = Collection.objects.filter(catalog_id__in=ids).select_related("catalog").order_by("name")
-            for col in collections:
-                cols_by_cat[col.catalog_id].append(col)
-
-        panels = []
-        for catalog in catalogs:
-            collections = cols_by_cat.get(catalog.pk, [])
-            active_count = sum(1 for c in collections if c.is_active)
-            panels.append(
-                {
-                    "catalog": catalog,
-                    "edit_url": (
-                        reverse(catalog_viewset.get_url_name("edit"), kwargs={"pk": catalog.pk})
-                        if perms["can_change_catalog"]
-                        else None
-                    ),
-                    "delete_url": (
-                        reverse(catalog_viewset.get_url_name("delete"), kwargs={"pk": catalog.pk})
-                        if perms["can_delete_catalog"]
-                        else None
-                    ),
-                    "add_collection_url": add_collection_url,
-                    "collection_count": len(collections),
-                    "active_count": active_count,
-                    "has_collections": bool(collections),
-                    "collections_table": Table(columns, collections),
-                }
-            )
-        return panels
+    def get_queryset(self):
+        # The tree loads its own rows, all three levels through the tenancy dispatcher.
+        return Catalog.objects.none()
 
     def get_context_data(self, *args, **kwargs):
+        from .catalog_tree import catalog_tree
+
         context = super().get_context_data(*args, **kwargs)
-        context["catalog_panels"] = self._build_catalog_panels(list(context["object_list"]))
+        context["tree"] = catalog_tree(self.request)
+        context["add_data_url"] = reverse("add_data")
         return context
 
 
@@ -176,7 +62,9 @@ def collection_items_list(request, collection_pk):
     # ------------------------------------------------------------------
     # Every Variable for the Variables table, inactive last; the active ones for the Items tabs.
     all_variables = sorted(
-        collection.variables.select_related("unit").prefetch_related("styles").order_by(*Variable.display_order()),
+        collection.variables.select_related("unit", "source_unit")
+        .prefetch_related("styles")
+        .order_by(*Variable.display_order()),
         key=lambda variable: not variable.is_active,
     )
     variable_list = [variable for variable in all_variables if variable.is_active]
@@ -278,13 +166,36 @@ def collection_items_list(request, collection_pk):
                     collection.pk, reference_time=item.reference_time, var=active_var_slug
                 )
 
+    # Download access is read here and set on the Data access page (ADR 0057 §9), which every member opens.
+    from georiva.downloads.access import effective_download_access
+    from georiva.downloads.summary import manage_url
+
+    download_access = effective_download_access(collection)
+
     # ------------------------------------------------------------------
     # Context
     # ------------------------------------------------------------------
+    from .collection_settings import collection_settings
+    from .variable_settings import variable_settings
+
+    # Each Variable, active or not, leads to its own Settings tabs for someone they would let in.
+    if variable_settings.may_change(request.user):
+        for variable in all_variables:
+            variable.settings_url = variable_settings.settings_url(variable)
+
+    # Each fact with a tab leads to it: only for someone the tab would let in, only a tab this Collection has.
+    settings_links = collection_settings.tab_links(collection, request.user)
+
     context = {
         "breadcrumbs_items": _collection_breadcrumbs(collection),
         "collection": collection,
+        # Shown only to someone the Settings tabs would let in (ADR 0059).
+        "settings_url": collection_settings.settings_url(collection) if settings_links else None,
+        "settings_links": settings_links,
         "catalog": collection.catalog,
+        "download_access": download_access,
+        "download_access_inherited_from": download_access.source if download_access.source != collection else None,
+        "data_access_url": manage_url(collection) if org_role(request) is not None else None,
         "variable_list": variable_list,
         "all_variables": all_variables,
         "active_var_slug": active_var_slug,
@@ -315,7 +226,8 @@ def _collection_breadcrumbs(collection, *, leaf_url=None):
 
 
 def _collection_history_sources(collection):
-    """Each time new data was published into the collection, and each run it closed or reopened."""
+    """Each time new data was published into the collection, each run it closed or
+    reopened, and each save of one of its Settings tabs or of its Variables' (ADR 0059)."""
     from georiva.core.models import ProductPublished
     from georiva.ingestion.models import RunIngestionClosed, RunIngestionReopened
 
@@ -323,6 +235,7 @@ def _collection_history_sources(collection):
         (ProductPublished, {"collection": collection}),
         (RunIngestionClosed, {"run__collection": collection}),
         (RunIngestionReopened, {"run__collection": collection}),
+        AdminLog([collection, *collection.variables.all()]),
     ]
 
 

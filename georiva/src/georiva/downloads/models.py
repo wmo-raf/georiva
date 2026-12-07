@@ -37,7 +37,7 @@ class DownloadLogQuerySet(models.QuerySet):
         return self.filter(downloaded_at__date__lte=day)
 
 
-#: How far back "recent downloads" look, on the detail pane and the Access tab.
+#: How far back "recent downloads" look, on the detail pane.
 RECENT_DAYS = 30
 
 

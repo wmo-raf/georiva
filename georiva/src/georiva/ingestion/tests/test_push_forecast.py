@@ -1,7 +1,8 @@
 """
-A push feed says whether its data is a forecast, and whether forecasts are kept
-once their time has passed — in the wizard and on the edit form — and its
-collections hold that answer. The wizard proposes "forecast" from the sample (#851).
+A push feed says whether its data is a forecast, and its collections hold that
+answer. Whether forecasts are kept once their time has passed is asked in the
+wizard; afterwards each collection's Forecast retention tab changes it (ADR 0059).
+The wizard proposes "forecast" from the sample (#851).
 """
 
 import json
@@ -12,8 +13,10 @@ import numpy as np
 import xarray as xr
 from django.contrib.auth import get_user_model
 from django.test import TestCase
+from django.urls import reverse
 
 from georiva.core.models import Catalog, Collection, Unit, Variable
+from georiva.core.testing import sign_in_member
 from georiva.ingestion.models import PushFeed
 from georiva.organisations.testing import dial_org, make_organisation, org_host
 
@@ -155,7 +158,7 @@ class ProvisionMarksTheCollectionsTests(TestCase):
         self.assertTrue(self.provision(**session).retain_past_forecasts)
 
 
-class TheEditFormKeepsTheCollectionsInStepTests(SignedIn):
+class _FeedOfTwoCollections(SignedIn):
     def setUp(self):
         super().setUp()
         kelvin = Unit.objects.get_or_create(symbol="K", defaults={"name": "Kelvin"})[0]
@@ -197,31 +200,116 @@ class TheEditFormKeepsTheCollectionsInStepTests(SignedIn):
             )
         )
 
-    def test_both_answers_reach_every_collection_of_the_feed(self):
-        self.assertEqual(self.post(is_forecast="on", retain_past_forecasts="on").status_code, 302)
 
-        self.assertEqual(self.flags(), [("surface", True, True), ("upper", True, True)])
+class TheForecastFlagIsFixedOnceTheFeedExistsTests(_FeedOfTwoCollections):
+    """Whether a feed is a forecast is said when it is made, by the New Push
+    Feed Wizard, and read on its page: the edit form does not hold it (ADR 0059)."""
 
-    def test_unticked_reaches_them_too(self):
-        Collection.objects.update(is_forecast=True, retain_past_forecasts=True)
+    def make_forecast(self):
+        self.feed.is_forecast = True
+        self.feed.save()
+        Collection.objects.filter(pk=self.upper.pk).update(retain_past_forecasts=False)
 
-        self.post()
+    def test_the_form_does_not_ask(self):
+        response = self.client.get(self.url)
 
+        self.assertNotIn("is_forecast", response.context["form"].fields)
+        self.assertNotContains(response, 'name="is_forecast"')
+
+    def test_the_page_says_which_it_is(self):
+        self.assertContains(self.client.get(self.url), '<span id="feed-is-forecast">No</span>', html=True)
+
+        self.make_forecast()
+
+        self.assertContains(self.client.get(self.url), '<span id="feed-is-forecast">Yes</span>', html=True)
+
+    def test_posted_ticked_it_makes_nothing_a_forecast(self):
+        self.assertEqual(self.post(is_forecast="on", name="Renamed").status_code, 302)
+
+        self.feed.refresh_from_db()
+        self.assertEqual((self.feed.name, self.feed.is_forecast), ("Renamed", False))
         self.assertEqual(self.flags(), [("surface", False, False), ("upper", False, False)])
 
-    def test_the_form_reads_the_answer_back_from_the_collections(self):
-        Collection.objects.update(retain_past_forecasts=True)
+    def test_posted_unticked_a_forecast_stays_one(self):
+        self.make_forecast()
 
-        self.assertTrue(self.client.get(self.url).context["form"]["retain_past_forecasts"].value())
+        self.assertEqual(self.post(name="Renamed").status_code, 302)
 
-    def test_a_collection_of_another_catalog_is_not_touched(self):
-        other = Catalog.objects.create(organisation=self.surface.catalog.organisation, name="O", slug="o")
-        stranger = Collection.objects.create(catalog=other, name="Stranger", slug="stranger")
+        self.feed.refresh_from_db()
+        self.assertEqual((self.feed.name, self.feed.is_forecast), ("Renamed", True))
+        self.assertEqual(self.flags(), [("surface", True, True), ("upper", True, False)])
 
-        self.post(is_forecast="on", retain_past_forecasts="on")
 
-        stranger.refresh_from_db()
-        self.assertEqual((stranger.is_forecast, stranger.retain_past_forecasts), (False, False))
+class KeepingPastForecastsIsTheCollectionsTests(_FeedOfTwoCollections):
+    """Whether past forecasts are kept is set per Collection, on its Forecast
+    retention tab (ADR 0059): the push feed form neither asks nor answers."""
+
+    def setUp(self):
+        super().setUp()
+        self.feed.is_forecast = True
+        self.feed.save()
+        Collection.objects.filter(pk=self.upper.pk).update(retain_past_forecasts=False)
+
+    def kept(self):
+        return dict(
+            Collection.objects.filter(pk__in=[self.surface.pk, self.upper.pk]).values_list(
+                "slug", "retain_past_forecasts"
+            )
+        )
+
+    def retention_tab(self, collection):
+        return reverse("collection_settings", args=[collection.pk, "forecast-retention"])
+
+    def test_the_form_does_not_ask(self):
+        response = self.client.get(self.url)
+
+        self.assertNotIn("retain_past_forecasts", response.context["form"].fields)
+        self.assertNotContains(response, 'name="retain_past_forecasts"')
+
+    def test_posted_ticked_it_changes_no_collection(self):
+        self.assertEqual(self.post(is_forecast="on", retain_past_forecasts="on").status_code, 302)
+
+        self.assertEqual(self.kept(), {"surface": True, "upper": False})
+
+    def test_posted_unticked_it_changes_no_collection(self):
+        self.assertEqual(self.post(is_forecast="on").status_code, 302)
+
+        self.assertEqual(self.kept(), {"surface": True, "upper": False})
+
+    def test_the_page_says_what_each_collection_does_and_points_to_its_retention_tab(self):
+        response = self.client.get(self.url)
+
+        self.assertEqual(
+            [(row["name"], row["keeps_past_forecasts"]) for row in response.context["forecast_retention"]],
+            [("Surface", True), ("Upper", False)],
+        )
+        for collection in (self.surface, self.upper):
+            self.assertContains(response, f'href="{self.retention_tab(collection)}?next={self.url}"')
+
+    def test_the_tab_it_points_to_is_where_it_is_changed(self):
+        response = self.client.post(
+            f"{self.retention_tab(self.upper)}?next={self.url}", {"retain_past_forecasts": "on"}
+        )
+
+        self.assertRedirects(response, self.url, fetch_redirect_response=False)
+        self.assertEqual(self.kept(), {"surface": True, "upper": True})
+
+    def test_a_feed_that_is_not_a_forecast_points_nowhere(self):
+        self.feed.is_forecast = False
+        self.feed.save()
+
+        response = self.client.get(self.url)
+
+        self.assertEqual(response.context["forecast_retention"], [])
+        self.assertNotContains(response, "forecast-retention")
+
+    def test_a_member_who_may_not_change_collections_is_told_but_not_offered_the_tab(self):
+        sign_in_member(self.client, "view_collection")
+
+        response = self.client.get(self.url)
+
+        self.assertEqual(len(response.context["forecast_retention"]), 2)
+        self.assertNotContains(response, "forecast-retention")
 
 
 class ASaveNobodyAskedNeverStartsDeletingTests(TestCase):

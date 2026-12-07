@@ -16,6 +16,7 @@ stops would get, so the map colours them as Titiler will (#785).
 """
 
 import json
+from urllib.parse import urlencode
 
 from django import forms
 from django.core.exceptions import ValidationError
@@ -26,6 +27,7 @@ from django.utils import timezone
 from django.utils.formats import localize
 from django.utils.translation import gettext_lazy as _
 from wagtail.admin import messages
+from wagtail.admin.utils import get_valid_next_url_from_request
 
 from georiva.core import style_application
 from georiva.core.machine_plane import titiler_encoded_preview_url
@@ -33,8 +35,10 @@ from georiva.core.machine_plane.colour_table import colour_table
 from georiva.core.machine_plane.legend import legend
 from georiva.core.machine_plane.render_contract import render_contract
 from georiva.core.models import Collection, ColorRamp, Item, OutOfRange, StyleTemplate, Variable, VariableStyle
-from georiva.core.models.visualization import _swatch_html, served_ramp_stops
+from georiva.core.models.visualization import served_ramp_stops
 from georiva.organisations.access import get_org_object_or_404, scoped_queryset
+
+from .variable_settings import variable_settings
 
 #: The stepped-mode class count preselected for a fresh style (ADR 0022).
 DEFAULT_STEPPED_CLASSES = 7
@@ -60,27 +64,6 @@ START_SCRATCH = "scratch"
 #: styling page at exactly the moment it is not one.
 PREVIEW_NO_DATA = "no-data"
 PREVIEW_NO_BOUNDS = "no-bounds"
-
-
-def styling_summary(variable):
-    """The read-only summary a demoted surface shows (issue #323): the default
-    style, its swatch, and the link here — the one place styling is tuned.
-
-    Shared by the collection form's inline variables panel and
-    the push feed pages, so every demoted surface shows the same
-    thing the same way.
-    """
-    default = variable.default_style
-    gradient = default.css_gradient() if default else GRAYSCALE_GRADIENT
-    served_min, served_max = variable.served_range
-    return {
-        "default_style": default,
-        # Ranges read in the served unit (ADR 0046 §3).
-        "served_min": served_min,
-        "served_max": served_max,
-        "swatch": _swatch_html(gradient),
-        "styling_url": reverse("variable_styling", args=[variable.collection_id, variable.pk]),
-    }
 
 
 class VariableRangeForm(forms.Form):
@@ -583,11 +566,26 @@ def variable_styling(request, collection_pk, variable_pk):
     styles = list(variable.styles.all())
     ramp_queryset = scoped_queryset(request, ColorRamp.objects.prefetch_related("stops")).order_by("name")
 
-    form_url = reverse("variable_styling", args=[collection.pk, variable.pk])
+    # Where the page was opened from (the Catalogs tree, say): every address this
+    # page builds carries it, so a save or a change of style still leads back there.
+    return_url = get_valid_next_url_from_request(request)
+    page_url = reverse("variable_styling", args=[collection.pk, variable.pk])
+
+    def addressed(**query):
+        if return_url:
+            query["next"] = return_url
+        return f"{page_url}?{urlencode(query, safe='/')}" if query else page_url
+
+    form_url = addressed()
 
     def style_url(style=None, start=None):
-        url = f"{form_url}?style={NEW_STYLE if style is None else style.slug}"
-        return f"{url}&start={start}" if start else url
+        query = {"style": NEW_STYLE if style is None else style.slug}
+        if start:
+            query["start"] = start
+        return addressed(**query)
+
+    for style in styles:
+        style.tab_url = style_url(style)
 
     # Which style the editor pane shows: the one asked for, else the default,
     # else the first, else a blank "new style" pane.
@@ -839,6 +837,12 @@ def variable_styling(request, collection_pk, variable_pk):
             {"url": None, "label": variable.name},
         ],
         "header_title": _("Styling — %(variable)s") % {"variable": variable.name},
+        # Styling is a tab of the Variable's settings (ADR 0059). Whoever may not open the others is shown no strip.
+        "settings_tabs": (
+            variable_settings.strip(variable, active="styling", next_url=return_url)
+            if variable_settings.may_change(request.user)
+            else None
+        ),
         "header_icon": "palette",
         "collection": collection,
         "variable": variable,
@@ -863,6 +867,7 @@ def variable_styling(request, collection_pk, variable_pk):
         "selected_ramp": selected_ramp,
         "ramp_catalog_url": reverse("colorramp:index"),
         "form_url": form_url,
+        "return_url": return_url,
         "stops_url": reverse("variable_style_stops", args=[collection.pk, variable.pk]),
         # The preview bar's legend comes from here too, data or none (#812).
         "colours_url": reverse("variable_style_colours", args=[collection.pk, variable.pk]),

@@ -1,0 +1,15 @@
+{% load i18n wagtailadmin_tags %}
+{# A tree row's "⋯" menu: `row.settings_url` and `row.delete_url`, each offered only when it is set. #}
+{% if row.has_menu %}
+    <span class="gr-tree-node__actions">
+        {% blocktrans trimmed with name=row.name asvar menu_label %}More options for {{ name }}{% endblocktrans %}
+        {% dropdown toggle_icon="dots-horizontal" toggle_aria_label=menu_label %}
+            {% if row.settings_url %}
+                <a href="{{ row.settings_url }}">{% icon name="cog" %}{% trans "Settings" %}</a>
+            {% endif %}
+            {% if row.delete_url %}
+                <a href="{{ row.delete_url }}">{% icon name="bin" %}{% trans "Delete" %}</a>
+            {% endif %}
+        {% enddropdown %}
+    </span>
+{% endif %}

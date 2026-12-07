@@ -23,12 +23,15 @@ from .views import (
     variable_style_stops,
     variable_styling,
 )
+from .views.catalog_settings import catalog_settings
+from .views.collection_settings import collection_settings
 from .views.item_deletion import collection_items_delete
 from .views.source_unit import correct_source_unit
 from .views.style_templates import StyleTemplateViewSet
 from .views.summary_items import CatalogSummaryItem, CollectionSummaryItem, PluginSummaryItem
 from .views.trace import item_trace
-from .views.viewsets import AssetViewSet, BoundaryChooserViewSet, ItemViewSet, admin_viewsets
+from .views.variable_settings import variable_settings
+from .views.viewsets import AssetViewSet, BoundaryChooserViewSet, ItemViewSet, admin_viewsets, catalog_viewset
 
 
 @hooks.register("register_admin_urls")
@@ -66,13 +69,18 @@ def urlconf_georivacore():
             name="variable_correct_source_unit",
         ),
         path("plugins/", plugin_list, name="plugin_list"),
+        # Settings tabs (ADR 0059): one area per kind of object, each with its own addresses.
+        *collection_settings.urls(),
+        *catalog_settings.urls(),
+        *variable_settings.urls(),
     ]
 
 
-# The "Data" menu group: creation (Add Data) first, then the acquisition
-# surfaces. Catalogs sits above this group as a top-level entry (the Catalog
-# viewset's add_to_admin_menu, order 390); derived products are reached from
-# each pull feed's dashboard, not from a menu item.
+# The "Data" menu group holds every data surface: creation (Add Data) first,
+# then Catalogs, then the acquisition surfaces. Catalogs is the Catalog
+# viewset's own menu item, so who sees it is still decided by the viewset's
+# permission policy. Derived products are reached from each pull feed's
+# dashboard, not from a menu item.
 @hooks.register("register_admin_menu_item")
 def register_data_menu():
     return SubmenuMenuItem(
@@ -80,6 +88,7 @@ def register_data_menu():
         Menu(
             items=[
                 MenuItem(_("Add Data"), reverse_lazy("add_data"), icon_name="plus", order=10),
+                catalog_viewset.get_menu_item(order=20),
                 MenuItem(_("Pull feeds"), reverse_lazy("data_feed_list"), icon_name="file-import", order=30),
                 MenuItem(_("Push feeds"), reverse_lazy("push_feed_list"), icon_name="upload", order=40),
             ]
@@ -300,6 +309,15 @@ def go_button_css():
     from django.utils.html import format_html
 
     return format_html('<link rel="stylesheet" href="{}">', static("core/css/go_button.css"))
+
+
+# The Settings tab strip is included by pages of several apps (ADR 0059).
+@hooks.register("insert_global_admin_css")
+def settings_tabs_css():
+    from django.templatetags.static import static
+    from django.utils.html import format_html
+
+    return format_html('<link rel="stylesheet" href="{}">', static("core/css/settings_tabs.css"))
 
 
 @hooks.register("insert_global_admin_css")

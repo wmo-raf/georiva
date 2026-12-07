@@ -3,9 +3,11 @@ from datetime import UTC, datetime
 
 from django.contrib.auth import get_user_model
 from django.test import SimpleTestCase, TestCase
+from django.urls import reverse
 
 from georiva.core.models import Asset, Catalog, Collection, Item, Unit, Variable
 from georiva.core.provisioning import passthrough_sources
+from georiva.core.testing import sign_in_member
 from georiva.core.unit_utils import ConversionRefused
 from georiva.ingestion.models import PushFeed
 from georiva.ingestion.unit_range import convert_range
@@ -134,68 +136,13 @@ class PushFeedEditTests(PushFeedEditBase):
         self.feed.refresh_from_db()
         self.assertEqual(self.feed.reference_time_source, "auto")
 
-    def test_the_output_unit_and_range_are_saved(self):
-        response = self._post([self._row(unit_id=self.celsius.pk, value_min=-23, value_max=47, long_name="Temp")])
-        self.assertEqual(response.status_code, 302)
-        self.variable.refresh_from_db()
-        self.assertEqual(self.variable.unit, self.celsius)
-        self.assertEqual(self.variable.source_unit, self.kelvin)
-        # Typed in the output unit, stored in the incoming one (ADR 0046 §3).
-        self.assertEqual(self.variable.value_range, (250.15, 320.15))
-        self.assertEqual(self.variable.served_range, (-23.0, 47.0))
-        self.assertEqual(self.variable.name, "Temp")
-
-    def test_the_range_reads_in_the_output_unit(self):
-        self.variable.unit = self.celsius
-        self.variable.value_min, self.variable.value_max = 250.15, 320.15
-        self.variable.save()
-
-        row = self.client.get(self.url).context["variable_rows"][0]
-        self.assertEqual((row["value_min"], row["value_max"]), (-23.0, 47.0))
-
-    def test_renaming_leaves_the_files_own_name_alone(self):
+    def test_the_page_shows_what_the_file_calls_the_variable(self):
         Variable.objects.filter(pk=self.variable.pk).update(source_long_name="2 metre temperature")
         self.assertContains(self.client.get(self.url), "2 metre temperature")
-        self._post([self._row(long_name="Air temp")])
-        self.variable.refresh_from_db()
-        self.assertEqual((self.variable.name, self.variable.source_long_name), ("Air temp", "2 metre temperature"))
-
-    def test_an_unconvertible_output_unit_is_refused(self):
-        response = self._post([self._row(unit_id=self.metre.pk)])
-        self.assertEqual(response.status_code, 200)
-        self.variable.refresh_from_db()
-        self.assertEqual(self.variable.unit, self.kelvin)
-
-    def test_changing_the_unit_of_a_variable_with_data_rewrites_nothing_and_asks_nothing(self):
-        """The served unit is a display choice (ADR 0046 §2): no confirmation,
-        and the stored range keeps its physical meaning."""
-        self._add_data()
-        response = self._post([self._row(unit_id=self.celsius.pk, value_min=-23, value_max=47)])
-        self.assertEqual(response.status_code, 302)
-        self.variable.refresh_from_db()
-        self.assertEqual(self.variable.unit, self.celsius)
-        self.assertEqual(self.variable.source_unit, self.kelvin)
-        self.assertEqual(self.variable.value_range, (250.15, 320.15))
 
     def test_the_page_no_longer_warns_that_data_is_not_reprocessed(self):
         self._add_data()
         self.assertNotContains(self.client.get(self.url), "not reprocessed")
-
-    def test_a_reversed_range_is_refused(self):
-        self.assertEqual(self._post([self._row(value_min=400, value_max=300)]).status_code, 200)
-
-    def test_a_variable_of_another_feed_is_refused(self):
-        other = Catalog.objects.create(
-            organisation=self.feed.catalog.organisation, name="Other", slug="other", file_format="grib2"
-        )
-        coll = Collection.objects.create(catalog=other, name="C", slug="c")
-        foreign = Variable.objects.create(
-            collection=coll, name="x", slug="x", source_unit=self.kelvin, unit=self.kelvin
-        )
-        response = self._post([self._row(key=str(foreign.pk), value_min=0, value_max=5)])
-        self.assertEqual(response.status_code, 200)
-        foreign.refresh_from_db()
-        self.assertEqual(foreign.value_max, 1.0)
 
     def test_the_edit_link_is_on_the_list_and_every_tab(self):
         base = f"/admin/push-feeds/{self.feed.pk}/"
@@ -203,35 +150,104 @@ class PushFeedEditTests(PushFeedEditBase):
             self.assertContains(self.client.get(url), self.url)
 
 
-class WaterFlagEditTests(PushFeedEditBase):
-    """kg m-2 is mm only of water (ADR 0046 §6): the operator says so on the Edit page."""
+class TheCollectionSideOwnsAVariablesPresentationTests(PushFeedEditBase):
+    """A Variable's name, unit, water flag and range have one home, its settings
+    (ADR 0059): the push feed page shows the Variable and leads there."""
 
     def setUp(self):
         super().setUp()
         self.kgm2 = Unit.objects.get_or_create(symbol="kg m-2", defaults={"name": "kg per square metre"})[0]
         self.mm = Unit.objects.get_or_create(symbol="mm", defaults={"name": "Millimetre"})[0]
-        self.variable.source_unit = self.variable.unit = self.kgm2
-        self.variable.name = "Total precipitation"
-        self.variable.value_min, self.variable.value_max = 0, 100
-        self.variable.save()
+        self.rain = Variable.objects.create(
+            collection=self.collection,
+            name="Total precipitation",
+            slug="tp",
+            source_unit=self.kgm2,
+            unit=self.kgm2,
+            value_min=0,
+            value_max=100,
+        )
 
-    def test_a_row_shows_its_water_flag(self):
-        row = self.client.get(self.url).context["variable_rows"][0]
-        self.assertIs(row["water"], False)
+    def presentation(self, variable):
+        variable.refresh_from_db()
+        return (variable.name, variable.unit, variable.source_unit, variable.water, variable.value_range)
 
-    def test_served_in_mm_without_the_flag_is_refused_at_the_form(self):
-        response = self._post([self._row(unit_id=self.mm.pk, value_min=0, value_max=100)])
-        self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "cannot be")
-        self.variable.refresh_from_db()
-        self.assertEqual(self.variable.unit, self.kgm2)
+    def test_a_posted_name_unit_and_range_change_nothing(self):
+        response = self._post([self._row(unit_id=self.celsius.pk, value_min=-23, value_max=47, long_name="Temp")])
 
-    def test_served_in_mm_as_water_is_saved_with_the_flag(self):
-        response = self._post([self._row(unit_id=self.mm.pk, value_min=0, value_max=100, water=True)])
         self.assertEqual(response.status_code, 302)
+        self.assertEqual(
+            self.presentation(self.variable), ("2m temperature", self.kelvin, self.kelvin, False, (250.0, 320.0))
+        )
+
+    def test_a_posted_water_flag_changes_nothing(self):
+        row = self._row(key=str(self.rain.pk), unit_id=self.mm.pk, value_min=0, value_max=50, water=True)
+
+        self.assertEqual(self._post([row]).status_code, 302)
+
+        self.assertEqual(
+            self.presentation(self.rain), ("Total precipitation", self.kgm2, self.kgm2, False, (0.0, 100.0))
+        )
+
+    def test_a_posted_row_no_longer_holds_up_the_feeds_own_settings(self):
+        """A reversed range or an unconvertible unit was a reason to refuse the save."""
+        response = self._post([self._row(unit_id=self.metre.pk, value_min=400, value_max=300)], name="Renamed")
+
+        self.assertEqual(response.status_code, 302)
+        self.feed.refresh_from_db()
+        self.assertEqual(self.feed.name, "Renamed")
+        self.assertEqual(
+            self.presentation(self.variable), ("2m temperature", self.kelvin, self.kelvin, False, (250.0, 320.0))
+        )
+
+    def test_a_variable_of_another_feed_is_left_alone(self):
+        other = Catalog.objects.create(
+            organisation=self.feed.catalog.organisation, name="Other", slug="other", file_format="grib2"
+        )
+        coll = Collection.objects.create(catalog=other, name="C", slug="c")
+        foreign = Variable.objects.create(
+            collection=coll, name="x", slug="x", source_unit=self.kelvin, unit=self.kelvin
+        )
+
+        self._post([self._row(key=str(foreign.pk), value_min=0, value_max=5, long_name="Mine now")])
+
+        foreign.refresh_from_db()
+        self.assertEqual((foreign.name, foreign.value_max), ("x", 1.0))
+
+    def test_the_page_lists_each_variable_without_handing_it_to_the_editing_cards(self):
+        response = self.client.get(self.url)
+
+        names = [row["name"] for row in response.context["variables"]]
+        self.assertEqual(names, ["2m temperature", "Total precipitation"])
+        self.assertNotContains(response, 'id="variable-rows"')
+
+    def test_each_variable_links_to_its_settings_and_back(self):
+        response = self.client.get(self.url)
+
+        for variable in (self.variable, self.rain):
+            settings = reverse("variable_settings_home", args=[self.collection.pk, variable.pk])
+            self.assertContains(response, f'href="{settings}?next={self.url}"')
+
+    def test_the_link_opens_the_variables_settings_and_saving_returns_to_the_feed(self):
+        settings = reverse("variable_settings_home", args=[self.collection.pk, self.variable.pk])
+
+        tab = self.client.get(f"{settings}?next={self.url}", follow=True)
+        self.assertEqual(tab.status_code, 200)
+        saved = self.client.post(
+            tab.redirect_chain[-1][0], {"name": "Air temperature", "is_active": "on", "in_timeseries_store": "on"}
+        )
+
+        self.assertRedirects(saved, self.url, fetch_redirect_response=False)
         self.variable.refresh_from_db()
-        self.assertEqual((self.variable.unit, self.variable.water), (self.mm, True))
-        self.assertEqual(self.variable.served_range, (0.0, 100.0))
+        self.assertEqual(self.variable.name, "Air temperature")
+
+    def test_a_member_who_may_not_change_collections_is_not_offered_the_link(self):
+        sign_in_member(self.client, "view_collection")
+
+        response = self.client.get(self.url)
+
+        self.assertContains(response, "2m temperature")
+        self.assertNotContains(response, "/settings/")
 
 
 class DerivedVariableEditTests(PushFeedEditBase):
@@ -302,6 +318,16 @@ class DerivedVariableEditTests(PushFeedEditBase):
         self.assertEqual(direction.unit.name, "Degree")
         self.assertEqual(direction.source_unit, direction.unit)
 
+    def test_the_page_says_which_of_the_two_a_derived_variable_is(self):
+        direction = self._new(long_name="10 m wind direction", incoming_symbol="", value_max=360)
+        direction["derived"]["transform"] = "vector_direction"
+        self._post(self._existing() + [self._new(), direction])
+
+        listed = self.client.get(self.url).context["variables"]
+
+        said = {row["name"]: row["derived"]["is_direction"] for row in listed if row["derived"]}
+        self.assertEqual(said, {"10 m wind speed": False, "10 m wind direction": True})
+
     def test_components_in_different_units_are_refused(self):
         Variable.objects.filter(slug="v10").update(source_unit=self.kmh)
         self.assertEqual(self._post(self._existing() + [self._new()]).status_code, 200)
@@ -336,19 +362,20 @@ class DerivedVariableEditTests(PushFeedEditBase):
         self.assertEqual(self._post(self._existing() + [row]).status_code, 200)
         self.assertFalse(Variable.objects.filter(collection=foreign).exists())
 
-    def test_a_stored_derived_variable_shows_its_components_and_keeps_them_when_edited(self):
+    def test_a_variable_is_added_with_nothing_posted_for_the_ones_there(self):
+        self.assertEqual(self._post([self._new()]).status_code, 302)
+
+        self.assertTrue(Variable.objects.filter(slug="10-m-wind-speed", collection=self.collection).exists())
+
+    def test_a_stored_derived_variable_shows_its_components_and_a_posted_edit_changes_nothing(self):
         self._post(self._existing() + [self._new()])
         speed = Variable.objects.get(slug="10-m-wind-speed")
-        self.assertContains(self.client.get(self.url), "u10")
+        (row,) = [r for r in self.client.get(self.url).context["variables"] if r["slug"] == speed.slug]
+        self.assertEqual((row["derived"]["u_source"], row["derived"]["v_source"]), ("u10", "v10"))
 
-        rows = [
-            self._row(key=str(v.pk), long_name=v.name, unit_id=v.unit_id, value_min=v.value_min, value_max=v.value_max)
-            for v in self.feed.variables()
-        ]
-        for row in rows:
-            if row["key"] == str(speed.pk):
-                row.update(long_name="Wind speed 10 m", value_max=50)
-        self.assertEqual(self._post(rows).status_code, 302)
+        edit = self._row(key=str(speed.pk), long_name="Wind speed 10 m", unit_id=self.kmh.pk, value_max=50)
+        self.assertEqual(self._post([edit]).status_code, 302)
+
         speed.refresh_from_db()
-        self.assertEqual((speed.name, speed.value_max), ("Wind speed 10 m", 50))
+        self.assertEqual((speed.name, speed.unit, speed.value_max), ("10 m wind speed", self.ms, 40))
         self.assertEqual([b.value["source_name"] for b in speed.sources], ["u10", "v10"])

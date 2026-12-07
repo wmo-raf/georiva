@@ -610,8 +610,8 @@ _Avoid_: STAC client (generic), harvester client
 
 **Data Menu**:
 The single Wagtail admin sidebar group holding every data surface, in order: "Add Data" (the Add Data Front Door),
-"Catalogs", "Pull feeds", "Push feeds", and "Derived Products". None of these exist as separate top-level sidebar
-items.
+"Catalogs", "Pull feeds" and "Push feeds". None of these exist as separate top-level sidebar items. Derived Products
+are not in the menu: they are reached from a pull feed's dashboard.
 _Avoid_: data submenu, sources menu
 
 **Add Data Front Door**:
@@ -657,6 +657,33 @@ last segment of the filename before the extension is parsed as `valid_time` usin
 Upload Page, success pre-fills the time fields and failure shows manual entry fields; a machine delivery whose time
 cannot be extracted is rejected.
 _Avoid_: time parsing, date detection
+
+### Looking at and changing catalog objects
+
+**Catalogs index**:
+The admin page listing an organisation's Catalogs, Collections and Variables as one tree, three levels deep, rendered
+whole with a filter box over it. It changes nothing itself: a Catalog row opens and closes and holds the Catalog's
+Settings and Delete, a Collection's name opens its Collection page, a Variable's name opens its Settings. Every
+branch starts closed, nothing is remembered between visits, and the address can name the row to open at. It is the same tree as the Data access page's — one shared look and behaviour — without the ticking, the bulk
+actions and the detail pane, which are Data access's own; download access is not shown on it (ADR 0059 §2).
+_Avoid_: catalog accordion, catalog list, catalog listing
+
+**Collection page**:
+The one admin page for looking at a Collection and its Variables: a single scrolling page of read-only panels —
+details, variables, timeseries store, items, history. Every Collection has it, whatever fills it (a pull feed, a
+push feed, a harvest feed or a recipe). It is where the fields with no form are read (slug, catalog, CRS, bounds,
+time resolution, the forecast flag) and where the Collection's Settings are opened from, by one "Settings" button. It
+is not tabbed, and nothing is changed on it but the deletion of items (ADR 0053, ADR 0059).
+_Avoid_: collection items page, items list, collection detail page, collection edit form
+
+**Settings tab**:
+One concern of a Catalog, Collection or Variable, as a page of its own: one short form in the data manager's
+language, one Save, one address (ADR 0059). An object's tabs are joined by a tab strip, which is navigation only — a
+tab saves its own fields and no others. A tab that does not apply to an object is absent from its strip. The only
+way to change these objects in the admin besides the styling surface, correct-source-unit, the Data access page and
+the feed's page for what the feed owns; a field on no tab cannot be changed. Not Wagtail's tabbed interface, which
+is one form with one Save.
+_Avoid_: edit form, settings form, settings page (for one tab), tabbed form
 
 ### Operator-facing monitoring surfaces
 

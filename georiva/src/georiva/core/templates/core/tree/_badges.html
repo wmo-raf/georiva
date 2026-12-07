@@ -1,0 +1,6 @@
+{# What a tree row says beside its name: `badges`, each with `text`, a `style` (outline, filled, plain) and `code`. #}
+<span class="gr-tree-node__badges">
+    {% for badge in badges %}
+        {% if badge.code %}<code class="gr-tree-badge gr-tree-badge--{{ badge.style }}">{{ badge.text }}</code>{% else %}<span class="gr-tree-badge gr-tree-badge--{{ badge.style }}">{{ badge.text }}</span>{% endif %}
+    {% endfor %}
+</span>

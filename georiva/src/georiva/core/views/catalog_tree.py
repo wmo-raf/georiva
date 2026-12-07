@@ -1,0 +1,199 @@
+"""The Catalogs index's tree: an organisation's Catalogs, Collections and Variables (ADR 0059 §2).
+
+Loaded in three queries, whatever the size of the tree, wired together in
+memory and rendered whole by ``core/catalog_index_results.html``. The tree
+changes nothing: a row leads out to the Collection page or to a Settings tab,
+and it offers only what its reader may use.
+
+The address names the row the index opens at (``?node=catalog:12``), the way
+the Data access page's does; nothing is stored between visits.
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from dataclasses import dataclass, field
+from urllib.parse import urlencode
+
+from django.urls import reverse
+from django.utils.translation import gettext as _
+from django.utils.translation import ngettext
+
+from georiva.core.models import Catalog, Collection, Variable
+from georiva.organisations.ownership import scope_rows
+
+CATALOG, COLLECTION, VARIABLE = "catalog", "collection", "variable"
+KINDS = {Catalog: CATALOG, Collection: COLLECTION, Variable: VARIABLE}
+
+#: How a badge is drawn: a pill with an outline, a filled pill, or bare text (``gr-tree-badge--*``).
+OUTLINE, FILLED, PLAIN = "outline", "filled", "plain"
+
+
+def ref_of(node) -> str:
+    """How an address names a node: ``"collection:12"``."""
+    return f"{KINDS[type(node)]}:{node.pk}"
+
+
+def index_url(node=None) -> str:
+    """The Catalogs index, opened at ``node``: its row in view, everything above it open."""
+    url = reverse("catalog:index")
+    return f"{url}?{urlencode({'node': ref_of(node)})}" if node is not None else url
+
+
+@dataclass
+class Badge:
+    text: str
+    style: str = OUTLINE
+    #: A slug is read as code.
+    code: bool = False
+
+
+@dataclass
+class Row:
+    """One row of the tree, with what its reader is offered on it."""
+
+    kind: str
+    ref: str
+    name: str
+    slug: str
+    badges: list[Badge] = field(default_factory=list)
+    #: Where the name leads; None when it is plain text.
+    url: str | None = None
+    settings_url: str | None = None
+    delete_url: str | None = None
+    #: A Variable's styling page, opened so that it leads back to this row.
+    styling_url: str | None = None
+    #: Switched off: still in the tree, dimmed.
+    dimmed: bool = False
+    is_open: bool = False
+    #: The row the address named.
+    is_target: bool = False
+    children: list[Row] = field(default_factory=list)
+
+    @property
+    def filter_text(self) -> str:
+        """What the filter matches: name and slug."""
+        return f"{self.name} {self.slug}".lower()
+
+    @property
+    def has_menu(self) -> bool:
+        return bool(self.settings_url or self.delete_url)
+
+
+def _inactive() -> Badge:
+    return Badge(_("inactive"))
+
+
+def catalog_tree(request) -> list[Row]:
+    """The tree of the organisation serving ``request``, as ``request.user`` is offered it."""
+    # Local imports: the viewsets import the index view, which imports this.
+    from .catalog_settings import catalog_settings
+    from .collection_settings import collection_settings
+    from .variable_settings import variable_settings
+    from .viewsets import catalog_viewset, collection_viewset
+
+    user = request.user
+    # Each link is gated by the answer its own address gives, so showing and enforcing cannot drift.
+    may_change_catalog = catalog_settings.may_change(user)
+    may_change_collection = collection_settings.may_change(user)
+    may_change_variable = variable_settings.may_change(user)
+    may_delete_catalog = catalog_viewset.permission_policy.user_has_permission(user, "delete")
+    may_delete_collection = collection_viewset.permission_policy.user_has_permission(user, "delete")
+
+    catalogs = list(scope_rows(request, Catalog.objects.order_by("name", "slug")))
+    collections_of = defaultdict(list)
+    for collection in scope_rows(request, Collection.objects.order_by("sort_order", "name", "slug")):
+        collections_of[collection.catalog_id].append(collection)
+    variables_of = defaultdict(list)
+    for variable in scope_rows(request, Variable.objects.select_related("unit").order_by(*Variable.display_order())):
+        variables_of[variable.collection_id].append(variable)
+
+    def variable_row(variable) -> Row:
+        badges = []
+        if variable.unit_id:
+            badges.append(Badge(variable.unit.symbol))
+        if not variable.is_active:
+            badges.append(_inactive())
+        return Row(
+            kind=VARIABLE,
+            ref=ref_of(variable),
+            name=variable.name,
+            slug=variable.slug,
+            badges=badges,
+            url=variable_settings.settings_url(variable, next_url=index_url(variable)) if may_change_variable else None,
+            # The styling page asks no permission of its own, so neither does its button.
+            styling_url=variable_settings.tab_url(variable, "styling", next_url=index_url(variable)),
+            dimmed=not variable.is_active,
+        )
+
+    def collection_row(collection) -> Row:
+        badges = []
+        if not collection.is_active:
+            badges.append(_inactive())
+        badges.append(Badge(collection.get_visibility_display().lower()))
+        if collection.is_forecast:
+            badges.append(Badge(_("forecast"), FILLED))
+        return Row(
+            kind=COLLECTION,
+            ref=ref_of(collection),
+            name=collection.name,
+            slug=collection.slug,
+            badges=badges,
+            # Looking comes before changing: the name opens the Collection page.
+            url=reverse("collection_items_list", args=[collection.pk]),
+            settings_url=(
+                collection_settings.settings_url(collection, next_url=index_url(collection))
+                if may_change_collection
+                else None
+            ),
+            delete_url=reverse("collection:delete", args=[collection.pk]) if may_delete_collection else None,
+            dimmed=not collection.is_active,
+            children=[variable_row(variable) for variable in variables_of[collection.pk]],
+        )
+
+    def catalog_row(catalog) -> Row:
+        children = [collection_row(collection) for collection in collections_of[catalog.pk]]
+        # Neither slug nor file format has a form (ADR 0059 §4): this row is where they are read.
+        badges = [Badge(catalog.slug, PLAIN, code=True), Badge(catalog.get_file_format_display())]
+        if not catalog.is_active:
+            badges.append(_inactive())
+        count = len(children)
+        badges.append(Badge(ngettext("%(count)d collection", "%(count)d collections", count) % {"count": count}, PLAIN))
+        return Row(
+            kind=CATALOG,
+            ref=ref_of(catalog),
+            name=catalog.name,
+            slug=catalog.slug,
+            badges=badges,
+            # A Catalog has no page of its own: its Settings saves return here, at its row.
+            settings_url=catalog_settings.settings_url(catalog) if may_change_catalog else None,
+            delete_url=reverse("catalog:delete", args=[catalog.pk]) if may_delete_catalog else None,
+            dimmed=not catalog.is_active,
+            children=children,
+        )
+
+    tree = [catalog_row(catalog) for catalog in catalogs]
+    _open_at(tree, request.GET.get("node", ""))
+    return tree
+
+
+def _open_at(tree: list[Row], ref: str) -> None:
+    """Mark the row ``ref`` names, and open it and everything above it; every other row stays closed.
+
+    A ref with no row in this tree marks nothing.
+    """
+
+    def find(rows, above):
+        for row in rows:
+            if row.ref == ref:
+                row.is_target = True
+                row.is_open = True
+                for ancestor in above:
+                    ancestor.is_open = True
+                return True
+            if find(row.children, [*above, row]):
+                return True
+        return False
+
+    if ref:
+        find(tree, [])

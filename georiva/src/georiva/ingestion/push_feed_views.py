@@ -190,7 +190,12 @@ def push_feed_delete(request, pk):
 
 
 class PushFeedEditForm(forms.ModelForm):
-    """A push feed's own settings. Its catalog and collections are fixed once it exists."""
+    """A push feed's own settings. Its catalog and collections are fixed once it exists,
+    and so is whether it is a forecast: the New Push Feed Wizard says so as it makes the
+    feed, and this form does not hold it (ADR 0059).
+
+    Whether a collection keeps its past forecasts is the collection's to say, on
+    its Forecast retention tab (ADR 0059): the feed's form does not hold it."""
 
     expected_interval_hours = forms.FloatField(
         required=False,
@@ -199,31 +204,16 @@ class PushFeedEditForm(forms.ModelForm):
         help_text=gettext_lazy("How often a file is expected. Leave empty when there is no schedule to check."),
     )
 
-    retain_past_forecasts = forms.BooleanField(
-        required=False,
-        label=gettext_lazy("Keep forecasts once their time has passed"),
-        help_text=gettext_lazy(
-            "Leave unticked to delete a forecast's maps once the time they show has passed. "
-            "Applies to every collection of this feed."
-        ),
-    )
-
     class Meta:
         model = PushFeed
         fields = [
             "name",
-            "is_forecast",
-            "retain_past_forecasts",
             "valid_time_format",
             "reference_time_source",
             "files_per_run",
         ]
         labels = {
-            "is_forecast": gettext_lazy("Forecast data"),
             "reference_time_source": gettext_lazy("Run time from"),
-        }
-        help_texts = {
-            "is_forecast": gettext_lazy("A model run with a reference time. Applies to every collection of this feed.")
         }
 
     def __init__(self, *args, **kwargs):
@@ -231,8 +221,6 @@ class PushFeedEditForm(forms.ModelForm):
         interval = self.instance.expected_interval
         if interval is not None:
             self.initial["expected_interval_hours"] = interval.total_seconds() / 3600
-        # Read back from the collections, which hold it (#851).
-        self.initial["retain_past_forecasts"] = self.instance.keeps_past_forecasts
 
     def save(self, commit=True):
         feed = super().save(commit=False)
@@ -240,38 +228,59 @@ class PushFeedEditForm(forms.ModelForm):
         feed.expected_interval = timedelta(hours=hours) if hours else None
         if commit:
             feed.save()
-            feed.mark_collections(retain_past_forecasts=self.cleaned_data["retain_past_forecasts"])
         return feed
 
 
-def _variable_rows(feed):
-    """The feed's variables as the shared variable table wants them."""
-    from georiva.core.models import Asset
+def _variables(feed, user, return_url):
+    """The feed's variables, to read: what each is called here and in the files, and its units.
 
-    variables = list(
+    How a Variable is named, measured and shown is changed in its settings
+    (ADR 0059); each row leads there, for whoever may change it, and a save there returns to ``return_url``."""
+    from georiva.core.views.variable_settings import variable_settings
+
+    may_change = variable_settings.may_change(user)
+    variables = (
         feed.variables().select_related("collection", "unit", "source_unit").order_by("collection__name", "name")
     )
-    with_data = set(Asset.objects.filter(variable__in=variables).values_list("variable_id", flat=True).distinct())
     return [
         {
-            "key": str(v.pk),
-            "name": v.slug,
-            "long_name": v.name,
-            "source_long_name": v.source_long_name,
-            "incoming_symbol": v.source_unit.symbol if v.source_unit_id else "",
-            "incoming_unit_id": v.source_unit_id,
-            "unit_id": v.unit_id,
-            "unit_create": False,
-            "can_create": False,
-            "water": v.water,
-            # Ranges read in the output (served) unit (ADR 0046 §3).
-            "value_min": v.served(v.value_min),
-            "value_max": v.served(v.value_max),
-            "has_data": v.pk in with_data,
+            "name": v.name,
+            "slug": v.slug,
             "collection": v.collection.name,
-            "derived": read_derived(v),
+            "source_long_name": v.source_long_name,
+            "source_name": primary_source_name(v),
+            "derived": _derived_fact(v),
+            "incoming_symbol": v.source_unit.symbol if v.source_unit_id else "",
+            "symbol": v.unit.symbol if v.unit_id else "",
+            "settings_url": variable_settings.settings_url(v, next_url=return_url) if may_change else None,
         }
         for v in variables
+    ]
+
+
+def _derived_fact(variable):
+    """What a derived Variable is worked out from, to read; None for one read straight from the file."""
+    derived = read_derived(variable)
+    return derived and {**derived, "is_direction": is_direction(derived["transform"])}
+
+
+def _forecast_retention(feed, user, return_url):
+    """What each forecast collection of the feed does with its past, and the tab that changes it;
+    a save there returns to ``return_url``."""
+    from georiva.core.views.collection_settings import collection_settings
+
+    may_change = collection_settings.may_change(user)
+    return [
+        {
+            "name": collection.name,
+            "keeps_past_forecasts": collection.retain_past_forecasts,
+            "url": (
+                collection_settings.tab_url(collection, "forecast-retention", next_url=return_url)
+                if may_change
+                else None
+            ),
+        }
+        for collection in feed.collections().filter(is_forecast=True).order_by("name")
     ]
 
 
@@ -301,38 +310,35 @@ def _source_options(feed):
     ]
 
 
-def _incoming_unit(row, current=None):
-    """The Unit the files carry for a posted row: the stored one, else the one the person gave."""
+def _incoming_unit(row):
+    """The Unit the files carry for a posted row: its components', else the one the person gave."""
     from georiva.core.models import Unit
     from georiva.core.provisioning import resolve_unit
 
-    if current is not None:
-        return current
     if row.get("incoming_unit_id"):
         return Unit.objects.filter(pk=row["incoming_unit_id"]).first()
     symbol = (row.get("incoming_symbol") or "").strip()
     return resolve_unit(symbol) if symbol else None
 
 
-def _check_units(row, label, variable, direction):
-    """(source, unit, problem): the units a posted row resolves to, or why it cannot be saved.
+def _check_units(row, label, direction):
+    """(source, unit, problem): the units a new variable's row resolves to, or why it cannot be saved.
 
-    The served unit may change whatever data there is: it rewrites nothing
-    (ADR 0046 §2). It must be one the incoming unit converts to — kg m-2 to mm
-    only for a row marked water (§6) — so a save never fails past this check."""
+    The served unit must be one the incoming unit converts to — kg m-2 to mm
+    only for a row marked water (ADR 0046 §6) — so a save never fails past this check."""
     from georiva.core.models import Unit
     from georiva.core.unit_utils import Conversion, ConversionRefused
 
     if direction:
         # Direction comes out of the extractor in degrees: one unit, nothing to convert.
         degree = degree_unit()
-        return (variable.source_unit if variable else degree), degree, None
+        return degree, degree, None
 
     unit = Unit.objects.filter(pk=row.get("unit_id")).first() if row.get("unit_id") else None
     if unit is None:
         return None, None, _("Variable '%s' needs an output unit.") % label
 
-    source = _incoming_unit(row, variable.source_unit if variable else None)
+    source = _incoming_unit(row)
     if source is None:
         return None, None, _("Variable '%s' needs its incoming unit: set the unit the files carry.") % label
     try:
@@ -347,90 +353,72 @@ def _check_units(row, label, variable, direction):
     return source, unit, None
 
 
-def _apply_variable_edits(feed, posted):
-    """Validate and save the posted variable rows. Returns the list of problems (empty on success)."""
+def _add_variables(feed, posted):
+    """Validate and create the variables the posted rows add. Returns the list of problems (empty on success).
+
+    Only a row that adds a variable is read. A row naming a variable that exists
+    is ignored: its name, unit, water flag and range are its settings' (ADR 0059)."""
     from georiva.core.models import Collection, Variable
 
-    by_id = {str(v.pk): v for v in feed.variables().select_related("unit", "source_unit")}
     collections = {str(c.pk): c for c in Collection.objects.filter(catalog=feed.catalog)}
-    errors, updates, creations = [], [], []
+    errors, creations = [], []
     new_slugs = set()
     component_units = _component_units(feed)
 
     for row in posted:
+        if not isinstance(row, dict) or not row.get("new_derived"):
+            continue
         long_name = (row.get("long_name") or "").strip()
+        label = long_name or _("New derived variable")
 
         try:
             vmin, vmax = float(row.get("value_min")), float(row.get("value_max"))
             Variable.validate_value_range(vmin, vmax)
         except (TypeError, ValueError):
-            errors.append(_("Variable '%s' needs numeric min and max values.") % (long_name or row.get("key")))
+            errors.append(_("Variable '%s' needs numeric min and max values.") % label)
             continue
         except ValidationError:
-            errors.append(_("Variable '%s': min value must be less than max.") % (long_name or row.get("key")))
+            errors.append(_("Variable '%s': min value must be less than max.") % label)
             continue
 
-        if row.get("new_derived"):
-            spec = row.get("derived") or {}
-            label = long_name or _("New derived variable")
-            problems = validate_derived(spec, label)
-            collection = collections.get(str(row.get("collection_value")))
-            slug = derived_slug(long_name)
-            if not long_name or not slug:
-                problems.append(_("Enter a name for the new derived variable."))
-            if collection is None:
-                problems.append(_("Variable '%s': choose one of the feed's collections.") % label)
-            elif (
-                Variable.objects.filter(collection=collection, slug=slug).exists() or (collection.pk, slug) in new_slugs
-            ):
-                problems.append(
-                    _("Variable '%(var)s': this collection already has a variable '%(slug)s'.")
-                    % {"var": label, "slug": slug}
-                )
-            if problems:
-                errors.extend(problems)
-                continue
-            u_unit, u_assumed = component_units.get(spec["u_source"].strip(), (None, False))
-            v_unit, v_assumed = component_units.get(spec["v_source"].strip(), (None, False))
-            agree = bool(u_unit and v_unit and same_unit(u_unit.symbol, v_unit.symbol))
-            if u_unit and v_unit and not agree and not (u_assumed or v_assumed):
-                errors.append(
-                    _("Variable '%(var)s': U is in %(u)s but V is in %(v)s. Both components need the same unit.")
-                    % {"var": label, "u": u_unit.symbol, "v": v_unit.symbol}
-                )
-                continue
-            if agree:
-                row = {**row, "incoming_unit_id": u_unit.pk}
-            source, unit, problem = _check_units(row, label, None, is_direction(spec["transform"]))
-            if problem:
-                errors.append(problem)
-                continue
-            new_slugs.add((collection.pk, slug))
-            creations.append((collection, slug, long_name, spec, source, unit, bool(row.get("water")), vmin, vmax))
+        spec = row.get("derived") or {}
+        problems = validate_derived(spec, label)
+        collection = collections.get(str(row.get("collection_value")))
+        slug = derived_slug(long_name)
+        if not long_name or not slug:
+            problems.append(_("Enter a name for the new derived variable."))
+        if collection is None:
+            problems.append(_("Variable '%s': choose one of the feed's collections.") % label)
+        elif Variable.objects.filter(collection=collection, slug=slug).exists() or (collection.pk, slug) in new_slugs:
+            problems.append(
+                _("Variable '%(var)s': this collection already has a variable '%(slug)s'.")
+                % {"var": label, "slug": slug}
+            )
+        if problems:
+            errors.extend(problems)
             continue
-
-        variable = by_id.get(str(row.get("key")))
-        if variable is None:
-            errors.append(_("Unknown variable in the form — reload the page and try again."))
+        u_unit, u_assumed = component_units.get(spec["u_source"].strip(), (None, False))
+        v_unit, v_assumed = component_units.get(spec["v_source"].strip(), (None, False))
+        agree = bool(u_unit and v_unit and same_unit(u_unit.symbol, v_unit.symbol))
+        if u_unit and v_unit and not agree and not (u_assumed or v_assumed):
+            errors.append(
+                _("Variable '%(var)s': U is in %(u)s but V is in %(v)s. Both components need the same unit.")
+                % {"var": label, "u": u_unit.symbol, "v": v_unit.symbol}
+            )
             continue
-        label = f"{variable.name} ({variable.slug})"
-        source, unit, problem = _check_units(row, label, variable, is_direction(variable.transform_type))
+        if agree:
+            row = {**row, "incoming_unit_id": u_unit.pk}
+        source, unit, problem = _check_units(row, label, is_direction(spec["transform"]))
         if problem:
             errors.append(problem)
             continue
-        updates.append((variable, source, unit, bool(row.get("water")), vmin, vmax, long_name))
+        new_slugs.add((collection.pk, slug))
+        creations.append((collection, slug, long_name, spec, source, unit, bool(row.get("water")), vmin, vmax))
 
     if errors:
         return errors
 
     with transaction.atomic():
-        for variable, source, unit, water, vmin, vmax, long_name in updates:
-            variable.source_unit, variable.unit, variable.water = source, unit, water
-            # Typed in the output unit, stored in the incoming one (ADR 0046 §3).
-            variable.set_served_range(vmin, vmax)
-            if long_name:
-                variable.name = long_name
-            variable.save(update_fields=["source_unit", "unit", "water", "value_min", "value_max", "name"])
         for collection, slug, long_name, spec, source, unit, water, vmin, vmax in creations:
             variable = Variable(
                 collection=collection,
@@ -448,14 +436,16 @@ def _apply_variable_edits(feed, posted):
 
 
 def push_feed_edit(request, pk):
-    """The Configuration tab: a push feed's settings and its variables' name, unit and range.
-    Collections stay as they are."""
+    """The Configuration tab: a push feed's settings, and the variables it adds.
+
+    The feed owns what arrives; its collections and variables own how that is
+    named, measured, shown and kept, and are changed in their own settings, which
+    this page points to (ADR 0059)."""
     from georiva.core.models import Unit
     from georiva.ingestion.push_feed_tabs import get_feed, tab_context
 
     feed = get_feed(request, pk)
     form = PushFeedEditForm(request.POST or None, instance=feed)
-    variables_json = ""
 
     if request.method == "POST":
         variables_json = request.POST.get("variables_json", "")
@@ -463,10 +453,12 @@ def push_feed_edit(request, pk):
             posted = json.loads(variables_json) if variables_json else []
         except ValueError:
             posted = None
+        if not isinstance(posted, list):
+            posted = None
             messages.error(request, _("Invalid variable data — please try again."))
 
         if posted is not None and form.is_valid():
-            problems = _apply_variable_edits(feed, posted)
+            problems = _add_variables(feed, posted)
             if problems:
                 for problem in problems:
                     messages.error(request, problem)
@@ -475,30 +467,15 @@ def push_feed_edit(request, pk):
                 messages.success(request, _("Push feed '%s' updated.") % feed.name)
                 return redirect("push_feed_edit", pk=feed.pk)
 
-    rows = _variable_rows(feed)
-    if variables_json:
-        # A rejected save shows what the person typed, not what is stored.
-        try:
-            typed = {str(r.get("key")): r for r in json.loads(variables_json)}
-            for row in rows:
-                t = typed.get(row["key"])
-                if t:
-                    row.update(
-                        long_name=t.get("long_name", row["long_name"]),
-                        unit_id=t.get("unit_id") or row["unit_id"],
-                        value_min=t.get("value_min", row["value_min"]),
-                        value_max=t.get("value_max", row["value_max"]),
-                    )
-        except (ValueError, AttributeError):
-            pass
-
+    return_url = reverse("push_feed_edit", args=[feed.pk])
     return render(
         request,
         "georivaingestion/push_feed_edit.html",
         {
             **tab_context(feed, "configuration"),
             "form": form,
-            "variable_rows": rows,
+            "variables": _variables(feed, request.user, return_url),
+            "forecast_retention": _forecast_retention(feed, request.user, return_url),
             "source_options": _source_options(feed),
             "collection_options": [{"id": c.pk, "name": c.name} for c in feed.catalog.collections.order_by("name")],
             "degree_unit_id": degree_unit().pk,

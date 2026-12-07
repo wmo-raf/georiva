@@ -30,7 +30,7 @@ class SourceUnitCorrected(DomainEvent):
             return None
         from django.urls import reverse
 
-        return reverse("collection:edit", args=[self.collection_id])
+        return reverse("collection_items_list", args=[self.collection_id])
 
     def summary(self):
         return (

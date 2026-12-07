@@ -14,7 +14,6 @@ from django.core.exceptions import ValidationError
 from django.db import IntegrityError, connection
 from django.test import SimpleTestCase, TestCase
 from django.urls import reverse
-from wagtail.test.utils.form_data import inline_formset, nested_form_data, streamfield
 
 from georiva.core.models import Asset, Catalog, Collection, Item, SourceUnitCorrected, Unit, Variable, VariableStyle
 from georiva.core.unit_utils import Conversion, ureg
@@ -166,7 +165,7 @@ class SourceUnitMigrationTests(VariableUnitsFixture, TestCase):
 
 
 class AdminFixture(VariableUnitsFixture):
-    """An organisation admin signed in, editing ``collection``."""
+    """An organisation admin signed in, working on ``collection``."""
 
     def setUp(self):
         user = grant_everything(make_user("amina"))
@@ -175,84 +174,11 @@ class AdminFixture(VariableUnitsFixture):
         )
         dial_org(self.client)
         self.client.login(username="amina", password=PASSWORD)
-        self.edit_url = reverse("collection:edit", args=[self.collection.pk])
 
     def with_asset(self, variable):
         item = Item.objects.create(collection=self.collection, time=datetime(2026, 3, 1, tzinfo=UTC))
         Asset.objects.create(item=item, variable=variable, href="kenya/1.tif")
         return variable
-
-
-class SourceUnitLockTests(AdminFixture, TestCase):
-    """The collection editor shows a source unit read-only once there are bytes it describes."""
-
-    def variable_form(self):
-        return self.client.get(self.edit_url).context["form"].formsets["variables"].forms[0]
-
-    def post(self, variable, source_unit):
-        row = {
-            "id": variable.pk,
-            "name": variable.name,
-            "slug": variable.slug,
-            "is_active": "on",
-            "description": "",
-            "source_unit": source_unit.pk,
-            "unit": variable.unit_id,
-            "transform_type": variable.transform_type,
-            "time_statistic": variable.time_statistic,
-            "statistic_window": variable.statistic_window,
-            "sources": streamfield([("primary", {"source_name": "v", "vertical_dimension": "", "vertical_value": ""})]),
-        }
-        data = nested_form_data(
-            {
-                "name": self.collection.name,
-                "catalog": self.collection.catalog_id,
-                "description": "",
-                "bounds": "",
-                "crs": self.collection.crs,
-                "time_resolution": "",
-                "is_active": "on",
-                "visibility": self.collection.visibility,
-                "sort_order": 0,
-                "forecast_horizon_hours": "",
-                "boundary_stats_levels": [],
-                "timeseries_route": self.collection.timeseries_route,
-                "slug": self.collection.slug,
-                "variables": inline_formset([row], initial=1),
-            }
-        )
-        return self.client.post(self.edit_url, data)
-
-    def test_a_variable_with_no_data_offers_its_source_unit(self):
-        self.saved("K", "degC")
-
-        self.assertFalse(self.variable_form().fields["source_unit"].disabled)
-
-    def test_a_variable_with_data_shows_it_read_only(self):
-        self.with_asset(self.saved("K", "degC"))
-
-        field = self.variable_form().fields["source_unit"]
-
-        self.assertTrue(field.disabled)
-        self.assertIn("Correct source unit", str(field.help_text))
-
-    def test_posting_another_source_unit_for_a_variable_with_data_changes_nothing(self):
-        variable = self.with_asset(self.saved("K", "degC"))
-
-        response = self.post(variable, unit("degC"))
-
-        self.assertEqual(response.status_code, 302)
-        variable.refresh_from_db()
-        self.assertEqual(variable.source_unit.symbol, "K")
-
-    def test_without_data_the_source_unit_can_still_be_edited(self):
-        variable = self.saved("K", "degC")
-
-        response = self.post(variable, unit("degF"))
-
-        self.assertEqual(response.status_code, 302)
-        variable.refresh_from_db()
-        self.assertEqual(variable.source_unit.symbol, "degF")
 
 
 class SourceUnitLockedOnEveryPathTests(AdminFixture, TestCase):
@@ -311,6 +237,9 @@ class CorrectSourceUnitTests(AdminFixture, TestCase):
         response = self.client.get(self.url)
 
         self.assertEqual(response.status_code, 200)
+        # Cancel, and the breadcrumb, lead back to the Collection page (ADR 0059).
+        self.assertContains(response, f'href="{reverse("collection_items_list", args=[self.collection.pk])}"')
+        self.assertNotContains(response, "/admin/collection/edit/")
         content = response.content.decode()
         for reinterpreted in ("values", "range", "stops", "asset statistics", "zonal statistics"):
             self.assertIn(reinterpreted, content.lower())
@@ -320,7 +249,7 @@ class CorrectSourceUnitTests(AdminFixture, TestCase):
 
         response = self.client.post(self.url, {"source_unit": unit("K").pk})
 
-        self.assertEqual(response.status_code, 302)
+        self.assertRedirects(response, reverse("collection_items_list", args=[self.collection.pk]))
         self.variable.refresh_from_db()
         self.assertEqual(self.variable.source_unit.symbol, "K")
         self.assertAlmostEqual(self.variable.offset, -273.15)
@@ -336,6 +265,7 @@ class CorrectSourceUnitTests(AdminFixture, TestCase):
         event = SourceUnitCorrected.objects.get()
         self.assertEqual(event.actor, f"user:{User.objects.get(username='amina').pk}")
         self.assertEqual((event.from_unit, event.to_unit), ("degC", "K"))
+        self.assertEqual(event.subject_url(), reverse("collection_items_list", args=[self.collection.pk]))
         self.assertEqual(event.variable_id, self.variable.pk)
         self.assertIsNotNone(event.occurred_at)
 

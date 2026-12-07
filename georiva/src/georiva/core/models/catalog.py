@@ -1,8 +1,7 @@
-from django import forms
 from django.db import models
 from django_extensions.db.fields import AutoSlugField
 from django_extensions.db.models import TimeStampedModel
-from wagtail.admin.panels import FieldPanel, MultiFieldPanel, ObjectList, TabbedInterface, TitleFieldPanel
+from wagtail.admin.panels import FieldPanel
 from wagtail.search import index
 from wagtail.search.index import Indexed
 
@@ -141,56 +140,6 @@ class Catalog(Indexed, TimeStampedModel):
         # right failure, but the search box is meant to work.
         index.FilterField("organisation"),
     ]
-
-    panels = [
-        MultiFieldPanel(
-            [
-                TitleFieldPanel("name", placeholder=False),
-                FieldPanel("description"),
-            ],
-            heading="Basic Information",
-        ),
-        MultiFieldPanel(
-            [
-                FieldPanel("provider"),
-                FieldPanel("provider_url"),
-                FieldPanel("license"),
-            ],
-            heading="Provider",
-        ),
-        MultiFieldPanel(
-            [
-                FieldPanel("file_format"),
-                FieldPanel("archive_source_files"),
-            ],
-            heading="Ingestion Configuration",
-        ),
-        MultiFieldPanel(
-            [
-                FieldPanel("boundary"),
-                FieldPanel("clip_mode"),
-            ],
-            heading="Clipping Configuration",
-        ),
-        FieldPanel("is_active"),
-        MultiFieldPanel(
-            [
-                FieldPanel("topics", widget=forms.CheckboxSelectMultiple),
-            ],
-            heading="Topics",
-        ),
-    ]
-
-    slug_panels = [
-        FieldPanel("slug"),
-    ]
-
-    edit_handler = TabbedInterface(
-        [
-            ObjectList(panels, heading="Details"),
-            ObjectList(slug_panels, heading="Slug"),
-        ]
-    )
 
     class Meta:
         ordering = ["name"]

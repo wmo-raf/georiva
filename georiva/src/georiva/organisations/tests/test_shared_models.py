@@ -16,7 +16,7 @@ listing shows, which edits are refused, which options a form offers.
 from django.test import TestCase, override_settings
 from django.urls import reverse
 
-from georiva.core.models.catalog import Topic
+from georiva.core.models.catalog import Catalog, Topic
 from georiva.organisations.models import OrganisationMembership
 from georiva.organisations.ownership import is_shared_reference
 from georiva.organisations.provisioning import provision_organisation
@@ -59,11 +59,12 @@ class TopicIsInstanceAdminOnlyTests(TestCase):
         response = self.client.get(reverse("wagtailadmin_home"))
         self.assertNotContains(response, reverse("topic:index"))
 
-    def test_topics_are_still_offered_on_the_catalog_form(self):
+    def test_topics_are_still_offered_on_a_catalogs_describe_tab(self):
         """The other half: members meet topics as options, and must keep doing so."""
         Topic.objects.create(name="Rainfall")
         self._login("amina")
-        response = self.client.get(reverse("catalog:add"))
+        catalog = Catalog.objects.create(organisation=self.kenya, name="Models", slug="models", file_format="grib2")
+        response = self.client.get(reverse("catalog_settings", args=[catalog.pk, "describe"]))
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "Rainfall")
 

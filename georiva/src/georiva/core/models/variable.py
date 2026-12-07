@@ -9,12 +9,10 @@ from django.utils.translation import gettext_lazy as _
 from django_extensions.db.models import TimeStampedModel
 from modelcluster.fields import ParentalKey
 from modelcluster.models import ClusterableModel
-from wagtail.admin.panels import FieldPanel, TitleFieldPanel
 from wagtail.blocks import CharBlock, FloatBlock, StreamBlock, StructBlock
 from wagtail.fields import StreamField
 from wagtail.models import Orderable
 
-from georiva.core.panels import StylingSummaryPanel
 from georiva.core.time_statistic import Declared
 from georiva.core.unit_utils import Conversion, ConversionRefused
 
@@ -317,24 +315,6 @@ class Variable(TimeStampedModel, ClusterableModel, Orderable):
         verbose_name="Sources",
     )
 
-    panels = [
-        TitleFieldPanel("name", placeholder=False),
-        FieldPanel("slug"),
-        FieldPanel("is_active"),
-        FieldPanel("description"),
-        FieldPanel("source_unit"),
-        FieldPanel("unit"),
-        FieldPanel("water"),
-        FieldPanel("time_statistic"),
-        FieldPanel("statistic_window"),
-        # Range and styling are read-only here (issue #323): the Styling
-        # surface is the one place that tunes them (ADR 0022).
-        StylingSummaryPanel(heading="Styling"),
-        FieldPanel("transform_type"),
-        FieldPanel("sources"),
-        FieldPanel("in_timeseries_store"),
-    ]
-
     class Meta:
         constraints = [
             models.UniqueConstraint(
@@ -503,12 +483,15 @@ class Variable(TimeStampedModel, ClusterableModel, Orderable):
             update_fields is None or "source_unit" in update_fields
         ):
             self._refuse_relabelling_held_bytes()
-        if self.source_unit_id is not None and self.unit_id is not None:
+        # A save that names its fields and none of the conversion's writes neither scale nor offset,
+        # so it has no conversion to work out — and none to be refused over (ADR 0059).
+        saves_conversion = update_fields is None or bool({"source_unit", "unit", "water"} & set(update_fields))
+        if saves_conversion and self.source_unit_id is not None and self.unit_id is not None:
             try:
                 self._take(self.conversion())
             except ConversionRefused as e:
                 raise ValidationError({"unit": str(e)}) from None
-        if update_fields is not None and {"source_unit", "unit", "water"} & set(update_fields):
+        if saves_conversion and update_fields is not None:
             kwargs["update_fields"] = {*update_fields, "scale", "offset"}
         super().save(*args, **kwargs)
 
@@ -649,7 +632,7 @@ class Variable(TimeStampedModel, ClusterableModel, Orderable):
     @cached_property
     def sources_param_list(self):
         """Return a list of source variable names for this variable."""
-        return [block.value["source_name"] for block in self.sources]
+        return [block.value["source_name"] for block in self.sources or []]
 
     @property
     def default_style(self):

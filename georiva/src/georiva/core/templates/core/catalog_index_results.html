@@ -1,66 +1,104 @@
-{% extends "wagtailadmin/generic/index_results.html" %}
-
 {% load i18n wagtailadmin_tags %}
-
-{% block results %}
-    <div class="nice-padding listing">
-        <div class="ccl-container">
-            {% for panel in catalog_panels %}
-                <div class="ccl-panel{% if is_searching %} is-open{% endif %}"
-                     data-catalog-name="{{ panel.catalog.name|lower }}">
-                    <div class="ccl-header" role="button" tabindex="0"
-                         aria-expanded="{% if is_searching %}true{% else %}false{% endif %}">
-                        <span class="ccl-chevron">
-                            {% icon name="arrow-right" %}
-                        </span>
-                        <span class="ccl-catalog-icon">{% icon name="globe" %}</span>
-                        <span class="ccl-title">{{ panel.catalog.name }}</span>
-                        <span class="ccl-badge">
-                            {% blocktrans count counter=panel.collection_count trimmed %}
-                                {{ counter }} collection
-                                {% plural %}
-                                {{ counter }} collections
-                            {% endblocktrans %}
-                            &middot; {{ panel.active_count }} {% trans "active" %}
-                        </span>
-                        <span class="ccl-actions">
-                            {% if panel.add_collection_url %}
-                                <a href="{{ panel.add_collection_url }}" class="button button-small bicolor button--icon">
-                                    {% icon name="plus" wrapped=1 %}
-                                    {% trans "Add Collection" %}
-                                </a>
-                            {% endif %}
-                            {% if panel.edit_url or panel.delete_url %}
-                                {% dropdown toggle_icon="dots-horizontal" toggle_aria_label=_("More catalog options") %}
-                                    {% if panel.edit_url %}
-                                        <a href="{{ panel.edit_url }}">{% icon name="edit" %}{% trans "Edit catalog" %}</a>
+{% comment %}
+    The organisation's whole tree, rendered here in one request (core/views/catalog_tree.py).
+    Every branch starts closed; the row the address named (`?node=`) is open,
+    with everything above it, is marked `data-gr-tree-target`, and core/js/tree.js
+    brings it into view. The markup is the shared tree's: see that script for its shape.
+{% endcomment %}
+<div class="nice-padding">
+    {% if tree %}
+        <div class="gr-catalogs">
+            <div class="gr-catalogs__filter">
+                {% include "core/tree/_filter.html" with tree_id="gr-catalogs-tree" %}
+            </div>
+            <ul class="gr-tree" id="gr-catalogs-tree" role="tree" aria-label="{% trans 'Catalogs' %}" data-gr-tree>
+                {% for catalog in tree %}
+                    <li role="treeitem" aria-level="1" tabindex="-1"
+                        aria-expanded="{{ catalog.is_open|yesno:'true,false' }}"
+                        data-ref="{{ catalog.ref }}" data-gr-tree-text="{{ catalog.filter_text }}"
+                        {% if catalog.is_target %}data-gr-tree-target{% endif %}>
+                        <div class="gr-tree-node{% if catalog.dimmed %} gr-tree-node--dimmed{% endif %}{% if catalog.is_target %} gr-tree-node--active{% endif %}">
+                            <button type="button" class="gr-tree-node__toggle" tabindex="-1" aria-hidden="true">
+                                {% icon name="arrow-right" %}
+                            </button>
+                            <span class="gr-tree-node__kind" title="{% trans 'catalog' %}">{% icon name="globe" %}</span>
+                            <span class="gr-tree-node__label">
+                                <span class="gr-tree-node__name">{{ catalog.name }}</span>
+                            </span>
+                            {% include "core/tree/_badges.html" with badges=catalog.badges %}
+                            {% include "core/tree/_menu.html" with row=catalog %}
+                        </div>
+                        <ul role="group"{% if not catalog.is_open %} hidden{% endif %}>
+                            {% for collection in catalog.children %}
+                                <li role="treeitem" aria-level="2" tabindex="-1"
+                                    {% if collection.children %}aria-expanded="{{ collection.is_open|yesno:'true,false' }}"{% endif %}
+                                    data-ref="{{ collection.ref }}" data-gr-tree-text="{{ collection.filter_text }}"
+                                    {% if collection.is_target %}data-gr-tree-target{% endif %}>
+                                    <div class="gr-tree-node{% if collection.dimmed %} gr-tree-node--dimmed{% endif %}{% if collection.is_target %} gr-tree-node--active{% endif %}">
+                                        <button type="button" class="gr-tree-node__toggle" tabindex="-1" aria-hidden="true"
+                                                {% if not collection.children %}disabled{% endif %}>
+                                            {% icon name="arrow-right" %}
+                                        </button>
+                                        <span class="gr-tree-node__kind" title="{% trans 'collection' %}">{% icon name="folder-open-inverse" %}</span>
+                                        <span class="gr-tree-node__label">
+                                            <a class="gr-tree-node__name" href="{{ collection.url }}">{{ collection.name }}</a>
+                                        </span>
+                                        {% include "core/tree/_badges.html" with badges=collection.badges %}
+                                        {% include "core/tree/_menu.html" with row=collection %}
+                                    </div>
+                                    {% if collection.children %}
+                                    {# One column for the names and one for their action, shared by this Collection's Variables. #}
+                                    <ul role="group" class="gr-tree-group--aligned"{% if not collection.is_open %} hidden{% endif %}>
+                                        {% for variable in collection.children %}
+                                            <li role="treeitem" aria-level="3" tabindex="-1"
+                                                data-ref="{{ variable.ref }}" data-gr-tree-text="{{ variable.filter_text }}"
+                                                {% if variable.is_target %}data-gr-tree-target{% endif %}>
+                                                <div class="gr-tree-node{% if variable.dimmed %} gr-tree-node--dimmed{% endif %}{% if variable.is_target %} gr-tree-node--active{% endif %}">
+                                                    <button type="button" class="gr-tree-node__toggle" tabindex="-1" aria-hidden="true" disabled></button>
+                                                    <span class="gr-tree-node__kind" title="{% trans 'variable' %}">{% icon name="table" %}</span>
+                                                    <span class="gr-tree-node__label gr-tree-node__label--with-action">
+                                                        {% if variable.url %}
+                                                            <a class="gr-tree-node__name" href="{{ variable.url }}">{{ variable.name }}</a>
+                                                        {% else %}
+                                                            <span class="gr-tree-node__name">{{ variable.name }}</span>
+                                                        {% endif %}
+                                                        {# Just after the name. Shown on hover and on focus, always on touch (core/css/tree.css). #}
+                                                        <a class="gr-tree-node__action button button-small button-secondary"
+                                                           href="{{ variable.styling_url }}">{% icon name="palette" %}{% trans "Styling" %}</a>
+                                                    </span>
+                                                    {% include "core/tree/_badges.html" with badges=variable.badges %}
+                                                </div>
+                                            </li>
+                                        {% endfor %}
+                                    </ul>
                                     {% endif %}
-                                    {% if panel.delete_url %}
-                                        <a href="{{ panel.delete_url }}">{% icon name="bin" %}{% trans "Delete catalog" %}</a>
-                                    {% endif %}
-                                {% enddropdown %}
-                            {% endif %}
-                        </span>
-                    </div>
-                    <div class="ccl-body">
-                        {% if panel.has_collections %}
-                            <div class="ccl-table-scroll">
-                                {% component panel.collections_table %}
-                            </div>
-                        {% else %}
-                            <div class="ccl-empty">
-                                {% if panel.add_collection_url %}
-                                    <p>{% trans "There are no collections to display for this catalog. Why not" %}
-                                        <a href="{{ panel.add_collection_url }}">{% trans "add one" %}</a>?
+                                </li>
+                            {% empty %}
+                                <li role="none">
+                                    <p class="gr-tree-note">
+                                        {% blocktrans trimmed %}
+                                            This catalog has no collections yet. Collections are not added here: they
+                                            come from the feed that fills the catalog.
+                                        {% endblocktrans %}
                                     </p>
-                                {% else %}
-                                    <p>{% trans "There are no collections to display for this catalog." %}</p>
-                                {% endif %}
-                            </div>
-                        {% endif %}
-                    </div>
-                </div>
-            {% endfor %}
+                                </li>
+                            {% endfor %}
+                        </ul>
+                    </li>
+                {% endfor %}
+            </ul>
+            {% include "core/tree/_empty.html" with tree_id="gr-catalogs-tree" %}
         </div>
-    </div>
-{% endblock %}
+    {% else %}
+        <div class="gr-catalogs-none">
+            <p>
+                {% blocktrans trimmed %}
+                    There are no Catalogs to display. A catalog arrives with its first feed: add data to make one.
+                {% endblocktrans %}
+            </p>
+            <a href="{{ add_data_url }}" class="button bicolor button--icon">
+                <span class="icon-wrapper">{% icon name="plus" %}</span>{% trans "Add data" %}
+            </a>
+        </div>
+    {% endif %}
+</div>

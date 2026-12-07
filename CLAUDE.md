@@ -50,8 +50,21 @@ georiva/src/georiva/          # Main Django application
 │   │                         #   any other rasterio.open / xarray.open_* / read_bytes outside its allow-list
 │   ├── derived_products/     # The derived-product contract (ADR 0008/0009)
 │   │                         #   definitions.py, chain.py
-│   ├── views/                # Wagtail admin surface: admin.py, viewsets.py,
-│   │                         #   tables.py, summary_items.py
+│   ├── views/                # Wagtail admin surface. A Catalog, Collection or Variable is created by a wizard
+│   │                         #   and changed one Settings tab at a time; none has an add or edit form (ADR 0059).
+│   │                         #   admin.py — the Catalogs index and the Collection page (read-only panels, one
+│   │                         #   "Settings" button). The index is one tree of Catalog → Collection → Variable
+│   │                         #   (catalog_tree.py builds its rows; `index_url(node)` opens it at a row), changing
+│   │                         #   nothing itself. Its look and behaviour are the shared tree's — static/core/css/tree.css,
+│   │                         #   static/core/js/tree.js, templates/core/tree/ — which the Data access page uses too;
+│   │                         #   viewsets.py — Catalog keeps its index and delete, Collection its delete, Item and
+│   │                         #   Asset their listings; closed_forms.py (`NoDefaultFormsViewSetMixin`) takes the
+│   │                         #   add and edit routes out, and core/tests/test_no_default_forms.py fails if one
+│   │                         #   resolves again for any of the five models, a plugin's registration included;
+│   │                         #   settings_tabs.py — a `SettingsTab` is one concern with its own address, form and
+│   │                         #   Save; a `SettingsArea` is one kind of object's tabs, permission and tenancy;
+│   │                         #   catalog_settings.py, collection_settings.py, variable_settings.py declare them;
+│   │                         #   summary_items.py
 │   └── tests/                # One module per subject
 ├── ingestion/                # Data ingestion pipeline
 │   ├── service.py            # Main IngestionService (orchestrates full pipeline)
@@ -232,6 +245,11 @@ Defined in `api/urls.py`:
   `GEORIVA_WEB_APP_PATH_PREFIX` (`/app/` by default) and renameable by the operator (ADR 0039). Both conventions are
   discovery-only: no registry, no settings list of what is routed. Core's routes are matched first and the Wagtail
   page tree last; `core/web_apps.py` holds the page half
+- **Catalog objects in the admin**: never link to, or register, an add or edit form for a Catalog, Collection,
+  Variable, Item or Asset — there is none, for the instance admin too (ADR 0059). Link to the Collection page
+  (`collection_items_list`) to look, or to a Settings tab to change (`collection_settings.tab_url(obj, slug)`, shown
+  only when `collection_settings.may_change(user)`; likewise `catalog_settings`, `variable_settings`). A new field on
+  one of these models is not editable until it is put on a tab. Download access is set only on the Data access page
 - **Singletons**: `storage`, `format_registry`, `loader_profile_viewset_registry` — import from their modules
 - **Celery tasks**: Late imports inside task body to avoid circular imports; `bind=True` + `acks_late=True`
 - **Celery queues**: split by what waits on the task, not by weight (ADR 0025). `georiva-ingestion` carries fetch
