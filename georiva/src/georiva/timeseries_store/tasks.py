@@ -61,8 +61,8 @@ def update_timeseries_store(self, store_id: int, claim: str = "") -> None:
     if store.status != TimeseriesStore.Status.BUILDING:
         return  # BuildBlocked or BuildNoData settled it
     store.mark_ready(size_bytes=writer.repo_size(store))
-    if writer.pending_runs(store):
-        # A run closed while this build ran: its dispatch found the record claimed.
+    if writer.out_of_date(store):
+        # A run closed, or the chunk override changed, while this build ran: its dispatch found the record claimed.
         store.mark_stale()
 
 
