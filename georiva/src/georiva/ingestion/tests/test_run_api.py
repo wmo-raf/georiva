@@ -276,6 +276,11 @@ class RunVariableTimeTests(TestCase):
             self._get(variable="wind_u_10m", valid_times="1").json()["runs"][0]["valid_times"],
             ["2026-09-02T00:00:00+00:00", "2026-09-02T06:00:00+00:00", "2026-09-02T12:00:00+00:00"],
         )
+        # Without a variable, the run's times are every step it holds, as before.
+        self.assertEqual(
+            self._get(valid_times="1").json()["runs"][0]["valid_times"],
+            ["2026-09-02T00:00:00+00:00", "2026-09-02T06:00:00+00:00", "2026-09-02T12:00:00+00:00"],
+        )
 
     def test_a_step_whose_only_asset_titiler_cannot_draw_is_not_offered(self):
         run = self._run(0)
@@ -349,3 +354,24 @@ class RunVariableTimeTests(TestCase):
             [(r["reference_time"], r["valid_times"]) for r in runs],
             [("2026-09-02T12:00:00+00:00", ["2026-09-02T18:00:00+00:00"])],
         )
+
+    def test_a_slug_with_surrounding_spaces_is_the_slug(self):
+        run = self._run(0)
+        self._step(run, 6, self.precipitation)
+
+        response = self._get(variable=" total_precipitation ")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["runs"][0]["valid_times"], ["2026-09-02T06:00:00+00:00"])
+
+    def test_the_latest_complete_run_outside_the_listing_has_the_variables_times_too(self):
+        closed = self._run(0)
+        self._step(closed, 0, self.wind)
+        self._step(closed, 6, self.wind, self.precipitation)
+        self._run(12, status=RunIngestion.Status.OPEN)
+
+        body = self._get(variable="total_precipitation", limit=1).json()
+
+        self.assertEqual([r["reference_time"] for r in body["runs"]], ["2026-09-02T12:00:00+00:00"])
+        self.assertEqual(body["latest_complete"]["reference_time"], "2026-09-02T00:00:00+00:00")
+        self.assertEqual(body["latest_complete"]["valid_times"], ["2026-09-02T06:00:00+00:00"])

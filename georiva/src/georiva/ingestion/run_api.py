@@ -76,10 +76,15 @@ def _limit(request: Request) -> int:
     return max(1, min(value, ceiling))
 
 
+def _wanted_variable(request: Request) -> str:
+    """The ``variable`` slug asked for, or ``""`` — read here only, so every check agrees."""
+    return (request.query_params.get("variable") or "").strip()
+
+
 def _wants_valid_times(request: Request) -> bool:
     # Naming a variable is asking for its times: answering with run times only
     # would answer a different question than the one asked (#896).
-    if request.query_params.get("variable"):
+    if _wanted_variable(request):
         return True
     return (request.query_params.get("valid_times") or "").strip().lower() in TRUE_VALUES
 
@@ -141,7 +146,7 @@ class RunListView(APIView):
             runs = runs.filter(reference_time=parsed)
 
         variable = None
-        wanted_variable = request.query_params.get("variable")
+        wanted_variable = _wanted_variable(request)
         if wanted_variable:
             variable = Variable.objects.filter(collection=collection, slug=wanted_variable, is_active=True).first()
             if variable is None:
