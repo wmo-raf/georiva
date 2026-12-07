@@ -12,7 +12,7 @@ from wagtail.admin.widgets import Button, ButtonWithDropdown
 
 from georiva.core.models import Catalog, Collection, Item, Variable
 from georiva.events.history import build_history
-from georiva.organisations.access import get_org_object_or_404
+from georiva.organisations.access import get_org_object_or_404, org_role
 
 from .tables import LinkColumnWithIcon
 
@@ -278,6 +278,12 @@ def collection_items_list(request, collection_pk):
                     collection.pk, reference_time=item.reference_time, var=active_var_slug
                 )
 
+    # Download access is read here and set on the Data access page (ADR 0057 §9), which every member opens.
+    from georiva.downloads.access import effective_download_access
+    from georiva.downloads.summary import manage_url
+
+    download_access = effective_download_access(collection)
+
     # ------------------------------------------------------------------
     # Context
     # ------------------------------------------------------------------
@@ -285,6 +291,9 @@ def collection_items_list(request, collection_pk):
         "breadcrumbs_items": _collection_breadcrumbs(collection),
         "collection": collection,
         "catalog": collection.catalog,
+        "download_access": download_access,
+        "download_access_inherited_from": download_access.source if download_access.source != collection else None,
+        "data_access_url": manage_url(collection) if org_role(request) is not None else None,
         "variable_list": variable_list,
         "all_variables": all_variables,
         "active_var_slug": active_var_slug,
