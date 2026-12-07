@@ -89,9 +89,10 @@ a.gr-tree-node__name:hover { text-decoration: underline; }
 }
 .gr-tree-node__actions { flex: none; display: inline-flex; align-items: center; }
 
-/* A row's one wanted action (a Variable's Styling). Its space is always kept, so
-   the row does not shift; it shows under the pointer, on keyboard focus, and
-   always where there is no pointer to hover with. */
+/* A row's one wanted action (a Variable's Styling), just after its name. Its
+   space is always kept, so the row does not shift; it shows under the pointer,
+   on keyboard focus, and always where there is no pointer to hover with. */
+.gr-tree-node__label--with-action { display: flex; gap: 0.6rem; align-items: center; }
 .gr-tree-node__action {
     flex: none;
     display: inline-flex;

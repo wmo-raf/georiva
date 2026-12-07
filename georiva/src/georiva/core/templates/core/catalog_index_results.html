@@ -55,17 +55,17 @@
                                                 <div class="gr-tree-node{% if variable.dimmed %} gr-tree-node--dimmed{% endif %}{% if variable.is_target %} gr-tree-node--active{% endif %}">
                                                     <button type="button" class="gr-tree-node__toggle" tabindex="-1" aria-hidden="true" disabled></button>
                                                     <span class="gr-tree-node__kind" title="{% trans 'variable' %}">{% icon name="table" %}</span>
-                                                    <span class="gr-tree-node__label">
+                                                    <span class="gr-tree-node__label gr-tree-node__label--with-action">
                                                         {% if variable.url %}
                                                             <a class="gr-tree-node__name" href="{{ variable.url }}">{{ variable.name }}</a>
                                                         {% else %}
                                                             <span class="gr-tree-node__name">{{ variable.name }}</span>
                                                         {% endif %}
+                                                        {# Just after the name. Shown on hover and on focus, always on touch (core/css/tree.css). #}
+                                                        <a class="gr-tree-node__action button button-small button-secondary"
+                                                           href="{{ variable.styling_url }}">{% icon name="palette" %}{% trans "Styling" %}</a>
                                                     </span>
                                                     {% include "core/tree/_badges.html" with badges=variable.badges %}
-                                                    {# Shown on hover and on focus, always on touch (core/css/tree.css). #}
-                                                    <a class="gr-tree-node__action button button-small button-secondary"
-                                                       href="{{ variable.styling_url }}">{% icon name="palette" %}{% trans "Styling" %}</a>
                                                 </div>
                                             </li>
                                         {% endfor %}
