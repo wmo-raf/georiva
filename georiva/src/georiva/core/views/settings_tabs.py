@@ -95,6 +95,16 @@ class SettingsTab:
         """Whether ``obj`` has this tab at all. When not, it is off the strip and its address is not found."""
         return True
 
+    @classmethod
+    def surface_url(cls, obj) -> str | None:
+        """The address of a surface that already exists and is this tab, or ``None`` for a tab with a form here.
+
+        Such a tab is on the strip and its address among the tabs leads to the
+        surface, which renders the strip itself (``SettingsArea.strip`` with its
+        slug as ``active``) and keeps its own forms and saves.
+        """
+        return None
+
     def get_form_class(self):
         return modelform_factory(
             type(self.object),
@@ -209,14 +219,15 @@ class SettingsArea:
         return _with_next(reverse(f"{self.url_name}_home", kwargs=self.url_kwargs(obj)), next_url)
 
     def tab_url(self, obj, slug, *, next_url="") -> str:
-        return _with_next(reverse(self.url_name, kwargs={**self.url_kwargs(obj), "tab": slug}), next_url)
+        surface = next((tab.surface_url(obj) for tab in self.tabs if tab.slug == slug), None)
+        return _with_next(surface or reverse(self.url_name, kwargs={**self.url_kwargs(obj), "tab": slug}), next_url)
 
     def strip(self, obj, *, active="", next_url="") -> list[dict]:
         """The tab strip: one entry per tab that applies to ``obj``.
 
-        Rendered by ``core/settings/_tab_strip.html``. A page that is a tab
-        without being a :class:`SettingsTab` (a surface that already exists)
-        renders the strip with its own slug as ``active``.
+        Rendered by ``core/settings/_tab_strip.html``. A surface that already
+        exists and is a tab (``SettingsTab.surface_url``) renders the strip
+        with its own slug as ``active``.
         """
         return [
             {"label": tab.label, "url": self.tab_url(obj, tab.slug, next_url=next_url), "active": tab.slug == active}
@@ -249,8 +260,10 @@ class SettingsArea:
         tab_class = next((candidate for candidate in self.tabs_for(obj) if candidate.slug == tab), None)
         if tab_class is None:
             raise Http404
-        current = tab_class(self, obj)
         next_url = get_valid_next_url_from_request(request)
+        if tab_class.surface_url(obj):
+            return redirect(self.tab_url(obj, tab, next_url=next_url))
+        current = tab_class(self, obj)
         return_url = next_url or self.home_url(obj)
 
         form = current.get_form(request)
