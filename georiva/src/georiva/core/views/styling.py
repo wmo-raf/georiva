@@ -26,6 +26,7 @@ from django.utils import timezone
 from django.utils.formats import localize
 from django.utils.translation import gettext_lazy as _
 from wagtail.admin import messages
+from wagtail.admin.utils import get_valid_next_url_from_request
 
 from georiva.core import style_application
 from georiva.core.machine_plane import titiler_encoded_preview_url
@@ -35,6 +36,8 @@ from georiva.core.machine_plane.render_contract import render_contract
 from georiva.core.models import Collection, ColorRamp, Item, OutOfRange, StyleTemplate, Variable, VariableStyle
 from georiva.core.models.visualization import _swatch_html, served_ramp_stops
 from georiva.organisations.access import get_org_object_or_404, scoped_queryset
+
+from .variable_settings import variable_settings
 
 #: The stepped-mode class count preselected for a fresh style (ADR 0022).
 DEFAULT_STEPPED_CLASSES = 7
@@ -839,6 +842,12 @@ def variable_styling(request, collection_pk, variable_pk):
             {"url": None, "label": variable.name},
         ],
         "header_title": _("Styling — %(variable)s") % {"variable": variable.name},
+        # Styling is a tab of the Variable's settings (ADR 0059). Whoever may not open the others is shown no strip.
+        "settings_tabs": (
+            variable_settings.strip(variable, active="styling", next_url=get_valid_next_url_from_request(request))
+            if variable_settings.may_change(request.user)
+            else None
+        ),
         "header_icon": "palette",
         "collection": collection,
         "variable": variable,
