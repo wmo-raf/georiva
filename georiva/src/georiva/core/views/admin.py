@@ -101,6 +101,7 @@ class CatalogIndexView(IndexView):
         plus one batched query for all their collections) regardless of how
         many catalogs are on the page — no N+1."""
         # Local import to avoid a circular import (viewsets imports this view).
+        from .catalog_settings import catalog_settings
         from .viewsets import CatalogViewSet, CollectionViewSet
 
         catalog_viewset = CatalogViewSet()
@@ -120,6 +121,8 @@ class CatalogIndexView(IndexView):
         }
 
         columns = _build_collection_columns(collection_viewset, perms)
+        # A Catalog's Settings (ADR 0059): the link is gated by the answer its address gives.
+        may_change_settings = catalog_settings.may_change(user)
         add_collection_url = reverse(collection_viewset.get_url_name("add")) if perms["can_add_collection"] else None
 
         ids = [c.pk for c in catalogs]
@@ -139,6 +142,7 @@ class CatalogIndexView(IndexView):
             panels.append(
                 {
                     "catalog": catalog,
+                    "settings_url": catalog_settings.settings_url(catalog) if may_change_settings else None,
                     "edit_url": (
                         reverse(catalog_viewset.get_url_name("edit"), kwargs={"pk": catalog.pk})
                         if perms["can_change_catalog"]

@@ -23,6 +23,7 @@ from .views import (
     variable_style_stops,
     variable_styling,
 )
+from .views.catalog_settings import catalog_settings
 from .views.collection_settings import collection_settings
 from .views.item_deletion import collection_items_delete
 from .views.source_unit import correct_source_unit
@@ -69,6 +70,7 @@ def urlconf_georivacore():
         path("plugins/", plugin_list, name="plugin_list"),
         # Settings tabs (ADR 0059): one area per kind of object, each with its own addresses.
         *collection_settings.urls(),
+        *catalog_settings.urls(),
     ]
 
 
