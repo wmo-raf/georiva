@@ -543,6 +543,13 @@ GEORIVA_WMTS_CAPABILITIES_CACHE_SECONDS = env.int("GEORIVA_WMTS_CAPABILITIES_CAC
 # rather than left to hold a web worker for the length of the archive.
 GEORIVA_TIMESERIES_MAX_REMOTE_ASSETS = env.int("GEORIVA_TIMESERIES_MAX_REMOTE_ASSETS", default=366)
 
+# The most local timesteps one timeseries request may read by Direct read
+# (ADR 0058, #902), counted after the newest run wins. Each is its own COG
+# read, made while the caller waits; a longer range is asked to narrow, or its
+# Collection switched to Full Zarr by an admin. Separate from, and larger than,
+# the Remote bound above: a local read is cheaper than an upstream one.
+GEORIVA_TIMESERIES_MAX_DIRECT_ASSETS = env.int("GEORIVA_TIMESERIES_MAX_DIRECT_ASSETS", default=500)
+
 CELERY_BROKER_URL = REDIS_URL
 CELERY_BROKER_CONNECTION_RETRY_ON_STARTUP = True
 CELERY_BEAT_SCHEDULER = "django_celery_beat.schedulers:DatabaseScheduler"

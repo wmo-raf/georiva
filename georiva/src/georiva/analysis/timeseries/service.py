@@ -28,11 +28,24 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-class RemoteRangeTooLarge(Exception):
+class RangeTooLarge(Exception):
+    """Raised rather than read more timesteps than one request may. Its message
+    is for the caller, and says how to narrow the request."""
+
+
+class RemoteRangeTooLarge(RangeTooLarge):
     """Raised when a request spans more Remote assets than one request may read.
 
     Every Remote timestep is its own upstream read, made while the caller
     waits. The bound is ``GEORIVA_TIMESERIES_MAX_REMOTE_ASSETS``.
+    """
+
+
+class DirectRangeTooLarge(RangeTooLarge):
+    """Raised when a request would read more local timesteps by Direct read than
+    one request may (#902). Each is its own COG read, made while the caller
+    waits. The bound is ``GEORIVA_TIMESERIES_MAX_DIRECT_ASSETS``, counted after
+    the newest run wins.
     """
 
 
@@ -214,7 +227,9 @@ class TimeseriesService:
             )
 
         window = (time_start, time_end, reference_time)
-        rows = self._newest_run_per_time(self._local_assets(variable, *window) + self._remote_assets(variable, *window))
+        local = self._local_assets(variable, *window)
+        rows = self._newest_run_per_time(local + self._remote_assets(variable, *window))
+        self._refuse_too_many_direct_reads(rows, local)
         if not rows:
             return pd.Series([], index=pd.DatetimeIndex([]), name=name, dtype="float64")
         with values.session() as session:
@@ -246,7 +261,8 @@ class TimeseriesService:
         return list(rows if limit is None else rows[:limit])
 
     def _local_assets(self, variable, time_start, time_end, reference_time) -> list:
-        """The local COG assets in the range, in time order."""
+        """The local COG assets in the range, in time order. Uncapped here: the
+        bound applies once the newest run has won (``_refuse_too_many_direct_reads``)."""
         from georiva.core.storage.asset_location import local_q
 
         return self._rows(self._assets(variable, time_start, time_end, reference_time).filter(local_q()))
@@ -269,6 +285,25 @@ class TimeseriesService:
                 "while you wait. Narrow the time range with time_start and time_end."
             )
         return rows
+
+    @staticmethod
+    def _refuse_too_many_direct_reads(rows: list, local: list) -> None:
+        """Raises DirectRangeTooLarge if more of ``rows`` (``(time, asset)``, after
+        the newest run wins) are local assets to read directly than one request may.
+
+        Only the Direct-read part counts: Remote assets have their own, smaller
+        bound, and a part answered from a Timeseries store will not count either.
+        """
+        from django.conf import settings
+
+        limit = settings.GEORIVA_TIMESERIES_MAX_DIRECT_ASSETS
+        local_ids = {asset.pk for asset in local}
+        if sum(1 for _, asset in rows if asset.pk in local_ids) > limit:
+            raise DirectRangeTooLarge(
+                f"This time range spans more than {limit} timesteps, each read from its file while you wait. "
+                "Narrow the time range with time_start and time_end, or ask an admin to turn on Full Zarr "
+                "for this collection."
+            )
 
     @staticmethod
     def _newest_run_per_time(rows: list) -> list:

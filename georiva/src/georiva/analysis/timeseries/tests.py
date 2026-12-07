@@ -368,6 +368,56 @@ class OpenApiSchemaTests(TestCase):
                 self.assertIn("reference_time", components[answer]["properties"])
 
 
+@override_settings(GEORIVA_TIMESERIES_MAX_DIRECT_ASSETS=2)
+class DirectReadStepCapTests(LocalCollectionMixin, TestCase):
+    """One request reads at most GEORIVA_TIMESERIES_MAX_DIRECT_ASSETS local timesteps,
+    counted after the newest run wins (#902)."""
+
+    def assertRefused(self, response):
+        self.assertEqual(response.status_code, 400, response.content)
+        detail = response.json()["detail"]
+        self.assertIn("2 timesteps", detail)
+        self.assertIn("time_start", detail)
+        self.assertIn("time_end", detail)
+        self.assertIn("Full Zarr", detail)
+        self.assertEqual(self.opened, [])
+
+    def test_a_point_over_more_local_timesteps_than_the_cap_is_refused_and_reads_nothing(self):
+        for day in (1, 2, 3):
+            self.add_step(at(day), 10.0 * day)
+
+        self.assertRefused(self.point())
+
+    def test_an_area_over_more_local_timesteps_than_the_cap_is_refused_and_reads_nothing(self):
+        for day in (1, 2, 3):
+            self.add_step(at(day), 10.0 * day)
+
+        self.assertRefused(self.area())
+
+    def test_a_request_at_exactly_the_cap_is_answered(self):
+        self.add_step(at(1), 10.0)
+        self.add_step(at(2), 20.0)
+
+        self.assertEqual(self.values(self.point()), [("2026-03-01T00", 13.0), ("2026-03-02T00", 23.0)])
+        self.assertEqual(self.values(self.area()), [("2026-03-01T00", 11.5), ("2026-03-02T00", 21.5)])
+
+    def test_runs_overlapping_at_a_valid_time_count_once(self):
+        # Four assets, two valid times: the older run's are never read, so they do not count.
+        for reference_time, base in ((at(1, 0), 10.0), (at(1, 12), 50.0)):
+            self.add_step(at(2, 0), base, reference_time=reference_time)
+            self.add_step(at(2, 12), base + 10, reference_time=reference_time)
+
+        self.assertEqual(self.values(self.point()), [("2026-03-02T00", 53.0), ("2026-03-02T12", 63.0)])
+
+    def test_narrowing_the_range_under_the_cap_is_answered(self):
+        for day in (1, 2, 3):
+            self.add_step(at(day), 10.0 * day)
+
+        response = self.point(time_start="2026-03-02T00:00:00Z")
+
+        self.assertEqual(self.values(response), [("2026-03-02T00", 23.0), ("2026-03-03T00", 33.0)])
+
+
 class ServedUnitTests(LocalCollectionMixin, TestCase):
     def test_the_series_is_in_the_served_unit_and_names_it(self):
         # Stored in mm, served in cm (ADR 0046 §11).
