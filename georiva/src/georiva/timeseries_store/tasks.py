@@ -1,0 +1,95 @@
+"""Keeping Timeseries stores up to date (ADR 0058), under Build discipline (ADR 0027, 0054, 0055).
+
+A run closing dispatches its Collection's store update (``signals``); the
+sweep is the safety net for a dispatch that was dropped, a worker that died
+and a run that closed while a build was already running. Both claim before
+queueing (``dispatch_build``) and dispatch with ``delay``.
+
+The update is bookkeeping nothing waits on — a read fills whatever the store
+has not committed by Direct read — so it runs on ``georiva-bookkeeping``
+(ADR 0037), never on ``georiva-ingestion`` (ADR 0025). The sweep is on
+``georiva-default`` with the other sweeps.
+
+Icechunk is imported inside the task bodies only (through the writer's calls),
+never at module level: it starts a runtime whose threads do not survive the
+Celery prefork fork.
+"""
+
+from __future__ import annotations
+
+import logging
+
+from django_celery_beat.models import IntervalSchedule
+
+from georiva.config.celery import app
+from georiva.core.build_discipline import build_attempt, dispatch_build, stand_down, sweep_builds
+from georiva.core.build_discipline.tasks import ChainedBuildTask
+from georiva.events.tasks import SweepTask
+from georiva.utils.periodic import PeriodicSpec, register_periodic_tasks
+
+from .models import TimeseriesStore, TimeseriesStoreBuildLog
+
+logger = logging.getLogger(__name__)
+
+
+@app.task(
+    name="georiva.timeseries_store.tasks.update_timeseries_store",
+    base=ChainedBuildTask,
+    bind=True,
+    max_retries=0,  # a failure leaves the store FAILED; the sweep retries it
+    acks_late=True,
+    queue="georiva-bookkeeping",
+    build_model="georivatimeseriesstore.TimeseriesStore",
+    build_log_model="georivatimeseriesstore.TimeseriesStoreBuildLog",
+)
+def update_timeseries_store(self, store_id: int, claim: str = "") -> None:
+    """Write every closed run the store does not hold at its revision, one commit per run."""
+    from . import writer
+
+    store = TimeseriesStore.objects.select_related("collection__catalog__organisation").filter(pk=store_id).first()
+    if store is None or stand_down(store, claim):
+        return
+    store.refresh_build_lock(f"{TimeseriesStore.STARTED_CLAIM_PREFIX}{self.request.id or 'unknown'}")
+    try:
+        with build_attempt(TimeseriesStoreBuildLog, store) as facts:
+            writer.bring_up_to_date(store, facts)
+    except Exception as exc:
+        logger.exception("Timeseries store %s: update failed", store.repo_path)
+        store.mark_failed(str(exc))
+        return
+    store.refresh_from_db()
+    if store.status != TimeseriesStore.Status.BUILDING:
+        return  # BuildBlocked or BuildNoData settled it
+    store.mark_ready(size_bytes=writer.repo_size(store))
+    if writer.pending_runs(store):
+        # A run closed while this build ran: its dispatch found the record claimed.
+        store.mark_stale()
+
+
+def dispatch_update(store, claimed_by: str = "dispatch") -> bool:
+    """Claim the store and queue its update; whether it was queued."""
+    return dispatch_build(TimeseriesStore, store.pk, update_timeseries_store, claimed_by=claimed_by)
+
+
+@app.task(
+    name="georiva.timeseries_store.tasks.sweep_timeseries_stores",
+    base=SweepTask,
+    queue="georiva-default",
+)
+def sweep_timeseries_stores() -> None:
+    """Recover abandoned claims, then dispatch every store needing an update."""
+    sweep_builds(TimeseriesStore, update_timeseries_store)
+
+
+@app.on_after_finalize.connect
+def setup_timeseries_store_periodic_tasks(sender, **kwargs) -> None:
+    register_periodic_tasks(
+        [
+            PeriodicSpec(
+                "georiva.timeseries_store.sweep_timeseries_stores",
+                "georiva.timeseries_store.tasks.sweep_timeseries_stores",
+                5,
+                IntervalSchedule.MINUTES,
+            ),
+        ]
+    )

@@ -57,6 +57,9 @@ TIME_CRITICAL = {
 DEFERRABLE_FOLLOWUPS = {
     "georiva.analysis.zonal_stats.tasks.compute_boundary_zonal_stats",
     "georiva.virtual_zarr.tasks.build_virtual_zarr_manifest",
+    # A Timeseries store's update as a run closes (ADR 0058): a read fills what
+    # the store has not committed by Direct read, so nothing waits on it.
+    "georiva.timeseries_store.tasks.update_timeseries_store",
 }
 
 #: The package root, so the AST sweep is independent of the working directory.

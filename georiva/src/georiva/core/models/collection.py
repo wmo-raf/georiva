@@ -291,6 +291,25 @@ class Collection(AbstractCollection, HarvestProvenance, TimeStampedModel, Cluste
 
     sort_order = models.PositiveIntegerField(default=0)
 
+    # How timeseries are answered (ADR 0058): by reading each asset in the
+    # window, or from a time-chunked Timeseries store GeoRiva keeps beside the
+    # COGs, which stay the source of truth.
+    class TimeseriesRoute(models.TextChoices):
+        DIRECT = "direct", "Direct"
+        FULL_ZARR = "full_zarr", "Full Zarr"
+
+    timeseries_route = models.CharField(
+        "Timeseries route",
+        max_length=10,
+        choices=TimeseriesRoute.choices,
+        default=TimeseriesRoute.DIRECT,
+        help_text=(
+            "Direct reads a timeseries from each file in the requested window. Full Zarr also keeps a "
+            "time-chunked copy of the values, written as each forecast run closes, so long series read fast; "
+            "what the copy does not hold yet is still read directly."
+        ),
+    )
+
     # Provenance (derivation): the recipe whose output this collection is, set
     # once, when a recipe or its product creates the row, and never rewritten —
     # the derivation counterpart of ``harvested_by``. Blank: no recipe made it.
@@ -368,6 +387,7 @@ class Collection(AbstractCollection, HarvestProvenance, TimeStampedModel, Cluste
         FieldPanel(
             "boundary_stats_levels",
         ),
+        FieldPanel("timeseries_route"),
         InlinePanel("variables", label="Variables"),
     ]
 

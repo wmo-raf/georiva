@@ -12,6 +12,14 @@ unless the caller selects one run (``reference_time``): then that run's assets
 only. :func:`selected_run` turns what was asked (an ISO time or ``latest``) into
 the run's reference time, or says why it cannot.
 A Variable whose data is Upstream Store assets (ADR 0044) is not offered.
+
+A Collection on the Full Zarr route keeps a Timeseries store (ADR 0058,
+``georiva.timeseries_store``). A point series is stitched: the steps of runs
+the store has committed are read from it, every other step by Direct read, and
+the newest run wins (or ``reference_time`` selects) across both. Only the
+Direct-read part counts toward the step cap. A store that is unbuilt, behind
+or unreadable answers fewer runs, never an error. Area series are read
+directly for now.
 """
 
 from __future__ import annotations
@@ -146,6 +154,7 @@ class TimeseriesService:
             name=variable.slug,
             reference_time=reference_time,
             read=lambda session, assets: session.point_series(assets, lon, lat),
+            from_store=True,
         )
 
     def area(
@@ -202,7 +211,7 @@ class TimeseriesService:
     # Private helpers
     # -------------------------------------------------------------------------
 
-    def _series(self, variable, time_start, time_end, *, name, reference_time, read) -> pd.Series:
+    def _series(self, variable, time_start, time_end, *, name, reference_time, read, from_store=False) -> pd.Series:
         """One series over the range, by Direct read: the value of each COG in
         the window, local or Remote, read in one reading session (ADR 0046 §12)
         and joined in time order. ``read(session, assets)`` answers one value per
@@ -229,12 +238,60 @@ class TimeseriesService:
         window = (time_start, time_end, reference_time)
         local = self._local_assets(variable, *window)
         rows = self._newest_run_per_time(local + self._remote_assets(variable, *window))
-        self._refuse_too_many_direct_reads(rows, local)
+        reads = self._from_store(variable, rows, local) if from_store else [asset for _, asset in rows]
+        direct = {asset.pk for asset in reads if isinstance(asset, Asset)}
+        self._refuse_too_many_direct_reads(rows, [asset for asset in local if asset.pk in direct])
         if not rows:
             return pd.Series([], index=pd.DatetimeIndex([]), name=name, dtype="float64")
         with values.session() as session:
-            read_values = read(session, [asset for _, asset in rows])
+            try:
+                read_values = read(session, reads)
+            except values.TimeseriesStoreUnreadable:
+                # A store that cannot answer costs speed, never an answer (ADR 0058).
+                logger.warning("Timeseries store of %s unreadable; reading directly", variable, exc_info=True)
+                read_values = read(session, [asset for _, asset in rows])
         return self._as_series(rows, read_values, name)
+
+    @staticmethod
+    def _from_store(variable, rows: list, local: list) -> list:
+        """What to read for each of ``rows`` (``(time, asset)``): a
+        ``values.TimeseriesStoreStep`` where the Collection's Timeseries store
+        has committed the asset's run (ADR 0058), the asset itself otherwise.
+
+        Only a local asset of a run the store holds at the run's current
+        revision, still closed, is read from the store: an open, reopened or
+        unwritten run, a Remote asset and an asset of no run are read directly.
+        A Collection on Direct, or whose store has committed nothing, reads
+        every row directly.
+        """
+        from georiva.core import values
+        from georiva.ingestion.models import RunIngestion
+        from georiva.timeseries_store.models import TimeseriesStore
+
+        assets = [asset for _, asset in rows]
+        collection = variable.collection
+        if collection.timeseries_route != collection.TimeseriesRoute.FULL_ZARR:
+            return assets
+        store = TimeseriesStore.objects.filter(collection=collection).first()
+        if store is None or not store.committed_snapshot_id:
+            return assets
+        committed = store.committed()
+        closed = RunIngestion.closed(collection).filter(reference_time__in=list(committed))
+        runs = {run.reference_time for run in closed if committed.get(run.reference_time) == run.revision}
+        local_ids = {asset.pk for asset in local}
+        return [
+            values.TimeseriesStoreStep(
+                repo_path=store.repo_path,
+                snapshot_id=store.committed_snapshot_id,
+                array=variable.slug,
+                reference_time=asset.item.reference_time,
+                time=asset.item.time,
+                variable_id=asset.variable_id,
+            )
+            if asset.pk in local_ids and asset.item.reference_time in runs
+            else asset
+            for asset in assets
+        ]
 
     @staticmethod
     def _assets(variable, time_start, time_end, reference_time=None):
@@ -289,10 +346,11 @@ class TimeseriesService:
     @staticmethod
     def _refuse_too_many_direct_reads(rows: list, local: list) -> None:
         """Raises DirectRangeTooLarge if more of ``rows`` (``(time, asset)``, after
-        the newest run wins) are local assets to read directly than one request may.
+        the newest run wins) are among ``local``, the local assets to read
+        directly, than one request may.
 
         Only the Direct-read part counts: Remote assets have their own, smaller
-        bound, and a part answered from a Timeseries store will not count either.
+        bound, and a part answered from a Timeseries store is not capped.
         """
         from django.conf import settings
 

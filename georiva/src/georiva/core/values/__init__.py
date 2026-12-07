@@ -44,6 +44,12 @@ so far, and how many reads they took (:class:`Fetched`), for a build to show
 (#838). Not what the store's library fetches for itself (its snapshots and
 manifests); a COG's bytes are fetched by GDAL and not counted.
 
+A Collection's Timeseries store (ADR 0058) is read as :class:`TimeseriesStoreStep`
+values — one run's valid time of one Variable, at the snapshot its record
+committed — in ``point_series`` beside assets: each run's steps under the point
+in one read (``timeseries_store.py``). Its writer opens the repository through
+``timeseries_store.repository`` too.
+
 Which assets it can read: ``values.readable(assets)`` narrows a queryset of
 assets to those a session gives values for — COGs, local or Remote, and Store
 assets. Callers ask it rather than filter on ``format`` (#759).
@@ -64,6 +70,7 @@ from .session import (
     window,
 )
 from .store import Fetched, StepNotHeld, StoreAddressRefused, StoreDataNotPinned, StoreSlice, StoreUnreadable
+from .timeseries_store import TimeseriesStoreStep, TimeseriesStoreUnreadable
 from .units import SOURCE_UNIT, Conversion, conversion_for
 
 __all__ = [
@@ -80,6 +87,8 @@ __all__ = [
     "StoreSlice",
     "StoreUnreadable",
     "Stored",
+    "TimeseriesStoreStep",
+    "TimeseriesStoreUnreadable",
     "area",
     "conversion_for",
     "field",
