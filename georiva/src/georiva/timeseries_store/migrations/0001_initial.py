@@ -10,7 +10,7 @@ class Migration(migrations.Migration):
     initial = True
 
     dependencies = [
-        ('georivacore', '0036_collection_timeseries_route'),
+        ('georivacore', '0037_collection_timeseries_route'),
     ]
 
     operations = [
