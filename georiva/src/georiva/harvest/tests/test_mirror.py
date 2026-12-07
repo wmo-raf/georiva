@@ -363,7 +363,7 @@ class TheReadPathNeverWritesTests(HarvestFeedMixin, TestCase):
 
     def test_a_timeseries_request_that_cannot_read_upstream_changes_no_row(self):
         gone = OSError("HTTP response code: 404")
-        with mock.patch("georiva.analysis.timeseries.service.TimeseriesService._open_dataset", side_effect=gone):
+        with mock.patch("rasterio.open", side_effect=gone):
             response = self.client.get(
                 reverse("timeseries:point"), {"variable": "chirps/chirps-daily/rain", "lat": 0, "lon": 36}
             )

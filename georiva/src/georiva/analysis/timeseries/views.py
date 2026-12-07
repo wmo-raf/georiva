@@ -30,7 +30,7 @@ from .serializers import (
     PointRequestSerializer,
     PointResponseSerializer,
 )
-from .service import ManifestNotReady, NotOfferedOverStore, RemoteRangeTooLarge, TimeseriesService
+from .service import NotOfferedOverStore, RemoteRangeTooLarge, TimeseriesService
 
 logger = logging.getLogger(__name__)
 
@@ -42,7 +42,7 @@ def _series_to_data(series) -> list[dict]:
 
 class PointTimeseriesView(APIView):
     """
-    Extract a point time series from a virtual Zarr manifest.
+    A point time series, read directly from the variable's assets.
 
     GET /api/analysis/timeseries/point/
         ?variable=chirps/chirps-monthly/precipitation
@@ -73,18 +73,13 @@ class PointTimeseriesView(APIView):
         time_end = data.get("time_end")
 
         try:
-            service = TimeseriesService(internal=True)
+            service = TimeseriesService()
             series = service.point(
                 variable=variable,
                 lat=lat,
                 lon=lon,
                 time_start=time_start,
                 time_end=time_end,
-            )
-        except ManifestNotReady as exc:
-            return Response(
-                {"detail": str(exc)},
-                status=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
         except NotOfferedOverStore as exc:
             return Response(
@@ -161,18 +156,13 @@ class AreaTimeseriesView(APIView):
         time_end = data.get("time_end")
 
         try:
-            service = TimeseriesService(internal=True)
+            service = TimeseriesService()
             series = service.area(
                 variable=variable,
                 geometry=geometry,
                 aggregation=aggregation,
                 time_start=time_start,
                 time_end=time_end,
-            )
-        except ManifestNotReady as exc:
-            return Response(
-                {"detail": str(exc)},
-                status=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
         except NotOfferedOverStore as exc:
             return Response(
