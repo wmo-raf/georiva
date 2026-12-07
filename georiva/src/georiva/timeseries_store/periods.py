@@ -113,20 +113,22 @@ def answerable_periods(store, starts) -> set[datetime]:
     return {start for start in wanted if store.committed_periods[start.isoformat()] == current.get(start, NO_ASSETS)}
 
 
-def ended_periods(store, now: datetime | None = None) -> list[datetime]:
-    """The starts of the periods holding an asset whose period has ended, oldest first."""
+def ended_periods(store, now: datetime | None = None, *, period: str | None = None) -> list[datetime]:
+    """The starts of the periods holding an asset whose period has ended, oldest first:
+    the store's periods, or ``period``'s (a rewrite's, #915)."""
     from django.db.models.functions import Trunc
 
-    if not store.period:
+    period = period or store.period
+    if not period:
         return []
     now = now or timezone.now()
     starts = (
         assets(store.collection)
-        .annotate(start=Trunc("item__time", store.period, tzinfo=UTC))
+        .annotate(start=Trunc("item__time", period, tzinfo=UTC))
         .values_list("start", flat=True)
         .distinct()
     )
-    return sorted(start for start in starts if period_has_ended(start, store.period, now=now, grace=grace()))
+    return sorted(start for start in starts if period_has_ended(start, period, now=now, grace=grace()))
 
 
 def pending_periods(store, now: datetime | None = None) -> list[datetime]:
@@ -146,12 +148,26 @@ def choose_layout(store) -> bool:
         return False
     with values.session(in_unit=values.SOURCE_UNIT) as reading:
         field = reading.field(first)
-    layout = period_layout(time_resolution=store.collection.time_resolution, height=field.height, width=field.width)
+    layout = wanted_layout(store.collection, height=field.height, width=field.width)
     fields = {"period": layout.period, "chunk_shape": list(layout.chunk)}
     type(store).objects.filter(pk=store.pk).update(**fields)
     for name, value in fields.items():
         setattr(store, name, value)
     return True
+
+
+def wanted_layout(collection, *, height: int, width: int):
+    """The period layout ``collection``'s store should have over a ``height × width``
+    grid: chosen from its cadence, with the period and tile it overrides (#915)."""
+    from .override import tile_of
+
+    return period_layout(
+        time_resolution=collection.time_resolution,
+        height=height,
+        width=width,
+        period=collection.timeseries_chunk_period or None,
+        tile=tile_of(collection),
+    )
 
 
 def needs_update(store, now: datetime | None = None) -> bool:
@@ -197,7 +213,7 @@ def write_period(store, start: datetime, *, only: str | None = None) -> str | No
     Returns the snapshot committed, or None when nothing was."""
     import zarr
 
-    from .writer import NO_ASSETS, _grid
+    from .writer import NO_ASSETS
 
     # Fingerprinted before the assets are read: one that changes meanwhile is rewritten again.
     written_over = period_fingerprints(store.collection, store.period, [start]).get(start, NO_ASSETS)
@@ -206,19 +222,34 @@ def write_period(store, start: datetime, *, only: str | None = None) -> str | No
     if not rows:
         return None if only else _drop_period(store, start)
 
-    slots, chunk = int(store.chunk_shape[0]), tuple(store.chunk_shape)
+    session = repository(store.repo_path, create=True).writable_session("main")
+    root = zarr.open_group(session.store, mode="a")
+    _write_period_into(root, store, start, rows, every, period=store.period, chunk=tuple(store.chunk_shape), only=only)
+
+    what = f"backfill {only} " if only else ""
+    snapshot_id = session.commit(f"{what}{store.period} from {start.isoformat()}")
+    _record(store, start, written_over, snapshot_id=snapshot_id)
+    logger.info("Timeseries store %s: wrote the %s from %s", store.repo_path, store.period, start)
+    return snapshot_id
+
+
+def _write_period_into(root, store, start: datetime, rows, every, *, period: str, chunk, only=None) -> None:
+    """Write the period starting at ``start`` — its ``rows`` — into the open store
+    ``root``, uncommitted, by ``period`` in ``chunk``. ``every`` is all the period's
+    assets: the slots are their times, every Variable's together."""
+    from .writer import _grid
+
+    slots = int(chunk[0])
     # The period's slots are its steps in time order, every Variable's together.
     times = sorted({row.item.time for row in (every if only else rows)})
     if len(times) > slots:
         raise ValueError(
-            f"The {store.period} from {start:%Y-%m-%d} holds {len(times)} steps; the store's period has {slots} "
+            f"The {period} from {start:%Y-%m-%d} holds {len(times)} steps; the store's period has {slots} "
             "slots. Is the collection's time resolution right?"
         )
     slot = {time: index for index, time in enumerate(times)}
 
-    session = repository(store.repo_path, create=True).writable_session("main")
-    root = zarr.open_group(session.store, mode="a")
-    layout = {"period": store.period, "slots": slots}
+    layout = {"period": period, "slots": slots}
     if root.attrs.get(LAYOUT, layout) != layout:
         raise ValueError(f"The store at {store.repo_path} is laid out as {root.attrs[LAYOUT]}, not {layout}.")
     root.attrs[LAYOUT] = layout
@@ -251,12 +282,6 @@ def write_period(store, start: datetime, *, only: str | None = None) -> str | No
         for name in _variable_arrays(root):
             if name not in written:
                 root[name][span] = np.nan
-
-    what = f"backfill {only} " if only else ""
-    snapshot_id = session.commit(f"{what}{store.period} from {start.isoformat()}")
-    _record(store, start, written_over, snapshot_id=snapshot_id)
-    logger.info("Timeseries store %s: wrote the %s from %s", store.repo_path, store.period, start)
-    return snapshot_id
 
 
 def _record(store, start: datetime, assets: str, *, snapshot_id: str) -> None:

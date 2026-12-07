@@ -1,3 +1,4 @@
+from django.contrib import messages
 from django.urls import reverse
 from django.utils.functional import cached_property
 from django.utils.translation import gettext_lazy as _
@@ -121,12 +122,23 @@ class CatalogChooserViewSet(OrgScopedChooserViewSetMixin, ChooserViewSet):
     edit_item_text = "Edit this catalog"
 
 
-class CollectionCreateView(generic.CreateView):
+class TimeseriesChunkWarningsMixin:
+    """Shows the warnings ``Collection.clean`` found in a Timeseries store
+    chunk override (#915): it is saved, but the admin is told why it is unwise."""
+
+    def form_valid(self, form):
+        response = super().form_valid(form)
+        for warning in getattr(form.instance, "timeseries_chunk_warnings", ()):
+            messages.warning(self.request, warning)
+        return response
+
+
+class CollectionCreateView(TimeseriesChunkWarningsMixin, generic.CreateView):
     def get_success_url(self):
         return reverse("catalog:index")
 
 
-class CollectionEditView(generic.EditView):
+class CollectionEditView(TimeseriesChunkWarningsMixin, generic.EditView):
     def get_success_url(self):
         if "timeseries_route" in self.form.changed_data:
             # Switched back to Direct: ask whether to delete the store it kept (ADR 0058).

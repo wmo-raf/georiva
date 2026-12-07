@@ -9,7 +9,9 @@ the next, so a long backfill shares the bookkeeping queue and a failure costs
 one run, retried by the sweep. Switching back to Direct blocks the store at
 once: reads go Direct (the service asks the route), no update writes, and the
 store is kept, unused, until an admin confirms deleting it
-(:meth:`.models.TimeseriesStore.discard`).
+(:meth:`.models.TimeseriesStore.discard`). A change of the Collection's chunk
+override (#915) marks its store stale too: the updates that follow rewrite it in
+the new chunk, one run or period per task (``writer.rewrite_step``).
 
 Deleting local COG assets — retention, asset cleanup, an item deleted —
 dispatches, once the delete commits, the update of every store on Full Zarr
@@ -26,6 +28,7 @@ from georiva.events.context import ensure_context
 from georiva.ingestion.domain_signals import run_ingestion_closed
 
 from .models import TimeseriesStore
+from .override import OVERRIDE_FIELDS
 
 
 def keeps_a_store(collection) -> bool:
@@ -83,12 +86,15 @@ post_save.connect(on_variable_saved, sender="georivacore.Variable", dispatch_uid
 
 
 def remember_route(sender, instance, **kwargs) -> None:
-    """Note the route the Collection is saved from, for :func:`on_route_saved`."""
-    instance._timeseries_route_before = (
-        Collection.objects.filter(pk=instance.pk).values_list("timeseries_route", flat=True).first()
+    """Note the route and chunk override the Collection is saved from, for
+    :func:`on_route_saved` and :func:`on_override_saved`."""
+    before = (
+        Collection.objects.filter(pk=instance.pk).values_list("timeseries_route", *OVERRIDE_FIELDS).first()
         if instance.pk
         else None
     )
+    instance._timeseries_route_before = before[0] if before else None
+    instance._chunk_override_before = tuple(before[1:]) if before else None
 
 
 def on_route_saved(sender, instance, created, **kwargs) -> None:
@@ -105,6 +111,28 @@ def on_route_saved(sender, instance, created, **kwargs) -> None:
         TimeseriesStore.block_unless_buildable(store.pk, force=True)
 
 
+def on_override_saved(sender, instance, created, **kwargs) -> None:
+    """Rewrite the store of a Collection on Full Zarr whose chunk override changed (#915).
+    A store not written yet takes the override as it stands at its first write."""
+    before = getattr(instance, "_chunk_override_before", None)
+    if created or before is None or before == tuple(getattr(instance, name) for name in OVERRIDE_FIELDS):
+        return
+    if not keeps_a_store(instance):
+        return
+    store = TimeseriesStore.objects.filter(collection=instance).first()
+    if store is None:
+        return
+
+    def rewrite():
+        from .tasks import dispatch_update
+
+        store.mark_stale()
+        with ensure_context(actor="system:timeseries_store", organisation_id=instance.catalog.organisation_id):
+            dispatch_update(store, claimed_by="chunk-override")
+
+    transaction.on_commit(rewrite)
+
+
 def backfill(collection) -> None:
     """Dispatch the update that writes every closed run the store does not hold."""
     from .tasks import dispatch_update
@@ -118,6 +146,7 @@ def backfill(collection) -> None:
 
 pre_save.connect(remember_route, sender=Collection, dispatch_uid="georiva.timeseries_store.remember_route")
 post_save.connect(on_route_saved, sender=Collection, dispatch_uid="georiva.timeseries_store.on_route_saved")
+post_save.connect(on_override_saved, sender=Collection, dispatch_uid="georiva.timeseries_store.on_override_saved")
 
 
 _PENDING_ATTR = "_georiva_timeseries_store_pending_removals"

@@ -3,7 +3,7 @@ from django.db import migrations, models
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("georivatimeseriesstore", "0003_timeseriesstore_periods"),
+        ("georivatimeseriesstore", "0004_timeseriesstore_rewrite"),
     ]
 
     operations = [
