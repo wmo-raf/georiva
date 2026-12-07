@@ -101,7 +101,8 @@ def pending_runs(store) -> list:
 
     committed = store.committed()
     closed = list(RunIngestion.closed(store.collection).order_by("reference_time"))
-    current = run_fingerprints(store.collection, [run.reference_time for run in closed if run.reference_time in committed])
+    written = [run.reference_time for run in closed if run.reference_time in committed]
+    current = run_fingerprints(store.collection, written)
     return [run for run in closed if not _holds(store, run, committed, current)]
 
 
@@ -333,7 +334,7 @@ def _update(store, fields: dict) -> None:
 
 
 def _record(store, run, *, snapshot_id: str, assets: str, chunk=None) -> None:
-    """Record ``run`` committed at ``snapshot_id`` over assets fingerprinting as ``assets``, in the record and in memory."""
+    """Record ``run`` committed at ``snapshot_id``, over assets fingerprinting as ``assets``."""
     key = run.reference_time.isoformat()
     fields = {
         "committed_runs": {**store.committed_runs, key: run.revision},

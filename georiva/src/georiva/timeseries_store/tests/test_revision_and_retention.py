@@ -187,7 +187,8 @@ class PeriodRetentionTests(PeriodCollectionMixin, TestCase):
             self.delete_items(time=datetime(2024, 6, 1, tzinfo=UTC))
 
         self.assertEqual(self.values(self.point()), EVERY_VALUE[1:])
-        self.assertEqual(sorted(self.opened), sorted([self.steps[datetime(2024, 7, 1, tzinfo=UTC)].href, *self.cogs(2026)]))
+        july = self.steps[datetime(2024, 7, 1, tzinfo=UTC)].href
+        self.assertEqual(sorted(self.opened), sorted([july, *self.cogs(2026)]))
 
     def test_a_period_whose_items_are_deleted_is_dropped_from_the_store(self):
         self.delete_items(time__year=2024)

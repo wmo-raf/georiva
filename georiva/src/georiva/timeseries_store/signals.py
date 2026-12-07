@@ -174,9 +174,7 @@ def update_after_removal(variable_ids) -> None:
         if store.blocked_reason() or not writer.needs_update(store):
             continue
         store.mark_stale()
-        with ensure_context(
-            actor="system:timeseries_store", organisation_id=store.collection.catalog.organisation_id
-        ):
+        with ensure_context(actor="system:timeseries_store", organisation_id=store.collection.catalog.organisation_id):
             dispatch_update(store, claimed_by="assets-removed")
 
 

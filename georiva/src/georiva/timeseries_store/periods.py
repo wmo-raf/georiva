@@ -99,9 +99,7 @@ def revised_periods(store) -> list[datetime]:
 
     committed = store.committed_period_starts()
     current = period_fingerprints(store.collection, store.period, committed)
-    return [
-        start for start in committed if store.committed_periods[start.isoformat()] != current.get(start, NO_ASSETS)
-    ]
+    return [start for start in committed if store.committed_periods[start.isoformat()] != current.get(start, NO_ASSETS)]
 
 
 def answerable_periods(store, starts) -> set[datetime]:
