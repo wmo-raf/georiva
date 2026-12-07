@@ -7,7 +7,10 @@ A series is read from each COG asset in the requested window through
 from upstream, both by range, in one reading session (ADR 0046 §12). There is
 no index to consult and no build to wait for, so a series is always current.
 
-Of several forecast runs' assets at one valid time, the newest run's is read.
+Of several forecast runs' assets at one valid time, the newest run's is read,
+unless the caller selects one run (``reference_time``): then that run's assets
+only. :func:`selected_run` turns what was asked (an ISO time or ``latest``) into
+the run's reference time, or says why it cannot.
 A Variable whose data is Upstream Store assets (ADR 0044) is not offered.
 """
 
@@ -25,7 +28,12 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-class RemoteRangeTooLarge(Exception):
+class RangeTooLarge(Exception):
+    """Raised rather than read more timesteps than one request may. Its message
+    is for the caller, and says how to narrow the request."""
+
+
+class RemoteRangeTooLarge(RangeTooLarge):
     """Raised when a request spans more Remote assets than one request may read.
 
     Every Remote timestep is its own upstream read, made while the caller
@@ -33,9 +41,63 @@ class RemoteRangeTooLarge(Exception):
     """
 
 
+class DirectRangeTooLarge(RangeTooLarge):
+    """Raised when a request would read more local timesteps by Direct read than
+    one request may (#902). Each is its own COG read, made while the caller
+    waits. The bound is ``GEORIVA_TIMESERIES_MAX_DIRECT_ASSETS``, counted after
+    the newest run wins.
+    """
+
+
 class NotOfferedOverStore(Exception):
     """Raised when a Variable's data is Store assets: a time series is not read
     from an Upstream store (ADR 0044, out of scope). Its message is for the caller."""
+
+
+class RunNotSelectable(Exception):
+    """Raised when ``reference_time`` names no run the Collection can answer from.
+    Its message is for the caller."""
+
+
+#: The ``reference_time`` that asks for the Collection's newest closed run.
+LATEST = "latest"
+
+
+def selected_run(collection, asked: str) -> datetime:
+    """The reference time of the run ``asked`` selects on ``collection``.
+
+    ``asked`` is an ISO 8601 time naming one of the Collection's runs, or
+    ``latest``: its newest *closed* run, the runs API's ``latest_complete``
+    (ADR 0026) — an open or reopened run is not complete. A run is a reference
+    time the Collection's items carry.
+
+    Raises RunNotSelectable when the Collection has no runs, when the time names
+    none of them, or when ``latest`` is asked before any run has closed.
+    """
+    from django.utils.dateparse import parse_datetime
+
+    from georiva.core.models import Item
+    from georiva.ingestion.models import RunIngestion
+
+    runs = Item.objects.filter(collection=collection, reference_time__isnull=False)
+    if not runs.exists():
+        raise RunNotSelectable(
+            f"{collection.slug} has no forecast runs, so there is no run to select. Leave out reference_time."
+        )
+    if asked.strip().lower() == LATEST:
+        latest = RunIngestion.latest_closed(collection)
+        if latest is None:
+            raise RunNotSelectable(
+                f"{collection.slug} has no complete run yet: every run is still arriving. "
+                "Name a run by its reference time, or leave out reference_time."
+            )
+        return latest.reference_time
+    wanted = parse_datetime(asked.strip())
+    if wanted is None:
+        raise RunNotSelectable(f"Unparseable reference_time: {asked!r}. Expected an ISO 8601 time or 'latest'.")
+    if not runs.filter(reference_time=wanted).exists():
+        raise RunNotSelectable(f"{collection.slug} has no run with reference time {asked}.")
+    return wanted
 
 
 class TimeseriesService:
@@ -52,6 +114,7 @@ class TimeseriesService:
         lon: float,
         time_start: datetime | None = None,
         time_end: datetime | None = None,
+        reference_time: datetime | None = None,
     ) -> pd.Series:
         """
         The value of the cell containing (lat, lon) at each valid time.
@@ -65,6 +128,9 @@ class TimeseriesService:
         time_start, time_end : datetime, optional
             Inclusive time range filter.  If omitted, the full archive is
             returned.
+        reference_time : datetime, optional
+            The run to read, as :func:`selected_run` resolved it. If omitted,
+            each valid time is read from the newest run holding it.
 
         Returns
         -------
@@ -78,6 +144,7 @@ class TimeseriesService:
             time_start,
             time_end,
             name=variable.slug,
+            reference_time=reference_time,
             read=lambda session, assets: session.point_series(assets, lon, lat),
         )
 
@@ -88,6 +155,7 @@ class TimeseriesService:
         aggregation: str = "mean",
         time_start: datetime | None = None,
         time_end: datetime | None = None,
+        reference_time: datetime | None = None,
     ) -> pd.Series:
         """
         ``aggregation`` over the cells whose centres fall inside a GeoJSON
@@ -103,6 +171,8 @@ class TimeseriesService:
             One of ``mean``, ``sum``, ``min``, ``max``, ``std``.
         time_start, time_end : datetime, optional
             Inclusive time range filter.
+        reference_time : datetime, optional
+            The run to read, as for :meth:`point`.
 
         Returns
         -------
@@ -124,6 +194,7 @@ class TimeseriesService:
             time_start,
             time_end,
             name=f"{variable.slug}_{aggregation}",
+            reference_time=reference_time,
             read=lambda session, assets: session.area_series(assets, geometry, aggregation),
         )
 
@@ -131,11 +202,12 @@ class TimeseriesService:
     # Private helpers
     # -------------------------------------------------------------------------
 
-    def _series(self, variable, time_start, time_end, *, name, read) -> pd.Series:
+    def _series(self, variable, time_start, time_end, *, name, reference_time, read) -> pd.Series:
         """One series over the range, by Direct read: the value of each COG in
         the window, local or Remote, read in one reading session (ADR 0046 §12)
         and joined in time order. ``read(session, assets)`` answers one value per
-        asset, in the order given.
+        asset, in the order given. ``reference_time``, when given, narrows the
+        window to that run's assets.
 
         There is no index to consult and nothing to build: a Variable with
         nothing readable in the range answers empty.
@@ -154,9 +226,10 @@ class TimeseriesService:
                 "data store, which serves maps only."
             )
 
-        rows = self._newest_run_per_time(
-            self._local_assets(variable, time_start, time_end) + self._remote_assets(variable, time_start, time_end)
-        )
+        window = (time_start, time_end, reference_time)
+        local = self._local_assets(variable, *window)
+        rows = self._newest_run_per_time(local + self._remote_assets(variable, *window))
+        self._refuse_too_many_direct_reads(rows, local)
         if not rows:
             return pd.Series([], index=pd.DatetimeIndex([]), name=name, dtype="float64")
         with values.session() as session:
@@ -164,10 +237,12 @@ class TimeseriesService:
         return self._as_series(rows, read_values, name)
 
     @staticmethod
-    def _assets(variable, time_start, time_end):
+    def _assets(variable, time_start, time_end, reference_time=None):
         from georiva.core.models import Asset
 
         assets = Asset.objects.filter(variable=variable, format=Asset.Format.COG)
+        if reference_time is not None:
+            assets = assets.filter(item__reference_time=reference_time)
         if time_start is not None:
             assets = assets.filter(item__time__gte=time_start)
         if time_end is not None:
@@ -185,13 +260,14 @@ class TimeseriesService:
         )
         return list(rows if limit is None else rows[:limit])
 
-    def _local_assets(self, variable, time_start, time_end) -> list:
-        """The local COG assets in the range, in time order."""
+    def _local_assets(self, variable, time_start, time_end, reference_time) -> list:
+        """The local COG assets in the range, in time order. Uncapped here: the
+        bound applies once the newest run has won (``_refuse_too_many_direct_reads``)."""
         from georiva.core.storage.asset_location import local_q
 
-        return self._rows(self._assets(variable, time_start, time_end).filter(local_q()))
+        return self._rows(self._assets(variable, time_start, time_end, reference_time).filter(local_q()))
 
-    def _remote_assets(self, variable, time_start, time_end) -> list:
+    def _remote_assets(self, variable, time_start, time_end, reference_time) -> list:
         """The Remote assets in the range, in time order.
 
         Raises RemoteRangeTooLarge rather than start more upstream reads than
@@ -202,13 +278,32 @@ class TimeseriesService:
         from georiva.core.storage.asset_location import remote_q
 
         limit = settings.GEORIVA_TIMESERIES_MAX_REMOTE_ASSETS
-        rows = self._rows(self._assets(variable, time_start, time_end).filter(remote_q()), limit + 1)
+        rows = self._rows(self._assets(variable, time_start, time_end, reference_time).filter(remote_q()), limit + 1)
         if len(rows) > limit:
             raise RemoteRangeTooLarge(
                 f"This time range spans more than {limit} remote timesteps, each read from upstream "
                 "while you wait. Narrow the time range with time_start and time_end."
             )
         return rows
+
+    @staticmethod
+    def _refuse_too_many_direct_reads(rows: list, local: list) -> None:
+        """Raises DirectRangeTooLarge if more of ``rows`` (``(time, asset)``, after
+        the newest run wins) are local assets to read directly than one request may.
+
+        Only the Direct-read part counts: Remote assets have their own, smaller
+        bound, and a part answered from a Timeseries store will not count either.
+        """
+        from django.conf import settings
+
+        limit = settings.GEORIVA_TIMESERIES_MAX_DIRECT_ASSETS
+        local_ids = {asset.pk for asset in local}
+        if sum(1 for _, asset in rows if asset.pk in local_ids) > limit:
+            raise DirectRangeTooLarge(
+                f"This time range spans more than {limit} timesteps, each read from its file while you wait. "
+                "Narrow the time range with time_start and time_end, or ask an admin to turn on Full Zarr "
+                "for this collection."
+            )
 
     @staticmethod
     def _newest_run_per_time(rows: list) -> list:

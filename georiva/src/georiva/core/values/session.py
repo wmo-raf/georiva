@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import math
+import threading
 from collections.abc import Iterator, Sequence
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from dataclasses import dataclass
 
 import numpy as np
@@ -13,6 +14,7 @@ from django.db.models import Q, QuerySet
 
 from georiva.core.storage import BucketType, storage
 from georiva.core.storage.asset_location import AssetLocation, store_q
+from georiva.core.storage.manager import RASTER_OPEN_OPTIONS
 from georiva.geoprocessing.window import cells_under
 
 from .store import Fetched, OpenStores, StoreSlice, store_slice
@@ -73,6 +75,31 @@ class Field:
         return (west, south, east, north)
 
 
+class _RasterEnv:
+    """The storage credentials and GDAL options a session's rasters are opened
+    and read in, set up once for the session and shared by its read threads (#900).
+
+    rasterio's environment is per thread, so each read enters an ``Env`` of its
+    own; what they share is its credentials session. Built afresh — as rasterio
+    does for every open and read outside one — it is a boto3 Session, more
+    work than a small read, and it holds the GIL: a threaded series of them ran
+    slower than a serial one.
+    """
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._credentials = None
+
+    def __call__(self):
+        import rasterio
+
+        with self._lock:
+            if self._credentials is None:
+                # The credentials rasterio would pick for an Env of its own.
+                self._credentials = rasterio.Env(**RASTER_OPEN_OPTIONS).session
+        return rasterio.Env(session=self._credentials, **RASTER_OPEN_OPTIONS)
+
+
 class Session:
     """One batch of reads. Use :func:`session`, which ends it.
 
@@ -83,6 +110,7 @@ class Session:
     def __init__(self, *, in_unit: str | None = None):
         self._open = True
         self._stores = OpenStores()
+        self._raster_env = _RasterEnv()
         #: The unit every value is returned in; ``None`` for each Variable's served unit.
         self.in_unit = in_unit
         self._conversions = Conversions(in_unit)
@@ -197,12 +225,16 @@ class Session:
             conversions = self._other_units.setdefault(in_unit, Conversions(in_unit))
         return conversions.of(getattr(asset, "variable_id", None))
 
+    @contextmanager
     def _raster(self, asset):
+        """``asset``'s raster, open — and read — in this session's raster environment."""
         self._check_open()
         location = _location(asset)
         if isinstance(location, StoreSlice):
-            return nullcontext(self._stores.source(location))
-        return location.open_raster()
+            yield self._stores.source(location)
+            return
+        with self._raster_env(), location.open_raster() as src:
+            yield src
 
     def _check_open(self) -> None:
         if not self._open:
@@ -361,7 +393,6 @@ def _point(src, lon: float, lat: float, to: Conversion) -> float:
 
 def _area(src, geometry: dict, aggregation: str, to: Conversion) -> float:
     from rasterio.features import bounds as geometry_bounds
-    from rasterio.features import geometry_mask
 
     from georiva.geoprocessing.zonal import reproject_geometry
 
@@ -371,9 +402,27 @@ def _area(src, geometry: dict, aggregation: str, to: Conversion) -> float:
     field = _read(src, _window(src, geometry_bounds(shape)), to=to)
     if field.data.size == 0:
         return math.nan
-    inside = geometry_mask([shape], out_shape=field.data.shape, transform=field.transform, invert=True)
+    inside = _cells_inside(shape, field)
     cells = field.data[inside]
     cells = cells[np.isfinite(cells)]
     if cells.size == 0:
         return math.nan
     return float(getattr(np, aggregation)(cells.astype(np.float64)))
+
+
+def _cells_inside(shape: dict, field: Field) -> np.ndarray:
+    """Which of ``field``'s cells have their centre inside ``shape``, as
+    ``rasterio.features.geometry_mask(..., invert=True)`` answers.
+
+    Burned into a MEM dataset opened in the session's raster environment, not
+    into the one ``geometry_mask`` makes for itself: that one sets up a fresh
+    credentials session each call (#900)."""
+    import rasterio
+    from rasterio.features import rasterize
+
+    height, width = field.data.shape
+    with rasterio.open(
+        "", "w+", driver="MEM", width=width, height=height, count=1, dtype="uint8", transform=field.transform
+    ) as mask:
+        rasterize([(shape, 1)], dst_path=mask, transform=field.transform)
+        return mask.read(1).astype(bool)
