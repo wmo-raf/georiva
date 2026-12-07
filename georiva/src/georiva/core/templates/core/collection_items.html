@@ -415,6 +415,10 @@
                             {% endwith %}
                         </td>
                         <td class="ci-row-end">
+                            {% if var.settings_url %}
+                                <a href="{{ var.settings_url }}"
+                                   class="button button-small button-secondary">{% trans "Settings" %}</a>
+                            {% endif %}
                             <a href="{% url 'variable_styling' collection.pk var.pk %}"
                                class="button button-small button-secondary">{% trans "Styling" %}</a>
                         </td>

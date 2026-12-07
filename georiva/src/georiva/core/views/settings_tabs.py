@@ -22,7 +22,7 @@ its address is "not found".
 
 from urllib.parse import urlencode
 
-from django.core.exceptions import FieldDoesNotExist, PermissionDenied
+from django.core.exceptions import NON_FIELD_ERRORS, FieldDoesNotExist, PermissionDenied, ValidationError
 from django.db import transaction
 from django.forms.models import modelform_factory
 from django.http import Http404
@@ -38,6 +38,32 @@ from wagtail.permission_policies import ModelPermissionPolicy
 #: The key, in an admin log entry's data, naming the Settings tab a save came from.
 #: The History panel reads it to say which settings were saved.
 SETTINGS_TAB_LOG_KEY = "settings_tab"
+#: The key naming whose settings they were, where the History shown is not that object's own.
+SETTINGS_OF_LOG_KEY = "settings_of"
+
+
+class OwnFieldsForm(WagtailAdminModelForm):
+    """A tab's form on a model whose own cleaning judges fields the tab does not hold.
+
+    A model's ``clean()`` reports a fault against the field at fault. When that
+    field is another surface's (a Variable's range is the Styling surface's,
+    its sources its feed's), the tab neither changed it nor can show it, so the
+    fault is not this tab's to raise: it is left out, and a change on this tab
+    is not blocked by it. Faults against the tab's own fields, and faults
+    against no field, are reported as usual. Set as a tab's ``form_class``.
+    """
+
+    def _update_errors(self, errors):
+        if hasattr(errors, "error_dict"):
+            kept = {
+                field: messages
+                for field, messages in errors.error_dict.items()
+                if field == NON_FIELD_ERRORS or field in self.fields
+            }
+            if not kept:
+                return
+            errors = ValidationError(kept)
+        super()._update_errors(errors)
 
 
 class SettingsTab:
@@ -95,9 +121,18 @@ class SettingsTab:
                 "wagtail.edit",
                 user=request.user,
                 content_changed=form.has_changed(),
-                data={SETTINGS_TAB_LOG_KEY: str(self.label), "fields": list(form.changed_data)},
+                data={
+                    SETTINGS_TAB_LOG_KEY: str(self.label),
+                    "fields": list(form.changed_data),
+                    **self.log_data(obj),
+                },
             )
         return obj
+
+    def log_data(self, obj) -> dict:
+        """More to keep in the save's admin log entry. ``{SETTINGS_OF_LOG_KEY: name}`` names the object
+        in a History that is not the object's own (a Variable's save, in its Collection's History)."""
+        return {}
 
     def success_message(self, obj):
         return _("%(tab)s settings of %(object)s saved.") % {"tab": self.label, "object": self.area.title(obj)}
