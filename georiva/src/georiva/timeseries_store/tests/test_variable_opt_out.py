@@ -82,6 +82,14 @@ class VariableOptOutTests(FullZarrCollectionMixin, TestCase):
         self.assertEqual(self.values(self.point_of(self.variable)), EXPECTED)
         self.assertEqual(self.cogs_opened_of(self.variable), [])
 
+    def test_a_left_out_variables_area_series_is_read_directly_and_matches_the_stores_for_a_kept_one(self):
+        left_out = self.area(variable="nwp/surface/rh")
+        self.assertEqual(len(self.cogs_opened_of(self.rh)), 3)
+
+        kept = self.area()
+        self.assertEqual(self.cogs_opened_of(self.variable), [])
+        self.assertEqual(left_out.json()["data"], kept.json()["data"])
+
     def test_a_left_out_variable_has_no_array_in_the_store(self):
         self.assertEqual(self.arrays_in_store(), {"t2"})
 
