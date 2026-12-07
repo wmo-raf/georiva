@@ -23,6 +23,23 @@ from .base import AbstractAsset, AbstractSpatialItem, HarvestProvenance
 
 
 class ItemQuerySet(models.QuerySet):
+    def drawable_for(self, variable):
+        """These items, narrowed to those holding an asset Titiler can draw for
+        ``variable`` — a COG, or a Store asset read from its store.
+
+        The one spelling of "a map of this variable can show this item": the
+        preview's latest and neighbouring items and a run's per-variable valid
+        times (#896) all ask it. Both conditions sit in one ``filter`` so they
+        hold of the *same* asset, never a drawable asset of another variable.
+        """
+        from georiva.core.storage.asset_location import drawable_q
+
+        return self.filter(
+            drawable_q("assets__"),
+            collection_id=variable.collection_id,
+            assets__variable=variable,
+        ).distinct()
+
     def delete_locked(self):
         """Delete these Items once no Asset is being recorded for them (#704).
 
@@ -66,7 +83,7 @@ class ItemManager(models.Manager.from_queryset(ItemQuerySet)):
             .distinct()[:limit]
         )
 
-    def valid_times_by_run(self, collection, reference_times):
+    def valid_times_by_run(self, collection, reference_times, variable=None):
         """Each named run's valid times as ISO strings, oldest first, keyed by run.
 
         One query for a caller that has already decided which runs it will
@@ -74,15 +91,19 @@ class ItemManager(models.Manager.from_queryset(ItemQuerySet)):
         valid times are the same question asked of two routes (issue #600). A
         run whose items have not arrived yet maps to an empty list rather than
         going missing, so a caller can serve every key it promised.
+
+        With ``variable``, only the steps that hold an asset Titiler can draw
+        for it — the steps a map of that variable can show (#896). A run-total
+        accumulation has no step 0, so its run starts a step later than the
+        run's items do.
         """
         times = {reference_time: [] for reference_time in reference_times}
         if not reference_times:
             return times
-        rows = (
-            self.filter(collection=collection, reference_time__in=reference_times)
-            .order_by("reference_time", "time")
-            .values_list("reference_time", "time")
-        )
+        items = self.filter(collection=collection, reference_time__in=reference_times)
+        if variable is not None:
+            items = items.drawable_for(variable)
+        rows = items.order_by("reference_time", "time").values_list("reference_time", "time")
         for reference_time, time in rows:
             times.setdefault(reference_time, []).append(time.isoformat())
         return times
@@ -103,13 +124,7 @@ class ItemManager(models.Manager.from_queryset(ItemQuerySet)):
         candidates — a COG, or a Store asset read from its store: the encoded
         texture is derived from it and nothing else can stand in.
         """
-        from georiva.core.storage.asset_location import drawable_q
-
-        candidates = self.filter(
-            drawable_q("assets__"),
-            collection_id=variable.collection_id,
-            assets__variable=variable,
-        )
+        candidates = self.drawable_for(variable)
         latest_ref = (
             candidates.filter(reference_time__isnull=False)
             .order_by("-reference_time")
@@ -131,13 +146,7 @@ class ItemManager(models.Manager.from_queryset(ItemQuerySet)):
         """
         if direction not in ("prev", "next"):
             raise ValueError(f"direction must be 'prev' or 'next', not {direction!r}")
-        from georiva.core.storage.asset_location import drawable_q
-
-        candidates = self.filter(
-            drawable_q("assets__"),
-            collection_id=variable.collection_id,
-            assets__variable=variable,
-        ).distinct()
+        candidates = self.drawable_for(variable)
         if item.reference_time is not None:
             candidates = candidates.filter(reference_time=item.reference_time)
         else:
