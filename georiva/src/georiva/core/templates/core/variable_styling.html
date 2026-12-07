@@ -1134,6 +1134,7 @@
 {% endblock %}
 
 {% block main_content %}
+    {% if settings_tabs %}{% include "core/settings/_tab_strip.html" %}{% endif %}
 
     <div class="vs-layout">
         <div>

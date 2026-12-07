@@ -76,11 +76,22 @@ class TimeStatisticTab(VariableTab):
     labels = {"time_statistic": _("Statistic"), "statistic_window": _("Window")}
 
 
+class StylingTab(SettingsTab):
+    """The Styling surface (ADR 0022), unchanged and at its own address: its range, styles and saves are its own."""
+
+    slug = "styling"
+    label = _("Styling")
+
+    @classmethod
+    def surface_url(cls, variable):
+        return reverse("variable_styling", args=[variable.collection_id, variable.pk])
+
+
 class VariableSettings(SettingsArea):
     model = Variable
     # A Variable is part of its Collection: whoever may change one may change the other.
     permission_model = Collection
-    tabs = (DescribeTab, UnitsTab, TimeStatisticTab)
+    tabs = (DescribeTab, UnitsTab, TimeStatisticTab, StylingTab)
     url_prefix = "collection/<int:collection_pk>/variables/<int:variable_pk>/settings/"
     url_name = "variable_settings"
     icon = "folder-open-inverse"
