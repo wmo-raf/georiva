@@ -610,8 +610,8 @@ _Avoid_: STAC client (generic), harvester client
 
 **Data Menu**:
 The single Wagtail admin sidebar group holding every data surface, in order: "Add Data" (the Add Data Front Door),
-"Catalogs", "Pull feeds", "Push feeds", and "Derived Products". None of these exist as separate top-level sidebar
-items.
+"Catalogs", "Pull feeds" and "Push feeds". None of these exist as separate top-level sidebar items. Derived Products
+are not in the menu: they are reached from a pull feed's dashboard.
 _Avoid_: data submenu, sources menu
 
 **Add Data Front Door**:

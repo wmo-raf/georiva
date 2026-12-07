@@ -98,11 +98,11 @@ class CatalogViewSet(OrgScopedViewSetMixin, ModelViewSet):
     icon = "globe"
     menu_label = _("Catalogs")
     menu_icon = "globe"
-    # Top-level, just above the "Data" menu group (order 400). Visibility is
-    # permission-gated by the viewset policy: groups need a Catalog model
-    # permission (view is enough) to see this entry.
-    menu_order = 390
-    add_to_admin_menu = True
+    # Not top-level: the "Data" menu group places this viewset's own menu item
+    # (core/wagtail_hooks.py), so the entry stays permission-gated by the
+    # viewset policy — a group needs a Catalog model permission (view is
+    # enough) to see it.
+    add_to_admin_menu = False
     exclude_form_fields = ["created_at", "updated_at"]
     index_view_class = CatalogIndexView
     index_template_name = "core/catalog_index.html"
@@ -318,9 +318,12 @@ class TownViewSet(OrgScopedViewSetMixin, ModelViewSet):
 
 CatalogChooserViewSetObject = CatalogChooserViewSet("catalog_chooser")
 
+# Named so the "Data" menu group can place its menu item (core/wagtail_hooks.py).
+catalog_viewset = CatalogViewSet()
+
 admin_viewsets = [
     TopicViewSet(),
-    CatalogViewSet(),
+    catalog_viewset,
     CatalogChooserViewSetObject,
     CollectionViewSet(),
     ColorRampModelViewSet(),
