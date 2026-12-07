@@ -52,7 +52,9 @@ in one read (``timeseries_store.py``). Its writer opens the repository through
 
 Which assets it can read: ``values.readable(assets)`` narrows a queryset of
 assets to those a session gives values for — COGs, local or Remote, and Store
-assets. Callers ask it rather than filter on ``format`` (#759).
+assets. Callers ask it rather than filter on ``format`` (#759); ``values.cogs``
+narrows them to the raster files (no Store asset), ``values.local_cogs`` to
+those in our assets bucket, and ``values.is_local_cog`` asks it of one row.
 """
 
 from georiva.core.unit_utils import ConversionRefused
@@ -63,7 +65,10 @@ from .session import (
     SessionClosed,
     Stored,
     area,
+    cogs,
     field,
+    is_local_cog,
+    local_cogs,
     point,
     readable,
     session,
@@ -90,8 +95,11 @@ __all__ = [
     "TimeseriesStoreStep",
     "TimeseriesStoreUnreadable",
     "area",
+    "cogs",
     "conversion_for",
     "field",
+    "is_local_cog",
+    "local_cogs",
     "point",
     "readable",
     "session",

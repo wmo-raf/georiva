@@ -29,7 +29,7 @@ from django_celery_beat.models import IntervalSchedule
 from georiva.config.celery import app
 from georiva.core.build_discipline import build_attempt, dispatch_build, stand_down, sweep_builds
 from georiva.core.build_discipline.tasks import ChainedBuildTask
-from georiva.events.tasks import SweepTask
+from georiva.events.tasks import ReadSideTask, SweepTask
 from georiva.utils.periodic import PeriodicSpec, register_periodic_tasks
 
 from .models import TimeseriesStore, TimeseriesStoreBuildLog
@@ -88,6 +88,7 @@ def dispatch_update(store, claimed_by: str = "dispatch") -> bool:
 @app.task(
     name="georiva.timeseries_store.tasks.sweep_timeseries_stores",
     base=SweepTask,
+    sweep_name="timeseries_stores",
     queue="georiva-default",
 )
 def sweep_timeseries_stores() -> None:
@@ -104,6 +105,7 @@ def sweep_timeseries_stores() -> None:
 @app.task(
     name="georiva.timeseries_store.tasks.collect_timeseries_store_garbage",
     base=SweepTask,
+    sweep_name="timeseries_store_garbage",
     queue="georiva-default",
 )
 def collect_timeseries_store_garbage() -> None:
@@ -126,6 +128,29 @@ def collect_timeseries_store_garbage() -> None:
             logger.exception("Timeseries store %s: could not collect old snapshots", store.repo_path)
             continue
         TimeseriesStore.objects.filter(pk=store.pk).update(size_bytes=writer.repo_size(store))
+
+
+@app.task(
+    name="georiva.timeseries_store.tasks.delete_timeseries_store_repository",
+    base=ReadSideTask,
+    bind=True,
+    acks_late=True,
+    max_retries=3,
+    # Cleanup nothing waits on: the record is already gone (ADR 0025).
+    queue="georiva-default",
+)
+def delete_timeseries_store_repository(self, repo_path: str) -> int:
+    """Delete the repository of a Timeseries store whose record was deleted with
+    its Collection; how many objects. A repository a record names again — a
+    Collection made afresh at the same address — is kept: it is that store's now."""
+    if TimeseriesStore.objects.filter(repo_path=repo_path).exists():
+        return 0
+    try:
+        deleted = TimeseriesStore.delete_repository(repo_path)
+    except Exception as exc:
+        raise self.retry(exc=exc, countdown=60) from exc
+    logger.info("Timeseries store %s: deleted its repository (%d objects) with its record", repo_path, deleted)
+    return deleted
 
 
 @app.on_after_finalize.connect

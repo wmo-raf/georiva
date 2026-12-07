@@ -21,11 +21,9 @@ def timeseries_store_panel(context, collection):
     if request is None or not is_org_admin(request):
         return {"shown": False}
 
-    from georiva.core.models import Collection
-
     from ..models import TimeseriesStore
 
-    full_zarr = collection.timeseries_route == Collection.TimeseriesRoute.FULL_ZARR
+    full_zarr = collection.keeps_timeseries_store
     store = TimeseriesStore.objects.filter(collection=collection).first() if full_zarr else None
     committed = store.committed() if store else {}
     return {

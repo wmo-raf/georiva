@@ -17,12 +17,11 @@ from georiva.core.models import Collection
 from georiva.organisations.access import get_org_object_or_404
 
 from .models import TimeseriesStore
-from .signals import keeps_a_store
 
 
 def discard_url(collection) -> str | None:
     """Where an admin confirms deleting ``collection``'s store, when it keeps one it no longer uses."""
-    if keeps_a_store(collection) or not TimeseriesStore.objects.filter(collection=collection).exists():
+    if collection.keeps_timeseries_store or not TimeseriesStore.objects.filter(collection=collection).exists():
         return None
     return reverse("timeseries_store_discard", args=[collection.pk])
 
@@ -36,7 +35,7 @@ def discard_store(request, collection_pk):
     if store is None:
         messages.info(request, _("%(collection)s keeps no timeseries store.") % {"collection": collection.name})
         return redirect(edit_url)
-    if keeps_a_store(collection):
+    if collection.keeps_timeseries_store:
         messages.error(
             request,
             _("%(collection)s reads its timeseries from this store: switch it to Direct before deleting it.")

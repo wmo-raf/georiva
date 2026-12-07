@@ -141,12 +141,19 @@ class TimeseriesStore(BuildDisciplinedModel):
 
         An admin's confirmed choice, once the Collection is back on Direct
         (ADR 0058). Switching to Full Zarr again starts a fresh store."""
+        self.delete_repository(self.repo_path)
+        self.delete()
+
+    @staticmethod
+    def delete_repository(repo_path: str) -> int:
+        """Delete every object of the repository at ``repo_path`` on the zarr bucket; how many."""
         from georiva.core.storage import storage
 
         bucket = storage.zarr
-        for key in bucket.list_keys(self.repo_path):
+        keys = bucket.list_keys(repo_path)
+        for key in keys:
             bucket.delete(key)
-        self.delete()
+        return len(keys)
 
     def committed(self) -> dict[datetime, int]:
         """The committed runs, by reference time: the revision of each that was written."""

@@ -314,6 +314,26 @@ class WhichAssetsHaveValuesTests(TestCase):
 
         self.assertEqual(list(values.readable(Asset.objects.filter(pk=cog.pk))), [cog])
 
+    def make_one_of_each(self):
+        self.local = self.asset("kenya/c/c/v/2026/03/01/rain.tif", Asset.Format.COG)
+        self.remote = self.asset("https://data.upstream.example/chirps/rain.tif", Asset.Format.COG)
+        self.store = self.asset("s3://upstream-bucket/aifs.icechunk", Asset.Format.ZARR)
+        self.texture = self.asset("kenya/c/c/v/2026/03/01/rain.png", Asset.Format.PNG)
+
+    def test_cogs_are_the_readable_files_local_or_remote_and_no_store(self):
+        self.make_one_of_each()
+
+        self.assertEqual(set(values.cogs(Asset.objects.all())), {self.local, self.remote})
+
+    def test_local_cogs_are_the_cogs_in_our_assets_bucket(self):
+        self.make_one_of_each()
+
+        self.assertEqual(list(values.local_cogs(Asset.objects.all())), [self.local])
+        self.assertEqual(
+            [asset for asset in Asset.objects.all() if values.is_local_cog(asset)],
+            [self.local],
+        )
+
 
 class StoreAssetTests(SimpleTestCase):
     def test_a_store_asset_is_not_read_as_a_cog(self):
