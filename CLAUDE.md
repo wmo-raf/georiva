@@ -115,7 +115,9 @@ georiva/src/georiva/          # Main Django application
 ├── analysis/                 # Analysis modules: timeseries/ + zonal_stats/ (no operator registry);
 │                             #   timeseries reads each asset in the window by Direct read, local or Remote (ADR 0058)
 ├── timeseries_store/         # Timeseries store (ADR 0058): a Full Zarr Collection's Icechunk repo on the zarr bucket,
-│                             #   one chunk per run; a closing run rebuilds it on `georiva-bookkeeping`, a beat sweep backs it up
+│                             #   one chunk per run; a closing run rebuilds it on `georiva-bookkeeping`, a beat sweep backs it up;
+│                             #   switching to Full Zarr backfills it one run per task, back to Direct blocks it until an
+│                             #   admin confirms deleting it (views.py)
 ├── wmts/                     # WMTS capabilities (per-org); GetTile lives in titiler-app/app/wmts.py
 ├── visualization/            # Wagtail admin hooks (views are a stub; viz via tile-config/Titiler/Martin)
 ├── accounts/                 # Per-user identity: API keys (grv_…) + DRF auth + account panel

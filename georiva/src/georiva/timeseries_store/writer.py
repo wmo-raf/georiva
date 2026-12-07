@@ -288,14 +288,21 @@ def repo_size(store) -> int:
         return 0
 
 
-def bring_up_to_date(store, facts) -> int:
+def bring_up_to_date(store, facts, *, at_most: int | None = None) -> int:
     """Drop every left-out Variable's array, backfill every kept Variable the store
-    does not hold, then write every closed run the store does not hold at its
-    revision; how many runs were written."""
+    does not hold, then write the closed runs the store does not hold at their
+    revision, oldest first — ``at_most`` of them, or all; how many runs were written.
+
+    A store whose Collection is back on Direct is blocked: nothing is written."""
+    from georiva.core.build_discipline import BuildBlocked
+
+    reason = store.blocked_reason()
+    if reason:
+        raise BuildBlocked(reason)
     drop_left_out(store)
     for slug in sorted(kept_variables(store.collection) - set(store.held_variables)):
         backfill(store, slug)
-    runs = pending_runs(store)
+    runs = pending_runs(store)[:at_most]
     facts.expect("runs")
     facts.phase("runs", total=len(runs))
     written = 0
