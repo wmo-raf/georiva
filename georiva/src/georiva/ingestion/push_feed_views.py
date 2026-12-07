@@ -190,7 +190,9 @@ def push_feed_delete(request, pk):
 
 
 class PushFeedEditForm(forms.ModelForm):
-    """A push feed's own settings. Its catalog and collections are fixed once it exists.
+    """A push feed's own settings. Its catalog and collections are fixed once it exists,
+    and so is whether it is a forecast: the New Push Feed Wizard says so as it makes the
+    feed, and this form does not hold it (ADR 0059).
 
     Whether a collection keeps its past forecasts is the collection's to say, on
     its Forecast retention tab (ADR 0059): the feed's form does not hold it."""
@@ -206,17 +208,12 @@ class PushFeedEditForm(forms.ModelForm):
         model = PushFeed
         fields = [
             "name",
-            "is_forecast",
             "valid_time_format",
             "reference_time_source",
             "files_per_run",
         ]
         labels = {
-            "is_forecast": gettext_lazy("Forecast data"),
             "reference_time_source": gettext_lazy("Run time from"),
-        }
-        help_texts = {
-            "is_forecast": gettext_lazy("A model run with a reference time. Applies to every collection of this feed.")
         }
 
     def __init__(self, *args, **kwargs):
@@ -234,11 +231,11 @@ class PushFeedEditForm(forms.ModelForm):
         return feed
 
 
-def _variables(feed, user, back):
+def _variables(feed, user, return_url):
     """The feed's variables, to read: what each is called here and in the files, and its units.
 
     How a Variable is named, measured and shown is changed in its settings
-    (ADR 0059); each row leads there, for whoever may change it, and back to ``back``."""
+    (ADR 0059); each row leads there, for whoever may change it, and a save there returns to ``return_url``."""
     from georiva.core.views.variable_settings import variable_settings
 
     may_change = variable_settings.may_change(user)
@@ -252,17 +249,24 @@ def _variables(feed, user, back):
             "collection": v.collection.name,
             "source_long_name": v.source_long_name,
             "source_name": primary_source_name(v),
-            "derived": read_derived(v),
+            "derived": _derived_fact(v),
             "incoming_symbol": v.source_unit.symbol if v.source_unit_id else "",
             "symbol": v.unit.symbol if v.unit_id else "",
-            "settings_url": variable_settings.settings_url(v, next_url=back) if may_change else None,
+            "settings_url": variable_settings.settings_url(v, next_url=return_url) if may_change else None,
         }
         for v in variables
     ]
 
 
-def _forecast_retention(feed, user, back):
-    """What each forecast collection of the feed does with its past, and the tab that changes it."""
+def _derived_fact(variable):
+    """What a derived Variable is worked out from, to read; None for one read straight from the file."""
+    derived = read_derived(variable)
+    return derived and {**derived, "is_direction": is_direction(derived["transform"])}
+
+
+def _forecast_retention(feed, user, return_url):
+    """What each forecast collection of the feed does with its past, and the tab that changes it;
+    a save there returns to ``return_url``."""
     from georiva.core.views.collection_settings import collection_settings
 
     may_change = collection_settings.may_change(user)
@@ -270,7 +274,11 @@ def _forecast_retention(feed, user, back):
         {
             "name": collection.name,
             "keeps_past_forecasts": collection.retain_past_forecasts,
-            "url": collection_settings.tab_url(collection, "forecast-retention", next_url=back) if may_change else None,
+            "url": (
+                collection_settings.tab_url(collection, "forecast-retention", next_url=return_url)
+                if may_change
+                else None
+            ),
         }
         for collection in feed.collections().filter(is_forecast=True).order_by("name")
     ]
@@ -459,15 +467,15 @@ def push_feed_edit(request, pk):
                 messages.success(request, _("Push feed '%s' updated.") % feed.name)
                 return redirect("push_feed_edit", pk=feed.pk)
 
-    back = reverse("push_feed_edit", args=[feed.pk])
+    return_url = reverse("push_feed_edit", args=[feed.pk])
     return render(
         request,
         "georivaingestion/push_feed_edit.html",
         {
             **tab_context(feed, "configuration"),
             "form": form,
-            "variables": _variables(feed, request.user, back),
-            "forecast_retention": _forecast_retention(feed, request.user, back),
+            "variables": _variables(feed, request.user, return_url),
+            "forecast_retention": _forecast_retention(feed, request.user, return_url),
             "source_options": _source_options(feed),
             "collection_options": [{"id": c.pk, "name": c.name} for c in feed.catalog.collections.order_by("name")],
             "degree_unit_id": degree_unit().pk,
