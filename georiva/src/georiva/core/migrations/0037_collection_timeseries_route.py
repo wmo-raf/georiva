@@ -3,7 +3,7 @@ from django.db import migrations, models
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("georivacore", "0035_download_access"),
+        ("georivacore", "0036_forget_virtual_zarr"),
     ]
 
     operations = [

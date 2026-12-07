@@ -33,7 +33,6 @@ from georiva.harvest.testing import FakeUpstream
 from georiva.harvest.upstream import CubeDimension
 from georiva.organisations.testing import dial_org, make_organisation
 from georiva.sources.models import FetchRun
-from georiva.virtual_zarr.models import VirtualZarrManifest
 from georiva.wmts.testing import NS, IsolatedCapabilitiesCache
 
 from .support import TITILER_DIALS
@@ -580,7 +579,7 @@ class StoreReadPlaneTests(StoreFeedMixin, TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn(self.collection.slug, response.content.decode())
 
-    def test_no_zonal_statistics_and_no_virtual_zarr_manifest_follow_a_harvest(self):
+    def test_no_zonal_statistics_follow_a_harvest(self):
         from adminboundarymanager.models import AdminBoundary
         from django.contrib.gis.geos import MultiPolygon, Polygon
 
@@ -598,7 +597,6 @@ class StoreReadPlaneTests(StoreFeedMixin, TestCase):
 
         self.assertFalse(self.dispatched.called)
         self.assertFalse(swept.called)
-        self.assertFalse(VirtualZarrManifest.objects.exists())
 
     def test_a_time_series_request_says_it_is_not_available_yet(self):
         variable = f"gfs/{self.collection.slug}/temperature-2m"

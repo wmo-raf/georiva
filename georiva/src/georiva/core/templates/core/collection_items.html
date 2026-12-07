@@ -56,13 +56,8 @@
 
         /* The tag carries a half-em bottom margin for wrapping rows; in a header it lifts off the text. */
         .gr-collection-panel__header .w-status,
-        .ci-variable__name .w-status,
-        .w-tabs__tab .w-status {
+        .ci-variable__name .w-status {
             margin-block: 0;
-        }
-
-        .gr-collection-tabs {
-            margin-bottom: 1.5rem;
         }
 
         /* ── Tables in panels: flush with the panel's edges ───────────── */
@@ -214,10 +209,6 @@
 {% endblock %}
 
 {% block main_content %}
-
-    <div class="gr-collection-tabs">
-        {% include "core/includes/collection_tabs.html" with collection_tab="items" %}
-    </div>
 
     {# ── Details ── #}
     <section class="gr-collection-panel" aria-labelledby="ci-details-title">

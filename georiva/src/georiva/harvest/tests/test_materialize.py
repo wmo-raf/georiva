@@ -869,7 +869,7 @@ class OnlyWhatIsStillDueIsMaterializedTests(MaterializeMixin, TestCase):
 
 class ALocalAssetIsBookkeptAsAnyIngestedAssetTests(MaterializeMixin, TestCase):
     def test_the_after_save_hooks_run_for_it(self):
-        """Zonal statistics and virtual-Zarr manifests hang off these hooks (#715)."""
+        """Zonal statistics hang off these hooks (#715)."""
         self.harvest()
         seen = []
 

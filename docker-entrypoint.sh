@@ -74,7 +74,7 @@ gunicorn              : Start GeoRiva django using a prod ready gunicorn server:
 celery-default-worker   : Start the default celery worker (scheduled tasks, pruning, sweeps
 celery-ingestion-worker : Start the ingestion celery worker (heavy GRIB/raster processing)
 celery-processing-worker: Start the processing celery worker (derivation units, publishes)
-celery-bookkeeping-worker: Start the bookkeeping celery worker (zonal stats, virtual-Zarr manifests)
+celery-bookkeeping-worker: Start the bookkeeping celery worker (zonal stats)
 celery-default-worker-dev       : Start the default celery worker with auto-reload on code changes
                           (requires the dev build target).
 celery-ingestion-worker-dev     : Start the ingestion celery worker with auto-reload on code changes

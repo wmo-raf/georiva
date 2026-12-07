@@ -39,7 +39,6 @@ from georiva.sources.models import (
     FetchRun,
 )
 from georiva.sources.tests.support import ensure_base_datafeed_viewset
-from georiva.virtual_zarr.models import VirtualZarrManifest
 
 from .factories import PASSWORD, add_member, make_user
 from .urlsweep import flatten_url_patterns
@@ -129,7 +128,6 @@ def build_org_tree(organisation, *, name):
     )
     item = Item.objects.create(collection=collection, time="2026-01-01T00:00:00Z")
     asset = Asset.objects.create(item=item, variable=variable, href="x.tif")
-    manifest = VirtualZarrManifest.objects.create(variable=variable)
     feed = DataFeed.objects.create(name=name, catalog=catalog)
     link = DataFeedCollectionLink.objects.create(data_feed=feed, collection=collection, definition_key=SHARED_SLUG)
     product = DerivedProduct.objects.create(data_feed=feed, definition_key=SHARED_SLUG, recipe_type="promotion")
@@ -163,7 +161,6 @@ def build_org_tree(organisation, *, name):
         "variable": variable,
         "item": item,
         "asset": asset,
-        "manifest": manifest,
         "feed": feed,
         "link": link,
         "product": product,
@@ -367,9 +364,6 @@ class AdminUrlSweepTests(TestCase):
             "run_pk": tree["run"].pk,
             "session": tree["session"].pk,
             "session_id": tree["session"].pk,
-            # Matched by URL prefix: the manifest snippet's admin paths use a
-            # bare <pk>, and "manifest" appears in the model's URL segment.
-            "manifest": tree["manifest"].pk,
             # "var" is a substring of "variable_pk"; both passes below walk this
             # dict in order, so the specific names precede the vague.
             "variable": tree["variable"].pk,
@@ -630,7 +624,6 @@ class NoUnscopedObjectLookupTests(TestCase):
         "sources",
         "ingestion",
         "visualization",
-        "virtual_zarr",
         "analysis",
         # The public plane resolves the same rows from the same slugs, and its
         # callers are anonymous — it earns the rule rather than being exempt

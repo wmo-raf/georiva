@@ -316,10 +316,28 @@
                     <span id="grTsVarName">—</span>
                     <span class="gr-timeseries-coords" id="grTsCoords"></span>
                 </div>
-                <button class="gr-timeseries-close" id="grTsClose" type="button" aria-label="Close">
-                    <i class="bi bi-x-lg"></i>
-                </button>
+                <div class="gr-timeseries-actions">
+                    {% comment %}
+                        A forecast item charts its own run, so the chart matches the map (#904).
+                        Each choice's data-ts-run is the reference_time the point request sends;
+                        empty sends none: one value per valid time, newest run wins.
+                    {% endcomment %}
+                    {% if item.reference_time %}
+                        <div class="gr-ts-run" id="grTsRunToggle" role="group" aria-label="{% trans 'Run charted' %}">
+                            <button type="button" class="gr-ts-run-btn" data-ts-run="{{ item.reference_time_iso }}"
+                                    aria-pressed="true">{% trans "This run" %}</button>
+                            <button type="button" class="gr-ts-run-btn" data-ts-run="latest"
+                                    aria-pressed="false">{% trans "Latest complete" %}</button>
+                            <button type="button" class="gr-ts-run-btn" data-ts-run=""
+                                    aria-pressed="false">{% trans "Newest run wins" %}</button>
+                        </div>
+                    {% endif %}
+                    <button class="gr-timeseries-close" id="grTsClose" type="button" aria-label="Close">
+                        <i class="bi bi-x-lg"></i>
+                    </button>
+                </div>
             </div>
+            <div class="gr-timeseries-run" id="grTsRunCharted" hidden></div>
             <div class="gr-timeseries-loading" id="grTsLoading" style="display:none">
                 <div class="gr-map-spinner"></div>
                 <span>Loading timeseries…</span>

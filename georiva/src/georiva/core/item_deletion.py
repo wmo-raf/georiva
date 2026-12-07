@@ -2,10 +2,10 @@
 
 Deleting the rows is the whole repair: whatever brought them in brings them
 back. Receivers that fire on any Item delete already take care of the rest:
-asset objects are freed on commit (ADR 0032), virtual-Zarr manifests go stale,
-and units derived *from* a deleted item run again (ADR 0041). This module adds
-what only an admin delete may do. Retention and retraction delete items too,
-so none of it can be a receiver:
+asset objects are freed on commit (ADR 0032), and units derived *from* a
+deleted item run again (ADR 0041). This module adds what only an admin delete
+may do. Retention and retraction delete items too, so none of it can be a
+receiver:
 
 - the model runs it reached are dropped or reopened (``RunIngestion.items_deleted``);
 - a derived item it deleted is recomputed (``processing.input_deletion.recompute_deleted``);

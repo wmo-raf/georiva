@@ -225,22 +225,6 @@ class Session:
                 array = _data_variable(dataset, asset).load()
         return to.apply(array)
 
-    def virtual_dataset(self, manifest, *, internal: bool = True):
-        """A Variable's virtual Zarr store as a lazy xarray Dataset — its local
-        assets' values over time, with no COG opened until a chunk is read.
-        The Variable's array (named by its slug) is converted lazily, like
-        every other read.
-
-        The manifest is opened undescribed — its raw values — and converted
-        here, so values are converted once, into the unit this session reads in."""
-        to = self._conversions.of(manifest.variable_id)
-        self._check_open()
-        dataset = manifest.open_dataset(internal=internal, chunks={}, described=False)
-        name = manifest.variable.slug
-        if name in dataset and not to.is_identity:
-            dataset = dataset.assign({name: to.apply(dataset[name])})
-        return dataset
-
     # ---- helpers -------------------------------------------------------------
 
     def _each(self, assets: Sequence, read) -> list[float]:

@@ -3,8 +3,8 @@
 The ingestion worker defaults to concurrency 1, which makes ``georiva-ingestion``
 a strict FIFO: whatever is on it delays every file behind it. One ECMWF IFS
 fetch (2 collections x 81 variables x 16 steps) fans out ~1,300 follow-up tasks
-at ~1.5s each — per COG asset for zonal statistics, per variable for
-virtual-Zarr builds — and while those shared the ingestion queue the *next*
+at ~1.5s each — per COG asset for zonal statistics, per variable for the
+index builds of the time — and while those shared the ingestion queue the *next*
 feed's ``process_staging_file`` waited 30-40 minutes behind bookkeeping nobody
 was waiting on. Not a stall — new COGs simply appeared half an hour late
 because derived bookkeeping held the line.
@@ -51,14 +51,13 @@ TIME_CRITICAL = {
 #: on it — tiles, STAC and EDR all answer without it — so it is deferrable, and
 #: it has a queue and a worker of its own (ADR 0037) so a burst of it cannot sit
 #: in front of a derivation or a publish.
-#: (Recovery differs: a dropped manifest build is re-dispatched by the
-#: virtual-Zarr sweep; a dropped zonal-stats task is re-issued
-#: by ``sweep_missing_boundary_stats`` — #402. Orthogonal to routing.)
+#: (A dropped zonal-stats task is re-issued by
+#: ``sweep_missing_boundary_stats`` — #402. Orthogonal to routing.)
 DEFERRABLE_FOLLOWUPS = {
     "georiva.analysis.zonal_stats.tasks.compute_boundary_zonal_stats",
-    "georiva.virtual_zarr.tasks.build_virtual_zarr_manifest",
     # A Timeseries store's update as a run closes (ADR 0058): a read fills what
-    # the store has not committed by Direct read, so nothing waits on it.
+    # the store has not committed by Direct read, so nothing waits on it; a
+    # dropped one is re-dispatched by ``sweep_timeseries_stores``.
     "georiva.timeseries_store.tasks.update_timeseries_store",
 }
 

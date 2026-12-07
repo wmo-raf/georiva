@@ -56,8 +56,6 @@ dependencies = [
     "wagtail-color-panel==1.8.1",
     "rio-cogeo==7.0.4",
     "pint==0.26.2",
-    "virtual-tiff==0.5.0",
-    "virtualizarr==2.8.0",
     # Held below 2.50: eckitlib 2.5 bundles a second libproj that breaks pyproj (#625)
     "eccodeslib>=2.47.3.22,<2.50",
     "icechunk==2.4.0",

@@ -15,7 +15,7 @@
     "timestamps (run 40853392114). Re-measure before trusting them; the useful",
     "part is the ratios:",
     "  ingestion 37 | sources 36 | organisations 24 | core 17 | wmts 10",
-    "  processing 9 | events   7 | virtual_zarr   6 | everything else ~4",
+    "  processing 9 | events   7 | everything else ~4",
     "That puts the shards at about 40s, 61s and 47s. ingestion and sources",
     "are the two big blocks and belong on different shards; the slowest shard",
     "cannot drop below about 60s without splitting an app.",
@@ -35,7 +35,6 @@
       "georiva.events",
       "georiva.formats",
       "georiva.site_plugins",
-      "georiva.virtual_zarr",
       "georiva.visualization",
       "georiva.wmts",
       "georiva.timeseries_store"
