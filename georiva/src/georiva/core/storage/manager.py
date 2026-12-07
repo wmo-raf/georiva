@@ -49,6 +49,32 @@ _MISSING_KEY_CODES = ("404", "NoSuchKey", "NotFound")
 _VERSION_ID_PREFIX = "vid:"
 
 
+#: The GDAL options every raster in our buckets is opened with. GDAL lists no
+#: folder for sidecar files: a COG has none, each listing is an S3 LIST, and a
+#: listing a long-lived worker kept hid every object written into that folder
+#: after it (5be93d8).
+RASTER_OPEN_OPTIONS = {"GDAL_DISABLE_READDIR_ON_OPEN": "EMPTY_DIR"}
+
+
+def raster_open_env():
+    """The rasterio environment a raster is opened in: the one already entered on
+    this thread when it sets :data:`RASTER_OPEN_OPTIONS` — a values session's,
+    whose credentials are set up once for all its reads (#900) — else a new one.
+
+    A new ``rasterio.Env`` builds a fresh credentials session (a boto3 Session)
+    whenever AWS keys are in the environment, which costs more than a small read.
+    """
+    from contextlib import nullcontext
+
+    import rasterio.env
+
+    if rasterio.env.hasenv():
+        active = rasterio.env.getenv()
+        if all(active.get(name) == value for name, value in RASTER_OPEN_OPTIONS.items()):
+            return nullcontext()
+    return rasterio.Env(**RASTER_OPEN_OPTIONS)
+
+
 class BucketType:
     """Known bucket types in GeoRiva."""
 
@@ -172,7 +198,7 @@ class Bucket:
         import fsspec
         import rasterio
 
-        with rasterio.Env(GDAL_DISABLE_READDIR_ON_OPEN="EMPTY_DIR"):
+        with raster_open_env():
             if self.is_local:
                 return rasterio.open(self.storage.path(path), opener=fsspec.filesystem("file"))
             return rasterio.open(f"{self.bucket_name}/{path}", opener=storage.get_zarr_fs())
