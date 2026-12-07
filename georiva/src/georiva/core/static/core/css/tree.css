@@ -33,16 +33,14 @@
     min-height: 2.25rem;
     padding: 0.25rem 0.5rem 0.25rem 0.25rem;
     border-radius: 0.25rem;
-    box-shadow: inset 3px 0 0 transparent;
     cursor: pointer;
 }
 .gr-tree-node:hover {
     background: color-mix(in srgb, var(--w-color-text-label) 7%, transparent);
 }
-/* The row a page is showing, or was asked to open at. */
+/* The row a page is showing, or was asked to open at: a tint and a bold name, no bar. */
 .gr-tree-node--active {
     background: color-mix(in srgb, var(--w-color-secondary) 18%, transparent);
-    box-shadow: inset 3px 0 0 var(--w-color-secondary);
 }
 .gr-tree-node--active .gr-tree-node__name { font-weight: 600; }
 /* Switched off: still in the tree, read as set aside. */
