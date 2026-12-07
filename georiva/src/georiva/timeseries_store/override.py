@@ -93,14 +93,13 @@ def _known_shape(collection, errors) -> tuple[tuple[int | None, int | None], int
 
 
 def _newest_asset_grid(collection) -> tuple[int | None, int | None]:
+    from georiva.core import values
     from georiva.core.models import Asset
 
     if not collection.pk:
         return (None, None)
     asset = (
-        Asset.objects.filter(
-            variable__collection=collection, format=Asset.Format.COG, width__isnull=False, height__isnull=False
-        )
+        values.cogs(Asset.objects.filter(variable__collection=collection, width__isnull=False, height__isnull=False))
         .order_by("-item__time")
         .values_list("height", "width")
         .first()

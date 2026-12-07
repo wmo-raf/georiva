@@ -140,16 +140,11 @@ def kept_variables(collection) -> set[str]:
 
 def _local_cogs(collection, *, kept_only: bool = True, **filters):
     from georiva.core.models import Asset
-    from georiva.core.storage.asset_location import local_q
 
     if kept_only:
         filters["variable__in_timeseries_store"] = True
-    return Asset.objects.filter(
-        local_q(),
-        variable__collection=collection,
-        item__collection=collection,
-        format=Asset.Format.COG,
-        **filters,
+    return values.local_cogs(
+        Asset.objects.filter(variable__collection=collection, item__collection=collection, **filters)
     )
 
 

@@ -181,7 +181,9 @@ def _pending_for(using: str) -> _PendingRemovals:
 
 def on_asset_deleted(sender, instance, using, **kwargs) -> None:
     """Note the Variable of a local COG deleted, for :func:`update_after_removal` once the delete commits."""
-    if instance.format != instance.Format.COG or instance.location.is_remote or not instance.variable_id:
+    from georiva.core import values
+
+    if not instance.variable_id or not values.is_local_cog(instance):
         return
     pending = _pending_for(using)
     first = not pending.variable_ids

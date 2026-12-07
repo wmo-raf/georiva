@@ -13,7 +13,7 @@ from affine import Affine
 from django.db.models import Q, QuerySet
 
 from georiva.core.storage import BucketType, storage
-from georiva.core.storage.asset_location import AssetLocation, store_q
+from georiva.core.storage.asset_location import AssetLocation, local_q, store_q
 from georiva.core.storage.manager import RASTER_OPEN_OPTIONS
 from georiva.geoprocessing.window import cells_under
 
@@ -328,6 +328,24 @@ def readable(assets: QuerySet) -> QuerySet:
     from georiva.core.models import Asset  # late: the models import the storage seam
 
     return assets.filter(Q(format=Asset.Format.COG) | store_q())
+
+
+def cogs(assets: QuerySet) -> QuerySet:
+    """The assets of ``assets`` read as raster files: COGs, local or Remote —
+    the readable ones that are no Store asset."""
+    return readable(assets).exclude(store_q())
+
+
+def local_cogs(assets: QuerySet) -> QuerySet:
+    """The COGs of ``assets`` held in our assets bucket: what a Timeseries store copies (ADR 0058)."""
+    return cogs(assets).filter(local_q())
+
+
+def is_local_cog(asset) -> bool:
+    """Whether ``asset`` (a row) is one :func:`local_cogs` would answer."""
+    from georiva.core.models import Asset  # late: the models import the storage seam
+
+    return asset.format == Asset.Format.COG and not asset.location.is_remote
 
 
 # ---- reading one open raster ------------------------------------------------------

@@ -330,9 +330,10 @@ class TimeseriesService:
 
     @staticmethod
     def _assets(variable, time_start, time_end, reference_time=None):
+        from georiva.core import values
         from georiva.core.models import Asset
 
-        assets = Asset.objects.filter(variable=variable, format=Asset.Format.COG)
+        assets = values.cogs(Asset.objects.filter(variable=variable))
         if reference_time is not None:
             assets = assets.filter(item__reference_time=reference_time)
         if time_start is not None:
