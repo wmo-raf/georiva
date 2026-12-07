@@ -663,9 +663,8 @@ _Avoid_: time parsing, date detection
 **Catalogs index**:
 The admin page listing an organisation's Catalogs, Collections and Variables as one tree, three levels deep, rendered
 whole with a filter box over it. It changes nothing itself: a Catalog row opens and closes and holds the Catalog's
-Settings and Delete, a Collection's name opens its Collection page, a Variable's name opens its Settings. Catalogs
-start open and Collections closed, nothing is remembered between visits, and the address can name the row to open
-at. It is the same tree as the Data access page's — one shared look and behaviour — without the ticking, the bulk
+Settings and Delete, a Collection's name opens its Collection page, a Variable's name opens its Settings. Every
+branch starts closed, nothing is remembered between visits, and the address can name the row to open at. It is the same tree as the Data access page's — one shared look and behaviour — without the ticking, the bulk
 actions and the detail pane, which are Data access's own; download access is not shown on it (ADR 0059 §2).
 _Avoid_: catalog accordion, catalog list, catalog listing
 

@@ -221,14 +221,14 @@ class TheWholeTreeTests(_Index):
         self.assertFalse(response.context.get("search_form"))
         self.assertNotContains(response, 'name="q"')
 
-    def test_catalogs_start_open_and_collections_closed(self):
+    def test_every_branch_starts_closed(self):
         models = self.catalog("Models")
         surface = self.collection(models, "Surface")
         self.variable(surface, "Rain")
 
         tree = self.tree()
 
-        self.assertTrue(tree.row(models).is_open)
+        self.assertTrue(tree.row(models).is_closed)
         self.assertTrue(tree.row(surface).is_closed)
 
     def test_the_number_of_queries_does_not_grow_with_the_tree(self):
@@ -328,7 +328,7 @@ class WhatARowSaysTests(_Index):
         row = self.tree().row(barren)
 
         self.assertEqual(row.children, [])
-        self.assertTrue(row.is_open)
+        self.assertTrue(row.is_closed)
         self.assertIn("This catalog has no collections yet", row.note)
         self.assertIn(NOT_ADDED_HERE, row.note)
         self.assertEqual(row.badges[-1], "0 collections")

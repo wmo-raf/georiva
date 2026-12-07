@@ -1,9 +1,9 @@
 {% load i18n wagtailadmin_tags %}
 {% comment %}
     The organisation's whole tree, rendered here in one request (core/views/catalog_tree.py).
-    Catalogs start open and Collections closed; the row the address named
-    (`?node=`) is marked `data-gr-tree-target` and core/js/tree.js brings it into
-    view. The markup is the shared tree's: see that script for its shape.
+    Every branch starts closed; the row the address named (`?node=`) is open,
+    with everything above it, is marked `data-gr-tree-target`, and core/js/tree.js
+    brings it into view. The markup is the shared tree's: see that script for its shape.
 {% endcomment %}
 <div class="nice-padding">
     {% if tree %}

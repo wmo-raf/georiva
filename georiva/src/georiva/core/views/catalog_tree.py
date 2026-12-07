@@ -165,7 +165,6 @@ def catalog_tree(request) -> list[Row]:
             settings_url=catalog_settings.settings_url(catalog) if may_change_catalog else None,
             delete_url=reverse("catalog:delete", args=[catalog.pk]) if may_delete_catalog else None,
             dimmed=not catalog.is_active,
-            is_open=True,
             children=children,
         )
 
@@ -175,12 +174,16 @@ def catalog_tree(request) -> list[Row]:
 
 
 def _open_at(tree: list[Row], ref: str) -> None:
-    """Mark the row ``ref`` names and open everything above it. A ref with no row in this tree marks nothing."""
+    """Mark the row ``ref`` names, and open it and everything above it; every other row stays closed.
+
+    A ref with no row in this tree marks nothing.
+    """
 
     def find(rows, above):
         for row in rows:
             if row.ref == ref:
                 row.is_target = True
+                row.is_open = True
                 for ancestor in above:
                     ancestor.is_open = True
                 return True

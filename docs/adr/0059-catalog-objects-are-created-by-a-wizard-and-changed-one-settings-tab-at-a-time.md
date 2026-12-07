@@ -49,7 +49,7 @@ holding tables of Collections). It changes nothing itself: every row leads out.
 - A **Variable** row's name opens its Settings for a user who may change collections, and is plain text otherwise.
   It shows the served unit and "inactive". It has no menu: a Variable is switched off, never deleted.
 
-The organisation's whole tree is rendered by the server in one request. Catalogs start open and Collections closed.
+The organisation's whole tree is rendered by the server in one request. Every branch starts closed; a row the address names is open, with everything above it.
 A filter box over the tree replaces pagination and the header search: it matches name and slug at all three levels,
 shows a match with the rows above it and keeps everything beneath a matching Catalog or Collection. What is switched
 off stays in the tree, dimmed. Download access is not shown: it is read and set on the Data access page (ADR 0057
