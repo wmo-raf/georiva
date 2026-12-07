@@ -4,18 +4,11 @@ from django.contrib import messages
 from django.db.models import Count
 from django.shortcuts import redirect, render
 from django.urls import reverse, reverse_lazy
-from django.utils.functional import cached_property
-from django.utils.timesince import timesince
 from django.utils.translation import gettext as _
-from django.utils.translation import gettext_lazy, ngettext
+from django.utils.translation import ngettext
 from wagtail.admin.forms import WagtailAdminModelForm
-from wagtail.admin.ui.tables import BooleanColumn, ButtonsColumnMixin, TitleColumn
-from wagtail.admin.views.generic import IndexView
-from wagtail.admin.widgets import Button, ButtonWithDropdown, HeaderButton
 
 from georiva.organisations.access import get_org_object_or_404, get_via_scoped_parent_or_404
-from georiva.organisations.scoping import OrgScopedViewMixin
-from georiva.sources.health import Health
 from georiva.sources.models import DataFeed
 from georiva.sources.registry import data_feed_viewset_registry
 from georiva.sources.utils import get_all_child_models, get_child_model_by_name
@@ -67,256 +60,6 @@ def _run_words(real_feed):
         "no_runs": _("No harvest runs yet for this feed."),
         "recover": _("Recover harvest run"),
     }
-
-
-class DataFeedButtonsColumn(ButtonsColumnMixin, TitleColumn):
-    def get_buttons(self, instance, parent_context):
-        buttons = []
-        more_buttons = []
-
-        if edit_url := instance.edit_url:
-            more_buttons.append(
-                Button(
-                    _("Edit"),
-                    url=edit_url,
-                    icon_name="edit",
-                    attrs={"aria-label": _("Edit '%(title)s'") % {"title": str(instance)}},
-                    priority=10,
-                )
-            )
-
-        if delete_url := instance.delete_url:
-            more_buttons.append(
-                Button(
-                    _("Delete"),
-                    url=delete_url,
-                    icon_name="bin",
-                    attrs={"aria-label": _("Delete '%(title)s'") % {"title": str(instance)}},
-                    priority=30,
-                )
-            )
-
-        if more_buttons:
-            buttons.append(
-                ButtonWithDropdown(
-                    buttons=more_buttons,
-                    icon_name="dots-horizontal",
-                    attrs={
-                        "aria-label": _("More options for '%(title)s'") % {"title": str(instance)},
-                    },
-                )
-            )
-
-        return buttons
-
-
-class DataFeedIndexView(OrgScopedViewMixin, IndexView):
-    """Data Feed listing, built on Wagtail's generic IndexView so server-side
-    pagination and the admin header search (with its AJAX results swap) work
-    out of the box.
-
-    Registered directly at the "data_feed_list" URL name rather than through a
-    ModelViewSet: that name is reversed by DataFeedSuccessUrlMixin,
-    DataFeed.delete_url, the admin menu and breadcrumbs in several templates,
-    and a viewset would rename it.
-
-    Ordering is health-first, which is the whole point of annotating health in
-    SQL — a failing feed sorts onto page 1 instead of hiding on page 3.
-    """
-
-    model = DataFeed
-    paginate_by = 20
-    page_title = gettext_lazy("Pull feeds")
-    header_icon = "file-import"
-    search_fields = ["name"]
-    index_url_name = "data_feed_list"
-    index_results_url_name = "data_feed_list_results"
-    template_name = "georivasources/data_feed_list.html"
-    results_template_name = "georivasources/data_feed_list_results.html"
-
-    def get_base_queryset(self):
-        # select_related: the identity line renders the catalog name.
-        # distinct=True: counting across two joins otherwise multiplies the rows.
-        return (
-            DataFeed.objects.with_health()
-            .select_related("catalog")
-            .annotate(
-                collection_count=Count("collection_links", distinct=True),
-                product_count=Count("derived_products", distinct=True),
-            )
-        )
-
-    def _build_row(self, feed):
-        """Everything one status row renders, resolved once per feed.
-
-        Built here rather than in the template so the template stays free of
-        logic, and so the per-row work is visible in one place when tuning
-        queries.
-        """
-        health = Health.from_rank(feed.health_rank)
-        feed_class = feed.get_real_instance_class() or DataFeed
-        source_label = str(feed_class._meta.verbose_name)
-        return {
-            "feed": feed,
-            "health": health,
-            "detail_url": reverse("data_feed_detail", kwargs={"pk": feed.pk}),
-            "runs_url": reverse("data_feed_fetch_runs", kwargs={"feed_pk": feed.pk}),
-            # A feed that fetches no files has none to ingest, and no page of them.
-            "ingestions_url": (
-                reverse("data_feed_ingestions", kwargs={"feed_pk": feed.pk}) if feed_class.fetches_files else None
-            ),
-            "chain_url": reverse("derived_product_chain", kwargs={"feed_pk": feed.pk}),
-            "edit_url": feed.edit_url,
-            "delete_url": feed.delete_url,
-            # Only surfaced where it is current: last_run_message survives a
-            # later success, so showing it unconditionally would report a fixed
-            # failure as an ongoing one.
-            "failure_reason": (
-                feed.last_run_message if health in (Health.FAILED, Health.PARTIAL) and feed.last_run_message else ""
-            ),
-            # Suppressed when it merely repeats the name: operators often name a
-            # feed after its plugin, and "CHIRPS Data Feed · CHIRPS Data Feed"
-            # is noise on a line meant to disambiguate similar feeds.
-            "source_label": ("" if source_label.casefold() == feed.name.casefold() else source_label),
-            "interval_label": _humanize_minutes(feed.interval_minutes),
-            # timesince returns "1 week, 5 days"; on a scan surface the leading
-            # unit is the whole signal and the rest is noise.
-            "last_run_label": (timesince(feed.last_run_at).split(",")[0] if feed.last_run_at else ""),
-        }
-
-    def _health_chips(self):
-        """Per-state counts for the filter chips.
-
-        Deliberately computed over the *unfiltered* queryset: once a filter is
-        applied the chips must still show the whole picture, otherwise the one
-        you clicked reads as the only state that exists. One GROUP BY.
-
-        "Unfiltered" means the health filter and the search box. It never meant
-        the organisation: these are the listing's own totals, so they count the
-        rows the listing lists — this organisation's.
-        """
-        # Deliberately NOT get_base_queryset(): its collection/product Count
-        # annotations join, and a feed with 3 products would then be counted
-        # three times by this GROUP BY. with_health() carries no joins. Scoping
-        # is therefore applied here directly rather than inherited from it.
-        counts = dict(
-            self.scope(DataFeed.objects.with_health())
-            .values_list("health_rank")
-            .annotate(n=Count("pk"))
-            .values_list("health_rank", "n")
-        )
-        return [
-            {
-                "state": state,
-                "count": counts.get(state.rank, 0),
-                "url": self._listing_url(health=state.rank),
-            }
-            for state in sorted(Health, key=lambda s: s.rank)
-            # Zero-count states are hidden to keep the bar short -- except the
-            # one currently selected, which must stay visible so you can see
-            # what you filtered to and click away from it.
-            if counts.get(state.rank, 0) or state.rank == self.active_health
-        ]
-
-    def _listing_url(self, health=None):
-        """A listing URL preserving search and sort, with pagination reset.
-
-        Built here rather than in the template so the params that must survive
-        (q, sort) and the one that must not (p) are stated once.
-        """
-        params = self.request.GET.copy()
-        params.pop(self.page_kwarg, None)
-        if health is None:
-            params.pop("health", None)
-        else:
-            params["health"] = health
-        encoded = params.urlencode()
-        return f"?{encoded}" if encoded else "?"
-
-    def get_context_data(self, **kwargs):
-        context = super().get_context_data(**kwargs)
-        context["feed_rows"] = [self._build_row(f) for f in context["object_list"]]
-        chips = self._health_chips()
-        context["health_chips"] = chips
-        # The All chip must show the whole picture; paginator.count is the
-        # filtered total and would collapse to the current selection.
-        context["total_count"] = sum(chip["count"] for chip in chips)
-        context["all_chip_url"] = self._listing_url(health=None)
-        context["active_health"] = self.active_health
-        context["active_sort"] = self.active_sort
-        context["sort_options"] = [
-            {"value": value, "label": label} for value, (label, _ordering) in self.SORT_OPTIONS.items()
-        ]
-        return context
-
-    #: Sort options offered by the selector, keyed by the ?sort= value.
-    #: Every ordering ends in "pk": names are not unique and last_run_at can tie,
-    #: and an unstable sort lets rows repeat or vanish across page boundaries
-    #: (Wagtail only appends -pk for querysets that are otherwise unordered).
-    SORT_OPTIONS = {
-        "health": (gettext_lazy("Health"), ("health_rank", "name", "pk")),
-        "name": (gettext_lazy("Name A–Z"), ("name", "pk")),
-        "last_run": (gettext_lazy("Last run"), ("-last_run_at", "pk")),
-    }
-    DEFAULT_SORT = "health"
-
-    @cached_property
-    def active_sort(self):
-        requested = self.request.GET.get("sort")
-        return requested if requested in self.SORT_OPTIONS else self.DEFAULT_SORT
-
-    @cached_property
-    def active_health(self):
-        """The requested health rank, or None. Unknown values are ignored
-        rather than 404ing -- a stale bookmark should show the board, not
-        an error."""
-        raw = self.request.GET.get("health")
-        try:
-            rank = int(raw)
-        except (TypeError, ValueError):
-            return None
-        return rank if rank in {state.rank for state in Health} else None
-
-    def filter_queryset(self, queryset):
-        queryset = super().filter_queryset(queryset)
-        if self.active_health is not None:
-            queryset = queryset.filter(health_rank=self.active_health)
-        return queryset
-
-    def order_queryset(self, queryset):
-        if self.ordering:
-            return super().order_queryset(queryset)
-        return queryset.order_by(*self.SORT_OPTIONS[self.active_sort][1])
-
-    @cached_property
-    def columns(self):
-        def get_url(instance):
-            return reverse("data_feed_detail", kwargs={"pk": instance.pk})
-
-        return [
-            DataFeedButtonsColumn("name", label=_("Pull feed"), get_url=get_url),
-            BooleanColumn("is_active", label=_("Active")),
-        ]
-
-    @cached_property
-    def header_buttons(self):
-        return [
-            HeaderButton(
-                label=_("Add pull feed"),
-                url=reverse("data_feed_add_select"),
-                icon_name="plus",
-            ),
-        ]
-
-    def get_breadcrumbs_items(self):
-        return [
-            {"url": reverse("wagtailadmin_home"), "label": _("Home")},
-            {"url": None, "label": _("Pull feeds")},
-        ]
-
-
-data_feed_list = DataFeedIndexView.as_view()
-data_feed_list_results = DataFeedIndexView.as_view(results_only=True)
 
 
 def data_feed_detail(request, pk):
@@ -391,7 +134,7 @@ def data_feed_detail(request, pk):
     context = {
         "breadcrumbs_items": [
             {"url": reverse_lazy("wagtailadmin_home"), "label": _("Home")},
-            {"url": reverse_lazy("data_feed_list"), "label": _("Pull feeds")},
+            {"url": reverse_lazy("feed_list"), "label": _("Feeds")},
             {"url": None, "label": feed.name},
         ],
         "feed": feed,
@@ -465,7 +208,7 @@ def feed_product_toggle(request, feed_pk, product_pk):
         confirm_ctx={
             "breadcrumbs_items": [
                 {"url": reverse_lazy("wagtailadmin_home"), "label": _("Home")},
-                {"url": reverse_lazy("data_feed_list"), "label": _("Pull feeds")},
+                {"url": reverse_lazy("feed_list"), "label": _("Feeds")},
                 {"url": detail_url, "label": product.data_feed.name},
                 {"url": None, "label": _("Disable")},
             ],
@@ -582,7 +325,7 @@ def feed_product_edit(request, feed_pk, product_pk):
         {
             "breadcrumbs_items": [
                 {"url": reverse_lazy("wagtailadmin_home"), "label": _("Home")},
-                {"url": reverse_lazy("data_feed_list"), "label": _("Pull feeds")},
+                {"url": reverse_lazy("feed_list"), "label": _("Feeds")},
                 {"url": reverse("data_feed_detail", kwargs={"pk": feed_pk}), "label": product.data_feed.name},
                 {"url": None, "label": product.display_label},
             ],
@@ -638,7 +381,7 @@ def feed_product_enable_new(request, feed_pk, definition_key):
         {
             "breadcrumbs_items": [
                 {"url": reverse_lazy("wagtailadmin_home"), "label": _("Home")},
-                {"url": reverse_lazy("data_feed_list"), "label": _("Pull feeds")},
+                {"url": reverse_lazy("feed_list"), "label": _("Feeds")},
                 {"url": reverse("data_feed_detail", kwargs={"pk": feed_pk}), "label": feed.name},
                 {"url": None, "label": _("Enable %s") % definition.label},
             ],
@@ -678,7 +421,7 @@ def feed_product_delete_orphan(request, feed_pk, product_pk):
         {
             "breadcrumbs_items": [
                 {"url": reverse_lazy("wagtailadmin_home"), "label": _("Home")},
-                {"url": reverse_lazy("data_feed_list"), "label": _("Pull feeds")},
+                {"url": reverse_lazy("feed_list"), "label": _("Feeds")},
                 {"url": reverse("data_feed_detail", kwargs={"pk": feed_pk}), "label": product.data_feed.name},
                 {"url": None, "label": _("Delete")},
             ],
@@ -738,7 +481,7 @@ def data_feed_edit(request, pk):
         {
             "breadcrumbs_items": [
                 {"url": reverse_lazy("wagtailadmin_home"), "label": _("Home")},
-                {"url": reverse_lazy("data_feed_list"), "label": _("Pull feeds")},
+                {"url": reverse_lazy("feed_list"), "label": _("Feeds")},
                 {"url": reverse("data_feed_detail", kwargs={"pk": pk}), "label": feed.name},
                 {"url": None, "label": _("Edit")},
             ],
@@ -758,7 +501,7 @@ def data_feed_delete(request, pk):
     victims plus any other feeds' derived products bound to the doomed
     collections, and only deletes on an explicit POST.
     """
-    from django.db.models import Count, Q
+    from django.db.models import Q
     from wagtail.admin.auth import permission_denied
     from wagtail.permissions import ModelPermissionPolicy
 
@@ -778,7 +521,7 @@ def data_feed_delete(request, pk):
         feed_name = feed.name
         feed.delete()  # cascades: Catalog → Collections → Variables → Items → Assets
         messages.success(request, _("Pull feed '%s' and all its data have been deleted.") % feed_name)
-        return redirect("data_feed_list")
+        return redirect("feed_list")
 
     collections = []
     external_products = []
@@ -799,7 +542,7 @@ def data_feed_delete(request, pk):
         {
             "breadcrumbs_items": [
                 {"url": reverse_lazy("wagtailadmin_home"), "label": _("Home")},
-                {"url": reverse_lazy("data_feed_list"), "label": _("Pull feeds")},
+                {"url": reverse_lazy("feed_list"), "label": _("Feeds")},
                 {"url": reverse("data_feed_detail", kwargs={"pk": pk}), "label": feed.name},
                 {"url": None, "label": _("Delete")},
             ],
@@ -880,7 +623,7 @@ def definition_collection_add(request, feed_pk, definition_key):
         {
             "breadcrumbs_items": [
                 {"url": reverse_lazy("wagtailadmin_home"), "label": _("Home")},
-                {"url": reverse_lazy("data_feed_list"), "label": _("Pull feeds")},
+                {"url": reverse_lazy("feed_list"), "label": _("Feeds")},
                 {"url": reverse("data_feed_detail", kwargs={"pk": feed_pk}), "label": feed.name},
                 {"url": None, "label": _("Add Collection")},
             ],
@@ -929,7 +672,7 @@ def definition_collection_edit(request, feed_pk, link_pk):
         {
             "breadcrumbs_items": [
                 {"url": reverse_lazy("wagtailadmin_home"), "label": _("Home")},
-                {"url": reverse_lazy("data_feed_list"), "label": _("Pull feeds")},
+                {"url": reverse_lazy("feed_list"), "label": _("Feeds")},
                 {"url": reverse("data_feed_detail", kwargs={"pk": feed_pk}), "label": feed.name},
                 {"url": None, "label": _("Edit Collection Config")},
             ],
@@ -966,7 +709,7 @@ def definition_collection_remove_confirm(request, feed_pk, link_pk):
         {
             "breadcrumbs_items": [
                 {"url": reverse_lazy("wagtailadmin_home"), "label": _("Home")},
-                {"url": reverse_lazy("data_feed_list"), "label": _("Pull feeds")},
+                {"url": reverse_lazy("feed_list"), "label": _("Feeds")},
                 {"url": reverse("data_feed_detail", kwargs={"pk": feed_pk}), "label": feed.name},
                 {"url": None, "label": _("Remove Collection")},
             ],
@@ -1034,7 +777,7 @@ def definition_collection_vars_edit(request, feed_pk, link_pk):
         {
             "breadcrumbs_items": [
                 {"url": reverse_lazy("wagtailadmin_home"), "label": _("Home")},
-                {"url": reverse_lazy("data_feed_list"), "label": _("Pull feeds")},
+                {"url": reverse_lazy("feed_list"), "label": _("Feeds")},
                 {"url": reverse("data_feed_detail", kwargs={"pk": feed_pk}), "label": feed.name},
                 {"url": None, "label": _("Manage Variables")},
             ],
@@ -1076,7 +819,7 @@ def data_feed_add_select(request):
     context = {
         "breadcrumbs_items": [
             {"url": reverse_lazy("wagtailadmin_home"), "label": _("Home")},
-            {"url": reverse_lazy("data_feed_list"), "label": _("Pull feeds")},
+            {"url": reverse_lazy("feed_list"), "label": _("Feeds")},
             {"url": None, "label": _("Add pull feed")},
         ],
         "header_title": _("Add pull feed"),
@@ -1109,7 +852,7 @@ def _get_model_or_redirect(request, model_name):
 def _wizard_breadcrumbs(model_name, verbose_name, current_label):
     return [
         {"url": reverse_lazy("wagtailadmin_home"), "label": _("Home")},
-        {"url": reverse_lazy("data_feed_list"), "label": _("Pull feeds")},
+        {"url": reverse_lazy("feed_list"), "label": _("Feeds")},
         {"url": reverse("setup_wizard_select"), "label": _("Setup Wizard")},
         {"url": reverse("wizard_step1_catalog", kwargs={"model_name": model_name}), "label": verbose_name},
         {"url": None, "label": current_label},
@@ -1275,7 +1018,7 @@ def setup_wizard_select(request):
     source_types = [{"model_name": cls.__name__, "verbose_name": cls._meta.verbose_name} for cls in capable]
     breadcrumbs = [
         {"url": reverse_lazy("wagtailadmin_home"), "label": _("Home")},
-        {"url": reverse_lazy("data_feed_list"), "label": _("Pull feeds")},
+        {"url": reverse_lazy("feed_list"), "label": _("Feeds")},
         {"url": None, "label": _("Setup Wizard")},
     ]
     return render(
@@ -1368,7 +1111,7 @@ def wizard_step1_catalog(request, model_name):
 
     breadcrumbs = [
         {"url": reverse_lazy("wagtailadmin_home"), "label": _("Home")},
-        {"url": reverse_lazy("data_feed_list"), "label": _("Pull feeds")},
+        {"url": reverse_lazy("feed_list"), "label": _("Feeds")},
         {"url": reverse("setup_wizard_select"), "label": _("Setup Wizard")},
         {"url": None, "label": verbose_name},
         {"url": None, "label": _("Step 1 of 3 — Catalog")},
@@ -1879,7 +1622,7 @@ def derived_product_runs(request, product_pk):
 def _product_breadcrumbs(product, *, leaf_url=None):
     return [
         {"url": reverse_lazy("wagtailadmin_home"), "label": _("Home")},
-        {"url": reverse_lazy("data_feed_list"), "label": _("Pull feeds")},
+        {"url": reverse_lazy("feed_list"), "label": _("Feeds")},
         {"url": reverse("data_feed_detail", kwargs={"pk": product.data_feed_id}), "label": product.data_feed.name},
         {"url": leaf_url, "label": product.display_label},
     ]
@@ -1963,7 +1706,7 @@ def data_feed_fetch_runs(request, feed_pk):
     context = {
         "breadcrumbs_items": [
             {"url": reverse_lazy("wagtailadmin_home"), "label": _("Home")},
-            {"url": reverse_lazy("data_feed_list"), "label": _("Pull feeds")},
+            {"url": reverse_lazy("feed_list"), "label": _("Feeds")},
             {"url": reverse("data_feed_detail", kwargs={"pk": feed.pk}), "label": feed.name},
             {"url": None, "label": run_words["activity"]},
         ],
@@ -2061,7 +1804,7 @@ def data_feed_ingestions(request, feed_pk):
     context = {
         "breadcrumbs_items": [
             {"url": reverse_lazy("wagtailadmin_home"), "label": _("Home")},
-            {"url": reverse_lazy("data_feed_list"), "label": _("Pull feeds")},
+            {"url": reverse_lazy("feed_list"), "label": _("Feeds")},
             {"url": reverse("data_feed_detail", kwargs={"pk": feed.pk}), "label": feed.name},
             {"url": None, "label": _("Ingestion Activity")},
         ],
@@ -2167,7 +1910,7 @@ def data_feed_fetch_run_detail(request, feed_pk, run_pk):
 def _fetch_run_breadcrumbs(feed, run_words, *, leaf_url=None):
     return [
         {"url": reverse_lazy("wagtailadmin_home"), "label": _("Home")},
-        {"url": reverse_lazy("data_feed_list"), "label": _("Pull feeds")},
+        {"url": reverse_lazy("feed_list"), "label": _("Feeds")},
         {"url": reverse("data_feed_detail", kwargs={"pk": feed.pk}), "label": feed.name},
         {"url": reverse("data_feed_fetch_runs", kwargs={"feed_pk": feed.pk}), "label": run_words["activity"]},
         {"url": leaf_url, "label": _("Run")},
@@ -2272,7 +2015,7 @@ def data_feed_fetch_run_recover(request, feed_pk, run_pk):
     context = {
         "breadcrumbs_items": [
             {"url": reverse_lazy("wagtailadmin_home"), "label": _("Home")},
-            {"url": reverse_lazy("data_feed_list"), "label": _("Pull feeds")},
+            {"url": reverse_lazy("feed_list"), "label": _("Feeds")},
             {"url": reverse("data_feed_detail", kwargs={"pk": feed.pk}), "label": feed.name},
             {"url": detail_url, "label": _("Run")},
             {"url": None, "label": _("Recover")},
@@ -2391,7 +2134,7 @@ def derived_product_chain(request, feed_pk):
     context = {
         "breadcrumbs_items": [
             {"url": reverse_lazy("wagtailadmin_home"), "label": _("Home")},
-            {"url": reverse_lazy("data_feed_list"), "label": _("Pull feeds")},
+            {"url": reverse_lazy("feed_list"), "label": _("Feeds")},
             {"url": reverse("data_feed_detail", kwargs={"pk": feed.pk}), "label": feed.name},
             {"url": None, "label": _("Chain")},
         ],
@@ -2418,7 +2161,7 @@ def item_lineage(request, item_pk):
     context = {
         "breadcrumbs_items": [
             {"url": reverse_lazy("wagtailadmin_home"), "label": _("Home")},
-            {"url": reverse_lazy("data_feed_list"), "label": _("Pull feeds")},
+            {"url": reverse_lazy("feed_list"), "label": _("Feeds")},
             {"url": None, "label": _("Lineage")},
         ],
         "header_title": _("Item lineage — %s") % item,

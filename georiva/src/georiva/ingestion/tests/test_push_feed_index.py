@@ -1,4 +1,4 @@
-"""The push-feed index: the pull index's status rows, with health resolved in Python."""
+"""Push feeds on the Feeds listing (#939), with health resolved in Python."""
 
 from datetime import timedelta
 
@@ -13,7 +13,7 @@ from georiva.organisations.testing import dial_org, make_organisation
 
 User = get_user_model()
 
-LIST_URL = "/admin/push-feeds/"
+LIST_URL = "/admin/feeds/"
 INTERVAL = timedelta(hours=6)
 
 
@@ -92,34 +92,34 @@ class PushFeedIndexTests(TestCase):
         feed = _feed("surface", name="Surface variables", interval=INTERVAL, organisation=self.org)
         _delivery(feed, "accepted", self.now - timedelta(hours=2), size=2048)
         response = self.client.get(LIST_URL)
-        self.assertContains(response, "gfeed-row--positive")
+        self.assertContains(response, "gfeed-chip--positive")
         self.assertContains(response, "Surface variables")
         self.assertContains(response, "expected every 6 hours")
         self.assertContains(response, "last delivery 2\xa0hours ago")
         self.assertContains(response, "1 file")
         self.assertContains(response, "2.0\xa0KB")
 
-    def test_an_overdue_feed_gets_the_warning_rail(self):
+    def test_an_overdue_feed_gets_the_warning_chip(self):
         _feed("late", interval=INTERVAL, since=self.now - timedelta(days=1), organisation=self.org)
-        self.assertContains(self.client.get(LIST_URL), "gfeed-row--warning")
+        self.assertContains(self.client.get(LIST_URL), "gfeed-chip--warning")
 
     def test_rejections_are_counted_on_the_row(self):
         feed = _feed(organisation=self.org)
         _delivery(feed, "rejected", self.now - timedelta(days=1))
         _delivery(feed, "rejected", self.now - timedelta(days=2))
         response = self.client.get(LIST_URL)
-        self.assertContains(response, "gfeed-row--critical")
+        self.assertContains(response, "gfeed-chip--critical")
         self.assertContains(response, "2 rejected in the last 7 days")
 
     def test_the_health_filter_narrows_rows_but_not_the_chips(self):
         ok = _feed("ok", name="Fine feed", organisation=self.org)
         _delivery(ok, "accepted", self.now)
         _feed("new", name="Empty feed", organisation=self.org)
-        response = self.client.get(f"{LIST_URL}?health={PushHealth.NEW.rank}")
+        response = self.client.get(f"{LIST_URL}?health=no-deliveries")
         self.assertContains(response, "Empty feed")
         self.assertNotContains(response, "Fine feed")
         self.assertContains(response, "No deliveries")
-        self.assertEqual(response.context["total_count"], 2)
+        self.assertEqual(response.context["all_health_count"], 2)
 
     def test_unfit_health_values_are_ignored(self):
         _feed(name="Any feed", organisation=self.org)
@@ -130,7 +130,7 @@ class PushFeedIndexTests(TestCase):
         _delivery(ok, "accepted", self.now)
         bad = _feed("bad", name="Zzz broken", organisation=self.org)
         _delivery(bad, "rejected", self.now)
-        names = [row["feed"].name for row in self.client.get(LIST_URL).context["feed_rows"]]
+        names = [row.name for row in self.client.get(LIST_URL).context["feed_rows"]]
         self.assertEqual(names, ["Zzz broken", "Aaa fine"])
 
     def test_search_matches_the_feed_name(self):
@@ -142,13 +142,13 @@ class PushFeedIndexTests(TestCase):
 
     def test_no_match_message_names_the_query(self):
         _feed(organisation=self.org)
-        self.assertContains(self.client.get(f"{LIST_URL}results/?q=zzz"), "No push feeds match")
+        self.assertContains(self.client.get(f"{LIST_URL}results/?q=zzz"), "No feeds match")
 
     def test_another_organisations_feeds_are_not_listed(self):
         _feed("theirs", name="Their feed", organisation=make_organisation("other"))
         response = self.client.get(LIST_URL)
         self.assertNotContains(response, "Their feed")
-        self.assertEqual(response.context["total_count"], 0)
+        self.assertEqual(response.context["all_health_count"], 0)
 
     def test_the_menu_carries_delete(self):
         feed = _feed(organisation=self.org)

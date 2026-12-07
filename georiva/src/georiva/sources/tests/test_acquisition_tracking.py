@@ -107,7 +107,7 @@ class FetchRunListViewTests(TestCase):
         response = self.client.get(self._url())
 
         self.assertContains(response, reverse("data_feed_detail", kwargs={"pk": self.feed.pk}))
-        self.assertContains(response, reverse("data_feed_list"))
+        self.assertContains(response, reverse("feed_list"))
 
     def test_each_run_row_links_to_its_detail_page(self):
         run = _run(self.feed)

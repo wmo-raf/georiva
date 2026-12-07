@@ -10,7 +10,7 @@ from .models import DataFeed
 
 class DataFeedSuccessUrlMixin:
     def get_success_url(self):
-        return reverse("data_feed_list")
+        return reverse("feed_list")
 
 
 class DataFeedDashboardUrlMixin:

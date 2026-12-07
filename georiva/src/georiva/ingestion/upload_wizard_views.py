@@ -54,7 +54,7 @@ def _wizard_chrome(step):
     return {
         "breadcrumbs_items": [
             {"url": reverse("wagtailadmin_home"), "label": _("Home")},
-            {"url": reverse("push_feed_list"), "label": _("Push feeds")},
+            {"url": reverse("feed_list"), "label": _("Feeds")},
             {"url": None, "label": _("New push feed — %s") % STEP_LABELS[step - 1]},
         ],
         "header_title": _("New Push Feed — %s") % STEP_LABELS[step - 1],
@@ -1026,7 +1026,7 @@ def upload_wizard_provision(request):
         request,
         _("Push feed '%s' created with %d variable(s).") % (feed.name, feed.variables().count()),
     )
-    return redirect("push_feed_list")
+    return redirect("feed_list")
 
 
 def _declared_fields(scanned: dict | None) -> dict:

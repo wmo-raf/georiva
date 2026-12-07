@@ -1,12 +1,7 @@
 """
-Admin HTTP-seam tests for the DataFeed listing.
-
-The listing was a plain function view rendering an unpaginated two-column
-table. It is now a Wagtail generic IndexView, which brings server-side
-pagination and the admin search box. The URL name is deliberately unchanged:
-DataFeedSuccessUrlMixin, DataFeed.delete_url, the admin menu and breadcrumbs
-across several templates all reverse "data_feed_list", so the swap must be
-invisible to them.
+Admin HTTP-seam tests for pull feeds on the Feeds listing (#939): server-side
+pagination, the admin search box, health-first ordering and organisation-scoped
+chips, with only pull feeds present.
 """
 
 from datetime import timedelta
@@ -17,14 +12,14 @@ from django.urls import reverse
 from django.utils import timezone
 
 from georiva.core.models import Catalog
+from georiva.core.views.feeds import FeedIndexView
 from georiva.organisations.testing import dial_org, make_organisation
 from georiva.sources.health import Health
 from georiva.sources.models import DataFeed
-from georiva.sources.views import DataFeedIndexView
 
 User = get_user_model()
 
-PAGE_SIZE = DataFeedIndexView.paginate_by
+PAGE_SIZE = FeedIndexView.paginate_by
 
 
 def _ago(**kwargs):
@@ -66,7 +61,7 @@ class DataFeedIndexBase(TestCase):
         self.user = User.objects.create_superuser("op", "op@test.com", "pw")
         dial_org(self.client)
         self.client.force_login(self.user)
-        self.url = reverse("data_feed_list")
+        self.url = reverse("feed_list")
 
 
 class ListingRenderTests(DataFeedIndexBase):
@@ -84,18 +79,18 @@ class ListingRenderTests(DataFeedIndexBase):
         _make_feed("CHIRPS Daily")
         response = self.client.get(self.url)
         used = [t.name for t in response.templates]
-        self.assertIn("georivasources/data_feed_list.html", used)
-        self.assertIn("georivasources/data_feed_list_results.html", used)
+        self.assertIn("core/feeds/feed_list.html", used)
+        self.assertIn("core/feeds/feed_list_results.html", used)
 
     def test_results_endpoint_renders_rows_without_page_chrome(self):
         """The search box swaps this fragment in; it must not re-render the shell."""
         _make_feed("CHIRPS Daily")
-        response = self.client.get(reverse("data_feed_list_results"))
+        response = self.client.get(reverse("feed_list_results"))
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "CHIRPS Daily")
         used = [t.name for t in response.templates]
-        self.assertIn("georivasources/data_feed_list_results.html", used)
-        self.assertNotIn("georivasources/data_feed_list.html", used)
+        self.assertIn("core/feeds/feed_list_results.html", used)
+        self.assertNotIn("core/feeds/feed_list.html", used)
 
 
 class PaginationTests(DataFeedIndexBase):
@@ -140,7 +135,7 @@ class SearchTests(DataFeedIndexBase):
 
 class HealthOrderingTests(DataFeedIndexBase):
     def test_unhealthy_feeds_come_first_regardless_of_name(self):
-        """The reason health is computed in SQL -- a broken feed must not sort onto page 2."""
+        """A broken feed must not sort onto page 2."""
         _make_feed("Aaa Healthy", last_run_status="success", last_run_at=_ago(minutes=5))
         _make_feed("Zzz Failed", last_run_status="failed", last_run_at=_ago(minutes=5))
 
@@ -167,19 +162,19 @@ class HealthOrderingTests(DataFeedIndexBase):
         # Touch a row between the two page fetches. An UPDATE writes a new tuple
         # at the end of the heap, changing scan order -- which is precisely when
         # an ORDER BY with no unique tiebreak reshuffles equal keys.
-        DataFeed.objects.filter(pk=page1[0].pk).update(total_runs=99)
+        DataFeed.objects.filter(pk=page1[0].feed.pk).update(total_runs=99)
 
         page2 = list(self.client.get(self.url, {"p": 2}).context["object_list"])
 
-        seen = [f.pk for f in page1] + [f.pk for f in page2]
+        seen = [f.feed.pk for f in page1] + [f.feed.pk for f in page2]
         self.assertEqual(len(seen), PAGE_SIZE + 5)
         self.assertEqual(len(set(seen)), PAGE_SIZE + 5, "a feed appeared on both pages")
 
-    def test_health_rank_is_available_for_rendering(self):
+    def test_health_is_available_for_rendering(self):
         _make_feed("Broken", last_run_status="failed", last_run_at=_ago(minutes=5))
         response = self.client.get(self.url)
-        feed = response.context["object_list"][0]
-        self.assertEqual(feed.health_rank, Health.FAILED.rank)
+        row = response.context["object_list"][0]
+        self.assertEqual(row.health, Health.FAILED)
 
 
 class HealthChipScopingTests(DataFeedIndexBase):
@@ -217,7 +212,7 @@ class HealthChipScopingTests(DataFeedIndexBase):
         )
 
         response = self.client.get(self.url)
-        self.assertEqual(response.context["total_count"], 1)
+        self.assertEqual(response.context["all_health_count"], 1)
 
     def test_a_neighbour_only_state_gets_no_chip_at_all(self):
         """Not just a wrong number: a state only another institution is in must
@@ -245,13 +240,13 @@ class HealthChipScopingTests(DataFeedIndexBase):
             last_run_at=_ago(minutes=5),
         )
 
-        response = self.client.get(self.url, {"health": Health.FAILED.rank})
+        response = self.client.get(self.url, {"health": "failed"})
         self.assertEqual(len(response.context["object_list"]), 1)
-        self.assertEqual(response.context["total_count"], 2)
+        self.assertEqual(response.context["all_health_count"], 2)
 
 
 class UrlIntegrityTests(DataFeedIndexBase):
-    """The swap must not orphan the redirects that reverse this URL name."""
+    """What leads to and from the listing still resolves."""
 
     def test_delete_url_still_points_at_the_cascade_page(self):
         feed = _make_feed("CHIRPS Daily")
@@ -262,9 +257,9 @@ class UrlIntegrityTests(DataFeedIndexBase):
 
         self.assertEqual(str(DataFeedSuccessUrlMixin().get_success_url()), self.url)
 
-    def test_add_feed_affordance_is_present(self):
+    def test_add_feed_leads_to_the_add_data_chooser(self):
         response = self.client.get(self.url)
-        self.assertContains(response, reverse("data_feed_add_select"))
+        self.assertContains(response, reverse("add_data"))
 
 
 class AddSelectTests(DataFeedIndexBase):

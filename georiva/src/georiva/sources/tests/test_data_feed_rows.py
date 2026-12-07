@@ -42,7 +42,7 @@ class RowRenderBase(TestCase):
         self.user = User.objects.create_superuser("op", "op@test.com", "pw")
         dial_org(self.client)
         self.client.force_login(self.user)
-        self.url = reverse("data_feed_list")
+        self.url = reverse("feed_list")
 
 
 class HealthChipTests(RowRenderBase):
@@ -56,7 +56,7 @@ class HealthChipTests(RowRenderBase):
         # chrome. The state itself is structure, so assert it in context.
         _make_feed(last_run_status="success", last_run_at=_ago(minutes=5), interval_minutes=360)
         response = self.client.get(self.url)
-        self.assertEqual(response.context["feed_rows"][0]["health"], Health.OK)
+        self.assertEqual(response.context["feed_rows"][0].health, Health.OK)
 
     def test_never_run_feed_shows_never_run(self):
         _make_feed(last_run_at=None)
@@ -124,24 +124,24 @@ class HealthFilterTests(RowRenderBase):
         self.assertEqual(len(response.context["object_list"]), 4)
 
     def test_filtering_narrows_to_one_state(self):
-        response = self.client.get(self.url, {"health": Health.FAILED.rank})
+        response = self.client.get(self.url, {"health": "failed"})
         names = sorted(f.name for f in response.context["object_list"])
         self.assertEqual(names, ["Broken One", "Broken Two"])
 
     def test_counts_are_computed_over_the_unfiltered_set(self):
         """Chips must keep showing the whole picture once a filter is applied."""
-        response = self.client.get(self.url, {"health": Health.FAILED.rank})
+        response = self.client.get(self.url, {"health": "failed"})
         counts = {c["state"]: c["count"] for c in response.context["health_chips"]}
         self.assertEqual(counts[Health.FAILED], 2)
         self.assertEqual(counts[Health.OK], 1)
         self.assertEqual(counts[Health.INACTIVE], 1)
 
     def test_active_filter_is_echoed_back(self):
-        response = self.client.get(self.url, {"health": Health.FAILED.rank})
-        self.assertEqual(response.context["active_health"], Health.FAILED.rank)
+        response = self.client.get(self.url, {"health": "failed"})
+        self.assertEqual(response.context["active_health"], "failed")
 
     def test_an_unknown_health_value_is_ignored(self):
-        response = self.client.get(self.url, {"health": "not-a-rank"})
+        response = self.client.get(self.url, {"health": "not-a-state"})
         self.assertEqual(len(response.context["object_list"]), 4)
 
     def test_chips_cover_every_state_present(self):
@@ -153,7 +153,7 @@ class HealthFilterTests(RowRenderBase):
         """Filtering must reset pagination -- Wagtail paginates on 'p'."""
         response = self.client.get(self.url, {"p": 1, "q": "Broken", "sort": "name"})
         urls = [c["url"] for c in response.context["health_chips"]]
-        urls.append(response.context["all_chip_url"])
+        urls.append(response.context["all_health_url"])
         self.assertTrue(urls)
         for url in urls:
             self.assertNotIn("p=", url)
@@ -161,7 +161,7 @@ class HealthFilterTests(RowRenderBase):
             self.assertIn("sort=name", url)
 
     def test_filter_survives_alongside_search(self):
-        response = self.client.get(self.url, {"health": Health.FAILED.rank, "q": "Two"})
+        response = self.client.get(self.url, {"health": "failed", "q": "Two"})
         names = [f.name for f in response.context["object_list"]]
         self.assertEqual(names, ["Broken Two"])
 
@@ -182,15 +182,15 @@ class SortSelectorTests(RowRenderBase):
         names = [f.name for f in response.context["object_list"]]
         self.assertEqual(names, ["Aaa Healthy", "Zzz Failed"])
 
-    def test_sorting_by_last_run_puts_most_recent_first(self):
-        response = self.client.get(self.url, {"sort": "last_run"})
+    def test_sorting_by_last_activity_puts_most_recent_first(self):
+        response = self.client.get(self.url, {"sort": "last_activity"})
         names = [f.name for f in response.context["object_list"]]
         self.assertEqual(names, ["Zzz Failed", "Aaa Healthy"])
 
     def test_sort_selector_offers_every_option(self):
         response = self.client.get(self.url)
         values = [o["value"] for o in response.context["sort_options"]]
-        self.assertEqual(values, ["health", "name", "last_run"])
+        self.assertEqual(values, ["health", "name", "last_activity"])
 
     def test_an_unknown_sort_falls_back_to_health(self):
         response = self.client.get(self.url, {"sort": "bogus"})
@@ -262,8 +262,8 @@ class ChipCountAccuracyTests(RowRenderBase):
         _make_feed("Broken", last_run_status="failed", last_run_at=_ago(minutes=5))
         _make_feed("Fine", last_run_status="success", last_run_at=_ago(minutes=5))
 
-        response = self.client.get(self.url, {"health": Health.FAILED.rank})
-        self.assertEqual(response.context["total_count"], 2)
+        response = self.client.get(self.url, {"health": "failed"})
+        self.assertEqual(response.context["all_health_count"], 2)
 
 
 class ControlsSurviveEmptyResultsTests(RowRenderBase):
@@ -276,24 +276,24 @@ class ControlsSurviveEmptyResultsTests(RowRenderBase):
         _make_feed("Fine", last_run_status="success", last_run_at=_ago(minutes=5))
 
     def test_chips_still_render_when_the_filter_matches_nothing(self):
-        response = self.client.get(self.url, {"health": Health.FAILED.rank, "q": "matches-nothing"})
+        response = self.client.get(self.url, {"health": "failed", "q": "matches-nothing"})
         self.assertEqual(len(response.context["object_list"]), 0)
         self.assertContains(response, "Failed")  # a chip label, not chrome
 
     def test_all_chip_is_reachable_when_the_filter_matches_nothing(self):
-        response = self.client.get(self.url, {"health": Health.FAILED.rank, "q": "matches-nothing"})
+        response = self.client.get(self.url, {"health": "failed", "q": "matches-nothing"})
         # The escape hatch: a URL with no health param must be offered.
-        self.assertNotIn("health=", response.context["all_chip_url"])
-        self.assertContains(response, response.context["all_chip_url"])
+        self.assertNotIn("health=", response.context["all_health_url"])
+        self.assertContains(response, response.context["all_health_url"])
 
     def test_sort_selector_still_renders_when_empty(self):
-        response = self.client.get(self.url, {"health": Health.FAILED.rank, "q": "matches-nothing"})
+        response = self.client.get(self.url, {"health": "failed", "q": "matches-nothing"})
         self.assertContains(response, 'name="sort"')
 
     def test_active_chip_is_shown_even_at_zero_count(self):
         """You must be able to see -- and leave -- the state you filtered to."""
         _make_feed("Idle", last_run_status="empty", last_run_at=_ago(minutes=5))
-        response = self.client.get(self.url, {"health": Health.PARTIAL.rank})
+        response = self.client.get(self.url, {"health": "partial"})
         states = [c["state"] for c in response.context["health_chips"]]
         self.assertIn(Health.PARTIAL, states)
 
@@ -301,7 +301,7 @@ class ControlsSurviveEmptyResultsTests(RowRenderBase):
 class EmptyStateTests(RowRenderBase):
     def test_no_feeds_at_all_says_so(self):
         response = self.client.get(self.url)
-        self.assertContains(response, "No pull feeds")
+        self.assertContains(response, "No feeds yet")
 
     def test_no_search_matches_names_the_query(self):
         _make_feed("CHIRPS Daily", last_run_status="success", last_run_at=_ago(minutes=5))

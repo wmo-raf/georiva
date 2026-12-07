@@ -8,7 +8,8 @@ from georiva.organisations.testing import dial_org, make_organisation
 
 User = get_user_model()
 
-LIST_URL = "/admin/push-feeds/"
+LIST_URL = "/admin/feeds/"
+FEED_URL = "/admin/push-feeds/{}/"
 DELETE_URL = "/admin/push-feeds/{}/delete/"
 
 
@@ -29,7 +30,7 @@ class PushFeedListTests(TestCase):
     def test_list_renders_empty_state(self):
         response = self.client.get(LIST_URL)
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "No push feeds yet.")
+        self.assertContains(response, "No feeds yet.")
 
     def test_list_shows_feed_name_and_catalog_and_links_to_its_page(self):
         feed = _make_feed(_make_catalog("weather-models"))
@@ -38,9 +39,9 @@ class PushFeedListTests(TestCase):
         self.assertContains(response, "weather-models")
         self.assertContains(response, f"/admin/push-feeds/{feed.pk}/")
 
-    def test_list_links_to_the_new_push_feed_wizard(self):
+    def test_list_links_to_the_add_data_chooser(self):
         response = self.client.get(LIST_URL)
-        self.assertContains(response, "/admin/push-feeds/wizard/step1/")
+        self.assertContains(response, "/admin/data/add/")
 
 
 class OverdueChipTests(TestCase):
@@ -59,11 +60,11 @@ class OverdueChipTests(TestCase):
 
     def test_overdue_shows_on_the_list_and_the_feed_page(self):
         self._overdue()
-        for url in (LIST_URL, f"{LIST_URL}{self.feed.pk}/"):
+        for url in (LIST_URL, FEED_URL.format(self.feed.pk)):
             self.assertContains(self.client.get(url), "Overdue")
 
     def test_a_feed_without_an_interval_shows_no_chip(self):
-        for url in (LIST_URL, f"{LIST_URL}{self.feed.pk}/"):
+        for url in (LIST_URL, FEED_URL.format(self.feed.pk)):
             self.assertNotContains(self.client.get(url), "Overdue")
 
 
