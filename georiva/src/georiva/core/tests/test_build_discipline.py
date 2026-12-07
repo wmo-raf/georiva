@@ -1,9 +1,8 @@
 """The discipline a derived artefact is rebuilt under (ADR 0027).
 
-``virtual_zarr`` debugged this machinery once already — the double-dispatch race
-of #398, and the recycled-claim window that claiming alone does not close — and
-a second builder was about to reimplement it from the same starting point. What
-is pinned here is the part that was expensive to learn:
+The first builder debugged this machinery once already — the double-dispatch
+race of #398, and the recycled-claim window that claiming alone does not close.
+What is pinned here is the part that was expensive to learn:
 
 - a build is claimed in the same conditional UPDATE that decides to dispatch it,
   so a record queued behind a backlog is not dispatched again by the next sweep;
@@ -12,10 +11,6 @@ is pinned here is the part that was expensive to learn:
   replacement;
 - an expired lock is the only crash recovery there is, and it has to cover the
   queued window as well as the build.
-
-The last class validates the base against ``VirtualZarrManifest`` by inspection
-— the shape was extracted from it and it is deliberately *not* migrated onto it
-(ADR 0027), so nothing but a test keeps the two from drifting apart.
 """
 
 import contextvars
@@ -46,7 +41,6 @@ from georiva.core.build_discipline.heartbeat import Heartbeat
 from georiva.core.build_discipline.tasks import ChainedBuildTask
 from georiva.events.context import current_context, new_context, use_context
 from georiva.events.tasks import context_to_headers
-from georiva.virtual_zarr.models import VirtualZarrManifest
 
 
 class Buildable(BuildDisciplinedModel):
@@ -1283,58 +1277,3 @@ class UnstartedBuildTests(BuildDisciplineTestCase):
         self.assertEqual(record.status, Buildable.Status.BUILDING)
         self.assertEqual(record.locked_by, "sweep-newer")
         self.assertFalse(BuildableLog.objects.exists())
-
-
-class ShapedForVirtualZarrTests(TestCase):
-    """The base was extracted from ``VirtualZarrManifest`` and deliberately does
-    not replace it (ADR 0027): migrating a live model onto a new base is a
-    separate decision with a migration attached, and the second grain has to
-    exist first. So the fit is validated by inspection — which is only worth
-    anything if something notices when the two drift.
-    """
-
-    def test_the_state_machine_is_the_manifests_six_states_plus_blocked(self):
-        """ADR 0054 added ``blocked`` to the base only; the manifest keeps its
-        own claim handling and has nothing that could block it."""
-        base = {choice.value for choice in BuildDisciplinedModel.Status}
-        manifest = {choice.value for choice in VirtualZarrManifest.Status}
-
-        self.assertLessEqual(manifest, base)
-        self.assertEqual(base - manifest, {"blocked"})
-
-    def test_the_same_three_states_are_buildable(self):
-        self.assertEqual(
-            [status.value for status in VirtualZarrManifest.BUILDABLE_STATUSES],
-            [status.value for status in BuildDisciplinedModel.BUILDABLE_STATUSES],
-        )
-
-    def test_the_lock_window_agrees(self):
-        self.assertEqual(VirtualZarrManifest.LOCK_TIMEOUT, BuildDisciplinedModel.LOCK_TIMEOUT)
-
-    def test_every_field_the_base_holds_exists_on_the_manifest(self):
-        base_fields = {f.name for f in BuildDisciplinedModel._meta.get_fields()}
-        manifest_fields = {f.name for f in VirtualZarrManifest._meta.get_fields()}
-
-        # ``watermark`` is the manifest's input fingerprint under an older name
-        # and a datetime type — the one field that would be renamed by a
-        # migration onto the base. The rest are ADR 0054's, which the manifest
-        # deliberately does not take: its blocked reason and its backoff.
-        self.assertEqual(
-            base_fields - manifest_fields,
-            {"input_fingerprint", "blocked_because", "attempts", "retry_after"},
-        )
-
-    def test_the_discipline_the_base_promises_is_callable_on_the_manifest(self):
-        for name in (
-            "claim_for_build",
-            "reset_stale_locks",
-            "refresh_build_lock",
-            "queue_rebuild",
-            "get_buildable",
-            "mark_ready",
-            "mark_failed",
-            "mark_stale",
-            "mark_no_data",
-        ):
-            with self.subTest(method=name):
-                self.assertTrue(callable(getattr(VirtualZarrManifest, name, None)))

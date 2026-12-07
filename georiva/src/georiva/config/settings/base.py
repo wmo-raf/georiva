@@ -71,7 +71,6 @@ INSTALLED_APPS = [
     "georiva.processing",
     "georiva.formats",
     "georiva.ingestion",
-    "georiva.virtual_zarr",
     "georiva.analysis.timeseries",
     "georiva.analysis.zonal_stats",
     "georiva.api",

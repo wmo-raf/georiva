@@ -10,9 +10,9 @@ Three kinds, and every core task declares one:
   four context values from task headers on entry; anything it enqueues is
   published with the same headers (see :func:`inject_headers`).
 
-Plus :class:`ReadSideTask` for artefact tasks (virtual Zarr manifests, zonal
-statistics): they inherit a context when one arrives and never require one, and
-write no Domain events — a traceability gap must not become a serving outage.
+Plus :class:`ReadSideTask` for artefact tasks (zonal statistics, freeing
+stored objects): they inherit a context when one arrives and never require one,
+and write no Domain events — a traceability gap must not become a serving outage.
 
 Every class resets the context when the task ends, however it ends, so one
 worker process never attributes a task's events to the previous task's

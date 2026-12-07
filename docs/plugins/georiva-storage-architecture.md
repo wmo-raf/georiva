@@ -55,7 +55,7 @@ GeoRiva uses five dedicated MinIO buckets. Each bucket has a specific role, acce
 | `georiva-sources` | Plugin-collected data | Automated source plugins | Private | Yes |
 | `georiva-archive` | Raw data preservation | Ingestion pipeline | Private | No |
 | `georiva-assets` | Processed datasets for serving | Ingestion pipeline | Public read | No |
-| `georiva-zarr` | Virtual-Zarr (kerchunk) manifests | `virtual_zarr` app | Private | No |
+| `georiva-zarr` | Timeseries stores (ADR 0058) | GeoRiva itself | Private | No |
 
 The bucket set is defined by `GEORIVA_BUCKETS` in `config/settings/base.py` and the `BucketType` enum in
 `core/storage/manager.py`. Only `georiva-incoming` and `georiva-sources` carry `s3:ObjectCreated:*` notifications.
@@ -136,8 +136,7 @@ This used to be a trio — a COG, an encoded RGBA PNG for WeatherLayers GL, and 
 
 > **Older prefixes still carry the old files.** Nothing sweeps them away, so prefixes written before ADR-0021/0024 may
 > still hold a `.json` sidecar (and a baked `.png`) beside each `.tif`, while newer prefixes hold only the `.tif`. This
-> is expected — do not "fix" it. The orphan-cleanup sweep deliberately never deletes `.json` objects, which also keeps
-> the virtual-Zarr manifests safe.
+> is expected — do not "fix" it. The orphan-cleanup sweep deliberately never deletes `.json` objects.
 
 ### Archive bucket
 
@@ -415,7 +414,7 @@ lightweight routine tasks:
 |---|---|---|
 | `georiva-ingestion` | `georiva-celery-ingestion-worker` | Fetch and extraction, and nothing else (`process_incoming_file`, `process_staging_file`, `run_data_feed_loader`, `retry_fetched_file`) |
 | `georiva-processing` | `georiva-celery-processing-worker` | Derived work something waits on: derivation units, publishes |
-| `georiva-bookkeeping` | `georiva-celery-bookkeeping-worker` | Bookkeeping nothing waits on: zonal stats, virtual-Zarr builds |
+| `georiva-bookkeeping` | `georiva-celery-bookkeeping-worker` | Bookkeeping nothing waits on: zonal stats |
 | `georiva-default` | `georiva-celery-default-worker` | Lightweight tasks (`sweep_unprocessed`, `cleanup_archives`, `prune_ingestion_logs`, scheduling) |
 
 The ingestion worker runs a single pool process by default (extraction is memory-hungry), which makes its queue a
