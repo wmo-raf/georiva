@@ -80,7 +80,8 @@ class SettingsTab:
         )
 
     def get_form(self, request):
-        return self.get_form_class()(request.POST or None, instance=self.object)
+        # A post of nothing is still a post: a tab of tick boxes with none ticked sends no field at all.
+        return self.get_form_class()(request.POST if request.method == "POST" else None, instance=self.object)
 
     def save(self, request, form):
         """Write the tab's fields, and nothing else, with an admin log entry of the save."""
