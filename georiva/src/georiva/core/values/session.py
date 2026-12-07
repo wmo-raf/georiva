@@ -183,27 +183,26 @@ class Session:
 
         A :class:`TimeseriesStoreStep` among them is read from its Timeseries
         store (ADR 0058), each run's steps under the point in one read."""
-        assets = list(assets)
-        stored = [i for i, asset in enumerate(assets) if isinstance(asset, TimeseriesStoreStep)]
-        if not stored:
-            return self._each(assets, lambda asset: self.point(asset, lon, lat))
-        for asset in assets:
-            # Every conversion first: one that is refused is refused before any read.
-            self._conversion(asset)
-        answered: list[float] = [math.nan] * len(assets)
-        from_store = self._timeseries_stores.points([assets[i] for i in stored], lon, lat, convert=self._conversion)
-        for i, value in zip(stored, from_store, strict=True):
-            answered[i] = value
-        taken = set(stored)
-        rest = [i for i in range(len(assets)) if i not in taken]
-        direct = self._each([assets[i] for i in rest], lambda asset: self.point(asset, lon, lat))
-        for i, value in zip(rest, direct, strict=True):
-            answered[i] = value
-        return answered
+        return self._stitched(
+            assets,
+            lambda steps: self._timeseries_stores.points(steps, lon, lat, convert=self._conversion),
+            lambda asset: self.point(asset, lon, lat),
+        )
 
     def area_series(self, assets: Sequence, geometry: dict, aggregation: str) -> list[float]:
-        """:meth:`area` of each asset, in the order given. A read that fails raises."""
-        return self._each(assets, lambda asset: self.area(asset, geometry, aggregation))
+        """:meth:`area` of each asset, in the order given. A read that fails raises.
+
+        A :class:`TimeseriesStoreStep` among them is read from its Timeseries
+        store (ADR 0058): each run's steps over the polygon's cells in one read,
+        aggregated by the same cell rule."""
+        if aggregation not in AGGREGATIONS:
+            raise ValueError(f"Unsupported aggregation {aggregation!r}. Choose from: {sorted(AGGREGATIONS)}")
+
+        def from_store(steps):
+            with self._raster_env():
+                return self._timeseries_stores.areas(steps, geometry, aggregation, convert=self._conversion)
+
+        return self._stitched(assets, from_store, lambda asset: self.area(asset, geometry, aggregation))
 
     def series(self, asset, *, in_unit=_SESSION):
         """A multi-temporal file's values over its own time axis — a staged
@@ -226,6 +225,26 @@ class Session:
         return to.apply(array)
 
     # ---- helpers -------------------------------------------------------------
+
+    def _stitched(self, assets: Sequence, from_store, read) -> list[float]:
+        """One value per asset, in the order given: the :class:`TimeseriesStoreStep`
+        among them answered together by ``from_store(steps)``, every other asset
+        by ``read(asset)``."""
+        assets = list(assets)
+        stored = [i for i, asset in enumerate(assets) if isinstance(asset, TimeseriesStoreStep)]
+        if not stored:
+            return self._each(assets, read)
+        for asset in assets:
+            # Every conversion first: one that is refused is refused before any read.
+            self._conversion(asset)
+        answered: list[float] = [math.nan] * len(assets)
+        for i, value in zip(stored, from_store([assets[i] for i in stored]), strict=True):
+            answered[i] = value
+        taken = set(stored)
+        rest = [i for i in range(len(assets)) if i not in taken]
+        for i, value in zip(rest, self._each([assets[i] for i in rest], read), strict=True):
+            answered[i] = value
+        return answered
 
     def _each(self, assets: Sequence, read) -> list[float]:
         from concurrent.futures import ThreadPoolExecutor
@@ -424,8 +443,13 @@ def _area(src, geometry: dict, aggregation: str, to: Conversion) -> float:
     field = _read(src, _window(src, geometry_bounds(shape)), to=to)
     if field.data.size == 0:
         return math.nan
-    inside = _cells_inside(shape, field)
-    cells = field.data[inside]
+    return _aggregate(field.data, _cells_inside(shape, field), aggregation)
+
+
+def _aggregate(data: np.ndarray, inside: np.ndarray, aggregation: str) -> float:
+    """``aggregation`` over the cells of ``data`` that are ``inside`` and hold a
+    value; NaN where there are none."""
+    cells = data[inside]
     cells = cells[np.isfinite(cells)]
     if cells.size == 0:
         return math.nan
