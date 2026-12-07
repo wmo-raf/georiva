@@ -1388,13 +1388,6 @@ class PushFeed(models.Model):
                 retain_past_forecasts=retain_past_forecasts
             )
 
-    @property
-    def keeps_past_forecasts(self) -> bool:
-        """Whether its collections keep forecasts once their time has passed:
-        all of them, as the wizard and the edit form leave them. One with no
-        collection yet keeps them, the answer a new feed is offered."""
-        return not self.collections().filter(retain_past_forecasts=False).exists()
-
     def _restart_overdue_clock(self):
         """Stamp ``expected_since`` when the interval is set or changed, and clear it when removed."""
         if self.expected_interval is None:
