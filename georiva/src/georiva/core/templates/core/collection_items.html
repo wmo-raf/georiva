@@ -254,6 +254,10 @@
                 <td><code class="w-font-mono">{{ collection.catalog.slug }}/{{ collection.slug }}</code></td>
             </tr>
             <tr>
+                <th scope="row">{% trans "Slug" %}</th>
+                <td><code class="w-font-mono">{{ collection.slug }}</code></td>
+            </tr>
+            <tr>
                 <th scope="row">{% trans "Catalog" %}</th>
                 <td>{{ catalog.name }} {% status label=catalog.get_file_format_display %}</td>
             </tr>
@@ -267,12 +271,36 @@
                     {% endif %}
                 </td>
             </tr>
-            {% if collection.time_resolution %}
-                <tr>
-                    <th scope="row">{% trans "Resolution" %}</th>
-                    <td>{{ collection.get_time_resolution_display }}</td>
-                </tr>
-            {% endif %}
+            <tr>
+                <th scope="row">{% trans "Download access" %}</th>
+                <td>
+                    {% if download_access.is_restricted %}
+                        {% status label=download_access.setting.label %}
+                    {% else %}
+                        {% status label=download_access.setting.label classname="w-status--primary" %}
+                    {% endif %}
+                    {% if download_access_inherited_from %}
+                        <span class="ci-muted">{% blocktrans with name=download_access_inherited_from.name %}inherited from {{ name }}{% endblocktrans %}</span>
+                    {% endif %}
+                    {% if data_access_url %}
+                        <a href="{{ data_access_url }}">{% trans "Change on the Data access page" %}</a>
+                    {% endif %}
+                </td>
+            </tr>
+            <tr>
+                <th scope="row">{% trans "Time resolution" %}</th>
+                <td>
+                    {% if collection.time_resolution %}
+                        {{ collection.get_time_resolution_display }}
+                    {% else %}
+                        <span class="ci-muted">{% trans "Not set" %}</span>
+                    {% endif %}
+                </td>
+            </tr>
+            <tr>
+                <th scope="row">{% trans "Forecast" %}</th>
+                <td>{% if collection.is_forecast %}{% trans "Yes" %}{% else %}{% trans "No" %}{% endif %}</td>
+            </tr>
             {% if collection.time_start %}
                 <tr>
                     <th scope="row">{% trans "Time extent" %}</th>
@@ -289,23 +317,25 @@
                     <td>{{ collection.forecast_horizon_hours }}h</td>
                 </tr>
             {% endif %}
-            {% if collection.bounds %}
-                <tr>
-                    <th scope="row">{% trans "Bounds (W S E N)" %}</th>
-                    <td class="w-font-mono">
+            <tr>
+                <th scope="row">{% trans "Bounds (W S E N)" %}</th>
+                <td class="w-font-mono">
+                    {% if collection.bounds %}
                         [&nbsp;{{ collection.bounds.0|floatformat:3 }},
                         {{ collection.bounds.1|floatformat:3 }},
                         {{ collection.bounds.2|floatformat:3 }},
                         {{ collection.bounds.3|floatformat:3 }}&nbsp;]
-                    </td>
-                </tr>
-            {% endif %}
-            {% if collection.crs %}
-                <tr>
-                    <th scope="row">{% trans "CRS" %}</th>
-                    <td class="w-font-mono">{{ collection.crs }}</td>
-                </tr>
-            {% endif %}
+                    {% else %}
+                        <span class="ci-muted">{% trans "Not set" %}</span>
+                    {% endif %}
+                </td>
+            </tr>
+            <tr>
+                <th scope="row">{% trans "CRS" %}</th>
+                <td class="w-font-mono">
+                    {% if collection.crs %}{{ collection.crs }}{% else %}<span class="ci-muted">{% trans "Not set" %}</span>{% endif %}
+                </td>
+            </tr>
             {% if catalog.boundary %}
                 <tr>
                     <th scope="row">{% trans "Clip" %}</th>
