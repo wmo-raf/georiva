@@ -8,8 +8,10 @@ page and cannot be changed.
 from django import forms
 from django.urls import reverse
 from django.utils.translation import gettext_lazy as _
+from wagtail.admin.forms import WagtailAdminModelForm
 
 from georiva.core.models import Collection
+from georiva.core.models.collection import ADM_LEVEL_CHOICES
 from georiva.organisations.access import get_org_object_or_404
 
 from .settings_tabs import SettingsArea, SettingsTab
@@ -43,9 +45,61 @@ class PublishingTab(SettingsTab):
     }
 
 
+class ForecastRetentionTab(SettingsTab):
+    slug = "forecast-retention"
+    label = _("Forecast retention")
+    fields = ("forecast_horizon_hours", "retain_past_forecasts", "retain_latest_run_only")
+    intro = _("How far ahead this forecast reaches, and how much of its history is held.")
+    labels = {
+        "forecast_horizon_hours": _("Forecast horizon (hours)"),
+        "retain_past_forecasts": _("Keep past forecasts"),
+        "retain_latest_run_only": _("Keep the latest run only"),
+    }
+    help_texts = {
+        "forecast_horizon_hours": _(
+            "The longest lead time a run reaches, in hours: 240 for a ten-day forecast. "
+            "It is published with the collection's description."
+        ),
+        "retain_past_forecasts": _(
+            "Ticked, items stay once their valid time has passed. Unticked, a cleanup removes them."
+        ),
+        "retain_latest_run_only": _("Ticked, only the items of the most recent run are meant to be held."),
+    }
+
+    @classmethod
+    def applies_to(cls, collection):
+        return collection.is_forecast
+
+
+class _BoundaryLevelsForm(WagtailAdminModelForm):
+    """The levels as tick boxes; the model's own form field for an array is a line of comma-separated text."""
+
+    boundary_stats_levels = forms.TypedMultipleChoiceField(
+        choices=ADM_LEVEL_CHOICES,
+        coerce=int,
+        widget=forms.CheckboxSelectMultiple,
+        required=False,
+        label=_("Boundary levels"),
+        help_text=_(
+            "Level 1 is the largest division (a region), level 2 the next (a district), level 3 the one below "
+            "(a sub-district). Tick none to compute no area statistics for this collection."
+        ),
+    )
+
+
+class AreaStatisticsTab(SettingsTab):
+    slug = "area-statistics"
+    label = _("Area statistics")
+    fields = ("boundary_stats_levels",)
+    intro = _(
+        "As data arrives, its values are summarised over every area of the administrative boundary levels ticked here."
+    )
+    form_class = _BoundaryLevelsForm
+
+
 class CollectionSettings(SettingsArea):
     model = Collection
-    tabs = (DescribeTab, PublishingTab)
+    tabs = (DescribeTab, PublishingTab, ForecastRetentionTab, AreaStatisticsTab)
     url_prefix = "collection/<int:collection_pk>/settings/"
     url_name = "collection_settings"
     icon = "folder-open-inverse"
