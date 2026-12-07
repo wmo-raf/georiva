@@ -7,51 +7,72 @@ User = get_user_model()
 
 
 class DataMenuTests(TestCase):
-    """Acquisition surfaces live under the "Data" menu group; Catalogs sits
-    just above it as a top-level entry; derived products have no menu item at
-    all — they are reached from each feed's dashboard."""
+    """Every data surface lives under the "Data" menu group: Add Data, Catalogs,
+    then the feeds. Derived products have no menu item at all — they are
+    reached from each pull feed's dashboard."""
 
     def setUp(self):
         self.user = User.objects.create_superuser("admin", "a@a.com", "pw")
 
-    def _request(self):
+    def _request(self, user=None):
         from django.test import RequestFactory
 
         request = RequestFactory().get("/admin/")
-        request.user = self.user
+        request.user = user or self.user
         return request
 
-    def test_data_group_contains_the_acquisition_surfaces_in_order(self):
+    def _data_labels(self, request):
         from wagtail.admin.menu import admin_menu
 
-        request = self._request()
         items = admin_menu.menu_items_for_request(request)
         data_item = next((i for i in items if str(i.label) == "Data"), None)
         self.assertIsNotNone(data_item, "No top-level 'Data' menu group found")
-        sub_labels = [str(i.label) for i in data_item.menu.menu_items_for_request(request)]
+        # menu_items_for_request does not sort; the sidebar draws by `order`.
+        children = sorted(data_item.menu.menu_items_for_request(request), key=lambda i: i.order)
+        return [str(i.label) for i in children]
+
+    def _member_with(self, *codenames):
+        from django.contrib.auth.models import Permission
+
+        user = User.objects.create_user("member", "m@x.com", "pw")
+        user.user_permissions.add(*Permission.objects.filter(codename__in=codenames))
+        return user
+
+    def test_data_group_lists_add_data_catalogs_and_the_feeds_in_order(self):
         self.assertEqual(
-            sub_labels,
+            self._data_labels(self._request()),
             [
                 "Add Data",
+                "Catalogs",
                 "Pull feeds",
                 "Push feeds",
             ],
         )
 
-    def test_catalogs_is_a_top_level_item_sorted_above_the_data_group(self):
+    def test_catalogs_leads_to_the_catalogs_index(self):
+        from django.urls import reverse
         from wagtail.admin.menu import admin_menu
 
-        items = {str(i.label): i for i in admin_menu.menu_items_for_request(self._request())}
-        self.assertIn("Catalogs", items)
-        # menu_items_for_request does not sort; the rendered menu orders by
-        # `order`, so compare that.
-        self.assertLess(items["Catalogs"].order, items["Data"].order)
+        request = self._request()
+        data_item = next(i for i in admin_menu.menu_items_for_request(request) if str(i.label) == "Data")
+        catalogs = next(i for i in data_item.menu.menu_items_for_request(request) if str(i.label) == "Catalogs")
+        self.assertEqual(str(catalogs.url), reverse("catalog:index"))
 
-    def test_acquisition_surfaces_and_derived_products_are_not_top_level_items(self):
+    def test_a_member_who_may_view_catalogs_sees_catalogs(self):
+        user = self._member_with("access_admin", "view_catalog")
+        self.assertIn("Catalogs", self._data_labels(self._request(user)))
+
+    def test_a_member_with_no_catalog_permission_does_not_see_catalogs(self):
+        user = self._member_with("access_admin")
+        labels = self._data_labels(self._request(user))
+        self.assertNotIn("Catalogs", labels)
+        self.assertEqual(labels, ["Add Data", "Pull feeds", "Push feeds"])
+
+    def test_no_data_surface_is_a_top_level_item(self):
         from wagtail.admin.menu import admin_menu
 
         labels = [str(i.label) for i in admin_menu.menu_items_for_request(self._request())]
-        for old in ("Pull feeds", "Push feeds", "Derived Products"):
+        for old in ("Catalogs", "Pull feeds", "Push feeds", "Derived Products"):
             self.assertNotIn(old, labels)
 
 
