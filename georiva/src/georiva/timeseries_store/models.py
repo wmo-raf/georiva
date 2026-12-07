@@ -10,7 +10,9 @@ What a reader may take from the store is what this record says was committed:
 :attr:`committed_runs` at :attr:`committed_snapshot_id`. A run is in the
 record only once its commit has landed, and the reader opens the repository at
 that snapshot, so the two never disagree. A run reopened since (its revision
-has moved on, ADR 0026) is read directly until it is written again.
+has moved on, ADR 0026) is read directly until it is written again; so is a
+run or period whose assets have changed since it was written — revised, or
+removed by retention or deletion — until it is rewritten or dropped (#912).
 
 A Variable left out of the store (``Variable.in_timeseries_store`` off) has no
 array in it and is always read directly; only the Variables in
@@ -57,6 +59,15 @@ class TimeseriesStore(BuildDisciplinedModel):
         blank=True,
         editable=False,
         help_text="The runs committed in the store: each run's reference time (ISO 8601) → the revision written.",
+    )
+    committed_run_assets = models.JSONField(
+        default=dict,
+        blank=True,
+        editable=False,
+        help_text=(
+            "The fingerprint of the assets written for each committed run (how many, and when the newest "
+            "last changed), by reference time (ISO 8601). A run whose assets no longer match is rewritten."
+        ),
     )
     period = models.CharField(
         max_length=10,

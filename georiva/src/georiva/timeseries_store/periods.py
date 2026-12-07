@@ -13,11 +13,12 @@ Only assets of no run are written — the steps a Collection without runs has.
 The period and the chunk are chosen when the first period is written, from the
 Collection's time resolution and its grid, and kept on the store's record.
 
-The record keeps, for each committed period, a fingerprint of the assets
-written (:func:`fingerprint`): how many, and when the newest last changed. A
-step arriving in a period after it was committed is not in the store; a read
-asking for it finds the store cannot answer and reads the series directly
-(ADR 0058 §4). Rewriting such a period is a revision (ADR 0058 §8).
+The record keeps, for each committed period, a fingerprint of its assets
+(:func:`period_fingerprints`): how many, and when the newest last changed. A
+period whose assets change after it was committed — a step arriving late,
+replaced, or removed by retention or deletion — is revised: read directly
+until it is rewritten whole, or, when no asset is left, dropped (#912,
+ADR 0058 §8).
 """
 
 from __future__ import annotations
@@ -71,10 +72,45 @@ def period_assets(collection, start: datetime, period: str):
     return assets(collection).filter(item__time__gte=start, item__time__lt=period_end(start, period))
 
 
-def fingerprint(rows) -> str:
-    """What was written for a period: how many assets, and when the newest last changed."""
-    newest = max((row.modified for row in rows), default=None)
-    return f"{len(rows)}@{newest.isoformat() if newest else ''}"
+def period_fingerprints(collection, period: str, starts) -> dict[datetime, str]:
+    """The fingerprint of the local COGs of no run in each period starting at one
+    of ``starts`` (``writer.fingerprints``), by period start."""
+    from django.db.models.functions import Trunc
+
+    from .writer import fingerprints
+
+    starts = set(starts)
+    if not starts:
+        return {}
+    found = fingerprints(
+        collection,
+        Trunc("item__time", period, tzinfo=UTC),
+        item__reference_time__isnull=True,
+        item__time__gte=min(starts),
+        item__time__lt=period_end(max(starts), period),
+    )
+    return {start: value for start, value in found.items() if start in starts}
+
+
+def revised_periods(store) -> list[datetime]:
+    """The committed periods whose assets changed since they were written — a
+    step arriving late, replaced or removed (#912)."""
+    from .writer import NO_ASSETS
+
+    committed = store.committed_period_starts()
+    current = period_fingerprints(store.collection, store.period, committed)
+    return [start for start in committed if store.committed_periods[start.isoformat()] != current.get(start, NO_ASSETS)]
+
+
+def answerable_periods(store, starts) -> set[datetime]:
+    """Of the periods starting at ``starts``, those a reader may take from the
+    store: committed, over the assets they now have. A revised period is read
+    directly until it is rewritten or dropped (#912)."""
+    from .writer import NO_ASSETS
+
+    wanted = set(starts) & store.committed_period_starts()
+    current = period_fingerprints(store.collection, store.period, wanted)
+    return {start for start in wanted if store.committed_periods[start.isoformat()] == current.get(start, NO_ASSETS)}
 
 
 def ended_periods(store, now: datetime | None = None, *, period: str | None = None) -> list[datetime]:
@@ -96,9 +132,10 @@ def ended_periods(store, now: datetime | None = None, *, period: str | None = No
 
 
 def pending_periods(store, now: datetime | None = None) -> list[datetime]:
-    """The ended periods the store has not committed, oldest first."""
+    """The ended periods the store has not committed, and the committed ones revised since, oldest first."""
     committed = store.committed_period_starts()
-    return [start for start in ended_periods(store, now) if start not in committed]
+    new = {start for start in ended_periods(store, now) if start not in committed}
+    return sorted(new | set(revised_periods(store)))
 
 
 def choose_layout(store) -> bool:
@@ -170,14 +207,20 @@ def write_period(store, start: datetime, *, only: str | None = None) -> str | No
     With ``only`` (a Variable's slug), write that Variable alone and leave the
     others' cells as they are: a backfill (#911).
 
-    Returns the snapshot committed, or None when the period has no asset."""
+    A period with no asset left — retention or deletion removed them (#912) —
+    is dropped: its slots emptied in one commit, and its record forgotten.
+
+    Returns the snapshot committed, or None when nothing was."""
     import zarr
 
+    from .writer import NO_ASSETS
+
+    # Fingerprinted before the assets are read: one that changes meanwhile is rewritten again.
+    written_over = period_fingerprints(store.collection, store.period, [start]).get(start, NO_ASSETS)
     every = period_assets(store.collection, start, store.period).select_related("item", "variable")
     rows = list((every.filter(variable__slug=only) if only else every).order_by("variable__slug", "item__time"))
     if not rows:
-        _record(store, start, rows, snapshot_id=store.committed_snapshot_id)
-        return None
+        return None if only else _drop_period(store, start)
 
     session = repository(store.repo_path, create=True).writable_session("main")
     root = zarr.open_group(session.store, mode="a")
@@ -185,7 +228,7 @@ def write_period(store, start: datetime, *, only: str | None = None) -> str | No
 
     what = f"backfill {only} " if only else ""
     snapshot_id = session.commit(f"{what}{store.period} from {start.isoformat()}")
-    _record(store, start, list(every) if only else rows, snapshot_id=snapshot_id)
+    _record(store, start, written_over, snapshot_id=snapshot_id)
     logger.info("Timeseries store %s: wrote the %s from %s", store.repo_path, store.period, start)
     return snapshot_id
 
@@ -241,15 +284,47 @@ def _write_period_into(root, store, start: datetime, rows, every, *, period: str
                 root[name][span] = np.nan
 
 
-def _record(store, start: datetime, rows, *, snapshot_id: str) -> None:
-    committed = dict(store.committed_periods)
-    committed[start.isoformat()] = fingerprint(rows)
-    fields = {"committed_periods": committed, "committed_snapshot_id": snapshot_id or ""}
-    if rows:
-        fields["last_commit_at"] = timezone.now()
-    type(store).objects.filter(pk=store.pk).update(**fields)
-    for name, value in fields.items():
-        setattr(store, name, value)
+def _record(store, start: datetime, assets: str, *, snapshot_id: str) -> None:
+    """Record the period committed at ``snapshot_id`` over assets fingerprinting as ``assets``."""
+    from .writer import _update
+
+    _update(
+        store,
+        {
+            "committed_periods": {**store.committed_periods, start.isoformat(): assets},
+            "committed_snapshot_id": snapshot_id or "",
+            "last_commit_at": timezone.now(),
+        },
+    )
+
+
+def _drop_period(store, start: datetime) -> str | None:
+    """Empty the period's slots, if the store holds it, in one commit, and forget
+    it committed; the snapshot, or None when nothing was committed."""
+    import zarr
+
+    from .writer import _update
+
+    snapshot_id = None
+    if store.committed_snapshot_id:
+        session = repository(store.repo_path).writable_session("main")
+        root = zarr.open_group(session.store, mode="a")
+        held = [int(value) for value in root[PERIOD][:]] if PERIOD in root else []
+        if epoch_seconds(start) in held:
+            slots = int(store.chunk_shape[0])
+            index = held.index(epoch_seconds(start))
+            span = slice(index * slots, (index + 1) * slots)
+            root[TIME][span] = NO_TIME
+            for name in _variable_arrays(root):
+                root[name][span] = np.nan
+            snapshot_id = session.commit(f"drop {store.period} from {start.isoformat()}")
+            logger.info("Timeseries store %s: dropped the %s from %s", store.repo_path, store.period, start)
+    committed = {stamp: value for stamp, value in store.committed_periods.items() if stamp != start.isoformat()}
+    fields = {"committed_periods": committed}
+    if snapshot_id:
+        fields["committed_snapshot_id"] = snapshot_id
+    _update(store, fields)
+    return snapshot_id
 
 
 def _period_index(root, start: datetime, slots: int) -> int:

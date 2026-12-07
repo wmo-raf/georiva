@@ -11,12 +11,16 @@ once: reads go Direct (the service asks the route), no update writes, and the
 store is kept, unused, until an admin confirms deleting it
 (:meth:`.models.TimeseriesStore.discard`). A change of the Collection's chunk
 override (#915) marks its store stale too: the updates that follow rewrite it in
-the new chunk, one run or period per task (``writer.rewrite_step``). Connected
-in ``AppConfig.ready``.
+the new chunk, one run or period per task (``writer.rewrite_step``).
+
+Deleting local COG assets — retention, asset cleanup, an item deleted —
+dispatches, once the delete commits, the update of every store on Full Zarr
+that no longer holds its runs or periods as they now are (#912): it rewrites
+each from the COGs left, or drops it. Connected in ``AppConfig.ready``.
 """
 
-from django.db import transaction
-from django.db.models.signals import post_save, pre_save
+from django.db import connections, transaction
+from django.db.models.signals import post_delete, post_save, pre_save
 
 from georiva.core.build_discipline import hooks
 from georiva.core.models import Collection
@@ -143,3 +147,64 @@ def backfill(collection) -> None:
 pre_save.connect(remember_route, sender=Collection, dispatch_uid="georiva.timeseries_store.remember_route")
 post_save.connect(on_route_saved, sender=Collection, dispatch_uid="georiva.timeseries_store.on_route_saved")
 post_save.connect(on_override_saved, sender=Collection, dispatch_uid="georiva.timeseries_store.on_override_saved")
+
+
+_PENDING_ATTR = "_georiva_timeseries_store_pending_removals"
+
+
+class _PendingRemovals:
+    """The Variables one transaction has deleted local COGs of, flushed on its commit."""
+
+    def __init__(self, using: str):
+        self.using = using
+        self.variable_ids: set[int] = set()
+
+    def flush(self) -> None:
+        connection = connections[self.using]
+        if getattr(connection, _PENDING_ATTR, None) is self:
+            delattr(connection, _PENDING_ATTR)
+        update_after_removal(self.variable_ids)
+
+
+def _pending_for(using: str) -> _PendingRemovals:
+    """This transaction's buffer; one whose flush is no longer pending (a rollback) is replaced."""
+    connection = connections[using]
+    pending = getattr(connection, _PENDING_ATTR, None)
+    if pending is not None and any(func == pending.flush for _, func, _ in connection.run_on_commit):
+        return pending
+    pending = _PendingRemovals(using)
+    setattr(connection, _PENDING_ATTR, pending)
+    return pending
+
+
+def on_asset_deleted(sender, instance, using, **kwargs) -> None:
+    """Note the Variable of a local COG deleted, for :func:`update_after_removal` once the delete commits."""
+    if instance.format != instance.Format.COG or instance.location.is_remote or not instance.variable_id:
+        return
+    pending = _pending_for(using)
+    first = not pending.variable_ids
+    pending.variable_ids.add(instance.variable_id)
+    # Registered after the add: outside a transaction on_commit runs at once.
+    if first:
+        transaction.on_commit(pending.flush, using=using)
+
+
+def update_after_removal(variable_ids) -> None:
+    """Dispatch the update of each store on Full Zarr, of these Variables'
+    Collections, that no longer holds its runs or periods as they now are."""
+    from . import writer
+    from .tasks import dispatch_update
+
+    stores = TimeseriesStore.objects.filter(
+        collection__timeseries_route=Collection.TimeseriesRoute.FULL_ZARR,
+        collection__variables__id__in=list(variable_ids),
+    ).distinct()
+    for store in stores.select_related("collection__catalog"):
+        if store.blocked_reason() or not writer.needs_update(store):
+            continue
+        store.mark_stale()
+        with ensure_context(actor="system:timeseries_store", organisation_id=store.collection.catalog.organisation_id):
+            dispatch_update(store, claimed_by="assets-removed")
+
+
+post_delete.connect(on_asset_deleted, sender="georivacore.Asset", dispatch_uid="georiva.timeseries_store.on_asset")
