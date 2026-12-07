@@ -159,6 +159,40 @@ class ReadingSessionTests(AssetsBucketTestCase):
             means = s.area_series([self.local, self.remote], AREA, "mean")
         self.assertEqual(means, [float(EXPECTED[20:22, 30:32].mean())] * 2)
 
+    def test_a_series_sets_up_its_storage_credentials_once_however_many_assets_it_reads(self):
+        # Each credentials session costs a boto3 Session, Python-heavy and holding
+        # the GIL: one per open made a threaded series slower than a serial one (#900).
+        import boto3
+
+        built = []
+        real = boto3.Session
+
+        def counted(*args, **kwargs):
+            built.append(1)
+            return real(*args, **kwargs)
+
+        readdir = []
+        open_ = rasterio.open
+
+        def watched(*args, **kwargs):
+            readdir.append(rasterio.env.getenv().get("GDAL_DISABLE_READDIR_ON_OPEN") if rasterio.env.hasenv() else None)
+            return open_(*args, **kwargs)
+
+        assets = [self.local, self.remote] * 10
+        with (
+            mock.patch.dict(os.environ, {"AWS_ACCESS_KEY_ID": "minio", "AWS_SECRET_ACCESS_KEY": "minio-secret"}),
+            mock.patch.object(boto3, "Session", counted),
+            mock.patch.object(rasterio, "open", watched),
+            values.session() as s,
+        ):
+            self.assertEqual(s.point_series(assets, 10.5, -0.5), [830.0] * len(assets))
+            s.area_series(assets, AREA, "mean")
+
+        self.assertEqual(len(built), 1)
+        # Every open still lists no folder (5be93d8): a kept listing hid new objects.
+        self.assertGreaterEqual(len(readdir), 2 * len(assets))
+        self.assertEqual(set(readdir), {"EMPTY_DIR"})
+
     def test_the_same_bytes_read_the_same_locally_and_remotely(self):
         with values.session() as s:
             np.testing.assert_array_equal(s.field(self.local).data, s.field(self.remote).data)
