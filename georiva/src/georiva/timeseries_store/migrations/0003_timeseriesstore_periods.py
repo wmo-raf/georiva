@@ -3,7 +3,7 @@ from django.db import migrations, models
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("georivatimeseriesstore", "0001_initial"),
+        ("georivatimeseriesstore", "0002_timeseriesstore_held_variables"),
     ]
 
     operations = [

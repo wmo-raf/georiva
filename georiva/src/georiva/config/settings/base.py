@@ -556,6 +556,13 @@ GEORIVA_TIMESERIES_MAX_DIRECT_ASSETS = env.int("GEORIVA_TIMESERIES_MAX_DIRECT_AS
 # period is rewritten.
 GEORIVA_TIMESERIES_STORE_PERIOD_GRACE_HOURS = env.int("GEORIVA_TIMESERIES_STORE_PERIOD_GRACE_HOURS", default=48)
 
+# Days of history a Timeseries store keeps (ADR 0058, #913). A daily job expires
+# older snapshots and deletes the chunks only they referenced (a rewritten run's
+# old values). Long enough that no read or write in flight is still using one.
+GEORIVA_TIMESERIES_STORE_SNAPSHOT_RETENTION_DAYS = env.int(
+    "GEORIVA_TIMESERIES_STORE_SNAPSHOT_RETENTION_DAYS", default=7
+)
+
 CELERY_BROKER_URL = REDIS_URL
 CELERY_BROKER_CONNECTION_RETRY_ON_STARTUP = True
 CELERY_BEAT_SCHEDULER = "django_celery_beat.schedulers:DatabaseScheduler"

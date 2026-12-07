@@ -61,17 +61,10 @@ def blocked_reason(collection) -> str | None:
 
 
 def assets(collection):
-    """The local COG assets of no run, every Variable's: what a store by period holds."""
-    from georiva.core.models import Asset
-    from georiva.core.storage.asset_location import local_q
+    """The local COG assets of no run, every kept Variable's (#911): what a store by period holds."""
+    from .writer import _local_cogs
 
-    return Asset.objects.filter(
-        local_q(),
-        variable__collection=collection,
-        item__collection=collection,
-        item__reference_time__isnull=True,
-        format=Asset.Format.COG,
-    )
+    return _local_cogs(collection, item__reference_time__isnull=True)
 
 
 def period_assets(collection, start: datetime, period: str):
@@ -155,25 +148,26 @@ def notice_ended_periods(now: datetime | None = None) -> int:
     return marked
 
 
-def write_period(store, start: datetime) -> str | None:
+def write_period(store, start: datetime, *, only: str | None = None) -> str | None:
     """Write the period starting at ``start`` into the store in one commit, and record it committed.
+
+    With ``only`` (a Variable's slug), write that Variable alone and leave the
+    others' cells as they are: a backfill (#911).
 
     Returns the snapshot committed, or None when the period has no asset."""
     import zarr
 
     from .writer import _grid
 
-    rows = list(
-        period_assets(store.collection, start, store.period)
-        .select_related("item", "variable")
-        .order_by("variable__slug", "item__time")
-    )
+    every = period_assets(store.collection, start, store.period).select_related("item", "variable")
+    rows = list((every.filter(variable__slug=only) if only else every).order_by("variable__slug", "item__time"))
     if not rows:
         _record(store, start, rows, snapshot_id=store.committed_snapshot_id)
         return None
 
     slots, chunk = int(store.chunk_shape[0]), tuple(store.chunk_shape)
-    times = sorted({row.item.time for row in rows})
+    # The period's slots are its steps in time order, every Variable's together.
+    times = sorted({row.item.time for row in (every if only else rows)})
     if len(times) > slots:
         raise ValueError(
             f"The {store.period} from {start:%Y-%m-%d} holds {len(times)} steps; the store's period has {slots} "
@@ -210,14 +204,16 @@ def write_period(store, start: datetime) -> str | None:
                 block[slot[asset.item.time]] = field.data
             _array(root, variable.slug, chunk)[span] = block
 
-    # A Variable the period has no asset of holds nothing for it, not what an earlier write held.
-    written = {row.variable.slug for row in rows}
-    for name in _variable_arrays(root):
-        if name not in written:
-            root[name][span] = np.nan
+    if not only:
+        # A Variable the period has no asset of holds nothing for it, not what an earlier write held.
+        written = {row.variable.slug for row in rows}
+        for name in _variable_arrays(root):
+            if name not in written:
+                root[name][span] = np.nan
 
-    snapshot_id = session.commit(f"{store.period} from {start.isoformat()}")
-    _record(store, start, rows, snapshot_id=snapshot_id)
+    what = f"backfill {only} " if only else ""
+    snapshot_id = session.commit(f"{what}{store.period} from {start.isoformat()}")
+    _record(store, start, list(every) if only else rows, snapshot_id=snapshot_id)
     logger.info("Timeseries store %s: wrote the %s from %s", store.repo_path, store.period, start)
     return snapshot_id
 
@@ -273,14 +269,36 @@ def _array(root, name: str, chunk):
     return root[name]
 
 
+def backfill(store, slug: str) -> int:
+    """Write kept Variable ``slug`` into every period the store has committed, then
+    record it held (#911); commits made. Until then a reader reads it directly."""
+    from .writer import _update
+
+    commits = 0
+    for start in sorted(store.committed_period_starts()):
+        if period_assets(store.collection, start, store.period).filter(variable__slug=slug).exists():
+            write_period(store, start, only=slug)
+            commits += 1
+    _update(store, {"held_variables": sorted({*store.held_variables, slug})})
+    if commits:
+        logger.info("Timeseries store %s: backfilled %s over %d period(s)", store.repo_path, slug, commits)
+    return commits
+
+
 def bring_up_to_date(store, facts) -> int:
-    """Write every ended period the store has not committed; how many were written."""
+    """Drop every left-out Variable's array, backfill every kept Variable the store
+    does not hold, then write every ended period the store has not committed;
+    how many periods were written."""
+    from .writer import drop_left_out, kept_variables
+
+    facts.expect("periods")
     if not choose_layout(store):
-        facts.expect("periods")
         facts.phase("periods", total=0)
         return 0
+    drop_left_out(store)
+    for slug in sorted(kept_variables(store.collection) - set(store.held_variables)):
+        backfill(store, slug)
     starts = pending_periods(store)
-    facts.expect("periods")
     facts.phase("periods", total=len(starts))
     written = 0
     for start in starts:

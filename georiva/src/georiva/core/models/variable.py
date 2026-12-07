@@ -293,6 +293,17 @@ class Variable(TimeStampedModel, ClusterableModel, Orderable):
         ),
     )
 
+    # Timeseries store (ADR 0058): only read on a Collection on the Full Zarr route.
+    in_timeseries_store = models.BooleanField(
+        default=True,
+        verbose_name="Keep in timeseries store",
+        help_text=(
+            "On a collection whose timeseries route is Full Zarr, keep this variable's values in the "
+            "time-chunked copy, so its long series read fast. Turn it off for a variable nobody charts: "
+            "its series are then read directly from its files."
+        ),
+    )
+
     # Download access (ADR 0057 §1): empty inherits the collection's. A derived
     # variable takes it from where it sits, never from its inputs. Read through
     # ``georiva.downloads.access``, never directly.
@@ -321,6 +332,7 @@ class Variable(TimeStampedModel, ClusterableModel, Orderable):
         StylingSummaryPanel(heading="Styling"),
         FieldPanel("transform_type"),
         FieldPanel("sources"),
+        FieldPanel("in_timeseries_store"),
     ]
 
     class Meta:

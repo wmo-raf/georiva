@@ -56,6 +56,26 @@ class EndedPeriodsFromTheStoreTests(PeriodCollectionMixin, TestCase):
         self.assertEqual(stored, direct)
         self.assertEqual(sorted(self.opened), self.cogs(2026))
 
+    def test_an_area_series_over_ended_periods_is_read_from_the_store_and_equals_direct_read(self):
+        direct = self.values(self.area())
+
+        self.sweep(datetime(2026, 1, 10, tzinfo=UTC))
+        stored = self.values(self.area())
+
+        self.assertEqual(direct, [(time, value - 1.5) for time, value in EVERY_VALUE])
+        self.assertEqual(stored, direct)
+        self.assertEqual(sorted(self.opened), self.cogs(2026))
+
+    def test_a_variable_left_out_of_the_store_is_read_directly(self):
+        self.sweep(datetime(2026, 1, 10, tzinfo=UTC))
+        self.variable.in_timeseries_store = False
+        with self.captureOnCommitCallbacks(execute=True):
+            self.variable.save()
+        self.opened.clear()
+
+        self.assertEqual(self.values(self.point()), EVERY_VALUE)
+        self.assertEqual(len(self.opened), 4)
+
     def test_the_store_is_chunked_by_the_period_its_cadence_chose(self):
         self.sweep(datetime(2026, 1, 10, tzinfo=UTC))
 

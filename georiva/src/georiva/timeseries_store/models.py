@@ -11,6 +11,11 @@ What a reader may take from the store is what this record says was committed:
 record only once its commit has landed, and the reader opens the repository at
 that snapshot, so the two never disagree. A run reopened since (its revision
 has moved on, ADR 0026) is read directly until it is written again.
+
+A Variable left out of the store (``Variable.in_timeseries_store`` off) has no
+array in it and is always read directly; only the Variables in
+:attr:`held_variables` are read from the store, so one kept again is read
+directly until its backfill has committed every run (#911).
 """
 
 from __future__ import annotations
@@ -67,6 +72,16 @@ class TimeseriesStore(BuildDisciplinedModel):
         help_text=(
             "For a collection without runs: the periods committed in the store, each period's start (ISO 8601) "
             "→ the fingerprint of the assets written (how many, and when the newest last changed)."
+        ),
+    )
+    held_variables = models.JSONField(
+        default=list,
+        blank=True,
+        editable=False,
+        help_text=(
+            "The Variables (by slug) whose array holds every committed run; only these are read from the store. "
+            "A Variable kept again is added once its array is backfilled, and one left out is removed once its "
+            "array is dropped."
         ),
     )
     committed_snapshot_id = models.CharField(

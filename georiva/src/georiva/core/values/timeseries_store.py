@@ -28,7 +28,9 @@ What is read is named by :class:`TimeseriesStoreStep`: the store at the
 snapshot its record committed, an array, a run (or none) and a valid time. A
 session opens each store once, at that snapshot, and reads each run's or
 period's column of steps under a point once, however many of its steps were
-asked for.
+asked for; an area series reads each run's or period's steps over the
+polygon's cells once, and aggregates them by the cell rule a direct area read
+uses (cells whose centres fall inside).
 
 The repository is reached by :func:`repository` — the writer opens it there
 too — over the zarr bucket's own storage: a folder for a local bucket, MinIO
@@ -186,6 +188,18 @@ class _OpenSeriesStore:
             return np.asarray(self.group[array][times, row, col], dtype=np.float32)
         return np.asarray(self.group[array][index, :, row, col], dtype=np.float32)
 
+    def block(self, array: str, chunk: tuple, col0: int, row0: int, cols: int, rows: int) -> np.ndarray:
+        """Every step of one time chunk (a run, or a period) over a window of
+        cells, ``step × y × x``: the chunks under the window, each read once."""
+        if array not in self.group:
+            raise TimeseriesStoreUnreadable(f"The timeseries store holds no {array!r}.")
+        kind, index = chunk
+        cells = (slice(row0, row0 + rows), slice(col0, col0 + cols))
+        if kind == "period":
+            times = slice(index * self.slots, (index + 1) * self.slots)
+            return np.asarray(self.group[array][(times, *cells)], dtype=np.float32)
+        return np.asarray(self.group[array][(index, slice(None), *cells)], dtype=np.float32)
+
 
 class OpenTimeseriesStores:
     """The Timeseries stores one values session has opened, each once, at its snapshot."""
@@ -219,7 +233,49 @@ class OpenTimeseriesStores:
             if column is None:
                 answered.append(math.nan)
                 continue
-            if index >= column.shape[0]:
-                raise TimeseriesStoreUnreadable(f"The timeseries store holds no {step.time} in its chunk {chunk}.")
-            answered.append(float(column[index]))
+            answered.append(float(column[_held(step, chunk, index, column.shape[0])]))
         return answered
+
+    def areas(
+        self, steps: Sequence[TimeseriesStoreStep], geometry: dict, aggregation: str, convert: Callable
+    ) -> list[float]:
+        """``aggregation`` over the cells whose centres fall inside a WGS84 GeoJSON
+        ``geometry``, at each step, in the order given, converted by
+        ``convert(step)`` before aggregating — the cell rule of a direct area
+        read. Each run's (or period's) steps over the polygon's cells are read once; NaN where
+        no cell inside holds a value, or the polygon misses the grid."""
+        from rasterio.features import bounds as geometry_bounds
+
+        from georiva.geoprocessing.window import cells_under
+        from georiva.geoprocessing.zonal import reproject_geometry
+
+        from .session import Field, _aggregate, _cells_inside
+
+        runs: dict[tuple, tuple | None] = {}
+        answered = []
+        for step in steps:
+            store = self._store(step)
+            chunk, index = store.locate(step)
+            key = (step.repo_path, step.snapshot_id, step.array, chunk, step.variable_id)
+            if key not in runs:
+                shape = reproject_geometry(geometry, store.crs)
+                col0, row0, cols, rows = cells_under(store.transform, store.width, store.height, geometry_bounds(shape))
+                if cols == 0 or rows == 0:
+                    runs[key] = None
+                else:
+                    block = convert(step).array(store.block(step.array, chunk, col0, row0, cols, rows))
+                    window = Field(block[0], store.transform * Affine.translation(col0, row0), store.crs)
+                    runs[key] = (block, _cells_inside(shape, window))
+            if runs[key] is None:
+                answered.append(math.nan)
+                continue
+            block, inside = runs[key]
+            answered.append(_aggregate(block[_held(step, chunk, index, block.shape[0])], inside, aggregation))
+        return answered
+
+
+def _held(step: TimeseriesStoreStep, chunk: tuple, index: int, length: int) -> int:
+    """``index``, the step's position in its chunk, once it is known to lie within the ``length`` read."""
+    if index >= length:
+        raise TimeseriesStoreUnreadable(f"The timeseries store holds no {step.time} in its chunk {chunk}.")
+    return index
