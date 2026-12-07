@@ -314,7 +314,7 @@ class WhatARowSaysTests(_Index):
         self.assertEqual(tree.soup.find_all("input", attrs={"type": "checkbox"}), [])
 
     def test_download_access_is_not_shown(self):
-        # It is read and set on the Data access page (ADR 0057 §9).
+        # It is read and set on the Download access page (ADR 0057 §9).
         models = self.catalog("Models", download_access=DownloadAccess.RESTRICTED)
         surface = self.collection(models, "Surface", download_access=DownloadAccess.OPEN)
         self.variable(surface, "Rain", download_access=DownloadAccess.RESTRICTED)

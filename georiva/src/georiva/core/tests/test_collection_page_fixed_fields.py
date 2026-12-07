@@ -115,7 +115,7 @@ class DownloadAccessRowTests(TestCase):
         self.assertEqual(self.client.get(self.data_access_url).status_code, 200)
 
     def test_nobody_outside_the_organisation_opens_the_page_to_be_shown_the_link(self):
-        """The Data access page admits every member, and only a member reaches this page."""
+        """The Download access page admits every member, and only a member reaches this page."""
         stranger = User.objects.create_user("stranger", "s@x.com", "pw")
         stranger.user_permissions.add(Permission.objects.get(codename="access_admin"))
         self.client.force_login(stranger)

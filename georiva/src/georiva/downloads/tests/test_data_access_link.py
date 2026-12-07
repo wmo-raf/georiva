@@ -3,10 +3,10 @@
 The Catalog and Collection edit pages carried an Access tab that summarised a
 node's download access. Those pages are gone; the Collection page says the
 effective setting (``core/tests/test_collection_page_fixed_fields.py``) and
-links to the node on the Data access page, which is the only place the setting
+links to the node on the Download access page, which is the only place the setting
 is changed and where its grants and downloads are read
 (``test_data_access_page.py``, ``test_grants.py``, ``test_download_log.py``).
-What is held here is the link: that it opens the Data access page at the node.
+What is held here is the link: that it opens the Download access page at the node.
 """
 
 from django.urls import reverse

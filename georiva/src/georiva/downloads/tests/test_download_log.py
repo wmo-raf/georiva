@@ -1,4 +1,4 @@
-"""The Data access page's Download log tab, over HTTP (ADR 0057 §5, §9).
+"""The Download access page's Download log tab, over HTTP (ADR 0057 §5, §9).
 
 What an organisation's members observe of who took which files: only their own
 organisation's rows, narrowed by collection, user and date range, still readable

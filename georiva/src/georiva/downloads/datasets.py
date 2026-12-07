@@ -1,4 +1,4 @@
-"""The Datasets tree behind the Data access page (ADR 0057 §9).
+"""The Datasets tree behind the Download access page (ADR 0057 §9).
 
 One organisation's catalogs, collections and variables, loaded once per request
 and wired to each other in memory, so a setting can be *tried* on them before it
@@ -61,7 +61,7 @@ def choices_for(node) -> tuple[str, ...]:
 
 @dataclass(frozen=True)
 class GrantShown:
-    """A grant as the Data access page lists it: where it is set, and whether it was inherited here."""
+    """A grant as the Download access page lists it: where it is set, and whether it was inherited here."""
 
     grant: DownloadGrant
     inherited: bool = False

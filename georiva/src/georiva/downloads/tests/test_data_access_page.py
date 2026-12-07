@@ -1,4 +1,4 @@
-"""The Data access page's Datasets tab, over HTTP (ADR 0057 §9).
+"""The Download access page's Datasets tab, over HTTP (ADR 0057 §9).
 
 What an org admin, a member and another organisation's admin observe: the page,
 the tree's lazy children and search, a node's detail, and setting Download

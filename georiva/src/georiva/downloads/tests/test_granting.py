@@ -1,4 +1,4 @@
-"""Granting from the Data access page, over HTTP (ADR 0057 §2, §4, §9).
+"""Granting from the Download access page, over HTTP (ADR 0057 §2, §4, §9).
 
 What an org admin, a member and another organisation's admin observe when
 granting access, revoking it and looking after Data users. Whether a grant

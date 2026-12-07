@@ -8,7 +8,7 @@ from django.utils import timezone
 
 
 class DownloadLogQuerySet(models.QuerySet):
-    """The questions the Data access page asks of the log (ADR 0057 §9).
+    """The questions the Download access page asks of the log (ADR 0057 §9).
 
     Every filter reads the row's own slugs, never its asset, so a row still
     answers after the asset, item or variable it names is deleted.

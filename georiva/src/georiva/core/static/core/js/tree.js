@@ -1,6 +1,6 @@
 /**
  * The tree of Catalogs, Collections and Variables: the behaviour shared by the
- * Catalogs index and the Data access page (ADR 0059 §2). The look is in
+ * Catalogs index and the Download access page (ADR 0059 §2). The look is in
  * core/css/tree.css.
  *
  * It works on markup, wherever the markup came from:

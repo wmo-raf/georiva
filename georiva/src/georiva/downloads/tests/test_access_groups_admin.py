@@ -1,4 +1,4 @@
-"""Access groups on the Data access page, over HTTP (ADR 0057 §2, §9).
+"""Access groups on the Download access page, over HTTP (ADR 0057 §2, §9).
 
 What an org admin, a member and another organisation's admin observe on the
 Access groups tab, in the grant dialog and wherever grants are listed. Whether a

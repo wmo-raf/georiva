@@ -265,7 +265,7 @@ class CatalogAndCollectionAdminTests(TestCase):
                 self.assertIsNone(finder.get_edit_url(row))
 
     def test_no_settings_tab_offers_download_access(self):
-        # It is set on the Data access page and nowhere else (ADR 0057, ADR 0059).
+        # It is set on the Download access page and nowhere else (ADR 0057, ADR 0059).
         for area, row in (
             (catalog_settings, self.catalog),
             (collection_settings, self.collection),
