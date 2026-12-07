@@ -202,6 +202,8 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0.75rem;
     margin-bottom: 1rem;
 }
 
@@ -242,6 +244,51 @@
     color: var(--gr-text-1);
 }
 
+.gr-timeseries-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+}
+
+/* The run the chart shows (#904): a segmented toggle on forecast items. */
+.gr-ts-run {
+    display: inline-flex;
+    border: 1px solid var(--gr-light-border);
+    border-radius: var(--gr-radius);
+    overflow: hidden;
+}
+
+.gr-ts-run-btn {
+    background: var(--gr-light);
+    border: none;
+    color: var(--gr-text-2);
+    cursor: pointer;
+    font-size: 0.75rem;
+    padding: 0.3rem 0.65rem;
+    transition: background var(--gr-dur) var(--gr-ease),
+    color var(--gr-dur) var(--gr-ease);
+}
+
+.gr-ts-run-btn + .gr-ts-run-btn {
+    border-left: 1px solid var(--gr-light-border);
+}
+
+.gr-ts-run-btn:hover {
+    color: var(--gr-text-1);
+}
+
+.gr-ts-run-btn[aria-pressed="true"] {
+    background: var(--gr-accent-dim);
+    color: var(--gr-text-1);
+    font-weight: 600;
+}
+
+.gr-timeseries-run {
+    font-size: 0.75rem;
+    color: var(--gr-text-3);
+    margin: -0.5rem 0 0.75rem;
+}
+
 .gr-timeseries-chart {
     height: 300px;
     width: 100%;
@@ -266,6 +313,8 @@
     justify-content: center;
     gap: 0.5rem;
     height: 300px;
+    padding: 0 1.5rem;
+    text-align: center;
     color: var(--gr-text-3);
     font-size: 0.85rem;
 }

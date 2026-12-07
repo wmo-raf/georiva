@@ -1278,6 +1278,69 @@ class CollectionMetadataSectionTests(ForecastRunsFixture):
 
 
 @override_settings(GEORIVA_BASE_DOMAIN="georiva.test", ALLOWED_HOSTS=["*"])
+class ItemTimeseriesRunToggleTests(ForecastRunsFixture):
+    """A forecast item's timeseries panel charts the item's own run by default,
+    with a toggle to the latest complete run or newest-run-wins (#904). Each
+    choice carries the ``reference_time`` the point request sends; the toggling
+    itself is JavaScript, checked by hand on the page."""
+
+    def _page(self, pk):
+        response = self.client.get(f"{self.index.url}{self.catalog.slug}/{self.collection.slug}/items/{pk}/")
+        self.assertEqual(response.status_code, 200)
+        return response.content.decode()
+
+    def _choices(self, pk):
+        """The toggle's choices, in order: (label, reference_time sent, pressed)."""
+        body = self._page(pk)
+        buttons = re.findall(r"<button[^>]*\bdata-ts-run=[^>]*>.*?</button>", body, re.S)
+        return [
+            (
+                " ".join(re.sub(r"<[^>]+>", " ", b).split()),
+                re.search(r'data-ts-run="([^"]*)"', b).group(1),
+                re.search(r'aria-pressed="(true|false)"', b).group(1) == "true",
+            )
+            for b in buttons
+        ]
+
+    def test_a_forecast_item_charts_its_own_run_by_default(self):
+        self.assertEqual(
+            self._choices(self.items[self.R2][2]),
+            [
+                ("This run", "2026-03-01T06:00:00Z", True),
+                ("Latest complete", "latest", False),
+                ("Newest run wins", "", False),
+            ],
+        )
+
+    def test_an_item_without_a_run_has_no_toggle(self):
+        pk = self.items[self.R1][0]
+        Item.objects.filter(pk=pk).update(reference_time=None)
+        self.assertEqual(self._choices(pk), [])
+        self.assertNotIn('id="grTsRunToggle"', self._page(pk))
+
+    def test_each_choice_is_a_run_the_point_api_answers_for(self):
+        # No readable assets, so each answer is an empty series that names its run.
+        Asset.objects.filter(item__collection=self.collection).delete()
+        variable = f"{self.catalog.slug}/{self.collection.slug}/t2m"
+        answered = {}
+        for label, reference_time, _ in self._choices(self.items[self.R2][2]):
+            params = {"variable": variable, "lat": 0, "lon": 0}
+            if reference_time:
+                params["reference_time"] = reference_time
+            response = self.client.get(reverse("timeseries:point"), params)
+            self.assertEqual(response.status_code, 200, response.content)
+            answered[label] = response.json()["reference_time"]
+        self.assertEqual(
+            answered,
+            {
+                "This run": "2026-03-01T06:00:00Z",
+                "Latest complete": "2026-03-01T06:00:00Z",  # R3 is still arriving
+                "Newest run wins": None,
+            },
+        )
+
+
+@override_settings(GEORIVA_BASE_DOMAIN="georiva.test", ALLOWED_HOSTS=["*"])
 class ItemMetadataTableTests(ForecastRunsFixture):
     """The item's metadata as a table: its times as copyable values, its space,
     its id and when it was last written, and its STAC JSON last."""
