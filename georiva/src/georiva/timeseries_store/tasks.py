@@ -91,11 +91,13 @@ def dispatch_update(store, claimed_by: str = "dispatch") -> bool:
     queue="georiva-default",
 )
 def sweep_timeseries_stores() -> None:
-    """Notice the periods that have ended (#909), recover abandoned claims, then
-    dispatch every store needing an update."""
-    from . import periods
+    """Notice the periods that have ended (#909) and the runs revised or removed
+    since they were written (#912), recover abandoned claims, then dispatch every
+    store needing an update."""
+    from . import periods, writer
 
     periods.notice_ended_periods()
+    writer.notice_revised_runs()
     sweep_builds(TimeseriesStore, update_timeseries_store)
 
 

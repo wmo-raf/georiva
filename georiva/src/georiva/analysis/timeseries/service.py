@@ -265,13 +265,15 @@ class TimeseriesService:
         unwritten run and a Remote asset are read directly. Of a Collection
         without runs, whose store is written by calendar period (#909), a local
         asset of no run is read from the store when its period is committed;
-        the current period is read directly.
+        the current period is read directly. A run or period whose assets
+        changed since it was written — revised, or removed by retention or
+        deletion — is read directly until it is rewritten or dropped (#912).
         A Collection on Direct, or whose store has committed nothing, reads
         every row directly; so does a Variable left out of the store, or kept
         but not yet backfilled (#911).
         """
         from georiva.core import values
-        from georiva.ingestion.models import RunIngestion
+        from georiva.timeseries_store import periods, writer
         from georiva.timeseries_store.layout import period_start
         from georiva.timeseries_store.models import TimeseriesStore
 
@@ -284,17 +286,29 @@ class TimeseriesService:
             return assets
         if not variable.in_timeseries_store or variable.slug not in store.held_variables:
             return assets
-        committed = store.committed()
-        closed = RunIngestion.closed(collection).filter(reference_time__in=list(committed))
-        runs = {run.reference_time for run in closed if committed.get(run.reference_time) == run.revision}
-        periods = store.committed_period_starts() if store.period else set()
         local_ids = {asset.pk for asset in local}
+        candidates = [asset for asset in assets if asset.pk in local_ids]
+        runs = writer.answerable_runs(
+            store, {asset.item.reference_time for asset in candidates if asset.item.reference_time is not None}
+        )
+        held_periods = (
+            periods.answerable_periods(
+                store,
+                {
+                    period_start(asset.item.time, store.period)
+                    for asset in candidates
+                    if asset.item.reference_time is None
+                },
+            )
+            if store.period
+            else set()
+        )
 
         def stored(asset) -> bool:
             if asset.pk not in local_ids:
                 return False
             if asset.item.reference_time is None:
-                return bool(periods) and period_start(asset.item.time, store.period) in periods
+                return bool(held_periods) and period_start(asset.item.time, store.period) in held_periods
             return asset.item.reference_time in runs
 
         return [

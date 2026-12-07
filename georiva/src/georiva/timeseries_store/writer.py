@@ -19,6 +19,12 @@ written (#911). A build first drops the array of every Variable left out, in a
 commit of its own, then backfills each kept Variable the store does not hold —
 every committed run, one commit per run — and records it held only once the
 last has landed, then writes the pending runs.
+
+The record keeps, for each committed run, a fingerprint of its assets
+(:func:`fingerprints`). A run whose assets change after it was written — a
+step removed by retention, an item deleted — is pending again: rewritten from
+the COGs it still has, or, when none is left, dropped (its cells emptied) in a
+commit of its own; until then a reader reads it directly (#912).
 """
 
 from __future__ import annotations
@@ -49,16 +55,70 @@ logger = logging.getLogger(__name__)
 COORDINATES = (REFERENCE_TIME, STEP, PERIOD, TIME)
 
 
+#: The fingerprint of no asset at all.
+NO_ASSETS = "0@"
+
+
+def fingerprints(collection, group, **filters) -> dict:
+    """The fingerprint of ``collection``'s local COGs matching ``filters``, by
+    ``group`` (an expression): how many, and when the newest last changed.
+
+    Over every Variable's COGs, kept in the store or not, so keeping or leaving
+    one out changes no fingerprint. A group without assets is absent: its
+    fingerprint is :data:`NO_ASSETS`."""
+    from django.db.models import Count, Max
+
+    rows = (
+        _local_cogs(collection, kept_only=False, **filters)
+        .order_by()
+        .annotate(group=group)
+        .values("group")
+        .annotate(count=Count("pk"), newest=Max("modified"))
+    )
+    return {row["group"]: f"{row['count']}@{row['newest'].isoformat()}" for row in rows}
+
+
+def run_fingerprints(collection, reference_times) -> dict:
+    """The fingerprint of each of ``reference_times``' runs' local COGs, by reference time."""
+    from django.db.models import F
+
+    return fingerprints(collection, F("item__reference_time"), item__reference_time__in=list(reference_times))
+
+
+def _holds(store, run, committed: dict, current: dict) -> bool:
+    """Whether the store holds ``run`` as it now is: at its revision, over the assets it now has."""
+    reference_time = run.reference_time
+    return committed.get(reference_time) == run.revision and store.committed_run_assets.get(
+        reference_time.isoformat()
+    ) == current.get(reference_time, NO_ASSETS)
+
+
 def pending_runs(store) -> list:
-    """The collection's closed runs the store does not hold at their current revision, oldest first."""
+    """The collection's closed runs the store does not hold as they now are, oldest first:
+    not written, written at an earlier revision, or whose assets changed since —
+    revised, or removed by retention or deletion (#912)."""
     from georiva.ingestion.models import RunIngestion
 
     committed = store.committed()
-    return [
-        run
-        for run in RunIngestion.closed(store.collection).order_by("reference_time")
-        if committed.get(run.reference_time) != run.revision
-    ]
+    closed = list(RunIngestion.closed(store.collection).order_by("reference_time"))
+    current = run_fingerprints(store.collection, [run.reference_time for run in closed if run.reference_time in committed])
+    return [run for run in closed if not _holds(store, run, committed, current)]
+
+
+def answerable_runs(store, reference_times) -> set:
+    """Of ``reference_times``, the runs a reader may take from the store: closed,
+    and held at their current revision over the assets they now have. A run
+    reopened (ADR 0026), or whose assets changed since it was written, is read
+    directly until it is written again or dropped (#912)."""
+    from georiva.ingestion.models import RunIngestion
+
+    committed = store.committed()
+    wanted = [reference_time for reference_time in reference_times if reference_time in committed]
+    if not wanted:
+        return set()
+    closed = list(RunIngestion.closed(store.collection).filter(reference_time__in=wanted))
+    current = run_fingerprints(store.collection, [run.reference_time for run in closed])
+    return {run.reference_time for run in closed if _holds(store, run, committed, current)}
 
 
 def kept_variables(collection) -> set[str]:
@@ -66,15 +126,16 @@ def kept_variables(collection) -> set[str]:
     return set(collection.variables.filter(in_timeseries_store=True).values_list("slug", flat=True))
 
 
-def _local_cogs(collection, **filters):
+def _local_cogs(collection, *, kept_only: bool = True, **filters):
     from georiva.core.models import Asset
     from georiva.core.storage.asset_location import local_q
 
+    if kept_only:
+        filters["variable__in_timeseries_store"] = True
     return Asset.objects.filter(
         local_q(),
         variable__collection=collection,
         item__collection=collection,
-        variable__in_timeseries_store=True,
         format=Asset.Format.COG,
         **filters,
     )
@@ -101,20 +162,49 @@ def needs_update(store) -> bool:
     return bool(pending_runs(store))
 
 
+def notice_revised_runs() -> int:
+    """Mark stale every forecast Collection's store, on Full Zarr, that does not
+    hold its closed runs as they now are; how many were marked.
+
+    The sweep's safety net for a revision or a removal whose own dispatch was
+    lost: deleting a run's assets dispatches the store's update (``signals``)."""
+    from georiva.core.models import Collection
+
+    from .models import TimeseriesStore
+
+    marked = 0
+    stores = TimeseriesStore.objects.filter(
+        status=TimeseriesStore.Status.READY,  # only a READY store is marked stale; the others are rebuilt anyway
+        collection__timeseries_route=Collection.TimeseriesRoute.FULL_ZARR,
+        collection__is_forecast=True,
+    ).select_related("collection")
+    for store in stores:
+        if needs_update(store):
+            store.mark_stale()
+            marked += 1
+    return marked
+
+
 def write_run(store, run) -> str | None:
     """Write ``run`` into the store in one commit, every kept Variable's, and record it committed.
 
-    Returns the snapshot committed, or None when the run has no local COG to
-    write (it is recorded committed all the same: there is nothing a reader
-    would take from the store for it)."""
+    A run whose local COGs are all gone — retention or deletion removed them
+    (#912) — is dropped: its cells are emptied in one commit, if the store held
+    it. A run with no local COG is recorded committed all the same: there is
+    nothing a reader would take from the store for it.
+
+    Returns the snapshot committed, or None when nothing was."""
+    # Fingerprinted before the assets are read: one that changes meanwhile is rewritten again.
+    assets = run_fingerprints(store.collection, [run.reference_time]).get(run.reference_time, NO_ASSETS)
     rows = run_assets(store.collection, run.reference_time)
     if not rows:
-        _record(store, run, snapshot_id=store.committed_snapshot_id)
-        return None
+        snapshot_id = _drop_run(store, run.reference_time)
+        _record(store, run, snapshot_id=snapshot_id or store.committed_snapshot_id, assets=assets)
+        return snapshot_id
     snapshot_id, chunk = _write(
         store, run.reference_time, rows, message=f"run {run.reference_time.isoformat()} revision {run.revision}"
     )
-    _record(store, run, snapshot_id=snapshot_id, chunk=chunk)
+    _record(store, run, snapshot_id=snapshot_id, assets=assets, chunk=chunk)
     logger.info("Timeseries store %s: wrote run %s (revision %s)", store.repo_path, run.reference_time, run.revision)
     return snapshot_id
 
@@ -163,6 +253,26 @@ def _write(store, reference_time, rows, *, message: str, only: bool = False) -> 
                 root[name][run_index] = np.nan
 
     return session.commit(message), chunk
+
+
+def _drop_run(store, reference_time) -> str | None:
+    """Empty every cell the store holds for the run at ``reference_time``, in one
+    commit; the snapshot, or None when the store does not hold the run."""
+    import zarr
+
+    if not store.committed_snapshot_id:
+        return None
+    session = repository(store.repo_path).writable_session("main")
+    root = zarr.open_group(session.store, mode="a")
+    held = [int(value) for value in root[REFERENCE_TIME][:]] if REFERENCE_TIME in root else []
+    if epoch_seconds(reference_time) not in held:
+        return None
+    index = held.index(epoch_seconds(reference_time))
+    for name in _variable_arrays(root):
+        root[name][index] = np.nan
+    snapshot_id = session.commit(f"drop run {reference_time.isoformat()}")
+    logger.info("Timeseries store %s: dropped run %s, whose assets are gone", store.repo_path, reference_time)
+    return snapshot_id
 
 
 def drop_left_out(store) -> str | None:
@@ -222,11 +332,14 @@ def _update(store, fields: dict) -> None:
         setattr(store, name, value)
 
 
-def _record(store, run, *, snapshot_id: str, chunk=None) -> None:
-    """Record ``run`` committed at ``snapshot_id``, in the record and in memory."""
-    committed = dict(store.committed_runs)
-    committed[run.reference_time.isoformat()] = run.revision
-    fields = {"committed_runs": committed, "committed_snapshot_id": snapshot_id or ""}
+def _record(store, run, *, snapshot_id: str, assets: str, chunk=None) -> None:
+    """Record ``run`` committed at ``snapshot_id`` over assets fingerprinting as ``assets``, in the record and in memory."""
+    key = run.reference_time.isoformat()
+    fields = {
+        "committed_runs": {**store.committed_runs, key: run.revision},
+        "committed_run_assets": {**store.committed_run_assets, key: assets},
+        "committed_snapshot_id": snapshot_id or "",
+    }
     if chunk is not None:
         fields.update(chunk_shape=list(chunk), last_commit_at=timezone.now())
     _update(store, fields)
