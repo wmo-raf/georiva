@@ -96,6 +96,11 @@ humanitarian agency under an agreement. GeoRiva had no way to say this:
    working, and grants already in place. Catalog and Collection edit pages get an **Access** tab that summarises
    access and links to the node on the central page. Members see everything read-only.
 
+   _The Access tab went with those edit pages
+   ([ADR-0059](0059-catalog-objects-are-created-by-a-wizard-and-changed-one-settings-tab-at-a-time.md)): the
+   Collection page says the effective setting and links to the node on the central page, which is the only place
+   it is set._
+
 ## Consequences
 
 - **The gate protects files, not values.** Map tiles, the encoded textures the viewer decodes in the browser

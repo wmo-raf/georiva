@@ -122,6 +122,10 @@ the default views last, so nothing becomes uneditable in between.
   no form. That is deliberate.
 - The access tab that was attached to the Catalog and Collection default forms goes with them. The Data access page
   is the only place download access is set.
+- A Variable can no longer be added, or made a vector over two others, from the Collection side: the Variable rows
+  of the Collection form went with it. A feed's wizard or page adds a Variable; the Harvest Feed Wizard declares a
+  store collection's vector (ADR 0048 §4). A source unit is changed through correct-source-unit only, whether or not
+  the Variable has data yet.
 - The push feed page stops editing an existing Variable's name, unit, water flag and value range, and "keep past
   forecasts"; it keeps adding a Variable and what maps a file to one.
 - The History panel now reads two kinds of record, Domain events and admin log entries. It pages across both by

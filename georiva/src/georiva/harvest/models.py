@@ -354,18 +354,6 @@ class HarvestFeed(DataFeed):
         return link.collection if link else None
 
     @property
-    def collection_edit_url(self):
-        """Where the feed's collection, and with it its Variables, is curated."""
-        from django.urls import reverse
-
-        from georiva.core.views.viewsets import CollectionViewSet
-
-        collection = self.collection
-        if collection is None:
-            return None
-        return reverse(CollectionViewSet().get_url_name("edit"), kwargs={"pk": collection.pk})
-
-    @property
     def sorted_asset_hosts(self) -> list[str]:
         return sorted(self.allowed_asset_hosts)
 

@@ -142,10 +142,32 @@ class ChunkOverrideTests(_TimeseriesTab):
         self.assertRegex(response.content.decode(), r"<details[^>]*\bopen\b[^>]*>")
         self.assertIsNone(self.saved().timeseries_tile_height)
 
+    def test_the_overrides_are_blank_and_optional_by_default(self):
+        form = self.client.get(self.tab_url).context["form"]
+
+        for name in ("timeseries_tile_height", "timeseries_tile_width", "timeseries_chunk_period"):
+            with self.subTest(name=name):
+                self.assertFalse(form.fields[name].required)
+                self.assertIn(form[name].value(), (None, ""))
+
+    def test_an_empty_tile_is_refused(self):
+        errors = self.errors(self.post(tile_height=0, tile_width=5))
+
+        self.assertIn("at least one cell", errors["timeseries_tile_height"])
+
     def test_a_tile_needs_both_its_sides(self):
         errors = self.errors(self.post(tile_height=5))
 
         self.assertIn("both", errors["timeseries_tile_width"])
+
+    def test_a_period_the_cadence_cannot_be_stored_by_is_refused(self):
+        Collection.objects.filter(pk=self.collection.pk).update(
+            is_forecast=False, time_resolution=Collection.TimeResolution.MONTHLY
+        )
+
+        errors = self.errors(self.post(period="day"))
+
+        self.assertIn("cannot be stored by day", errors["timeseries_chunk_period"])
 
     def test_a_forecast_collection_has_no_period_to_override(self):
         errors = self.errors(self.post(period="month"))

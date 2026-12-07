@@ -645,7 +645,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
     /**
      * Open the tree down to the node the page was asked to select (`?node=`,
-     * the Access tab's "Manage access" link) and show its detail.
+     * the Collection page's link) and show its detail.
      */
     async function selectInitialNode(initial) {
         for (const ref of initial.path) {

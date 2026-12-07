@@ -9,7 +9,7 @@ User = get_user_model()
 
 
 class DataManagersGatingTests(TestCase):
-    """Data managers use the guided flows; raw model editing is for advanced users."""
+    """Data managers browse and use the guided flows; changing a Catalog or Collection takes its permission."""
 
     def _data_manager(self):
         from django.contrib.auth.models import Group
@@ -43,21 +43,36 @@ class DataManagersGatingTests(TestCase):
         dial_org(self.client)
         self.client.force_login(self._data_manager())
         self.assertEqual(self.client.get(reverse("catalog:index")).status_code, 200)
-        # Raw add/edit forms are denied server-side (redirect with permission error)
-        self.assertEqual(self.client.get(reverse("catalog:add")).status_code, 302)
 
-    def test_data_manager_cannot_edit_collections_raw(self):
+    def test_data_manager_cannot_change_a_catalog_or_a_collection(self):
+        # Their Settings tabs are denied server-side (redirect with a permission error).
         catalog = Catalog.objects.create(organisation=make_organisation(), name="C", slug="c", file_format="grib2")
         collection = Collection.objects.create(catalog=catalog, name="S", slug="s")
         dial_org(self.client)
         self.client.force_login(self._data_manager())
-        self.assertEqual(self.client.get(reverse("collection:edit", args=[collection.pk])).status_code, 302)
 
-    def test_advanced_user_keeps_the_raw_escape_hatch(self):
-        admin = User.objects.create_superuser("root", "r@x.com", "pw")
+        for address in (
+            reverse("catalog_settings", args=[catalog.pk, "describe"]),
+            reverse("collection_settings", args=[collection.pk, "describe"]),
+        ):
+            with self.subTest(address=address):
+                response = self.client.post(address, {"name": "Renamed"})
+
+                self.assertRedirects(response, reverse("wagtailadmin_home"))
+        catalog.refresh_from_db()
+        collection.refresh_from_db()
+        self.assertEqual((catalog.name, collection.name), ("C", "S"))
+
+    def test_data_manager_can_open_a_collection_page(self):
+        catalog = Catalog.objects.create(organisation=make_organisation(), name="C", slug="c", file_format="grib2")
+        collection = Collection.objects.create(catalog=catalog, name="S", slug="s")
         dial_org(self.client)
-        self.client.force_login(admin)
-        self.assertEqual(self.client.get(reverse("catalog:add")).status_code, 200)
+        self.client.force_login(self._data_manager())
+
+        response = self.client.get(reverse("collection_items_list", args=[collection.pk]))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertNotContains(response, reverse("collection_settings_home", args=[collection.pk]))
 
     def test_data_manager_sees_the_data_menu(self):
         from django.test import RequestFactory

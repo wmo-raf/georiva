@@ -34,7 +34,7 @@ from georiva.core.machine_plane.colour_table import colour_table
 from georiva.core.machine_plane.legend import legend
 from georiva.core.machine_plane.render_contract import render_contract
 from georiva.core.models import Collection, ColorRamp, Item, OutOfRange, StyleTemplate, Variable, VariableStyle
-from georiva.core.models.visualization import _swatch_html, served_ramp_stops
+from georiva.core.models.visualization import served_ramp_stops
 from georiva.organisations.access import get_org_object_or_404, scoped_queryset
 
 from .variable_settings import variable_settings
@@ -63,27 +63,6 @@ START_SCRATCH = "scratch"
 #: styling page at exactly the moment it is not one.
 PREVIEW_NO_DATA = "no-data"
 PREVIEW_NO_BOUNDS = "no-bounds"
-
-
-def styling_summary(variable):
-    """The read-only summary a demoted surface shows (issue #323): the default
-    style, its swatch, and the link here — the one place styling is tuned.
-
-    Shared by the collection form's inline variables panel and
-    the push feed pages, so every demoted surface shows the same
-    thing the same way.
-    """
-    default = variable.default_style
-    gradient = default.css_gradient() if default else GRAYSCALE_GRADIENT
-    served_min, served_max = variable.served_range
-    return {
-        "default_style": default,
-        # Ranges read in the served unit (ADR 0046 §3).
-        "served_min": served_min,
-        "served_max": served_max,
-        "swatch": _swatch_html(gradient),
-        "styling_url": reverse("variable_styling", args=[variable.collection_id, variable.pk]),
-    }
 
 
 class VariableRangeForm(forms.Form):

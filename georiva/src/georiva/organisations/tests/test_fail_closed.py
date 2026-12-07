@@ -242,8 +242,8 @@ class CrossOrgAdminTests(TestCase):
 
     # -- object views ------------------------------------------------------
 
-    def test_editing_another_organisations_catalog_is_not_found(self):
-        url = reverse("catalog:edit", args=[self.uganda_tree["catalog"].pk])
+    def test_another_organisations_catalog_settings_are_not_found(self):
+        url = reverse("catalog_settings", args=[self.uganda_tree["catalog"].pk, "describe"])
         self.assertEqual(self.client.get(url).status_code, 404)
 
     def test_deleting_another_organisations_catalog_is_not_found(self):
@@ -273,7 +273,7 @@ class CrossOrgAdminTests(TestCase):
         # The mirror of every test above: scoping that 404s everything would pass
         # them all and break the admin.
         for name, args in [
-            ("catalog:edit", [self.kenya_tree["catalog"].pk]),
+            ("catalog_settings", [self.kenya_tree["catalog"].pk, "describe"]),
             ("collection_items_list", [self.kenya_tree["collection"].pk]),
             ("data_feed_detail", [self.kenya_tree["feed"].pk]),
             ("push_feed_page", [self.kenya_tree["push_feed"].pk]),
@@ -286,19 +286,18 @@ class CrossOrgAdminTests(TestCase):
 
     # -- writes ------------------------------------------------------------
 
-    def test_a_posted_foreign_catalog_id_fails_validation(self):
-        """The residual a scoped chooser leaves: a hand-crafted POST."""
-        response = self.client.post(
-            reverse("collection:add"),
-            {
-                "catalog": self.uganda_tree["catalog"].pk,
-                "name": "Smuggled",
-                "slug": "smuggled",
-                "visibility": Collection.Visibility.PUBLIC,
-            },
+    def test_a_posted_foreign_catalog_id_moves_nothing(self):
+        """A hand-crafted POST: no Settings tab takes a Collection's catalog (ADR 0059)."""
+        collection = self.kenya_tree["collection"]
+
+        self.client.post(
+            reverse("collection_settings", args=[collection.pk, "describe"]),
+            {"catalog": self.uganda_tree["catalog"].pk, "name": "Smuggled", "sort_order": 0},
         )
-        self.assertNotEqual(response.status_code, 302)
-        self.assertFalse(Collection.objects.filter(slug="smuggled").exists())
+
+        collection.refresh_from_db()
+        self.assertEqual(collection.name, "Smuggled")
+        self.assertEqual(collection.catalog, self.kenya_tree["catalog"])
 
     # -- membership --------------------------------------------------------
 

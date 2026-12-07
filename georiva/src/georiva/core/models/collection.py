@@ -1,14 +1,9 @@
 from datetime import datetime
 
-from django import forms
 from django.contrib.postgres.fields import ArrayField
 from django.db import models
 from django_extensions.db.models import TimeStampedModel
 from modelcluster.models import ClusterableModel
-from wagtail.admin.forms import WagtailAdminModelForm
-from wagtail.admin.panels import FieldPanel, InlinePanel, MultiFieldPanel, ObjectList, TabbedInterface, TitleFieldPanel
-
-from georiva.core.widget import ConditionalCheckbox
 
 from .base import AbstractCollection, HarvestProvenance
 from .download_access import download_access_field
@@ -22,86 +17,6 @@ ADM_LEVEL_CHOICES = [
 
 def default_adm_levels():
     return [1, 2]
-
-
-class CollectionForm(WagtailAdminModelForm):
-    boundary_stats_levels = forms.MultipleChoiceField(
-        choices=ADM_LEVEL_CHOICES,
-        widget=forms.CheckboxSelectMultiple,
-        required=False,
-        initial=[1, 2],
-    )
-
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        variables = self.formsets.get("variables")
-        if variables is not None:
-            # Swapped before the formset builds its forms (`forms` and
-            # `empty_form` are lazy), so every row — and the blank row
-            # "Add Variables" clones — is built from it.
-            variables.form = _source_unit_locking_form(variables.form)
-            if not self.instance.reads_variables_from_files:
-                variables.form = _not_file_read_variable_form(variables.form, self.instance)
-
-    def clean_boundary_stats_levels(self):
-        # Convert list of strings → list of ints for the ArrayField
-        return [int(v) for v in self.cleaned_data.get("boundary_stats_levels", [])]
-
-
-#: The Variable fields that only say how to read a band out of an ingested file.
-#: ``source_unit`` is not one: every Variable says what its bytes hold (ADR 0046 §8).
-FILE_READ_VARIABLE_FIELDS = ("sources", "transform_type")
-
-
-def _source_unit_locking_form(form_class):
-    """`form_class` with ``source_unit`` read-only on a Variable that has an
-    asset (ADR 0046 §8): it states what bytes that already exist hold, so only
-    the Correct source unit action changes it. A disabled field ignores what is
-    posted for it and keeps the stored value."""
-
-    class SourceUnitLockingForm(form_class):
-        def __init__(self, *args, **kwargs):
-            super().__init__(*args, **kwargs)
-            field = self.fields.get("source_unit")
-            variable = self.instance
-            if field is None or not variable.source_unit_locked():
-                return
-            from django.urls import reverse
-            from django.utils.html import format_html
-
-            field.disabled = True
-            field.help_text = format_html(
-                "Locked: this variable has data stored in this unit. "
-                'If the label is wrong, use <a href="{}">Correct source unit</a>.',
-                reverse("variable_correct_source_unit", args=[variable.collection_id, variable.pk]),
-            )
-
-    return SourceUnitLockingForm
-
-
-def _not_file_read_variable_form(form_class, collection):
-    """`form_class` for a Variable of `collection`, whose Variables are not read
-    from files: the file-reading fields are dropped, so their panels do not
-    render and their stored values are left as they are.
-
-    A new row's instance is not attached to its collection until the formset
-    saves, so it is attached here — `Variable.clean()` asks the collection how
-    its Variables are fed.
-
-    A store collection's Variable keeps them: it may be a vector over two of
-    the store's arrays, named as its u and v sources (ADR 0048)."""
-    keeps_transform = collection.store_mapping() is not None
-
-    class NotFileReadVariableForm(form_class):
-        def __init__(self, *args, **kwargs):
-            super().__init__(*args, **kwargs)
-            if not keeps_transform:
-                for name in FILE_READ_VARIABLE_FIELDS:
-                    self.fields.pop(name, None)
-            if self.instance.collection_id is None:
-                self.instance.collection = collection
-
-    return NotFileReadVariableForm
 
 
 def visible_visibilities(request):
@@ -218,8 +133,6 @@ class Collection(AbstractCollection, HarvestProvenance, TimeStampedModel, Cluste
         - gfs-wind-10m (wind_speed + wind_direction)
         - sentinel-vegetation (ndvi + nir + red)
     """
-
-    base_form_class = CollectionForm
 
     objects = CollectionQuerySet.as_manager()
 
@@ -386,70 +299,6 @@ class Collection(AbstractCollection, HarvestProvenance, TimeStampedModel, Cluste
         from georiva.timeseries_store.override import check_override
 
         self.timeseries_chunk_warnings = check_override(self)
-
-    panels = [
-        MultiFieldPanel(
-            [
-                TitleFieldPanel("name", placeholder=False),
-                FieldPanel("catalog"),
-                FieldPanel("description"),
-            ],
-            heading="Identity",
-        ),
-        MultiFieldPanel(
-            [
-                FieldPanel("bounds"),
-                FieldPanel("crs"),
-                FieldPanel("time_resolution"),
-            ],
-            heading="Extent",
-        ),
-        MultiFieldPanel(
-            [
-                FieldPanel("is_active"),
-                FieldPanel("visibility"),
-                FieldPanel("sort_order"),
-            ],
-            heading="Status",
-        ),
-        FieldPanel(
-            "is_forecast",
-            widget=ConditionalCheckbox(target_panel_id="panel-child-details-forecast_configuration-section"),
-        ),
-        MultiFieldPanel(
-            [
-                FieldPanel("forecast_horizon_hours"),
-                FieldPanel("retain_past_forecasts"),
-                FieldPanel("retain_latest_run_only"),
-            ],
-            heading="Forecast Configuration",
-        ),
-        FieldPanel(
-            "boundary_stats_levels",
-        ),
-        FieldPanel("timeseries_route"),
-        MultiFieldPanel(
-            [
-                FieldPanel("timeseries_tile_height"),
-                FieldPanel("timeseries_tile_width"),
-                FieldPanel("timeseries_chunk_period"),
-            ],
-            heading="Timeseries store chunk (advanced)",
-            classname="collapsed",
-        ),
-        InlinePanel("variables", label="Variables"),
-    ]
-
-    slug_panels = [
-        FieldPanel("slug"),
-    ]
-
-    edit_handler = TabbedInterface(
-        [
-            ObjectList(panels, heading="Details"),
-            ObjectList(slug_panels, heading="Slug"),
-        ]
-    )
 
     @property
     def keeps_timeseries_store(self) -> bool:
