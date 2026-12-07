@@ -9,6 +9,7 @@ from wagtail.admin.viewsets.model import ModelViewSet
 from wagtail.admin.widgets import ListingButton
 from wagtail.snippets.views.snippets import IndexView, SnippetViewSet
 
+from georiva.core.menus import MAPS_MENU_HOOK, WEBSITE_MENU_HOOK
 from georiva.core.models import Asset, Catalog, Collection, ColorRamp, Item, Town
 from georiva.core.models.catalog import Topic
 from georiva.organisations.access import may_change_org_object, require_active_org
@@ -56,10 +57,11 @@ class TopicViewSet(ModelViewSet):
     """
 
     model = Topic
-    # Under Settings, not the main menu: curating the instance-wide vocabulary
-    # is an instance-admin act, and the entry is superuser-only anyway.
-    add_to_settings_menu = True
-    menu_order = 300
+    # Settings › Website, not the main menu: topics are how the public portal
+    # groups datasets, curating the instance-wide vocabulary is an
+    # instance-admin act, and the entry is superuser-only anyway.
+    menu_hook = WEBSITE_MENU_HOOK
+    menu_order = 20
     menu_icon = "hashtag"
     exclude_form_fields = ["created_at", "updated_at"]
 
@@ -231,13 +233,13 @@ class ColorRampModelViewSet(OrgScopedViewSetMixin, ModelViewSet):
 
     model = ColorRamp
     icon = "palette"
-    # Under Settings, not the main menu: the ramp catalog is a reference library
-    # visited a handful of times in an instance's life, and the day-to-day route
-    # to it is the "Manage color ramps" link on the styling surface. Unlike
-    # Topics it is not superuser-only — org members author their own tier — so
-    # it sits with the entries every member sees, just after Boundaries (120).
-    add_to_settings_menu = True
-    menu_order = 130
+    # Settings › Maps & styling, not the main menu: the ramp catalog is a
+    # reference library visited a handful of times in an instance's life, and
+    # the day-to-day route to it is the "Manage color ramps" link on the styling
+    # surface. Unlike Topics it is not superuser-only — org members author their
+    # own tier.
+    menu_hook = MAPS_MENU_HOOK
+    menu_order = 10
     exclude_form_fields = ["created_at", "updated_at"]
     add_view_class = GlobalTierCreateView
     index_view_class = GlobalTierIndexView
@@ -261,8 +263,8 @@ class TownViewSet(OrgScopedViewSetMixin, ModelViewSet):
 
     model = Town
     icon = "site"
-    add_to_settings_menu = True
-    menu_order = 140
+    menu_hook = MAPS_MENU_HOOK
+    menu_order = 40
     add_view_class = GlobalTierCreateView
     index_view_class = GlobalTierIndexView
     copy_view_enabled = False

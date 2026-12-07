@@ -25,7 +25,10 @@ from .factories import PASSWORD, add_member, make_user
 from .test_page_trees import add_child_page
 
 
-@override_settings(GEORIVA_BASE_DOMAIN="georiva.test", ALLOWED_HOSTS=["*"])
+# Workflows are off on a GeoRiva instance (config/settings/base.py), and with
+# them the two moderation panels. They are kept scoped so that turning
+# workflows back on reopens no leak — which only a test with them on can hold.
+@override_settings(GEORIVA_BASE_DOMAIN="georiva.test", ALLOWED_HOSTS=["*"], WAGTAIL_WORKFLOW_ENABLED=True)
 class DashboardScopingTests(TestCase):
     @classmethod
     def setUpTestData(cls):

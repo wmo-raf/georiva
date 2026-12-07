@@ -158,12 +158,117 @@ class PublicationsMenuTests(TestCase):
         self.assertNotIn("Publications", items)
 
 
-class ColorRampsMenuTests(TestCase):
-    """The ramp catalog is a reference library, so it lives under Settings.
+class SettingsMenuTests(TestCase):
+    """Settings is sorted into groups by who uses each entry (CONTEXT.md, "Settings Menu").
 
-    It is visited a handful of times in an instance's life; the day-to-day route
-    is the link on the styling surface. It sits just after Boundaries, among the
-    GeoRiva entries at the top of Settings rather than down with Wagtail's own.
+    Organisation is the org admin's; Maps & styling holds the reference
+    libraries a map is drawn with; Website the public portal's configuration;
+    Instance how this deployment runs. Wagtail's own entries are adopted into a
+    group by the address they link to, and leave the top level. An entry nobody
+    claims — a plugin not yet updated — stays at the top level, so this pins
+    what core places, not the whole of Settings.
+    """
+
+    def setUp(self):
+        self.user = User.objects.create_superuser("admin", "a@a.com", "pw")
+
+    def _request(self, user=None):
+        from django.test import RequestFactory
+
+        request = RequestFactory().get("/admin/")
+        request.user = user or self.user
+        return request
+
+    def _top_level(self, user=None):
+        from wagtail.admin.menu import settings_menu
+
+        return {str(i.label): i for i in settings_menu.menu_items_for_request(self._request(user))}
+
+    def _group(self, label, user=None):
+        group = self._top_level(user)[label]
+        children = sorted(group.menu.menu_items_for_request(self._request(user)), key=lambda i: i.order)
+        return [str(i.label) for i in children]
+
+    def test_the_groups_follow_organisation_in_order(self):
+        items = self._top_level()
+        self.assertLess(items["Maps & styling"].order, items["Website"].order)
+        self.assertLess(items["Website"].order, items["Instance"].order)
+
+    def test_maps_and_styling_holds_the_reference_libraries(self):
+        self.assertEqual(self._group("Maps & styling"), ["Color Ramps", "Style Templates", "Boundaries", "Towns"])
+
+    def test_website_holds_the_portal_configuration(self):
+        self.assertEqual(self._group("Website"), ["GeoRiva Settings", "Topics", "Sites", "Redirects", "Media folders"])
+
+    def test_instance_starts_with_users_groups_and_unattributed_events(self):
+        # Plugins register after these (a publisher's serving status, say).
+        self.assertEqual(self._group("Instance")[:3], ["Users", "Groups", "Unattributed events"])
+
+    def test_media_folders_are_wagtails_collections(self):
+        from django.urls import reverse
+
+        group = self._top_level()["Website"]
+        item = next(i for i in group.menu.menu_items_for_request(self._request()) if str(i.label) == "Media folders")
+        self.assertEqual(str(item.url), reverse("wagtailadmin_collections:index"))
+
+    def test_nothing_placed_in_a_group_is_left_at_the_top_level(self):
+        labels = set(self._top_level())
+        for placed in (
+            "Color Ramps",
+            "Style Templates",
+            "Boundaries",
+            "Towns",
+            "GeoRiva Settings",
+            "Topics",
+            "Sites",
+            "Redirects",
+            "Collections",
+            "Users",
+            "Groups",
+            "Unattributed events",
+            "API keys",
+        ):
+            self.assertNotIn(placed, labels)
+
+    def test_workflows_are_off(self):
+        labels = set(self._top_level())
+        self.assertNotIn("Workflows", labels)
+        self.assertNotIn("Workflow tasks", labels)
+
+    def test_adopting_an_entry_leaves_wagtails_own_untouched(self):
+        """The group holds a copy: the Settings hook's own Collections item keeps its name."""
+        from wagtail import hooks
+
+        labels = [str(fn().label) for fn in hooks.get_hooks("register_settings_menu_item")]
+        self.assertIn("Collections", labels)
+        self.assertNotIn("Media folders", labels)
+
+    def test_a_member_with_no_instance_rights_sees_no_instance_group(self):
+        from django.contrib.auth.models import Permission
+
+        member = User.objects.create_user("member", "m@x.com", "pw")
+        member.user_permissions.add(Permission.objects.get(codename="access_admin"))
+        self.assertNotIn("Instance", self._top_level(member))
+
+    def test_a_plugin_registers_into_a_group_through_its_hook(self):
+        from wagtail import hooks
+        from wagtail.admin.menu import MenuItem
+
+        from georiva.core.menus import INSTANCE_MENU_HOOK, SettingsGroupMenu
+
+        with hooks.register_temporarily(INSTANCE_MENU_HOOK, lambda: MenuItem("Stub", "/stub/")):
+            fresh = SettingsGroupMenu(INSTANCE_MENU_HOOK)
+            labels = [str(i.label) for i in fresh.menu_items_for_request(self._request())]
+
+        self.assertIn("Stub", labels)
+
+
+class AppsMenuTests(TestCase):
+    """Core owns the "Apps" group; each app's plugin registers its own submenu.
+
+    Like Publications it has no children of its own and is absent when nothing
+    has registered. Its "Open app" item is core's, because the address an app
+    is served at is the operator's choice, read back from the URL conf.
     """
 
     def setUp(self):
@@ -176,16 +281,82 @@ class ColorRampsMenuTests(TestCase):
         request.user = self.user
         return request
 
-    def test_color_ramps_is_not_a_top_level_item(self):
+    def _top_level(self):
         from wagtail.admin.menu import admin_menu
 
-        labels = [str(i.label) for i in admin_menu.menu_items_for_request(self._request())]
-        self.assertNotIn("Color Ramps", labels)
+        return {str(i.label): i for i in admin_menu.menu_items_for_request(self._request())}
 
-    def test_color_ramps_sits_in_settings_just_after_boundaries(self):
-        from wagtail.admin.menu import settings_menu
+    @contextmanager
+    def _apps(self, *items):
+        from unittest.mock import patch
 
-        items = {str(i.label): i for i in settings_menu.menu_items_for_request(self._request())}
-        self.assertIn("Color Ramps", items)
-        self.assertLess(items["Boundaries"].order, items["Color Ramps"].order)
-        self.assertLess(items["Color Ramps"].order, items["Topics"].order)
+        from georiva.core.menus import apps_menu
+
+        with patch.dict(apps_menu.__dict__, {"registered_menu_items": list(items)}):
+            yield
+
+    def test_the_group_sits_after_publications_and_before_organisations(self):
+        from wagtail.admin.menu import MenuItem
+
+        with self._apps(MenuItem("Stub", "/stub/")):
+            items = self._top_level()
+
+        self.assertIn("Apps", items)
+        self.assertLess(items["Data"].order, items["Apps"].order)
+        self.assertLess(500, items["Apps"].order)
+        self.assertLess(items["Apps"].order, 800)
+
+    def test_the_group_hides_itself_when_nothing_has_registered(self):
+        with self._apps():
+            self.assertNotIn("Apps", self._top_level())
+
+    def test_a_plugin_registers_into_it_through_the_hook(self):
+        from wagtail import hooks
+        from wagtail.admin.menu import Menu, MenuItem
+
+        from georiva.core.menus import APPS_MENU_HOOK
+
+        with hooks.register_temporarily(APPS_MENU_HOOK, lambda: MenuItem("Stub", "/stub/")):
+            fresh = Menu(register_hook_name=APPS_MENU_HOOK)
+            labels = [str(i.label) for i in fresh.menu_items_for_request(self._request())]
+
+        self.assertIn("Stub", labels)
+
+
+class OpenWebAppItemTests(TestCase):
+    """The "Open app" item points at where the URL conf serves the plugin's app."""
+
+    def _request(self):
+        from django.test import RequestFactory
+
+        request = RequestFactory().get("/admin/")
+        request.user = User.objects.create_superuser("admin", "a@a.com", "pw")
+        return request
+
+    @contextmanager
+    def _served(self, *mounts):
+        from unittest.mock import patch
+
+        with patch("georiva.core.web_apps.served_web_apps", return_value=list(mounts)):
+            yield
+
+    def _mount(self, plugin, path):
+        from georiva.core.web_apps import WebAppMount
+
+        return WebAppMount(plugin=plugin, slug="x", index="x/index.html", name="X", path=path)
+
+    def test_it_links_to_the_served_address_in_a_new_tab(self):
+        from georiva.core.menus import open_web_app_item
+
+        item = open_web_app_item("some_plugin")
+        with self._served(self._mount("some_plugin", "/tools/renamed/")):
+            self.assertTrue(item.is_shown(self._request()))
+            self.assertEqual(item.url, "/tools/renamed/")
+        self.assertEqual(item.attrs["target"], "_blank")
+
+    def test_it_is_hidden_when_the_app_is_not_served(self):
+        from georiva.core.menus import open_web_app_item
+
+        item = open_web_app_item("some_plugin")
+        with self._served(self._mount("another_plugin", "/app/another/")):
+            self.assertFalse(item.is_shown(self._request()))

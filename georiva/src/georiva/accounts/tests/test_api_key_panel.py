@@ -30,6 +30,16 @@ class ApiKeyPanelTests(TestCase):
         self.client.defaults["HTTP_HOST"] = "kenya.georiva.test"
         self.client.login(username=self.owner.username, password=PASSWORD)
 
+    def test_the_account_page_links_to_the_keys(self):
+        """The keys are a person's own: reached from the Account page, not from Settings."""
+        response = self.client.get(reverse("wagtailadmin_account"))
+        self.assertContains(response, reverse("api_keys"))
+
+    def test_the_keys_page_leads_back_to_the_account_page(self):
+        response = self.client.get(reverse("api_keys"))
+        trail = [crumb["url"] for crumb in response.context["breadcrumbs_items"]]
+        self.assertIn(reverse("wagtailadmin_account"), trail)
+
     def test_creating_a_key_shows_the_secret_exactly_once(self):
         response = self.client.post(
             reverse("api_keys"),

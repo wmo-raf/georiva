@@ -1,7 +1,6 @@
-from django.urls import path, reverse_lazy
+from django.urls import path, reverse
 from django.utils.translation import gettext_lazy as _
 from wagtail import hooks
-from wagtail.admin.menu import MenuItem
 
 from .views import api_key_revoke, api_keys
 
@@ -14,12 +13,17 @@ def register_api_key_urls():
     ]
 
 
-@hooks.register("register_settings_menu_item")
-def register_api_keys_menu_item():
-    """Shown to everybody who reaches the admin at all.
+@hooks.register("register_account_menu_item")
+def register_api_keys_account_item(request):
+    """A link on the Account page, beside the person's other account settings.
 
-    No role gate, unlike the organisation menu next to it: a key grants its
-    holder exactly what they already have, so a member managing their own
-    credentials is not an administrative act.
+    Not in Settings: the keys are a person's own credentials, not configuration
+    of the organisation or the instance. Shown to everybody who reaches the
+    admin at all, with no role gate — a key grants its holder exactly what they
+    already have, so managing one's own keys is not an administrative act.
     """
-    return MenuItem(_("API keys"), reverse_lazy("api_keys"), icon_name="key", order=110)
+    return {
+        "url": reverse("api_keys"),
+        "label": _("API keys"),
+        "help_text": _("Keys that let your scripts and tools call the GeoRiva API as you."),
+    }

@@ -319,16 +319,17 @@ class StyleTemplateCatalogueTests(TestCase):
 
 
 class StyleTemplatesMenuTests(TestCase):
-    """A reference library beside the Color ramp catalog, under Settings."""
+    """A reference library beside the Color ramp catalog, in Settings › Maps & styling."""
 
-    def test_style_templates_sit_in_settings_just_after_color_ramps(self):
+    def test_style_templates_sit_in_maps_and_styling_just_after_color_ramps(self):
         from django.contrib.auth import get_user_model
         from django.test import RequestFactory
-        from wagtail.admin.menu import settings_menu
+
+        from georiva.core.menus import maps_menu
 
         request = RequestFactory().get("/admin/")
         request.user = get_user_model().objects.create_superuser("admin", "a@a.com", "pw")
-        items = {str(i.label): i for i in settings_menu.menu_items_for_request(request)}
+        items = {str(i.label): i for i in maps_menu.menu_items_for_request(request)}
         self.assertIn("Style Templates", items)
         self.assertLess(items["Color Ramps"].order, items["Style Templates"].order)
-        self.assertLess(items["Style Templates"].order, items["Topics"].order)
+        self.assertLess(items["Style Templates"].order, items["Boundaries"].order)

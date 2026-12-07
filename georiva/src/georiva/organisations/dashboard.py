@@ -28,6 +28,10 @@ whether its result is sliced:
   are narrowed after calling the stock implementation. Lossless, and it
   duplicates nothing.
 
+The two workflow moderation panels are idle while ``WAGTAIL_WORKFLOW_ENABLED``
+is off (config/settings/base.py) — Wagtail does not draw them — and are kept
+scoped regardless, so turning workflows back on reopens no leak.
+
 Every one of them narrows through ``ownership``'s dispatcher rather than by
 naming a rule of its own: pages come out narrowed to this organisation's tree
 and log entries to the entries about them, because that is what those models
