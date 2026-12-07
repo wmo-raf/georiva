@@ -9,6 +9,7 @@ the range read is real.
 
 import shutil
 import tempfile
+from datetime import timedelta
 from pathlib import Path
 from unittest import mock
 
@@ -18,10 +19,11 @@ from django.test import TestCase, override_settings
 from django.urls import reverse
 from rasterio.transform import from_bounds
 
-from georiva.core.models import Asset, Unit
+from georiva.core.models import Asset, Item, Unit
 from georiva.core.storage.asset_location import AssetLocation
+from georiva.ingestion.models import RunIngestion
 
-from .support import RemoteCollectionMixin, nothing_written, rain_href
+from .support import RemoteCollectionMixin, day, nothing_written, rain_href
 
 #: A 10×10 grid of one-degree cells over lon 33..43, lat -5..5.
 BOUNDS = (33.0, -5.0, 43.0, 5.0)
@@ -237,3 +239,28 @@ class TimeseriesOverAMixedCollectionTests(RemoteTimeseriesMixin, TestCase):
 
         self.assertEqual(self.values(response), [("2026-03-01", 13.0), ("2026-03-02", 23.0)])
         self.assertEqual(self.upstream_bytes.opened_local, [])
+
+
+class RunSelectionOverRemoteAssetsTests(RemoteTimeseriesMixin, TestCase):
+    """``reference_time`` selects a run of Remote assets as of local ones (#903):
+    day 1 is the older run's, day 2 the newer's."""
+
+    def setUp(self):
+        super().setUp()
+        self.older, self.newer = day(1) - timedelta(hours=12), day(2) - timedelta(hours=12)
+        Item.objects.filter(collection=self.collection, time=day(1)).update(reference_time=self.older)
+        Item.objects.filter(collection=self.collection, time=day(2)).update(reference_time=self.newer)
+        RunIngestion.objects.create(
+            collection=self.collection, reference_time=self.older, status=RunIngestion.Status.CLOSED
+        )
+        RunIngestion.objects.create(collection=self.collection, reference_time=self.newer)
+
+    def test_a_series_of_one_run_reads_only_that_runs_remote_assets(self):
+        response = self.point(reference_time=self.newer.isoformat())
+
+        self.assertEqual(self.values(response), [("2026-03-02", 23.0)])
+        self.assertEqual(self.upstream_bytes.opened, [rain_href(2)])
+
+    def test_latest_reads_the_newest_closed_runs_remote_assets(self):
+        self.assertEqual(self.values(self.area(reference_time="latest")), [("2026-03-01", 11.5)])
+        self.assertEqual(self.upstream_bytes.opened, [rain_href(1)])

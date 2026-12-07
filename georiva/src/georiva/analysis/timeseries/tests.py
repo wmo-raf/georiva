@@ -23,6 +23,7 @@ from rasterio.transform import from_bounds
 from georiva.core.models import Asset, Catalog, Collection, Item, Unit, Variable
 from georiva.core.storage import Bucket, BucketType
 from georiva.harvest.tests.support import nothing_written
+from georiva.ingestion.models import RunIngestion
 from georiva.organisations.models import Organisation
 from georiva.organisations.testing import dial_org, join_org
 
@@ -230,6 +231,141 @@ class AreaTimeseriesOverLocalCogsTests(LocalCollectionMixin, TestCase):
 
     def test_an_empty_window_answers_empty(self):
         self.assertEqual(self.values(self.area(time_start="2027-01-01T00:00:00Z")), [])
+
+
+class RunSelectionTests(LocalCollectionMixin, TestCase):
+    """``reference_time`` picks the forecast run a series is read from (#903).
+
+    Two runs overlap at day 2 00Z: the older (day 1 00Z) is closed, the newer
+    (day 1 12Z) unless a test says otherwise is still open.
+    """
+
+    OLDER, NEWER = at(1, 0), at(1, 12)
+
+    def setUp(self):
+        super().setUp()
+        self.add_step(at(1, 12), 10.0, reference_time=self.OLDER)
+        self.add_step(at(2, 0), 20.0, reference_time=self.OLDER)
+        self.add_step(at(2, 0), 50.0, reference_time=self.NEWER)
+        self.add_step(at(2, 12), 60.0, reference_time=self.NEWER)
+        self.older_run = self.run_of(self.OLDER, closed=True)
+        self.newer_run = self.run_of(self.NEWER, closed=False)
+
+    def run_of(self, reference_time, *, closed):
+        status = RunIngestion.Status.CLOSED if closed else RunIngestion.Status.OPEN
+        return RunIngestion.objects.create(
+            collection=self.collection,
+            reference_time=reference_time,
+            status=status,
+            closed_by="declared_set" if closed else "",
+        )
+
+    def test_a_point_series_of_one_run_holds_only_that_runs_values(self):
+        response = self.point(reference_time=self.OLDER.isoformat())
+
+        self.assertEqual(self.values(response), [("2026-03-01T12", 13.0), ("2026-03-02T00", 23.0)])
+
+    def test_a_selected_run_is_named_in_the_answer(self):
+        for response in (self.point(reference_time=self.OLDER.isoformat()), self.area(reference_time="latest")):
+            with self.subTest(response.request["PATH_INFO"]):
+                self.assertEqual(response.json()["reference_time"], "2026-03-01T00:00:00Z")
+
+    def test_no_run_asked_for_answers_newest_run_wins_and_names_no_run(self):
+        response = self.point()
+
+        self.assertEqual(
+            self.values(response), [("2026-03-01T12", 13.0), ("2026-03-02T00", 53.0), ("2026-03-02T12", 63.0)]
+        )
+        self.assertIsNone(response.json()["reference_time"])
+
+    def test_latest_is_the_newest_closed_run_not_one_still_arriving(self):
+        self.assertEqual(
+            self.values(self.point(reference_time="latest")), [("2026-03-01T12", 13.0), ("2026-03-02T00", 23.0)]
+        )
+
+    def test_latest_is_the_newer_run_once_it_closes(self):
+        self.newer_run.close(RunIngestion.Closer.DECLARED_SET)
+
+        self.assertEqual(
+            self.values(self.point(reference_time="latest")), [("2026-03-02T00", 53.0), ("2026-03-02T12", 63.0)]
+        )
+
+    def test_latest_skips_a_run_a_late_file_reopened(self):
+        self.newer_run.close(RunIngestion.Closer.DECLARED_SET)
+        RunIngestion.record_file(self.collection, self.NEWER)
+
+        self.assertEqual(
+            self.values(self.point(reference_time="latest")), [("2026-03-01T12", 13.0), ("2026-03-02T00", 23.0)]
+        )
+
+    def test_an_area_series_of_one_run_holds_only_that_runs_values(self):
+        self.assertEqual(
+            self.values(self.area(reference_time=self.NEWER.isoformat())),
+            [("2026-03-02T00", 51.5), ("2026-03-02T12", 61.5)],
+        )
+        self.assertEqual(
+            self.values(self.area(reference_time="latest")), [("2026-03-01T12", 11.5), ("2026-03-02T00", 21.5)]
+        )
+
+    def test_a_run_combines_with_a_time_range(self):
+        response = self.point(reference_time=self.NEWER.isoformat(), time_start="2026-03-02T06:00:00Z")
+
+        self.assertEqual(self.values(response), [("2026-03-02T12", 63.0)])
+        self.assertEqual(len(self.opened), 1)
+
+    def test_a_run_the_collection_does_not_have_is_refused_with_the_reason(self):
+        for response in (self.point(reference_time=at(5).isoformat()), self.area(reference_time=at(5).isoformat())):
+            with self.subTest(response.request["PATH_INFO"]):
+                self.assertEqual(response.status_code, 400)
+                self.assertIn("no run with reference time", response.json()["reference_time"][0])
+        self.assertEqual(self.opened, [])
+
+    def test_an_unparseable_reference_time_is_refused(self):
+        response = self.point(reference_time="yesterday")
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("ISO 8601", response.json()["reference_time"][0])
+
+    def test_latest_before_any_run_has_closed_is_refused_with_the_reason(self):
+        RunIngestion.objects.filter(pk=self.older_run.pk).update(status=RunIngestion.Status.OPEN)
+
+        for response in (self.point(reference_time="latest"), self.area(reference_time="latest")):
+            with self.subTest(response.request["PATH_INFO"]):
+                self.assertEqual(response.status_code, 400)
+                self.assertIn("no complete run", response.json()["reference_time"][0])
+        self.assertEqual(self.opened, [])
+
+
+class RunSelectionWithoutRunsTests(LocalCollectionMixin, TestCase):
+    def test_reference_time_on_a_collection_without_runs_is_refused_with_the_reason(self):
+        self.add_step(at(1), 10.0)
+
+        for asked in (at(1).isoformat(), "latest"):
+            for response in (self.point(reference_time=asked), self.area(reference_time=asked)):
+                with self.subTest(asked=asked, path=response.request["PATH_INFO"]):
+                    self.assertEqual(response.status_code, 400)
+                    self.assertIn("has no forecast runs", response.json()["reference_time"][0])
+        self.assertEqual(self.opened, [])
+
+
+class OpenApiSchemaTests(TestCase):
+    """The schema documents ``reference_time``: asked for on both endpoints, named in both answers (#903)."""
+
+    def test_reference_time_is_documented_as_a_parameter_and_an_answer_field(self):
+        from drf_spectacular.generators import SchemaGenerator
+
+        from georiva.analysis.timeseries import urls
+
+        schema = SchemaGenerator(patterns=urls.urlpatterns).get_schema(request=None, public=True)
+        paths = {path.rstrip("/").rsplit("/", 1)[-1]: operations for path, operations in schema["paths"].items()}
+        components = schema["components"]["schemas"]
+
+        point_parameters = {parameter["name"] for parameter in paths["point"]["get"]["parameters"]}
+        self.assertIn("reference_time", point_parameters)
+        self.assertIn("reference_time", components["AreaRequest"]["properties"])
+        for answer in ("PointResponse", "AreaResponse"):
+            with self.subTest(answer):
+                self.assertIn("reference_time", components[answer]["properties"])
 
 
 @override_settings(GEORIVA_TIMESERIES_MAX_DIRECT_ASSETS=2)

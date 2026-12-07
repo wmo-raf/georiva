@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import logging
 
+from drf_spectacular.utils import extend_schema
 from rest_framework import status
 from rest_framework.request import Request
 from rest_framework.response import Response
@@ -50,10 +51,12 @@ class PointTimeseriesView(APIView):
         &lon=36.817223
         &time_start=2020-01-01        (optional)
         &time_end=2024-12-31          (optional)
+        &reference_time=latest        (optional: a run's ISO reference time, or latest)
 
     Returns the full time series for the nearest grid cell to (lat, lon).
     """
 
+    @extend_schema(parameters=[PointRequestSerializer], responses={200: PointResponseSerializer})
     def get(self, request: Request) -> Response:
         serializer = PointRequestSerializer(
             data=request.query_params,
@@ -71,6 +74,7 @@ class PointTimeseriesView(APIView):
         lon = data["lon"]
         time_start = data.get("time_start")
         time_end = data.get("time_end")
+        reference_time = data.get("reference_time")
 
         try:
             service = TimeseriesService()
@@ -80,6 +84,7 @@ class PointTimeseriesView(APIView):
                 lon=lon,
                 time_start=time_start,
                 time_end=time_end,
+                reference_time=reference_time,
             )
         except NotOfferedOverStore as exc:
             return Response(
@@ -108,6 +113,7 @@ class PointTimeseriesView(APIView):
             "units": variable.unit.symbol if variable.unit else "",
             "lat": lat,
             "lon": lon,
+            "reference_time": reference_time,
             "time_start": series.index.min().isoformat() + "Z" if len(series) else None,
             "time_end": series.index.max().isoformat() + "Z" if len(series) else None,
             "count": len(series),
@@ -130,13 +136,15 @@ class AreaTimeseriesView(APIView):
         "geometry":    { "type": "Polygon", "coordinates": [...] },
         "aggregation": "mean",
         "time_start":  "2020-01-01",
-        "time_end":    "2024-12-31"
+        "time_end":    "2024-12-31",
+        "reference_time": "latest"     (optional: a run's ISO reference time, or latest)
     }
 
     Runs synchronously.  For large areas or long time ranges, wrap this
     in a Celery task and return a task_id instead (see tasks.py).
     """
 
+    @extend_schema(request=AreaRequestSerializer, responses={200: AreaResponseSerializer})
     def post(self, request: Request) -> Response:
         serializer = AreaRequestSerializer(
             data=request.data,
@@ -154,6 +162,7 @@ class AreaTimeseriesView(APIView):
         aggregation = data["aggregation"]
         time_start = data.get("time_start")
         time_end = data.get("time_end")
+        reference_time = data.get("reference_time")
 
         try:
             service = TimeseriesService()
@@ -163,6 +172,7 @@ class AreaTimeseriesView(APIView):
                 aggregation=aggregation,
                 time_start=time_start,
                 time_end=time_end,
+                reference_time=reference_time,
             )
         except NotOfferedOverStore as exc:
             return Response(
@@ -190,6 +200,7 @@ class AreaTimeseriesView(APIView):
             "variable": variable.slug,
             "units": variable.unit.symbol if variable.unit else "",
             "aggregation": aggregation,
+            "reference_time": reference_time,
             "time_start": series.index.min().isoformat() + "Z" if len(series) else None,
             "time_end": series.index.max().isoformat() + "Z" if len(series) else None,
             "count": len(series),
