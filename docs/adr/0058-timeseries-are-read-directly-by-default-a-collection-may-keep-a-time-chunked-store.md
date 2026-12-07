@@ -82,7 +82,9 @@ is dropped. (D) stays what it is: boundary statistics.
    same window. Store reads go through `core.values`, beside the existing Store-asset reader.
 
 5. **Layout.**
-   - A forecast Collection's store is `reference_time × step × y × x`; one chunk spans one run's steps.
+   - A forecast Collection's store is `reference_time × step × y × x`; one chunk spans one run's steps. The `step`
+     axis holds, in order, every step the closed runs have; a later run bringing a step the store does not hold
+     rewrites the store (§6) with the wider step extent, so one chunk still holds one run whole.
    - A non-forecast Collection's store is `time × y × x`; one time chunk spans one calendar period (day, month or
      year, in UTC), chosen from the Collection's cadence (`time_resolution`). Each period has a fixed number of time
      slots, the most steps that cadence can put in one (744 for an hourly month, 366 for a daily year); slots a
@@ -92,8 +94,14 @@ is dropped. (D) stays what it is: boundary statistics.
 
 6. **Chunk shape is computed, not chosen.** A chunk targets about 4–8 MB uncompressed
    (`time-extent × tile-h × tile-w × 4 bytes`): the time extent is the run or period, and the spatial tile is fitted
-   to the rest. The shape is stored on the store's record. An advanced admin may override it. Worked example: a KMSA
-   surface grid of 224 × 274 with 76 steps gives a `(1, 76, 128, 128)` chunk of about 5 MB.
+   to the rest. The shape is stored on the store's record. Worked example: a KMSA surface grid of 224 × 274 with 76
+   steps gives a `(1, 76, 128, 128)` chunk of about 5 MB.
+
+   An advanced admin may override it on the **Collection** (`timeseries_tile_height` × `timeseries_tile_width`, and
+   `timeseries_chunk_period`): the override covers the spatial tile and, for a Collection without runs, the calendar
+   period. A forecast chunk's time extent is not the admin's to choose: it is fixed at one run by the complete-chunk
+   rule (§7). Changing the override rewrites the store, one run or period per update task, on a branch of its
+   repository; readers keep the committed snapshot until the rewrite lands.
 
 7. **Only complete chunks are written.** A forecast run is written when it closes (ADR 0026); a calendar period when
    it ends. Each write is one Icechunk commit, so a reader never sees a partial one. Appending step by step is
@@ -134,7 +142,8 @@ is dropped. (D) stays what it is: boundary statistics.
 15. **Remote and Upstream store assets are out of the store.** Remote assets (ADR 0043) and Store assets (ADR 0044)
     keep their current read paths. They are never copied into a Timeseries store.
 
-16. **Storage.** A Timeseries store lives in the zarr bucket, org-first like every other key.
+16. **Storage.** A Timeseries store lives in the zarr bucket, org-first like every other key. Deleting its
+    Collection (or the catalog or organisation holding it) deletes its repository once the delete commits.
 
 ## Consequences
 
