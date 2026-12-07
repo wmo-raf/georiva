@@ -184,6 +184,7 @@ georiva_data/
 data/
 node_modules/
 .claude/settings.local.json
+CLAUDE.local.md
 # Locally checked-out plugin repos (independent git repos, workspace members)
 /dev-plugins/
 
