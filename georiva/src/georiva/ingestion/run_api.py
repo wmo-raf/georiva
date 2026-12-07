@@ -32,6 +32,14 @@ every lead time and that product is the unbounded body this answers.
 the same way ``closed_by`` touches only ``latest_complete``. An unparseable ``reference_time`` is a 400; one that
 matches no run is a 200 with an empty listing.
 
+**A variable's own times.** ``?variable=<slug>`` narrows each run's ``valid_times`` to
+the steps holding an asset Titiler can draw for that variable — a COG or a Store
+asset — which are the steps a map of it can show (#896). They differ from the run's:
+a run-total accumulation has no step 0. Naming a variable implies ``valid_times``
+and its tighter ``limit``. A run holding none of it is listed with an empty list, not
+dropped; completeness stays the run's, never the variable's. A slug that is not an
+active variable of the collection is a 400, so a typo never reads as "no data yet".
+
 **Visibility is the collection's.** The collection is resolved through
 ``Collection.objects.visible_to`` under the active organisation, so a collection the
 caller may not see is a 404, never an empty list.
@@ -45,7 +53,7 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from georiva.core.models import Collection, Item
+from georiva.core.models import Collection, Item, Variable
 from georiva.ingestion.models import RunIngestion
 from georiva.organisations.access import get_org_object_or_404
 
@@ -69,6 +77,10 @@ def _limit(request: Request) -> int:
 
 
 def _wants_valid_times(request: Request) -> bool:
+    # Naming a variable is asking for its times: answering with run times only
+    # would answer a different question than the one asked (#896).
+    if request.query_params.get("variable"):
+        return True
     return (request.query_params.get("valid_times") or "").strip().lower() in TRUE_VALUES
 
 
@@ -128,6 +140,16 @@ class RunListView(APIView):
                 )
             runs = runs.filter(reference_time=parsed)
 
+        variable = None
+        wanted_variable = request.query_params.get("variable")
+        if wanted_variable:
+            variable = Variable.objects.filter(collection=collection, slug=wanted_variable, is_active=True).first()
+            if variable is None:
+                return Response(
+                    {"detail": f"Unknown variable: {wanted_variable}. Not an active variable of {collection_slug}."},
+                    status=400,
+                )
+
         listed = list(runs.order_by("-reference_time")[: _limit(request)])
 
         valid_times = None
@@ -135,7 +157,7 @@ class RunListView(APIView):
             references = [run.reference_time for run in listed]
             if latest and latest.reference_time not in references:
                 references.append(latest.reference_time)
-            valid_times = Item.objects.valid_times_by_run(collection, references)
+            valid_times = Item.objects.valid_times_by_run(collection, references, variable=variable)
 
         return Response(
             {

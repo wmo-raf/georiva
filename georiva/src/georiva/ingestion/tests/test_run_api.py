@@ -10,7 +10,7 @@ from datetime import UTC, datetime, timedelta
 from django.test import TestCase
 from django.urls import reverse
 
-from georiva.core.models import Catalog, Collection, Item
+from georiva.core.models import Asset, Catalog, Collection, Item, Unit, Variable
 from georiva.ingestion.models import RunIngestion
 from georiva.organisations.testing import dial_org, make_organisation
 
@@ -212,3 +212,140 @@ class RunValidTimeTests(TestCase):
             self._run(hours, lead_times=1)
         self.assertEqual(len(self._get(limit=200).json()["runs"]), 25)
         self.assertEqual(len(self._get(limit=200, valid_times="1").json()["runs"]), 20)
+
+
+class RunVariableTimeTests(TestCase):
+    """A client drawing one variable needs the steps *that variable* has (#896).
+
+    A run's valid times are every item time in it, but a run-total accumulation
+    has no value at step 0: the item at the run's first step carries wind and
+    no precipitation. A timeline built from the run offers that step for
+    precipitation and Titiler has nothing to draw there.
+    """
+
+    def setUp(self):
+        dial_org(self.client)
+        self.catalog = Catalog.objects.create(
+            organisation=make_organisation(), name="Models", slug="models", file_format="grib2"
+        )
+        self.collection = Collection.objects.create(
+            catalog=self.catalog, name="IFS", slug="ifs-surface", visibility=Collection.Visibility.PUBLIC
+        )
+        self.wind = self._variable("wind_u_10m")
+        self.precipitation = self._variable("total_precipitation")
+
+    def _variable(self, slug, collection=None, **extra):
+        unit, _ = Unit.objects.get_or_create(name="Metre", symbol="m")
+        return Variable.objects.create(
+            collection=collection or self.collection, name=slug, slug=slug, source_unit=unit, unit=unit, **extra
+        )
+
+    def _run(self, hours, status=RunIngestion.Status.CLOSED):
+        reference_time = REF + timedelta(hours=hours)
+        return RunIngestion.objects.create(
+            collection=self.collection,
+            reference_time=reference_time,
+            status=status,
+            closed_by="declared_set" if status == RunIngestion.Status.CLOSED else "",
+        )
+
+    def _step(self, run, lead, *variables, format=Asset.Format.COG):
+        item, _ = Item.objects.get_or_create(
+            collection=self.collection,
+            reference_time=run.reference_time,
+            time=run.reference_time + timedelta(hours=lead),
+        )
+        for variable in variables:
+            Asset.objects.create(item=item, variable=variable, href=f"{variable.slug}/{lead}.tif", format=format)
+        return item
+
+    def _get(self, **params):
+        return self.client.get(reverse("run-list", args=["models", "ifs-surface"]), params)
+
+    def test_a_variable_gets_only_the_steps_that_hold_it(self):
+        run = self._run(0)
+        self._step(run, 0, self.wind)
+        self._step(run, 6, self.wind, self.precipitation)
+        self._step(run, 12, self.wind, self.precipitation)
+
+        body = self._get(variable="total_precipitation", valid_times="1").json()
+
+        self.assertEqual(body["runs"][0]["valid_times"], ["2026-09-02T06:00:00+00:00", "2026-09-02T12:00:00+00:00"])
+        self.assertEqual(body["latest_complete"]["valid_times"], body["runs"][0]["valid_times"])
+        self.assertEqual(
+            self._get(variable="wind_u_10m", valid_times="1").json()["runs"][0]["valid_times"],
+            ["2026-09-02T00:00:00+00:00", "2026-09-02T06:00:00+00:00", "2026-09-02T12:00:00+00:00"],
+        )
+
+    def test_a_step_whose_only_asset_titiler_cannot_draw_is_not_offered(self):
+        run = self._run(0)
+        self._step(run, 0, self.precipitation, format=Asset.Format.GRIB2)
+        self._step(run, 6, self.precipitation)
+
+        times = self._get(variable="total_precipitation", valid_times="1").json()["runs"][0]["valid_times"]
+
+        self.assertEqual(times, ["2026-09-02T06:00:00+00:00"])
+
+    def test_an_unknown_variable_is_a_400_that_names_it(self):
+        self._run(0)
+
+        response = self._get(variable="total_precipitaton", valid_times="1")
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("total_precipitaton", response.json()["detail"])
+
+    def test_an_inactive_variable_is_a_400(self):
+        self._variable("snowfall", is_active=False)
+        self._run(0)
+
+        self.assertEqual(self._get(variable="snowfall", valid_times="1").status_code, 400)
+
+    def test_another_collections_variable_is_a_400(self):
+        other = Collection.objects.create(
+            catalog=self.catalog, name="GFS", slug="gfs-surface", visibility=Collection.Visibility.PUBLIC
+        )
+        self._variable("snow_depth", collection=other)
+        self._run(0)
+
+        self.assertEqual(self._get(variable="snow_depth", valid_times="1").status_code, 400)
+
+    def test_asking_for_a_variable_asks_for_its_times(self):
+        run = self._run(0)
+        self._step(run, 6, self.precipitation)
+
+        body = self._get(variable="total_precipitation").json()
+
+        self.assertEqual(body["runs"][0]["valid_times"], ["2026-09-02T06:00:00+00:00"])
+
+    def test_asking_for_a_variable_bounds_the_listing_like_valid_times(self):
+        for hours in range(0, 12 * 25, 12):
+            self._run(hours)
+
+        self.assertEqual(len(self._get(variable="total_precipitation", limit=200).json()["runs"]), 20)
+
+    def test_a_run_without_the_variable_is_listed_with_no_times(self):
+        older = self._run(0)
+        self._step(older, 6, self.wind, self.precipitation)
+        newest = self._run(12)
+        self._step(newest, 0, self.wind)
+
+        runs = self._get(variable="total_precipitation").json()["runs"]
+
+        self.assertEqual(
+            [(r["reference_time"], r["valid_times"]) for r in runs],
+            [("2026-09-02T12:00:00+00:00", []), ("2026-09-02T00:00:00+00:00", ["2026-09-02T06:00:00+00:00"])],
+        )
+
+    def test_a_variable_combines_with_one_run_by_reference_time(self):
+        older = self._run(0)
+        self._step(older, 6, self.precipitation)
+        wanted = self._run(12)
+        self._step(wanted, 0, self.wind)
+        self._step(wanted, 6, self.wind, self.precipitation)
+
+        runs = self._get(variable="total_precipitation", reference_time="2026-09-02T12:00:00+00:00").json()["runs"]
+
+        self.assertEqual(
+            [(r["reference_time"], r["valid_times"]) for r in runs],
+            [("2026-09-02T12:00:00+00:00", ["2026-09-02T18:00:00+00:00"])],
+        )

@@ -66,7 +66,7 @@ class ItemManager(models.Manager.from_queryset(ItemQuerySet)):
             .distinct()[:limit]
         )
 
-    def valid_times_by_run(self, collection, reference_times):
+    def valid_times_by_run(self, collection, reference_times, variable=None):
         """Each named run's valid times as ISO strings, oldest first, keyed by run.
 
         One query for a caller that has already decided which runs it will
@@ -74,15 +74,21 @@ class ItemManager(models.Manager.from_queryset(ItemQuerySet)):
         valid times are the same question asked of two routes (issue #600). A
         run whose items have not arrived yet maps to an empty list rather than
         going missing, so a caller can serve every key it promised.
+
+        With ``variable``, only the steps that hold an asset Titiler can draw
+        for it — the steps a map of that variable can show (#896). A run-total
+        accumulation has no step 0, so its run starts a step later than the
+        run's items do.
         """
         times = {reference_time: [] for reference_time in reference_times}
         if not reference_times:
             return times
-        rows = (
-            self.filter(collection=collection, reference_time__in=reference_times)
-            .order_by("reference_time", "time")
-            .values_list("reference_time", "time")
-        )
+        items = self.filter(collection=collection, reference_time__in=reference_times)
+        if variable is not None:
+            from georiva.core.storage.asset_location import drawable_q
+
+            items = items.filter(drawable_q("assets__"), assets__variable=variable).distinct()
+        rows = items.order_by("reference_time", "time").values_list("reference_time", "time")
         for reference_time, time in rows:
             times.setdefault(reference_time, []).append(time.isoformat())
         return times
