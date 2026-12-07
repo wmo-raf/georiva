@@ -9,15 +9,17 @@
  * A change that would restrict anything comes back 409 with a confirmation to
  * show, and is re-sent with `confirmed=1` only if the admin confirms.
  *
- * The tree follows the WAI-ARIA tree pattern: one row is tabbable at a time,
- * and the arrow keys move, expand and collapse.
+ * The tree's look, its opening and closing and its keyboard are the shared
+ * tree's (core/js/tree.js, loaded before this script; ADR 0059 §2). What is
+ * here is Data access's own: building rows from the server's answers, ticking,
+ * the bulk bar, the detail pane and the grant dialog.
  */
 document.addEventListener('DOMContentLoaded', function () {
     const config = JSON.parse(document.getElementById('gr-access-config').textContent);
     const tree = document.getElementById('gr-access-tree');
     const empty = document.getElementById('gr-access-tree-empty');
     const detail = document.getElementById('gr-access-detail');
-    const search = document.getElementById('gr-access-search');
+    const search = document.getElementById('gr-access-tree-filter');
     const restrictedOnly = document.getElementById('gr-access-restricted-only');
     const bulk = document.getElementById('gr-access-bulk');
     const selectToggle = document.getElementById('gr-access-select');
@@ -65,7 +67,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
     function badge(modifier, iconName, text, title) {
         const span = document.createElement('span');
-        span.className = 'gr-access-badge gr-access-badge--' + modifier;
+        span.className = 'gr-tree-badge gr-access-badge--' + modifier;
         if (iconName) {
             span.appendChild(icon(iconName));
         }
@@ -78,7 +80,7 @@ document.addEventListener('DOMContentLoaded', function () {
     // set on purpose below the catalog, and the live grants set on it.
     function badges(node) {
         const box = document.createElement('span');
-        box.className = 'gr-access-node__badges';
+        box.className = 'gr-tree-node__badges';
         if (node.restricted) {
             const here = node.source === node.ref;
             box.appendChild(badge(
@@ -107,8 +109,8 @@ document.addEventListener('DOMContentLoaded', function () {
         } else {
             selected.delete(node.ref);
         }
-        li.querySelector(':scope > .gr-access-node .gr-access-node__check').checked = ticked;
-        li.querySelector(':scope > .gr-access-node').classList.toggle('gr-access-node--ticked', ticked);
+        controls.rowOf(li).querySelector('.gr-access-node__check').checked = ticked;
+        controls.rowOf(li).classList.toggle('gr-access-node--ticked', ticked);
         updateBulk();
     }
 
@@ -122,14 +124,14 @@ document.addEventListener('DOMContentLoaded', function () {
         li.node = node;
 
         const row = document.createElement('div');
-        row.className = 'gr-access-node';
+        row.className = 'gr-tree-node';
         if (activeRef === node.ref) {
-            row.classList.add('gr-access-node--active');
+            row.classList.add('gr-tree-node--active');
         }
 
         const toggle = document.createElement('button');
         toggle.type = 'button';
-        toggle.className = 'gr-access-node__toggle';
+        toggle.className = 'gr-tree-node__toggle';
         toggle.tabIndex = -1;
         toggle.setAttribute('aria-hidden', 'true');
         if (node.children_url) {
@@ -154,69 +156,54 @@ document.addEventListener('DOMContentLoaded', function () {
         }
 
         const kind = document.createElement('span');
-        kind.className = 'gr-access-node__kind';
+        kind.className = 'gr-tree-node__kind';
         kind.title = config.kindLabels[node.kind];
         kind.appendChild(icon(node.kind));
         row.appendChild(kind);
 
         const label = document.createElement('span');
-        label.className = 'gr-access-node__label';
+        label.className = 'gr-tree-node__label';
         const name = document.createElement('span');
-        name.className = 'gr-access-node__name';
+        name.className = 'gr-tree-node__name';
         name.textContent = node.name;
         label.appendChild(name);
         if (node.path && node.path.length) {
             const path = document.createElement('span');
-            path.className = 'gr-access-node__path';
+            path.className = 'gr-tree-node__path';
             path.textContent = node.path.join(' › ');
             label.appendChild(path);
         }
         row.appendChild(label);
         row.appendChild(badges(node));
 
-        row.addEventListener('click', function (event) {
-            if (event.target.closest('.gr-access-node__toggle, .gr-access-node__check')) {
-                return;
-            }
-            li.focus();
-            activate(li);
-        });
         li.appendChild(row);
 
         if (node.children_url) {
+            // Filled by `loadBranch` the first time the shared tree opens it.
             const children = document.createElement('ul');
             children.setAttribute('role', 'group');
             children.hidden = true;
             li.appendChild(children);
             li.setAttribute('aria-expanded', 'false');
-            let loaded = false;
-            async function setExpanded(open) {
-                if (open && !loaded) {
-                    const data = await getJson(node.children_url);
-                    if (!data) {
-                        return;
-                    }
-                    data.nodes.forEach(function (child) {
-                        children.appendChild(nodeRow(child, level + 1));
-                    });
-                    loaded = true;
-                }
-                children.hidden = !open;
-                li.setAttribute('aria-expanded', String(open));
-            }
-            // Lets the page and the keyboard open and close this branch.
-            li.expand = function () {
-                return setExpanded(true);
-            };
-            li.collapse = function () {
-                return setExpanded(false);
-            };
-            toggle.addEventListener('click', function () {
-                li.focus();
-                setExpanded(children.hidden);
-            });
         }
         return li;
+    }
+
+    // A branch's rows are fetched the first time it opens.
+    async function loadBranch(li, branch) {
+        if (li.loaded) {
+            return true;
+        }
+        const data = await getJson(li.node.children_url);
+        if (!data) {
+            return false;
+        }
+        const level = Number(li.getAttribute('aria-level')) + 1;
+        data.nodes.forEach(function (child) {
+            branch.appendChild(nodeRow(child, level));
+        });
+        li.loaded = true;
+        return true;
     }
 
     // A click, Enter or Space on a row: tick it while selecting, else open it.
@@ -227,6 +214,18 @@ document.addEventListener('DOMContentLoaded', function () {
             showDetail(li.node.ref, li.node.detail_url);
         }
     }
+
+    // Enter always opens the detail pane; a click or Space ticks while selecting.
+    const controls = window.grTree.attach(tree, {
+        load: loadBranch,
+        onActivate: function (li, how) {
+            if (how === 'enter') {
+                showDetail(li.node.ref, li.node.detail_url);
+            } else {
+                activate(li);
+            }
+        },
+    });
 
     async function loadTree() {
         const params = new URLSearchParams();
@@ -246,21 +245,18 @@ document.addEventListener('DOMContentLoaded', function () {
             return li.dataset.ref;
         });
         tree.replaceChildren();
-        tree.classList.toggle('gr-access-tree--flat', Boolean(data.flat));
+        tree.classList.toggle('gr-tree--flat', Boolean(data.flat));
         data.nodes.forEach(function (node) {
             tree.appendChild(nodeRow(node, 1));
         });
         empty.hidden = data.nodes.length > 0;
         for (const ref of open) {
             const li = tree.querySelector('li[data-ref="' + ref + '"]');
-            if (li && li.expand) {
-                await li.expand();
+            if (li) {
+                await controls.expand(li);
             }
         }
-        const first = tree.querySelector('li[aria-selected="true"]') || tree.querySelector('li[role="treeitem"]');
-        if (first) {
-            first.tabIndex = 0;
-        }
+        controls.resetTabStop();
     }
 
     async function showDetail(ref, url) {
@@ -269,7 +265,7 @@ document.addEventListener('DOMContentLoaded', function () {
         tree.querySelectorAll('li[role="treeitem"]').forEach(function (li) {
             const active = li.dataset.ref === ref;
             li.setAttribute('aria-selected', String(active));
-            li.querySelector(':scope > .gr-access-node').classList.toggle('gr-access-node--active', active);
+            controls.rowOf(li).classList.toggle('gr-tree-node--active', active);
         });
         const response = await fetch(url);
         if (!response.ok) {
@@ -278,83 +274,6 @@ document.addEventListener('DOMContentLoaded', function () {
         }
         detail.innerHTML = await response.text();
     }
-
-    // -- Keyboard: the WAI-ARIA tree pattern --
-
-    // Rows a person can see now, in order: none inside a collapsed branch.
-    function visibleRows() {
-        return Array.from(tree.querySelectorAll('li[role="treeitem"]')).filter(function (li) {
-            return !li.parentElement.closest('ul[hidden]') && !li.parentElement.hidden;
-        });
-    }
-
-    function focusRow(li) {
-        if (!li) {
-            return;
-        }
-        tree.querySelectorAll('li[role="treeitem"]').forEach(function (other) {
-            other.tabIndex = -1;
-        });
-        li.tabIndex = 0;
-        li.focus();
-        li.querySelector(':scope > .gr-access-node').scrollIntoView({block: 'nearest'});
-    }
-
-    tree.addEventListener('keydown', async function (event) {
-        const li = event.target.closest('li[role="treeitem"]');
-        if (!li || event.target !== li) {
-            return;
-        }
-        const rows = visibleRows();
-        const at = rows.indexOf(li);
-        const expanded = li.getAttribute('aria-expanded') === 'true';
-        switch (event.key) {
-        case 'ArrowDown':
-            focusRow(rows[at + 1]);
-            break;
-        case 'ArrowUp':
-            focusRow(rows[at - 1]);
-            break;
-        case 'Home':
-            focusRow(rows[0]);
-            break;
-        case 'End':
-            focusRow(rows[rows.length - 1]);
-            break;
-        case 'ArrowRight':
-            if (li.expand && !expanded) {
-                await li.expand();
-            } else if (expanded) {
-                focusRow(li.querySelector(':scope > ul > li[role="treeitem"]'));
-            }
-            break;
-        case 'ArrowLeft':
-            if (expanded) {
-                await li.collapse();
-            } else {
-                focusRow(li.parentElement.closest('li[role="treeitem"]'));
-            }
-            break;
-        case 'Enter':
-            showDetail(li.node.ref, li.node.detail_url);
-            break;
-        case ' ':
-            activate(li);
-            break;
-        default:
-            return;
-        }
-        event.preventDefault();
-    });
-
-    tree.addEventListener('focusin', function (event) {
-        const li = event.target.closest('li[role="treeitem"]');
-        if (li && event.target === li) {
-            tree.querySelectorAll('li[role="treeitem"]').forEach(function (other) {
-                other.tabIndex = other === li ? 0 : -1;
-            });
-        }
-    });
 
     // -- Selecting several --
 
@@ -636,11 +555,8 @@ document.addEventListener('DOMContentLoaded', function () {
         await refreshDetail();
     });
 
-    let searchTimer = null;
-    search.addEventListener('input', function () {
-        clearTimeout(searchTimer);
-        searchTimer = setTimeout(loadTree, 250);
-    });
+    // The filter asks the server: matches come back as a flat list, each with its path.
+    window.grTree.onFilter(search, loadTree);
     restrictedOnly.addEventListener('change', loadTree);
 
     /**
@@ -650,14 +566,14 @@ document.addEventListener('DOMContentLoaded', function () {
     async function selectInitialNode(initial) {
         for (const ref of initial.path) {
             const li = tree.querySelector('li[data-ref="' + ref + '"]');
-            if (li && li.expand) {
-                await li.expand();
+            if (li) {
+                await controls.expand(li);
             }
         }
         await showDetail(initial.ref, initial.detailUrl);
-        const row = tree.querySelector('li[data-ref="' + initial.ref + '"] > .gr-access-node');
-        if (row) {
-            row.scrollIntoView({block: 'nearest'});
+        const li = tree.querySelector('li[data-ref="' + initial.ref + '"]');
+        if (li) {
+            controls.rowOf(li).scrollIntoView({block: 'nearest'});
         }
     }
 

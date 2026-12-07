@@ -70,6 +70,18 @@ class DataAccessPageTests(DataAccessTestCase):
         self.assertContains(response, "Select several")
         self.assertContains(response, "Click a dataset on the left")
 
+    def test_the_datasets_tree_is_the_shared_tree(self):
+        # Its look, opening and closing, keyboard and filter box are the Catalogs index's too (ADR 0059 §2).
+        self.login(self.admin)
+
+        response = self.client.get(reverse("data_access"))
+
+        self.assertContains(response, "core/css/tree.css")
+        self.assertContains(response, "core/js/tree.js")
+        self.assertContains(response, '<ul class="gr-tree" id="gr-access-tree" role="tree"')
+        self.assertContains(response, 'data-gr-tree-filter="gr-access-tree"')
+        self.assertContains(response, "Nothing matches.")
+
     def test_a_member_sees_the_page_read_only(self):
         self.login(self.member)
 
