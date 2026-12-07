@@ -30,10 +30,10 @@ georiva-sources  ──┘
 | `georiva-sources`  | Plugin-collected data             | Automated source plugins   | Private     | Yes — triggers ingestion |
 | `georiva-archive`  | Raw data preservation             | System (before processing) | Private     | No                       |
 | `georiva-assets`   | Final processed datasets          | Ingestion pipeline         | Public read | No                       |
-| `georiva-zarr`     | Virtual-Zarr (kerchunk) manifests | `virtual_zarr` app         | Private     | No                       |
+| `georiva-zarr`     | Timeseries stores (ADR 0058)      | GeoRiva itself             | Private     | No                       |
 
 Only `georiva-incoming` and `georiva-sources` carry `s3:ObjectCreated:*` notifications. Source plugins write to
-`georiva-sources` only; `georiva-zarr` is managed by the `virtual_zarr` app and is not something plugins write to.
+`georiva-sources` only; `georiva-zarr` is managed by GeoRiva itself and is not something plugins write to.
 
 **Why separate buckets instead of directories?**
 

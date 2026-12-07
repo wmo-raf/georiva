@@ -1,6 +1,6 @@
 {% extends "wagtailadmin/generic/base.html" %}
 
-{% load i18n wagtailadmin_tags static events_tags %}
+{% load i18n wagtailadmin_tags static events_tags timeseries_store_tags %}
 
 {% block titletag %}{{ collection.name }} — Items{% endblock %}
 
@@ -56,13 +56,8 @@
 
         /* The tag carries a half-em bottom margin for wrapping rows; in a header it lifts off the text. */
         .gr-collection-panel__header .w-status,
-        .ci-variable__name .w-status,
-        .w-tabs__tab .w-status {
+        .ci-variable__name .w-status {
             margin-block: 0;
-        }
-
-        .gr-collection-tabs {
-            margin-bottom: 1.5rem;
         }
 
         /* ── Tables in panels: flush with the panel's edges ───────────── */
@@ -146,7 +141,8 @@
             padding-inline-start: 1.5rem;
         }
 
-        .ci-items-empty {
+        .ci-items-empty,
+        .ci-panel-note {
             margin: 0;
             padding: 1rem 1.5rem;
         }
@@ -214,10 +210,6 @@
 {% endblock %}
 
 {% block main_content %}
-
-    <div class="gr-collection-tabs">
-        {% include "core/includes/collection_tabs.html" with collection_tab="items" %}
-    </div>
 
     {# ── Details ── #}
     <section class="gr-collection-panel" aria-labelledby="ci-details-title">
@@ -397,6 +389,9 @@
             </table>
         </section>
     {% endif %}
+
+    {# ── Timeseries (ADR 0058) ── #}
+    {% timeseries_store_panel collection %}
 
     {# ── Items ── #}
     {% comment %}

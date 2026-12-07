@@ -420,7 +420,7 @@ _Avoid_: remote source, provider, origin
 **Upstream store**:
 An Upstream collection published as one data cube rather than as items: every run, step and variable in a single
 store (ADR 0044). A **virtual** upstream store holds no pixels of its own; its chunks are references into the
-producer's original files. Not our own Virtual Zarr, which is a manifest we build over our own assets.
+producer's original files. Not a **Timeseries store**, which is our own copy of our own assets.
 _Avoid_: dataset, cube, Zarr source, remote Zarr
 
 **Streamable**:
@@ -673,31 +673,6 @@ per-job step-by-step progress and summary fields (variables discovered, valid ti
 in real time via SSE. Covers files from any route — a pull feed's fetch, a push feed's delivery, or a sweep. Reached from the
 Collection Health Panel's "View all" link — there is no sidebar menu entry (ADR-0019).
 _Avoid_: live feed, ingestion log, activity dashboard, Ingestion Activity Feed
-
-**Virtual Zarr tab**:
-A per-collection admin page (a tab beside the items listing — ADR-0019, no sidebar entry) listing every Variable
-with its manifest status, catalog-vs-repo coverage counts, items lacking a COG asset, assets **left out** of the
-repo by reason (#732), and freshness lag. A stuck
-build (BUILDING with an expired lock) is surfaced as its own condition, distinct from an active build. Rendered
-over the coverage service (`virtual_zarr/coverage.py`), which computes the report live — the Icechunk tip is the
-source of truth; nothing per-timestamp is persisted.
-_Avoid_: zarr dashboard, manifest page
-
-**Virtual Zarr drill-down**:
-The per-variable page reached from a Virtual Zarr tab row, answering "what exactly is wrong with this variable"
-without shell access: the exact missing/extra timestamp lists, the silently-skipped items (no COG asset), the
-current error with its last-failure time, the assets left out of the repo and why, build history from the durable build log, last-GC status, Icechunk
-snapshot history with committed coverage metadata, cached repo size, and the store structure read on demand at
-the repo tip. Rendered over `variable_detail` in the same coverage service; a variable whose repo does not exist
-yet degrades to empty history rather than an error.
-_Avoid_: variable page, manifest detail
-
-**Left out (of a virtual Zarr)**:
-An asset a Variable's virtual Zarr does not hold, though it is stored and served. A repo holds one array — the newest
-single-band asset's dtype, spatial shape, chunks and compression, since virtual references cannot be cast, re-chunked
-or cut to a band — so an asset of another signature, or with several bands, is left out, counted by reason on every
-commit and on the manifest (#732). A new signature arriving rebuilds the repo around it rather than failing.
-_Avoid_: refused, heterogeneous asset error, skipped (that is an item with no COG asset)
 
 **Failures panel**:
 The Wagtail admin home panel, above the Collection Health Panel, listing the active organisation's failed and refused
@@ -952,6 +927,27 @@ One batch of value reads — a publish, a production unit, a request — that op
 snapshot of it throughout. See ADR 0046.
 _Avoid_: reader cache, store pool
 
+### Timeseries
+
+**Timeseries route** (`Collection.timeseries_route`):
+A Collection's choice of how its timeseries are answered: *Direct* (the default) or *Full Zarr*, the labels the admin
+shows. *Full Zarr* keeps a **Timeseries store** for the Collection; either way, what its store has not committed is
+answered by **Direct read**, so the route changes speed, never the answer. See ADR 0058.
+_Avoid_: timeseries mode, zarr mode, materialized timeseries
+
+**Direct read**:
+A timeseries answered by reading each asset in the requested window through `core.values`, one read per timestep,
+with no index and nothing built beforehand, so it is always current. The default for every Collection, and how a
+*Full Zarr* Collection fills whatever its store has not committed. Capped in how many timesteps one request may read.
+See ADR 0058.
+_Avoid_: COG read, raw read, live read
+
+**Timeseries store**:
+The time-chunked copy of a *Full Zarr* Collection's values, kept beside its COGs and serving timeseries only: one
+array per Variable that has not opted out, each chunk one forecast run or one calendar period, written only once that
+run has closed or that period has ended. A derived copy: the COGs stay the source of truth. See ADR 0058.
+_Avoid_: time-series Zarr, Zarr archive, Upstream store (another thing: an Upstream's own store)
+
 ### Styling
 
 **Color ramp** (`ColorRamp`):
@@ -1086,8 +1082,8 @@ manifest before the pointer naming it as current. Enforced by the sink, not by t
 _Avoid_: ready file, sentinel, done marker
 
 **Build discipline**:
-The shared machinery for anything rebuilt from data that keeps arriving — a virtual-Zarr manifest over a variable's
-COGs, a publication over a collection's run. Seven states (`pending → building → ready`, plus `stale`, `failed`,
+The shared machinery for anything rebuilt from data that keeps arriving — a Timeseries store over a collection's
+runs or periods, a publication over a collection's run. Seven states (`pending → building → ready`, plus `stale`, `failed`,
 `no_data`, `blocked`), a lock claimed **at dispatch** in the same conditional UPDATE that decides to queue the build, a
 claim token that travels with the task so a copy whose claim was recycled stands down, an input fingerprint that skips
 an unchanged build, and a durable per-attempt log with retention. An attempt is recorded from its start — a `running`
@@ -1108,9 +1104,8 @@ that names no phases gets a tick that saves for it — and is abandoned after ab
 failure, "worker lost", with the phases it reached; a **queued** claim keeps the 30-minute lock expiry; a task that fails before its build starts releases its
 claim (`ChainedBuildTask`), its attempt carrying the chain's Correlation, and sends `build_task_failed` for its app to record. Lives in `core.build_discipline` as abstract models (`BuildDisciplinedModel`,
 `BuildAttemptLog`) plus `dispatch_build` / `sweep_builds`; grain-free, so a per-`Variable` and a per-`Collection`
-builder use the same base. Deliberately **not** a writer abstraction — no `BasePublisher`, no registry.
-`VirtualZarrManifest` is the shape it was extracted from and is not migrated onto it. See ADR 0027, ADR 0054,
-ADR 0055.
+builder use the same base. Deliberately **not** a writer abstraction — no `BasePublisher`, no registry. See
+ADR 0027, ADR 0054, ADR 0055, ADR 0058.
 _Avoid_: publisher framework, build pipeline, BasePublisher
 
 ### Apps

@@ -15,7 +15,7 @@ Meteorological Services.
 - **Task Queue**: Celery + Redis (four queues: `georiva-default`, `georiva-ingestion`, `georiva-processing`, `georiva-bookkeeping`)
 - **Event Bus**: MinIO bucket notifications → Redis list → `minio-consumer` / `staging-consumer` (no MQTT/Mosquitto)
 - **Tile Servers**: Titiler (raster, FastAPI, `titiler-app/`); Martin (vector/MVT from PostGIS)
-- **Data Libraries**: xarray, rasterio, cfgrib, dask, geopandas; virtualizarr + virtual-tiff (kerchunk)
+- **Data Libraries**: xarray, rasterio, cfgrib, dask, geopandas; icechunk + zarr
 - **API**: Django REST Framework + drf-spectacular (OpenAPI)
 - **Frontend**: STAC Browser (Radiant Earth), Vue.js for dashboards
 - **Container**: Docker Compose (16 services), Nginx reverse proxy + tile auth gateway (`georiva-web-proxy`)
@@ -113,9 +113,12 @@ georiva/src/georiva/          # Main Django application
 ├── stac/                     # STAC API (views, serializers, URLs)
 ├── edr/                      # EDR API — metadata plane only (data queries not yet implemented)
 ├── analysis/                 # Analysis modules: timeseries/ + zonal_stats/ (no operator registry);
-│                             #   timeseries reads Remote assets by range beside the virtual store (ADR 0043)
+│                             #   timeseries reads each asset in the window by Direct read, local or Remote (ADR 0058)
+├── timeseries_store/         # Timeseries store (ADR 0058): a Full Zarr Collection's Icechunk repo on the zarr bucket,
+│                             #   one chunk per run; a closing run rebuilds it on `georiva-bookkeeping`, a beat sweep backs it up;
+│                             #   switching to Full Zarr backfills it one run per task, back to Direct blocks it until an
+│                             #   admin confirms deleting it (views.py)
 ├── wmts/                     # WMTS capabilities (per-org); GetTile lives in titiler-app/app/wmts.py
-├── virtual_zarr/             # Per-Variable virtual Zarr (kerchunk / Icechunk) manifests over COG assets
 ├── visualization/            # Wagtail admin hooks (views are a stub; viz via tile-config/Titiler/Martin)
 ├── accounts/                 # Per-user identity: API keys (grv_…) + DRF auth + account panel
 ├── downloads/                # Download access (ADR 0057): access.py is the one resolver (`effective_download_access`,
@@ -235,7 +238,7 @@ Defined in `api/urls.py`:
   and extraction *and nothing else* — it runs one pool process, so anything on it delays every file behind it;
   the admitted set is closed and asserted in `ingestion/tests/test_queue_routing.py`. Derived work something
   waits on (derivation units, publishes) goes to `georiva-processing`; per-asset bookkeeping nothing waits on
-  (zonal stats, virtual-Zarr manifests) to `georiva-bookkeeping`, which has its own worker so a fan-out cannot sit
+  (zonal stats) to `georiva-bookkeeping`, which has its own worker so a fan-out cannot sit
   in front of a publish (ADR 0037); sweeps, cleanup, scheduling and harvests (ADR 0042 §11) to `georiva-default`. Declare the queue on the task and dispatch with `delay(...)` — never
   `apply_async(queue=...)`, which silently overrides the declaration
 - **Celery retries**: ingestion tasks use `max_retries=0` (recovery via the `sweep_unprocessed` periodic task); some

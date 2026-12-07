@@ -1,0 +1,600 @@
+"""Writing a forecast Collection's Timeseries store (ADR 0058).
+
+Only closed runs are written (ADR 0026), each whole, in one Icechunk commit for
+every Variable, so a reader never sees part of a run. A run is read from its
+local COGs through ``core.values``, in the source unit — the store holds values
+as the COGs hold them, and a reader converts them as it reads (ADR 0046 §11).
+
+The layout (grid attribute, ``reference_time`` and ``step`` coordinates, one
+``reference_time × step × y × x`` array per Variable) is described where it is
+read: ``core.values.timeseries_store``. The chunk is :func:`.layout.chunk_shape`
+over every step the closed runs have when it is first written, in order, with
+the tile its Collection overrides (#915), recorded on the store's record. A
+later run bringing a step the store does not hold widens it: the store is
+rewritten (:func:`rewrite_step`) with every step, so one chunk still holds one
+run whole.
+
+A change of that override — or, for a Collection without runs, of its period —
+rewrites the store (:func:`rewrite_step`), one run or period per update task
+like any other write (#910): on a ``rewrite`` branch of the repository, begun
+at the committed snapshot. Readers keep the committed snapshot until the last
+run or period has landed on the branch and ``main`` is moved to its tip.
+
+A run written again — a reopened run that closed at a higher revision — is
+rewritten in place: its index on the run axis is kept, every one of its cells
+replaced.
+
+Only the Variables kept in the store (``Variable.in_timeseries_store``) are
+written (#911). A build first drops the array of every Variable left out, in a
+commit of its own, then backfills each kept Variable the store does not hold —
+every committed run, one commit per run — and records it held only once the
+last has landed, then writes the pending runs.
+
+The record keeps, for each committed run, a fingerprint of its assets
+(:func:`fingerprints`). A run whose assets change after it was written — a
+step removed by retention, an item deleted — is pending again: rewritten from
+the COGs it still has, or, when none is left, dropped (its cells emptied) in a
+commit of its own; until then a reader reads it directly (#912).
+"""
+
+from __future__ import annotations
+
+import logging
+from itertools import groupby
+
+import numpy as np
+from django.utils import timezone
+
+from georiva.core import values
+from georiva.core.values.timeseries_store import GRID, LAYOUT, REFERENCE_TIME, STEP, epoch_seconds, repository
+
+from . import periods
+from .layout import ChunkOverrideInvalid, NoPeriod, chunk_shape, retiled
+from .shared import (
+    NO_ASSETS,
+    coordinate,
+    drop_left_out,
+    fingerprints,
+    kept_variables,
+    local_cogs,
+    update,
+    variable_array,
+    variable_arrays,
+)
+from .shared import grid as set_grid
+
+logger = logging.getLogger(__name__)
+
+
+def run_fingerprints(collection, reference_times) -> dict:
+    """The fingerprint of each of ``reference_times``' runs' local COGs, by reference time."""
+    from django.db.models import F
+
+    return fingerprints(collection, F("item__reference_time"), item__reference_time__in=list(reference_times))
+
+
+def _holds(store, run, committed: dict, current: dict) -> bool:
+    """Whether the store holds ``run`` as it now is: at its revision, over the assets it now has."""
+    reference_time = run.reference_time
+    return committed.get(reference_time) == run.revision and store.committed_run_assets.get(
+        reference_time.isoformat()
+    ) == current.get(reference_time, NO_ASSETS)
+
+
+def pending_runs(store) -> list:
+    """The collection's closed runs the store does not hold as they now are, oldest first:
+    not written, written at an earlier revision, or whose assets changed since —
+    revised, or removed by retention or deletion (#912)."""
+    from georiva.ingestion.models import RunIngestion
+
+    committed = store.committed()
+    closed = list(RunIngestion.closed(store.collection).order_by("reference_time"))
+    written = [run.reference_time for run in closed if run.reference_time in committed]
+    current = run_fingerprints(store.collection, written)
+    return [run for run in closed if not _holds(store, run, committed, current)]
+
+
+def answerable_runs(store, reference_times) -> set:
+    """Of ``reference_times``, the runs a reader may take from the store: closed,
+    and held at their current revision over the assets they now have. A run
+    reopened (ADR 0026), or whose assets changed since it was written, is read
+    directly until it is written again or dropped (#912)."""
+    from georiva.ingestion.models import RunIngestion
+
+    committed = store.committed()
+    wanted = [reference_time for reference_time in reference_times if reference_time in committed]
+    if not wanted:
+        return set()
+    closed = list(RunIngestion.closed(store.collection).filter(reference_time__in=wanted))
+    current = run_fingerprints(store.collection, [run.reference_time for run in closed])
+    return {run.reference_time for run in closed if _holds(store, run, committed, current)}
+
+
+def run_assets(collection, reference_time, slugs=None) -> list:
+    """The run's local COG assets, every kept Variable's (or only those in ``slugs``), by Variable then valid time."""
+    assets = local_cogs(collection, item__reference_time=reference_time)
+    if slugs is not None:
+        assets = assets.filter(variable__slug__in=list(slugs))
+    return list(assets.select_related("item", "variable").order_by("variable__slug", "item__time"))
+
+
+def needs_update(store) -> bool:
+    """Whether the store has a closed run (or, for a Collection without runs, an
+    ended period), a kept Variable or a left-out one still to write or drop, or a
+    rewrite in another chunk to begin or carry on (#915)."""
+    kept = kept_variables(store.collection)
+    if set(store.held_variables) != kept or needs_rewrite(store):
+        return True
+    if periods.keeps_periods(store.collection):
+        return periods.needs_update(store)
+    return bool(pending_runs(store))
+
+
+def notice_revised_runs() -> int:
+    """Mark stale every forecast Collection's store, on Full Zarr, that does not
+    hold its closed runs as they now are; how many were marked.
+
+    The sweep's safety net for a revision or a removal whose own dispatch was
+    lost: deleting a run's assets dispatches the store's update (``signals``)."""
+    from georiva.core.models import Collection
+
+    from .models import TimeseriesStore
+
+    marked = 0
+    stores = TimeseriesStore.objects.filter(
+        status=TimeseriesStore.Status.READY,  # only a READY store is marked stale; the others are rebuilt anyway
+        collection__timeseries_route=Collection.TimeseriesRoute.FULL_ZARR,
+        collection__is_forecast=True,
+    ).select_related("collection")
+    for store in stores:
+        if needs_update(store):
+            store.mark_stale()
+            marked += 1
+    return marked
+
+
+def write_run(store, run) -> str | None:
+    """Write ``run`` into the store in one commit, every kept Variable's, and record it committed.
+
+    A run whose local COGs are all gone — retention or deletion removed them
+    (#912) — is dropped: its cells are emptied in one commit, if the store held
+    it. A run with no local COG is recorded committed all the same: there is
+    nothing a reader would take from the store for it.
+
+    Returns the snapshot committed, or None when nothing was."""
+    # Fingerprinted before the assets are read: one that changes meanwhile is rewritten again.
+    assets = run_fingerprints(store.collection, [run.reference_time]).get(run.reference_time, NO_ASSETS)
+    rows = run_assets(store.collection, run.reference_time)
+    if not rows:
+        snapshot_id = _drop_run(store, run.reference_time)
+        _record(store, run, snapshot_id=snapshot_id or store.committed_snapshot_id, assets=assets)
+        return snapshot_id
+    snapshot_id, chunk = _write(
+        store, run.reference_time, rows, message=f"run {run.reference_time.isoformat()} revision {run.revision}"
+    )
+    _record(store, run, snapshot_id=snapshot_id, assets=assets, chunk=chunk)
+    logger.info("Timeseries store %s: wrote run %s (revision %s)", store.repo_path, run.reference_time, run.revision)
+    return snapshot_id
+
+
+def _write(store, reference_time, rows, *, message: str, only: bool = False) -> tuple[str, tuple]:
+    """Write ``rows`` (one run's assets) into the store in one commit; the snapshot and chunk.
+
+    Every Variable array the rows do not write is emptied for the run (a
+    Variable the run has no asset of holds nothing for it), unless ``only``:
+    a backfill writes one Variable and leaves the others' cells alone."""
+    import zarr
+
+    session = repository(store.repo_path, create=True).writable_session("main")
+    root = zarr.open_group(session.store, mode="a")
+    chunk = _write_run_into(root, store, reference_time, rows, chunk=tuple(store.chunk_shape) or None, only=only)
+    return session.commit(message), chunk
+
+
+def _write_run_into(root, store, reference_time, rows, *, chunk=None, only: bool = False) -> tuple[int, ...]:
+    """Write one run's ``rows`` into the open store ``root``, uncommitted; the chunk used.
+
+    ``chunk`` is the one the store's arrays have (or are to be made with);
+    None, before the store's first write, chooses it (:func:`wanted_chunk`)."""
+    steps = sorted({int((row.item.time - reference_time).total_seconds()) for row in rows})
+    if chunk is None:
+        # The first write lays out every step the closed runs have, in order, so the next run
+        # brings no step the chunk lacks.
+        steps = sorted(set(steps) | run_steps(store.collection))
+    with values.session(in_unit=values.SOURCE_UNIT) as reading:
+        run_index = None
+        for variable, assets in groupby(rows, key=lambda row: row.variable):
+            assets = list(assets)
+            fields = [reading.field(asset) for asset in assets]
+            height, width = set_grid(root, fields[0])
+            if run_index is None:
+                if chunk is None:
+                    chunk = wanted_chunk(store, steps=len(steps), height=height, width=width)
+                run_index = coordinate(root, REFERENCE_TIME, [epoch_seconds(reference_time)])[
+                    epoch_seconds(reference_time)
+                ]
+                step_index = coordinate(root, STEP, steps)
+                _fit_arrays(root)
+            block = np.full((root[STEP].shape[0], height, width), np.nan, dtype=np.float32)
+            for asset, field in zip(assets, fields, strict=True):
+                if field.data.shape != (height, width):
+                    raise ValueError(
+                        f"{asset.href} is {field.data.shape[0]}×{field.data.shape[1]} cells; the store's grid is "
+                        f"{height}×{width}."
+                    )
+                block[step_index[int((asset.item.time - reference_time).total_seconds())]] = field.data
+            dimensions = [REFERENCE_TIME, STEP, "y", "x"]
+            array = variable_array(root, variable.slug, chunk, shape=_shape(root), dimension_names=dimensions)
+            array[run_index] = block
+
+    if not only:
+        # A Variable the run has no asset of holds nothing for it, not what an earlier revision held.
+        written = {variable.slug for variable, _ in groupby(rows, key=lambda row: row.variable)}
+        for name in variable_arrays(root):
+            if name not in written:
+                root[name][run_index] = np.nan
+    return tuple(chunk)
+
+
+# ---------------------------------------------------------------------------
+# The chunk override (#915)
+# ---------------------------------------------------------------------------
+
+#: The repository branch a rewrite is written on; ``main`` is moved to its tip when it is done.
+REWRITE_BRANCH = "rewrite"
+
+
+def wanted_chunk(store, *, steps: int, height: int, width: int) -> tuple[int, ...]:
+    """The chunk a store by run should have over a ``height × width`` grid whose
+    runs have ``steps`` steps between them — one run's, all of them — with the
+    tile its Collection overrides, or the automatic one."""
+    from .override import tile_of
+
+    automatic = chunk_shape(steps=steps, height=height, width=width)
+    return retiled(automatic, tile_of(store.collection), height=height, width=width)
+
+
+def run_steps(collection) -> set[int]:
+    """The steps (seconds after their run) of ``collection``'s closed runs' local COGs, every kept Variable's."""
+    from django.db.models import DurationField, ExpressionWrapper, F
+
+    from georiva.ingestion.models import RunIngestion
+
+    closed = RunIngestion.closed(collection).values("reference_time")
+    steps = (
+        local_cogs(collection, item__reference_time__in=closed)
+        .annotate(step=ExpressionWrapper(F("item__time") - F("item__reference_time"), output_field=DurationField()))
+        .order_by()
+        .values_list("step", flat=True)
+        .distinct()
+    )
+    return {int(step.total_seconds()) for step in steps}
+
+
+def wanted_steps(store, held: list[int]) -> list[int]:
+    """The steps a store by run should lay out, in order: those it ``held``, and
+    every step of its Collection's closed runs. Never fewer than it holds, so a
+    run aged out does not narrow the chunk."""
+    return sorted(set(held) | run_steps(store.collection))
+
+
+def wanted_layout(store, *, height: int, width: int, steps: int) -> tuple[str, tuple[int, ...]]:
+    """The period (blank for a store by run) and chunk the store should have;
+    a store by run's runs have ``steps`` steps between them."""
+    if periods.keeps_periods(store.collection):
+        layout = periods.wanted_layout(store.collection, height=height, width=width)
+        return layout.period, tuple(layout.chunk)
+    return "", wanted_chunk(store, steps=steps, height=height, width=width)
+
+
+def needs_rewrite(store) -> bool:
+    """Whether the store is being rewritten, or holds what it has in a chunk (or
+    period) other than the one it should have now. A store by run whose runs
+    bring a step it does not hold, or holds its steps out of order, is
+    rewritten with every step in one chunk per run, in order."""
+    if store.rewrite:
+        return True
+    if not store.chunk_shape:
+        return False
+    held = _held(store)
+    if held is None:
+        return False
+    height, width, held_steps = held
+    steps = wanted_steps(store, held_steps)
+    try:
+        wanted = wanted_layout(store, height=height, width=width, steps=len(steps))
+    except (NoPeriod, ChunkOverrideInvalid):
+        return False  # nothing it could be rewritten in; the store's blocked reason says why
+    if wanted != (store.period, tuple(store.chunk_shape)):
+        return True
+    return not wanted[0] and held_steps != steps
+
+
+def rewrite_step(store, facts, *, at_most: int | None = None) -> int:
+    """Carry the store's rewrite on by ``at_most`` runs or periods (or all), and
+    finish it once none is left; how many were written.
+
+    A rewrite whose target is no longer the wanted layout (the override changed
+    again) begins afresh. Begun, it is a branch from the committed snapshot with
+    every Variable's array dropped; each run (or ended period) is then written
+    there whole, in its own commit, from its COGs, in the new chunk. Done, ``main``
+    moves to the branch's tip and the record to the new snapshot, chunk and
+    period — what readers open from then on."""
+    import zarr
+
+    height, width, held_steps = _held(store)
+    steps = wanted_steps(store, held_steps)
+    period, chunk = wanted_layout(store, height=height, width=width, steps=len(steps))
+    target = {"period": period, "chunk": list(chunk)}
+    repo = repository(store.repo_path)
+    if {name: store.rewrite.get(name) for name in target} != target:
+        _begin_rewrite(store, repo, target, steps=[] if period else steps)
+
+    by_period = periods.keeps_periods(store.collection)
+    done = dict(store.rewrite["done"])
+    written_over = dict(store.rewrite.get("assets", {}))  # a run's fingerprint, as done; a period's is in done
+    # A run or period written by the rewrite is written again if its assets changed since (#912).
+    if by_period:
+        ended = periods.ended_periods(store, period=period)
+        current = periods.period_fingerprints(store.collection, period, ended)
+        todo = [start for start in ended if done.get(start.isoformat()) != current.get(start, NO_ASSETS)]
+    else:
+        closed = _closed_runs(store)
+        current = run_fingerprints(store.collection, [run.reference_time for run in closed])
+        todo = [
+            run
+            for run in closed
+            if done.get(run.reference_time.isoformat()) != run.revision
+            or written_over.get(run.reference_time.isoformat()) != current.get(run.reference_time, NO_ASSETS)
+        ]
+    batch = todo[:at_most]
+    facts.expect("rewrite")
+    facts.phase("rewrite", total=len(batch))
+    for each in batch:
+        label = each.isoformat() if by_period else each.reference_time.isoformat()
+        facts.advance(0, label=label)
+        session = repo.writable_session(REWRITE_BRANCH)
+        root = zarr.open_group(session.store, mode="a")
+        changed = False
+        if by_period:
+            # Fingerprinted before the assets are read: one that changes meanwhile is written again.
+            done[label] = periods.period_fingerprints(store.collection, period, [each]).get(each, NO_ASSETS)
+            every = periods.period_assets(store.collection, each, period).select_related("item", "variable")
+            rows = list(every.order_by("variable__slug", "item__time"))
+            if rows:
+                periods.write_period_into(root, store, each, rows, every, period=period, chunk=chunk)
+        else:
+            written_over[label] = run_fingerprints(store.collection, [each.reference_time]).get(
+                each.reference_time, NO_ASSETS
+            )
+            rows = run_assets(store.collection, each.reference_time)
+            if rows:
+                _write_run_into(root, store, each.reference_time, rows, chunk=chunk)
+            elif label in done:  # written earlier in this rewrite; its assets are gone now
+                held = [int(value) for value in root[REFERENCE_TIME][:]] if REFERENCE_TIME in root else []
+                if epoch_seconds(each.reference_time) in held:
+                    for name in variable_arrays(root):
+                        root[name][held.index(epoch_seconds(each.reference_time))] = np.nan
+                    changed = True
+            done[label] = each.revision
+        if rows or changed:
+            session.commit(f"rewrite: {label}")
+        update(store, {"rewrite": {**store.rewrite, "done": done, "assets": written_over}})
+        facts.advance()
+    if len(todo) <= len(batch):
+        _finish_rewrite(store, repo)
+    return len(batch)
+
+
+def _closed_runs(store) -> list:
+    from georiva.ingestion.models import RunIngestion
+
+    return list(RunIngestion.closed(store.collection).order_by("reference_time"))
+
+
+def _begin_rewrite(store, repo, target: dict, *, steps: list[int]) -> None:
+    """Branch from the committed snapshot and drop every array but the run
+    coordinate; a store by run lays out its ``steps`` afresh, in order."""
+    import zarr
+
+    if REWRITE_BRANCH in repo.list_branches():
+        repo.delete_branch(REWRITE_BRANCH)
+    repo.create_branch(REWRITE_BRANCH, store.committed_snapshot_id)
+    session = repo.writable_session(REWRITE_BRANCH)
+    root = zarr.open_group(session.store, mode="a")
+    for name in list(root.array_keys()):
+        if name != REFERENCE_TIME:
+            del root[name]
+    if steps:
+        coordinate(root, STEP, steps)
+    if LAYOUT in root.attrs:
+        del root.attrs[LAYOUT]
+    session.commit(f"begin a rewrite in chunk {target['chunk']}")
+    update(store, {"rewrite": {**target, "kept": sorted(kept_variables(store.collection)), "done": {}}})
+    logger.info("Timeseries store %s: rewriting in chunk %s", store.repo_path, target["chunk"])
+
+
+def _finish_rewrite(store, repo) -> None:
+    """Move ``main`` to the rewrite's tip, and the record with it."""
+    rewrite = store.rewrite
+    tip = repo.lookup_branch(REWRITE_BRANCH)
+    repo.reset_branch("main", tip)
+    repo.delete_branch(REWRITE_BRANCH)
+    fields = {
+        "committed_snapshot_id": tip,
+        "chunk_shape": list(rewrite["chunk"]),
+        "held_variables": sorted(set(rewrite["kept"]) & kept_variables(store.collection)),
+        "rewrite": {},
+        "last_commit_at": timezone.now(),
+    }
+    if periods.keeps_periods(store.collection):
+        fields.update(period=rewrite["period"], committed_periods=dict(rewrite["done"]))
+    else:
+        fields["committed_runs"] = dict(rewrite["done"])
+        fields["committed_run_assets"] = dict(rewrite.get("assets", {}))
+    update(store, fields)
+    logger.info("Timeseries store %s: rewritten in chunk %s", store.repo_path, rewrite["chunk"])
+
+
+def _drop_run(store, reference_time) -> str | None:
+    """Empty every cell the store holds for the run at ``reference_time``, in one
+    commit; the snapshot, or None when the store does not hold the run."""
+    import zarr
+
+    if not store.committed_snapshot_id:
+        return None
+    session = repository(store.repo_path).writable_session("main")
+    root = zarr.open_group(session.store, mode="a")
+    held = [int(value) for value in root[REFERENCE_TIME][:]] if REFERENCE_TIME in root else []
+    if epoch_seconds(reference_time) not in held:
+        return None
+    index = held.index(epoch_seconds(reference_time))
+    for name in variable_arrays(root):
+        root[name][index] = np.nan
+    snapshot_id = session.commit(f"drop run {reference_time.isoformat()}")
+    logger.info("Timeseries store %s: dropped run %s, whose assets are gone", store.repo_path, reference_time)
+    return snapshot_id
+
+
+def backfill(store, slug: str) -> int:
+    """Write kept Variable ``slug`` for every run the store has committed, then record it held; commits made.
+
+    One commit per run that has a local COG of it; until the last has landed
+    the Variable is not held, so a reader reads it directly."""
+    committed = store.committed()
+    with_assets = sorted(
+        set(
+            local_cogs(store.collection, variable__slug=slug, item__reference_time__in=list(committed))
+            .values_list("item__reference_time", flat=True)
+            .distinct()
+        )
+    )
+    commits = 0
+    for reference_time in with_assets:
+        rows = run_assets(store.collection, reference_time, slugs=[slug])
+        snapshot_id, chunk = _write(
+            store, reference_time, rows, message=f"backfill {slug} run {reference_time.isoformat()}", only=True
+        )
+        update(store, {"committed_snapshot_id": snapshot_id, "chunk_shape": list(chunk)})
+        commits += 1
+    update(store, {"held_variables": sorted({*store.held_variables, slug})})
+    if commits:
+        logger.info("Timeseries store %s: backfilled %s over %d run(s)", store.repo_path, slug, commits)
+    return commits
+
+
+def _record(store, run, *, snapshot_id: str, assets: str, chunk=None) -> None:
+    """Record ``run`` committed at ``snapshot_id``, over assets fingerprinting as ``assets``."""
+    key = run.reference_time.isoformat()
+    fields = {
+        "committed_runs": {**store.committed_runs, key: run.revision},
+        "committed_run_assets": {**store.committed_run_assets, key: assets},
+        "committed_snapshot_id": snapshot_id or "",
+    }
+    if chunk is not None:
+        fields.update(chunk_shape=list(chunk), last_commit_at=timezone.now())
+    update(store, fields)
+
+
+def _shape(root) -> tuple[int, int, int, int]:
+    grid = root.attrs[GRID]
+    return (root[REFERENCE_TIME].shape[0], root[STEP].shape[0], int(grid["height"]), int(grid["width"]))
+
+
+def _fit_arrays(root) -> None:
+    """Grow every Variable's array to the run and step axes as they now stand."""
+    shape = _shape(root)
+    for name in variable_arrays(root):
+        if root[name].shape != shape:
+            root[name].resize(shape)
+
+
+def grid_of(store) -> tuple[int, int] | None:
+    """The ``(height, width)`` of the grid the store holds, or None before its first commit."""
+    held = _held(store)
+    return None if held is None else held[:2]
+
+
+def _held(store) -> tuple[int, int, list[int]] | None:
+    """The ``(height, width)`` of the grid the store holds and the steps it lays
+    out (none, by period), or None before its first commit."""
+    import zarr
+
+    if not store.committed_snapshot_id:
+        return None
+    try:
+        session = repository(store.repo_path).readonly_session(snapshot_id=store.committed_snapshot_id)
+        root = zarr.open_group(session.store, mode="r")
+        grid = root.attrs[GRID]
+        steps = [int(step) for step in root[STEP][:]] if STEP in root else []
+        return int(grid["height"]), int(grid["width"]), steps
+    except Exception:
+        logger.warning("Timeseries store %s: could not read its grid", store.repo_path, exc_info=True)
+        return None
+
+
+def repo_size(store) -> int:
+    """The bytes the store's repository takes on the zarr bucket."""
+    from georiva.core.storage import storage
+
+    try:
+        return sum(entry.get("size") or 0 for entry in storage.zarr.list_files(store.repo_path, recursive=True))
+    except Exception:
+        logger.warning("Timeseries store %s: could not measure its size", store.repo_path, exc_info=True)
+        return 0
+
+
+def bring_up_to_date(store, facts, *, at_most: int | None = None) -> int:
+    """Drop every left-out Variable's array, backfill every kept Variable the store
+    does not hold, then write the closed runs the store does not hold at their
+    revision, oldest first — ``at_most`` of them, or all; how many runs were written.
+
+    A store whose chunk is no longer the one it should have is rewritten first
+    (:func:`rewrite_step`), and nothing else is written until that is done.
+    A Collection without runs is written by period instead (``periods``). A
+    store whose Collection is back on Direct is blocked: nothing is written."""
+    from georiva.core.build_discipline import BuildBlocked
+
+    reason = store.blocked_reason()
+    if reason:
+        raise BuildBlocked(reason)
+    if needs_rewrite(store):
+        return rewrite_step(store, facts, at_most=at_most)
+    if periods.keeps_periods(store.collection):
+        return periods.bring_up_to_date(store, facts, at_most=at_most)
+    drop_left_out(store)
+    for slug in sorted(kept_variables(store.collection) - set(store.held_variables)):
+        backfill(store, slug)
+    runs = pending_runs(store)[:at_most]
+    facts.expect("runs")
+    facts.phase("runs", total=len(runs))
+    written = 0
+    for run in runs:
+        facts.advance(0, label=run.reference_time.isoformat())
+        if write_run(store, run) is not None:
+            written += 1
+        facts["runs_written"] = written
+        facts["snapshot_id"] = store.committed_snapshot_id
+        facts.advance()
+    return written
+
+
+def collect_garbage(store, older_than) -> None:
+    """Expire the store's snapshots written before ``older_than`` and delete the
+    objects no snapshot left references: the chunks a rewritten run left behind.
+
+    The main branch's tip — the snapshot readers open — is never expired.
+    ``older_than`` must be earlier than any read or write still running against
+    the store, which is what the history (``GEORIVA_TIMESERIES_STORE_SNAPSHOT_RETENTION_DAYS``)
+    is for.
+    """
+    repo = repository(store.repo_path)
+    expired = repo.expire_snapshots(older_than)
+    summary = repo.garbage_collect(older_than)
+    logger.info(
+        "Timeseries store %s: expired %d snapshot(s), deleted %d chunk(s) (%d bytes)",
+        store.repo_path,
+        len(expired),
+        summary.chunks_deleted,
+        summary.bytes_deleted,
+    )

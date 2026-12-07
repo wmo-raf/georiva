@@ -2,25 +2,26 @@
 
 The upstream bytes are served locally: each remote href is given a small
 GeoTIFF on disk, and the one seam that opens an asset
-(``AssetLocation.open_raster``) opens that instead. Everything from the request
-down to the range read is real.
+(``AssetLocation.open_raster``) opens that instead. A local asset's bytes are
+given one the same way, and recorded apart. Everything from the request down to
+the range read is real.
 """
 
 import shutil
 import tempfile
+from datetime import timedelta
 from pathlib import Path
 from unittest import mock
 
 import numpy
 import rasterio
-import xarray
 from django.test import TestCase, override_settings
 from django.urls import reverse
 from rasterio.transform import from_bounds
 
 from georiva.core.models import Asset, Item, Unit
 from georiva.core.storage.asset_location import AssetLocation
-from georiva.virtual_zarr.models import VirtualZarrManifest
+from georiva.ingestion.models import RunIngestion
 
 from .support import RemoteCollectionMixin, day, nothing_written, rain_href
 
@@ -52,12 +53,15 @@ class UpstreamBytes:
         test.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
         self.files: dict[str, Path] = {}
         self.opened: list[str] = []
+        #: The local assets opened: what is in our bucket, not upstream.
+        self.opened_local: list[str] = []
         self.unreadable: set[str] = set()
         upstream = self
 
         def open_raster(location):
             if not location.is_remote:
-                raise AssertionError(f"a local asset was opened through the remote read: {location.href}")
+                upstream.opened_local.append(location.href)
+                return rasterio.open(upstream.files[location.href])
             upstream.opened.append(location.href)
             if location.href in upstream.unreadable:
                 raise rasterio.errors.RasterioIOError("HTTP response code: 503")
@@ -68,6 +72,7 @@ class UpstreamBytes:
         test.addCleanup(patcher.stop)
 
     def put(self, href: str, data: numpy.ndarray) -> None:
+        """The bytes at ``href``: a Remote asset's href, or a local asset's key."""
         path = self.root / f"{len(self.files)}.tif"
         with rasterio.open(
             path,
@@ -186,29 +191,13 @@ class AreaTimeseriesOverRemoteAssetsTests(RemoteTimeseriesMixin, TestCase):
 
 
 class TimeseriesOverAMixedCollectionTests(RemoteTimeseriesMixin, TestCase):
-    """Day 3 is local and read from the Variable's virtual store, which covers
-    local assets only; days 1 and 2 are Remote. One answer, in time order."""
+    """Day 3 is local and read directly from our bucket; days 1 and 2 are
+    Remote. One answer, in time order (#897)."""
 
     def setUp(self):
         super().setUp()
-        self.add_local_day(3)
-        VirtualZarrManifest.objects.filter(variable=self.variable).update(status=VirtualZarrManifest.Status.READY)
-
-        lons = numpy.arange(BOUNDS[0] + 0.5, BOUNDS[2])
-        lats = numpy.arange(BOUNDS[3] - 0.5, BOUNDS[1], -1.0)
-        store = xarray.Dataset(
-            {"rain": (("time", "lat", "lon"), grid(30.0)[numpy.newaxis])},
-            coords={"time": [numpy.datetime64("2026-03-03T00:00:00")], "lat": lats, "lon": lons},
-        )
-
-        def open_dataset(manifest, **kwargs):
-            if manifest.status != VirtualZarrManifest.Status.READY:
-                raise ValueError("the virtual store is not ready")
-            return store
-
-        patcher = mock.patch.object(VirtualZarrManifest, "open_dataset", open_dataset)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        local = self.add_local_day(3)
+        self.upstream_bytes.put(local.href, grid(30.0))
 
     def test_a_point_series_joins_the_local_window_and_the_remote_archive(self):
         self.assertEqual(
@@ -245,8 +234,33 @@ class TimeseriesOverAMixedCollectionTests(RemoteTimeseriesMixin, TestCase):
         self.assertEqual(self.values(response), [("2026-03-03", 33.0)])
         self.assertEqual(self.upstream_bytes.opened, [])
 
-    def test_a_range_inside_the_remote_archive_does_not_need_the_virtual_store(self):
-        Item.objects.filter(time=day(3)).delete()
-        VirtualZarrManifest.objects.filter(variable=self.variable).update(status=VirtualZarrManifest.Status.STALE)
+    def test_a_range_inside_the_remote_archive_reads_nothing_local(self):
+        response = self.point(time_start="2026-03-01T00:00:00Z", time_end="2026-03-02T00:00:00Z")
 
-        self.assertEqual(self.values(self.point()), [("2026-03-01", 13.0), ("2026-03-02", 23.0)])
+        self.assertEqual(self.values(response), [("2026-03-01", 13.0), ("2026-03-02", 23.0)])
+        self.assertEqual(self.upstream_bytes.opened_local, [])
+
+
+class RunSelectionOverRemoteAssetsTests(RemoteTimeseriesMixin, TestCase):
+    """``reference_time`` selects a run of Remote assets as of local ones (#903):
+    day 1 is the older run's, day 2 the newer's."""
+
+    def setUp(self):
+        super().setUp()
+        self.older, self.newer = day(1) - timedelta(hours=12), day(2) - timedelta(hours=12)
+        Item.objects.filter(collection=self.collection, time=day(1)).update(reference_time=self.older)
+        Item.objects.filter(collection=self.collection, time=day(2)).update(reference_time=self.newer)
+        RunIngestion.objects.create(
+            collection=self.collection, reference_time=self.older, status=RunIngestion.Status.CLOSED
+        )
+        RunIngestion.objects.create(collection=self.collection, reference_time=self.newer)
+
+    def test_a_series_of_one_run_reads_only_that_runs_remote_assets(self):
+        response = self.point(reference_time=self.newer.isoformat())
+
+        self.assertEqual(self.values(response), [("2026-03-02", 23.0)])
+        self.assertEqual(self.upstream_bytes.opened, [rain_href(2)])
+
+    def test_latest_reads_the_newest_closed_runs_remote_assets(self):
+        self.assertEqual(self.values(self.area(reference_time="latest")), [("2026-03-01", 11.5)])
+        self.assertEqual(self.upstream_bytes.opened, [rain_href(1)])

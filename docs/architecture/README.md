@@ -545,8 +545,8 @@ These are the building blocks that all higher-level analysis modules can rely on
 > **As-built status (v0.2):** The analysis layer is implemented as two concrete, purpose-built modules
 > under `analysis/` rather than the generic operator framework originally envisioned in §7.2.
 >
-> **Time-series (`analysis/timeseries/`)** — extracts series from the per-variable **virtual Zarr
-> manifests** (§7.4) via xarray. Two endpoints:
+> **Time-series (`analysis/timeseries/`)** — reads each asset in the window through `core.values` (Direct read,
+> §7.4). Two endpoints:
 > - `GET /api/analysis/timeseries/point/` — nearest-grid-cell series for a lat/lon (synchronous).
 > - `POST /api/analysis/timeseries/area/` — zonal series over an arbitrary GeoJSON polygon: bbox
     > subset → `regionmask` polygon mask → `mean`/`sum`/`min`/`max`/`std` aggregation (synchronous;
@@ -624,25 +624,12 @@ analysis-ready data cubes. Zarr archives can be generated at the Catalog, Collec
 many Items into a single chunked, cloud-optimized array suitable for large-scale computation with tools like Xarray and
 Dask.
 
-> **As-built status (v0.2):** Implemented as **virtual Zarr** rather than materialized Zarr archives.
-> Using `virtualizarr` + `virtual-tiff` (kerchunk), GeoRiva builds a manifest that references the
-> existing COG assets *in place* — no data is copied or re-chunked. This is realized in the
-> `virtual_zarr/` app:
-> - One `VirtualZarrManifest` per **Variable** (a Wagtail snippet), tracking build state via a
-    > `pending → building → ready → stale → failed` state machine with distributed locking and crash
-    > recovery (same pattern as `IngestionLog`).
-> - Manifests are kerchunk JSON stored in a dedicated `georiva-zarr` bucket; `open_dataset()` returns
-    > a lazy, dask-backed `xarray.Dataset`.
-> - Built by the `build_virtual_zarr` command and Celery tasks; a signal marks a manifest **stale**
-    > when new COG assets land, and a sweep debounces rebuilds.
-> - This is what the time-series analysis service reads from (§7.1).
->
-> **Resolved design question:** This answers §11.2 — virtual Zarr is generated at the **Variable** level
-> and maintained automatically (stale-on-write + sweep), with no data duplication.
->
-> **Gaps:** Only Variable-level virtual cubes exist; Collection/Catalog-level aggregation and
-> materialized Zarr (for heavy Dask workloads or external sharing) are not implemented. Manifests
-> cover COG assets only.
+> **As-built status:** Timeseries are read directly from each asset's COG (Direct read), with no index and no
+> build, so a series is always current. COGs stay the source of truth. [ADR-0058](../adr/0058-timeseries-are-read-directly-by-default-a-collection-may-keep-a-time-chunked-store.md)
+> also lets an admin switch a Collection's **Timeseries route** to *Full Zarr*, for which GeoRiva keeps a
+> **Timeseries store**: a time-chunked Icechunk copy on the `georiva-zarr` bucket, written only in complete chunks
+> (one forecast run, or one calendar period), with Direct read filling whatever it has not committed. That route is
+> the second phase of the decision and is not built yet.
 
 ### 7.5 Mini-Dashboards
 
@@ -752,7 +739,7 @@ database lookup.
 | Default Worker (`...-default-worker`)     | Celery                                | Lightweight tasks (sweeps, cleanup, scheduling) — `georiva-default` queue |
 | Ingestion Worker (`...-ingestion-worker`) | Celery                                | Fetch and extraction only — `georiva-ingestion` queue (1 process by default) |
 | Processing Worker (`...-processing-worker`) | Celery                              | Derived work something waits on: derivation units and publishes — `georiva-processing` queue |
-| Bookkeeping Worker (`...-bookkeeping-worker`) | Celery                            | Per-asset bookkeeping nothing waits on: zonal stats, virtual-Zarr manifests — `georiva-bookkeeping` queue |
+| Bookkeeping Worker (`...-bookkeeping-worker`) | Celery                            | Per-asset bookkeeping nothing waits on: zonal stats — `georiva-bookkeeping` queue |
 | Scheduler (`...-celery-beat`)             | Celery Beat                           | Schedules periodic tasks (source polling, sweeps, maintenance)            |
 | MinIO Consumer (`...-minio-consumer`)     | App process (BLPOP)                   | Consumes Bucket notifications from a Redis list and enqueues drop-zone ingestion  |
 | Staging Consumer (`...-staging-consumer`) | App process (BLPOP)                   | Same, for files landing in the staging bucket ahead of derivation         |
@@ -832,7 +819,7 @@ proxy and `provider = Minio`.
 | Discovery APIs   | STAC API + OGC API – EDR              | Catalog search + environmental retrieval    |
 | STAC Browser     | Radiant Earth stac-browser            | Data discovery UI                           |
 | Analysis         | Xarray-compatible ecosystem           | Pluggable, domain-agnostic                  |
-| Data Formats     | COG, virtual Zarr (kerchunk/Icechunk) | Stored formats; textures derived on demand  |
+| Data Formats     | COG                                   | Stored formats; textures derived on demand  |
 | Frontend Viz     | WeatherLayers GL                      | Browser-side rendering                      |
 | Event Ingestion  | MinIO → Redis list → consumer         | Drop-zone notifications (Mosquitto dropped) |
 | Reverse Proxy    | Nginx                                 | Routing, static/media, tile auth gateway    |
@@ -879,10 +866,9 @@ their own dependencies? This becomes concrete as soon as the planned index recip
 
 ### 11.5 Zarr Beyond the Variable Level
 
-Variable-level virtual Zarr is built and maintained automatically (§7.4). Collection- and Catalog-level aggregation,
-and materialized (re-chunked) Zarr for heavy Dask workloads or external sharing, are not. Open: is the demand real
-enough to justify the maintenance surface, and would materialized Zarr reintroduce the staleness problem that
-[ADR-0021](../adr/0021-on-demand-encoded-textures.md) removed elsewhere?
+A Collection may keep a time-chunked Timeseries store (§7.4, ADR 0058), and a read never waits on it. Catalog-level
+aggregation, and Zarr laid out for external sharing or heavy Dask workloads, are not built. Open: is the demand real
+enough to justify the maintenance surface?
 
 ### 11.6 Cross-Feed Derivation Inputs
 
@@ -898,7 +884,7 @@ Questions this document used to carry, and where their answers now live:
 | Question                          | Decision                                                                        | Record |
 |-----------------------------------|---------------------------------------------------------------------------------|--------|
 | Titiler: encoded or styled tiles? | Both. Styled via admin-configured ramps; encoded textures derived on demand.     | [0021](../adr/0021-on-demand-encoded-textures.md), [0022](../adr/0022-two-layer-styling-ramps-and-variable-styles.md), [0023](../adr/0023-style-multiplicity-on-the-machine-plane.md) |
-| At what level is Zarr generated?  | Virtual (kerchunk) manifests per **Variable**, built automatically, no re-chunking. | §7.4 |
+| At what level is Zarr generated?  | A time-chunked Timeseries store per **Collection**, only where an admin turns it on. | [0058](../adr/0058-timeseries-are-read-directly-by-default-a-collection-may-keep-a-time-chunked-store.md) |
 | How are plugins distributed?      | Standalone PEP 621 packages: build-time, runtime, or editable local dev.          | [installation.md](../plugins/installation.md) |
 | Where does raw-but-unserved data live? | A **Staging** tier, source-grained, mirroring STAC, one item per raw file.   | [0004](../adr/0004-staging-tier-and-abstract-stac-models.md) |
 | Who orchestrates derivation?      | A generic engine owns the run loop; recipes only declare.                        | [0005](../adr/0005-generic-derivation-engine.md) |
@@ -919,8 +905,7 @@ Remaining work, roughly in the order it blocks other things:
 2. **Read-side analysis plugin contract** — formalize the base contract so a third module needs no core changes
    (§11.1).
 3. **Index recipes** — SPI, SPEI, CDD, R95p and friends, which forces the Xclim integration question (§11.4).
-4. **Collection-level virtual Zarr** — multi-variable and collection-level aggregation (§11.5).
-5. **Derivation backpressure** — ordering and coalescing under bulk backfill (§11.3).
+4. **Derivation backpressure** — ordering and coalescing under bulk backfill (§11.3).
 
 Beyond that, three capability areas are designed-for but unbuilt, and appear dashed on Figure 1: ML/forecast
 post-processing, impact-based analysis, and threshold alerting with CAP/MQTT delivery. Each is a recipe family or a new

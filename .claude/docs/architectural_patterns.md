@@ -72,7 +72,7 @@ Access via import: `from georiva.core.storage import storage`
 - `INCOMING` (`georiva-incoming`) and `SOURCES` (`georiva-sources`) carry `s3:ObjectCreated:*`
   notifications that trigger ingestion.
 - `ARCHIVE` (`georiva-archive`) preserves raw inputs; `ASSETS` (`georiva-assets`) is public-read and
-  serves processed COGs/PNGs; `ZARR` (`georiva-zarr`) holds virtual-Zarr (kerchunk) manifests.
+  serves processed COGs/PNGs; `ZARR` (`georiva-zarr`) holds Timeseries stores (ADR 0058).
 
 **Flow**: `incoming`/`sources` → process → `assets` (with raw copy to `archive`)
 
@@ -100,7 +100,7 @@ Access via import: `from georiva.core.storage import storage`
 - **A Store asset** (ADR 0044 §3) is a Remote asset whose href is a whole Upstream store: `format=ZARR`, the same
   href on every asset of the collection, the array's path in `Asset.store_array`, and the slice in its Item's
   reference time and valid time. Ask `asset.location.is_store` or filter with `store_q()`; `open_raster()` refuses
-  one. Readers that select `format=COG` (zonal statistics, virtual-Zarr manifests) leave Store assets out by that
+  one. Readers that select `format=COG` (zonal statistics) leave Store assets out by that
   alone, and a time series over one answers 501
 - **A vector Store asset** (ADR 0048) is a store collection's wind speed or direction: its Variable has a vector
   `transform_type` and `u_component` / `v_component` sources naming two mapped arrays, and its asset has an empty
@@ -122,9 +122,9 @@ Access via import: `from georiva.core.storage import storage`
   `_axes`, `repository_storage`, `refused_place`), which `harvest/upstream.py` also reads stores through — and a
   change to one must touch the other; tests on each side assert the container override. A harvest republishes its
   mapped Variables at the end of a run; an `Asset` save or delete updates its one field. Anything else that
-  rewrites hrefs with `.update()` must call `publish_variable`. Timeseries read Remote assets directly through the
-  read module (`core/values/`: `session.point_series` / `area_series`, ADR 0046 §10), since the virtual store
-  covers local assets only
+  rewrites hrefs with `.update()` must call `publish_variable`. Timeseries read local and Remote assets alike by
+  Direct read through the read module (`core/values/`: `session.point_series` / `area_series`, ADR 0046 §10,
+  ADR 0058)
 
 ## 5. Service Layer Pattern
 
@@ -155,9 +155,8 @@ and the `analysis/zonal_stats/service.py` functions.
 - `is_stale` property (line 134): Detects crashed workers via `LOCK_TIMEOUT` (30 min, line 106)
 - `reset_stale_locks()` (line 285): Reclaims stale locks for retry
 
-The same locking + sweep pattern is reused by `virtual_zarr/models.py` — `VirtualZarrManifest`
-(`pending → building → ready → stale → failed`, `LOCK_TIMEOUT`, `reset_stale_locks()`,
-`get_buildable()`).
+The same locking + sweep pattern, for derived artefacts, is `core/build_discipline/` — `BuildDisciplinedModel`
+(`pending → building → ready → stale → failed`, `LOCK_TIMEOUT`, claim at dispatch, `sweep_builds`; ADR 0027).
 
 **Convention**: Ingestion tasks do not use Celery retries (`max_retries=0` in `ingestion/tasks.py:23`). Recovery is
 handled by the `sweep_unprocessed` periodic task (line 114) which resets stale locks, scans for untracked files, and
@@ -172,7 +171,7 @@ retries failures.
   strict FIFO and anything on it delays every file behind it. The admitted set is closed and asserted in
   `ingestion/tests/test_queue_routing.py`
 - `georiva-processing`: Deferrable derived work — per-unit derivation compute *and* per-asset bookkeeping
-  (zonal stats, virtual-Zarr manifests). Derived from published data, awaited by nobody, sweep-recoverable
+  (zonal stats). Derived from published data, awaited by nobody, sweep-recoverable
 
 Declare the queue on the task and dispatch with `delay(...)`. `apply_async(queue=...)` silently overrides the
 declaration, so the same test walks the package AST and fails if any dispatch site names a queue.
@@ -205,9 +204,6 @@ bounded retries instead — e.g. `analysis/zonal_stats/tasks.py` (`compute_bound
 - `VariableInfo` (line 41): Lazy data + spatial metadata, with `.compute()` method
 - `ExtractedVariable` (line 70): Materialized numpy array + metadata
 
-The virtual-Zarr layer extends this: `VirtualZarrManifest.open_dataset()` returns a lazy, dask-backed
-`xarray.Dataset` that references COG chunks in place (kerchunk), which the time-series service reads.
-
 ## 9. Partial Failure Handling
 
 `ingestion/service.py` — Multi-level try/catch that allows partial success.
@@ -233,7 +229,6 @@ Multiple apps register Wagtail admin customizations via `wagtail_hooks.py` files
 | sources       | `sources/wagtail_hooks.py`              | `register_admin_viewset`                                                                                             |
 | visualization | `visualization/wagtail_hooks.py`        | `register_admin_viewset`                                                                                             |
 | zonal_stats   | `analysis/zonal_stats/wagtail_hooks.py` | admin integration for boundary stats                                                                                 |
-| virtual_zarr  | `virtual_zarr/wagtail_hooks.py`         | snippet/admin integration for manifests                                                                              |
 
 **Convention**: Each app owns its admin integration. ViewSets are registered via hooks, not in `INSTALLED_APPS`. Menu
 items use FontAwesome SVG icons via `wagtailfontawesomesvg`.

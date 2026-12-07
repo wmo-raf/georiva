@@ -23,7 +23,7 @@ to the shared write step ingestion and derivation end in (`AssetMaterializer`).
 That step writes the COG into our storage, rewrites the same Asset row in place
 — its href now a key of ours — computes its statistics from the local bytes,
 widens the collection's extent and runs the after-save hooks, so the asset gets
-zonal statistics and a virtual-Zarr manifest like any ingested one.
+zonal statistics like any ingested one.
 
 The copy holds what the upstream file held: every band, in its own dtype, with
 its own nodata value — not re-encoded as ingestion re-encodes a source file,

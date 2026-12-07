@@ -1,0 +1,38 @@
+{% extends "wagtailadmin/generic/base.html" %}
+{% load i18n wagtailadmin_tags %}
+
+{% block titletag %}{% trans "Delete the timeseries store" %} — {{ collection.name }}{% endblock %}
+
+{% block extra_css %}
+    {{ block.super }}
+    <style>
+        .gr-ts-discard {
+            max-width: 46rem;
+        }
+
+        .gr-ts-discard-actions {
+            display: flex;
+            gap: 1em;
+            margin-top: 1.5em;
+        }
+    </style>
+{% endblock %}
+
+{% block main_content %}
+    <div class="gr-ts-discard">
+        <h2>{% blocktrans with name=collection.name %}Delete the timeseries store of {{ name }}?{% endblocktrans %}</h2>
+        <p>
+            {% blocktrans with name=collection.name %}{{ name }} now reads its timeseries directly from its files. Its timeseries store is no longer updated or read.{% endblocktrans %}
+        </p>
+        <p>
+            {% blocktrans with size=store.size_bytes|filesizeformat %}Deleting it frees about {{ size }}. The collection's own data files are kept, and nothing else changes. Switching back to Full Zarr later builds a new store from the start.{% endblocktrans %}
+        </p>
+        <form method="post">
+            {% csrf_token %}
+            <div class="gr-ts-discard-actions">
+                <button type="submit" class="button no">{% trans "Delete the timeseries store" %}</button>
+                <a href="{{ edit_url }}" class="button button-secondary">{% trans "Keep it" %}</a>
+            </div>
+        </form>
+    </div>
+{% endblock %}

@@ -46,6 +46,11 @@ class ItemDetailMap {
         this.tsChart = null;
         this.tsPoint = null;
         this.currentPopup = null;
+        // The reference_time the point request sends: the pressed choice of the
+        // run toggle, which only a forecast item renders (#904). '' sends none.
+        this.tsRunToggle = document.getElementById('grTsRunToggle');
+        this.tsRun = this.tsRunToggle?.querySelector('[aria-pressed="true"]')?.dataset.tsRun ?? '';
+        this.tsRequest = 0;
 
         // Stable references for map.on / map.off symmetry
         this._onBoundaryHover = this._handleBoundaryHover.bind(this);
@@ -103,6 +108,7 @@ class ItemDetailMap {
         this._updateTheme(this.currentBasemap);
 
         document.getElementById('grTsClose').addEventListener('click', () => this._closeTsPanel());
+        this._setupTsRunToggle();
         window.addEventListener('resize', () => {
             if (this.tsChart) this.tsChart.resize();
         });
@@ -779,6 +785,49 @@ class ItemDetailMap {
         this._fetchAndRenderTimeseries(lat, lng);
     }
 
+    _setupTsRunToggle() {
+        if (!this.tsRunToggle) return;
+        this.tsRunToggle.addEventListener('click', e => {
+            const btn = e.target.closest('[data-ts-run]');
+            if (!btn || btn.getAttribute('aria-pressed') === 'true') return;
+            this.tsRunToggle.querySelectorAll('[data-ts-run]').forEach(b => {
+                b.setAttribute('aria-pressed', String(b === btn));
+            });
+            this.tsRun = btn.dataset.tsRun;
+            if (this.tsPoint) this._fetchAndRenderTimeseries(this.tsPoint.lat, this.tsPoint.lng);
+        });
+    }
+
+    // Which run the chart shows: the one the API names, or, with no run
+    // selected on a forecast item, newest-run-wins across runs.
+    _showChartedRun(referenceTime) {
+        const el = document.getElementById('grTsRunCharted');
+        if (referenceTime) {
+            const d = new Date(referenceTime);
+            const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+            const pad = n => String(n).padStart(2, '0');
+            el.textContent = `Run: ${pad(d.getUTCDate())} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()} `
+                + `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())} UTC`;
+            el.hidden = false;
+        } else if (this.tsRunToggle) {
+            el.textContent = 'Newest run for each valid time';
+            el.hidden = false;
+        } else {
+            el.hidden = true;
+        }
+    }
+
+    // The API's own reason: `detail`, or the first message of a 400's field errors.
+    async _apiErrorDetail(res) {
+        try {
+            const body = await res.json();
+            if (typeof body?.detail === 'string') return body.detail;
+            return Object.values(body ?? {}).flat().find(m => typeof m === 'string') ?? null;
+        } catch {
+            return null;
+        }
+    }
+
     async _fetchAndRenderTimeseries(lat, lng) {
         const panel = document.getElementById('grTimeseriesPanel');
         const loading = document.getElementById('grTsLoading');
@@ -789,6 +838,9 @@ class ItemDetailMap {
         loading.style.display = 'flex';
         chartEl.style.visibility = 'hidden';
         errEl.style.display = 'none';
+        document.getElementById('grTsRunCharted').hidden = true;
+        // A toggle pressed while a request is in flight: only the newest answers.
+        const request = ++this.tsRequest;
 
         const param = this.parameterNames[this.currentVarSlug];
         document.getElementById('grTsVarName').textContent = param?.label || this.currentVarSlug;
@@ -799,19 +851,28 @@ class ItemDetailMap {
         url.searchParams.set('variable', variable);
         url.searchParams.set('lat', lat);
         url.searchParams.set('lon', lng);
+        if (this.tsRun) url.searchParams.set('reference_time', this.tsRun);
 
+        let detail = null;
         try {
             const res = await fetch(url.toString());
-            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            if (!res.ok) {
+                detail = await this._apiErrorDetail(res);
+                throw new Error(`HTTP ${res.status}`);
+            }
             const data = await res.json();
+            if (request !== this.tsRequest) return;
 
             loading.style.display = 'none';
             chartEl.style.visibility = 'visible';
             this._renderTimeseriesChart(data);
+            this._showChartedRun(data.reference_time);
 
             panel.scrollIntoView({behavior: 'smooth', block: 'start'});
         } catch (err) {
+            if (request !== this.tsRequest) return;
             console.error('Timeseries fetch failed:', err);
+            document.getElementById('grTsErrorMsg').textContent = detail || 'Failed to load timeseries data.';
             loading.style.display = 'none';
             chartEl.style.visibility = 'hidden';
             errEl.style.display = 'flex';
@@ -925,6 +986,7 @@ class ItemDetailMap {
             this.tsChart = null;
         }
         this._tsData = null;
+        this.tsRequest++;  // an answer still in flight no longer draws
         if (this.currentPopup) {
             this.currentPopup.remove();
             this.currentPopup = null;

@@ -22,7 +22,6 @@ from georiva.core.models import Asset, Catalog, Collection, Item, Unit, Variable
 from georiva.ingestion.constants import GEORIVA_AFTER_SAVE_ASSET
 from georiva.ingestion.materialization import AssetMaterializer, ItemGone
 from georiva.organisations.testing import make_organisation
-from georiva.virtual_zarr.models import VirtualZarrManifest
 
 
 def _mock_writer():
@@ -315,13 +314,12 @@ class AfterSaveAssetHookTests(MaterializerFixture):
         self.assertEqual(seen, [True])
         self.assertTrue(Asset.objects.exists())
 
-    def test_a_saved_cog_both_marks_its_manifest_stale_and_enqueues_its_zonal_statistics(self):
+    def test_a_saved_cog_enqueues_its_zonal_statistics(self):
         AdminBoundary.objects.create(
             name_0="Testland", gid_0="TST", level=1, geom=MultiPolygon(Polygon.from_bbox((10, -5, 20, 5)))
         )
         Collection.objects.filter(pk=self.collection.pk).update(boundary_stats_levels=[1])
         self.item.collection.refresh_from_db()
-        manifest = VirtualZarrManifest.objects.create(variable=self.variable, status=VirtualZarrManifest.Status.READY)
 
         with (
             mock.patch.object(zonal_tasks.compute_boundary_zonal_stats, "delay") as delay,
@@ -332,8 +330,6 @@ class AfterSaveAssetHookTests(MaterializerFixture):
             delay.assert_not_called()
 
         delay.assert_called_once_with(asset.pk)
-        manifest.refresh_from_db()
-        self.assertEqual(manifest.status, VirtualZarrManifest.Status.STALE)
 
     def test_no_zonal_statistics_are_enqueued_where_no_boundaries_are_loaded(self):
         Collection.objects.filter(pk=self.collection.pk).update(boundary_stats_levels=[1])

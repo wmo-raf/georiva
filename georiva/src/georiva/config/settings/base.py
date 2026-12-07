@@ -71,7 +71,6 @@ INSTALLED_APPS = [
     "georiva.processing",
     "georiva.formats",
     "georiva.ingestion",
-    "georiva.virtual_zarr",
     "georiva.analysis.timeseries",
     "georiva.analysis.zonal_stats",
     "georiva.api",
@@ -84,6 +83,7 @@ INSTALLED_APPS = [
     "georiva.organisations",
     "georiva.accounts",
     "georiva.downloads",
+    "georiva.timeseries_store",
     # pages
     "georiva.pages.home",
     "georiva.pages.datasets",
@@ -466,6 +466,8 @@ REST_FRAMEWORK = {
         "georiva.accounts.authentication.ApiKeyAuthentication",
         "rest_framework.authentication.SessionAuthentication",
     ],
+    # The OpenAPI description of DRF views (``@extend_schema``), drf-spectacular's.
+    "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
 }
 
 # Tests run against a host that must belong to an organisation, so the runner
@@ -540,6 +542,26 @@ GEORIVA_WMTS_CAPABILITIES_CACHE_SECONDS = env.int("GEORIVA_WMTS_CAPABILITIES_CAC
 # so a request over a deep remote archive is asked to narrow its time range
 # rather than left to hold a web worker for the length of the archive.
 GEORIVA_TIMESERIES_MAX_REMOTE_ASSETS = env.int("GEORIVA_TIMESERIES_MAX_REMOTE_ASSETS", default=366)
+
+# The most local timesteps one timeseries request may read by Direct read
+# (ADR 0058, #902), counted after the newest run wins. Each is its own COG
+# read, made while the caller waits; a longer range is asked to narrow, or its
+# Collection switched to Full Zarr by an admin. Separate from, and larger than,
+# the Remote bound above: a local read is cheaper than an upstream one.
+GEORIVA_TIMESERIES_MAX_DIRECT_ASSETS = env.int("GEORIVA_TIMESERIES_MAX_DIRECT_ASSETS", default=500)
+
+# How long after a calendar period ends its Timeseries store chunk waits for
+# late files before it is written (ADR 0058 §7, #909) — for a Collection without
+# runs on Full Zarr. A file arriving later still is read directly until its
+# period is rewritten.
+GEORIVA_TIMESERIES_STORE_PERIOD_GRACE_HOURS = env.int("GEORIVA_TIMESERIES_STORE_PERIOD_GRACE_HOURS", default=48)
+
+# Days of history a Timeseries store keeps (ADR 0058, #913). A daily job expires
+# older snapshots and deletes the chunks only they referenced (a rewritten run's
+# old values). Long enough that no read or write in flight is still using one.
+GEORIVA_TIMESERIES_STORE_SNAPSHOT_RETENTION_DAYS = env.int(
+    "GEORIVA_TIMESERIES_STORE_SNAPSHOT_RETENTION_DAYS", default=7
+)
 
 CELERY_BROKER_URL = REDIS_URL
 CELERY_BROKER_CONNECTION_RETRY_ON_STARTUP = True

@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import math
+import threading
 from collections.abc import Iterator, Sequence
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from dataclasses import dataclass
 
 import numpy as np
@@ -12,10 +13,12 @@ from affine import Affine
 from django.db.models import Q, QuerySet
 
 from georiva.core.storage import BucketType, storage
-from georiva.core.storage.asset_location import AssetLocation, store_q
+from georiva.core.storage.asset_location import AssetLocation, local_q, store_q
+from georiva.core.storage.manager import RASTER_OPEN_OPTIONS
 from georiva.geoprocessing.window import cells_under
 
 from .store import Fetched, OpenStores, StoreSlice, store_slice
+from .timeseries_store import OpenTimeseriesStores, TimeseriesStoreStep
 from .units import Conversion, Conversions
 
 #: A read in the unit its session reads in.
@@ -73,6 +76,31 @@ class Field:
         return (west, south, east, north)
 
 
+class _RasterEnv:
+    """The storage credentials and GDAL options a session's rasters are opened
+    and read in, set up once for the session and shared by its read threads (#900).
+
+    rasterio's environment is per thread, so each read enters an ``Env`` of its
+    own; what they share is its credentials session. Built afresh — as rasterio
+    does for every open and read outside one — it is a boto3 Session, more
+    work than a small read, and it holds the GIL: a threaded series of them ran
+    slower than a serial one.
+    """
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._credentials = None
+
+    def __call__(self):
+        import rasterio
+
+        with self._lock:
+            if self._credentials is None:
+                # The credentials rasterio would pick for an Env of its own.
+                self._credentials = rasterio.Env(**RASTER_OPEN_OPTIONS).session
+        return rasterio.Env(session=self._credentials, **RASTER_OPEN_OPTIONS)
+
+
 class Session:
     """One batch of reads. Use :func:`session`, which ends it.
 
@@ -83,6 +111,8 @@ class Session:
     def __init__(self, *, in_unit: str | None = None):
         self._open = True
         self._stores = OpenStores()
+        self._timeseries_stores = OpenTimeseriesStores()
+        self._raster_env = _RasterEnv()
         #: The unit every value is returned in; ``None`` for each Variable's served unit.
         self.in_unit = in_unit
         self._conversions = Conversions(in_unit)
@@ -115,6 +145,7 @@ class Session:
     def close(self) -> None:
         self._open = False
         self._stores.close()
+        self._timeseries_stores.close()
 
     # ---- reads ---------------------------------------------------------------
 
@@ -148,12 +179,30 @@ class Session:
             return _area(src, geometry, aggregation, to)
 
     def point_series(self, assets: Sequence, lon: float, lat: float) -> list[float]:
-        """:meth:`point` of each asset, in the order given. A read that fails raises."""
-        return self._each(assets, lambda asset: self.point(asset, lon, lat))
+        """:meth:`point` of each asset, in the order given. A read that fails raises.
+
+        A :class:`TimeseriesStoreStep` among them is read from its Timeseries
+        store (ADR 0058), each run's steps under the point in one read."""
+        return self._stitched(
+            assets,
+            lambda steps: self._timeseries_stores.points(steps, lon, lat, convert=self._conversion),
+            lambda asset: self.point(asset, lon, lat),
+        )
 
     def area_series(self, assets: Sequence, geometry: dict, aggregation: str) -> list[float]:
-        """:meth:`area` of each asset, in the order given. A read that fails raises."""
-        return self._each(assets, lambda asset: self.area(asset, geometry, aggregation))
+        """:meth:`area` of each asset, in the order given. A read that fails raises.
+
+        A :class:`TimeseriesStoreStep` among them is read from its Timeseries
+        store (ADR 0058): each run's steps over the polygon's cells in one read,
+        aggregated by the same cell rule."""
+        if aggregation not in AGGREGATIONS:
+            raise ValueError(f"Unsupported aggregation {aggregation!r}. Choose from: {sorted(AGGREGATIONS)}")
+
+        def from_store(steps):
+            with self._raster_env():
+                return self._timeseries_stores.areas(steps, geometry, aggregation, convert=self._conversion)
+
+        return self._stitched(assets, from_store, lambda asset: self.area(asset, geometry, aggregation))
 
     def series(self, asset, *, in_unit=_SESSION):
         """A multi-temporal file's values over its own time axis — a staged
@@ -175,23 +224,27 @@ class Session:
                 array = _data_variable(dataset, asset).load()
         return to.apply(array)
 
-    def virtual_dataset(self, manifest, *, internal: bool = True):
-        """A Variable's virtual Zarr store as a lazy xarray Dataset — its local
-        assets' values over time, with no COG opened until a chunk is read.
-        The Variable's array (named by its slug) is converted lazily, like
-        every other read.
-
-        The manifest is opened undescribed — its raw values — and converted
-        here, so values are converted once, into the unit this session reads in."""
-        to = self._conversions.of(manifest.variable_id)
-        self._check_open()
-        dataset = manifest.open_dataset(internal=internal, chunks={}, described=False)
-        name = manifest.variable.slug
-        if name in dataset and not to.is_identity:
-            dataset = dataset.assign({name: to.apply(dataset[name])})
-        return dataset
-
     # ---- helpers -------------------------------------------------------------
+
+    def _stitched(self, assets: Sequence, from_store, read) -> list[float]:
+        """One value per asset, in the order given: the :class:`TimeseriesStoreStep`
+        among them answered together by ``from_store(steps)``, every other asset
+        by ``read(asset)``."""
+        assets = list(assets)
+        stored = [i for i, asset in enumerate(assets) if isinstance(asset, TimeseriesStoreStep)]
+        if not stored:
+            return self._each(assets, read)
+        for asset in assets:
+            # Every conversion first: one that is refused is refused before any read.
+            self._conversion(asset)
+        answered: list[float] = [math.nan] * len(assets)
+        for i, value in zip(stored, from_store([assets[i] for i in stored]), strict=True):
+            answered[i] = value
+        taken = set(stored)
+        rest = [i for i in range(len(assets)) if i not in taken]
+        for i, value in zip(rest, self._each([assets[i] for i in rest], read), strict=True):
+            answered[i] = value
+        return answered
 
     def _each(self, assets: Sequence, read) -> list[float]:
         from concurrent.futures import ThreadPoolExecutor
@@ -213,12 +266,16 @@ class Session:
             conversions = self._other_units.setdefault(in_unit, Conversions(in_unit))
         return conversions.of(getattr(asset, "variable_id", None))
 
+    @contextmanager
     def _raster(self, asset):
+        """``asset``'s raster, open — and read — in this session's raster environment."""
         self._check_open()
         location = _location(asset)
         if isinstance(location, StoreSlice):
-            return nullcontext(self._stores.source(location))
-        return location.open_raster()
+            yield self._stores.source(location)
+            return
+        with self._raster_env(), location.open_raster() as src:
+            yield src
 
     def _check_open(self) -> None:
         if not self._open:
@@ -271,6 +328,24 @@ def readable(assets: QuerySet) -> QuerySet:
     from georiva.core.models import Asset  # late: the models import the storage seam
 
     return assets.filter(Q(format=Asset.Format.COG) | store_q())
+
+
+def cogs(assets: QuerySet) -> QuerySet:
+    """The assets of ``assets`` read as raster files: COGs, local or Remote —
+    the readable ones that are no Store asset."""
+    return readable(assets).exclude(store_q())
+
+
+def local_cogs(assets: QuerySet) -> QuerySet:
+    """The COGs of ``assets`` held in our assets bucket: what a Timeseries store copies (ADR 0058)."""
+    return cogs(assets).filter(local_q())
+
+
+def is_local_cog(asset) -> bool:
+    """Whether ``asset`` (a row) is one :func:`local_cogs` would answer."""
+    from georiva.core.models import Asset  # late: the models import the storage seam
+
+    return asset.format == Asset.Format.COG and not asset.location.is_remote
 
 
 # ---- reading one open raster ------------------------------------------------------
@@ -377,7 +452,6 @@ def _point(src, lon: float, lat: float, to: Conversion) -> float:
 
 def _area(src, geometry: dict, aggregation: str, to: Conversion) -> float:
     from rasterio.features import bounds as geometry_bounds
-    from rasterio.features import geometry_mask
 
     from georiva.geoprocessing.zonal import reproject_geometry
 
@@ -387,9 +461,32 @@ def _area(src, geometry: dict, aggregation: str, to: Conversion) -> float:
     field = _read(src, _window(src, geometry_bounds(shape)), to=to)
     if field.data.size == 0:
         return math.nan
-    inside = geometry_mask([shape], out_shape=field.data.shape, transform=field.transform, invert=True)
-    cells = field.data[inside]
+    return _aggregate(field.data, _cells_inside(shape, field), aggregation)
+
+
+def _aggregate(data: np.ndarray, inside: np.ndarray, aggregation: str) -> float:
+    """``aggregation`` over the cells of ``data`` that are ``inside`` and hold a
+    value; NaN where there are none."""
+    cells = data[inside]
     cells = cells[np.isfinite(cells)]
     if cells.size == 0:
         return math.nan
     return float(getattr(np, aggregation)(cells.astype(np.float64)))
+
+
+def _cells_inside(shape: dict, field: Field) -> np.ndarray:
+    """Which of ``field``'s cells have their centre inside ``shape``, as
+    ``rasterio.features.geometry_mask(..., invert=True)`` answers.
+
+    Burned into a MEM dataset opened in the session's raster environment, not
+    into the one ``geometry_mask`` makes for itself: that one sets up a fresh
+    credentials session each call (#900)."""
+    import rasterio
+    from rasterio.features import rasterize
+
+    height, width = field.data.shape
+    with rasterio.open(
+        "", "w+", driver="MEM", width=width, height=height, count=1, dtype="uint8", transform=field.transform
+    ) as mask:
+        rasterize([(shape, 1)], dst_path=mask, transform=field.transform)
+        return mask.read(1).astype(bool)
