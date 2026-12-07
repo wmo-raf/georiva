@@ -16,6 +16,7 @@ from georiva.organisations.permissions import SuperuserOnlyPermissionPolicy
 from georiva.organisations.scoping import OrgScopedChooserViewSetMixin, OrgScopedViewSetMixin
 
 from .admin import CatalogIndexView
+from .catalog_tree import index_url
 from .closed_forms import NoDefaultFormsViewSetMixin
 from .item_deletion import ItemDeleteView
 
@@ -69,7 +70,9 @@ class TopicViewSet(ModelViewSet):
 
 class CatalogDeleteView(generic.DeleteView):
     def get_success_url(self):
-        return reverse("catalog:index")
+        # Asked and not deleted, the Catalog is still there to return to: the index opens at its row.
+        # Deleted, there is no row left to name.
+        return index_url(None if self.request.method == "POST" else self.object)
 
 
 class CatalogViewSet(NoDefaultFormsViewSetMixin, OrgScopedViewSetMixin, ModelViewSet):
@@ -104,7 +107,8 @@ class CatalogChooserViewSet(OrgScopedChooserViewSetMixin, ChooserViewSet):
 
 class CollectionDeleteView(generic.DeleteView):
     def get_success_url(self):
-        return reverse("catalog:index")
+        # Deleted or not, the index opens at the Catalog the Collection is (or was) in.
+        return index_url(self.object.catalog)
 
 
 class CollectionViewSet(NoDefaultFormsViewSetMixin, OrgScopedViewSetMixin, ModelViewSet):
@@ -271,12 +275,14 @@ CatalogChooserViewSetObject = CatalogChooserViewSet("catalog_chooser")
 
 # Named so the "Data" menu group can place its menu item (core/wagtail_hooks.py).
 catalog_viewset = CatalogViewSet()
+# Named so the Catalogs index asks the policy that guards a Collection's delete.
+collection_viewset = CollectionViewSet()
 
 admin_viewsets = [
     TopicViewSet(),
     catalog_viewset,
     CatalogChooserViewSetObject,
-    CollectionViewSet(),
+    collection_viewset,
     ColorRampModelViewSet(),
     TownViewSet(),
 ]

@@ -52,8 +52,11 @@ georiva/src/georiva/          # Main Django application
 │   │                         #   definitions.py, chain.py
 │   ├── views/                # Wagtail admin surface. A Catalog, Collection or Variable is created by a wizard
 │   │                         #   and changed one Settings tab at a time; none has an add or edit form (ADR 0059).
-│   │                         #   admin.py — the Catalogs index (an accordion; Settings and Delete per Catalog)
-│   │                         #   and the Collection page (read-only panels, one "Settings" button);
+│   │                         #   admin.py — the Catalogs index and the Collection page (read-only panels, one
+│   │                         #   "Settings" button). The index is one tree of Catalog → Collection → Variable
+│   │                         #   (catalog_tree.py builds its rows; `index_url(node)` opens it at a row), changing
+│   │                         #   nothing itself. Its look and behaviour are the shared tree's — static/core/css/tree.css,
+│   │                         #   static/core/js/tree.js, templates/core/tree/ — which the Data access page uses too;
 │   │                         #   viewsets.py — Catalog keeps its index and delete, Collection its delete, Item and
 │   │                         #   Asset their listings; closed_forms.py (`NoDefaultFormsViewSetMixin`) takes the
 │   │                         #   add and edit routes out, and core/tests/test_no_default_forms.py fails if one
@@ -61,7 +64,7 @@ georiva/src/georiva/          # Main Django application
 │   │                         #   settings_tabs.py — a `SettingsTab` is one concern with its own address, form and
 │   │                         #   Save; a `SettingsArea` is one kind of object's tabs, permission and tenancy;
 │   │                         #   catalog_settings.py, collection_settings.py, variable_settings.py declare them;
-│   │                         #   tables.py, summary_items.py
+│   │                         #   summary_items.py
 │   └── tests/                # One module per subject
 ├── ingestion/                # Data ingestion pipeline
 │   ├── service.py            # Main IngestionService (orchestrates full pipeline)

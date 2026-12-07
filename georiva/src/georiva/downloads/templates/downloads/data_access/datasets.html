@@ -3,6 +3,7 @@
 
 {% block extra_css %}
     {{ block.super }}
+    <link rel="stylesheet" href="{% static 'core/css/tree.css' %}">
     <style>
         .gr-access-readonly { margin-top: 1rem; }
         .gr-access-layout {
@@ -28,7 +29,6 @@
             border-radius: 0.5rem 0.5rem 0 0;
         }
         .gr-access-panel__body { padding: 1rem; }
-        .gr-access-search { flex: 1 1 12rem; }
         .gr-access-bulk {
             display: flex;
             flex-wrap: wrap;
@@ -46,99 +46,31 @@
         .gr-access-bulk .button:disabled { opacity: 0.5; }
         .gr-access-select-toggle { margin-inline-start: auto; }
 
-        /* The tree: rows with a kind icon, guide lines down each branch. */
-        .gr-access-tree, .gr-access-tree ul { list-style: none; margin: 0; padding: 0; }
-        .gr-access-tree ul {
-            margin-inline-start: 0.95rem;
-            padding-inline-start: 0.6rem;
-            border-inline-start: 1px solid var(--w-color-border-furniture);
-        }
-        /* The row shows focus, not the whole branch beneath it (Wagtail outlines any focused element). */
-        .gr-access-layout .gr-access-tree li[role="treeitem"]:focus,
-        .gr-access-layout .gr-access-tree li[role="treeitem"]:focus-visible { outline: none; }
-        .gr-access-layout .gr-access-tree li[role="treeitem"]:focus-visible > .gr-access-node {
-            outline: 2px solid var(--w-color-focus);
-            outline-offset: -2px;
-        }
-        .gr-access-node {
-            display: flex;
-            gap: 0.5rem;
-            align-items: center;
-            min-height: 2.25rem;
-            padding: 0.25rem 0.5rem 0.25rem 0.25rem;
-            border-radius: 0.25rem;
-            box-shadow: inset 3px 0 0 transparent;
-            cursor: pointer;
-        }
-        .gr-access-node:hover {
-            background: color-mix(in srgb, var(--w-color-text-label) 7%, transparent);
-        }
-        .gr-access-node--active {
-            background: color-mix(in srgb, var(--w-color-secondary) 18%, transparent);
-            box-shadow: inset 3px 0 0 var(--w-color-secondary);
-        }
-        .gr-access-node--active .gr-access-node__name { font-weight: 600; }
+        /* The tree itself is the shared one (core/css/tree.css); these are Data access's own. */
         .gr-access-node--ticked {
             background: color-mix(in srgb, var(--w-color-secondary) 10%, transparent);
         }
-        .gr-access-node__toggle {
-            flex: none;
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-            width: 1.5rem;
-            height: 1.5rem;
-            padding: 0;
-            background: none;
-            border: 0;
-            border-radius: 0.25rem;
-            color: var(--w-color-text-meta);
-            cursor: pointer;
-        }
-        .gr-access-node__toggle:hover:not(:disabled) {
-            background: color-mix(in srgb, var(--w-color-text-label) 12%, transparent);
-            color: var(--w-color-text-label);
-        }
-        .gr-access-node__toggle:disabled { visibility: hidden; }
-        .gr-access-node__toggle svg { width: 0.9rem; height: 0.9rem; transition: transform 0.15s; }
-        li[aria-expanded="true"] > .gr-access-node .gr-access-node__toggle svg { transform: rotate(90deg); }
         /* Specific enough to beat Wagtail's own checkbox display. */
-        .gr-access-tree input.gr-access-node__check { display: none; flex: none; margin: 0; }
-        .gr-access-tree.gr-access-tree--selecting input.gr-access-node__check { display: block; }
-        .gr-access-node__kind { flex: none; display: inline-flex; color: var(--w-color-text-meta); }
-        .gr-access-node__kind svg { width: 1rem; height: 1rem; }
-        .gr-access-node__label { flex: 1 1 auto; min-width: 0; display: grid; }
-        .gr-access-node__name { color: var(--w-color-text-label); overflow-wrap: anywhere; }
+        .gr-tree input.gr-access-node__check { display: none; flex: none; margin: 0; }
+        .gr-tree.gr-access-tree--selecting input.gr-access-node__check { display: block; }
+        /* Where a node sits, at the top of its detail pane. */
         .gr-access-node__path { color: var(--w-color-text-meta); font-size: 0.8em; }
-        .gr-access-tree--flat .gr-access-node__toggle { display: none; }
-        .gr-access-node__badges { flex: none; display: inline-flex; gap: 0.35rem; align-items: center; }
 
-        .gr-access-badge {
-            display: inline-flex;
-            gap: 0.25rem;
-            align-items: center;
-            padding: 0.05rem 0.45rem;
-            border: 1px solid transparent;
-            border-radius: 1rem;
-            font-size: 0.75rem;
-            line-height: 1.4;
-            white-space: nowrap;
-        }
-        .gr-access-badge svg { width: 0.75rem; height: 0.75rem; }
-        .gr-access-badge--restricted {
+        /* What a row says about download access. */
+        .gr-tree-badge.gr-access-badge--restricted {
             background: var(--w-color-critical-200);
             border-color: var(--w-color-critical-200);
             color: var(--w-color-white);
         }
-        .gr-access-badge--restricted-inherited {
+        .gr-tree-badge.gr-access-badge--restricted-inherited {
             border-color: var(--w-color-critical-200);
             color: var(--w-color-critical-200);
         }
-        .gr-access-badge--open {
+        .gr-tree-badge.gr-access-badge--open {
             border-color: var(--w-color-border-field-default);
             color: var(--w-color-text-meta);
         }
-        .gr-access-badge--grants {
+        .gr-tree-badge.gr-access-badge--grants {
             background: color-mix(in srgb, var(--w-color-secondary) 20%, transparent);
             color: var(--w-color-text-label);
         }
@@ -230,9 +162,7 @@
         <section class="gr-access-panel" aria-labelledby="gr-access-tree-title">
             <div class="gr-access-panel__header">
                 <h2 id="gr-access-tree-title" class="w-sr-only">{% trans "Datasets" %}</h2>
-                <input type="search" class="gr-access-search" id="gr-access-search"
-                       placeholder="{% trans 'Search catalogs, collections and variables' %}"
-                       aria-label="{% trans 'Search' %}">
+                {% include "core/tree/_filter.html" with tree_id="gr-access-tree" %}
                 <label>
                     <input type="checkbox" id="gr-access-restricted-only">
                     {% trans "Restricted only" %}
@@ -265,8 +195,9 @@
                 </div>
             {% endif %}
             <div class="gr-access-panel__body">
-                <ul class="gr-access-tree" id="gr-access-tree" role="tree" aria-labelledby="gr-access-tree-title"></ul>
-                <p class="gr-access-empty" id="gr-access-tree-empty" hidden>{% trans "Nothing matches." %}</p>
+                {# Rows are built by data_access_datasets.js; look and keyboard are the shared tree's. #}
+                <ul class="gr-tree" id="gr-access-tree" role="tree" aria-labelledby="gr-access-tree-title"></ul>
+                {% include "core/tree/_empty.html" with tree_id="gr-access-tree" %}
             </div>
         </section>
 
@@ -367,5 +298,6 @@
 
 {% block extra_js %}
     {{ block.super }}
+    <script src="{% static 'core/js/tree.js' %}"></script>
     <script src="{% static 'downloads/data_access_datasets.js' %}"></script>
 {% endblock %}

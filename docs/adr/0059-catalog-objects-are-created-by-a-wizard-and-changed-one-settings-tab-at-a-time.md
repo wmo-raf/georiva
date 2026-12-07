@@ -37,12 +37,32 @@ for them.
 
 ### 2. Looking comes before changing
 
-The Catalogs index stays an accordion of Catalogs with their Collections. Each Collection leads to its **Collection
-page**: one scrolling page of read-only panels (details, variables, timeseries store, items, history), the same page
-whatever fills the Collection. It is not tabbed. It carries one "Settings" button, shown only to a user who may use
-it.
+The Catalogs index is one tree of Catalog → Collection → Variable (amended by #933; it was an accordion of Catalogs
+holding tables of Collections). It changes nothing itself: every row leads out.
 
-A Catalog has no page of its own; its Settings and Delete are in its accordion header.
+- A **Catalog** row opens and closes. It shows the slug, the file format and how many Collections it holds, and its
+  "⋯" menu holds Settings and Delete. A Catalog has no page of its own.
+- A **Collection** row's name opens its **Collection page**: one scrolling page of read-only panels (details,
+  variables, timeseries store, items, history), the same page whatever fills the Collection. It is not tabbed. It
+  carries one "Settings" button, shown only to a user who may use it. The row shows "inactive", the visibility and
+  "forecast", and its "⋯" menu holds Settings and Delete.
+- A **Variable** row's name opens its Settings for a user who may change collections, and is plain text otherwise.
+  It shows the served unit and "inactive". It has no menu: a Variable is switched off, never deleted.
+
+The organisation's whole tree is rendered by the server in one request. Catalogs start open and Collections closed.
+A filter box over the tree replaces pagination and the header search: it matches name and slug at all three levels,
+shows a match with the rows above it and keeps everything beneath a matching Catalog or Collection. What is switched
+off stays in the tree, dimmed. Download access is not shown: it is read and set on the Data access page (ADR 0057
+§9). The page header carries one "Add data" button, leading to the Add Data Front Door.
+
+Nothing about the tree is stored between visits. The address names the row the index opens at
+(`?node=catalog:12`, as the Data access page's does), with everything above it open: a Catalog settings save, a
+Catalog delete that is not confirmed and a Collection delete return to the index at that Catalog.
+
+The tree is the one on the Data access page. Its look (rows, guide lines, kind icons, badges) and its behaviour
+(open and close, keyboard navigation, the filter box) are one shared piece that both pages use; what a page does
+with a row is its own. Data access ticks rows, acts on several at once, shows a detail pane, loads a branch when it
+is first opened and asks the server for its matches; the Catalogs index does none of that.
 
 ### 3. Settings tabs
 
@@ -112,6 +132,10 @@ source, so a viewset re-registered by a plugin fails it too.
 `SettingsArea` declares one kind of object's tabs, its permission, how an address names the object and where a save
 returns to. `core/templates/core/settings/_tab_strip.html` is the strip. Delivery is in four pieces, the closing of
 the default views last, so nothing becomes uneditable in between.
+
+The shared tree is `core/static/core/css/tree.css`, `core/static/core/js/tree.js` and the partials in
+`core/templates/core/tree/`. `core/views/catalog_tree.py` builds the Catalogs index's rows, each offering only what
+its reader may use; `downloads/static/downloads/data_access_datasets.js` keeps what is Data access's own.
 
 ## Consequences
 

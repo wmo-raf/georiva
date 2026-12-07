@@ -1,0 +1,12 @@
+{% load i18n %}
+{% comment %}
+    The filter box over a tree of Catalogs, Collections and Variables (ADR 0059 §2).
+    `tree_id` names the tree it filters. A tree marked `data-gr-tree` is filtered
+    in the page by core/js/tree.js, which finds this box through
+    `data-gr-tree-filter`; a page that asks its server for matches instead binds
+    the box itself with `grTree.onFilter`.
+{% endcomment %}
+<input type="search" class="gr-tree-filter" id="{{ tree_id }}-filter" autocomplete="off"
+       data-gr-tree-filter="{{ tree_id }}"
+       placeholder="{% trans 'Search catalogs, collections and variables' %}"
+       aria-label="{% trans 'Search' %}" aria-controls="{{ tree_id }}">

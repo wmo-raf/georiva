@@ -100,6 +100,6 @@ class DashboardSummaryTests(TestCase):
         self.assertContains(response, "Catalog")
         self.assertContains(response, "Collection")
         self.assertContains(response, "Plugin")
-        # Catalog/Collection cards link to the accordion; Plugins card to its page.
+        # Catalog/Collection cards link to the Catalogs index; Plugins card to its page.
         self.assertContains(response, reverse("catalog:index"))
         self.assertContains(response, reverse("plugin_list"))

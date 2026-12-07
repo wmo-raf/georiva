@@ -1,6 +1,6 @@
-"""A Catalog's Settings tabs (ADR 0059), reached from its accordion header on the Catalogs index.
+"""A Catalog's Settings tabs (ADR 0059), reached from its row's menu on the Catalogs index.
 
-A Catalog has no page of its own, so a save returns to the index. The fields
+A Catalog has no page of its own, so a save returns to the index, at its row. The fields
 the pipeline depends on — slug and file format — are on no tab: a slug is the
 Catalog's storage prefix and the file format is how its files are read.
 """
@@ -12,6 +12,7 @@ from django.utils.translation import gettext_lazy as _
 from georiva.core.models import Catalog
 from georiva.organisations.access import get_org_object_or_404
 
+from .catalog_tree import index_url
 from .settings_tabs import SettingsArea, SettingsTab
 
 
@@ -91,7 +92,7 @@ class CatalogSettings(SettingsArea):
         return {"catalog_pk": catalog.pk}
 
     def home_url(self, catalog):
-        return reverse("catalog:index")
+        return index_url(catalog)
 
     def breadcrumbs(self, catalog):
         # A Catalog has no page of its own: its name leads back to the index it is listed on.
