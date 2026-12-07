@@ -1,0 +1,97 @@
+{% load i18n wagtailadmin_tags %}
+{% comment %}
+    The Timeseries panel on a Collection's admin page (ADR 0058), rendered by
+    the timeseries_store_panel tag. It sits inside core/collection_items.html
+    and takes that page's panel and table classes.
+{% endcomment %}
+{% if shown %}
+    <section class="gr-collection-panel" aria-labelledby="ci-timeseries-title">
+        <div class="gr-collection-panel__header">
+            <h2 class="gr-collection-panel__title" id="ci-timeseries-title">{% trans "Timeseries" %}</h2>
+            <div class="gr-collection-panel__actions">
+                {% if full_zarr %}
+                    {% status label=collection.get_timeseries_route_display classname="w-status--primary" %}
+                {% else %}
+                    {% status label=collection.get_timeseries_route_display %}
+                {% endif %}
+            </div>
+        </div>
+        {% if not full_zarr %}
+            <p class="help-text ci-panel-note">
+                {% trans "Timeseries are read directly from its assets: nothing is built or stored for them. Switch the Timeseries route to Full Zarr to keep a time-chunked store." %}
+            </p>
+        {% elif not store %}
+            <p class="help-text ci-panel-note">
+                {% trans "No run has been written yet: the store is written when the next run closes. Until then timeseries are read directly." %}
+            </p>
+        {% else %}
+            <table class="listing ci-table ci-details-table">
+                <tbody>
+                <tr>
+                    <th scope="row">{% trans "Build state" %}</th>
+                    <td>
+                        {% if store.status == "ready" %}
+                            {% status label=store.get_status_display classname="w-status--primary" %}
+                        {% else %}
+                            {% status label=store.get_status_display %}
+                        {% endif %}
+                        {% if store.blocked_because %}
+                            <span class="ci-muted">{{ store.blocked_because }}</span>
+                        {% endif %}
+                    </td>
+                </tr>
+                <tr>
+                    <th scope="row">{% trans "Committed until" %}</th>
+                    <td class="w-font-mono">
+                        {% if committed_until %}
+                            {{ committed_until|date:"Y-m-d H:i" }}
+                        {% else %}
+                            <span class="ci-muted">{% trans "No run committed yet" %}</span>
+                        {% endif %}
+                    </td>
+                </tr>
+                <tr>
+                    <th scope="row">{% trans "Runs committed" %}</th>
+                    <td class="w-font-mono">{{ committed_count }}</td>
+                </tr>
+                <tr>
+                    <th scope="row">{% trans "Size" %}</th>
+                    <td>{{ store.size_bytes|filesizeformat }}</td>
+                </tr>
+                <tr>
+                    <th scope="row">{% trans "Chunk shape" %}</th>
+                    <td class="w-font-mono">
+                        {% if chunk_shape %}
+                            {{ chunk_shape }}
+                            <span class="ci-muted">({% trans "runs × steps × rows × columns" %})</span>
+                        {% else %}
+                            <span class="ci-muted">—</span>
+                        {% endif %}
+                    </td>
+                </tr>
+                <tr>
+                    <th scope="row">{% trans "Last commit" %}</th>
+                    <td class="w-font-mono">
+                        {% if store.last_commit_at %}
+                            {{ store.last_commit_at|date:"Y-m-d H:i" }}
+                            <span class="ci-muted">({% blocktrans with ago=store.last_commit_at|timesince %}{{ ago }} ago{% endblocktrans %})</span>
+                        {% else %}
+                            <span class="ci-muted">{% trans "never" %}</span>
+                        {% endif %}
+                    </td>
+                </tr>
+                <tr>
+                    <th scope="row">{% trans "Last error" %}</th>
+                    <td>
+                        {% if store.error %}
+                            <code class="w-font-mono">{{ store.error }}</code>
+                        {% else %}
+                            <span class="ci-muted">{% trans "None" %}</span>
+                        {% endif %}
+                    </td>
+                </tr>
+                </tbody>
+            </table>
+        {% endif %}
+    </section>
+{% endif %}

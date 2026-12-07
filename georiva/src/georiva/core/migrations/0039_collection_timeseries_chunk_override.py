@@ -3,7 +3,7 @@ from django.db import migrations, models
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("georivacore", "0037_collection_timeseries_route"),
+        ("georivacore", "0038_variable_in_timeseries_store"),
     ]
 
     operations = [

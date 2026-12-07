@@ -1,6 +1,6 @@
 {% extends "wagtailadmin/generic/base.html" %}
 
-{% load i18n wagtailadmin_tags static events_tags %}
+{% load i18n wagtailadmin_tags static events_tags timeseries_store_tags %}
 
 {% block titletag %}{{ collection.name }} — Items{% endblock %}
 
@@ -141,7 +141,8 @@
             padding-inline-start: 1.5rem;
         }
 
-        .ci-items-empty {
+        .ci-items-empty,
+        .ci-panel-note {
             margin: 0;
             padding: 1rem 1.5rem;
         }
@@ -388,6 +389,9 @@
             </table>
         </section>
     {% endif %}
+
+    {# ── Timeseries (ADR 0058) ── #}
+    {% timeseries_store_panel collection %}
 
     {# ── Items ── #}
     {% comment %}

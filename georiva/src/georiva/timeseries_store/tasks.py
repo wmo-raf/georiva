@@ -18,7 +18,10 @@ Celery prefork fork.
 from __future__ import annotations
 
 import logging
+from datetime import timedelta
 
+from django.conf import settings
+from django.utils import timezone
 from django_celery_beat.models import IntervalSchedule
 
 from georiva.config.celery import app
@@ -43,7 +46,7 @@ logger = logging.getLogger(__name__)
     build_log_model="georivatimeseriesstore.TimeseriesStoreBuildLog",
 )
 def update_timeseries_store(self, store_id: int, claim: str = "") -> None:
-    """Write every closed run the store does not hold at its revision, one commit per run."""
+    """Drop left-out Variables, backfill kept ones, and write every closed run not held at its revision."""
     from . import writer
 
     store = TimeseriesStore.objects.select_related("collection__catalog__organisation").filter(pk=store_id).first()
@@ -61,8 +64,9 @@ def update_timeseries_store(self, store_id: int, claim: str = "") -> None:
     if store.status != TimeseriesStore.Status.BUILDING:
         return  # BuildBlocked or BuildNoData settled it
     store.mark_ready(size_bytes=writer.repo_size(store))
-    if writer.out_of_date(store):
-        # A run closed, or the chunk override changed, while this build ran: its dispatch found the record claimed.
+    if writer.needs_update(store):
+        # A run closed, a Variable was kept or left out, or the chunk override changed, while this build ran:
+        # its dispatch found the record claimed.
         store.mark_stale()
 
 
@@ -81,6 +85,33 @@ def sweep_timeseries_stores() -> None:
     sweep_builds(TimeseriesStore, update_timeseries_store)
 
 
+@app.task(
+    name="georiva.timeseries_store.tasks.collect_timeseries_store_garbage",
+    base=SweepTask,
+    queue="georiva-default",
+)
+def collect_timeseries_store_garbage() -> None:
+    """Per store, expire snapshots older than the history and delete the chunks nothing references.
+
+    Cleanup, so on ``georiva-default`` (ADR 0025). Icechunk asks that this never
+    run beside a commit, so a store whose build holds a live claim is skipped;
+    the next run reaches it.
+    """
+    from . import writer
+
+    older_than = timezone.now() - timedelta(days=settings.GEORIVA_TIMESERIES_STORE_SNAPSHOT_RETENTION_DAYS)
+    stores = TimeseriesStore.objects.exclude(committed_snapshot_id="").select_related("collection")
+    for store in stores:
+        if store.lock_is_live:
+            continue
+        try:
+            writer.collect_garbage(store, older_than)
+        except Exception:
+            logger.exception("Timeseries store %s: could not collect old snapshots", store.repo_path)
+            continue
+        TimeseriesStore.objects.filter(pk=store.pk).update(size_bytes=writer.repo_size(store))
+
+
 @app.on_after_finalize.connect
 def setup_timeseries_store_periodic_tasks(sender, **kwargs) -> None:
     register_periodic_tasks(
@@ -90,6 +121,12 @@ def setup_timeseries_store_periodic_tasks(sender, **kwargs) -> None:
                 "georiva.timeseries_store.tasks.sweep_timeseries_stores",
                 5,
                 IntervalSchedule.MINUTES,
+            ),
+            PeriodicSpec(
+                "georiva.timeseries_store.collect_timeseries_store_garbage",
+                "georiva.timeseries_store.tasks.collect_timeseries_store_garbage",
+                1,
+                IntervalSchedule.DAYS,
             ),
         ]
     )
