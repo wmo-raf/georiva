@@ -132,9 +132,11 @@ is dropped. (D) stays what it is: boundary statistics.
     - `reference_time=latest`: the newest *closed* run, the same as the runs API's `latest_complete` (ADR 0026);
     - `reference_time` on a Collection without runs, or naming a run that does not exist: 400 with the reason.
 
-13. **A step cap applies to Direct reads only.** A Direct read over more than 500 local timesteps is refused with a
-    400 that suggests narrowing the range or turning on Full Zarr, following `RemoteRangeTooLarge`. The number is to be
-    revisited once the session fix is measured. The part of a window answered by a Timeseries store is not capped.
+13. **A step cap applies to Direct reads only.** A Direct read over more than 200 local timesteps is refused with a
+    400 that suggests narrowing the range or turning on Full Zarr, following `RemoteRangeTooLarge`. The cap was first
+    500, to be revisited once the session fix was measured. Measured on KMSA (#906), a warm Direct read costs about
+    17 ms per step, so 500 steps took about 8.5 s; at 200 steps a request stays near 3–4 s warm. The part of a window
+    answered by a Timeseries store is not capped.
 
 14. **Zarr v3 sharding is deferred.** It is the route for grids so large that a run-long chunk cannot fit the size
     target with a reasonable spatial tile.
