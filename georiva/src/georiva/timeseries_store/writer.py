@@ -216,3 +216,24 @@ def bring_up_to_date(store, facts) -> int:
         facts["snapshot_id"] = store.committed_snapshot_id
         facts.advance()
     return written
+
+
+def collect_garbage(store, older_than) -> None:
+    """Expire the store's snapshots written before ``older_than`` and delete the
+    objects no snapshot left references: the chunks a rewritten run left behind.
+
+    The main branch's tip — the snapshot readers open — is never expired.
+    ``older_than`` must be earlier than any read or write still running against
+    the store, which is what the history (``GEORIVA_TIMESERIES_STORE_SNAPSHOT_RETENTION_DAYS``)
+    is for.
+    """
+    repo = repository(store.repo_path)
+    expired = repo.expire_snapshots(older_than)
+    summary = repo.garbage_collect(older_than)
+    logger.info(
+        "Timeseries store %s: expired %d snapshot(s), deleted %d chunk(s) (%d bytes)",
+        store.repo_path,
+        len(expired),
+        summary.chunks_deleted,
+        summary.bytes_deleted,
+    )
