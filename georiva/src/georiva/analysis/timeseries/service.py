@@ -14,14 +14,15 @@ the run's reference time, or says why it cannot.
 A Variable whose data is Upstream Store assets (ADR 0044) is not offered.
 
 A Collection on the Full Zarr route keeps a Timeseries store (ADR 0058,
-``georiva.timeseries_store``). A point series is stitched: the steps of runs
-the store has committed are read from it, every other step by Direct read, and
-the newest run wins (or ``reference_time`` selects) across both. A Collection
-without runs is stitched by calendar period: the periods its store has
-committed from it, the current one (and any not yet written) by Direct read. Only the
-Direct-read part counts toward the step cap. A store that is unbuilt, behind
-or unreadable answers fewer runs, never an error. Area series are read
-directly for now.
+``georiva.timeseries_store``). A point or area series is stitched: the steps
+of runs the store has committed are read from it, every other step by Direct
+read, and the newest run wins (or ``reference_time`` selects) across both. A
+Collection without runs is stitched by calendar period: the periods its store
+has committed from it, the current one (and any not yet written) by Direct
+read. Only the Direct-read part counts toward the step cap. A store that is
+unbuilt, behind or unreadable answers fewer runs, never an error: one that
+fails while it is read is given up for the request, and every step is read
+directly — under the step cap like any other Direct read.
 """
 
 from __future__ import annotations
@@ -251,6 +252,8 @@ class TimeseriesService:
             except values.TimeseriesStoreUnreadable:
                 # A store that cannot answer costs speed, never an answer (ADR 0058).
                 logger.warning("Timeseries store of %s unreadable; reading directly", variable, exc_info=True)
+                # Now every local row is a Direct read, and the cap counts them all.
+                self._refuse_too_many_direct_reads(rows, local)
                 read_values = read(session, [asset for _, asset in rows])
         return self._as_series(rows, read_values, name)
 

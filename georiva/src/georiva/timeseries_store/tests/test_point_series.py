@@ -189,6 +189,33 @@ class AStoreThatCannotAnswerTests(FullZarrCollectionMixin, TestCase):
         self.assertEqual(self.values(self.point()), self.EXPECTED)
         self.assertEqual(len(self.opened), 2)
 
+    def test_a_store_whose_chunks_cannot_be_read_answers_by_direct_read(self):
+        self.close_run(RUN)
+        store = TimeseriesStore.objects.get()
+        # The Variable's chunks are in the largest manifest; the coordinates' in the others.
+        manifests = os.path.join(self.zarr_root, store.repo_path, "manifests")
+        os.remove(max((os.path.join(manifests, name) for name in os.listdir(manifests)), key=os.path.getsize))
+        self.opened.clear()
+
+        self.assertEqual(self.values(self.point()), self.EXPECTED)
+        self.assertEqual(len(self.opened), 2)
+
+    def test_a_store_whose_grid_cannot_be_read_answers_by_direct_read(self):
+        import zarr
+
+        from georiva.core.values.timeseries_store import GRID, repository
+
+        self.close_run(RUN)
+        store = TimeseriesStore.objects.get()
+        session = repository(store.repo_path).writable_session("main")
+        root = zarr.open_group(session.store, mode="a")
+        root.attrs[GRID] = {"transform": [1, 0, 0, 0, -1, 0]}  # no height, no width
+        TimeseriesStore.objects.filter(pk=store.pk).update(committed_snapshot_id=session.commit("break the grid"))
+        self.opened.clear()
+
+        self.assertEqual(self.values(self.point()), self.EXPECTED)
+        self.assertEqual(len(self.opened), 2)
+
 
 @override_settings(GEORIVA_TIMESERIES_MAX_DIRECT_ASSETS=2)
 class StepCapTests(FullZarrCollectionMixin, TestCase):
@@ -204,6 +231,18 @@ class StepCapTests(FullZarrCollectionMixin, TestCase):
         self.add_run(RUN, {at(1, 0): 10.0, at(1, 6): 20.0, at(1, 12): 30.0})
         self.close_run(RUN)
         self.add_run(NEWER, {at(2, 0): 50.0, at(2, 6): 60.0, at(2, 12): 70.0})
+        self.opened.clear()
+
+        response = self.point()
+
+        self.assertEqual(response.status_code, 400, response.content)
+        self.assertIn("2 timesteps", response.json()["detail"])
+        self.assertEqual(self.opened, [])
+
+    def test_reading_directly_after_the_store_cannot_answer_is_capped_too(self):
+        self.add_run(RUN, {at(1, 0): 10.0, at(1, 6): 20.0, at(1, 12): 30.0})
+        self.close_run(RUN)
+        shutil.rmtree(self.zarr_root)
         self.opened.clear()
 
         response = self.point()

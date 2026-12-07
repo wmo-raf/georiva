@@ -139,11 +139,12 @@ class _OpenSeriesStore:
             else:
                 self.runs = {int(s): i for i, s in enumerate(self.group[REFERENCE_TIME][:])}
                 self.steps = {int(s): i for i, s in enumerate(self.group[STEP][:])}
+            self.transform = Affine(*grid["transform"][:6])
+            self.crs = grid.get("crs") or "EPSG:4326"
+            self.height, self.width = int(grid["height"]), int(grid["width"])
         except Exception as exc:
             raise TimeseriesStoreUnreadable(f"The timeseries store at {repo_path} cannot be read: {exc}") from exc
-        self.transform = Affine(*grid["transform"][:6])
-        self.crs = grid.get("crs") or "EPSG:4326"
-        self.height, self.width = int(grid["height"]), int(grid["width"])
+        self.repo_path = repo_path
 
     def cell(self, lon: float, lat: float) -> tuple[int, int] | None:
         """The ``(row, col)`` holding ``(lon, lat)``, or None outside the grid."""
@@ -185,8 +186,8 @@ class _OpenSeriesStore:
         kind, index = chunk
         if kind == "period":
             times = slice(index * self.slots, (index + 1) * self.slots)
-            return np.asarray(self.group[array][times, row, col], dtype=np.float32)
-        return np.asarray(self.group[array][index, :, row, col], dtype=np.float32)
+            return self._read(array, (times, row, col))
+        return self._read(array, (index, slice(None), row, col))
 
     def block(self, array: str, chunk: tuple, col0: int, row0: int, cols: int, rows: int) -> np.ndarray:
         """Every step of one time chunk (a run, or a period) over a window of
@@ -197,8 +198,19 @@ class _OpenSeriesStore:
         cells = (slice(row0, row0 + rows), slice(col0, col0 + cols))
         if kind == "period":
             times = slice(index * self.slots, (index + 1) * self.slots)
-            return np.asarray(self.group[array][(times, *cells)], dtype=np.float32)
-        return np.asarray(self.group[array][(index, slice(None), *cells)], dtype=np.float32)
+            return self._read(array, (times, *cells))
+        return self._read(array, (index, slice(None), *cells))
+
+    def _read(self, array: str, selection: tuple) -> np.ndarray:
+        """``selection`` of ``array``, as float32. Whatever goes wrong reading its
+        chunks is the store's to answer for, not the request's: it raises
+        :class:`TimeseriesStoreUnreadable`, and the reader falls back to Direct read."""
+        try:
+            return np.asarray(self.group[array][selection], dtype=np.float32)
+        except Exception as exc:
+            raise TimeseriesStoreUnreadable(
+                f"The timeseries store at {self.repo_path} cannot read {array!r}: {exc}"
+            ) from exc
 
 
 class OpenTimeseriesStores:
