@@ -6,13 +6,18 @@ page and cannot be changed.
 """
 
 from django import forms
+from django.shortcuts import redirect
 from django.urls import reverse
 from django.utils.translation import gettext_lazy as _
+from wagtail.admin import messages
 
 from georiva.core.models import Collection
 from georiva.organisations.access import get_org_object_or_404
 
 from .settings_tabs import SettingsArea, SettingsTab
+
+#: The advanced fields of the Timeseries tab: an override of the store's chunk (#915).
+CHUNK_OVERRIDE_FIELDS = ("timeseries_tile_height", "timeseries_tile_width", "timeseries_chunk_period")
 
 
 class DescribeTab(SettingsTab):
@@ -43,9 +48,52 @@ class PublishingTab(SettingsTab):
     }
 
 
+class TimeseriesTab(SettingsTab):
+    """How the Collection's timeseries are answered (ADR 0058), and the chunk of the store it may keep."""
+
+    slug = "timeseries"
+    label = _("Timeseries")
+    fields = ("timeseries_route", *CHUNK_OVERRIDE_FIELDS)
+    intro = _("How a timeseries of this collection is read when someone asks for one.")
+    template_name = "core/settings/collection_timeseries.html"
+    widgets = {"timeseries_route": forms.RadioSelect}
+    labels = {
+        "timeseries_route": _("Timeseries route"),
+        "timeseries_tile_height": _("Tile height"),
+        "timeseries_tile_width": _("Tile width"),
+        "timeseries_chunk_period": _("Period"),
+    }
+    help_texts = {
+        # Each route is explained beside the field, in the tab's template.
+        "timeseries_route": "",
+        "timeseries_tile_height": _(
+            "The rows of the grid one chunk of the timeseries store spans. Leave blank, with the width, "
+            "to let GeoRiva choose a tile that keeps each chunk about 4–8 MB. Changing it rewrites the store."
+        ),
+        "timeseries_tile_width": _("The columns of the grid one chunk of the timeseries store spans."),
+        "timeseries_chunk_period": _(
+            "For a collection without forecast runs: the calendar period one chunk of the timeseries "
+            "store spans. Leave blank to let GeoRiva choose from the collection's cadence."
+        ),
+    }
+
+    def after_save(self, request, collection, form):
+        # A chunk override the model's cleaning found unwise is saved, and the manager told why (#915).
+        for warning in getattr(collection, "timeseries_chunk_warnings", ()):
+            messages.warning(request, warning)
+        if "timeseries_route" in form.changed_data:
+            # Switched back to Direct: ask whether to delete the store it kept (ADR 0058).
+            from georiva.timeseries_store.views import discard_url
+
+            url = discard_url(collection)
+            if url:
+                return redirect(url)
+        return None
+
+
 class CollectionSettings(SettingsArea):
     model = Collection
-    tabs = (DescribeTab, PublishingTab)
+    tabs = (DescribeTab, PublishingTab, TimeseriesTab)
     url_prefix = "collection/<int:collection_pk>/settings/"
     url_name = "collection_settings"
     icon = "folder-open-inverse"

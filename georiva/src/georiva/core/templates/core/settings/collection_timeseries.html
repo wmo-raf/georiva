@@ -1,0 +1,30 @@
+{% extends "core/settings/tab.html" %}
+{% load i18n wagtailadmin_tags %}
+
+{% comment %}
+    The Timeseries tab (ADR 0058): the route, each choice explained beside it,
+    then the chunk overrides behind a disclosure. It is closed until asked for,
+    unless an override is in force or was refused, which the manager must see.
+{% endcomment %}
+
+{% block tab_fields %}
+    {% formattedfield form.timeseries_route %}
+
+    <dl class="gr-settings-tab__explain">
+        <dt>{% trans "Direct" %}</dt>
+        <dd>{% trans "A timeseries is read from each file in the requested window. Nothing extra is stored." %}</dd>
+        <dt>{% trans "Full Zarr" %}</dt>
+        <dd>{% trans "GeoRiva also keeps a timeseries store: a time-chunked copy of the values, written as each forecast run closes or, for a collection without runs, as each calendar period ends, so long series read fast. What the store does not hold yet is still read directly. Switching to it builds the store from the data already here; switching back to Direct stops using the store and asks whether to delete it." %}</dd>
+    </dl>
+
+    <details class="gr-settings-tab__advanced"
+             {% if form.timeseries_tile_height.value != None and form.timeseries_tile_height.value != "" or form.timeseries_tile_width.value != None and form.timeseries_tile_width.value != "" or form.timeseries_chunk_period.value or form.timeseries_tile_height.errors or form.timeseries_tile_width.errors or form.timeseries_chunk_period.errors %}open{% endif %}>
+        <summary>{% trans "Advanced: the timeseries store's chunk" %}</summary>
+        <p class="gr-settings-tab__intro">
+            {% trans "GeoRiva chooses how the timeseries store is chunked. Leave these blank unless you have measured a reason to override it." %}
+        </p>
+        {% formattedfield form.timeseries_tile_height %}
+        {% formattedfield form.timeseries_tile_width %}
+        {% formattedfield form.timeseries_chunk_period %}
+    </details>
+{% endblock %}
