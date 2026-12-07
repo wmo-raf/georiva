@@ -16,7 +16,9 @@ the new chunk, one run or period per task (``writer.rewrite_step``).
 Deleting local COG assets — retention, asset cleanup, an item deleted —
 dispatches, once the delete commits, the update of every store on Full Zarr
 that no longer holds its runs or periods as they now are (#912): it rewrites
-each from the COGs left, or drops it. Connected in ``AppConfig.ready``.
+each from the COGs left, or drops it. Deleting a store's record — with its
+Collection, catalog or organisation — deletes its repository on the zarr
+bucket, once the delete commits. Connected in ``AppConfig.ready``.
 """
 
 from django.db import connections, transaction
@@ -208,3 +210,18 @@ def update_after_removal(variable_ids) -> None:
 
 
 post_delete.connect(on_asset_deleted, sender="georivacore.Asset", dispatch_uid="georiva.timeseries_store.on_asset")
+
+
+def on_store_deleted(sender, instance, using, **kwargs) -> None:
+    """Delete the store's repository once the delete of its record commits —
+    with its Collection, catalog or organisation, or discarded by an admin."""
+
+    def delete_repository():
+        from .tasks import delete_timeseries_store_repository
+
+        delete_timeseries_store_repository.delay(instance.repo_path)
+
+    transaction.on_commit(delete_repository, using=using)
+
+
+post_delete.connect(on_store_deleted, sender=TimeseriesStore, dispatch_uid="georiva.timeseries_store.on_store_deleted")
