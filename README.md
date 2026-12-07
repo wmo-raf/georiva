@@ -65,7 +65,7 @@ see [docs/architecture/README.md](docs/architecture/README.md).
 | Task Queue       | Celery + Redis (three queues)                         |
 | Tile Servers     | Titiler (raster COGs) + Martin (vector/MVT)           |
 | Discovery APIs   | STAC API + OGC API – EDR                              |
-| Data Formats     | COG, virtual Zarr (kerchunk / Icechunk)               |
+| Data Formats     | COG; Upstream Zarr / Icechunk stores read in place    |
 | Event Bus        | MinIO → Redis list → `minio-consumer`                 |
 | Multi-tenancy    | Org-scoped rows, org-first storage paths, API keys    |
 | Containerization | Docker Compose                                        |
@@ -226,7 +226,6 @@ georiva/src/georiva/      # Main Django/Wagtail application
 ├── edr/                  # OGC API – EDR (metadata plane)
 ├── wmts/                 # WMTS capabilities (GetTile is served by titiler-app)
 ├── analysis/             # Time-series + zonal-statistics modules
-├── virtual_zarr/         # Per-Variable virtual Zarr (kerchunk / Icechunk) manifests
 ├── visualization/        # Wagtail admin hooks for map/tile config
 └── pages/                # Wagtail CMS pages
 

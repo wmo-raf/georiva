@@ -39,8 +39,8 @@ class BuildDisciplinedModel(TimeStampedModel):
 
     Subclasses add *what* is built and *from what* — this holds only the state
     machine, the lock, and the input fingerprint. It is deliberately grain-free:
-    ``VirtualZarrManifest`` hangs one off a ``Variable``, a publication hangs
-    one off a ``Collection``, and nothing here can tell.
+    a publication hangs one off a ``Collection``, another record could hang one
+    off a ``Variable``, and nothing here can tell.
 
     The one rule that is not obvious from the fields: **a build is claimed at
     dispatch, not when the task starts.** Claiming at start leaves a record
@@ -294,7 +294,7 @@ class BuildDisciplinedModel(TimeStampedModel):
         """Whether ``claim`` is still the claim this row is under.
 
         A blank ``claim`` means the caller was dispatched before claims existed
-        and is trusted, matching ``virtual_zarr``'s reading of the same field.
+        and is trusted.
         """
         return not claim or self.locked_by == claim
 

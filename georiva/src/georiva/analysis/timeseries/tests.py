@@ -2,7 +2,7 @@
 
 Each local asset's bytes are a small tiled GeoTIFF in an assets bucket on a
 real filesystem; everything from the request down to the range read is real.
-No virtual-Zarr manifest exists: a series is read from the assets in its window.
+A series is read from the assets in its window, with no index between.
 """
 
 import os
@@ -13,7 +13,6 @@ from unittest import mock
 
 import numpy
 import rasterio
-from django.apps import apps
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.test import TestCase, override_settings
@@ -50,14 +49,6 @@ def at(day: int, hour: int = 0) -> datetime:
 def grid(base: float) -> numpy.ndarray:
     """Every cell holds ``base`` plus its column index."""
     return (base + numpy.tile(numpy.arange(SIZE, dtype="float32"), (SIZE, 1))).astype("float32")
-
-
-def no_manifest() -> None:
-    """Remove any virtual-Zarr manifest a signal made: Direct read consults none."""
-    try:
-        apps.get_model("virtual_zarr", "VirtualZarrManifest").objects.all().delete()
-    except LookupError:
-        pass
 
 
 class LocalCollectionMixin:
@@ -135,7 +126,6 @@ class LocalCollectionMixin:
             defaults={"bounds": list(BOUNDS)},
         )
         asset = Asset.objects.create(item=item, variable=self.variable, format=Asset.Format.COG, href=key)
-        no_manifest()
         return asset
 
     def point(self, **params):

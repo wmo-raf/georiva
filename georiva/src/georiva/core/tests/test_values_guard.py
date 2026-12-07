@@ -43,7 +43,6 @@ ALLOWED = {
         "field is read from, by a read that follows its data nowhere (#828)"
     ),
     "harvest/testing.py": "FakeUpstream: writes the files a test's Upstream serves",
-    "virtual_zarr/": "virtual Zarr's layout reader: reads a COG's layout and a store's coverage",
 }
 
 #: Methods that open raster bytes whatever they are called on.
