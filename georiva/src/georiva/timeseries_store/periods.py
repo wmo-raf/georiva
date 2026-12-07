@@ -35,11 +35,20 @@ from georiva.core import values
 from georiva.core.values.timeseries_store import LAYOUT, NO_TIME, PERIOD, TIME, epoch_seconds, repository
 
 from .layout import NoPeriod, period_end, period_has_ended, period_layout
+from .shared import (
+    NO_ASSETS,
+    coordinate,
+    drop_left_out,
+    fingerprints,
+    kept_variables,
+    local_cogs,
+    update,
+    variable_array,
+    variable_arrays,
+)
+from .shared import grid as set_grid
 
 logger = logging.getLogger(__name__)
-
-#: The coordinate arrays of a store without runs; every other array is a Variable's.
-COORDINATES = (PERIOD, TIME)
 
 
 def keeps_periods(collection) -> bool:
@@ -63,9 +72,7 @@ def blocked_reason(collection) -> str | None:
 
 def assets(collection):
     """The local COG assets of no run, every kept Variable's (#911): what a store by period holds."""
-    from .writer import _local_cogs
-
-    return _local_cogs(collection, item__reference_time__isnull=True)
+    return local_cogs(collection, item__reference_time__isnull=True)
 
 
 def period_assets(collection, start: datetime, period: str):
@@ -74,10 +81,8 @@ def period_assets(collection, start: datetime, period: str):
 
 def period_fingerprints(collection, period: str, starts) -> dict[datetime, str]:
     """The fingerprint of the local COGs of no run in each period starting at one
-    of ``starts`` (``writer.fingerprints``), by period start."""
+    of ``starts`` (``shared.fingerprints``), by period start."""
     from django.db.models.functions import Trunc
-
-    from .writer import fingerprints
 
     starts = set(starts)
     if not starts:
@@ -95,8 +100,6 @@ def period_fingerprints(collection, period: str, starts) -> dict[datetime, str]:
 def revised_periods(store) -> list[datetime]:
     """The committed periods whose assets changed since they were written — a
     step arriving late, replaced or removed (#912)."""
-    from .writer import NO_ASSETS
-
     committed = store.committed_period_starts()
     current = period_fingerprints(store.collection, store.period, committed)
     return [start for start in committed if store.committed_periods[start.isoformat()] != current.get(start, NO_ASSETS)]
@@ -106,8 +109,6 @@ def answerable_periods(store, starts) -> set[datetime]:
     """Of the periods starting at ``starts``, those a reader may take from the
     store: committed, over the assets they now have. A revised period is read
     directly until it is rewritten or dropped (#912)."""
-    from .writer import NO_ASSETS
-
     wanted = set(starts) & store.committed_period_starts()
     current = period_fingerprints(store.collection, store.period, wanted)
     return {start for start in wanted if store.committed_periods[start.isoformat()] == current.get(start, NO_ASSETS)}
@@ -213,8 +214,6 @@ def write_period(store, start: datetime, *, only: str | None = None) -> str | No
     Returns the snapshot committed, or None when nothing was."""
     import zarr
 
-    from .writer import NO_ASSETS
-
     # Fingerprinted before the assets are read: one that changes meanwhile is rewritten again.
     written_over = period_fingerprints(store.collection, store.period, [start]).get(start, NO_ASSETS)
     every = period_assets(store.collection, start, store.period).select_related("item", "variable")
@@ -224,7 +223,7 @@ def write_period(store, start: datetime, *, only: str | None = None) -> str | No
 
     session = repository(store.repo_path, create=True).writable_session("main")
     root = zarr.open_group(session.store, mode="a")
-    _write_period_into(root, store, start, rows, every, period=store.period, chunk=tuple(store.chunk_shape), only=only)
+    write_period_into(root, store, start, rows, every, period=store.period, chunk=tuple(store.chunk_shape), only=only)
 
     what = f"backfill {only} " if only else ""
     snapshot_id = session.commit(f"{what}{store.period} from {start.isoformat()}")
@@ -233,12 +232,10 @@ def write_period(store, start: datetime, *, only: str | None = None) -> str | No
     return snapshot_id
 
 
-def _write_period_into(root, store, start: datetime, rows, every, *, period: str, chunk, only=None) -> None:
+def write_period_into(root, store, start: datetime, rows, every, *, period: str, chunk, only=None) -> None:
     """Write the period starting at ``start`` — its ``rows`` — into the open store
     ``root``, uncommitted, by ``period`` in ``chunk``. ``every`` is all the period's
     assets: the slots are their times, every Variable's together."""
-    from .writer import _grid
-
     slots = int(chunk[0])
     # The period's slots are its steps in time order, every Variable's together.
     times = sorted({row.item.time for row in (every if only else rows)})
@@ -259,7 +256,7 @@ def _write_period_into(root, store, start: datetime, rows, every, *, period: str
         for variable, assets_ in groupby(rows, key=lambda row: row.variable):
             assets_ = list(assets_)
             fields = [reading.field(asset) for asset in assets_]
-            height, width = _grid(root, fields[0])
+            height, width = set_grid(root, fields[0])
             if index is None:
                 index = _period_index(root, start, slots)
                 span = slice(index * slots, (index + 1) * slots)
@@ -274,21 +271,20 @@ def _write_period_into(root, store, start: datetime, rows, every, *, period: str
                         f"{height}×{width}."
                     )
                 block[slot[asset.item.time]] = field.data
-            _array(root, variable.slug, chunk)[span] = block
+            shape = (root[TIME].shape[0], height, width)
+            variable_array(root, variable.slug, chunk, shape=shape, dimension_names=[TIME, "y", "x"])[span] = block
 
     if not only:
         # A Variable the period has no asset of holds nothing for it, not what an earlier write held.
         written = {row.variable.slug for row in rows}
-        for name in _variable_arrays(root):
+        for name in variable_arrays(root):
             if name not in written:
                 root[name][span] = np.nan
 
 
 def _record(store, start: datetime, assets: str, *, snapshot_id: str) -> None:
     """Record the period committed at ``snapshot_id`` over assets fingerprinting as ``assets``."""
-    from .writer import _update
-
-    _update(
+    update(
         store,
         {
             "committed_periods": {**store.committed_periods, start.isoformat(): assets},
@@ -303,8 +299,6 @@ def _drop_period(store, start: datetime) -> str | None:
     it committed; the snapshot, or None when nothing was committed."""
     import zarr
 
-    from .writer import _update
-
     snapshot_id = None
     if store.committed_snapshot_id:
         session = repository(store.repo_path).writable_session("main")
@@ -315,7 +309,7 @@ def _drop_period(store, start: datetime) -> str | None:
             index = held.index(epoch_seconds(start))
             span = slice(index * slots, (index + 1) * slots)
             root[TIME][span] = NO_TIME
-            for name in _variable_arrays(root):
+            for name in variable_arrays(root):
                 root[name][span] = np.nan
             snapshot_id = session.commit(f"drop {store.period} from {start.isoformat()}")
             logger.info("Timeseries store %s: dropped the %s from %s", store.repo_path, store.period, start)
@@ -323,61 +317,33 @@ def _drop_period(store, start: datetime) -> str | None:
     fields = {"committed_periods": committed}
     if snapshot_id:
         fields["committed_snapshot_id"] = snapshot_id
-    _update(store, fields)
+    update(store, fields)
     return snapshot_id
 
 
 def _period_index(root, start: datetime, slots: int) -> int:
     """The index of the period starting at ``start``, appending it, and its slots, if the store lacks it."""
-    from .writer import _coordinate
-
-    index = _coordinate(root, PERIOD, [epoch_seconds(start)])[epoch_seconds(start)]
+    index = coordinate(root, PERIOD, [epoch_seconds(start)])[epoch_seconds(start)]
     periods = root[PERIOD].shape[0]
     if TIME not in root:
         root.create_array(TIME, shape=(0,), chunks=(slots,), dtype="int64", fill_value=NO_TIME, dimension_names=[TIME])
     if root[TIME].shape[0] != periods * slots:
         root[TIME].resize((periods * slots,))
-    for name in _variable_arrays(root):
+    for name in variable_arrays(root):
         if root[name].shape[0] != periods * slots:
             root[name].resize((periods * slots, *root[name].shape[1:]))
     return index
 
 
-def _variable_arrays(root) -> list[str]:
-    return [name for name in root.array_keys() if name not in COORDINATES]
-
-
-def _array(root, name: str, chunk):
-    """The Variable's array, made with ``chunk`` if the store has none yet."""
-    from zarr.codecs import ZstdCodec
-
-    from georiva.core.values.timeseries_store import GRID
-
-    if name not in root:
-        grid = root.attrs[GRID]
-        root.create_array(
-            name,
-            shape=(root[TIME].shape[0], int(grid["height"]), int(grid["width"])),
-            chunks=tuple(chunk),
-            dtype="float32",
-            fill_value=np.nan,
-            compressors=[ZstdCodec(level=3)],
-            dimension_names=[TIME, "y", "x"],
-        )
-    return root[name]
-
-
 def backfill(store, slug: str) -> int:
     """Write kept Variable ``slug`` into every period the store has committed, then
     record it held (#911); commits made. Until then a reader reads it directly."""
-    from .writer import _update
-
     commits = 0
     for start in sorted(store.committed_period_starts()):
         if period_assets(store.collection, start, store.period).filter(variable__slug=slug).exists():
             write_period(store, start, only=slug)
             commits += 1
-    _update(store, {"held_variables": sorted({*store.held_variables, slug})})
+    update(store, {"held_variables": sorted({*store.held_variables, slug})})
     if commits:
         logger.info("Timeseries store %s: backfilled %s over %d period(s)", store.repo_path, slug, commits)
     return commits
@@ -390,8 +356,6 @@ def bring_up_to_date(store, facts, *, at_most: int | None = None) -> int:
 
     The update task asks for one (#910): a long archive is a chain of tasks, one
     period each, the next queued while any is left (``writer.needs_update``)."""
-    from .writer import drop_left_out, kept_variables
-
     facts.expect("periods")
     if not choose_layout(store):
         facts.phase("periods", total=0)
