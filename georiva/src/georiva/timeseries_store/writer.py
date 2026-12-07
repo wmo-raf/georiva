@@ -13,6 +13,12 @@ of the first run written, recorded on the store's record.
 A run written again — a reopened run that closed at a higher revision — is
 rewritten in place: its index on the run axis is kept, every one of its cells
 replaced.
+
+Only the Variables kept in the store (``Variable.in_timeseries_store``) are
+written (#911). A build first drops the array of every Variable left out, in a
+commit of its own, then backfills each kept Variable the store does not hold —
+every committed run, one commit per run — and records it held only once the
+last has landed, then writes the pending runs.
 """
 
 from __future__ import annotations
@@ -46,38 +52,65 @@ def pending_runs(store) -> list:
     ]
 
 
-def run_assets(collection, reference_time) -> list:
-    """The run's local COG assets, every Variable's, by Variable then valid time."""
+def kept_variables(collection) -> set[str]:
+    """The slugs of ``collection``'s Variables kept in its store."""
+    return set(collection.variables.filter(in_timeseries_store=True).values_list("slug", flat=True))
+
+
+def _local_cogs(collection, **filters):
     from georiva.core.models import Asset
     from georiva.core.storage.asset_location import local_q
 
-    return list(
-        Asset.objects.filter(
-            local_q(),
-            variable__collection=collection,
-            item__collection=collection,
-            item__reference_time=reference_time,
-            format=Asset.Format.COG,
-        )
-        .select_related("item", "variable")
-        .order_by("variable__slug", "item__time")
+    return Asset.objects.filter(
+        local_q(),
+        variable__collection=collection,
+        item__collection=collection,
+        variable__in_timeseries_store=True,
+        format=Asset.Format.COG,
+        **filters,
     )
 
 
+def run_assets(collection, reference_time, slugs=None) -> list:
+    """The run's local COG assets, every kept Variable's (or only those in ``slugs``), by Variable then valid time."""
+    assets = _local_cogs(collection, item__reference_time=reference_time)
+    if slugs is not None:
+        assets = assets.filter(variable__slug__in=list(slugs))
+    return list(assets.select_related("item", "variable").order_by("variable__slug", "item__time"))
+
+
+def needs_update(store) -> bool:
+    """Whether the store has a closed run, a kept Variable or a left-out one still to write or drop."""
+    kept = kept_variables(store.collection)
+    return bool(pending_runs(store)) or set(store.held_variables) != kept
+
+
 def write_run(store, run) -> str | None:
-    """Write ``run`` into the store in one commit, and record it committed.
+    """Write ``run`` into the store in one commit, every kept Variable's, and record it committed.
 
     Returns the snapshot committed, or None when the run has no local COG to
     write (it is recorded committed all the same: there is nothing a reader
     would take from the store for it)."""
-    import zarr
-
     rows = run_assets(store.collection, run.reference_time)
     if not rows:
         _record(store, run, snapshot_id=store.committed_snapshot_id)
         return None
+    snapshot_id, chunk = _write(
+        store, run.reference_time, rows, message=f"run {run.reference_time.isoformat()} revision {run.revision}"
+    )
+    _record(store, run, snapshot_id=snapshot_id, chunk=chunk)
+    logger.info("Timeseries store %s: wrote run %s (revision %s)", store.repo_path, run.reference_time, run.revision)
+    return snapshot_id
 
-    reference_time = run.reference_time
+
+def _write(store, reference_time, rows, *, message: str, only: bool = False) -> tuple[str, tuple]:
+    """Write ``rows`` (one run's assets) into the store in one commit; the snapshot and chunk.
+
+    Every Variable array the rows do not write is emptied for the run (a
+    Variable the run has no asset of holds nothing for it), unless ``only``:
+    a backfill writes one Variable and leaves the others' cells alone."""
+    import zarr
+
     steps = sorted({int((row.item.time - reference_time).total_seconds()) for row in rows})
     session = repository(store.repo_path, create=True).writable_session("main")
     root = zarr.open_group(session.store, mode="a")
@@ -106,16 +139,71 @@ def write_run(store, run) -> str | None:
             array = _array(root, variable.slug, chunk)
             array[run_index] = block
 
-    # A Variable the run has no asset of holds nothing for it, not what an earlier revision held.
-    written = {variable.slug for variable, _ in groupby(rows, key=lambda row: row.variable)}
-    for name in _variable_arrays(root):
-        if name not in written:
-            root[name][run_index] = np.nan
+    if not only:
+        # A Variable the run has no asset of holds nothing for it, not what an earlier revision held.
+        written = {variable.slug for variable, _ in groupby(rows, key=lambda row: row.variable)}
+        for name in _variable_arrays(root):
+            if name not in written:
+                root[name][run_index] = np.nan
 
-    snapshot_id = session.commit(f"run {reference_time.isoformat()} revision {run.revision}")
-    _record(store, run, snapshot_id=snapshot_id, chunk=chunk)
-    logger.info("Timeseries store %s: wrote run %s (revision %s)", store.repo_path, reference_time, run.revision)
+    return session.commit(message), chunk
+
+
+def drop_left_out(store) -> str | None:
+    """Drop the array of every Variable left out of the store, in one commit; the snapshot, or None if none was."""
+    import zarr
+
+    kept = kept_variables(store.collection)
+    held = [slug for slug in store.held_variables if slug in kept]
+    snapshot_id = None
+    if store.committed_snapshot_id:
+        session = repository(store.repo_path).writable_session("main")
+        root = zarr.open_group(session.store, mode="a")
+        dropped = [name for name in _variable_arrays(root) if name not in kept]
+        for name in dropped:
+            del root[name]
+        if dropped:
+            snapshot_id = session.commit(f"drop {', '.join(sorted(dropped))}")
+            logger.info("Timeseries store %s: dropped %s", store.repo_path, ", ".join(sorted(dropped)))
+    fields = {"held_variables": held}
+    if snapshot_id:
+        fields["committed_snapshot_id"] = snapshot_id
+    _update(store, fields)
     return snapshot_id
+
+
+def backfill(store, slug: str) -> int:
+    """Write kept Variable ``slug`` for every run the store has committed, then record it held; commits made.
+
+    One commit per run that has a local COG of it; until the last has landed
+    the Variable is not held, so a reader reads it directly."""
+    committed = store.committed()
+    with_assets = sorted(
+        set(
+            _local_cogs(store.collection, variable__slug=slug, item__reference_time__in=list(committed))
+            .values_list("item__reference_time", flat=True)
+            .distinct()
+        )
+    )
+    commits = 0
+    for reference_time in with_assets:
+        rows = run_assets(store.collection, reference_time, slugs=[slug])
+        snapshot_id, chunk = _write(
+            store, reference_time, rows, message=f"backfill {slug} run {reference_time.isoformat()}", only=True
+        )
+        _update(store, {"committed_snapshot_id": snapshot_id, "chunk_shape": list(chunk)})
+        commits += 1
+    _update(store, {"held_variables": sorted({*store.held_variables, slug})})
+    if commits:
+        logger.info("Timeseries store %s: backfilled %s over %d run(s)", store.repo_path, slug, commits)
+    return commits
+
+
+def _update(store, fields: dict) -> None:
+    """Save ``fields`` on the store's record, and in memory."""
+    type(store).objects.filter(pk=store.pk).update(**fields)
+    for name, value in fields.items():
+        setattr(store, name, value)
 
 
 def _record(store, run, *, snapshot_id: str, chunk=None) -> None:
@@ -125,9 +213,7 @@ def _record(store, run, *, snapshot_id: str, chunk=None) -> None:
     fields = {"committed_runs": committed, "committed_snapshot_id": snapshot_id or ""}
     if chunk is not None:
         fields.update(chunk_shape=list(chunk), last_commit_at=timezone.now())
-    type(store).objects.filter(pk=store.pk).update(**fields)
-    for name, value in fields.items():
-        setattr(store, name, value)
+    _update(store, fields)
 
 
 def _grid(root, field) -> tuple[int, int]:
@@ -203,7 +289,12 @@ def repo_size(store) -> int:
 
 
 def bring_up_to_date(store, facts) -> int:
-    """Write every closed run the store does not hold at its revision; how many were written."""
+    """Drop every left-out Variable's array, backfill every kept Variable the store
+    does not hold, then write every closed run the store does not hold at its
+    revision; how many runs were written."""
+    drop_left_out(store)
+    for slug in sorted(kept_variables(store.collection) - set(store.held_variables)):
+        backfill(store, slug)
     runs = pending_runs(store)
     facts.expect("runs")
     facts.phase("runs", total=len(runs))

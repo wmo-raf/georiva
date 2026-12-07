@@ -1,8 +1,12 @@
-"""A closing run updates its Collection's Timeseries store (ADR 0058, ADR 0026).
+"""A closing run updates its Collection's Timeseries store (ADR 0058, ADR 0026),
+and so does a Variable kept in it or left out of it (#911).
 
 Only a Collection on the Full Zarr route keeps a store: one on Direct never
 gets a record, so nothing is ever written for it. Connected in ``AppConfig.ready``.
 """
+
+from django.db import transaction
+from django.db.models.signals import post_save
 
 from georiva.core.build_discipline import hooks
 from georiva.events.context import ensure_context
@@ -35,4 +39,27 @@ def on_run_closed(sender, run, **kwargs) -> None:
         dispatch_update(store, claimed_by="run-closed")
 
 
+def on_variable_saved(sender, instance, **kwargs) -> None:
+    """Update the store, once the save commits, when a Variable is kept in it
+    but not yet held (its array is backfilled) or left out but still held (its
+    array is dropped). A Collection without a store has nothing to update: its
+    first build writes only the Variables kept then."""
+    collection = instance.collection
+    if not keeps_a_store(collection):
+        return
+    store = TimeseriesStore.objects.filter(collection=collection).first()
+    if store is None or instance.in_timeseries_store == (instance.slug in store.held_variables):
+        return
+
+    def update():
+        from .tasks import dispatch_update
+
+        store.mark_stale()
+        with ensure_context(actor="system:timeseries_store", organisation_id=collection.catalog.organisation_id):
+            dispatch_update(store, claimed_by="variable-kept" if instance.in_timeseries_store else "variable-left-out")
+
+    transaction.on_commit(update)
+
+
 run_ingestion_closed.connect(on_run_closed, dispatch_uid="georiva.timeseries_store.on_run_closed")
+post_save.connect(on_variable_saved, sender="georivacore.Variable", dispatch_uid="georiva.timeseries_store.on_variable")

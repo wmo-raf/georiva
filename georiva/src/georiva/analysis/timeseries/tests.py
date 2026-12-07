@@ -98,10 +98,14 @@ class LocalCollectionMixin:
             value_max=50,
         )
 
-    def add_step(self, time: datetime, base: float, *, reference_time: datetime | None = None) -> Asset:
-        """A local COG of :func:`grid` (``base``) at ``time``, as ingestion would have written it."""
+    def add_step(
+        self, time: datetime, base: float, *, reference_time: datetime | None = None, variable: Variable | None = None
+    ) -> Asset:
+        """A local COG of :func:`grid` (``base``) at ``time``, as ingestion would have written it
+        (of ``self.variable`` unless another ``variable`` is named)."""
+        variable = variable or self.variable
         run = reference_time.strftime("%Y%m%dT%H") if reference_time else "none"
-        key = f"{ORG}/nwp/surface/t2/{time:%Y/%m/%d}/t2_{time:%H%M%S}_{run}.tif"
+        key = f"{ORG}/nwp/surface/{variable.slug}/{time:%Y/%m/%d}/{variable.slug}_{time:%H%M%S}_{run}.tif"
         path = os.path.join(self.tmp, key)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with rasterio.open(
@@ -126,7 +130,7 @@ class LocalCollectionMixin:
             reference_time=reference_time,
             defaults={"bounds": list(BOUNDS)},
         )
-        asset = Asset.objects.create(item=item, variable=self.variable, format=Asset.Format.COG, href=key)
+        asset = Asset.objects.create(item=item, variable=variable, format=Asset.Format.COG, href=key)
         return asset
 
     def point(self, **params):

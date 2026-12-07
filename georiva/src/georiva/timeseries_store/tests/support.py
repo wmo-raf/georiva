@@ -55,10 +55,10 @@ class FullZarrCollectionMixin(LocalCollectionMixin):
 
         self.enterContext(mock.patch.object(update_timeseries_store, "delay", side_effect=run_eagerly))
 
-    def add_run(self, reference_time, bases: dict) -> None:
-        """One run's steps: ``{valid time: grid base}``."""
+    def add_run(self, reference_time, bases: dict, *, variable=None) -> None:
+        """One run's steps: ``{valid time: grid base}`` (of ``self.variable`` unless another ``variable`` is named)."""
         for time, base in bases.items():
-            self.add_step(time, base, reference_time=reference_time)
+            self.add_step(time, base, reference_time=reference_time, variable=variable)
 
     def open_run(self, reference_time) -> RunIngestion:
         run, _ = RunIngestion.objects.get_or_create(collection=self.collection, reference_time=reference_time)

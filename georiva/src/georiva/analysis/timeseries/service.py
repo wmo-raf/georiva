@@ -262,7 +262,8 @@ class TimeseriesService:
         revision, still closed, is read from the store: an open, reopened or
         unwritten run, a Remote asset and an asset of no run are read directly.
         A Collection on Direct, or whose store has committed nothing, reads
-        every row directly.
+        every row directly; so does a Variable left out of the store, or kept
+        but not yet backfilled (#911).
         """
         from georiva.core import values
         from georiva.ingestion.models import RunIngestion
@@ -274,6 +275,8 @@ class TimeseriesService:
             return assets
         store = TimeseriesStore.objects.filter(collection=collection).first()
         if store is None or not store.committed_snapshot_id:
+            return assets
+        if not variable.in_timeseries_store or variable.slug not in store.held_variables:
             return assets
         committed = store.committed()
         closed = RunIngestion.closed(collection).filter(reference_time__in=list(committed))

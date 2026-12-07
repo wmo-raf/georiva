@@ -46,7 +46,7 @@ logger = logging.getLogger(__name__)
     build_log_model="georivatimeseriesstore.TimeseriesStoreBuildLog",
 )
 def update_timeseries_store(self, store_id: int, claim: str = "") -> None:
-    """Write every closed run the store does not hold at its revision, one commit per run."""
+    """Drop left-out Variables, backfill kept ones, and write every closed run not held at its revision."""
     from . import writer
 
     store = TimeseriesStore.objects.select_related("collection__catalog__organisation").filter(pk=store_id).first()
@@ -64,8 +64,8 @@ def update_timeseries_store(self, store_id: int, claim: str = "") -> None:
     if store.status != TimeseriesStore.Status.BUILDING:
         return  # BuildBlocked or BuildNoData settled it
     store.mark_ready(size_bytes=writer.repo_size(store))
-    if writer.pending_runs(store):
-        # A run closed while this build ran: its dispatch found the record claimed.
+    if writer.needs_update(store):
+        # A run closed, or a Variable was kept or left out, while this build ran: its dispatch found the record claimed.
         store.mark_stale()
 
 
