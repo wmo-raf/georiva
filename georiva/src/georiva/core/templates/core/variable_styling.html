@@ -8,6 +8,10 @@
     <link rel="stylesheet" href="{% static 'css/vendor/maplibre-gl.css' %}">
     <link rel="stylesheet" href="{% static 'css/legend.css' %}">
     <style>
+        /* The way back to where the page was opened from (the Catalogs tree). */
+        .vs-back-row { margin: 0 0 1rem; }
+        .vs-back { display: inline-flex; gap: 0.3rem; align-items: center; }
+        .vs-back svg { width: 0.85rem; height: 0.85rem; }
         .vs-layout {
             display: grid;
             grid-template-columns: minmax(0, 1fr) 420px;
@@ -1135,6 +1139,9 @@
 
 {% block main_content %}
     {% if settings_tabs %}{% include "core/settings/_tab_strip.html" %}{% endif %}
+    {% if return_url %}
+        <p class="vs-back-row"><a class="vs-back button button-small button-secondary" href="{{ return_url }}">{% icon name="arrow-left" %}{% trans "Back" %}</a></p>
+    {% endif %}
 
     <div class="vs-layout">
         <div>
@@ -1148,7 +1155,7 @@
                 <ul class="vs-style-tab-list">
                     {% for style in styles %}
                         <li>
-                            <a href="{{ form_url }}?style={{ style.slug }}" class="vs-style-tab" title="{{ style.name }}"{% if not creating and style.pk == selected.pk %} aria-current="page"{% endif %}>
+                            <a href="{{ style.tab_url }}" class="vs-style-tab" title="{{ style.name }}"{% if not creating and style.pk == selected.pk %} aria-current="page"{% endif %}>
                                 <span class="vs-style-tab-swatch"
                                       style="background: {% if style.stops %}{{ style.css_gradient }}{% else %}{{ grayscale_gradient }}{% endif %};"></span>
                                 <span class="vs-style-tab-name">{{ style.name }}</span>

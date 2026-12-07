@@ -61,6 +61,8 @@ class Row:
     url: str | None = None
     settings_url: str | None = None
     delete_url: str | None = None
+    #: A Variable's styling page, opened so that it leads back to this row.
+    styling_url: str | None = None
     #: Switched off: still in the tree, dimmed.
     dimmed: bool = False
     is_open: bool = False
@@ -119,6 +121,8 @@ def catalog_tree(request) -> list[Row]:
             slug=variable.slug,
             badges=badges,
             url=variable_settings.settings_url(variable, next_url=index_url(variable)) if may_change_variable else None,
+            # The styling page asks no permission of its own, so neither does its button.
+            styling_url=variable_settings.tab_url(variable, "styling", next_url=index_url(variable)),
             dimmed=not variable.is_active,
         )
 

@@ -16,6 +16,7 @@ stops would get, so the map colours them as Titiler will (#785).
 """
 
 import json
+from urllib.parse import urlencode
 
 from django import forms
 from django.core.exceptions import ValidationError
@@ -565,11 +566,26 @@ def variable_styling(request, collection_pk, variable_pk):
     styles = list(variable.styles.all())
     ramp_queryset = scoped_queryset(request, ColorRamp.objects.prefetch_related("stops")).order_by("name")
 
-    form_url = reverse("variable_styling", args=[collection.pk, variable.pk])
+    # Where the page was opened from (the Catalogs tree, say): every address this
+    # page builds carries it, so a save or a change of style still leads back there.
+    return_url = get_valid_next_url_from_request(request)
+    page_url = reverse("variable_styling", args=[collection.pk, variable.pk])
+
+    def addressed(**query):
+        if return_url:
+            query["next"] = return_url
+        return f"{page_url}?{urlencode(query, safe='/')}" if query else page_url
+
+    form_url = addressed()
 
     def style_url(style=None, start=None):
-        url = f"{form_url}?style={NEW_STYLE if style is None else style.slug}"
-        return f"{url}&start={start}" if start else url
+        query = {"style": NEW_STYLE if style is None else style.slug}
+        if start:
+            query["start"] = start
+        return addressed(**query)
+
+    for style in styles:
+        style.tab_url = style_url(style)
 
     # Which style the editor pane shows: the one asked for, else the default,
     # else the first, else a blank "new style" pane.
@@ -823,7 +839,7 @@ def variable_styling(request, collection_pk, variable_pk):
         "header_title": _("Styling — %(variable)s") % {"variable": variable.name},
         # Styling is a tab of the Variable's settings (ADR 0059). Whoever may not open the others is shown no strip.
         "settings_tabs": (
-            variable_settings.strip(variable, active="styling", next_url=get_valid_next_url_from_request(request))
+            variable_settings.strip(variable, active="styling", next_url=return_url)
             if variable_settings.may_change(request.user)
             else None
         ),
@@ -851,6 +867,7 @@ def variable_styling(request, collection_pk, variable_pk):
         "selected_ramp": selected_ramp,
         "ramp_catalog_url": reverse("colorramp:index"),
         "form_url": form_url,
+        "return_url": return_url,
         "stops_url": reverse("variable_style_stops", args=[collection.pk, variable.pk]),
         # The preview bar's legend comes from here too, data or none (#812).
         "colours_url": reverse("variable_style_colours", args=[collection.pk, variable.pk]),

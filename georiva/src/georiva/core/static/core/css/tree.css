@@ -89,6 +89,24 @@ a.gr-tree-node__name:hover { text-decoration: underline; }
 }
 .gr-tree-node__actions { flex: none; display: inline-flex; align-items: center; }
 
+/* A row's one wanted action (a Variable's Styling). Its space is always kept, so
+   the row does not shift; it shows under the pointer, on keyboard focus, and
+   always where there is no pointer to hover with. */
+.gr-tree-node__action {
+    flex: none;
+    display: inline-flex;
+    gap: 0.3rem;
+    align-items: center;
+    opacity: 0;
+}
+.gr-tree-node__action svg { width: 0.85rem; height: 0.85rem; }
+.gr-tree-node:hover .gr-tree-node__action,
+.gr-tree-node:focus-within .gr-tree-node__action,
+li[role="treeitem"]:focus > .gr-tree-node .gr-tree-node__action { opacity: 1; }
+@media (hover: none) {
+    .gr-tree-node__action { opacity: 1; }
+}
+
 /* A line in a branch that is not a row: why the branch is empty. */
 .gr-tree-note {
     margin: 0;

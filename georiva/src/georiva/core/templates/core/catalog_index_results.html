@@ -63,6 +63,9 @@
                                                         {% endif %}
                                                     </span>
                                                     {% include "core/tree/_badges.html" with badges=variable.badges %}
+                                                    {# Shown on hover and on focus, always on touch (core/css/tree.css). #}
+                                                    <a class="gr-tree-node__action button button-small button-secondary"
+                                                       href="{{ variable.styling_url }}">{% icon name="palette" %}{% trans "Styling" %}</a>
                                                 </div>
                                             </li>
                                         {% endfor %}

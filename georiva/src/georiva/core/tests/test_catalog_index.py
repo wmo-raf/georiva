@@ -64,6 +64,11 @@ class Row:
         return [badge.get_text(" ", strip=True) for badge in box.find_all(class_="gr-tree-badge")]
 
     @property
+    def styling(self):
+        """The row's "Styling" button, or None."""
+        return self.node.find("a", class_="gr-tree-node__action")
+
+    @property
     def menu(self):
         """The "⋯" menu: what each entry is called and where it leads."""
         actions = self.node.find(class_="gr-tree-node__actions")
@@ -384,6 +389,30 @@ class WhereARowLeadsTests(_Index):
 
         self.assertEqual(row.name, "Rain")
         self.assertIsNone(row.href)
+
+    def test_a_variable_offers_its_styling_returning_to_its_row(self):
+        row = self.tree().row(self.rain)
+
+        self.assertEqual(row.styling.get_text(strip=True), "Styling")
+        href = urlsplit(row.styling["href"])
+        self.assertEqual(href.path, reverse("variable_styling", args=[self.surface.pk, self.rain.pk]))
+        self.assertEqual(node_of(parse_qs(href.query)["next"][0]), f"variable:{self.rain.pk}")
+
+    def test_styling_is_offered_to_someone_who_may_not_change_collections(self):
+        sign_in_member(self.client, "view_catalog")
+
+        self.assertIsNotNone(self.tree().row(self.rain).styling)
+
+    def test_a_switched_off_variable_offers_its_styling_too(self):
+        Variable.objects.filter(pk=self.rain.pk).update(is_active=False)
+
+        self.assertIsNotNone(self.tree().row(self.rain).styling)
+
+    def test_only_a_variable_offers_styling(self):
+        tree = self.tree()
+
+        self.assertIsNone(tree.row(self.models).styling)
+        self.assertIsNone(tree.row(self.surface).styling)
 
     def test_a_variable_has_no_menu(self):
         self.assertEqual(self.tree().row(self.rain).menu, {})

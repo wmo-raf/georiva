@@ -4,6 +4,7 @@ The styling pages keep their addresses, their forms and their saves; they sit
 on the Variable's tab strip, so everything about a Variable is one click apart.
 """
 
+from bs4 import BeautifulSoup
 from django.urls import reverse
 
 from georiva.core.testing import sign_in_member
@@ -91,3 +92,51 @@ class StylingTabTests(_Settings):
         response = self.client.get(self.page_url)
 
         self.assertContains(response, f'href="{self.styling_url}"')
+
+
+class ReturnAddressOnStylingTests(_Settings):
+    """Styling opened from elsewhere (the Catalogs tree) leads back there, a save included."""
+
+    def setUp(self):
+        super().setUp()
+        self.styling_url = reverse("variable_styling", args=[self.collection.pk, self.variable.pk])
+        self.back = reverse("catalog:index") + f"?node=variable:{self.variable.pk}"
+
+    def test_a_styling_page_opened_with_a_return_address_offers_the_way_back(self):
+        response = self.client.get(self.styling_url, {"next": self.back})
+
+        link = BeautifulSoup(response.content, "html.parser").find("a", class_="vs-back")
+        self.assertEqual(link["href"], self.back)
+
+    def test_one_opened_with_none_offers_no_way_back(self):
+        response = self.client.get(self.styling_url)
+
+        self.assertIsNone(BeautifulSoup(response.content, "html.parser").find("a", class_="vs-back"))
+
+    def test_a_return_address_off_this_site_is_dropped(self):
+        response = self.client.get(self.styling_url, {"next": "https://elsewhere.example/"})
+
+        self.assertIsNone(BeautifulSoup(response.content, "html.parser").find("a", class_="vs-back"))
+
+    def test_a_styling_save_keeps_the_return_address(self):
+        page = BeautifulSoup(self.client.get(self.styling_url, {"next": self.back}).content, "html.parser")
+        # Every form on the page posts to the page's own address, which carries the way back.
+        actions = {form["action"] for form in page.find_all("form", method="post") if "styling" in form["action"]}
+        self.assertEqual(len(actions), 1)
+
+        response = self.client.post(
+            actions.pop(),
+            {"action": "save-range", "value_min": "0", "value_max": "50", "scale_type": "linear"},
+        )
+
+        self.assertEqual(response.status_code, 302)
+        landed = self.client.get(response["Location"])
+        self.assertEqual(BeautifulSoup(landed.content, "html.parser").find("a", class_="vs-back")["href"], self.back)
+
+    def test_moving_between_styles_keeps_the_return_address(self):
+        page = BeautifulSoup(self.client.get(self.styling_url, {"next": self.back}).content, "html.parser")
+
+        new_style = page.find("a", class_="vs-style-tab--new")["href"]
+
+        landed = self.client.get(new_style)
+        self.assertEqual(BeautifulSoup(landed.content, "html.parser").find("a", class_="vs-back")["href"], self.back)
