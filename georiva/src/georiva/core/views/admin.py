@@ -11,7 +11,7 @@ from wagtail.admin.views.generic import IndexView
 from wagtail.admin.widgets import Button, ButtonWithDropdown
 
 from georiva.core.models import Catalog, Collection, Item, Variable
-from georiva.events.history import build_history
+from georiva.events.history import AdminLog, build_history
 from georiva.organisations.access import get_org_object_or_404
 
 from .tables import LinkColumnWithIcon
@@ -281,9 +281,15 @@ def collection_items_list(request, collection_pk):
     # ------------------------------------------------------------------
     # Context
     # ------------------------------------------------------------------
+    from .collection_settings import collection_settings
+
     context = {
         "breadcrumbs_items": _collection_breadcrumbs(collection),
         "collection": collection,
+        # Shown only to someone the Settings tabs would let in (ADR 0059).
+        "settings_url": (
+            collection_settings.settings_url(collection) if collection_settings.may_change(request.user) else None
+        ),
         "catalog": collection.catalog,
         "variable_list": variable_list,
         "all_variables": all_variables,
@@ -315,7 +321,8 @@ def _collection_breadcrumbs(collection, *, leaf_url=None):
 
 
 def _collection_history_sources(collection):
-    """Each time new data was published into the collection, and each run it closed or reopened."""
+    """Each time new data was published into the collection, each run it closed or
+    reopened, and each save of one of its Settings tabs (ADR 0059)."""
     from georiva.core.models import ProductPublished
     from georiva.ingestion.models import RunIngestionClosed, RunIngestionReopened
 
@@ -323,6 +330,7 @@ def _collection_history_sources(collection):
         (ProductPublished, {"collection": collection}),
         (RunIngestionClosed, {"run__collection": collection}),
         (RunIngestionReopened, {"run__collection": collection}),
+        AdminLog([collection]),
     ]
 
 

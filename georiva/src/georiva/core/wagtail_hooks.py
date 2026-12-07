@@ -23,6 +23,7 @@ from .views import (
     variable_style_stops,
     variable_styling,
 )
+from .views.collection_settings import collection_settings
 from .views.item_deletion import collection_items_delete
 from .views.source_unit import correct_source_unit
 from .views.style_templates import StyleTemplateViewSet
@@ -66,6 +67,8 @@ def urlconf_georivacore():
             name="variable_correct_source_unit",
         ),
         path("plugins/", plugin_list, name="plugin_list"),
+        # Settings tabs (ADR 0059): one area per kind of object, each with its own addresses.
+        *collection_settings.urls(),
     ]
 
 
@@ -300,6 +303,15 @@ def go_button_css():
     from django.utils.html import format_html
 
     return format_html('<link rel="stylesheet" href="{}">', static("core/css/go_button.css"))
+
+
+# The Settings tab strip is included by pages of several apps (ADR 0059).
+@hooks.register("insert_global_admin_css")
+def settings_tabs_css():
+    from django.templatetags.static import static
+    from django.utils.html import format_html
+
+    return format_html('<link rel="stylesheet" href="{}">', static("core/css/settings_tabs.css"))
 
 
 @hooks.register("insert_global_admin_css")

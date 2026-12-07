@@ -1,0 +1,15 @@
+{% load i18n %}
+{% comment %}
+    The tab strip of an object's Settings (ADR 0059): navigation only. Each tab
+    is a page of its own with its own form and Save, so these are links.
+    Takes `settings_tabs`, from SettingsArea.strip(): label, url, active.
+{% endcomment %}
+<nav class="gr-settings-tabs" aria-label="{% trans 'Settings' %}">
+    <ul class="gr-settings-tabs__list">
+        {% for entry in settings_tabs %}
+            <li>
+                <a class="gr-settings-tabs__tab" href="{{ entry.url }}"{% if entry.active %} aria-current="page"{% endif %}>{{ entry.label }}</a>
+            </li>
+        {% endfor %}
+    </ul>
+</nav>

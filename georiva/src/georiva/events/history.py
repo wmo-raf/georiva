@@ -62,12 +62,89 @@ class HistoryPage:
     older: str | None  # the cursor of the page after this one, or None on the oldest
 
 
+@dataclass(frozen=True)
+class AdminLog:
+    """A History source beside the Domain events: what people saved in the admin about ``subjects``.
+
+    Wagtail's admin log already records each save with who made it, so a
+    settings save is read from there instead of being written twice (ADR 0059).
+    Goes in a ``sources`` list in place of an ``(event model, filters)`` pair.
+    """
+
+    subjects: list
+    #: The log actions shown. A save, by default.
+    actions: tuple = ("wagtail.edit",)
+
+
+class AdminLogEvent:
+    """One admin log entry, in the shape :func:`row_for` reads a Domain event in."""
+
+    outcome_class = "ok"
+    correlation_id = None
+
+    def __init__(self, entry):
+        self.entry = entry
+        self.occurred_at = entry.timestamp
+        # Log entries are numbered; Domain events and cursors are keyed by UUID.
+        self.pk = uuid.UUID(int=entry.pk)
+        self.actor = entry.user_display_name
+        self.label = _("Settings saved") if self._tab() else entry.formatter.label
+
+    def _tab(self):
+        return (self.entry.data or {}).get("settings_tab")
+
+    def summary(self):
+        tab = self._tab()
+        return _("%(tab)s settings saved") % {"tab": tab} if tab else str(self.entry.message)
+
+    def snapshot_items(self):
+        fields = (self.entry.data or {}).get("fields")
+        return [(_("Changed"), ", ".join(fields))] if fields else []
+
+    def subject_url(self):
+        return None
+
+    def extra_links(self):
+        return []
+
+
+#: The largest key a log entry can have; a Domain event's UUID is almost always beyond it.
+_MAX_LOG_ENTRY_PK = 2**63 - 1
+
+
+def _admin_log_events(request, source, *, cursor, going_newer, size):
+    from django.contrib.contenttypes.models import ContentType
+    from wagtail.models import ModelLogEntry
+
+    subjects = Q()
+    for subject in source.subjects:
+        content_type = ContentType.objects.get_for_model(subject, for_concrete_model=False)
+        subjects |= Q(content_type=content_type, object_id=str(subject.pk))
+    if not subjects:
+        return []
+    queryset = scope_rows(request, ModelLogEntry.objects.filter(subjects, action__in=source.actions))
+    if cursor is not None:
+        at, pk = cursor
+        if going_newer:
+            beyond = Q(timestamp__gt=at)
+            if pk.int <= _MAX_LOG_ENTRY_PK:
+                beyond |= Q(timestamp=at, pk__gt=pk.int)
+        else:
+            beyond = Q(timestamp__lt=at)
+            # Every entry at that instant sorts before a key no entry can have.
+            beyond |= Q(timestamp=at, pk__lt=pk.int) if pk.int <= _MAX_LOG_ENTRY_PK else Q(timestamp=at)
+        queryset = queryset.filter(beyond)
+    order = ("timestamp", "pk") if going_newer else ("-timestamp", "-pk")
+    return [AdminLogEvent(entry) for entry in queryset.select_related("user").order_by(*order)[: size + 1]]
+
+
 def recorded_since():
     return EventIndex.objects.aggregate(first=Min("occurred_at"))["first"]
 
 
 def build_history(request, sources, *, limit=PANEL_LIMIT, all_url=None) -> History:
     """``sources`` is ``[(event model, {filter: value}), ...]``; rows merge newest first.
+    A source may also be an :class:`AdminLog`.
 
     ``all_url`` is the subject's full history: the panel links to it when there
     are more events than ``limit``."""
@@ -87,7 +164,11 @@ def history_page_of(request, sources, *, before=None, after=None, size=PAGE_SIZE
     going_newer = after is not None
     cursor = _decode(after if going_newer else before)
     events = []
-    for model, filters in sources:
+    for source in sources:
+        if isinstance(source, AdminLog):
+            events.extend(_admin_log_events(request, source, cursor=cursor, going_newer=going_newer, size=size))
+            continue
+        model, filters = source
         queryset = scope_rows(request, model._default_manager.filter(**filters))
         if cursor is not None:
             at, pk = cursor
@@ -160,7 +241,7 @@ def row_for(event) -> HistoryRow:
         items=event.snapshot_items(),
         outcome_class=event.outcome_class,
         correlation_id=event.correlation_id,
-        timeline_url=timeline_url(event.correlation_id, event.pk),
+        timeline_url=timeline_url(event.correlation_id, event.pk) if event.correlation_id else None,
         subject_url=event.subject_url(),
         links=event.extra_links(),
     )

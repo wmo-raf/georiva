@@ -51,7 +51,10 @@ georiva/src/georiva/          # Main Django application
 │   ├── derived_products/     # The derived-product contract (ADR 0008/0009)
 │   │                         #   definitions.py, chain.py
 │   ├── views/                # Wagtail admin surface: admin.py, viewsets.py,
-│   │                         #   tables.py, summary_items.py
+│   │                         #   tables.py, summary_items.py;
+│   │                         #   settings_tabs.py — Settings tabs (ADR 0059): a `SettingsTab` is one concern with
+│   │                         #   its own address, form and Save; a `SettingsArea` is one kind of object's tabs,
+│   │                         #   permission and tenancy. collection_settings.py declares a Collection's
 │   └── tests/                # One module per subject
 ├── ingestion/                # Data ingestion pipeline
 │   ├── service.py            # Main IngestionService (orchestrates full pipeline)
