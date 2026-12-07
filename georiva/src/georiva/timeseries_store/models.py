@@ -47,13 +47,32 @@ class TimeseriesStore(BuildDisciplinedModel):
         default=list,
         blank=True,
         editable=False,
-        help_text="The chunk the store was built with: (runs, steps, tile height, tile width).",
+        help_text=(
+            "The chunk the store was built with: (runs, steps, tile height, tile width), or for a collection "
+            "without runs (period slots, tile height, tile width)."
+        ),
     )
     committed_runs = models.JSONField(
         default=dict,
         blank=True,
         editable=False,
         help_text="The runs committed in the store: each run's reference time (ISO 8601) → the revision written.",
+    )
+    period = models.CharField(
+        max_length=10,
+        blank=True,
+        default="",
+        editable=False,
+        help_text="For a collection without runs: the calendar period one time chunk spans (day, month or year).",
+    )
+    committed_periods = models.JSONField(
+        default=dict,
+        blank=True,
+        editable=False,
+        help_text=(
+            "For a collection without runs: the periods committed in the store, each period's start (ISO 8601) "
+            "→ the fingerprint of the assets written (how many, and when the newest last changed)."
+        ),
     )
     held_variables = models.JSONField(
         default=list,
@@ -63,6 +82,16 @@ class TimeseriesStore(BuildDisciplinedModel):
             "The Variables (by slug) whose array holds every committed run; only these are read from the store. "
             "A Variable kept again is added once its array is backfilled, and one left out is removed once its "
             "array is dropped."
+        ),
+    )
+    rewrite = models.JSONField(
+        default=dict,
+        blank=True,
+        editable=False,
+        help_text=(
+            "A rewrite in another chunk in progress (#915): the chunk and period it writes, the Variables kept "
+            "when it began, and the runs or periods written so far, on the repository's rewrite branch. Empty "
+            "when none is; readers keep the committed snapshot until it is done."
         ),
     )
     committed_snapshot_id = models.CharField(
@@ -96,9 +125,25 @@ class TimeseriesStore(BuildDisciplinedModel):
         )
         return store
 
+    def discard(self) -> None:
+        """Delete the store: its repository's objects on the zarr bucket, then this record.
+
+        An admin's confirmed choice, once the Collection is back on Direct
+        (ADR 0058). Switching to Full Zarr again starts a fresh store."""
+        from georiva.core.storage import storage
+
+        bucket = storage.zarr
+        for key in bucket.list_keys(self.repo_path):
+            bucket.delete(key)
+        self.delete()
+
     def committed(self) -> dict[datetime, int]:
         """The committed runs, by reference time: the revision of each that was written."""
         return {parse_datetime(stamp): revision for stamp, revision in self.committed_runs.items()}
+
+    def committed_period_starts(self) -> set[datetime]:
+        """The start of each committed period."""
+        return {parse_datetime(stamp) for stamp in self.committed_periods}
 
 
 class TimeseriesStoreBuildLog(BuildAttemptLog):

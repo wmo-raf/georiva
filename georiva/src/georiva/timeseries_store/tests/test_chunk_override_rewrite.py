@@ -2,7 +2,8 @@
 
 Over the Timeseries API: after the rewrite the store answers the same values
 without opening a COG, in the new shape; a rewrite that has not landed leaves
-the store answering from the snapshot it had.
+the store answering from the snapshot it had. A rewrite writes one run (or
+period) per update task, like a backfill (#910).
 """
 
 from unittest import mock
@@ -14,6 +15,7 @@ from georiva.analysis.timeseries.tests import at
 from georiva.core.values.timeseries_store import repository
 from georiva.timeseries_store import writer
 from georiva.timeseries_store.models import TimeseriesStore
+from georiva.timeseries_store.tasks import sweep_timeseries_stores
 
 from .support import FullZarrCollectionMixin
 
@@ -58,12 +60,57 @@ class ChunkOverrideRewriteTests(FullZarrCollectionMixin, TestCase):
     def test_after_an_override_the_values_are_unchanged_and_the_new_shape_recorded(self):
         self.override(5, 4)
 
-        self.assertEqual(len(self.dispatched), 1)
+        self.assertEqual(len(self.dispatched), 2, "one update task per run")
         self.assertEqual(self.store.status, TimeseriesStore.Status.READY)
         self.assertEqual(self.store.chunk_shape, [1, 3, 5, 4])
         self.assertEqual(self.chunks(), (1, 3, 5, 4))
         self.assertEqual(self.store.committed(), {RUN: 0, LATER: 0})
         self.assertEqual(self.values(self.point()), SERIES)
+        self.assertEqual(self.opened, [])
+
+    def test_halfway_through_a_rewrite_the_store_answers_from_the_snapshot_it_had(self):
+        from georiva.timeseries_store.tasks import update_timeseries_store
+
+        snapshot = self.store.committed_snapshot_id
+        first = []
+
+        def first_task_only(*args):
+            first.append(args)
+            if len(first) == 1:
+                update_timeseries_store.apply(args=args, throw=False)
+
+        with mock.patch.object(update_timeseries_store, "delay", side_effect=first_task_only):
+            self.override(5, 4)
+
+        self.assertEqual(len(first), 2, "the first run's task queued the second")
+        self.assertEqual(self.store.committed_snapshot_id, snapshot)
+        self.assertEqual(self.store.chunk_shape, [1, 3, 10, 10])
+        self.assertEqual(len(self.store.rewrite["done"]), 1)
+        self.assertEqual(self.values(self.point()), SERIES)
+        self.assertEqual(self.opened, [])
+
+    def test_a_run_closing_during_a_rewrite_is_written_by_it(self):
+        write = writer._write_run_into
+        calls = []
+
+        def fail_the_second(*args, **kwargs):
+            calls.append(args)
+            if len(calls) == 2:
+                raise OSError("bucket went away")
+            return write(*args, **kwargs)
+
+        with mock.patch.object(writer, "_write_run_into", side_effect=fail_the_second):
+            self.override(5, 4)
+        self.assertEqual(len(self.store.rewrite["done"]), 1)
+        third = at(3, 0)
+        self.add_run(third, {at(3, 0): 70.0, at(3, 6): 80.0, at(3, 12): 90.0})
+        self.close_run(third)
+        self.store.refresh_from_db()
+        self.opened.clear()
+
+        self.assertEqual(self.store.chunk_shape, [1, 3, 5, 4])
+        self.assertEqual(self.store.rewrite, {})
+        self.assertEqual(self.values(self.point())[-1], ("2026-03-03T12", 93.0))
         self.assertEqual(self.opened, [])
 
     def test_clearing_the_override_goes_back_to_the_automatic_shape(self):
@@ -107,8 +154,6 @@ class ChunkOverrideRewriteTests(FullZarrCollectionMixin, TestCase):
         self.assertEqual(self.opened, [])
 
     def test_the_sweep_finishes_a_rewrite_that_failed(self):
-        from georiva.timeseries_store.tasks import sweep_timeseries_stores
-
         with mock.patch.object(writer, "_write_run_into", side_effect=OSError("bucket went away")):
             self.override(5, 4)
         self.store.reset_backoff()  # past its backoff

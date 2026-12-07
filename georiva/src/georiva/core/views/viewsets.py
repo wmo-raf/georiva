@@ -140,6 +140,13 @@ class CollectionCreateView(TimeseriesChunkWarningsMixin, generic.CreateView):
 
 class CollectionEditView(TimeseriesChunkWarningsMixin, generic.EditView):
     def get_success_url(self):
+        if "timeseries_route" in self.form.changed_data:
+            # Switched back to Direct: ask whether to delete the store it kept (ADR 0058).
+            from georiva.timeseries_store.views import discard_url
+
+            url = discard_url(self.object)
+            if url:
+                return url
         return reverse("catalog:index")
 
 

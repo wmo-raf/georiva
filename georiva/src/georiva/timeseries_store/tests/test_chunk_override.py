@@ -7,7 +7,7 @@ last two terms are the tile.
 
 from django.test import SimpleTestCase
 
-from georiva.timeseries_store.layout import ChunkOverrideInvalid, check_tile, retiled
+from georiva.timeseries_store.layout import ChunkOverrideInvalid, PeriodLayout, check_tile, period_layout, retiled
 
 MB = 1024 * 1024
 
@@ -61,3 +61,23 @@ class CheckTileTests(SimpleTestCase):
 
     def test_without_a_time_extent_there_is_nothing_to_weigh(self):
         self.assertEqual(check_tile((1, 1), time_extent=None, height=224, width=274), [])
+
+
+class PeriodOverrideTests(SimpleTestCase):
+    """A Collection without runs may name its period and tile; its cadence bounds the period."""
+
+    def test_a_named_period_replaces_the_one_the_cadence_would_choose(self):
+        self.assertEqual(
+            period_layout(time_resolution="hourly", height=1000, width=1000, period="day"),
+            PeriodLayout("day", 24, (24, 256, 256)),
+        )
+
+    def test_a_tile_replaces_the_automatic_one_and_the_slots_are_kept(self):
+        self.assertEqual(
+            period_layout(time_resolution="hourly", height=1000, width=1000, tile=(100, 50)),
+            PeriodLayout("month", 744, (744, 100, 50)),
+        )
+
+    def test_a_period_the_cadence_cannot_be_stored_by_is_refused(self):
+        with self.assertRaisesMessage(ChunkOverrideInvalid, "choose year, or leave it blank"):
+            period_layout(time_resolution="monthly", height=10, width=10, period="day")

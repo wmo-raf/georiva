@@ -34,10 +34,19 @@ def tile_of(collection) -> tuple[int, int] | None:
 def check_override(collection) -> list[str]:
     """Raise ValidationError (by field) for an override that cannot be used;
     return warnings for one that can but is unwise."""
+    from georiva.timeseries_store.layout import SLOTS
+
     errors: dict[str, str] = {}
-    if collection.timeseries_chunk_period and collection.is_forecast:
+    period = collection.timeseries_chunk_period
+    if period and collection.is_forecast:
         errors["timeseries_chunk_period"] = (
             "A forecast collection's chunk spans one run; only a collection without runs has a period to choose."
+        )
+    elif period and collection.time_resolution in SLOTS and period not in SLOTS[collection.time_resolution]:
+        choices = [name for name in ("year", "month", "day") if name in SLOTS[collection.time_resolution]]
+        errors["timeseries_chunk_period"] = (
+            f"A {collection.get_time_resolution_display().lower()} collection cannot be stored by {period}: "
+            f"choose {' or '.join(choices)}, or leave it blank."
         )
     height, width = collection.timeseries_tile_height, collection.timeseries_tile_width
     warnings: list[str] = []
@@ -45,7 +54,7 @@ def check_override(collection) -> list[str]:
         missing = "timeseries_tile_width" if width is None else "timeseries_tile_height"
         errors[missing] = "Give both the tile's height and its width, or neither."
     elif height is not None:
-        grid, time_extent = _known_shape(collection)
+        grid, time_extent = _known_shape(collection, errors)
         try:
             warnings = check_tile((height, width), time_extent=time_extent, height=grid[0], width=grid[1])
         except ChunkOverrideInvalid as exc:
@@ -55,18 +64,32 @@ def check_override(collection) -> list[str]:
     return warnings
 
 
-def _known_shape(collection) -> tuple[tuple[int | None, int | None], int | None]:
-    """The grid ``(height, width)`` and chunk time extent known for ``collection``'s
-    store: its own, once it has written; the newest asset's grid before that."""
+def _known_shape(collection, errors) -> tuple[tuple[int | None, int | None], int | None]:
+    """The grid ``(height, width)`` known for ``collection``'s store — its own,
+    once it has written; the newest asset's before that — and the time extent
+    of its chunk: a run's steps as the store recorded them, or the slots of the
+    period it would be stored by."""
+    from .layout import ChunkOverrideInvalid, NoPeriod, period_layout
     from .models import TimeseriesStore
     from .writer import grid_of
 
     store = TimeseriesStore.objects.filter(collection_id=collection.pk).first() if collection.pk else None
-    if store is not None and store.chunk_shape:
-        grid = grid_of(store)
-        if grid is not None:
-            return grid, math.prod(store.chunk_shape[:-2])
-    return _newest_asset_grid(collection), None
+    grid = (grid_of(store) if store is not None else None) or _newest_asset_grid(collection)
+    time_extent = None
+    if not collection.is_forecast:
+        if grid[0] is not None and "timeseries_chunk_period" not in errors:
+            try:
+                time_extent = period_layout(
+                    time_resolution=collection.time_resolution,
+                    height=grid[0],
+                    width=grid[1],
+                    period=collection.timeseries_chunk_period or None,
+                ).slots
+            except (NoPeriod, ChunkOverrideInvalid):
+                pass
+    elif store is not None and store.chunk_shape:
+        time_extent = math.prod(store.chunk_shape[:-2])
+    return grid, time_extent
 
 
 def _newest_asset_grid(collection) -> tuple[int | None, int | None]:

@@ -10,6 +10,7 @@ from django.urls import reverse
 from wagtail.test.utils.form_data import inline_formset, nested_form_data, streamfield
 
 from georiva.analysis.timeseries.tests import at
+from georiva.core.models import Collection
 from georiva.organisations.models import OrganisationMembership
 from georiva.organisations.tests.factories import PASSWORD, grant_everything, make_user
 
@@ -30,7 +31,7 @@ class ChunkOverrideAdminTests(FullZarrCollectionMixin, TestCase):
         )
         self.client.login(username="amina", password=PASSWORD)
 
-    def post(self, *, tile_height="", tile_width="", period=""):
+    def post(self, *, tile_height="", tile_width="", period="", forecast=True):
         collection, variable = self.collection, self.variable
         row = {
             "id": variable.pk,
@@ -52,11 +53,11 @@ class ChunkOverrideAdminTests(FullZarrCollectionMixin, TestCase):
                 "description": "",
                 "bounds": "",
                 "crs": collection.crs,
-                "time_resolution": "",
+                "time_resolution": collection.time_resolution,
                 "is_active": "on",
                 "visibility": collection.visibility,
                 "sort_order": 0,
-                "is_forecast": "on",
+                **({"is_forecast": "on"} if forecast else {}),
                 "forecast_horizon_hours": "",
                 "boundary_stats_levels": [],
                 "timeseries_route": collection.timeseries_route,
@@ -102,6 +103,16 @@ class ChunkOverrideAdminTests(FullZarrCollectionMixin, TestCase):
         errors = self.errors(self.post(period="month"))
 
         self.assertIn("one run", errors["timeseries_chunk_period"])
+
+    def test_a_period_the_cadence_cannot_be_stored_by_is_refused(self):
+        Collection.objects.filter(pk=self.collection.pk).update(
+            is_forecast=False, time_resolution=Collection.TimeResolution.MONTHLY
+        )
+        self.collection.refresh_from_db()
+
+        errors = self.errors(self.post(period="day", forecast=False))
+
+        self.assertIn("cannot be stored by day", errors["timeseries_chunk_period"])
 
     def test_an_accepted_override_far_from_the_target_saves_with_a_warning(self):
         response = self.post(tile_height=5, tile_width=4)
