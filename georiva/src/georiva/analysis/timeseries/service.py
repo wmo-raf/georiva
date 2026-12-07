@@ -154,7 +154,6 @@ class TimeseriesService:
             name=variable.slug,
             reference_time=reference_time,
             read=lambda session, assets: session.point_series(assets, lon, lat),
-            from_store=True,
         )
 
     def area(
@@ -211,10 +210,11 @@ class TimeseriesService:
     # Private helpers
     # -------------------------------------------------------------------------
 
-    def _series(self, variable, time_start, time_end, *, name, reference_time, read, from_store=False) -> pd.Series:
-        """One series over the range, by Direct read: the value of each COG in
-        the window, local or Remote, read in one reading session (ADR 0046 §12)
-        and joined in time order. ``read(session, assets)`` answers one value per
+    def _series(self, variable, time_start, time_end, *, name, reference_time, read) -> pd.Series:
+        """One series over the range: the value of each COG in the window, local
+        or Remote, read in one reading session (ADR 0046 §12) and joined in time
+        order — from the Collection's Timeseries store where it has committed the
+        run (ADR 0058), by Direct read otherwise. ``read(session, assets)`` answers one value per
         asset, in the order given. ``reference_time``, when given, narrows the
         window to that run's assets.
 
@@ -238,7 +238,7 @@ class TimeseriesService:
         window = (time_start, time_end, reference_time)
         local = self._local_assets(variable, *window)
         rows = self._newest_run_per_time(local + self._remote_assets(variable, *window))
-        reads = self._from_store(variable, rows, local) if from_store else [asset for _, asset in rows]
+        reads = self._from_store(variable, rows, local)
         direct = {asset.pk for asset in reads if isinstance(asset, Asset)}
         self._refuse_too_many_direct_reads(rows, [asset for asset in local if asset.pk in direct])
         if not rows:
