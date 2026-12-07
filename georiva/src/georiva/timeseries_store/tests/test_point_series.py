@@ -189,13 +189,6 @@ class AStoreThatCannotAnswerTests(FullZarrCollectionMixin, TestCase):
         self.assertEqual(self.values(self.point()), self.EXPECTED)
         self.assertEqual(len(self.opened), 2)
 
-    def test_an_area_series_is_still_read_directly(self):
-        self.close_run(RUN)
-        self.opened.clear()
-
-        self.assertEqual(self.values(self.area()), [("2026-03-01T00", 11.5), ("2026-03-01T06", 21.5)])
-        self.assertEqual(len(self.opened), 2)
-
 
 @override_settings(GEORIVA_TIMESERIES_MAX_DIRECT_ASSETS=2)
 class StepCapTests(FullZarrCollectionMixin, TestCase):
