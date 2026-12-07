@@ -1,0 +1,123 @@
+"""A Collection's Area statistics tab (ADR 0059): the boundary levels zonal statistics are computed at."""
+
+from django.urls import reverse
+
+from georiva.core.models import Collection
+from georiva.core.testing import sign_in_member
+from georiva.organisations.testing import dial_org, make_org_tree, make_organisation
+
+from .test_collection_settings import _Settings
+
+
+class AreaStatisticsTabTests(_Settings):
+    def setUp(self):
+        super().setUp()
+        self.url = self.tab_url("area-statistics")
+
+    def test_the_strip_offers_it(self):
+        response = self.client.get(self.tab_url("describe"))
+
+        self.assertContains(response, f'href="{self.url}"')
+        self.assertContains(response, "Area statistics")
+
+    def test_it_shows_the_levels_now_chosen(self):
+        response = self.client.get(self.url)
+
+        self.assertEqual(response.context["form"]["boundary_stats_levels"].value(), [1, 2])
+
+    def test_it_saves_the_levels(self):
+        response = self.client.post(self.url, {"boundary_stats_levels": ["2", "3"]})
+
+        self.assertRedirects(response, self.page_url)
+        self.assertEqual(self.saved().boundary_stats_levels, [2, 3])
+
+    def test_no_level_chosen_switches_the_statistics_off(self):
+        self.client.post(self.url, {})
+
+        self.assertEqual(self.saved().boundary_stats_levels, [])
+
+    def test_a_level_that_does_not_exist_is_refused(self):
+        response = self.client.post(self.url, {"boundary_stats_levels": ["1", "9"]})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.saved().boundary_stats_levels, [1, 2])
+
+    def test_it_says_what_was_saved(self):
+        response = self.client.post(self.url, {"boundary_stats_levels": ["1"]}, follow=True)
+
+        self.assertContains(response, f"Area statistics settings of {self.collection.name} saved.")
+
+    def test_it_returns_to_where_it_was_launched_from(self):
+        launched_from = reverse("catalog:index")
+
+        response = self.client.post(self.url + f"?next={launched_from}", {"boundary_stats_levels": ["1"]})
+
+        self.assertRedirects(response, launched_from)
+
+    def test_it_changes_nothing_but_its_own_field(self):
+        before = Collection.objects.get(pk=self.collection.pk)
+
+        self.client.post(
+            self.url,
+            {
+                "boundary_stats_levels": ["3"],
+                # Other tabs' fields, and fields with no form at all.
+                "name": "Renamed",
+                "visibility": "internal",
+                "slug": "moved",
+                "is_forecast": "on",
+                "forecast_horizon_hours": "240",
+                "retain_past_forecasts": "on",
+                "retain_latest_run_only": "on",
+            },
+        )
+
+        saved = self.saved()
+        self.assertEqual(saved.boundary_stats_levels, [3])
+        for field in (
+            "name",
+            "visibility",
+            "is_active",
+            "slug",
+            "is_forecast",
+            "forecast_horizon_hours",
+            "retain_past_forecasts",
+            "retain_latest_run_only",
+        ):
+            self.assertEqual(getattr(saved, field), getattr(before, field), field)
+        self.assertFalse(saved.is_forecast)
+
+    def test_a_member_who_may_not_change_collections_is_refused(self):
+        sign_in_member(self.client, "view_collection")
+
+        for response in (self.client.get(self.url), self.client.post(self.url, {"boundary_stats_levels": ["3"]})):
+            self.assertRedirects(response, reverse("wagtailadmin_home"), fetch_redirect_response=False)
+        self.assertEqual(self.saved().boundary_stats_levels, [1, 2])
+
+    def test_a_member_who_may_change_collections_saves(self):
+        sign_in_member(self.client, "change_collection")
+
+        self.client.post(self.url, {"boundary_stats_levels": ["3"]})
+
+        self.assertEqual(self.saved().boundary_stats_levels, [3])
+
+    def test_a_member_of_another_organisation_does_not_find_it(self):
+        dial_org(self.client, "other-org")
+        sign_in_member(self.client, "change_collection", slug="other-org")
+
+        self.assertEqual(self.client.get(self.url).status_code, 404)
+        self.assertEqual(self.client.post(self.url, {"boundary_stats_levels": ["3"]}).status_code, 404)
+        self.assertEqual(self.saved().boundary_stats_levels, [1, 2])
+
+    def test_the_instance_admin_does_not_find_another_organisations_collection_here(self):
+        theirs = make_org_tree(make_organisation("other-org"))["collection"]
+
+        self.assertEqual(self.client.get(self.tab_url("area-statistics", theirs)).status_code, 404)
+
+    def test_a_save_appears_in_the_collection_pages_history_with_who_made_it(self):
+        sign_in_member(self.client, "change_collection", username="amina")
+        self.client.post(self.url, {"boundary_stats_levels": ["3"]})
+
+        rows = self.client.get(self.page_url).context["history"].rows
+
+        self.assertEqual([(row.actor, row.summary) for row in rows], [("amina", "Area statistics settings saved")])
