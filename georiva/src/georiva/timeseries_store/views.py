@@ -26,9 +26,17 @@ def discard_url(collection) -> str | None:
     return reverse("timeseries_store_discard", args=[collection.pk])
 
 
+def may_discard(user) -> bool:
+    """Whether ``user`` may delete a store: the answer the Collection's Settings tabs give (ADR 0059 §5),
+    asked by this address and by every link to it."""
+    from georiva.core.views.collection_settings import collection_settings
+
+    return collection_settings.may_change(user)
+
+
 def discard_store(request, collection_pk):
     collection = get_org_object_or_404(request, Collection.objects.select_related("catalog"), pk=collection_pk)
-    if not request.user.has_perm("georivacore.change_collection"):
+    if not may_discard(request.user):
         raise PermissionDenied
     # The question is asked from the Collection's Timeseries tab; either answer returns to its page.
     collection_url = reverse("collection_items_list", args=[collection.pk])

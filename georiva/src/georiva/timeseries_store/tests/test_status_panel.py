@@ -143,3 +143,48 @@ class TimeseriesStorePanelTests(TestCase):
         response = self.client.get(self.url)
 
         self.assertEqual(response.status_code, 404)
+
+
+class PanelLeadsToTheTimeseriesTabTests(TestCase):
+    """The panel is where the Timeseries tab is reached from, for someone the tab would let in (ADR 0059)."""
+
+    def setUp(self):
+        dial_org(self.client)
+        self.collection = make_org_tree(make_organisation())["collection"]
+        self.url = reverse("collection_items_list", args=[self.collection.pk])
+        self.tab = reverse("collection_settings", args=[self.collection.pk, "timeseries"])
+
+    def sign_in_admin(self, user):
+        join_org(user, role=OrganisationMembership.Role.ADMIN)
+        self.client.force_login(user)
+
+    def test_it_leads_to_the_timeseries_tab(self):
+        self.sign_in_admin(grant_everything(make_user("tsadmin")))
+
+        response = self.client.get(self.url)
+
+        self.assertContains(response, PANEL)
+        self.assertContains(response, f'href="{self.tab}"')
+
+    def test_an_admin_who_may_not_change_collections_sees_the_panel_without_the_link(self):
+        from georiva.core.testing import sign_in_member
+
+        user = sign_in_member(self.client, "view_collection", username="looker")
+        OrganisationMembership.objects.filter(user=user).update(role=OrganisationMembership.Role.ADMIN)
+
+        response = self.client.get(self.url)
+
+        self.assertContains(response, PANEL)
+        self.assertNotContains(response, self.tab)
+
+    def test_nor_is_such_an_admin_offered_a_delete_its_address_would_refuse(self):
+        from georiva.core.testing import sign_in_member
+
+        TimeseriesStore.objects.create(collection=self.collection, size_bytes=1)
+        user = sign_in_member(self.client, "view_collection", username="looker")
+        OrganisationMembership.objects.filter(user=user).update(role=OrganisationMembership.Role.ADMIN)
+
+        response = self.client.get(self.url)
+
+        self.assertContains(response, "kept but not used")
+        self.assertNotContains(response, reverse("timeseries_store_discard", args=[self.collection.pk]))

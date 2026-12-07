@@ -46,6 +46,11 @@
             {% for error in field.errors %}<div class="gfe-error">{{ error }}</div>{% endfor %}
         </div>
         {% endfor %}
+        <div class="gfe-field">
+            <div class="w-field__label">{% trans "Forecast data" %}</div>
+            <span id="feed-is-forecast">{% if feed.is_forecast %}{% trans "Yes" %}{% else %}{% trans "No" %}{% endif %}</span>
+            <div class="gfe-help">{% trans "Whether this feed's files are model runs with a reference time. It was set when the feed was created and cannot be changed." %}</div>
+        </div>
         {% if forecast_retention %}
         <div class="gfe-field">
             <div class="w-field__label">{% trans "Past forecasts" %}</div>
@@ -89,7 +94,7 @@
             <td>{{ variable.collection }}</td>
             <td>
                 {% if variable.derived %}
-                    {% if variable.derived.transform == "vector_direction" %}{% trans "Wind direction" %}{% else %}{% trans "Wind speed" %}{% endif %}
+                    {% if variable.derived.is_direction %}{% trans "Wind direction" %}{% else %}{% trans "Wind speed" %}{% endif %}
                     {% trans "from" %} <code>{{ variable.derived.u_source }}</code>, <code>{{ variable.derived.v_source }}</code>
                 {% else %}
                     {% if variable.source_name %}<code>{{ variable.source_name }}</code>{% endif %}

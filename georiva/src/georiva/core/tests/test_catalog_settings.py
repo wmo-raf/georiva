@@ -389,7 +389,8 @@ class AdminLogTests(_Settings):
 
         entries = list(log_registry.get_logs_for_instance(self.catalog))
         self.assertEqual([(entry.action, entry.user) for entry in entries], [("wagtail.edit", amina)])
-        self.assertEqual(entries[0].data["settings_tab"], "Source files")
+        # The tab is kept by its slug: its label is read when History renders, in the reader's language.
+        self.assertEqual(entries[0].data["settings_tab"], "source-files")
 
     def test_a_refused_save_is_not(self):
         self.client.post(self.tab_url("clipping"), {"boundary": "", "clip_mode": "circle"})

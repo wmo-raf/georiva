@@ -318,6 +318,16 @@ class DerivedVariableEditTests(PushFeedEditBase):
         self.assertEqual(direction.unit.name, "Degree")
         self.assertEqual(direction.source_unit, direction.unit)
 
+    def test_the_page_says_which_of_the_two_a_derived_variable_is(self):
+        direction = self._new(long_name="10 m wind direction", incoming_symbol="", value_max=360)
+        direction["derived"]["transform"] = "vector_direction"
+        self._post(self._existing() + [self._new(), direction])
+
+        listed = self.client.get(self.url).context["variables"]
+
+        said = {row["name"]: row["derived"]["is_direction"] for row in listed if row["derived"]}
+        self.assertEqual(said, {"10 m wind speed": False, "10 m wind direction": True})
+
     def test_components_in_different_units_are_refused(self):
         Variable.objects.filter(slug="v10").update(source_unit=self.kmh)
         self.assertEqual(self._post(self._existing() + [self._new()]).status_code, 200)

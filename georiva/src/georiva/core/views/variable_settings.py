@@ -12,13 +12,10 @@ from django.utils.translation import gettext_lazy as _
 from georiva.core.models import Collection, Variable
 from georiva.organisations.access import get_org_object_or_404
 
-from .settings_tabs import SETTINGS_OF_LOG_KEY, OwnFieldsForm, SettingsArea, SettingsTab
+from .settings_tabs import SETTINGS_OF_LOG_KEY, SettingsArea, SettingsTab
 
 
 class VariableTab(SettingsTab):
-    # A Variable's cleaning also judges its range and its sources, which no tab holds.
-    form_class = OwnFieldsForm
-
     def log_data(self, variable):
         # Its saves are read in its Collection's History, among the other Variables'.
         return {SETTINGS_OF_LOG_KEY: variable.name}
@@ -55,7 +52,7 @@ class UnitsTab(VariableTab):
         ),
     }
 
-    def get_context(self, request):
+    def get_context(self, request, form):
         variable = self.object
         return {
             "source_unit": variable.source_unit,
@@ -115,7 +112,8 @@ class VariableSettings(SettingsArea):
             {"url": reverse("wagtailadmin_home"), "label": _("Home")},
             {"url": reverse("catalog:index"), "label": _("Catalogs")},
             {"url": self.home_url(variable), "label": variable.collection.name},
-            {"url": None, "label": variable.name},
+            # A Variable has no page of its own: its name leads back to the Collection page it is listed on.
+            {"url": self.home_url(variable), "label": variable.name},
         ]
 
     def title(self, variable):

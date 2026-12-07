@@ -212,6 +212,43 @@ class ModelCleaningTests(_Settings):
         self.assertEqual(self.saved().visibility, "public")
 
 
+class AnotherTabsFaultTests(_Settings):
+    """A change on one tab is not blocked by a fault in what another tab holds."""
+
+    def setUp(self):
+        super().setUp()
+        # A chunk override the Timeseries tab would refuse: a tile needs both its sides (#915).
+        Collection.objects.filter(pk=self.collection.pk).update(is_forecast=True, timeseries_tile_height=64)
+
+    def test_each_other_tab_still_saves(self):
+        posts = {
+            "describe": DESCRIBE,
+            "publishing": {"is_active": "on", "visibility": "private"},
+            "forecast-retention": {"forecast_horizon_hours": "240"},
+            "area-statistics": {"boundary_stats_levels": ["1"]},
+        }
+        for tab, data in posts.items():
+            with self.subTest(tab=tab):
+                response = self.client.post(self.tab_url(tab), data)
+
+                self.assertRedirects(response, self.page_url, fetch_redirect_response=False)
+
+        saved = self.saved()
+        self.assertEqual(saved.name, "Renamed")
+        self.assertEqual(saved.visibility, "private")
+        self.assertEqual(saved.forecast_horizon_hours, 240)
+        self.assertEqual(saved.boundary_stats_levels, [1])
+        self.assertEqual(saved.timeseries_tile_height, 64)
+
+    def test_the_tab_that_holds_the_fault_still_reports_it(self):
+        response = self.client.post(
+            self.tab_url("timeseries"), {"timeseries_route": "direct", "timeseries_tile_height": "64"}
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Give both the tile")
+
+
 class PermissionTests(_Settings):
     def assertRefused(self, response):
         # Wagtail's admin answers a PermissionDenied with a redirect home and a message.
@@ -269,6 +306,26 @@ class HistoryTests(_Settings):
         self.assertEqual([(row.actor, row.summary) for row in rows], [("amina", "Publishing settings saved")])
         self.assertContains(response, "Publishing settings saved")
         self.assertContains(response, "amina")
+
+    def test_the_tab_is_named_as_it_is_called_when_history_is_read_not_when_it_was_saved(self):
+        from georiva.core.views.collection_settings import PublishingTab
+
+        self.client.post(self.tab_url("publishing"), {"is_active": "on", "visibility": "private"})
+
+        # Read by someone whose language calls the tab something else.
+        with mock.patch.object(PublishingTab, "label", "Diffusion"):
+            response = self.client.get(self.page_url)
+
+        self.assertEqual([row.summary for row in response.context["history"].rows], ["Diffusion settings saved"])
+
+    def test_a_save_logged_under_the_tabs_label_is_still_read(self):
+        from wagtail.log_actions import log
+
+        log(self.collection, "wagtail.edit", user=self.user, data={"settings_tab": "Describe"})
+
+        response = self.client.get(self.page_url)
+
+        self.assertEqual([row.summary for row in response.context["history"].rows], ["Describe settings saved"])
 
     def test_it_is_in_the_full_history_too(self):
         self.client.post(self.tab_url("describe"), DESCRIBE)

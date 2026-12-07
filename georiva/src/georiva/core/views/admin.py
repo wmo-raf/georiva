@@ -154,7 +154,9 @@ def collection_items_list(request, collection_pk):
     # ------------------------------------------------------------------
     # Every Variable for the Variables table, inactive last; the active ones for the Items tabs.
     all_variables = sorted(
-        collection.variables.select_related("unit").prefetch_related("styles").order_by(*Variable.display_order()),
+        collection.variables.select_related("unit", "source_unit")
+        .prefetch_related("styles")
+        .order_by(*Variable.display_order()),
         key=lambda variable: not variable.is_active,
     )
     variable_list = [variable for variable in all_variables if variable.is_active]
@@ -273,13 +275,15 @@ def collection_items_list(request, collection_pk):
         for variable in all_variables:
             variable.settings_url = variable_settings.settings_url(variable)
 
+    # Each fact with a tab leads to it: only for someone the tab would let in, only a tab this Collection has.
+    settings_links = collection_settings.tab_links(collection, request.user)
+
     context = {
         "breadcrumbs_items": _collection_breadcrumbs(collection),
         "collection": collection,
         # Shown only to someone the Settings tabs would let in (ADR 0059).
-        "settings_url": (
-            collection_settings.settings_url(collection) if collection_settings.may_change(request.user) else None
-        ),
+        "settings_url": collection_settings.settings_url(collection) if settings_links else None,
+        "settings_links": settings_links,
         "catalog": collection.catalog,
         "download_access": download_access,
         "download_access_inherited_from": download_access.source if download_access.source != collection else None,

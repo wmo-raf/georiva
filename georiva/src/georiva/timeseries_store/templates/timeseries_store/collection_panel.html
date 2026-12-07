@@ -14,6 +14,11 @@
                 {% else %}
                     {% status label=collection.get_timeseries_route_display %}
                 {% endif %}
+                {% if settings_url %}
+                    <a href="{{ settings_url }}" class="button button-small button-secondary bicolor button--icon">
+                        {% icon name="cog" wrapped=1 %}{% trans "Settings" %}
+                    </a>
+                {% endif %}
             </div>
         </div>
         {% if not full_zarr and kept_store %}

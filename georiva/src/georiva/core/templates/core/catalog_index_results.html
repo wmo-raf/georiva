@@ -15,6 +15,9 @@
                         </span>
                         <span class="ccl-catalog-icon">{% icon name="globe" %}</span>
                         <span class="ccl-title">{{ panel.catalog.name }}</span>
+                        {# Neither has a form (ADR 0059): this header is where a Catalog's slug and file format are read. #}
+                        <code class="ccl-slug">{{ panel.catalog.slug }}</code>
+                        <span class="ccl-format">{{ panel.catalog.get_file_format_display }}</span>
                         <span class="ccl-badge">
                             {% blocktrans count counter=panel.collection_count trimmed %}
                                 {{ counter }} collection

@@ -97,6 +97,14 @@ class TabStripTests(_Settings):
                 with self.subTest(shown=shown, tab=tab):
                     self.assertContains(response, f'href="{self.tab_url(tab)}"')
 
+    def test_every_crumb_but_the_last_leads_somewhere(self):
+        response = self.client.get(self.tab_url("describe"))
+
+        *trail, leaf = response.context["breadcrumbs_items"]
+        self.assertIsNone(leaf["url"])
+        self.assertEqual([crumb["label"] for crumb in trail if not crumb["url"]], [])
+        self.assertEqual(trail[-1], {"url": self.page_url, "label": self.variable.name})
+
     def test_no_tab_offers_a_delete(self):
         for tab in TABS:
             with self.subTest(tab=tab):
@@ -183,6 +191,17 @@ class DescribeTabTests(_Settings):
 
         self.assertRedirects(response, self.page_url)
         self.assertEqual(self.saved().name, "Renamed")
+
+    def test_a_served_unit_its_source_cannot_reach_does_not_block_it(self):
+        # A pair the Units tab would refuse, stored before anything refused it: not this tab's to judge.
+        Variable.objects.filter(pk=self.variable.pk).update(source_unit=unit("K"), unit=unit("mm"))
+
+        response = self.client.post(self.tab_url("describe"), DESCRIBE)
+
+        self.assertRedirects(response, self.page_url)
+        saved = self.saved()
+        self.assertEqual(saved.name, "Renamed")
+        self.assertEqual(saved.unit.symbol, "mm")
 
 
 class UnitsTabTests(_Settings):

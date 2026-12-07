@@ -201,28 +201,43 @@ class _FeedOfTwoCollections(SignedIn):
         )
 
 
-class TheEditFormKeepsTheCollectionsInStepTests(_FeedOfTwoCollections):
-    def test_forecast_reaches_every_collection_of_the_feed(self):
-        self.assertEqual(self.post(is_forecast="on").status_code, 302)
+class TheForecastFlagIsFixedOnceTheFeedExistsTests(_FeedOfTwoCollections):
+    """Whether a feed is a forecast is said when it is made, by the New Push
+    Feed Wizard, and read on its page: the edit form does not hold it (ADR 0059)."""
 
-        self.assertEqual(self.flags(), [("surface", True, True), ("upper", True, True)])
+    def make_forecast(self):
+        self.feed.is_forecast = True
+        self.feed.save()
+        Collection.objects.filter(pk=self.upper.pk).update(retain_past_forecasts=False)
 
-    def test_unticked_reaches_them_too(self):
-        Collection.objects.update(is_forecast=True)
+    def test_the_form_does_not_ask(self):
+        response = self.client.get(self.url)
 
-        self.post()
+        self.assertNotIn("is_forecast", response.context["form"].fields)
+        self.assertNotContains(response, 'name="is_forecast"')
 
-        forecast = [(slug, is_forecast) for slug, is_forecast, _ in self.flags()]
-        self.assertEqual(forecast, [("surface", False), ("upper", False)])
+    def test_the_page_says_which_it_is(self):
+        self.assertContains(self.client.get(self.url), '<span id="feed-is-forecast">No</span>', html=True)
 
-    def test_a_collection_of_another_catalog_is_not_touched(self):
-        other = Catalog.objects.create(organisation=self.surface.catalog.organisation, name="O", slug="o")
-        stranger = Collection.objects.create(catalog=other, name="Stranger", slug="stranger")
+        self.make_forecast()
 
-        self.post(is_forecast="on", retain_past_forecasts="on")
+        self.assertContains(self.client.get(self.url), '<span id="feed-is-forecast">Yes</span>', html=True)
 
-        stranger.refresh_from_db()
-        self.assertEqual((stranger.is_forecast, stranger.retain_past_forecasts), (False, False))
+    def test_posted_ticked_it_makes_nothing_a_forecast(self):
+        self.assertEqual(self.post(is_forecast="on", name="Renamed").status_code, 302)
+
+        self.feed.refresh_from_db()
+        self.assertEqual((self.feed.name, self.feed.is_forecast), ("Renamed", False))
+        self.assertEqual(self.flags(), [("surface", False, False), ("upper", False, False)])
+
+    def test_posted_unticked_a_forecast_stays_one(self):
+        self.make_forecast()
+
+        self.assertEqual(self.post(name="Renamed").status_code, 302)
+
+        self.feed.refresh_from_db()
+        self.assertEqual((self.feed.name, self.feed.is_forecast), ("Renamed", True))
+        self.assertEqual(self.flags(), [("surface", True, True), ("upper", True, False)])
 
 
 class KeepingPastForecastsIsTheCollectionsTests(_FeedOfTwoCollections):

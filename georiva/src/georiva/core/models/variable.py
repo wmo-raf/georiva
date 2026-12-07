@@ -483,12 +483,15 @@ class Variable(TimeStampedModel, ClusterableModel, Orderable):
             update_fields is None or "source_unit" in update_fields
         ):
             self._refuse_relabelling_held_bytes()
-        if self.source_unit_id is not None and self.unit_id is not None:
+        # A save that names its fields and none of the conversion's writes neither scale nor offset,
+        # so it has no conversion to work out — and none to be refused over (ADR 0059).
+        saves_conversion = update_fields is None or bool({"source_unit", "unit", "water"} & set(update_fields))
+        if saves_conversion and self.source_unit_id is not None and self.unit_id is not None:
             try:
                 self._take(self.conversion())
             except ConversionRefused as e:
                 raise ValidationError({"unit": str(e)}) from None
-        if update_fields is not None and {"source_unit", "unit", "water"} & set(update_fields):
+        if saves_conversion and update_fields is not None:
             kwargs["update_fields"] = {*update_fields, "scale", "offset"}
         super().save(*args, **kwargs)
 
@@ -629,7 +632,7 @@ class Variable(TimeStampedModel, ClusterableModel, Orderable):
     @cached_property
     def sources_param_list(self):
         """Return a list of source variable names for this variable."""
-        return [block.value["source_name"] for block in self.sources]
+        return [block.value["source_name"] for block in self.sources or []]
 
     @property
     def default_style(self):
