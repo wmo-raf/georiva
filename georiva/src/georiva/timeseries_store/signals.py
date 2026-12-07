@@ -33,15 +33,11 @@ from .models import TimeseriesStore
 from .override import OVERRIDE_FIELDS
 
 
-def keeps_a_store(collection) -> bool:
-    return collection.timeseries_route == collection.TimeseriesRoute.FULL_ZARR
-
-
 @hooks.blocked_reason_for(TimeseriesStore)
 def store_blocked_reason(store) -> str | None:
     from . import periods
 
-    if not keeps_a_store(store.collection):
+    if not store.collection.keeps_timeseries_store:
         return "This collection's timeseries route is Direct: it keeps no timeseries store."
     if periods.keeps_periods(store.collection):
         return periods.blocked_reason(store.collection)
@@ -53,7 +49,7 @@ def on_run_closed(sender, run, **kwargs) -> None:
     from .tasks import dispatch_update
 
     collection = run.collection
-    if not keeps_a_store(collection):
+    if not collection.keeps_timeseries_store:
         return
     store = TimeseriesStore.of(collection)
     store.mark_stale()
@@ -67,7 +63,7 @@ def on_variable_saved(sender, instance, **kwargs) -> None:
     array is dropped). A Collection without a store has nothing to update: its
     first build writes only the Variables kept then."""
     collection = instance.collection
-    if not keeps_a_store(collection):
+    if not collection.keeps_timeseries_store:
         return
     store = TimeseriesStore.objects.filter(collection=collection).first()
     if store is None or instance.in_timeseries_store == (instance.slug in store.held_variables):
@@ -104,7 +100,7 @@ def on_route_saved(sender, instance, created, **kwargs) -> None:
     before = getattr(instance, "_timeseries_route_before", None)
     if created or before == instance.timeseries_route:
         return
-    if keeps_a_store(instance):
+    if instance.keeps_timeseries_store:
         transaction.on_commit(lambda: backfill(instance))
         return
     store = TimeseriesStore.objects.filter(collection=instance).first()
@@ -119,7 +115,7 @@ def on_override_saved(sender, instance, created, **kwargs) -> None:
     before = getattr(instance, "_chunk_override_before", None)
     if created or before is None or before == tuple(getattr(instance, name) for name in OVERRIDE_FIELDS):
         return
-    if not keeps_a_store(instance):
+    if not instance.keeps_timeseries_store:
         return
     store = TimeseriesStore.objects.filter(collection=instance).first()
     if store is None:

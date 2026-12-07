@@ -282,7 +282,7 @@ class TimeseriesService:
 
         assets = [asset for _, asset in rows]
         collection = variable.collection
-        if collection.timeseries_route != collection.TimeseriesRoute.FULL_ZARR:
+        if not collection.keeps_timeseries_store:
             return assets
         store = TimeseriesStore.objects.filter(collection=collection).first()
         if store is None or not store.committed_snapshot_id:

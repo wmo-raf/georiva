@@ -451,6 +451,11 @@ class Collection(AbstractCollection, HarvestProvenance, TimeStampedModel, Cluste
     )
 
     @property
+    def keeps_timeseries_store(self) -> bool:
+        """Whether this collection keeps a Timeseries store: it is on the Full Zarr route (ADR 0058)."""
+        return self.timeseries_route == self.TimeseriesRoute.FULL_ZARR
+
+    @property
     def reads_variables_from_files(self) -> bool:
         """Whether this collection's Variables are read out of ingested files.
 
