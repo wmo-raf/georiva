@@ -8,8 +8,11 @@ as the COGs hold them, and a reader converts them as it reads (ADR 0046 §11).
 The layout (grid attribute, ``reference_time`` and ``step`` coordinates, one
 ``reference_time × step × y × x`` array per Variable) is described where it is
 read: ``core.values.timeseries_store``. The chunk is :func:`.layout.chunk_shape`
-of the first run written, with the tile its Collection overrides (#915),
-recorded on the store's record.
+over every step the closed runs have when it is first written, in order, with
+the tile its Collection overrides (#915), recorded on the store's record. A
+later run bringing a step the store does not hold widens it: the store is
+rewritten (:func:`rewrite_step`) with every step, so one chunk still holds one
+run whole.
 
 A change of that override — or, for a Collection without runs, of its period —
 rewrites the store (:func:`rewrite_step`), one run or period per update task
@@ -239,6 +242,10 @@ def _write_run_into(root, store, reference_time, rows, *, chunk=None, only: bool
     ``chunk`` is the one the store's arrays have (or are to be made with);
     None, before the store's first write, chooses it (:func:`wanted_chunk`)."""
     steps = sorted({int((row.item.time - reference_time).total_seconds()) for row in rows})
+    if chunk is None:
+        # The first write lays out every step the closed runs have, in order, so the next run
+        # brings no step the chunk lacks.
+        steps = sorted(set(steps) | run_steps(store.collection))
     with values.session(in_unit=values.SOURCE_UNIT) as reading:
         run_index = None
         for variable, assets in groupby(rows, key=lambda row: row.variable):
@@ -282,41 +289,70 @@ REWRITE_BRANCH = "rewrite"
 
 
 def wanted_chunk(store, *, steps: int, height: int, width: int) -> tuple[int, ...]:
-    """The chunk a store by run should have over a ``height × width`` grid: the
-    one it was built with — or, before its first write, the one for a run of
-    ``steps`` — with the tile its Collection overrides, or the automatic one.
-    The chunk's time extent is never changed."""
+    """The chunk a store by run should have over a ``height × width`` grid whose
+    runs have ``steps`` steps between them — one run's, all of them — with the
+    tile its Collection overrides, or the automatic one."""
     from .override import tile_of
 
-    base = tuple(store.chunk_shape) or chunk_shape(steps=steps, height=height, width=width)
-    return retiled(base, tile_of(store.collection), height=height, width=width)
+    return retiled(chunk_shape(steps=steps, height=height, width=width), tile_of(store.collection), height=height, width=width)
 
 
-def wanted_layout(store, *, height: int, width: int) -> tuple[str, tuple[int, ...]]:
-    """The period (blank for a store by run) and chunk the store should have."""
+def run_steps(collection) -> set[int]:
+    """The steps (seconds after their run) of ``collection``'s closed runs' local COGs, every kept Variable's."""
+    from django.db.models import DurationField, ExpressionWrapper, F
+
+    from georiva.ingestion.models import RunIngestion
+
+    closed = RunIngestion.closed(collection).values("reference_time")
+    steps = (
+        _local_cogs(collection, item__reference_time__in=closed)
+        .annotate(step=ExpressionWrapper(F("item__time") - F("item__reference_time"), output_field=DurationField()))
+        .order_by()
+        .values_list("step", flat=True)
+        .distinct()
+    )
+    return {int(step.total_seconds()) for step in steps}
+
+
+def wanted_steps(store, held: list[int]) -> list[int]:
+    """The steps a store by run should lay out, in order: those it ``held``, and
+    every step of its Collection's closed runs. Never fewer than it holds, so a
+    run aged out does not narrow the chunk."""
+    return sorted(set(held) | run_steps(store.collection))
+
+
+def wanted_layout(store, *, height: int, width: int, steps: int) -> tuple[str, tuple[int, ...]]:
+    """The period (blank for a store by run) and chunk the store should have;
+    a store by run's runs have ``steps`` steps between them."""
     from . import periods
 
     if periods.keeps_periods(store.collection):
         layout = periods.wanted_layout(store.collection, height=height, width=width)
         return layout.period, tuple(layout.chunk)
-    return "", wanted_chunk(store, steps=int(store.chunk_shape[1]), height=height, width=width)
+    return "", wanted_chunk(store, steps=steps, height=height, width=width)
 
 
 def needs_rewrite(store) -> bool:
     """Whether the store is being rewritten, or holds what it has in a chunk (or
-    period) other than the one it should have now."""
+    period) other than the one it should have now. A store by run whose runs
+    bring a step it does not hold, or holds its steps out of order, is
+    rewritten with every step in one chunk per run, in order."""
     if store.rewrite:
         return True
     if not store.chunk_shape:
         return False
-    grid = grid_of(store)
-    if grid is None:
+    held = _held(store)
+    if held is None:
         return False
+    height, width, held_steps = held
+    steps = wanted_steps(store, held_steps)
     try:
-        wanted = wanted_layout(store, height=grid[0], width=grid[1])
+        wanted = wanted_layout(store, height=height, width=width, steps=len(steps))
     except (NoPeriod, ChunkOverrideInvalid):
         return False  # nothing it could be rewritten in; the store's blocked reason says why
-    return wanted != (store.period, tuple(store.chunk_shape))
+    if wanted != (store.period, tuple(store.chunk_shape)):
+        return True
+    return not wanted[0] and held_steps != steps
 
 
 def rewrite_step(store, facts, *, at_most: int | None = None) -> int:
@@ -333,12 +369,13 @@ def rewrite_step(store, facts, *, at_most: int | None = None) -> int:
 
     from . import periods
 
-    height, width = grid_of(store)
-    period, chunk = wanted_layout(store, height=height, width=width)
+    height, width, held_steps = _held(store)
+    steps = wanted_steps(store, held_steps)
+    period, chunk = wanted_layout(store, height=height, width=width, steps=len(steps))
     target = {"period": period, "chunk": list(chunk)}
     repo = repository(store.repo_path)
     if {name: store.rewrite.get(name) for name in target} != target:
-        _begin_rewrite(store, repo, target)
+        _begin_rewrite(store, repo, target, steps=[] if period else steps)
 
     by_period = periods.keeps_periods(store.collection)
     done = dict(store.rewrite["done"])
@@ -402,8 +439,9 @@ def _closed_runs(store) -> list:
     return list(RunIngestion.closed(store.collection).order_by("reference_time"))
 
 
-def _begin_rewrite(store, repo, target: dict) -> None:
-    """Branch from the committed snapshot and drop every array but the run coordinates."""
+def _begin_rewrite(store, repo, target: dict, *, steps: list[int]) -> None:
+    """Branch from the committed snapshot and drop every array but the run
+    coordinate; a store by run lays out its ``steps`` afresh, in order."""
     import zarr
 
     if REWRITE_BRANCH in repo.list_branches():
@@ -412,8 +450,10 @@ def _begin_rewrite(store, repo, target: dict) -> None:
     session = repo.writable_session(REWRITE_BRANCH)
     root = zarr.open_group(session.store, mode="a")
     for name in list(root.array_keys()):
-        if name not in (REFERENCE_TIME, STEP):
+        if name != REFERENCE_TIME:
             del root[name]
+    if steps:
+        _coordinate(root, STEP, steps)
     if LAYOUT in root.attrs:
         del root.attrs[LAYOUT]
     session.commit(f"begin a rewrite in chunk {target['chunk']}")
@@ -598,17 +638,26 @@ def _array(root, name: str, chunk):
 
 def grid_of(store) -> tuple[int, int] | None:
     """The ``(height, width)`` of the grid the store holds, or None before its first commit."""
+    held = _held(store)
+    return None if held is None else held[:2]
+
+
+def _held(store) -> tuple[int, int, list[int]] | None:
+    """The ``(height, width)`` of the grid the store holds and the steps it lays
+    out (none, by period), or None before its first commit."""
     import zarr
 
     if not store.committed_snapshot_id:
         return None
     try:
         session = repository(store.repo_path).readonly_session(snapshot_id=store.committed_snapshot_id)
-        grid = zarr.open_group(session.store, mode="r").attrs[GRID]
+        root = zarr.open_group(session.store, mode="r")
+        grid = root.attrs[GRID]
+        steps = [int(step) for step in root[STEP][:]] if STEP in root else []
+        return int(grid["height"]), int(grid["width"]), steps
     except Exception:
         logger.warning("Timeseries store %s: could not read its grid", store.repo_path, exc_info=True)
         return None
-    return int(grid["height"]), int(grid["width"])
 
 
 def repo_size(store) -> int:
