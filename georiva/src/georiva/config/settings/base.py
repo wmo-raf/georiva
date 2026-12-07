@@ -548,7 +548,7 @@ GEORIVA_TIMESERIES_MAX_REMOTE_ASSETS = env.int("GEORIVA_TIMESERIES_MAX_REMOTE_AS
 # read, made while the caller waits; a longer range is asked to narrow, or its
 # Collection switched to Full Zarr by an admin. Separate from, and larger than,
 # the Remote bound above: a local read is cheaper than an upstream one.
-GEORIVA_TIMESERIES_MAX_DIRECT_ASSETS = env.int("GEORIVA_TIMESERIES_MAX_DIRECT_ASSETS", default=500)
+GEORIVA_TIMESERIES_MAX_DIRECT_ASSETS = env.int("GEORIVA_TIMESERIES_MAX_DIRECT_ASSETS", default=200)
 
 # How long after a calendar period ends its Timeseries store chunk waits for
 # late files before it is written (ADR 0058 §7, #909) — for a Collection without
