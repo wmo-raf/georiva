@@ -196,7 +196,7 @@ class CatalogAndCollectionAdminTests(TestCase):
 
         self.assertRegex(
             response.content.decode(),
-            rf'<a href="{re.escape(self.collection_page)}"[^>]*>\s*{re.escape(self.collection.name)}\s*</a>',
+            rf'<a [^>]*href="{re.escape(self.collection_page)}"[^>]*>\s*{re.escape(self.collection.name)}\s*</a>',
         )
         self.assertNotContains(response, f"Edit &#x27;{self.collection}&#x27;")
 
@@ -221,7 +221,8 @@ class CatalogAndCollectionAdminTests(TestCase):
 
         response = self.client.post(delete)
 
-        self.assertRedirects(response, self.index)
+        # The index opens at the Catalog the Collection was in (#933).
+        self.assertRedirects(response, f"{self.index}?node=catalog%3A{self.catalog.pk}")
         self.assertFalse(Collection.objects.filter(pk=self.collection.pk).exists())
 
     def test_deleting_a_catalog_asks_then_deletes(self):

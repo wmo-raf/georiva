@@ -1,7 +1,7 @@
 """A Catalog is changed one Settings tab at a time (ADR 0059).
 
-A Catalog has no page of its own: its Settings are reached from its accordion
-header on the Catalogs index, and a save returns there. Driven as a data
+A Catalog has no page of its own: its Settings are reached from its row's menu
+on the Catalogs index, and a save returns there, at that row. Driven as a data
 manager drives it — through the admin over HTTP.
 """
 
@@ -52,6 +52,8 @@ class _Settings(TestCase):
         self.client.force_login(self.user)
         self.catalog = make_org_tree(make_organisation())["catalog"]
         self.index_url = reverse("catalog:index")
+        # A Catalog has no page of its own: a save returns to the index, opened at its row (#933).
+        self.back_url = f"{self.index_url}?{urlencode({'node': f'catalog:{self.catalog.pk}'})}"
         self.settings_url = reverse("catalog_settings_home", args=[self.catalog.pk])
 
     def tab_url(self, tab, catalog=None):
@@ -63,7 +65,7 @@ class _Settings(TestCase):
 
 
 class SettingsEntryTests(_Settings):
-    def test_the_accordion_header_leads_to_the_settings(self):
+    def test_the_catalogs_row_on_the_index_leads_to_the_settings(self):
         response = self.client.get(self.index_url)
 
         self.assertContains(response, f'href="{self.settings_url}"')
@@ -126,7 +128,7 @@ class DescribeTabTests(_Settings):
             },
         )
 
-        self.assertRedirects(response, self.index_url)
+        self.assertRedirects(response, self.back_url)
         saved = self.saved()
         self.assertEqual(
             (saved.name, saved.description, saved.provider, saved.provider_url, saved.license),
@@ -191,7 +193,7 @@ class ClippingTabTests(_Settings):
 
         response = self.client.post(self.tab_url("clipping"), {"boundary": boundary.pk, "clip_mode": "display"})
 
-        self.assertRedirects(response, self.index_url)
+        self.assertRedirects(response, self.back_url)
         saved = self.saved()
         self.assertEqual((saved.boundary, saved.clip_mode), (boundary, "display"))
 
@@ -235,7 +237,7 @@ class SourceFilesTabTests(_Settings):
     def test_it_saves_whether_source_files_are_archived(self):
         response = self.client.post(self.tab_url("source-files"), {"archive_source_files": "on"})
 
-        self.assertRedirects(response, self.index_url)
+        self.assertRedirects(response, self.back_url)
         self.assertTrue(self.saved().archive_source_files)
 
     def test_it_changes_nothing_but_its_own_field(self):
