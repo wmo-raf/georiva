@@ -614,6 +614,28 @@ The single Wagtail admin sidebar group holding every data surface, in order: "Ad
 separate top-level sidebar items. Derived Products are not in the menu: they are reached from a pull feed's dashboard.
 _Avoid_: data submenu, sources menu
 
+**Settings Menu**:
+Wagtail's Settings, sorted by who uses each entry: "Organisation" (the org admin's: Settings, Members), "Maps &
+styling" (the reference libraries a map is drawn with: Color Ramps, Style Templates, Boundaries, Towns), "Website"
+(the public portal's configuration: GeoRiva Settings, Topics, Sites, Redirects, Media folders) and "Instance" (how
+this deployment runs: Users, Groups, Unattributed events). Core and plugins register into a group's hook
+(`core/menus.py`); Wagtail's own entries are placed by the address they link to. An entry nobody places stays loose
+at the top level. A person's API keys are not a setting: they are reached from the Account page. Page moderation
+workflows are off, so Wagtail's Workflows entries are absent.
+_Avoid_: admin settings (for one group), config menu
+
+**Media folders**:
+Wagtail's "Collections" — folders that sort uploaded images and documents — as the Settings Menu names them, so
+they are never taken for a GeoRiva Collection.
+_Avoid_: collections (for these)
+
+**Apps Menu**:
+The top-level admin group for the apps this instance serves beside its catalog — the same word the public portal's
+navbar uses. Core owns it and knows none of its children: each app's plugin registers its own submenu (for the
+forecast viewer: Open app, Quantities, Sources, Settings). Its "Open app" item is core's, because the address an
+app is served at is the operator's choice. Absent when no plugin has registered anything.
+_Avoid_: plugins menu, tools menu
+
 **Add Data Front Door**:
 The single entry point for defining new data, at the top of the Data Menu. One screen asking "How does this data
 arrive?" with three cards — "Fetched automatically from a provider" (routes to the DataFeed setup wizard), "Sent to

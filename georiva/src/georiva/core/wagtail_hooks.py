@@ -11,7 +11,15 @@ from wagtail.admin.menu import Menu, MenuItem, SubmenuMenuItem
 from wagtail.models import Site
 from wagtail.snippets.models import register_snippet
 
-from .menus import publications_menu
+from .menus import (
+    MAPS_MENU_HOOK,
+    apps_menu,
+    drop_adopted,
+    instance_menu,
+    maps_menu,
+    publications_menu,
+    website_menu,
+)
 from .views import (
     add_data_select,
     collection_history,
@@ -115,6 +123,39 @@ def register_publications_menu():
     )
 
 
+# The "Apps" menu group: the apps this instance serves beside its catalog, the
+# same word the public portal's navbar uses. Like Publications it is empty by
+# construction — each app's plugin registers its own submenu through
+# ``APPS_MENU_HOOK``, usually led by ``open_web_app_item`` — and absent when no
+# plugin has. Core never adds an app to it by itself.
+@hooks.register("register_admin_menu_item")
+def register_apps_menu():
+    return SubmenuMenuItem(
+        _("Apps"),
+        apps_menu,
+        icon_name="desktop",
+        order=600,
+    )
+
+
+# The Settings menu in groups, by who uses each entry (CONTEXT.md, "Settings
+# Menu"). Organisation (100) is the organisations app's own. Each group hides
+# itself when nothing in it is shown to the user, as any submenu does.
+@hooks.register("register_settings_menu_item")
+def register_maps_settings_group():
+    return SubmenuMenuItem(_("Maps & styling"), maps_menu, icon_name="palette", order=200)
+
+
+@hooks.register("register_settings_menu_item")
+def register_website_settings_group():
+    return SubmenuMenuItem(_("Website"), website_menu, icon_name="site", order=300)
+
+
+@hooks.register("register_settings_menu_item")
+def register_instance_settings_group():
+    return SubmenuMenuItem(_("Instance"), instance_menu, icon_name="cogs", order=400)
+
+
 @hooks.register("register_admin_viewset")
 def register_viewset():
     return admin_viewsets + [
@@ -203,11 +244,11 @@ class InstanceBoundarySettingsMenuItem(SuperuserMenuItem):
         pass
 
 
-# Boundaries are configuration, not data anybody browses: a Settings submenu,
-# not a top-level sidebar group. The two pages come from adminboundarymanager,
+# Boundaries are configuration, not data anybody browses: a submenu of Settings'
+# "Maps & styling" group, not a top-level sidebar group. The two pages come from adminboundarymanager,
 # whose own ViewSetGroup existed only to draw the menu we are replacing — we no
 # longer register it, so its duplicate /boundary-loader/ URL is gone too.
-@hooks.register("register_settings_menu_item")
+@hooks.register(MAPS_MENU_HOOK)
 def register_boundaries_menu_item():
     return SubmenuMenuItem(
         _("Boundaries"),
@@ -225,7 +266,7 @@ def register_boundaries_menu_item():
             ]
         ),
         icon_name="map",
-        order=120,
+        order=30,
     )
 
 
@@ -237,6 +278,13 @@ def register_boundaries_menu_item():
 def hide_duplicate_boundary_settings(request, menu_items):
     settings_url = boundary_settings_url()
     menu_items[:] = [item for item in menu_items if item.url != settings_url]
+
+
+# Wagtail's own entries a Settings group has adopted (Users, Sites, …) are shown
+# in the group, so they leave the top level here (core/menus.py).
+@hooks.register("construct_settings_menu")
+def hide_adopted_settings_entries(request, menu_items):
+    drop_adopted(menu_items)
 
 
 register_snippet(ItemViewSet)

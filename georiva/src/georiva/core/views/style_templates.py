@@ -22,6 +22,7 @@ from wagtail.admin.views.generic.permissions import PermissionCheckedMixin
 from wagtail.admin.viewsets.model import ModelViewSet
 from wagtail.admin.widgets import ListingButton
 
+from georiva.core.menus import MAPS_MENU_HOOK
 from georiva.core.models import StyleTemplate
 from georiva.organisations.access import get_org_object_or_404, require_active_org
 from georiva.organisations.scoping import OrgScopedViewSetMixin
@@ -147,12 +148,12 @@ class StyleTemplateCopyView(PermissionCheckedMixin, WagtailAdminTemplateMixin, T
 
 
 class StyleTemplateViewSet(OrgScopedViewSetMixin, ModelViewSet):
-    """The Style template catalogue, beside the Color ramp catalog under Settings."""
+    """The Style template catalogue, beside the Color ramp catalog in Settings › Maps & styling."""
 
     model = StyleTemplate
     icon = "table"
-    add_to_settings_menu = True
-    menu_order = 135
+    menu_hook = MAPS_MENU_HOOK
+    menu_order = 20
     add_view_class = GlobalTierCreateView
     index_view_class = StyleTemplateIndexView
     edit_view_class = StyleTemplateEditView

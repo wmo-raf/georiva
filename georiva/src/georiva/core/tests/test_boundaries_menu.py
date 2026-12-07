@@ -16,6 +16,7 @@ from django.urls import reverse
 from wagtail.admin.menu import SubmenuMenuItem, admin_menu, settings_menu
 from wagtail.models import GroupPagePermission, Page, Site
 
+from georiva.core.menus import maps_menu
 from georiva.core.wagtail_hooks import boundary_settings_url
 from georiva.organisations.models import OrganisationMembership
 from georiva.organisations.provisioning import provision_organisation
@@ -50,7 +51,8 @@ class BoundariesMenuPlacementTests(TestCase):
         self._login("root", superuser=True)
         request = self._request()
 
-        group = next(item for item in settings_menu.menu_items_for_request(request) if item.label == "Boundaries")
+        # Settings › Maps & styling › Boundaries (CONTEXT.md, "Settings Menu").
+        group = next(item for item in maps_menu.menu_items_for_request(request) if item.label == "Boundaries")
         self.assertIsInstance(group, SubmenuMenuItem)
         self.assertEqual(
             [child.url for child in group.menu.menu_items_for_request(request)],
@@ -76,7 +78,9 @@ class BoundariesMenuPlacementTests(TestCase):
     def test_the_boundaries_submenu_is_hidden_from_an_org_admin(self):
         user = self._login("amina")
         add_member(user, self.kenya, role=OrganisationMembership.Role.ADMIN)
-        items = settings_menu.menu_items_for_request(self._request())
+        request = self._request()
+        # Boundaries lives in Maps & styling; neither there nor at the top level.
+        items = maps_menu.menu_items_for_request(request) + settings_menu.menu_items_for_request(request)
 
         self.assertNotIn("Boundaries", [item.label for item in items])
         self.assertNotIn(boundary_settings_url(), [item.url for item in items])
@@ -155,7 +159,7 @@ class BoundaryLoaderSettingsPinningTests(TestCase):
 
     def test_the_settings_menu_entry_opens_the_default_sites_settings(self):
         request = self.client.get(reverse("wagtailadmin_home"), headers=HOST).wsgi_request
-        group = next(i for i in settings_menu.menu_items_for_request(request) if i.label == "Boundaries")
+        group = next(i for i in maps_menu.menu_items_for_request(request) if i.label == "Boundaries")
         entry = group.menu.menu_items_for_request(request)[1]
 
         self.assertEqual(entry.url, boundary_settings_url(self.default_site))

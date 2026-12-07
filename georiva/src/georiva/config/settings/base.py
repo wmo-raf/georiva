@@ -490,6 +490,11 @@ CSRF_FAILURE_VIEW = "georiva.config.views.csrf_failure"
 # Wagtail settings
 
 WAGTAIL_SITE_NAME = "GeoRiva"
+# Page moderation workflows are not used: pages are published by their editors.
+# Off, Wagtail draws no Workflows menu entries and no moderation panels. The
+# org-scoped moderation panels in organisations/dashboard.py stay, idle, so
+# turning this back on reopens no leak between organisations (ADR 0016).
+WAGTAIL_WORKFLOW_ENABLED = False
 
 # Search
 # https://docs.wagtail.org/en/stable/topics/search/backends.html

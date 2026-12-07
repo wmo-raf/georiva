@@ -35,6 +35,9 @@ georiva/src/georiva/          # Main Django application
 │   ├── storage/              # Objects in buckets and the keys naming them
 │   │                         #   manager.py (Bucket + StorageManager singleton),
 │   │                         #   path_resolution.py, filename.py, asset_cleanup.py
+│   ├── menus.py              # The admin menus core owns and plugins register into: Publications and Apps
+│   │                         #   (top level), and Settings' groups Maps & styling, Website, Instance — one hook
+│   │                         #   each; `open_web_app_item(plugin)` links to where a plugin's app is served
 │   ├── machine_plane/        # Where the tenant travels in the address (ADR 0013/0015)
 │   │                         #   addresses.py, auth_view.py, config_view.py, palette_cache.py,
 │   │                         #   remote_assets.py (where Titiler finds a Remote asset, ADR 0043, or a Store

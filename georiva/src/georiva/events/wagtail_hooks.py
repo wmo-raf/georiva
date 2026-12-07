@@ -4,6 +4,8 @@ from django.utils.html import format_html
 from wagtail import hooks
 from wagtail.admin.menu import MenuItem
 
+from georiva.core.menus import INSTANCE_MENU_HOOK
+
 
 @hooks.register("insert_global_admin_css")
 def history_panel_css():
@@ -28,10 +30,11 @@ class UnattributedEventsMenuItem(MenuItem):
         return request.user.is_superuser
 
 
-@hooks.register("register_settings_menu_item")
+@hooks.register(INSTANCE_MENU_HOOK)
 def register_unattributed_events_menu_item():
+    """Settings › Instance: how this deployment is running, for the instance admin."""
     return UnattributedEventsMenuItem(
-        "Unattributed events", reverse("events_unattributed"), icon_name="warning", order=900
+        "Unattributed events", reverse("events_unattributed"), icon_name="warning", order=30
     )
 
 

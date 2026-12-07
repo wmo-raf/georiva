@@ -33,7 +33,12 @@ def own_key(request, pk):
 
 
 def _breadcrumbs(*trail):
-    return [{"url": reverse("wagtailadmin_home"), "label": _("Home")}, *trail]
+    """Home › Account › …: the keys are reached from the Account page."""
+    return [
+        {"url": reverse("wagtailadmin_home"), "label": _("Home")},
+        {"url": reverse("wagtailadmin_account"), "label": _("Account")},
+        *trail,
+    ]
 
 
 @login_required
