@@ -7,8 +7,10 @@ fetch-run, abort and retry families.
 """
 
 from datetime import timedelta
+from unittest.mock import patch
 
 from django.test import TestCase
+from django.utils import timezone
 
 from georiva.core.models import Catalog, Collection
 from georiva.organisations.testing import make_organisation
@@ -27,6 +29,7 @@ from georiva.sources.models import (
     FetchRunFinished,
     FetchRunStarted,
 )
+from georiva.sources.run_heartbeat import RunHeartbeat
 
 UNREACHABLE = "source unavailable — upstream catalog unreachable"
 
@@ -242,6 +245,133 @@ class RunTrackedTests(TestCase):
         self._run(lambda fetch_run: None)
 
         self.assertEqual(FetchRun.objects.count(), 2)
+
+    # ── the heartbeat (ADR 0031 §9) ─────────────────────────────────────────
+
+    def test_a_run_begins_with_its_heartbeat_stamped(self):
+        seen = {}
+
+        def walk(fetch_run):
+            seen["heartbeat_at"] = FetchRun.objects.get(pk=fetch_run.pk).heartbeat_at
+
+        self._run(walk)
+
+        self.assertIsNotNone(seen["heartbeat_at"])
+
+    def test_the_heartbeat_beats_while_the_loop_runs_and_stops_when_it_ends(self):
+        beats = []
+
+        class Recorder:
+            def __init__(self, run_id):
+                beats.append(("start", run_id))
+
+            def start(self):
+                return self
+
+            def stop(self):
+                beats.append(("stop",))
+
+        def walk(fetch_run):
+            beats.append(("walk", fetch_run.pk))
+
+        with patch("georiva.sources.fetch_run_spine.RunHeartbeat", Recorder):
+            self._run(walk)
+
+        run_id = FetchRun.objects.get().pk
+        self.assertEqual(beats, [("start", run_id), ("walk", run_id), ("stop",)])
+
+    def test_the_heartbeat_stops_when_the_loop_raises(self):
+        stopped = []
+
+        class Recorder:
+            def __init__(self, run_id):
+                pass
+
+            def start(self):
+                return self
+
+            def stop(self):
+                stopped.append(True)
+
+        def walk(fetch_run):
+            raise RuntimeError("boom")
+
+        with patch("georiva.sources.fetch_run_spine.RunHeartbeat", Recorder):
+            self._run(walk)
+
+        self.assertEqual(stopped, [True])
+
+    # ── a run declared dead that finishes after all ─────────────────────────
+
+    def test_a_run_interrupted_while_its_loop_ran_stays_interrupted_when_the_loop_returns(self):
+        from georiva.sources.acquisition_recovery import sweep_stale_fetch_runs
+
+        def walk(fetch_run):
+            # The sweep declares the run dead while its loop is still going.
+            sweep_stale_fetch_runs(run_ids=[fetch_run.pk], resume=False)
+
+        self._run(walk)
+
+        run = FetchRun.objects.get()
+        self.assertEqual(run.status, FetchRun.Status.INTERRUPTED)
+        self.assertEqual(FetchRunFinished.objects.filter(outcome="completed").count(), 0)
+        self.assertEqual(FetchRunFinished.objects.count(), 1)
+
+    def test_a_late_finish_leaves_the_feed_as_the_sweep_left_it(self):
+        from georiva.sources.acquisition_recovery import sweep_stale_fetch_runs
+
+        def walk(fetch_run):
+            sweep_stale_fetch_runs(run_ids=[fetch_run.pk], resume=False)
+
+        self._run(walk)
+
+        self.feed.refresh_from_db()
+        self.assertEqual(self.feed.last_run_status, "failed")
+        self.assertEqual(self.feed.total_runs, 0)
+
+
+class RunHeartbeatTests(TestCase):
+    def setUp(self):
+        catalog = Catalog.objects.create(
+            organisation=make_organisation(), name="Test", slug="test", file_format="grib2"
+        )
+        self.feed = DataFeed.objects.create(name="Feed", catalog=catalog)
+
+    def _backdated_run(self, status=FetchRun.Status.RUNNING):
+        run = FetchRun.objects.create(data_feed=self.feed, status=status)
+        long_ago = timezone.now() - timedelta(hours=1)
+        FetchRun.objects.filter(pk=run.pk).update(heartbeat_at=long_ago)
+        return run, long_ago
+
+    def test_a_tick_stamps_a_running_run(self):
+        run, long_ago = self._backdated_run()
+
+        RunHeartbeat(run.pk).tick()
+
+        run.refresh_from_db()
+        self.assertGreater(run.heartbeat_at, long_ago)
+
+    def test_a_tick_leaves_a_finished_run_alone(self):
+        run, long_ago = self._backdated_run(status=FetchRun.Status.INTERRUPTED)
+
+        RunHeartbeat(run.pk).tick()
+
+        run.refresh_from_db()
+        self.assertEqual(run.heartbeat_at, long_ago)
+
+    def test_a_stopped_heartbeat_does_not_tick(self):
+        run, long_ago = self._backdated_run()
+        heartbeat = RunHeartbeat(run.pk)
+
+        heartbeat.stop()
+        heartbeat.tick()
+
+        run.refresh_from_db()
+        self.assertEqual(run.heartbeat_at, long_ago)
+
+    def test_the_interval_is_a_setting(self):
+        with self.settings(GEORIVA_FETCH_RUN_HEARTBEAT_SECONDS=7):
+            self.assertEqual(RunHeartbeat(1).interval, 7)
 
 
 class RecordNotAttemptedTests(TestCase):

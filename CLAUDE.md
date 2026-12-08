@@ -86,6 +86,7 @@ georiva/src/georiva/          # Main Django application
 │   ├── source.py             # DataSource protocol + BaseDataSource ABC
 │   ├── loader.py             # Loader orchestrates fetch → store
 │   ├── fetch_run_spine.py    # FetchRun lifecycle around a pluggable loop (ADR 0031/0042)
+│   ├── run_heartbeat.py      # A running FetchRun's heartbeat thread; the recovery sweep interrupts one gone quiet (ADR 0031 §9)
 │   ├── registry.py           # LoaderProfileViewSetRegistry
 │   ├── product_service.py    # Provision DerivedProducts, pin bindings (ADR 0010)
 │   └── derivation_invocation.py  # Product-driven dispatch: arriving input → recipe run

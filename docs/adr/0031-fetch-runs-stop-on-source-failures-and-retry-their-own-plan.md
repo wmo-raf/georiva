@@ -2,7 +2,7 @@
 
 ## Status
 
-accepted — see wmo-raf/georiva#473 (slices #477, #478, #479, #480)
+accepted — see wmo-raf/georiva#473 (slices #477, #478, #479, #480); §9 added by #945
 
 ## Context
 
@@ -78,6 +78,20 @@ fetching the rows that failed, with no help from the source plugin.
    (the derivation engine, the Forti planner) take only what is complete. The
    fetch gets as much as it can and reports honestly.
 
+9. **A run is dead when its heartbeat stops** (#945). While a run's loop runs, a
+   daemon thread in the worker process running it re-stamps `FetchRun.heartbeat_at`
+   every `GEORIVA_FETCH_RUN_HEARTBEAT_SECONDS` (60). The thread dies with the
+   process (a reload, an OOM kill, a restart), so the stamps stop exactly when
+   nothing is running the run. The recovery sweep interrupts a running run whose
+   stamp is older than `GEORIVA_FETCH_RUN_DEAD_AFTER_SECONDS` (300) and its retry
+   follows the backoff of (7). `GEORIVA_FETCH_RUN_STALE_AFTER_HOURS` stays as the
+   backstop: a run from before the heartbeat has no stamp, and a loop that hangs
+   in a live process beats on. The loop itself is not the heartbeat: a harvest
+   saves nothing while it works, and one slow upstream call would read as a dead
+   worker. A run only ends while it is still running: one the sweep declared
+   dead, whose loop returns afterwards, stays interrupted and leaves its feed's
+   last-run stats as the sweep left them; its retry reports what it came to.
+
 ## Consequences
 
 - An outage now costs a run seconds to minutes instead of hours, and the
@@ -88,6 +102,13 @@ fetching the rows that failed, with no help from the source plugin.
 - The breaker's threshold trades false aborts against wasted timeouts. A source
   that is genuinely flaky but serving can trip it; the retry (7) is what makes
   that cheap.
+- A worker killed mid-run blocks an exclusive feed (#683) for minutes, not for
+  the 6-hour age limit: on 2026-12-08 a dev reload left two hourly harvests
+  "still running" and Overdue for what would have been six of their runs.
+- A heartbeat thread that dies while its loop goes on (a lost database
+  connection) has the run declared dead and retried beside the live loop. The
+  overlap is accepted: a harvest of the same window is idempotent, and the late
+  loop's finish is dropped.
 - The manual "Run now" job (`LoaderJobType`) stops each collection's run the
   same way, but does not short-circuit its remaining collections; only the
   feed's scheduled tick does.

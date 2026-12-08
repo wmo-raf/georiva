@@ -5,7 +5,9 @@ A hard worker death (power loss, OOM kill, forced restart) skips Loader.run()'s
 finally block, stranding the FetchRun in RUNNING and its in-flight FetchedFile
 in FETCHING forever, and can leave the wrapping task-ferry LoaderJob wedged in
 'started' — where it counts against the per-user concurrency quota. This sweep
-declares such runs dead on age and marks them INTERRUPTED.
+declares such runs dead and marks them INTERRUPTED: once the heartbeat their
+worker stamps has gone quiet (run_heartbeat, ADR 0031 §9), or, as a backstop,
+once they have run past the age limit.
 
 Interrupted runs and runs that ended with failures share one way to carry on:
 the finished run is given a `retry_due_at` (see retry_policy), and this sweep
@@ -26,7 +28,10 @@ import logging
 from datetime import timedelta
 
 from django.conf import settings
+from django.db.models import Q
 from django.utils import timezone
+
+from georiva.sources.run_heartbeat import dead_after_seconds
 
 logger = logging.getLogger(__name__)
 
@@ -87,12 +92,16 @@ def sweep_stale_fetch_runs(
         stale_runs = stale_runs.filter(pk__in=run_ids)
         reason = OPERATOR_SWEEP_REASON
     else:
-        stale_runs = stale_runs.filter(started_at__lt=cutoff)
-        reason = f"Interrupted — worker stopped mid-run; still unfinished after {hours}h."
+        # Dead when its heartbeat has gone quiet (ADR 0031 §9), or — the backstop
+        # for a run that predates the heartbeat, or one whose loop hangs while
+        # its process beats on — when it has run past the age limit.
+        quiet_since = timezone.now() - timedelta(seconds=dead_after_seconds())
+        stale_runs = stale_runs.filter(Q(started_at__lt=cutoff) | Q(heartbeat_at__lt=quiet_since))
+        reason = None
 
     swept = 0
     for run in stale_runs:
-        _sweep_run(run, reason)
+        _sweep_run(run, reason or _why_dead(run, cutoff, hours))
         if not resume:
             FetchRun.objects.filter(pk=run.pk).update(retry_due_at=None)
         swept += 1
@@ -107,6 +116,13 @@ def sweep_stale_fetch_runs(
             jobs_reaped,
         )
     return {"swept": swept, "resumed": resumed, "jobs_reaped": jobs_reaped}
+
+
+def _why_dead(run, cutoff, hours) -> str:
+    if run.started_at < cutoff:
+        return f"Interrupted — worker stopped mid-run; still unfinished after {hours}h."
+    quiet_minutes = round((timezone.now() - run.heartbeat_at).total_seconds() / 60)
+    return f"Interrupted — worker stopped mid-run; no heartbeat for {quiet_minutes} min."
 
 
 def _sweep_run(run, reason) -> None:

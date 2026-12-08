@@ -1,3 +1,4 @@
+import logging
 from datetime import timedelta
 from typing import TYPE_CHECKING
 
@@ -5,6 +6,7 @@ from django.core.exceptions import ValidationError
 from django.core.validators import MinValueValidator
 from django.db import models
 from django.urls import reverse
+from django.utils import timezone
 from django.utils.functional import cached_property
 from django.utils.translation import gettext_lazy as _
 from django_extensions.db.models import TimeStampedModel
@@ -20,6 +22,8 @@ from georiva.events.recording import record
 from .fetch.base import FailureScope
 from .health import DataFeedManager
 from .source import BaseDataSource
+
+logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from georiva.core.derived_products import DerivedProductDefinition
@@ -780,6 +784,12 @@ class FetchRun(models.Model):
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.RUNNING)
     started_at = models.DateTimeField(auto_now_add=True)
     finished_at = models.DateTimeField(null=True, blank=True)
+    heartbeat_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="Last re-stamped by the worker running it. A running run whose stamp has gone quiet "
+        "is dead (ADR 0031 §9). Null on runs that predate the field: only their age says they are dead.",
+    )
     correlation_id = models.UUIDField(
         null=True,
         blank=True,
@@ -838,7 +848,9 @@ class FetchRun(models.Model):
 
         active = current_context()
         with transaction.atomic():
-            run = cls.objects.create(data_feed=data_feed, status=cls.Status.RUNNING, **fields)
+            run = cls.objects.create(
+                data_feed=data_feed, status=cls.Status.RUNNING, heartbeat_at=timezone.now(), **fields
+            )
             continued = active.caused_by if active and active.correlation_id == run.correlation_id else None
             with use_context(run._own_context(caused_by=run._retried_run_end() or continued)):
                 record(
@@ -896,7 +908,35 @@ class FetchRun(models.Model):
         Status.INTERRUPTED: "failed",
     }
 
-    def _finish(self, status, *, retry_after=None, **update_fields):
+    def _finish(self, status, *, retry_after=None, **update_fields) -> bool:
+        """End a running run as `status`; return whether it did.
+
+        Only a running run ends. One the sweep has already declared dead, whose
+        loop went on and returns now, stays as the sweep left it: its retry is
+        due or under way, and owns what the run comes to (ADR 0031 §9)."""
+        from django.db import transaction
+
+        with transaction.atomic():
+            still_running = (
+                type(self)
+                .objects.select_for_update()
+                .filter(pk=self.pk, status=self.Status.RUNNING)
+                .values_list("pk", flat=True)
+                .first()
+            )
+            if still_running is None:
+                self.status = type(self).objects.filter(pk=self.pk).values_list("status", flat=True).first()
+                logger.warning(
+                    "FetchRun %s: finished as %s after it ended %s — left as it is",
+                    self.pk,
+                    status,
+                    self.status,
+                )
+                return False
+            self._end(status, retry_after=retry_after, **update_fields)
+        return True
+
+    def _end(self, status, *, retry_after=None, **update_fields):
         from django.db import transaction
         from django.utils import timezone
 
@@ -998,11 +1038,11 @@ class FetchRun(models.Model):
     def mark_completed(self, retry_after=None, **counters):
         """Complete the run. `counters` are the counter fields its loop owns: the
         file counters for a fetch, the `harvest_*` counts for a harvest."""
-        self._finish(self.Status.COMPLETED, retry_after=retry_after, **counters)
+        return self._finish(self.Status.COMPLETED, retry_after=retry_after, **counters)
 
     def mark_failed(self, error="", retry_after=None, **counters):
         """Fail the run; `counters` as for mark_completed, for a run that got part way."""
-        self._finish(self.Status.FAILED, error_message=error, retry_after=retry_after, **counters)
+        return self._finish(self.Status.FAILED, error_message=error, retry_after=retry_after, **counters)
 
     @property
     def stopped_early(self):
@@ -1012,10 +1052,10 @@ class FetchRun(models.Model):
         return self.error_message.removeprefix(self.STOPPED_PREFIX) or None
 
     def mark_cancelled(self):
-        self._finish(self.Status.CANCELLED)
+        return self._finish(self.Status.CANCELLED)
 
     def mark_interrupted(self, error=""):
-        self._finish(self.Status.INTERRUPTED, error_message=error)
+        return self._finish(self.Status.INTERRUPTED, error_message=error)
 
     def resume_generation(self):
         """How many retries deep this run's lineage is: 0 for an original

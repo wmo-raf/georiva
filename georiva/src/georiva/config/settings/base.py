@@ -591,10 +591,16 @@ CELERY_TASK_REJECT_ON_WORKER_LOST = True
 CELERY_WORKER_PREFETCH_MULTIPLIER = 1
 
 # A fetch run stuck in RUNNING longer than this is declared dead by the
-# crash-recovery sweep (sources.acquisition_recovery). Must comfortably exceed
+# crash-recovery sweep (sources.acquisition_recovery), however its heartbeat
+# reads: the backstop for a loop that hangs in a live worker. Must comfortably exceed
 # the longest legitimate fetch run — a false "dead" verdict enqueues a
 # duplicate run racing the live one.
 GEORIVA_FETCH_RUN_STALE_AFTER_HOURS = env.int("GEORIVA_FETCH_RUN_STALE_AFTER_HOURS", 6)
+# The worker running a fetch run re-stamps its heartbeat this often; a running
+# run whose heartbeat has been quiet this long is dead — its worker is gone — and
+# the sweep interrupts it then, not after the age limit above (ADR 0031 §9).
+GEORIVA_FETCH_RUN_HEARTBEAT_SECONDS = env.int("GEORIVA_FETCH_RUN_HEARTBEAT_SECONDS", 60)
+GEORIVA_FETCH_RUN_DEAD_AFTER_SECONDS = env.int("GEORIVA_FETCH_RUN_DEAD_AFTER_SECONDS", 300)
 
 # A fetch run stops after this many consecutive transient failures (timeouts,
 # dropped connections, 5xx): the source is down, and every remaining file would

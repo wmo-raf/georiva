@@ -220,6 +220,53 @@ class SweepStaleFetchRunsTests(TestCase):
         self.assertIn("interrupted", zombie.error)
         self.assertEqual(fresh.state, "started")
 
+    # ── a run is dead when its heartbeat stops (ADR 0031 §9) ────────────────
+
+    def _beat(self, run, *, minutes_ago):
+        FetchRun.objects.filter(pk=run.pk).update(heartbeat_at=timezone.now() - timedelta(minutes=minutes_ago))
+
+    def test_a_run_whose_heartbeat_stopped_is_interrupted_long_before_the_age_limit(self, _executor):
+        run = _make_run(self.feed, hours_ago=1)
+        self._beat(run, minutes_ago=10)
+
+        result = sweep_stale_fetch_runs()
+
+        run.refresh_from_db()
+        self.assertEqual(result["swept"], 1)
+        self.assertEqual(run.status, FetchRun.Status.INTERRUPTED)
+        self.assertIn("heartbeat", run.error_message)
+        self.assertIsNotNone(run.retry_due_at)
+
+    def test_a_run_still_beating_is_left_running(self, _executor):
+        run = _make_run(self.feed, hours_ago=1)
+        self._beat(run, minutes_ago=1)
+
+        result = sweep_stale_fetch_runs()
+
+        run.refresh_from_db()
+        self.assertEqual(result["swept"], 0)
+        self.assertEqual(run.status, FetchRun.Status.RUNNING)
+
+    def test_a_run_still_beating_past_the_age_limit_is_interrupted(self, _executor):
+        # Alive but wedged: the thread beats while the loop hangs. Age is the backstop.
+        run = _make_run(self.feed, hours_ago=7)
+        self._beat(run, minutes_ago=1)
+
+        result = sweep_stale_fetch_runs()
+
+        run.refresh_from_db()
+        self.assertEqual(result["swept"], 1)
+        self.assertEqual(run.status, FetchRun.Status.INTERRUPTED)
+
+    def test_the_heartbeat_dead_window_is_a_setting(self, _executor):
+        run = _make_run(self.feed, hours_ago=1)
+        self._beat(run, minutes_ago=10)
+
+        with self.settings(GEORIVA_FETCH_RUN_DEAD_AFTER_SECONDS=20 * 60):
+            result = sweep_stale_fetch_runs()
+
+        self.assertEqual(result["swept"], 0)
+
     def test_hard_sweep_with_zero_threshold(self, _executor):
         run = _make_run(self.feed, hours_ago=0.1)
 
