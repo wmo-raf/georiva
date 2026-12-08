@@ -148,7 +148,7 @@ class DeletionTests(DataFeedDeleteBase):
     def test_post_deletes_feed_and_cascades_to_catalog_tree(self):
         response = self.client.post(self._url())
 
-        self.assertRedirects(response, reverse("data_feed_list"))
+        self.assertRedirects(response, reverse("feed_list"))
         self.assertFalse(DataFeed.objects.filter(pk=self.feed.pk).exists())
         self.assertFalse(Catalog.objects.filter(pk=self.catalog.pk).exists())
         self.assertEqual(Collection.objects.count(), 0)

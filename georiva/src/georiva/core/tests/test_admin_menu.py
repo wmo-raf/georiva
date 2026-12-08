@@ -44,8 +44,7 @@ class DataMenuTests(TestCase):
             [
                 "Add Data",
                 "Catalogs",
-                "Pull feeds",
-                "Push feeds",
+                "Feeds",
                 "Download access",
             ],
         )
@@ -77,13 +76,22 @@ class DataMenuTests(TestCase):
         labels = self._data_labels(self._request(user))
         self.assertNotIn("Catalogs", labels)
         # Every member opens Download access, read-only unless an org admin (ADR 0057 §9).
-        self.assertEqual(labels, ["Add Data", "Pull feeds", "Push feeds", "Download access"])
+        self.assertEqual(labels, ["Add Data", "Feeds", "Download access"])
 
     def test_no_data_surface_is_a_top_level_item(self):
         from wagtail.admin.menu import admin_menu
 
         labels = [str(i.label) for i in admin_menu.menu_items_for_request(self._request())]
-        for old in ("Catalogs", "Pull feeds", "Push feeds", "Derived Products", "Data access", "Download access"):
+        surfaces = (
+            "Catalogs",
+            "Feeds",
+            "Pull feeds",
+            "Push feeds",
+            "Derived Products",
+            "Data access",
+            "Download access",
+        )
+        for old in surfaces:
             self.assertNotIn(old, labels)
 
 

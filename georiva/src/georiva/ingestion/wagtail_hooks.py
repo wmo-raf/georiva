@@ -72,7 +72,7 @@ def register_ingestion_dashboard_urls():
     ]
 
 
-# "Push feeds" is reached via the "Data" menu group registered in
+# Push feeds are listed with every other feed on Feeds, in the "Data" menu group registered in
 # core/wagtail_hooks.py, not a top-level menu item.
 
 
@@ -84,8 +84,6 @@ def register_push_feed_urls():
         georiva_push_download,
         push_feed_delete,
         push_feed_edit,
-        push_feed_list,
-        push_feed_list_results,
         push_sender_add,
         push_sender_revoke,
         push_sender_rotate,
@@ -100,12 +98,9 @@ def register_push_feed_urls():
     )
 
     return [
-        path("push-feeds/", push_feed_list, name="push_feed_list"),
         path("push-feeds/convert-range/", convert_range_view, name="push_feed_convert_range"),
         path("push-feeds/georiva_push.py", georiva_push_download, name="georiva_push_download"),
         path("push-feeds/<int:pk>/edit/", push_feed_edit, name="push_feed_edit"),
-        # Results-only fragment the search box swaps in via AJAX.
-        path("push-feeds/results/", push_feed_list_results, name="push_feed_list_results"),
         path("push-feeds/<int:pk>/delete/", push_feed_delete, name="push_feed_delete"),
         path("push-feeds/<int:pk>/", push_feed_page, name="push_feed_page"),
         path("push-feeds/<int:pk>/upload/", push_feed_upload, name="push_feed_upload"),

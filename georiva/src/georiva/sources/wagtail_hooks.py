@@ -17,8 +17,6 @@ from .views import (
     data_feed_fetch_run_recover,
     data_feed_fetch_runs,
     data_feed_ingestions,
-    data_feed_list,
-    data_feed_list_results,
     definition_collection_add,
     definition_collection_edit,
     definition_collection_remove_confirm,
@@ -53,9 +51,6 @@ from .viewsets import (
 @hooks.register("register_admin_urls")
 def urlconf_georivasources():
     return [
-        path("data-feeds/", data_feed_list, name="data_feed_list"),
-        # Results-only fragment the search box swaps in via AJAX.
-        path("data-feeds/results/", data_feed_list_results, name="data_feed_list_results"),
         path("data-feeds/derived-products/<int:product_pk>/runs/", derived_product_runs, name="derived_product_runs"),
         path(
             "data-feeds/derived-products/<int:product_pk>/history/",
@@ -150,7 +145,7 @@ def urlconf_georivasources():
     ]
 
 
-# "Pull feeds" is reached via the "Data" menu group registered in
+# Pull feeds are listed with every other feed on Feeds, in the "Data" menu group registered in
 # core/wagtail_hooks.py, not a top-level menu item. Derived products have no
 # menu surface at all — each feed's dashboard is their single home, with
 # per-product Runs links drilling into run history.

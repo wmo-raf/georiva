@@ -33,6 +33,7 @@ from .views import (
 )
 from .views.catalog_settings import catalog_settings
 from .views.collection_settings import collection_settings
+from .views.feeds import feed_list, feed_list_results, pull_feeds_redirect, push_feeds_redirect
 from .views.item_deletion import collection_items_delete
 from .views.source_unit import correct_source_unit
 from .views.style_templates import StyleTemplateViewSet
@@ -46,6 +47,13 @@ from .views.viewsets import AssetViewSet, BoundaryChooserViewSet, ItemViewSet, a
 def urlconf_georivacore():
     return [
         path("data/add/", add_data_select, name="add_data"),
+        # One listing of every feed, pull, push and harvest (#939).
+        path("feeds/", feed_list, name="feed_list"),
+        # Results-only fragment the search box swaps in via AJAX.
+        path("feeds/results/", feed_list_results, name="feed_list_results"),
+        # The two listings it replaced, sent to it with their kind filtered.
+        path("data-feeds/", pull_feeds_redirect),
+        path("push-feeds/", push_feeds_redirect),
         path("collection/<int:collection_pk>/items/", collection_items_list, name="collection_items_list"),
         path("collection/<int:collection_pk>/items/delete/", collection_items_delete, name="collection_items_delete"),
         path("collection/<int:collection_pk>/history/", collection_history, name="collection_history"),
@@ -85,9 +93,10 @@ def urlconf_georivacore():
 
 
 # The "Data" menu group holds every data surface: creation (Add Data) first,
-# then Catalogs, then the acquisition surfaces, then Download access — who may
-# take the files. Catalogs is the Catalog viewset's own menu item, so who sees
-# it is still decided by the viewset's permission policy. Download access is
+# then Catalogs, then Feeds — pull, push and harvest in one listing (#939) —
+# then Download access — who may take the files. Catalogs is the Catalog
+# viewset's own menu item, so who sees it is still decided by the viewset's
+# permission policy. Download access is
 # shown to every member, who see it read-only unless an org admin (ADR 0057 §9).
 # Derived products are reached from each pull feed's dashboard, not from a menu
 # item.
@@ -99,8 +108,7 @@ def register_data_menu():
             items=[
                 MenuItem(_("Add Data"), reverse_lazy("add_data"), icon_name="plus", order=10),
                 catalog_viewset.get_menu_item(order=20),
-                MenuItem(_("Pull feeds"), reverse_lazy("data_feed_list"), icon_name="file-import", order=30),
-                MenuItem(_("Push feeds"), reverse_lazy("push_feed_list"), icon_name="upload", order=40),
+                MenuItem(_("Feeds"), reverse_lazy("feed_list"), icon_name="file-import", order=30),
                 MenuItem(_("Download access"), reverse_lazy("data_access"), icon_name="lock", order=50),
             ]
         ),

@@ -379,7 +379,8 @@ The Derived Product Definition's `event` trigger mode keeps its value; it means 
 
 **Feed**:
 A catalog's single route in: a **pull feed** or a **push feed**, never both, and at most one (ADR 0034). Nothing
-reaches a catalog except through its feed.
+reaches a catalog except through its feed. The admin lists every feed on one **Feeds** page, each tagged Pull, Push
+or Harvest; the kind is chosen only when a feed is added, on the Add Data chooser (#939).
 _Avoid_: source, channel, route (for the record)
 
 **DataFeed** (pull feed):

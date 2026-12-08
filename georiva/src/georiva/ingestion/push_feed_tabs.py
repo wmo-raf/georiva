@@ -39,7 +39,7 @@ def tab_context(feed, tab):
     return {
         "breadcrumbs_items": [
             {"url": reverse_lazy("wagtailadmin_home"), "label": _("Home")},
-            {"url": reverse("push_feed_list"), "label": _("Push feeds")},
+            {"url": reverse("feed_list"), "label": _("Feeds")},
             {"url": None, "label": feed.name},
         ],
         "header_title": f"{feed.name} — {TABS[tab][1]}",

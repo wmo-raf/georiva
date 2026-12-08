@@ -14,7 +14,7 @@ from georiva.organisations.testing import dial_org, join_org, make_organisation,
 
 User = get_user_model()
 
-FEED_LIST_URL = "/admin/push-feeds/"
+FEED_LIST_URL = "/admin/feeds/"
 
 STEP1_URL = "/admin/push-feeds/wizard/step1/"
 STEP2_URL = "/admin/push-feeds/wizard/step2/"

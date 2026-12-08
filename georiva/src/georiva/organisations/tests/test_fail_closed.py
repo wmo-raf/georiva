@@ -208,7 +208,7 @@ class CrossOrgAdminTests(TestCase):
         self.assertNotContains(response, "Uganda Forecast")
 
     def test_data_feed_listing_shows_only_this_organisations_feeds(self):
-        response = self.client.get(reverse("data_feed_list"))
+        response = self.client.get(reverse("feed_list"))
         self.assertEqual(response.status_code, 200)
         self.assertNotContains(response, "Uganda Forecast")
 

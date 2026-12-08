@@ -97,10 +97,10 @@ class HarvestFeedDashboardTests(HarvestRunPagesMixin, TestCase):
 
         self.assertContains(response, "No runs yet.")
 
-    def test_the_pull_feed_listing_lists_it(self):
+    def test_the_feeds_listing_lists_it(self):
         self.harvest_one_indexed_one_rejected()
 
-        response = self.get("data_feed_list")
+        response = self.get("feed_list")
 
         self.assertContains(response, "CHIRPS upstream")
         self.assertNotContains(response, "Ingestions")

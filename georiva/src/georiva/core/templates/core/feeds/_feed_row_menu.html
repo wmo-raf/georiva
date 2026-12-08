@@ -1,0 +1,24 @@
+{% load i18n wagtailadmin_tags %}
+
+{% comment %}
+Overflow menu for one row of the Feeds listing. Everything here navigates or
+opens a confirmation page; nothing changes on click. Each kind shows its own
+pages: a pull or harvest feed its ingestions and product chain.
+
+Wagtail's {% dropdown %} is Stimulus-backed, so it re-attaches when the search
+box swaps this fragment in, and brings its own focus and Escape handling.
+{% endcomment %}
+{% dropdown toggle_icon="dots-horizontal" toggle_aria_label=_("More feed options") %}
+    {% if row.edit_url %}
+        <a href="{{ row.edit_url }}">{% icon name="edit" %}{% trans "Edit details" %}</a>
+    {% endif %}
+    {% if row.extras.ingestions_url %}
+        <a href="{{ row.extras.ingestions_url }}">{% icon name="download" %}{% trans "Ingestions" %}</a>
+    {% endif %}
+    {% if row.extras.chain_url %}
+        <a href="{{ row.extras.chain_url }}">{% icon name="link" %}{% trans "Product chain" %}</a>
+    {% endif %}
+    {% if row.delete_url %}
+        <a href="{{ row.delete_url }}">{% icon name="bin" %}{% trans "Delete" %}</a>
+    {% endif %}
+{% enddropdown %}

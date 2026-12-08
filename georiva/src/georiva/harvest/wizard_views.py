@@ -108,7 +108,7 @@ def _chrome(step, *, store=False):
     return {
         "breadcrumbs_items": [
             {"url": reverse("wagtailadmin_home"), "label": _("Home")},
-            {"url": reverse("data_feed_list"), "label": _("Pull feeds")},
+            {"url": reverse("feed_list"), "label": _("Feeds")},
             {"url": None, "label": _("Show data from an online catalog — %s") % label},
         ],
         "header_title": _("Show data from an online catalog — %s") % label,
@@ -1672,7 +1672,7 @@ def _recheck_chrome(feed) -> dict:
     return {
         "breadcrumbs_items": [
             {"url": reverse("wagtailadmin_home"), "label": _("Home")},
-            {"url": reverse("data_feed_list"), "label": _("Pull feeds")},
+            {"url": reverse("feed_list"), "label": _("Feeds")},
             {"url": reverse("data_feed_detail", kwargs={"pk": feed.pk}), "label": feed.name},
             {"url": None, "label": _("Check the catalog again")},
         ],
