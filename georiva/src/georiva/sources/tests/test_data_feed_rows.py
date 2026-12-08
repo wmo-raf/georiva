@@ -8,6 +8,7 @@ rather than CSS classes or DOM shape, which we expect to restyle.
 """
 
 from datetime import timedelta
+from html import unescape
 
 from django.contrib.auth import get_user_model
 from django.db import connection
@@ -31,7 +32,7 @@ def _ago(**kwargs):
 
 def _seen(response):
     """The page's text as a reader sees it: no tags, each run of whitespace one space."""
-    return " ".join(strip_tags(response.content.decode()).split())
+    return " ".join(unescape(strip_tags(response.content.decode())).split())
 
 
 def _make_feed(name="CHIRPS Daily", **kwargs):
@@ -102,7 +103,7 @@ class IdentityLineTests(RowRenderBase):
             DataFeedCollectionLink.objects.create(data_feed=feed, collection=col, definition_key=col.slug)
 
         response = self.client.get(self.url)
-        self.assertContains(response, "chirps-daily")  # catalog slug or name
+        self.assertContains(response, "Open in Catalogs")  # the catalog, from the row's menu
         self.assertIn("2 collections", _seen(response))
 
 
@@ -316,8 +317,8 @@ class EmptyStateTests(RowRenderBase):
 
 
 class TotalsCompletenessTests(RowRenderBase):
-    def test_totals_include_files_fetched(self):
-        """Spec asks for runs/files/bytes; files was silently dropped."""
+    def test_totals_include_the_size_brought_in(self):
+        """The row says runs and size; the files count is on the feed's own pages."""
         _make_feed(
             last_run_status="success",
             last_run_at=_ago(minutes=5),
@@ -326,7 +327,7 @@ class TotalsCompletenessTests(RowRenderBase):
             total_bytes_transferred=1_200_000_000,
         )
         response = self.client.get(self.url)
-        self.assertContains(response, "18,204")
+        self.assertIn("342 runs · 1.1 GB", _seen(response))
 
 
 class HumanizeMinutesTests(TestCase):

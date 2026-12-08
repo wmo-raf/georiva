@@ -37,7 +37,6 @@ from georiva.sources.health import Health
 from georiva.sources.models import DataFeed
 from georiva.sources.views import _humanize_minutes
 
-from .badges import OUTLINE, PLAIN, Badge
 from .catalog_tree import index_url
 
 PULL = "pull"
@@ -103,25 +102,9 @@ class FeedRow:
         return self.health is Health.INACTIVE
 
     @property
-    def badges(self):
-        """What the feed is, beside its name: its catalog, leading to its row in the
-        Catalogs tree, then the facts its kind adds."""
-        badges = []
-        if self.catalog is not None:
-            badges.append(
-                Badge(self.catalog.slug, PLAIN, code=True, url=index_url(self.catalog), title=_("Open in Catalogs"))
-            )
-        if self.kind == PUSH:
-            badges.append(Badge(_("Forecast") if self.feed.is_forecast else _("Observation"), OUTLINE))
-            # A filename pattern reads as code; "From file content" reads as words.
-            is_pattern = self.feed.valid_time_format != PushFeed.ValidTimeFormat.CONTENT
-            badges.append(
-                Badge(self.feed.get_valid_time_format_display(), PLAIN, code=is_pattern, title=_("Valid time format"))
-            )
-        badges.append(Badge(self.cadence_label, PLAIN))
-        if self.extras.get("source_label"):
-            badges.append(Badge(self.extras["source_label"], PLAIN))
-        return badges
+    def catalog_url(self):
+        """The feed's catalog, opened at its row in the Catalogs tree."""
+        return index_url(self.catalog) if self.catalog is not None else None
 
     @property
     def health_key(self):
@@ -162,7 +145,6 @@ def _pull_rows(request, now):
     for feed in feeds:
         health = Health.from_rank(feed.health_rank)
         feed_class = feed.get_real_instance_class() or DataFeed
-        source_label = str(feed_class._meta.verbose_name)
         rows.append(
             FeedRow(
                 kind=HARVEST if issubclass(feed_class, HarvestFeed) else PULL,
@@ -182,8 +164,6 @@ def _pull_rows(request, now):
                         else None
                     ),
                     "chain_url": reverse("derived_product_chain", kwargs={"feed_pk": feed.pk}),
-                    # Operators often name a feed after its plugin; then the label only repeats the name.
-                    "source_label": "" if source_label.casefold() == feed.name.casefold() else source_label,
                     # last_run_message survives a later success: shown only while it is current.
                     "failure_reason": (
                         feed.last_run_message
@@ -213,7 +193,8 @@ def _push_rows(request, now):
                     _("expected every %(interval)s")
                     % {"interval": _humanize_minutes(int(interval.total_seconds() // 60))}
                     if interval
-                    else _("no schedule")
+                    # No schedule: nothing to say on the card.
+                    else ""
                 ),
                 last_activity_at=feed.last_delivery_at(),
                 extras={

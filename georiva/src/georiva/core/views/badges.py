@@ -20,7 +20,3 @@ class Badge:
     code: bool = False
     #: A Wagtail icon drawn before the text.
     icon: str | None = None
-    #: Where the badge leads; None when it is plain text.
-    url: str | None = None
-    #: What the badge says on hover.
-    title: str = ""

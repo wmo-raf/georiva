@@ -237,15 +237,16 @@ class RowLayoutTests(FeedsListingBase):
 
 
 class CardLookTests(FeedsListingBase):
-    """A card reads in the Catalogs tree's look: a kind icon, badges, and a data line."""
+    """A card reads as one row, like a Catalog in the tree: a kind icon, health, and a
+    muted data line; a body only when something is wrong."""
 
     def card(self, name, **params):
         soup = BeautifulSoup(self.client.get(self.url, params).content, "html.parser")
         link = soup.find("a", class_="gfeed-row__link", string=name)
         return link.find_parent("li", class_="gfeed-row")
 
-    def badges(self, card):
-        return [badge.get_text(" ", strip=True) for badge in card.find_all(class_="gr-badge")]
+    def data(self, card):
+        return " ".join(card.find(class_="gfeed-row__data").get_text(" ", strip=True).split())
 
     def test_each_kind_has_its_own_icon(self):
         _pull("CHIRPS Daily", "chirps")
@@ -267,21 +268,24 @@ class CardLookTests(FeedsListingBase):
         chip = soup.find("a", class_="gfeed-filter--pull")
         self.assertIn("#icon-download", str(chip))
 
-    def test_the_catalog_badge_leads_to_its_row_in_the_catalogs_tree(self):
+    def test_the_menu_leads_to_the_catalog_in_the_catalogs_tree(self):
         feed = _pull("CHIRPS Daily", "chirps")
-        badge = self.card("CHIRPS Daily").find("a", class_="gr-badge")
-        self.assertEqual(badge.get_text(strip=True), "chirps")
-        self.assertEqual(badge["href"], index_url(feed.catalog))
+        link = next(a for a in self.card("CHIRPS Daily").find_all("a") if "Open in Catalogs" in a.get_text())
+        self.assertEqual(link["href"], index_url(feed.catalog))
 
-    def test_a_push_feed_says_what_it_receives(self):
+    def test_the_catalog_slug_is_not_on_the_card(self):
+        _pull("CHIRPS Daily", "chirps-daily-catalog")
+        self.assertNotIn("chirps-daily-catalog", self.card("CHIRPS Daily").get_text())
+
+    def test_a_push_feed_says_its_cadence_and_deliveries(self):
+        feed = _push("WRF surface", "wrf", accepted_at=_ago(hours=1))
+        feed.expected_interval = timedelta(hours=6)
+        feed.save()
+        self.assertEqual(self.data(self.card("WRF surface")), "expected every 6 hours · 1 file")
+
+    def test_a_push_feed_with_no_schedule_says_no_cadence(self):
         _push("WRF surface", "wrf")
-        self.assertEqual(self.badges(self.card("WRF surface"))[:3], ["wrf", "Observation", "YYYYMMDD"])
-
-    def test_a_time_read_from_the_file_is_said_in_words(self):
-        feed = _push("WRF surface", "wrf")
-        PushFeed.objects.filter(pk=feed.pk).update(valid_time_format=PushFeed.ValidTimeFormat.CONTENT)
-        badge = self.card("WRF surface").find(string="From file content").parent
-        self.assertNotEqual(badge.name, "code")
+        self.assertEqual(self.data(self.card("WRF surface")), "Nothing delivered yet")
 
     def test_an_inactive_feed_is_set_aside_not_a_state(self):
         _pull("CHIRPS Daily", "chirps", is_active=False)
@@ -297,17 +301,25 @@ class CardLookTests(FeedsListingBase):
         self.assertEqual(self.names(health="inactive"), ["Archive"])
 
     def test_the_data_line_counts_what_was_brought_in(self):
-        _pull("CHIRPS Daily", "chirps", total_runs=1204, total_files_fetched=18330)
-        data = self.card("CHIRPS Daily").find(class_="gfeed-row__data")
-        self.assertEqual([b.get_text() for b in data.find_all("b")], ["0", "1,204", "18,330"])
+        _pull(
+            "CHIRPS Daily",
+            "chirps",
+            interval_minutes=360,
+            total_runs=1204,
+            total_files_fetched=18330,
+            total_bytes_transferred=2048,
+        )
+        self.assertEqual(self.data(self.card("CHIRPS Daily")), "every 6 hours · 0 collections · 1,204 runs · 2.0 KB")
 
     def test_a_feed_with_nothing_yet_says_so(self):
         _pull("CHIRPS Daily", "chirps")
         _push("WRF surface", "wrf")
-        self.assertIn("never run", self.card("CHIRPS Daily").find(class_="gfeed-row__data").get_text())
-        self.assertEqual(
-            self.card("WRF surface").find(class_="gfeed-row__data").get_text(strip=True), "Nothing delivered yet"
-        )
+        self.assertIn("never run", self.data(self.card("CHIRPS Daily")))
+        self.assertEqual(self.data(self.card("WRF surface")), "Nothing delivered yet")
+
+    def test_a_healthy_feed_has_no_body(self):
+        _pull("CHIRPS Daily", "chirps", last_run_status="success", last_run_at=_ago(minutes=5))
+        self.assertIsNone(self.card("CHIRPS Daily").find(class_="gfeed-row__body"))
 
     def test_a_failure_reason_is_shown_whole(self):
         reason = "HTTPError 503 fetching gfs.t06z.pgrb2.0p25.f012 — upstream unavailable after 3 attempts, giving up"

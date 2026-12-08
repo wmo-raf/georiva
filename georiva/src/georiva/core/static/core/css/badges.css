@@ -34,17 +34,6 @@
 .gr-badge--plain { padding-inline: 0; }
 /* A slug keeps Wagtail's own <code> look, with room around the text. */
 code.gr-badge { padding: 0.1rem 0.4rem; }
-/* A slug that leads somewhere: read as code, with the box a link shows on hover. */
-a.gr-badge--code {
-    padding: 0.1rem 0.4rem;
-    border-color: var(--w-color-border-furniture);
-    border-radius: 0.1875rem;
-    background: color-mix(in srgb, var(--w-color-text-meta) 10%, transparent);
-    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    color: var(--w-color-text-label);
-    text-decoration: none;
-}
-a.gr-badge--link:hover { border-color: var(--w-color-text-link-default); color: var(--w-color-text-link-default); }
 /* Set aside: switched off. */
 .gr-badge--dashed { border: 1px dashed var(--w-color-border-field-default); }
 /* A Collection's visibility: a tint and an icon that say who it is served to. */

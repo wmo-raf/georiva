@@ -84,9 +84,10 @@
 .gfeed-filter--push .gfeed-filter__icon { color: var(--gfeed-kind-push); }
 .gfeed-filter--harvest .gfeed-filter__icon { color: var(--gfeed-kind-harvest); }
 
-/* Each feed is a card, as each Catalog is in the tree: a header band with its
-   kind, name, health and actions, then a body with what it is and what it has
-   brought in. Bottom margin separates the last card from Wagtail's pagination. */
+/* Each feed is one row, as each Catalog is in the tree: kind, name and health
+   on the left, its cadence and what it has brought in on the right, then its
+   actions. A body below only when something is wrong. Bottom margin separates
+   the last card from Wagtail's pagination. */
 .gfeed-rows {
     list-style: none;
     margin: 1rem 0 2rem;
@@ -110,10 +111,14 @@
     gap: 0.5rem 0.6rem;
     min-height: 2.75rem;
     padding: 0.35rem 0.75rem;
-    border-bottom: 1px solid var(--w-color-border-furniture);
-    border-start-start-radius: calc(0.5rem - 1px);
-    border-start-end-radius: calc(0.5rem - 1px);
+    border-radius: calc(0.5rem - 1px);
     background: var(--w-color-surface-header);
+}
+/* With a body below, the row is its header. */
+.gfeed-row__head:not(:last-child) {
+    border-bottom: 1px solid var(--w-color-border-furniture);
+    border-end-start-radius: 0;
+    border-end-end-radius: 0;
 }
 
 /* The whole card is a link (see .gfeed-row__link); say so on hover. */
@@ -187,23 +192,12 @@
     display: flex;
     align-items: center;
     gap: 0.35rem;
-    margin-inline-start: auto;
     position: relative;
     z-index: 2;
 }
 
-/* The same inset as the header. */
-.gfeed-row__body {
-    display: flex;
-    flex-direction: column;
-    gap: 0.65rem;
-    padding: 0.6rem 0.75rem 0.7rem;
-    font-size: 0.85rem;
-    color: var(--w-color-text-meta);
-}
-
-/* The catalog badge leads to the Catalogs tree: above the stretched link. */
-.gfeed-row__badges a { position: relative; z-index: 2; }
+/* What is wrong, under the row, at the same inset. */
+.gfeed-row__body { padding: 0.6rem 0.75rem 0.7rem; }
 
 /* Why the last run failed, whole, and above the stretched link so it stays
    selectable: it is the thing an operator copies into a ticket. */
@@ -224,11 +218,20 @@
     font-family: inherit;
 }
 
-/* What the feed has brought in, the way a Collection row in the tree says what it holds. */
+/* Its cadence and what it has brought in, the way a Collection row in the tree
+   says what it holds: muted, at the row's end, pushing the actions over. */
 .gfeed-row__data {
-    margin: 0;
+    margin-inline-start: auto;
+    color: var(--w-color-text-meta);
     font-size: 0.8125rem;
     font-variant-numeric: tabular-nums;
+    white-space: nowrap;
 }
 .gfeed-row__data b { color: var(--w-color-text-label); font-weight: 600; }
 .gfeed-row__data--empty { font-style: italic; }
+
+/* Narrow screens keep the name, health and actions, as the tree drops its data line. */
+@media (max-width: 50em) {
+    .gfeed-row__data { display: none; }
+    .gfeed-row__actions { margin-inline-start: auto; }
+}
