@@ -1,0 +1,37 @@
+{% extends "georivaharvest/settings_add_base.html" %}
+{% load i18n wagtailadmin_tags %}
+{% comment %}
+    "Add from the catalog" while its survey runs off the request, and when it came to
+    nothing. Waiting, the page looks again every few seconds on its own; it never starts
+    a second survey. Trying again opens a new check.
+{% endcomment %}
+
+{% block extra_css %}
+    {{ block.super }}
+    {% if not wait.error %}
+        {# Waiting: look again in a moment, with no script and no static file to load first. #}
+        <meta http-equiv="refresh" content="2">
+    {% endif %}
+{% endblock %}
+
+{% block add_body %}
+    {% if wait.error %}
+        <div class="hwiz-panel">
+            <div class="hwiz-panel__header">{% trans "GeoRiva could not finish checking the catalog" %}</div>
+            <div class="hwiz-panel__body">
+                <p>{% trans "Nothing on this feed was changed." %}</p>
+            </div>
+        </div>
+        <p class="gr-settings-actions">
+            <a href="{{ again }}" class="button bicolor button--icon">{% icon name="rotate" wrapped=1 %}{% trans "Try again" %}</a>
+            <a href="{% url 'harvest_settings_variables' harvest.pk %}" class="button button-secondary">{% trans "Cancel" %}</a>
+        </p>
+    {% else %}
+        {% blocktrans asvar heading with name=harvest.name %}GeoRiva is reading the catalog to see what more it offers “{{ name }}”{% endblocktrans %}
+        {% include "georivaharvest/includes/survey_wait.html" with panel="hwiz-panel" heading=heading wait=wait %}
+        <p class="gr-settings-actions">
+            <a href="{{ again }}?check={{ check }}" class="button button-secondary">{% trans "Check again now" %}</a>
+            <a href="{% url 'harvest_settings_variables' harvest.pk %}" class="button button-secondary">{% trans "Cancel" %}</a>
+        </p>
+    {% endif %}
+{% endblock %}

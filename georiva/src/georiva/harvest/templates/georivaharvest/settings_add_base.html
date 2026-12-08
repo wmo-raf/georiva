@@ -1,0 +1,17 @@
+{% extends "core/feeds/settings/base.html" %}
+{% load i18n static %}
+{% comment %}
+    "Add from the catalog" on a Harvest feed's Images and files (or Maps and places) step
+    (ADR 0061 §6): the wizard's own picker, over a fresh survey of the feed's Upstream,
+    inside the feed's page. A page of it puts its body in `add_body`.
+{% endcomment %}
+
+{% block extra_css %}
+    {{ block.super }}
+    <link rel="stylesheet" href="{% static 'georivaharvest/picker.css' %}">
+    <link rel="stylesheet" href="{% static 'georivaharvest/survey_wait.css' %}">
+{% endblock %}
+
+{% block settings_body %}
+    {% block add_body %}{% endblock %}
+{% endblock %}

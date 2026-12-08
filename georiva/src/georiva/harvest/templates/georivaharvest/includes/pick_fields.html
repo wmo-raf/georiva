@@ -1,0 +1,151 @@
+{% load i18n %}
+{% comment %}
+    The fields picker of an Upstream store (ADR 0044 §8, §11, §12), a whole form: confirm
+    each place its data lives, pick which of its fields to show, and say how each appears.
+    A field is read as it is ticked — one map, to colour it by — and its card comes back
+    from `read_url`; without a script, the form's submit reads what was ticked and shows
+    the cards. A store with hundreds of fields is a searchable list of cards, not one long form.
+
+    The wizard's step 4 and "Add from the catalog" on a feed (ADR 0061 §6) both use it,
+    with `wizard_views.store_step_context`, `read_url`, and `actions` (the buttons, built
+    with `{% fragment %}`). A place marked `pinned` is one the feed reads from already.
+    The page links `georivaharvest/picker.css`, `georivaharvest/pick_fields.css` and
+    `georivaharvest/pick_fields.js`.
+{% endcomment %}
+<form method="post" action="" id="hwiz-fields" data-read-url="{{ read_url }}"
+      data-reading-label="{% trans 'Reading maps…' %}" data-reading-one="{% trans 'Reading one map…' %}"
+      data-failed="{% trans 'It could not be read just now: untick it and tick it again to try again.' %}">
+    {% csrf_token %}
+    {# Its maps can be read only from the places allowed: those come first. #}
+    <div class="hwiz-panel">
+        <div class="hwiz-panel__header">{% trans "Where the data is read from" %}</div>
+        <div class="hwiz-panel__body">
+            {% if own.proposed %}
+                <label class="hwiz-check" for="allow_store">
+                    <input type="checkbox" name="allow_store" id="allow_store" {% if own.allowed %}checked{% endif %}>
+                    <span>
+                        {% blocktrans with host=own.host %}This collection is kept at <strong>{{ host }}</strong>, and it can be read without an account. Allow this feed to read from there?{% endblocktrans %}
+                    </span>
+                </label>
+            {% endif %}
+            {% for place in places %}
+                {% if place.pinned %}
+                    <p class="hwiz-check">
+                        {% blocktrans with name=place.name cloud=place.cloud %}This feed already reads maps made from the provider's files at <strong>{{ name }}</strong>, on {{ cloud }}.{% endblocktrans %}
+                    </p>
+                {% elif place.usable %}
+                    <label class="hwiz-check" for="allow_{{ place.index }}">
+                        <input type="checkbox" name="allow_{{ place.index }}" id="allow_{{ place.index }}"
+                               {% if place.allowed %}checked{% endif %}>
+                        <span>
+                            {% blocktrans with name=place.name cloud=place.cloud %}It says its maps are made from the provider's files at <strong>{{ name }}</strong>, on {{ cloud }}. Allow this feed to read from there?{% endblocktrans %}
+                        </span>
+                    </label>
+                {% else %}
+                    <p class="hwiz-warning">
+                        {% blocktrans with name=place.name cloud=place.cloud %}It says some of its maps are made from the provider's files at <strong>{{ name }}</strong>, on {{ cloud }}, which GeoRiva could not find. Maps kept there cannot be shown.{% endblocktrans %}
+                    </p>
+                {% endif %}
+            {% endfor %}
+            <p class="hwiz-note">
+                {% trans "GeoRiva will read this feed's data from the places you allow and from nowhere else, whatever the provider's store says. You need not allow every place: GeoRiva reads one map of each kind you chose and tells you if it needed a place you left out." %}
+            </p>
+        </div>
+    </div>
+
+    <div class="hwiz-panel">
+        <div class="hwiz-panel__header">{% trans "What to show" %}</div>
+        <div class="hwiz-panel__body">
+            <p class="hwiz-note">
+                {% trans "Each kind of map you tick becomes something people can pick on your maps. GeoRiva reads one map of each you tick to work out how to colour it, and shows how it will appear below." %}
+            </p>
+            <input type="search" id="hwiz-search" class="w-field__input hwiz-search"
+                   placeholder="{% trans 'Search by name' %}" aria-label="{% trans 'Search by name' %}">
+            <div class="hwiz-scroll" id="hwiz-picker">
+                {% for row in rows %}
+                    <label class="gr-map-card" for="use_{{ row.index }}" data-pick="{{ row.index }}"
+                           data-search="{{ row.label|lower }} {{ row.path|lower }}">
+                        <input type="checkbox" name="use_{{ row.index }}" id="use_{{ row.index }}"
+                               class="gr-map-card__box" {% if row.use %}checked{% endif %}>
+                        <span class="gr-map-card__body">
+                            <span class="gr-map-card__head">
+                                <span class="gr-map-card__title">{{ row.label }}</span>
+                                {% include "georivaharvest/includes/map_badges.html" %}
+                            </span>
+                            {% if row.label != row.path %}<span class="gr-map-card__id">{{ row.path }}</span>{% endif %}
+                            {% if row.description %}<span class="gr-map-card__about">{{ row.description }}</span>{% endif %}
+                            <span class="gr-map-card__status" data-status role="status" hidden></span>
+                        </span>
+                    </label>
+                    {# An extra axis: each value ticked is a map of its own (#830). #}
+                    {% if row.choices %}
+                        <div class="gr-map-card__choices" data-values="{{ row.index }}" {% if not row.use %}hidden{% endif %}>
+                            {% for axis in row.choices %}
+                                <div class="gr-map-card__values" role="group" aria-label="{{ axis.label }}">
+                                    <span class="gr-map-card__axis">{{ axis.label|capfirst }}:</span>
+                                    {% for value in axis.values %}
+                                        <label class="gr-map-card__value" for="pick_{{ row.index }}_{{ axis.position }}_{{ value.position }}">
+                                            <input type="checkbox" class="gr-map-card__pick" data-array="{{ row.index }}"
+                                                   name="pick_{{ row.index }}_{{ axis.position }}_{{ value.position }}"
+                                                   id="pick_{{ row.index }}_{{ axis.position }}_{{ value.position }}"
+                                                   {% if value.picked %}checked{% endif %}>
+                                            {{ value.shown }}
+                                        </label>
+                                    {% endfor %}
+                                </div>
+                            {% endfor %}
+                        </div>
+                    {% endif %}
+                {% empty %}
+                    <p class="hwiz-note">{% trans "There is no kind of map here that this feed does not show already." %}</p>
+                {% endfor %}
+            </div>
+            {% if unoffered %}
+                <details class="hwiz-unoffered">
+                    <summary>
+                        {% blocktrans count counter=unoffered|length %}One more kind of map that GeoRiva cannot show yet{% plural %}{{ counter }} more kinds of map that GeoRiva cannot show yet{% endblocktrans %}
+                    </summary>
+                    <table class="listing">
+                        <thead>
+                        <tr>
+                            <th>{% trans "Name" %}</th>
+                            <th>{% trans "Why not" %}</th>
+                        </tr>
+                        </thead>
+                        <tbody>
+                        {% for array in unoffered %}
+                            <tr data-search="{{ array.title|lower }} {{ array.path|lower }}">
+                                <td>{{ array.title|default:array.path }}</td>
+                                <td>{{ array.reason }}</td>
+                            </tr>
+                        {% endfor %}
+                        </tbody>
+                    </table>
+                </details>
+            {% endif %}
+        </div>
+    </div>
+
+    <div class="hwiz-panel" id="hwiz-settings-panel" {% if not details %}hidden{% endif %}>
+        <div class="hwiz-panel__header">{% trans "How each one appears" %}</div>
+        <div class="hwiz-panel__body">
+            <p class="hwiz-note">
+                {% trans "The lowest and highest values set how a map is coloured; they were worked out from one of the provider's maps and you can change them now or later." %}
+            </p>
+            <div class="gr-map-settings" id="hwiz-settings">
+                {% for row in details %}
+                    {% include "georivaharvest/includes/settings_card.html" %}
+                    {% for pair in pairs %}
+                        {% if pair.after == row.index %}{% include "georivaharvest/includes/wind_card.html" %}{% endif %}
+                    {% endfor %}
+                {% endfor %}
+            </div>
+        </div>
+    </div>
+
+    {# Shown as the form is sent when a map is to be read: from a far store that takes a while (#685). #}
+    <p class="hwiz-note hwiz-reading" data-hwiz-reading role="status" hidden>
+        {% trans "GeoRiva is reading one map of each new kind you chose from the provider. This can take a minute: keep this page open." %}
+    </p>
+    {{ actions }}
+</form>

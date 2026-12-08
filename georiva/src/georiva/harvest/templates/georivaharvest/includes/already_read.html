@@ -1,0 +1,9 @@
+{% load i18n %}
+{# What a feed reads already, named above "Add from the catalog"'s picker, which offers only the rest. #}
+{% if already %}
+    <p class="hwiz-lead">
+        {% blocktrans trimmed with names=already|join:", " %}
+            This feed already shows {{ names }}. Below is only what the catalog offers besides.
+        {% endblocktrans %}
+    </p>
+{% endif %}
