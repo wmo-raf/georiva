@@ -383,6 +383,13 @@ reaches a catalog except through its feed. The admin lists every feed on one **F
 or Harvest; the kind is chosen only when a feed is added, on the Add Data chooser (#939).
 _Avoid_: source, channel, route (for the record)
 
+**Feed page**:
+A feed's own page in the admin, one shell whatever its kind (ADR 0060). It has a header that says what the feed's
+card on the Feeds listing says, and why its health is what it is. Below that is a strip of tabs, each with its own
+address. Three tabs are common: Activity (Runs, or Deliveries for a push feed), Collections and Settings. Between them
+sit the tabs only one kind has: Ingestions and Products, or Upload and Senders. The page opens on its Activity tab.
+_Avoid_: feed dashboard, feed detail (for the whole page)
+
 **DataFeed** (pull feed):
 A configured automated data source — what to fetch, how often, and from where. Creates `FetchRun` records on a
 schedule via the Loader. Called a *pull feed* in the UI; the code keeps `DataFeed`.
