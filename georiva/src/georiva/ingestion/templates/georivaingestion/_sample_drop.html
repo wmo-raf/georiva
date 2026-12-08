@@ -1,0 +1,34 @@
+{% load i18n %}
+{% comment %}
+    The sample file's drop zone, shared by the New Push Feed Wizard's Sample File step and a push
+    feed's "Add from a sample file". Context: accept_extensions, format_label. Styles in
+    _sample_css.html; behaviour is GrSampleDrop, in _sample_js.html.
+{% endcomment %}
+<input type="file" id="file-input" accept="{{ accept_extensions }}" hidden>
+<div class="uwiz-dropzone" id="dropzone" tabindex="0" role="button"
+     aria-label="{% trans 'Upload sample file' %}">
+    <div id="dz-empty">
+        <div class="uwiz-drop-icon">📂</div>
+        <div>{% trans "Drag & drop a sample file, or" %}
+            <span class="uwiz-drop-link" id="browse-link">{% trans "browse" %}</span>
+        </div>
+        <div class="uwiz-drop-hint">{{ format_label }}</div>
+    </div>
+    <div id="dz-loading" hidden>
+        <span class="uwiz-spinner"></span>{% trans "Reading variables…" %}
+    </div>
+    <div id="dz-success" hidden>
+        <div class="uwiz-drop-icon">✅</div>
+        <div class="uwiz-drop-filename" id="dz-filename"></div>
+        <div class="uwiz-drop-hint">
+            <span class="uwiz-drop-link" id="reupload-link">{% trans "Upload a different file" %}</span>
+        </div>
+    </div>
+    <div id="dz-error" hidden>
+        <div class="uwiz-drop-icon">⚠️</div>
+        <div class="uwiz-drop-error" id="dz-error-msg"></div>
+        <div class="uwiz-drop-hint">
+            <span class="uwiz-drop-link" id="retry-link">{% trans "Try again" %}</span>
+        </div>
+    </div>
+</div>

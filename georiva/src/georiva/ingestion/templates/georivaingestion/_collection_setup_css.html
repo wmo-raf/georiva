@@ -1,0 +1,26 @@
+<style>
+    /* The Collection Setup (_collection_setup.html). */
+    .uwiz-section-title {
+        font-weight: 700; font-size: 1em;
+        margin: 1.5em 0 0.75em; padding-bottom: 0.3em;
+        border-bottom: 1px solid var(--w-color-border-furniture);
+        color: var(--w-color-text-label);
+    }
+    .uwiz-coll-slot {
+        display: flex; align-items: center; gap: 0.75em;
+        margin-bottom: 0.6em; padding: 0.55em 0.8em;
+        border: 1px solid var(--w-color-border-furniture);
+        border-radius: 4px; background: var(--w-color-surface-header);
+    }
+    .uwiz-coll-num {
+        font-weight: 700; color: var(--w-color-text-meta);
+        min-width: 1.4em; text-align: right; font-size: 0.9em;
+    }
+    .uwiz-coll-name  { flex: 1; }
+    .uwiz-coll-slug  { color: var(--w-color-text-meta); font-size: 0.85em; min-width: 10em; }
+    .uwiz-inline-error { color: var(--w-color-critical-200); font-size: 0.9em; margin-top: 0.4em; display: none; }
+    .uwiz-inline-error--visible { display: block; }
+    .uwiz-section-help { margin-bottom: 0.75em; }
+    .uwiz-add-coll-btn { margin-bottom: 1em; }
+</style>
+{% include "georivaingestion/_variable_cards_css.html" %}

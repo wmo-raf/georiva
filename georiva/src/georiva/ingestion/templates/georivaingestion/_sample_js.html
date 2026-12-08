@@ -1,0 +1,156 @@
+{% load i18n %}
+<script>
+/**
+ * The sample file's drop zone and its variables, shared by the New Push Feed Wizard's Sample
+ * File step and a push feed's "Add from a sample file" (markup: _sample_drop.html,
+ * _sample_variables.html).
+ *
+ * GrSampleDrop.init({uploadUrl, csrfToken, acceptExts, formatLabel, maxBytes, tooBig, onStart,
+ * onScanned}) sends a dropped or chosen file to uploadUrl, which answers with the file's
+ * variables or an error; onScanned(data) is given the answer. It returns {restore(filename)},
+ * to show a file scanned before.
+ *
+ * GrSampleVariables.init() returns {build(variables, selectedNames), checked(), warn(on)}.
+ **/
+window.GrSampleDrop = (function () {
+    function init(o) {
+        const dropzone     = document.getElementById('dropzone');
+        const fileInput    = document.getElementById('file-input');
+        const dzEmpty      = document.getElementById('dz-empty');
+        const dzLoading    = document.getElementById('dz-loading');
+        const dzSuccess    = document.getElementById('dz-success');
+        const dzError      = document.getElementById('dz-error');
+        const dzFilename   = document.getElementById('dz-filename');
+        const dzErrorMsg   = document.getElementById('dz-error-msg');
+        const browseLink   = document.getElementById('browse-link');
+        const reuploadLink = document.getElementById('reupload-link');
+        const retryLink    = document.getElementById('retry-link');
+
+        function show(state) {
+            dzEmpty.hidden   = state !== 'empty';
+            dzLoading.hidden = state !== 'loading';
+            dzSuccess.hidden = state !== 'success';
+            dzError.hidden   = state !== 'error';
+            dropzone.className = 'uwiz-dropzone' +
+                (state === 'success' ? ' uwiz-dropzone--success' :
+                 state === 'error'   ? ' uwiz-dropzone--error'   : '');
+        }
+
+        function fail(message) {
+            dzErrorMsg.textContent = message;
+            show('error');
+        }
+
+        function fileExtension(name) { const d = name.lastIndexOf('.'); return d >= 0 ? name.slice(d).toLowerCase() : ''; }
+
+        function upload(file) {
+            const ext = fileExtension(file.name);
+            if (o.acceptExts.length && !o.acceptExts.includes(ext)) {
+                fail('{% trans "Wrong file type." %} ' + o.formatLabel + ' {% trans "files only" %} (' + o.acceptExts.join(', ') + ')');
+                return;
+            }
+            if (file.size > o.maxBytes) {
+                fail(o.tooBig);
+                return;
+            }
+            show('loading');
+            if (o.onStart) o.onStart();
+
+            const fd = new FormData();
+            fd.append('csrfmiddlewaretoken', o.csrfToken);
+            fd.append('sample_file', file);
+
+            fetch(o.uploadUrl, { method: 'POST', body: fd })
+                .then(function (r) { return r.json(); })
+                .then(function (data) {
+                    if (data.error) { fail(data.error); return; }
+                    dzFilename.textContent = data.sample_filename;
+                    show('success');
+                    o.onScanned(data);
+                })
+                .catch(function () { fail('{% trans "Upload failed. Please try again." %}'); });
+        }
+
+        dropzone.addEventListener('click', function (e) {
+            if (e.target === reuploadLink || e.target === retryLink) return;
+            if (!dzSuccess.hidden || !dzLoading.hidden) return;
+            fileInput.click();
+        });
+        browseLink.addEventListener('click',   function (e) { e.stopPropagation(); fileInput.click(); });
+        reuploadLink.addEventListener('click', function (e) { e.stopPropagation(); fileInput.value = ''; fileInput.click(); });
+        retryLink.addEventListener('click',    function (e) { e.stopPropagation(); show('empty'); });
+        fileInput.addEventListener('change',   function () { if (this.files.length) upload(this.files[0]); });
+
+        dropzone.addEventListener('dragover',  function (e) { e.preventDefault(); if (!dzLoading.hidden) return; dropzone.classList.add('uwiz-dropzone--hover'); });
+        dropzone.addEventListener('dragleave', function ()  { dropzone.classList.remove('uwiz-dropzone--hover'); });
+        dropzone.addEventListener('drop',      function (e) { e.preventDefault(); dropzone.classList.remove('uwiz-dropzone--hover'); const f = e.dataTransfer.files[0]; if (f) upload(f); });
+        dropzone.addEventListener('keydown',   function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); fileInput.click(); } });
+
+        return {
+            restore: function (filename) {
+                dzFilename.textContent = filename;
+                show('success');
+            },
+        };
+    }
+
+    return { init: init };
+})();
+
+window.GrSampleVariables = (function () {
+    function esc(s) {
+        return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    }
+
+    function init() {
+        const tbody     = document.getElementById('variables-tbody');
+        const selectAll = document.getElementById('select-all-vars');
+        const warning   = document.getElementById('no-sel-warning');
+
+        function boxes() { return document.querySelectorAll('.var-checkbox'); }
+
+        function checked() {
+            return Array.from(document.querySelectorAll('.var-checkbox:checked')).map(function (cb) { return cb.value; });
+        }
+
+        function updateSelectAll() {
+            const all = boxes().length;
+            const ticked = checked().length;
+            selectAll.checked = all > 0 && ticked === all;
+            selectAll.indeterminate = ticked > 0 && ticked < all;
+        }
+
+        function build(variables, selectedNames) {
+            tbody.innerHTML = '';
+            variables.forEach(function (v) {
+                const isChecked = selectedNames && selectedNames.includes(v.name);
+                const tr = document.createElement('tr');
+                tr.innerHTML =
+                    '<td class="uwiz-vars-table__check"><input type="checkbox" class="var-checkbox" value="' +
+                        esc(v.name) + '"' + (isChecked ? ' checked' : '') + '></td>' +
+                    '<td><code>' + esc(v.name || '') + '</code></td>' +
+                    '<td>' + esc(v.long_name || '') + '</td>' +
+                    '<td>' + esc(v.units || '') + '</td>';
+                tbody.appendChild(tr);
+            });
+            updateSelectAll();
+        }
+
+        selectAll.addEventListener('change', function () {
+            boxes().forEach(function (cb) { cb.checked = selectAll.checked; });
+        });
+        tbody.addEventListener('change', function (e) {
+            if (e.target.classList.contains('var-checkbox')) updateSelectAll();
+        });
+
+        return {
+            build: build,
+            checked: checked,
+            warn: function (on) { warning.classList.toggle('uwiz-no-sel-warning--visible', on); },
+        };
+    }
+
+    return { init: init };
+})();
+</script>
