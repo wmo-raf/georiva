@@ -1,0 +1,11 @@
+{% load wagtailadmin_tags %}
+{% comment %}
+What a row says beside its name: `badges`, each a `core.views.badges.Badge` with `text`, a `style` (outline, filled,
+plain, dashed, public, private, internal), `code`, an optional `icon`, `url` and `title`. `classname` adds the
+listing's own layout class to the box. Styled by core/css/badges.css.
+{% endcomment %}
+<span class="gr-badges{% if classname %} {{ classname }}{% endif %}">
+    {% for badge in badges %}
+        {% if badge.url %}<a class="gr-badge gr-badge--{{ badge.style }}{% if badge.code %} gr-badge--code{% endif %} gr-badge--link" href="{{ badge.url }}"{% if badge.title %} title="{{ badge.title }}"{% endif %}>{% if badge.icon %}{% icon name=badge.icon %}{% endif %}{{ badge.text }}</a>{% elif badge.code %}<code class="gr-badge gr-badge--{{ badge.style }}"{% if badge.title %} title="{{ badge.title }}"{% endif %}>{{ badge.text }}</code>{% else %}<span class="gr-badge gr-badge--{{ badge.style }}"{% if badge.title %} title="{{ badge.title }}"{% endif %}>{% if badge.icon %}{% icon name=badge.icon %}{% endif %}{{ badge.text }}</span>{% endif %}
+    {% endfor %}
+</span>

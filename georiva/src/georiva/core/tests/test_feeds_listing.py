@@ -9,12 +9,14 @@ and the old addresses leading here.
 
 from datetime import timedelta
 
+from bs4 import BeautifulSoup
 from django.contrib.auth import get_user_model
 from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
 
 from georiva.core.models import Catalog
+from georiva.core.views.catalog_tree import index_url
 from georiva.core.views.feeds import HEALTH_KEYS
 from georiva.harvest.models import HarvestFeed
 from georiva.ingestion.models import Delivery, PushFeed
@@ -213,7 +215,7 @@ class OldAddressesTests(FeedsListingBase):
 class RowLayoutTests(FeedsListingBase):
     """A card names the feed and its kind first, then how it is doing."""
 
-    def test_the_health_chip_comes_under_the_name(self):
+    def test_the_health_chip_comes_after_the_name(self):
         _pull("CHIRPS Daily", "chirps", last_run_status="failed", last_run_at=_ago(minutes=5))
         content = self.client.get(self.url).content.decode()
         self.assertLess(content.index(">CHIRPS Daily<"), content.index("gfeed-chip--critical"))
@@ -232,3 +234,82 @@ class RowLayoutTests(FeedsListingBase):
     def test_the_kind_tag_is_not_coloured_like_a_state(self):
         _push("WRF surface", "wrf")
         self.assertNotContains(self.client.get(self.url), "w-status--primary")
+
+
+class CardLookTests(FeedsListingBase):
+    """A card reads in the Catalogs tree's look: a kind icon, badges, and a data line."""
+
+    def card(self, name, **params):
+        soup = BeautifulSoup(self.client.get(self.url, params).content, "html.parser")
+        link = soup.find("a", class_="gfeed-row__link", string=name)
+        return link.find_parent("li", class_="gfeed-row")
+
+    def badges(self, card):
+        return [badge.get_text(" ", strip=True) for badge in card.find_all(class_="gr-badge")]
+
+    def test_each_kind_has_its_own_icon(self):
+        _pull("CHIRPS Daily", "chirps")
+        _harvest("Upstream rain", "upstream")
+        _push("WRF surface", "wrf")
+        for name, kind, icon in (
+            ("CHIRPS Daily", "pull", "download"),
+            ("Upstream rain", "harvest", "globe"),
+            ("WRF surface", "push", "upload"),
+        ):
+            with self.subTest(kind):
+                card = self.card(name)
+                self.assertIn(f"gfeed-row--{kind}", card["class"])
+                self.assertIn(f"#icon-{icon}", str(card.find(class_="gfeed-row__kind")))
+
+    def test_the_kind_chips_carry_the_same_icons(self):
+        _pull("CHIRPS Daily", "chirps")
+        soup = BeautifulSoup(self.client.get(self.url).content, "html.parser")
+        chip = soup.find("a", class_="gfeed-filter--pull")
+        self.assertIn("#icon-download", str(chip))
+
+    def test_the_catalog_badge_leads_to_its_row_in_the_catalogs_tree(self):
+        feed = _pull("CHIRPS Daily", "chirps")
+        badge = self.card("CHIRPS Daily").find("a", class_="gr-badge")
+        self.assertEqual(badge.get_text(strip=True), "chirps")
+        self.assertEqual(badge["href"], index_url(feed.catalog))
+
+    def test_a_push_feed_says_what_it_receives(self):
+        _push("WRF surface", "wrf")
+        self.assertEqual(self.badges(self.card("WRF surface"))[:3], ["wrf", "Observation", "YYYYMMDD"])
+
+    def test_a_time_read_from_the_file_is_said_in_words(self):
+        feed = _push("WRF surface", "wrf")
+        PushFeed.objects.filter(pk=feed.pk).update(valid_time_format=PushFeed.ValidTimeFormat.CONTENT)
+        badge = self.card("WRF surface").find(string="From file content").parent
+        self.assertNotEqual(badge.name, "code")
+
+    def test_an_inactive_feed_is_set_aside_not_a_state(self):
+        _pull("CHIRPS Daily", "chirps", is_active=False)
+        card = self.card("CHIRPS Daily")
+        self.assertIn("gfeed-row--inactive", card["class"])
+        self.assertIsNone(card.find(class_="gfeed-chip"))
+        self.assertEqual(card.find(class_="gr-badge--dashed").get_text(strip=True), "Inactive")
+
+    def test_an_inactive_feed_keeps_its_health_filter_and_sorts_last(self):
+        _pull("Archive", "archive", is_active=False)
+        _pull("CHIRPS Daily", "chirps", last_run_status="success", last_run_at=_ago(minutes=5))
+        self.assertEqual(self.names(), ["CHIRPS Daily", "Archive"])
+        self.assertEqual(self.names(health="inactive"), ["Archive"])
+
+    def test_the_data_line_counts_what_was_brought_in(self):
+        _pull("CHIRPS Daily", "chirps", total_runs=1204, total_files_fetched=18330)
+        data = self.card("CHIRPS Daily").find(class_="gfeed-row__data")
+        self.assertEqual([b.get_text() for b in data.find_all("b")], ["0", "1,204", "18,330"])
+
+    def test_a_feed_with_nothing_yet_says_so(self):
+        _pull("CHIRPS Daily", "chirps")
+        _push("WRF surface", "wrf")
+        self.assertIn("never run", self.card("CHIRPS Daily").find(class_="gfeed-row__data").get_text())
+        self.assertEqual(
+            self.card("WRF surface").find(class_="gfeed-row__data").get_text(strip=True), "Nothing delivered yet"
+        )
+
+    def test_a_failure_reason_is_shown_whole(self):
+        reason = "HTTPError 503 fetching gfs.t06z.pgrb2.0p25.f012 — upstream unavailable after 3 attempts, giving up"
+        _pull("GFS", "gfs", last_run_status="failed", last_run_at=_ago(minutes=5), last_run_message=reason)
+        self.assertEqual(self.card("GFS").find(class_="gfeed-row__reason").get_text(strip=True), reason)

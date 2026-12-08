@@ -67,7 +67,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
     function badge(modifier, iconName, text, title) {
         const span = document.createElement('span');
-        span.className = 'gr-tree-badge gr-access-badge--' + modifier;
+        span.className = 'gr-badge gr-access-badge--' + modifier;
         if (iconName) {
             span.appendChild(icon(iconName));
         }
@@ -80,7 +80,7 @@ document.addEventListener('DOMContentLoaded', function () {
     // set on purpose below the catalog, and the live grants set on it.
     function badges(node) {
         const box = document.createElement('span');
-        box.className = 'gr-tree-node__badges';
+        box.className = 'gr-badges gr-tree-node__badges';
         if (node.restricted) {
             const here = node.source === node.ref;
             box.appendChild(badge(

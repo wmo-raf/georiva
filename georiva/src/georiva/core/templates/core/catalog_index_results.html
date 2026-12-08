@@ -25,7 +25,7 @@
                             <span class="gr-tree-node__label">
                                 <span class="gr-tree-node__name">{{ catalog.name }}</span>
                             </span>
-                            {% include "core/tree/_badges.html" with badges=catalog.badges %}
+                            {% include "core/badges/_badges.html" with badges=catalog.badges classname="gr-tree-node__badges" %}
                             {% include "core/tree/_menu.html" with row=catalog %}
                         </div>
                         <ul role="group"{% if not catalog.is_open %} hidden{% endif %}>
@@ -43,7 +43,7 @@
                                         <span class="gr-tree-node__label">
                                             <a class="gr-tree-node__name" href="{{ collection.url }}">{{ collection.name }}</a>
                                         </span>
-                                        {% include "core/tree/_badges.html" with badges=collection.badges %}
+                                        {% include "core/badges/_badges.html" with badges=collection.badges classname="gr-tree-node__badges" %}
                                         {% if collection.item_count %}
                                             <span class="gr-tree-node__data" title="{{ collection.latest_exact }}">
                                                 {% blocktrans trimmed count count=collection.item_count with shown=collection.item_count|floatformat:"g" %}
@@ -79,7 +79,7 @@
                                                            data-controller="w-tooltip" data-w-tooltip-content-value="{{ variable.swatch_label }}"
                                                            aria-label="{{ variable.name }}: {{ variable.swatch_label }}">{% if not variable.swatch %}{% icon name="plus" %}{% endif %}</a>
                                                     </span>
-                                                    {% include "core/tree/_badges.html" with badges=variable.badges %}
+                                                    {% include "core/badges/_badges.html" with badges=variable.badges classname="gr-tree-node__badges" %}
                                                 </div>
                                             </li>
                                         {% endfor %}

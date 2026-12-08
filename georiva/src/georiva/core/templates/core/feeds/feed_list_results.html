@@ -23,8 +23,9 @@ nothing, stranding the operator with no chip to click back to All.
                     </li>
                     {% for chip in kind_chips %}
                         <li>
-                            <a class="gfeed-filter{% if active_kind == chip.key %} gfeed-filter--on{% endif %}"
+                            <a class="gfeed-filter gfeed-filter--{{ chip.key }}{% if active_kind == chip.key %} gfeed-filter--on{% endif %}"
                                href="{{ chip.url }}">
+                                {% icon name=chip.icon classname="gfeed-filter__icon" %}
                                 {{ chip.label }} <span class="gfeed-filter__n">{{ chip.count }}</span>
                             </a>
                         </li>
@@ -84,40 +85,28 @@ nothing, stranding the operator with no chip to click back to All.
 
 {% block results %}
     {% comment %}
-    One card per feed: its name and kind, what it is, then how it is doing (#939).
+    One card per feed, in the Catalogs tree's look: a header band with its kind,
+    name and health, then what it is (badges), why it failed, and what it has
+    brought in.
     {% endcomment %}
     <div class="nice-padding">
         <ul class="gfeed-rows">
             {% for row in feed_rows %}
-                <li class="gfeed-row">
-                    <div class="gfeed-row__main">
-                        <div class="gfeed-row__title">
-                            <a class="gfeed-row__link" href="{{ row.detail_url }}">{{ row.name }}</a>
-                            {% status label=row.kind_label %}
-                        </div>
+                <li class="gfeed-row gfeed-row--{{ row.kind }}{% if row.is_inactive %} gfeed-row--inactive{% endif %}">
+                    <div class="gfeed-row__head">
+                        <span class="gfeed-row__kind" title="{{ row.kind_label }}">{% icon name=row.kind_icon %}</span>
+                        <a class="gfeed-row__link" href="{{ row.detail_url }}">{{ row.name }}</a>
+                        <span class="gfeed-row__kind-label">{{ row.kind_label }}</span>
 
-                        <p class="gfeed-row__identity">
-                            {% if row.kind == "push" %}
-                                {{ row.catalog.slug }} &middot;
-                                {% if row.feed.is_forecast %}{% trans "Forecast" %}{% else %}{% trans "Observation" %}{% endif %} &middot;
-                                <code>{{ row.feed.valid_time_format }}</code> &middot;
-                                {{ row.cadence_label }}
+                        <span class="gfeed-row__health">
+                            {% if row.is_inactive %}
+                                <span class="gr-badge gr-badge--dashed">{{ row.health.label }}</span>
                             {% else %}
-                                {% if row.extras.source_label %}{{ row.extras.source_label }} &middot; {% endif %}
-                                {% if row.catalog %}{{ row.catalog.slug }} &middot; {% endif %}
-                                {{ row.cadence_label }}
-                                &middot; {% blocktrans count counter=row.feed.collection_count %}{{ counter }} collection{% plural %}{{ counter }} collections{% endblocktrans %}
-                                {% if row.feed.product_count %}
-                                    &middot; {% blocktrans count counter=row.feed.product_count %}{{ counter }} product{% plural %}{{ counter }} products{% endblocktrans %}
-                                {% endif %}
+                                <span class="gfeed-chip gfeed-chip--{{ row.health.color }}">
+                                    {% icon name=row.health.icon classname="gfeed-chip__icon" %}
+                                    {{ row.health.label }}
+                                </span>
                             {% endif %}
-                        </p>
-
-                        <p class="gfeed-row__health">
-                            <span class="gfeed-chip gfeed-chip--{{ row.health.color }}">
-                                {% icon name=row.health.icon classname="gfeed-chip__icon" %}
-                                {{ row.health.label }}
-                            </span>
                             {% if row.last_activity_at %}
                                 <span>
                                     {% if row.kind == "push" %}
@@ -127,42 +116,60 @@ nothing, stranding the operator with no chip to click back to All.
                                     {% endif %}
                                 </span>
                             {% endif %}
-                            {% if row.extras.failure_reason %}
-                                <span class="gfeed-row__reason" title="{{ row.extras.failure_reason }}">
-                                    &mdash; {{ row.extras.failure_reason|truncatechars:90 }}
-                                </span>
-                            {% elif row.extras.recent_rejections %}
-                                <span class="gfeed-row__reason">
-                                    &mdash; {% blocktrans count counter=row.extras.recent_rejections %}{{ counter }} rejected in the last 7 days{% plural %}{{ counter }} rejected in the last 7 days{% endblocktrans %}
-                                </span>
+                        </span>
+
+                        <div class="gfeed-row__actions">
+                            {% if row.kind == "push" %}
+                                <a class="button button-small button-secondary" href="{{ row.detail_url }}">{% trans "Upload" %}</a>
+                            {% else %}
+                                <a class="button button-small button-secondary" href="{{ row.extras.runs_url }}">{% trans "Runs" %}</a>
                             {% endif %}
-                        </p>
+                            {% include "core/feeds/_feed_row_menu.html" with row=row %}
+                        </div>
                     </div>
 
-                    <div class="gfeed-row__totals">
-                        {% if row.kind == "push" %}
-                            {% blocktrans count counter=row.extras.accepted_files with n=row.extras.accepted_files|intcomma %}{{ n }} file{% plural %}{{ n }} files{% endblocktrans %}
-                            {% if row.extras.accepted_bytes %}
-                                &middot; {{ row.extras.accepted_bytes|filesizeformat }}
-                            {% endif %}
-                        {% else %}
-                            {% blocktrans count counter=row.feed.total_runs %}{{ counter }} run{% plural %}{{ counter }} runs{% endblocktrans %}
-                            {% if row.feed.total_files_fetched %}
-                                &middot; {% blocktrans count counter=row.feed.total_files_fetched with n=row.feed.total_files_fetched|intcomma %}{{ n }} file{% plural %}{{ n }} files{% endblocktrans %}
-                            {% endif %}
-                            {% if row.feed.total_bytes_transferred %}
-                                &middot; {{ row.feed.total_bytes_transferred|filesizeformat }}
-                            {% endif %}
-                        {% endif %}
-                    </div>
+                    <div class="gfeed-row__body">
+                        {% include "core/badges/_badges.html" with badges=row.badges classname="gfeed-row__badges" %}
 
-                    <div class="gfeed-row__actions">
-                        {% if row.kind == "push" %}
-                            <a class="button button-small button-secondary" href="{{ row.detail_url }}">{% trans "Upload" %}</a>
-                        {% else %}
-                            <a class="button button-small button-secondary" href="{{ row.extras.runs_url }}">{% trans "Runs" %}</a>
+                        {% if row.extras.failure_reason %}
+                            <p class="gfeed-row__reason">{{ row.extras.failure_reason }}</p>
+                        {% elif row.extras.recent_rejections %}
+                            <p class="gfeed-row__reason gfeed-row__reason--note">
+                                {% blocktrans count counter=row.extras.recent_rejections %}{{ counter }} rejected in the last 7 days{% plural %}{{ counter }} rejected in the last 7 days{% endblocktrans %}
+                            </p>
                         {% endif %}
-                        {% include "core/feeds/_feed_row_menu.html" with row=row %}
+
+                        {% comment %}
+                        What the feed has brought in, the way a Collection row says what it holds.
+                        {% endcomment %}
+                        {% if row.kind == "push" %}
+                            {% if row.extras.accepted_files %}
+                                <p class="gfeed-row__data">
+                                    {% blocktrans trimmed count counter=row.extras.accepted_files with n=row.extras.accepted_files|intcomma %}<b>{{ n }}</b> file{% plural %}<b>{{ n }}</b> files{% endblocktrans %}
+                                    {% if row.extras.accepted_bytes %}&middot; {{ row.extras.accepted_bytes|filesizeformat }}{% endif %}
+                                </p>
+                            {% else %}
+                                <p class="gfeed-row__data gfeed-row__data--empty">{% trans "Nothing delivered yet" %}</p>
+                            {% endif %}
+                        {% else %}
+                            <p class="gfeed-row__data">
+                                {% blocktrans trimmed count counter=row.feed.collection_count %}<b>{{ counter }}</b> collection{% plural %}<b>{{ counter }}</b> collections{% endblocktrans %}
+                                {% if row.feed.product_count %}
+                                    &middot; {% blocktrans trimmed count counter=row.feed.product_count %}<b>{{ counter }}</b> product{% plural %}<b>{{ counter }}</b> products{% endblocktrans %}
+                                {% endif %}
+                                {% if row.feed.total_runs %}
+                                    &middot; {% blocktrans trimmed count counter=row.feed.total_runs with n=row.feed.total_runs|intcomma %}<b>{{ n }}</b> run{% plural %}<b>{{ n }}</b> runs{% endblocktrans %}
+                                    {% if row.feed.total_files_fetched %}
+                                        &middot; {% blocktrans trimmed count counter=row.feed.total_files_fetched with n=row.feed.total_files_fetched|intcomma %}<b>{{ n }}</b> file{% plural %}<b>{{ n }}</b> files{% endblocktrans %}
+                                    {% endif %}
+                                    {% if row.feed.total_bytes_transferred %}
+                                        &middot; {{ row.feed.total_bytes_transferred|filesizeformat }}
+                                    {% endif %}
+                                {% else %}
+                                    &middot; <span class="gfeed-row__data--empty">{% trans "never run" %}</span>
+                                {% endif %}
+                            </p>
+                        {% endif %}
                     </div>
                 </li>
             {% endfor %}

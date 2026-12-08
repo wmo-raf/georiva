@@ -3,6 +3,7 @@
 
 {% block extra_css %}
     {{ block.super }}
+    <link rel="stylesheet" href="{% static 'core/css/badges.css' %}">
     <link rel="stylesheet" href="{% static 'core/css/tree.css' %}">
     <style>
         .gr-access-readonly { margin-top: 1rem; }
@@ -58,20 +59,20 @@
         .gr-access-node__path { color: var(--w-color-text-meta); font-size: 0.8em; }
 
         /* What a row says about download access. */
-        .gr-tree-badge.gr-access-badge--restricted {
+        .gr-badge.gr-access-badge--restricted {
             background: var(--w-color-critical-200);
             border-color: var(--w-color-critical-200);
             color: var(--w-color-white);
         }
-        .gr-tree-badge.gr-access-badge--restricted-inherited {
+        .gr-badge.gr-access-badge--restricted-inherited {
             border-color: var(--w-color-critical-200);
             color: var(--w-color-critical-200);
         }
-        .gr-tree-badge.gr-access-badge--open {
+        .gr-badge.gr-access-badge--open {
             border-color: var(--w-color-border-field-default);
             color: var(--w-color-text-meta);
         }
-        .gr-tree-badge.gr-access-badge--grants {
+        .gr-badge.gr-access-badge--grants {
             background: color-mix(in srgb, var(--w-color-secondary) 20%, transparent);
             color: var(--w-color-text-label);
         }

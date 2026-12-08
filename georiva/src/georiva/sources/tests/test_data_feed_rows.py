@@ -15,6 +15,7 @@ from django.test import TestCase
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
+from django.utils.html import strip_tags
 
 from georiva.core.models import Catalog, Collection
 from georiva.organisations.testing import dial_org, make_organisation
@@ -26,6 +27,11 @@ User = get_user_model()
 
 def _ago(**kwargs):
     return timezone.now() - timedelta(**kwargs)
+
+
+def _seen(response):
+    """The page's text as a reader sees it: no tags, each run of whitespace one space."""
+    return " ".join(strip_tags(response.content.decode()).split())
 
 
 def _make_feed(name="CHIRPS Daily", **kwargs):
@@ -97,7 +103,7 @@ class IdentityLineTests(RowRenderBase):
 
         response = self.client.get(self.url)
         self.assertContains(response, "chirps-daily")  # catalog slug or name
-        self.assertContains(response, "2 collections")
+        self.assertIn("2 collections", _seen(response))
 
 
 class LifetimeTotalsTests(RowRenderBase):
@@ -108,7 +114,7 @@ class LifetimeTotalsTests(RowRenderBase):
             total_runs=342,
         )
         response = self.client.get(self.url)
-        self.assertContains(response, "342 runs")
+        self.assertIn("342 runs", _seen(response))
 
 
 class HealthFilterTests(RowRenderBase):

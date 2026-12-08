@@ -37,6 +37,9 @@ from georiva.sources.health import Health
 from georiva.sources.models import DataFeed
 from georiva.sources.views import _humanize_minutes
 
+from .badges import OUTLINE, PLAIN, Badge
+from .catalog_tree import index_url
+
 PULL = "pull"
 PUSH = "push"
 HARVEST = "harvest"
@@ -47,6 +50,9 @@ KINDS = {
     PUSH: gettext_lazy("Push"),
     HARVEST: gettext_lazy("Harvest"),
 }
+
+#: Each kind's Wagtail icon, drawn in the kind's own colour (core/css/feed_rows.css).
+KIND_ICONS = {PULL: "download", PUSH: "upload", HARVEST: "globe"}
 
 #: Each health state's key in the ``?health=`` filter. States of the two kinds
 #: that read the same share a key, so they are one chip: a pull feed's Overdue
@@ -86,6 +92,36 @@ class FeedRow:
     @property
     def kind_label(self):
         return KINDS[self.kind]
+
+    @property
+    def kind_icon(self):
+        return KIND_ICONS[self.kind]
+
+    @property
+    def is_inactive(self):
+        """Switched off by its operator: read as set aside, not as a state of health."""
+        return self.health is Health.INACTIVE
+
+    @property
+    def badges(self):
+        """What the feed is, beside its name: its catalog, leading to its row in the
+        Catalogs tree, then the facts its kind adds."""
+        badges = []
+        if self.catalog is not None:
+            badges.append(
+                Badge(self.catalog.slug, PLAIN, code=True, url=index_url(self.catalog), title=_("Open in Catalogs"))
+            )
+        if self.kind == PUSH:
+            badges.append(Badge(_("Forecast") if self.feed.is_forecast else _("Observation"), OUTLINE))
+            # A filename pattern reads as code; "From file content" reads as words.
+            is_pattern = self.feed.valid_time_format != PushFeed.ValidTimeFormat.CONTENT
+            badges.append(
+                Badge(self.feed.get_valid_time_format_display(), PLAIN, code=is_pattern, title=_("Valid time format"))
+            )
+        badges.append(Badge(self.cadence_label, PLAIN))
+        if self.extras.get("source_label"):
+            badges.append(Badge(self.extras["source_label"], PLAIN))
+        return badges
 
     @property
     def health_key(self):
@@ -282,7 +318,13 @@ class FeedIndexView(BaseListingView):
         """Per-kind counts over every feed, whatever its health or the search."""
         counts = Counter(row.kind for row in self.all_rows)
         return [
-            {"key": kind, "label": label, "count": counts[kind], "url": self._listing_url(kind=kind)}
+            {
+                "key": kind,
+                "label": label,
+                "icon": KIND_ICONS[kind],
+                "count": counts[kind],
+                "url": self._listing_url(kind=kind),
+            }
             for kind, label in KINDS.items()
             if counts[kind] or kind == self.active_kind
         ]
