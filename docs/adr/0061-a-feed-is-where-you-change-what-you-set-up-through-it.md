@@ -77,7 +77,7 @@ why and what to do instead ("To harvest a different collection, create a new fee
 
 ### 6. What this closes
 
-- A harvest feed adds Variables after setup from its upstream ("Add from upstream"), with the wizard's own picker
+- A harvest feed adds Variables after setup from its upstream ("Add from the catalog", as the wizard calls its upstream), with the wizard's own picker
   over a fresh survey.
 - A push feed adds a collection or a file variable after setup from a new sample file.
 - A pull feed's per-collection cadence is editable even when its plugin declares no other field for the link.
