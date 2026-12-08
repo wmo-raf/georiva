@@ -129,9 +129,9 @@
 
 .gr-settings-steps__step[aria-current="page"],
 .gr-settings-steps__step[aria-current="location"] {
-    border-color: var(--w-color-icon-primary);
-    background: var(--w-color-icon-primary);
-    color: var(--w-color-white);
+    border-color: var(--w-color-surface-button-default);
+    background: var(--w-color-surface-button-default);
+    color: var(--w-color-text-button);
 }
 
 /* One object under a step (a Collection, a Variable): its name and what else uses it, over its own tabs. */
