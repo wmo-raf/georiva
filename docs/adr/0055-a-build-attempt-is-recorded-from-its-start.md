@@ -42,7 +42,9 @@ carries.
    a few counters (a position, a total, a label). The facts object
    `build_attempt` yields gains the API: start a phase, optionally with a total;
    advance it, optionally with a label. The model's builder names the phases.
-   Core stores them and does not know what they mean.
+   Core stores them and does not know what they mean. The phase tracking itself
+   (`georiva.core.phases`) is shared with fetch runs, which name their stages
+   the same way and save them to their own row (ADR 0031 §10, #947).
 
 3. **Progress is saved on a phase change, and at most every ~5 seconds within
    one.** That same save refreshes the lock, so it is the heartbeat from
