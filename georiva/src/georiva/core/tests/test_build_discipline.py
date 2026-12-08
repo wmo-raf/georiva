@@ -25,6 +25,7 @@ from django.test import TestCase, override_settings
 from django.utils import timezone
 
 from georiva.config.celery import app
+from georiva.core import phases
 from georiva.core.build_discipline import (
     BuildAttemptLog,
     BuildBlocked,
@@ -33,7 +34,6 @@ from georiva.core.build_discipline import (
     build_attempt,
     dispatch_build,
     hooks,
-    progress,
     stand_down,
     sweep_builds,
 )
@@ -1092,7 +1092,7 @@ class HeartbeatTests(BuildDisciplineTestCase):
         later = timezone.now() + Buildable.HEARTBEAT_INTERVAL + timedelta(seconds=1)
         with starting, patch.object(Buildable, "beat_lock") as beat:
             with build_attempt(BuildableLog, record):
-                with patch.object(progress, "_now", return_value=later):
+                with patch.object(phases, "_now", return_value=later):
                     started[0].tick()
 
         beat.assert_called_once_with(record.pk, "celery-9")

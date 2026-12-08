@@ -21,6 +21,7 @@ from django.db import connection, transaction
 from django.test import TransactionTestCase
 from django.utils import timezone
 
+from georiva.core import phases
 from georiva.core.build_discipline import BuildBlocked, BuildFacts, BuildNoData, build_attempt, progress
 from georiva.core.build_discipline.heartbeat import Heartbeat
 
@@ -46,7 +47,7 @@ class ProgressTestCase(BuildDisciplineTestCase):
     def setUp(self):
         super().setUp()
         self.clock = Clock()
-        patcher = mock.patch.object(progress, "_now", self.clock)
+        patcher = mock.patch.object(phases, "_now", self.clock)
         patcher.start()
         self.addCleanup(patcher.stop)
 
