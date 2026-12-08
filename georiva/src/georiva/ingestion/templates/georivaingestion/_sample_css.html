@@ -1,0 +1,38 @@
+<style>
+    /* The sample file's drop zone and its variables (_sample_drop.html, _sample_variables.html). */
+    .uwiz-dropzone {
+        border: 2px dashed var(--w-color-border-furniture);
+        border-radius: 6px;
+        padding: 2em 1.5em;
+        text-align: center;
+        cursor: pointer;
+        transition: border-color 0.15s, background 0.15s;
+        background: var(--w-color-surface-header);
+        margin-bottom: 1.5em;
+    }
+    .uwiz-dropzone--hover   { border-color: var(--w-color-info-100); background: var(--w-color-surface-page); }
+    .uwiz-dropzone--success { border-color: var(--w-color-positive-100); background: var(--w-color-surface-page); cursor: default; }
+    .uwiz-dropzone--error   { border-color: var(--w-color-critical-200); background: var(--w-color-surface-page); }
+    .uwiz-dropzone [hidden] { display: none; }
+    .uwiz-drop-icon     { font-size: 2em; margin-bottom: 0.3em; }
+    .uwiz-drop-hint     { color: var(--w-color-text-meta); font-size: 0.9em; margin-top: 0.3em; }
+    .uwiz-drop-link     { color: var(--w-color-info-100); text-decoration: underline; cursor: pointer; }
+    .uwiz-drop-filename { font-weight: 600; word-break: break-all; }
+    .uwiz-drop-error    { color: var(--w-color-critical-200); font-weight: 600; }
+    .uwiz-spinner {
+        display: inline-block; width: 1.2em; height: 1.2em;
+        border: 2px solid var(--w-color-border-furniture);
+        border-top-color: var(--w-color-info-100);
+        border-radius: 50%;
+        animation: uwiz-spin 0.7s linear infinite;
+        vertical-align: middle; margin-right: 0.4em;
+    }
+    @keyframes uwiz-spin { to { transform: rotate(360deg); } }
+
+    .uwiz-check-label { display: inline-flex; align-items: center; gap: 0.4em; }
+    .uwiz-select-all-row { margin-bottom: 0.5em; }
+    .uwiz-vars-table { width: 100%; margin-bottom: 0.5em; }
+    .uwiz-vars-table__check { width: 2.5em; text-align: center; }
+    .uwiz-no-sel-warning { display: none; color: var(--w-color-critical-200); font-size: 0.9em; margin-top: 0.4em; }
+    .uwiz-no-sel-warning--visible { display: block; }
+</style>

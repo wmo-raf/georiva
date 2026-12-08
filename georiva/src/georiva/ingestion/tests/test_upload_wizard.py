@@ -370,8 +370,8 @@ class Step3CombinedTests(TestCase):
 
     def test_step3_refuses_oversized_samples_before_sending_them(self):
         response = self.client.get(STEP3_URL)
-        self.assertContains(response, f"const MAX_BYTES    = {SAMPLE_MAX_BYTES};")
-        self.assertContains(response, "file.size > MAX_BYTES")
+        self.assertContains(response, f"maxBytes: {SAMPLE_MAX_BYTES},")
+        self.assertContains(response, "file.size > o.maxBytes")
 
     def test_step3_without_feed_name_redirects_to_step2(self):
         _seed_session(self.client, {"catalog_mode": "create"})

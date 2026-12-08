@@ -1,0 +1,330 @@
+{% load i18n %}
+{% include "georivaingestion/_variable_cards_js.html" %}
+<script>
+/**
+ * The Collection Setup (markup: _collection_setup.html), shared by the New Push Feed Wizard's
+ * step 4 and a push feed's "Add from a sample file".
+ *
+ * GrCollectionSetup.init({form, collBase, selectedVars, sourceOptions, units, degreeUnitId,
+ * existing, prefillCollections, prefillAssignments}):
+ *   existing: the collections there are already [{id, name, slug}]: offered to put a variable
+ *     into, never renamed or removed. Without any, one new collection is proposed.
+ *   prefill*: what was posted before, to show again: collections as posted (an existing one
+ *     carries existing_id), assignments with collection_idx into them.
+ * On submit it fills the form's collections_json and assignments_json: the new collections and
+ * the existing ones a variable was put into, and each variable's collection_idx among them.
+ **/
+window.GrCollectionSetup = (function () {
+    const T = {
+        collectionName: '{% trans "Collection name" %}',
+        remove: '{% trans "Remove" %}',
+        unnamed: '{% trans "unnamed" %}',
+        newMark: '{% trans "(new)" %}',
+        allNamed: '{% trans "All collections must have a name." %}',
+        allUsed: '{% trans "Every collection must have at least one variable assigned." %}',
+    };
+
+    function slugify(s) {
+        return s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+    }
+
+    function esc(s) {
+        return String(s)
+            .replace(/&/g,'&amp;').replace(/</g,'&lt;')
+            .replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+    }
+
+    function init(o) {
+        GrVariableCards.init({
+            tbody: document.getElementById('variables-tbody'),
+            units: o.units,
+            convertUrl: '{% url "push_feed_convert_range" %}',
+            degreeUnitId: o.degreeUnitId,
+        });
+
+        let nextId = 0;
+        const existing = (o.existing || []).map(function (c) {
+            return { id: nextId++, name: c.name, slug: c.slug, existingId: c.id };
+        });
+        let fresh = [];
+
+        function all() { return existing.concat(fresh); }
+
+        function label(c) {
+            if (c.existingId != null) return c.name;
+            const name = c.name || '(' + T.unnamed + ')';
+            return existing.length ? name + ' ' + T.newMark : name;
+        }
+
+        // ── New collection slots ───────────────────────────────────────────
+        function renderSlots() {
+            const list = document.getElementById('collections-list');
+            list.innerHTML = '';
+            fresh.forEach(function (c, i) {
+                const canRemove = all().length > 1;
+                const div = document.createElement('div');
+                div.className = 'uwiz-coll-slot';
+                div.innerHTML =
+                    '<div class="uwiz-coll-num">' + (i + 1) + '</div>' +
+                    '<input type="text" class="w-field__input uwiz-coll-name" data-cid="' + c.id + '" value="' + esc(c.name) + '" placeholder="' + esc(T.collectionName) + '">' +
+                    '<span class="uwiz-coll-slug">/ <code class="slug-preview">' + esc(c.slug) + '</code></span>' +
+                    (canRemove
+                        ? '<button type="button" class="button button-secondary button-small uwiz-remove-coll" data-cid="' + c.id + '">' + esc(T.remove) + '</button>'
+                        : '');
+                list.appendChild(div);
+            });
+
+            document.querySelectorAll('.uwiz-coll-name').forEach(function (inp) {
+                inp.addEventListener('input', function () {
+                    const cid = parseInt(this.dataset.cid);
+                    const c = fresh.find(function (x) { return x.id === cid; });
+                    if (!c) return;
+                    c.name = this.value;
+                    c.slug = slugify(this.value);
+                    this.closest('.uwiz-coll-slot').querySelector('.slug-preview').textContent = c.slug;
+                    rebuildDropdowns();
+                });
+            });
+
+            document.querySelectorAll('.uwiz-remove-coll').forEach(function (btn) {
+                btn.addEventListener('click', function () {
+                    const cid = parseInt(this.dataset.cid);
+                    // Remember which selects had this collection selected
+                    document.querySelectorAll('.uwiz-var-coll').forEach(function (sel) {
+                        if (parseInt(sel.value) === cid) sel.dataset.removedCid = '1';
+                    });
+                    fresh = fresh.filter(function (c) { return c.id !== cid; });
+                    renderSlots();
+                    rebuildDropdowns();
+                    // Fall back removed selects to first available
+                    document.querySelectorAll('.uwiz-var-coll[data-removed-cid]').forEach(function (sel) {
+                        sel.value = all().length ? String(all()[0].id) : '';
+                        delete sel.dataset.removedCid;
+                    });
+                });
+            });
+        }
+
+        function rebuildDropdowns() {
+            const options = all();
+            document.querySelectorAll('.uwiz-var-coll').forEach(function (sel) {
+                const current = sel.value;
+                sel.innerHTML = '';
+                options.forEach(function (c) {
+                    const opt = document.createElement('option');
+                    opt.value = String(c.id);
+                    opt.textContent = label(c);
+                    sel.appendChild(opt);
+                });
+                if (current && options.some(function (c) { return String(c.id) === current; })) {
+                    sel.value = current;
+                } else if (options.length) {
+                    sel.value = String(options[0].id);
+                }
+            });
+        }
+
+        // ── Derived variables ──────────────────────────────────────────────
+        function addDerived(prefill) {
+            const sel = document.createElement('select');
+            sel.className = 'w-field__input uwiz-var-coll';
+            sel.required = true;
+            const card = GrVariableCards.addDerivedRow({
+                sourceOptions: o.sourceOptions,
+                allowOther: false,
+                collectionNode: sel,
+                prefill: prefill,
+            });
+            rebuildDropdowns();
+            return card;
+        }
+
+        // ── Variable rows ──────────────────────────────────────────────────
+        function buildVariableRows(vars, assignments, prefillIds) {
+            GrVariableCards.clear();
+            vars.forEach(function (v) {
+                const a = assignments ? assignments.find(function (x) { return x.variable_name === v.name; }) : null;
+                // Preselect: saved assignment first, then the scan's matched unit
+                const unitId = a ? a.unit_id : (v.unit_id != null ? v.unit_id : null);
+                const unitCreate = a ? !!a.unit_create : (unitId == null && v.can_create);
+                const sel = document.createElement('select');
+                sel.className = 'w-field__input uwiz-var-coll';
+                sel.dataset.varname = v.name;
+                sel.required = true;
+                GrVariableCards.addRow({
+                    key: v.name,
+                    name: v.name,
+                    long_name: a ? a.long_name : (v.long_name || ''),
+                    source_long_name: v.long_name || '',
+                    incoming_symbol: v.units || '',
+                    incoming_unit_id: null,
+                    unit_id: unitCreate ? null : unitId,
+                    unit_create: unitCreate,
+                    can_create: v.can_create,
+                    value_min: a ? a.value_min : (v.value_min != null ? v.value_min : null),
+                    value_max: a ? a.value_max : (v.value_max != null ? v.value_max : null),
+                    has_data: false,
+                    // Proposed from the file's own names; the person confirms it (ADR 0046 §6).
+                    water: a ? !!a.water : !!v.water,
+                }, sel);
+            });
+
+            rebuildDropdowns();
+
+            // Restore collection selection from prefill
+            if (assignments && assignments.length) {
+                assignments.forEach(function (a) {
+                    if (a.derived) return;
+                    const sel = document.querySelector('.uwiz-var-coll[data-varname="' + esc(a.variable_name) + '"]');
+                    const id = prefillIds[a.collection_idx];
+                    if (sel && id != null) sel.value = String(id);
+                });
+
+                // Derived variables come back as new cards: they are only created at the end.
+                assignments.filter(function (a) { return a.derived; }).forEach(function (a) {
+                    const card = addDerived({
+                        transform: a.derived.transform,
+                        u_source: a.derived.u_source,
+                        v_source: a.derived.v_source,
+                        long_name: a.long_name,
+                        unit_id: a.unit_id,
+                        incoming_symbol: a.source_symbol || '',
+                        value_min: a.value_min,
+                        value_max: a.value_max,
+                        water: !!a.water,
+                    });
+                    const id = prefillIds[a.collection_idx];
+                    if (id != null) card.querySelector('.gr-vc-collection select').value = String(id);
+                });
+            }
+        }
+
+        document.getElementById('add-derived-btn').addEventListener('click', function () {
+            addDerived({}).scrollIntoView({ behavior: 'smooth', block: 'center' });
+        });
+
+        // ── Add collection button ──────────────────────────────────────────
+        document.getElementById('add-coll-btn').addEventListener('click', function () {
+            const name = o.collBase + ' ' + (all().length + 1);
+            fresh.push({ id: nextId++, name: name, slug: slugify(name) });
+            renderSlots();
+            rebuildDropdowns();
+        });
+
+        // ── Form submit ────────────────────────────────────────────────────
+        o.form.addEventListener('submit', function (e) {
+            const errEl = document.getElementById('coll-error');
+
+            // Validate collection names
+            const emptyName = fresh.find(function (c) { return !c.name.trim(); });
+            if (emptyName) {
+                e.preventDefault();
+                errEl.textContent = T.allNamed;
+                errEl.classList.add('uwiz-inline-error--visible');
+                return;
+            }
+
+            const varsErrEl = document.getElementById('vars-error');
+            const collected = GrVariableCards.collect();
+
+            if (collected.error) {
+                e.preventDefault();
+                if (collected.errorCard) collected.errorCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                varsErrEl.textContent = collected.error;
+                varsErrEl.classList.add('uwiz-inline-error--visible');
+                return;
+            }
+            varsErrEl.classList.remove('uwiz-inline-error--visible');
+
+            const fallback = all().length ? all()[0].id : 0;
+            const chosen = collected.rows.map(function (r) {
+                if (r.new_derived) {
+                    const id = parseInt(r.collection_value);
+                    return isNaN(id) ? fallback : id;
+                }
+                const sel = document.querySelector('.uwiz-var-coll[data-varname="' + esc(r.key) + '"]');
+                return sel ? parseInt(sel.value) : fallback;
+            });
+
+            // Every new collection must be used; an existing one is sent only when it is.
+            const used = new Set(chosen);
+            if (fresh.some(function (c) { return !used.has(c.id); })) {
+                e.preventDefault();
+                errEl.textContent = T.allUsed;
+                errEl.classList.add('uwiz-inline-error--visible');
+                return;
+            }
+            const sent = existing.filter(function (c) { return used.has(c.id); }).concat(fresh);
+            const indexOf = function (id) {
+                const idx = sent.findIndex(function (c) { return c.id === id; });
+                return idx >= 0 ? idx : 0;
+            };
+
+            const assignArr = collected.rows.map(function (r, i) {
+                if (r.new_derived) {
+                    return {
+                        variable_name:  '',
+                        long_name:      r.long_name,
+                        derived:        r.derived,
+                        units:          '',
+                        source_symbol:  r.incoming_symbol,
+                        source_unit_id: r.incoming_unit_id,
+                        unit_id:        r.unit_id,
+                        unit_create:    '',
+                        unit_display:   r.unit_display,
+                        value_min:      r.value_min,
+                        value_max:      r.value_max,
+                        water:          r.water,
+                        collection_idx: indexOf(chosen[i]),
+                    };
+                }
+                const v = o.selectedVars.find(function (x) { return x.name === r.key; });
+                return {
+                    variable_name:  r.key,
+                    long_name:      r.long_name,
+                    source_long_name: v.long_name || '',
+                    units:          v.units || '',
+                    source_symbol:  v.units || '',
+                    source_unit_id: r.incoming_unit_id,
+                    unit_id:        r.unit_id,
+                    unit_create:    r.unit_create,
+                    unit_display:   r.unit_display,
+                    value_min:      r.value_min,
+                    value_max:      r.value_max,
+                    water:          r.water,
+                    collection_idx: indexOf(chosen[i]),
+                };
+            });
+            const collArr = sent.map(function (c) {
+                if (c.existingId != null) return { existing_id: c.existingId, name: c.name, slug: c.slug };
+                return { name: c.name.trim(), slug: c.slug || slugify(c.name) };
+            });
+
+            errEl.classList.remove('uwiz-inline-error--visible');
+            o.form.querySelector('[name=collections_json]').value = JSON.stringify(collArr);
+            o.form.querySelector('[name=assignments_json]').value = JSON.stringify(assignArr);
+        });
+
+        // ── Initialise from prefill or defaults ────────────────────────────
+        const prefillAssignments = o.prefillAssignments || [];
+        const prefillIds = (o.prefillCollections || []).map(function (c) {
+            if (c.existing_id != null) {
+                const found = existing.find(function (x) { return x.existingId === Number(c.existing_id); });
+                return found ? found.id : null;
+            }
+            const id = nextId++;
+            fresh.push({ id: id, name: c.name, slug: c.slug || slugify(c.name) });
+            return id;
+        });
+        if (!all().length) {
+            const name = o.collBase + ' 1';
+            fresh.push({ id: nextId++, name: name, slug: slugify(name) });
+        }
+
+        renderSlots();
+        buildVariableRows(o.selectedVars, prefillAssignments.length ? prefillAssignments : null, prefillIds);
+    }
+
+    return { init: init };
+})();
+</script>

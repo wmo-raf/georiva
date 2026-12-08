@@ -438,11 +438,3 @@ def delivery_retry(request, pk, delivery_pk):
     else:
         messages.success(request, _("'%s' sent back for ingestion.") % delivery.original_filename)
     return redirect(back)
-
-
-def push_feed_add_sample(request, pk):
-    """Add collections or file variables to a push feed after setup, from a new sample file (ADR 0061 §6)."""
-    from georiva.ingestion.push_feed_tabs import get_feed
-
-    feed = get_feed(request, pk)
-    return redirect("push_feed_collections", pk=feed.pk)

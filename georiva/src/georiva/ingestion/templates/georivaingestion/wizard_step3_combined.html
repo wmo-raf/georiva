@@ -5,33 +5,8 @@
 {% block extra_css %}
 {{ block.super }}
 <style>
-    .uwiz-dropzone {
-        border: 2px dashed var(--w-color-border-furniture);
-        border-radius: 6px;
-        padding: 2em 1.5em;
-        text-align: center;
-        cursor: pointer;
-        transition: border-color 0.15s, background 0.15s;
-        background: var(--w-color-surface-header);
-        margin-bottom: 1.5em;
-    }
-    .uwiz-dropzone--hover   { border-color: var(--w-color-info-100); background: var(--w-color-surface-page); }
-    .uwiz-dropzone--success { border-color: var(--w-color-positive-100); background: var(--w-color-surface-page); cursor: default; }
-    .uwiz-dropzone--error   { border-color: var(--w-color-critical-200); background: var(--w-color-surface-page); }
-    .uwiz-drop-icon     { font-size: 2em; margin-bottom: 0.3em; }
-    .uwiz-drop-hint     { color: var(--w-color-text-meta); font-size: 0.9em; margin-top: 0.3em; }
-    .uwiz-drop-link     { color: var(--w-color-info-100); text-decoration: underline; cursor: pointer; }
-    .uwiz-drop-filename { font-weight: 600; word-break: break-all; }
-    .uwiz-drop-error    { color: var(--w-color-critical-200); font-weight: 600; }
-    .uwiz-spinner {
-        display: inline-block; width: 1.2em; height: 1.2em;
-        border: 2px solid var(--w-color-border-furniture);
-        border-top-color: var(--w-color-info-100);
-        border-radius: 50%;
-        animation: uwiz-spin 0.7s linear infinite;
-        vertical-align: middle; margin-right: 0.4em;
-    }
-    @keyframes uwiz-spin { to { transform: rotate(360deg); } }
+    .uwiz-format-table { width: auto; margin-top: 0.5em; }
+    .uwiz-format-note { margin-top: 0.25em; }
 
     .uwiz-preview-box {
         margin-top: 0.75em; padding: 0.6em 0.9em;
@@ -64,10 +39,8 @@
         border-bottom: 1px solid var(--w-color-border-furniture);
         color: var(--w-color-text-label);
     }
-    .uwiz-select-all-row { margin-bottom: 0.5em; }
-    .uwiz-no-sel-warning { display: none; color: var(--w-color-critical-200); font-size: 0.9em; margin-top: 0.4em; }
-    .uwiz-no-sel-warning--visible { display: block; }
 </style>
+{% include "georivaingestion/_sample_css.html" %}
 {% endblock %}
 
 {% block wizard_content %}
@@ -80,34 +53,7 @@
     <input type="hidden" name="selected_variables_json" id="selected_variables_json" value="">
 
     {# ── Drop zone ── #}
-    <input type="file" id="file-input" accept="{{ accept_extensions }}" hidden>
-    <div class="uwiz-dropzone" id="dropzone" tabindex="0" role="button"
-         aria-label="{% trans 'Upload sample file' %}">
-        <div id="dz-empty">
-            <div class="uwiz-drop-icon">📂</div>
-            <div>{% trans "Drag & drop a sample file, or" %}
-                <span class="uwiz-drop-link" id="browse-link">{% trans "browse" %}</span>
-            </div>
-            <div class="uwiz-drop-hint">{{ format_label }}</div>
-        </div>
-        <div id="dz-loading" style="display:none">
-            <span class="uwiz-spinner"></span>{% trans "Reading variables…" %}
-        </div>
-        <div id="dz-success" style="display:none">
-            <div class="uwiz-drop-icon">✅</div>
-            <div class="uwiz-drop-filename" id="dz-filename"></div>
-            <div class="uwiz-drop-hint">
-                <span class="uwiz-drop-link" id="reupload-link">{% trans "Upload a different file" %}</span>
-            </div>
-        </div>
-        <div id="dz-error" style="display:none">
-            <div class="uwiz-drop-icon">⚠️</div>
-            <div class="uwiz-drop-error" id="dz-error-msg"></div>
-            <div class="uwiz-drop-hint">
-                <span class="uwiz-drop-link" id="retry-link">{% trans "Try again" %}</span>
-            </div>
-        </div>
-    </div>
+    {% include "georivaingestion/_sample_drop.html" %}
 
     {# ── Format & Timing (revealed after upload) ── #}
     <div class="uwiz-reveal" id="format-section">
@@ -115,7 +61,7 @@
 
         <div class="w-field__wrapper uwiz-field--lg">
             <label class="w-field__label">{% trans "Forecast data?" %}</label>
-            <label style="display:inline-flex;align-items:center;gap:0.5em;">
+            <label class="uwiz-check-label">
                 <input type="checkbox" name="is_forecast" id="is_forecast" value="1"
                        {% if prefill_is_forecast %}checked{% endif %}>
                 {% trans "Yes — this data represents a forecast (model run with a reference time)" %}
@@ -129,7 +75,7 @@
 
         <div class="w-field__wrapper uwiz-field--lg" id="retain-field"{% if not prefill_is_forecast %} hidden{% endif %}>
             <label class="w-field__label">{% trans "Keep forecasts once their time has passed?" %}</label>
-            <label style="display:inline-flex;align-items:center;gap:0.5em;">
+            <label class="uwiz-check-label">
                 <input type="checkbox" name="retain_past_forecasts" id="retain_past_forecasts" value="1"
                        {% if prefill_retain_past_forecasts %}checked{% endif %}>
                 {% trans "Yes — keep them" %}
@@ -143,7 +89,7 @@
             <p class="w-field__help-text">
                 {% trans "Choose the date format used in uploaded filenames. The stem of each filename must match this pattern." %}
             </p>
-            <table class="listing" style="width:auto;margin-top:0.5em;">
+            <table class="listing uwiz-format-table">
                 <thead>
                     <tr><th></th><th>{% trans "Format" %}</th><th>{% trans "Example filename" %}</th></tr>
                 </thead>
@@ -174,7 +120,7 @@
         </div>
         {% else %}
         <input type="hidden" name="valid_time_format" value="CONTENT">
-        <p class="w-field__help-text" style="margin-top:0.25em;">
+        <p class="w-field__help-text uwiz-format-note">
             ℹ {% trans "Time will be read from the file content — no filename date format required." %}
         </p>
         {% endif %}
@@ -184,26 +130,7 @@
     <div class="uwiz-reveal" id="variables-section">
         <div class="uwiz-section-title">{% trans "Select variables" %}</div>
         <p class="w-field__help-text">{% trans "Choose which variables to include. You will assign them to collections in the next step." %}</p>
-        <div class="uwiz-select-all-row">
-            <label style="display:inline-flex;align-items:center;gap:0.4em;">
-                <input type="checkbox" id="select-all-vars">
-                <strong>{% trans "Select all" %}</strong>
-            </label>
-        </div>
-        <table class="listing" id="variables-table" style="width:100%;margin-bottom:0.5em;">
-            <thead>
-                <tr>
-                    <th style="width:2.5em"></th>
-                    <th>{% trans "Variable" %}</th>
-                    <th>{% trans "Long name" %}</th>
-                    <th>{% trans "Units" %}</th>
-                </tr>
-            </thead>
-            <tbody id="variables-tbody"></tbody>
-        </table>
-        <div class="uwiz-no-sel-warning" id="no-sel-warning">
-            {% trans "Please select at least one variable." %}
-        </div>
+        {% include "georivaingestion/_sample_variables.html" %}
     </div>
 
     {# ── Actions (revealed after upload) ── #}
@@ -219,17 +146,11 @@
 
 {% block extra_js %}
 {{ block.super }}
+{% include "georivaingestion/_sample_js.html" %}
 <script>
 document.addEventListener('DOMContentLoaded', function () {
 
     // ── Constants ──────────────────────────────────────────────────────────
-    const UPLOAD_URL   = '{% url "upload_wizard_upload_sample" %}';
-    const CSRF_TOKEN   = document.querySelector('[name=csrfmiddlewaretoken]').value;
-    const ACCEPT_EXTS  = '{{ accept_extensions|escapejs }}'.split(',').map(function (e) { return e.trim().toLowerCase(); });
-    const FORMAT_LABEL = '{{ format_label|escapejs }}';
-    const MAX_BYTES    = {{ sample_max_bytes }};
-    const TOO_BIG      = '{{ sample_too_big|escapejs }}';
-
     const GR_RE = /^GR--(\d{8}T\d{4})--(.+)$/i;
     const FMT_PATTERNS = {
         'YYYYMMDD':     { re: /^(\d{4})(\d{2})(\d{2})$/,               f: ['Y','M','D'] },
@@ -241,43 +162,17 @@ document.addEventListener('DOMContentLoaded', function () {
     };
 
     // ── Elements ───────────────────────────────────────────────────────────
-    const dropzone       = document.getElementById('dropzone');
-    const fileInput      = document.getElementById('file-input');
-    const dzEmpty        = document.getElementById('dz-empty');
-    const dzLoading      = document.getElementById('dz-loading');
-    const dzSuccess      = document.getElementById('dz-success');
-    const dzError        = document.getElementById('dz-error');
-    const dzFilename     = document.getElementById('dz-filename');
-    const dzErrorMsg     = document.getElementById('dz-error-msg');
-    const browseLink     = document.getElementById('browse-link');
-    const reuploadLink   = document.getElementById('reupload-link');
-    const retryLink      = document.getElementById('retry-link');
     const hiddenFile     = document.getElementById('sample_filename');
     const hiddenVars     = document.getElementById('variables_json');
     const hiddenSelected = document.getElementById('selected_variables_json');
     const formatSection  = document.getElementById('format-section');
     const varsSection    = document.getElementById('variables-section');
     const actionsSection = document.getElementById('actions-section');
-    const varsTbody      = document.getElementById('variables-tbody');
     const previewEl      = document.getElementById('fname-preview');
-    const selectAllCb    = document.getElementById('select-all-vars');
-    const noSelWarning   = document.getElementById('no-sel-warning');
     const grWarning      = document.getElementById('gr-warning');
 
     // ── State ──────────────────────────────────────────────────────────────
     let currentFilename = '';
-
-    // ── Drop zone helpers ──────────────────────────────────────────────────
-    function dzShow(state) {
-        dzEmpty.style.display   = state === 'empty'   ? '' : 'none';
-        dzLoading.style.display = state === 'loading' ? '' : 'none';
-        dzSuccess.style.display = state === 'success' ? '' : 'none';
-        dzError.style.display   = state === 'error'   ? '' : 'none';
-        dropzone.className = 'uwiz-dropzone' +
-            (state === 'hover'   ? ' uwiz-dropzone--hover'   :
-             state === 'success' ? ' uwiz-dropzone--success' :
-             state === 'error'   ? ' uwiz-dropzone--error'   : '');
-    }
 
     function revealSections(visible) {
         [formatSection, varsSection, actionsSection].forEach(function (el) {
@@ -313,41 +208,7 @@ document.addEventListener('DOMContentLoaded', function () {
     }
 
     // ── Variable checkboxes ────────────────────────────────────────────────
-    function buildVariablesTable(variables, selectedNames) {
-        varsTbody.innerHTML = '';
-        variables.forEach(function (v) {
-            const checked = selectedNames && selectedNames.includes(v.name);
-            const tr = document.createElement('tr');
-            tr.innerHTML =
-                '<td style="text-align:center"><input type="checkbox" class="var-checkbox" value="' +
-                    v.name.replace(/"/g, '&quot;') + '"' + (checked ? ' checked' : '') + '></td>' +
-                '<td><code>' + (v.name || '') + '</code></td>' +
-                '<td>' + (v.long_name || '') + '</td>' +
-                '<td>' + (v.units || '') + '</td>';
-            varsTbody.appendChild(tr);
-        });
-        updateSelectAll();
-    }
-
-    function updateSelectAll() {
-        const all = document.querySelectorAll('.var-checkbox');
-        const checked = document.querySelectorAll('.var-checkbox:checked');
-        if (!selectAllCb) return;
-        selectAllCb.checked = all.length > 0 && checked.length === all.length;
-        selectAllCb.indeterminate = checked.length > 0 && checked.length < all.length;
-    }
-
-    if (selectAllCb) {
-        selectAllCb.addEventListener('change', function () {
-            document.querySelectorAll('.var-checkbox').forEach(function (cb) {
-                cb.checked = selectAllCb.checked;
-            });
-        });
-    }
-
-    varsTbody.addEventListener('change', function (e) {
-        if (e.target.classList.contains('var-checkbox')) updateSelectAll();
-    });
+    const picker = GrSampleVariables.init();
 
     // ── Live filename preview (geotiff only) ───────────────────────────────
     function parseGR(fname) {
@@ -405,64 +266,26 @@ document.addEventListener('DOMContentLoaded', function () {
         previewEl.innerHTML = html;
     }
 
-    // ── AJAX upload ────────────────────────────────────────────────────────
-    function fileExtension(name) { const d = name.lastIndexOf('.'); return d >= 0 ? name.slice(d).toLowerCase() : ''; }
-
-    function uploadFile(file) {
-        const ext = fileExtension(file.name);
-        if (ACCEPT_EXTS.length && !ACCEPT_EXTS.includes(ext)) {
-            dzErrorMsg.textContent = '{% trans "Wrong file type." %} ' + FORMAT_LABEL + ' {% trans "files only" %} (' + ACCEPT_EXTS.join(', ') + ')';
-            dzShow('error');
-            return;
-        }
-        if (file.size > MAX_BYTES) {
-            dzErrorMsg.textContent = TOO_BIG;
-            dzShow('error');
-            return;
-        }
-        dzShow('loading');
-        revealSections(false);
-
-        const fd = new FormData();
-        fd.append('csrfmiddlewaretoken', CSRF_TOKEN);
-        fd.append('sample_file', file);
-
-        fetch(UPLOAD_URL, { method: 'POST', body: fd })
-            .then(function (r) { return r.json(); })
-            .then(function (data) {
-                if (data.error) { dzErrorMsg.textContent = data.error; dzShow('error'); return; }
-                currentFilename = data.sample_filename;
-                hiddenFile.value = data.sample_filename;
-                hiddenVars.value = JSON.stringify(data.variables);
-                dzFilename.textContent = data.sample_filename;
-                dzShow('success');
-                buildVariablesTable(data.variables, []);
-                revealSections(true);
-                proposeForecast(data.forecast);
-                updateForecastWarning();
-                updatePreview();
-            })
-            .catch(function () {
-                dzErrorMsg.textContent = '{% trans "Upload failed. Please try again." %}';
-                dzShow('error');
-            });
-    }
-
-    // ── Drop zone events ───────────────────────────────────────────────────
-    dropzone.addEventListener('click', function (e) {
-        if (e.target === reuploadLink || e.target === retryLink) return;
-        if (dzSuccess.style.display !== 'none' || dzLoading.style.display !== 'none') return;
-        fileInput.click();
+    // ── The drop zone ──────────────────────────────────────────────────────
+    const drop = GrSampleDrop.init({
+        uploadUrl: '{% url "upload_wizard_upload_sample" %}',
+        csrfToken: document.querySelector('[name=csrfmiddlewaretoken]').value,
+        acceptExts: '{{ accept_extensions|escapejs }}'.split(',').map(function (e) { return e.trim().toLowerCase(); }),
+        formatLabel: '{{ format_label|escapejs }}',
+        maxBytes: {{ sample_max_bytes }},
+        tooBig: '{{ sample_too_big|escapejs }}',
+        onStart: function () { revealSections(false); },
+        onScanned: function (data) {
+            currentFilename = data.sample_filename;
+            hiddenFile.value = data.sample_filename;
+            hiddenVars.value = JSON.stringify(data.variables);
+            picker.build(data.variables, []);
+            revealSections(true);
+            proposeForecast(data.forecast);
+            updateForecastWarning();
+            updatePreview();
+        },
     });
-    browseLink.addEventListener('click',   function (e) { e.stopPropagation(); fileInput.click(); });
-    reuploadLink.addEventListener('click', function (e) { e.stopPropagation(); fileInput.value = ''; fileInput.click(); });
-    retryLink.addEventListener('click',    function (e) { e.stopPropagation(); dzShow('empty'); });
-    fileInput.addEventListener('change',   function () { if (this.files.length) uploadFile(this.files[0]); });
-
-    dropzone.addEventListener('dragover',  function (e) { e.preventDefault(); if (dzLoading.style.display !== 'none') return; dropzone.classList.add('uwiz-dropzone--hover'); });
-    dropzone.addEventListener('dragleave', function ()  { dropzone.classList.remove('uwiz-dropzone--hover'); });
-    dropzone.addEventListener('drop',      function (e) { e.preventDefault(); dropzone.classList.remove('uwiz-dropzone--hover'); const f = e.dataTransfer.files[0]; if (f) uploadFile(f); });
-    dropzone.addEventListener('keydown',   function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); fileInput.click(); } });
 
     // ── Format/forecast change ─────────────────────────────────────────────
     document.querySelectorAll('input[name="valid_time_format"]').forEach(function (r) { r.addEventListener('change', updatePreview); });
@@ -473,36 +296,35 @@ document.addEventListener('DOMContentLoaded', function () {
 
     // ── Form submit: serialize selected variables ──────────────────────────
     document.getElementById('wizard-form').addEventListener('submit', function (e) {
-        const checked = [...document.querySelectorAll('.var-checkbox:checked')].map(function (cb) { return cb.value; });
+        const checked = picker.checked();
         if (currentFilename && checked.length === 0) {
             e.preventDefault();
-            noSelWarning.classList.add('uwiz-no-sel-warning--visible');
+            picker.warn(true);
             return;
         }
-        noSelWarning.classList.remove('uwiz-no-sel-warning--visible');
+        picker.warn(false);
         hiddenSelected.value = JSON.stringify(checked);
     });
 
     // ── Prefill from session (back navigation / POST error) ────────────────
-    (function () {
-        const pf = '{{ prefill_filename|escapejs }}';
-        const pv = '{{ prefill_variables_json|escapejs }}';
-        const ps = {{ prefill_selected_json|safe }};
-        if (!pf || !pv || pv === '[]') return;
+    const pf = '{{ prefill_filename|escapejs }}';
+    const pv = '{{ prefill_variables_json|escapejs }}';
+    const ps = {{ prefill_selected_json|safe }};
+    if (pf && pv && pv !== '[]') {
         try {
             const vars = JSON.parse(pv);
-            if (!vars.length) return;
-            currentFilename  = pf;
-            hiddenFile.value = pf;
-            hiddenVars.value = pv;
-            dzFilename.textContent = pf;
-            dzShow('success');
-            buildVariablesTable(vars, ps);
-            revealSections(true);
-            updateForecastWarning();
-            updatePreview();
+            if (vars.length) {
+                currentFilename  = pf;
+                hiddenFile.value = pf;
+                hiddenVars.value = pv;
+                drop.restore(pf);
+                picker.build(vars, ps);
+                revealSections(true);
+                updateForecastWarning();
+                updatePreview();
+            }
         } catch (e) { /* ignore */ }
-    })();
+    }
 
 });
 </script>
