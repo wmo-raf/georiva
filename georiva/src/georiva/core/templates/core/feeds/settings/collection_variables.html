@@ -32,8 +32,16 @@
                             <a href="{{ variable.url }}">{{ variable.name }}</a>
                             {% if not variable.active %}{% trans "Off" as off_label %}{% status label=off_label classname="w-status--label" %}{% endif %}
                         </td>
-                        <td>{% for source in variable.sources %}<code>{{ source }}</code>{% if not forloop.last %}, {% endif %}{% empty %}—{% endfor %}</td>
-                        <td>{{ variable.unit|default:"—" }}</td>
+                        <td>
+                            {% if variable.derived %}
+                                {% if variable.derived.is_direction %}{% trans "Wind direction" %}{% else %}{% trans "Wind speed" %}{% endif %}
+                                {% trans "from" %} <code>{{ variable.derived.u_source }}</code>, <code>{{ variable.derived.v_source }}</code>
+                            {% else %}
+                                {% if variable.source_name %}<code>{{ variable.source_name }}</code>{% else %}—{% endif %}
+                                {% if variable.source_long_name %}<span class="gr-settings-meta">{{ variable.source_long_name }}</span>{% endif %}
+                            {% endif %}
+                        </td>
+                        <td>{% if variable.incoming and variable.incoming != variable.unit %}{{ variable.incoming }} → {% endif %}{{ variable.unit|default:"—" }}</td>
                         <td><a href="{{ variable.url }}" class="button button-small button-secondary">{% trans "Settings" %}</a></td>
                     </tr>
                 {% endfor %}

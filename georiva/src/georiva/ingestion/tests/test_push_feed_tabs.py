@@ -49,17 +49,19 @@ class TabStripTests(TabBase):
         }
 
     def test_every_tab_shows_the_strip_with_itself_active(self):
-        for path, active in (
-            ("", "Deliveries"),
-            ("upload/", "Upload"),
-            ("senders/", "Senders"),
-            ("collections/", "Collections"),
-            ("edit/", "Settings"),
+        settings = f"/admin/feeds/push/{self.feed.pk}/settings/"
+        for path, active, href in (
+            ("", "Deliveries", self.base),
+            ("upload/", "Upload", self.base + "upload/"),
+            ("senders/", "Senders", self.base + "senders/"),
+            # Its Collections and its own settings are steps of its Settings (ADR 0061 §2).
+            ("collections/", "Settings", settings),
+            ("edit/", "Settings", settings),
         ):
             tabs = self._tabs(self.base + path)
-            self.assertEqual(set(tabs), {"Deliveries", "Upload", "Senders", "Collections", "Settings"}, path)
+            self.assertEqual(set(tabs), {"Deliveries", "Upload", "Senders", "Settings"}, path)
             self.assertEqual([name for name, (on, _) in tabs.items() if on], [active], path)
-            self.assertEqual(tabs[active][1], self.base + path)
+            self.assertEqual(tabs[active][1], href)
 
     def test_every_tab_shows_the_feed_header(self):
         for path in ("", "upload/", "senders/", "collections/", "edit/"):
@@ -88,10 +90,10 @@ class SettingsTabTests(TabBase):
         )
         self.assertRedirects(response, self.base + "edit/", fetch_redirect_response=False)
 
-    def test_cancel_goes_to_deliveries(self):
+    def test_cancel_discards_what_was_typed(self):
         page = html.fromstring(self.client.get(self.base + "edit/").content)
         (cancel,) = page.xpath('//a[normalize-space()="Cancel"]')
-        self.assertEqual(cancel.get("href"), self.base)
+        self.assertEqual(cancel.get("href"), self.base + "edit/")
 
 
 class DeliveriesTabTests(TabBase):

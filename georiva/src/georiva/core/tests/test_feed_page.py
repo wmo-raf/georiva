@@ -74,20 +74,20 @@ class EveryKindHasTheShellTests(FeedPageBase):
         soup = self.soup(reverse("data_feed_detail", kwargs={"pk": feed.pk}))
         self.assertEqual(soup.select_one(".gfeed-page__name").get_text(strip=True), "IFS forecasts")
         self.assertEqual(soup.select_one(".gfeed-page__kind-label").get_text(strip=True), "Pull feed")
-        self.assertEqual(self.tabs(soup), ["Runs", "Ingestions", "Products", "Collections", "Settings"])
+        self.assertEqual(self.tabs(soup), ["Runs", "Ingestions", "Products", "Settings"])
         self.assertEqual(self.current_tab(soup), "Runs")
 
     def test_a_harvest_feed_has_no_ingestions(self):
         feed = _harvest()
         soup = self.soup(reverse("data_feed_detail", kwargs={"pk": feed.pk}))
         self.assertEqual(soup.select_one(".gfeed-page__kind-label").get_text(strip=True), "Harvest feed")
-        self.assertEqual(self.tabs(soup), ["Runs", "Products", "Collections", "Settings"])
+        self.assertEqual(self.tabs(soup), ["Runs", "Products", "Settings"])
 
     def test_a_push_feed_opens_on_its_deliveries(self):
         feed = _push()
         soup = self.soup(reverse("push_feed_page", args=[feed.pk]))
         self.assertEqual(soup.select_one(".gfeed-page__kind-label").get_text(strip=True), "Push feed")
-        self.assertEqual(self.tabs(soup), ["Deliveries", "Upload", "Senders", "Collections", "Settings"])
+        self.assertEqual(self.tabs(soup), ["Deliveries", "Upload", "Senders", "Settings"])
         self.assertEqual(self.current_tab(soup), "Deliveries")
 
     def test_every_tab_of_every_kind_draws_the_shell(self):
@@ -97,11 +97,14 @@ class EveryKindHasTheShellTests(FeedPageBase):
             reverse("derived_product_chain", kwargs={"feed_pk": pull.pk}),
             reverse("data_feed_collections", kwargs={"pk": pull.pk}),
             reverse("data_feed_edit", kwargs={"pk": pull.pk}),
-            reverse("data_feed_collections", kwargs={"pk": harvest.pk}),
+            reverse("data_feed_edit", kwargs={"pk": harvest.pk}),
+            reverse("harvest_settings_upstream", args=[harvest.pk]),
+            reverse("harvest_settings_variables", args=[harvest.pk]),
             reverse("push_feed_upload", args=[push.pk]),
             reverse("push_feed_senders", args=[push.pk]),
             reverse("push_feed_collections", args=[push.pk]),
             reverse("push_feed_edit", args=[push.pk]),
+            reverse("push_feed_file_format", args=[push.pk]),
         ]
         for url in urls:
             with self.subTest(url=url):
@@ -281,22 +284,27 @@ class PagesUnderATabTests(FeedPageBase):
 
 
 class CollectionsTests(FeedPageBase):
-    def test_a_harvest_shows_its_upstream_above_the_card_every_feed_has(self):
+    def test_a_harvest_has_no_collections_step_its_one_collection_is_a_step(self):
+        # Its Collections are its Collection step (ADR 0061 §2): the old address leads to its Settings.
         feed = _harvest()
         collection = Collection.objects.create(catalog=feed.catalog, name="Rain", slug="rain")
         DataFeedCollectionLink.objects.create(data_feed=feed, collection=collection)
-        soup = self.soup(reverse("data_feed_collections", kwargs={"pk": feed.pk}))
-        upstream = soup.select_one(".gr-panel:not(.gfeed-page__head) .gr-panel__title")
-        self.assertEqual(upstream.get_text(strip=True), "Upstream")
-        self.assertEqual([card.get_text(strip=True) for card in soup.select(".gfeed-card__name")], ["Rain"])
+        response = self.client.get(reverse("data_feed_collections", kwargs={"pk": feed.pk}))
+        self.assertRedirects(response, reverse("feed_settings", kwargs={"kind": "pull", "feed_pk": feed.pk}), 302, 302)
 
-    def test_a_link_with_nothing_to_configure_offers_no_edit_config(self):
-        feed = _harvest()
+    def test_a_collection_card_opens_its_settings_under_the_feed(self):
+        feed = _pull()
         collection = Collection.objects.create(catalog=feed.catalog, name="Rain", slug="rain")
         DataFeedCollectionLink.objects.create(data_feed=feed, collection=collection)
         soup = self.soup(reverse("data_feed_collections", kwargs={"pk": feed.pk}))
-        labels = [a.get_text(strip=True) for a in soup.select(".gfeed-card__actions a")]
-        self.assertNotIn("Edit config", labels)
+        links = {a.get_text(strip=True): a["href"] for a in soup.select(".gfeed-card__actions a")}
+        self.assertNotIn("Edit config", links)
+        self.assertEqual(
+            links["Settings"],
+            reverse(
+                "feed_settings_collection", kwargs={"kind": "pull", "feed_pk": feed.pk, "collection_pk": collection.pk}
+            ),
+        )
 
     def test_a_push_feed_shows_its_collections_as_cards(self):
         feed = _push()

@@ -185,7 +185,8 @@
     padding-inline-start: 4rem;
 }
 
-.gr-access-rows__kind {
+/* A muted second line under a name in a step's list. */
+.gr-settings-meta {
     display: block;
     color: var(--w-color-text-meta);
     font-size: 0.8125rem;
@@ -195,4 +196,10 @@
     display: flex;
     gap: 0.5rem;
     align-items: center;
+}
+
+.gr-settings-object__page {
+    margin-inline-start: 0.75rem;
+    font-size: 0.875rem;
+    font-weight: 400;
 }

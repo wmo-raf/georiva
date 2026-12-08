@@ -240,10 +240,13 @@ class EditHarvestFeedTests(HarvestFeedAdminMixin, HarvestFeedMixin, TestCase):
         self.feed.refresh_from_db()
         self.assertEqual(self.feed.catalog.slug, "chirps")
 
-    def test_the_dashboards_edit_leads_to_the_form_that_has_the_mapping(self):
+    def test_the_feeds_settings_are_its_schedule_and_its_mapping_is_each_variables(self):
+        # ADR 0061 §2: no one long form; the Schedule step, and a Mapping tab per Variable.
         response = self.client.get(reverse("data_feed_edit", kwargs={"pk": self.feed.pk}))
 
-        self.assertRedirects(response, form_url("edit", pk=self.feed.pk))
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("interval_minutes", response.context["form"].fields)
+        self.assertNotIn("variable_mappings", response.context["form"].fields)
 
 
 STORE = "https://dynamical-noaa-gfs.s3.us-west-2.amazonaws.com/noaa-gfs-forecast-virtual/v0.1.0.icechunk"
@@ -377,14 +380,21 @@ class EditStoreFeedTests(StoreFeedFormMixin, TestCase):
         self.assertEqual(self.feed.fixed_fields(), set())
 
     def test_the_feeds_page_says_what_it_points_at(self):
-        page = self.client.get(reverse("data_feed_collections", kwargs={"pk": self.feed.pk}))
+        page = self.client.get(reverse("harvest_settings_upstream", kwargs={"pk": self.feed.pk}))
+        schedule = self.client.get(reverse("data_feed_edit", kwargs={"pk": self.feed.pk}))
 
         self.assertContains(page, STORE)
-        self.assertContains(page, "Rolling: runs from the last 3 days")
         self.assertContains(page, GFS)
+        self.assertEqual(schedule.context["form"]["rolling_window_days"].value(), 3)
 
     def test_the_feeds_page_leads_to_its_collections_page_and_to_no_edit_form(self):
-        page = self.client.get(reverse("data_feed_collections", kwargs={"pk": self.feed.pk}))
+        page = self.client.get(
+            reverse(
+                "feed_settings_collection",
+                kwargs={"kind": "pull", "feed_pk": self.feed.pk, "collection_pk": self.collection.pk},
+            ),
+            follow=True,
+        )
 
         self.assertContains(page, f'href="{reverse("collection_items_list", args=[self.collection.pk])}"')
         self.assertNotContains(page, "/admin/collection/edit/")

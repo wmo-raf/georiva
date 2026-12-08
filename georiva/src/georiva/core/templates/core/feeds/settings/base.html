@@ -21,7 +21,10 @@
 
     {% if settings_object %}
         <div class="gr-settings-object">
-            <h2 class="gr-settings-object__name">{{ settings_object.name }}</h2>
+            <h2 class="gr-settings-object__name">
+                {{ settings_object.name }}
+                {% if settings_object.page_url %}<a class="gr-settings-object__page" href="{{ settings_object.page_url }}">{% trans "Open its items" %}</a>{% endif %}
+            </h2>
             {% if settings_object.shared %}
                 <p class="help-block help-info gr-settings-object__shared">
                     {% blocktrans trimmed with names=settings_object.shared|join:", " %}

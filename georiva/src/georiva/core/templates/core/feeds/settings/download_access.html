@@ -24,11 +24,11 @@
             {% for row in rows %}
                 <tr>
                     <td class="gr-access-rows__name gr-access-rows__name--{{ row.depth }}">
-                        {{ row.name }} <span class="gr-access-rows__kind">{{ row.kind_label }}</span>
+                        {{ row.name }} <span class="gr-settings-meta">{{ row.kind_label }}</span>
                     </td>
                     <td>
                         {% if row.restricted %}{% trans "Restricted" %}{% else %}{% trans "Open" %}{% endif %}
-                        {% if row.source %}<span class="gr-access-rows__kind">{% blocktrans with name=row.source %}from {{ name }}{% endblocktrans %}</span>{% endif %}
+                        {% if row.source %}<span class="gr-settings-meta">{% blocktrans with name=row.source %}from {{ name }}{% endblocktrans %}</span>{% endif %}
                     </td>
                     <td>
                         <form method="post" class="gr-access-rows__form">

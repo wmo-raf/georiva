@@ -217,11 +217,13 @@ class TheForecastFlagIsFixedOnceTheFeedExistsTests(_FeedOfTwoCollections):
         self.assertNotContains(response, 'name="is_forecast"')
 
     def test_the_page_says_which_it_is(self):
-        self.assertContains(self.client.get(self.url), '<span id="feed-is-forecast">No</span>', html=True)
+        # On its File format step, fixed (ADR 0061 §5).
+        url = reverse("push_feed_file_format", args=[self.feed.pk])
+        self.assertContains(self.client.get(url), '<span id="feed-is-forecast">No</span>', html=True)
 
         self.make_forecast()
 
-        self.assertContains(self.client.get(self.url), '<span id="feed-is-forecast">Yes</span>', html=True)
+        self.assertContains(self.client.get(url), '<span id="feed-is-forecast">Yes</span>', html=True)
 
     def test_posted_ticked_it_makes_nothing_a_forecast(self):
         self.assertEqual(self.post(is_forecast="on", name="Renamed").status_code, 302)
@@ -258,7 +260,16 @@ class KeepingPastForecastsIsTheCollectionsTests(_FeedOfTwoCollections):
         )
 
     def retention_tab(self, collection):
-        return reverse("collection_settings", args=[collection.pk, "forecast-retention"])
+        """Its Forecast retention tab, under the feed (ADR 0061 §2)."""
+        return reverse(
+            "feed_settings_collection_tab",
+            kwargs={
+                "kind": "push",
+                "feed_pk": self.feed.pk,
+                "collection_pk": collection.pk,
+                "tab": "forecast-retention",
+            },
+        )
 
     def test_the_form_does_not_ask(self):
         response = self.client.get(self.url)
@@ -276,40 +287,29 @@ class KeepingPastForecastsIsTheCollectionsTests(_FeedOfTwoCollections):
 
         self.assertEqual(self.kept(), {"surface": True, "upper": False})
 
-    def test_the_page_says_what_each_collection_does_and_points_to_its_retention_tab(self):
-        response = self.client.get(self.url)
+    def test_each_collection_has_its_retention_tab_under_the_feed(self):
+        for collection, kept in ((self.surface, True), (self.upper, False)):
+            response = self.client.get(self.retention_tab(collection))
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.context["form"]["retain_past_forecasts"].value(), kept)
 
-        self.assertEqual(
-            [(row["name"], row["keeps_past_forecasts"]) for row in response.context["forecast_retention"]],
-            [("Surface", True), ("Upper", False)],
-        )
-        for collection in (self.surface, self.upper):
-            self.assertContains(response, f'href="{self.retention_tab(collection)}?next={self.url}"')
+    def test_the_tab_is_where_it_is_changed(self):
+        response = self.client.post(self.retention_tab(self.upper), {"retain_past_forecasts": "on"})
 
-    def test_the_tab_it_points_to_is_where_it_is_changed(self):
-        response = self.client.post(
-            f"{self.retention_tab(self.upper)}?next={self.url}", {"retain_past_forecasts": "on"}
-        )
-
-        self.assertRedirects(response, self.url, fetch_redirect_response=False)
+        self.assertRedirects(response, self.retention_tab(self.upper), fetch_redirect_response=False)
         self.assertEqual(self.kept(), {"surface": True, "upper": True})
 
-    def test_a_feed_that_is_not_a_forecast_points_nowhere(self):
-        self.feed.is_forecast = False
-        self.feed.save()
+    def test_a_collection_that_is_not_a_forecast_has_no_such_tab(self):
+        Collection.objects.filter(pk=self.upper.pk).update(is_forecast=False)
 
-        response = self.client.get(self.url)
+        self.assertEqual(self.client.get(self.retention_tab(self.upper)).status_code, 404)
 
-        self.assertEqual(response.context["forecast_retention"], [])
-        self.assertNotContains(response, "forecast-retention")
-
-    def test_a_member_who_may_not_change_collections_is_told_but_not_offered_the_tab(self):
+    def test_a_member_who_may_not_change_collections_reads_it(self):
         sign_in_member(self.client, "view_collection")
 
-        response = self.client.get(self.url)
+        response = self.client.get(self.retention_tab(self.surface))
 
-        self.assertEqual(len(response.context["forecast_retention"]), 2)
-        self.assertNotContains(response, "forecast-retention")
+        self.assertContains(response, "You can read these settings but not change them.")
 
 
 class ASaveNobodyAskedNeverStartsDeletingTests(TestCase):

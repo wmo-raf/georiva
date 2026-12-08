@@ -40,6 +40,17 @@
                 <dt>{% trans "Places the store's data lives" %}</dt>
                 <dd>{% for place in harvest.pinned_chunk_locations %}{{ place }}{% if not forloop.last %}<br>{% endif %}{% endfor %}</dd>
             {% endif %}
+            {% with refusals=harvest.materialization_refusals %}
+                {% if harvest.materializes and refusals %}
+                    <dt>{% trans "Not kept locally" %}</dt>
+                    <dd>
+                        {% for refusal in refusals %}
+                            {% blocktrans count count=refusal.count with reason=refusal.reason %}{{ count }} asset: {{ reason }}{% plural %}{{ count }} assets: {{ reason }}{% endblocktrans %}
+                            — {% if refusal.retried %}{% trans "tried again by later harvests" %}{% else %}{% trans "not tried again until the href or the allowlist changes" %}{% endif %}{% if not forloop.last %}<br>{% endif %}
+                        {% endfor %}
+                    </dd>
+                {% endif %}
+            {% endwith %}
         </dl>
         <p class="gr-settings-tab__intro">
             {% trans "These are never typed. Checking the catalog again shows what changed — new places, a moved store — and you confirm each one." %}

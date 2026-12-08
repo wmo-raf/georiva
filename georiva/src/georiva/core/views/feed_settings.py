@@ -195,7 +195,7 @@ class FeedFrame:
     template_name = "core/feeds/settings/base.html"
     next_url = ""
 
-    def __init__(self, request, feed, area, obj, *, step, url, trail, name, extra_tabs=(), shared=()):
+    def __init__(self, request, feed, area, obj, *, step, url, trail, name, extra_tabs=(), shared=(), page_url=""):
         self.request = request
         self.feed = feed
         self.area = area
@@ -208,6 +208,8 @@ class FeedFrame:
         self.name = name
         self.extra_tabs = [tab for tab in extra_tabs if tab.applies(feed, obj)]
         self.shared = list(shared)
+        #: The object's own page, where its data is looked at, when it has one.
+        self.page_url = page_url
 
     def may_change(self, user):
         return self.area.may_change(user)
@@ -245,7 +247,7 @@ class FeedFrame:
         trail = [*self.trail, {"url": None, "label": label}] if label else self.trail
         return {
             **settings_context(request, self.feed, self.step, trail=trail, title=f"{label} — {self.name}"),
-            "settings_object": {"name": self.name, "shared": self.shared},
+            "settings_object": {"name": self.name, "shared": self.shared, "page_url": self.page_url},
         }
 
     def serve(self, request, slug):
@@ -330,6 +332,7 @@ def collection_frame(request, feed, collection) -> FeedFrame:
         name=collection.name,
         extra_tabs=COLLECTION_TABS,
         shared=also_used_by(feed, collection),
+        page_url=reverse("collection_items_list", args=[collection.pk]),
     )
 
 
@@ -427,24 +430,26 @@ def _catalog_identity(request, feed, catalog, frame):
 
 def _collection_variables(request, feed, collection, frame):
     """A Collection's Variables, each opening its own sub-page under the feed."""
-    from georiva.ingestion.derived_variables import primary_source_name, read_derived
+    from georiva.ingestion.derived_variables import is_direction, primary_source_name, read_derived
 
-    def sources(variable):
+    def row(variable):
         derived = read_derived(variable)
         if derived:
-            return [name for name in (derived.get("u_source"), derived.get("v_source")) if name]
-        return [name for name in [primary_source_name(variable)] if name]
+            derived = {**derived, "is_direction": is_direction(derived["transform"])}
+        return {
+            "name": variable.name,
+            "slug": variable.slug,
+            "active": variable.is_active,
+            "derived": derived,
+            "source_name": primary_source_name(variable),
+            "source_long_name": variable.source_long_name,
+            "incoming": variable.source_unit.symbol if variable.source_unit_id else "",
+            "unit": variable.unit.symbol if variable.unit_id else "",
+            "url": variable_url(feed, variable),
+        }
 
     variables = [
-        {
-            "name": v.name,
-            "slug": v.slug,
-            "active": v.is_active,
-            "sources": sources(v),
-            "unit": v.unit.symbol if v.unit_id else "",
-            "url": variable_url(feed, v),
-        }
-        for v in collection.variables.select_related("unit").order_by(*Variable.display_order())
+        row(v) for v in collection.variables.select_related("unit", "source_unit").order_by(*Variable.display_order())
     ]
     actions = []
     real = _real(feed)

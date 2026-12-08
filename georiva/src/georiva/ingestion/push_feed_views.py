@@ -301,10 +301,14 @@ def push_feed_add_derived(request, pk):
         messages.error(request, _("Invalid variable data — please try again."))
         return redirect(back)
     problems = _add_variables(feed, posted)
-    for problem in problems:
-        messages.error(request, problem)
-    if not problems:
-        messages.success(request, _("Variables added to '%s'.") % feed.name)
+    if problems:
+        from georiva.ingestion.push_feed_tabs import push_feed_collections
+
+        for problem in problems:
+            messages.error(request, problem)
+        # Shown again, with why: nothing was added.
+        return push_feed_collections(request, feed.pk)
+    messages.success(request, _("Variables added to '%s'.") % feed.name)
     return redirect(back)
 
 
