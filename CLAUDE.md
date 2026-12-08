@@ -63,6 +63,11 @@ georiva/src/georiva/          # Main Django application
 │   │                         #   its badges are the shared ones the Feeds listing uses too — badges.py, static/core/css/badges.css,
 │   │                         #   templates/core/badges/; feeds.py is the Feeds listing, and feed_history.py reads each
 │   │                         #   card's strip of recent runs or deliveries, in a fixed number of queries;
+│   │                         #   feed_page.py is a feed's page, one shell whatever its kind (ADR 0060): the card's
+│   │                         #   header as a panel (static/core/css/panel.css, the Collection page's too) with a rhythm band
+│   │                         #   (last runs or deliveries, the last one, what happens next), then a strip of tabs, each
+│   │                         #   kind's tabs declared there; every tab, and every page under one,
+│   │                         #   extends templates/core/feeds/page/base.html with `shell_context`;
 │   │                         #   viewsets.py — Catalog keeps its index and delete, Collection its delete, Item and
 │   │                         #   Asset their listings; closed_forms.py (`NoDefaultFormsViewSetMixin`) takes the
 │   │                         #   add and edit routes out, and core/tests/test_no_default_forms.py fails if one
@@ -319,6 +324,9 @@ Check these when working on related areas:
   `{% block main_content %}` — never include `wagtailadmin/shared/header.html`), CSS/JS placement rules, and the
   `--w-color-*` / `--gr-*` CSS variable namespaces
   Also covers panel vs. card naming and when to copy markup from Wagtail's styleguide (`/admin/styleguide/`, dev only)
+- `.claude/docs/ui_patterns.md` — **Read before designing or proposing any new admin page or screen**, and suggest
+  one of its layouts rather than inventing one: **Object page** (one thing: header panel, tab strip, tabs — a feed's
+  page), **Card listing**, **Tree**, **Settings tabs**, **Wizard**; when to use each and its reference page
 
 ## Adding new features or fixing bugs
 

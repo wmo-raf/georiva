@@ -1,7 +1,6 @@
-{% extends "wagtailadmin/generic/base.html" %}
+{% extends "core/feeds/page/base.html" %}
 {% load i18n wagtailadmin_tags %}
 
-{% block titletag %}{% blocktrans with label=feed.name %}Ingestion Activity — {{ label }}{% endblocktrans %}{% endblock %}
 
 {% block extra_css %}
     {{ block.super }}
@@ -162,7 +161,7 @@
     </style>
 {% endblock %}
 
-{% block main_content %}
+{% block tab_content %}
     <div class="ging-actions">
         <form method="post" action="{% url 'data_feed_ingestions' feed_pk=feed.pk %}">
             {% csrf_token %}

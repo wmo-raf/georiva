@@ -248,10 +248,10 @@ class RunListViewTests(TestCase):
         second = self.client.get(self._url(), {"page": 2})
         self.assertEqual(len(second.context["rows"]), 1)
 
-    def test_feed_dashboard_card_links_to_the_run_list(self):
+    def test_the_products_tab_links_to_the_run_list(self):
         # The base feed declares no products, so the card renders as an orphan —
         # which must still expose its run history.
-        response = self.client.get(reverse("data_feed_detail", kwargs={"pk": self.feed.pk}))
+        response = self.client.get(reverse("derived_product_chain", kwargs={"feed_pk": self.feed.pk}))
 
         self.assertContains(response, self._url())
 

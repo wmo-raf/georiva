@@ -15,7 +15,7 @@
     {% endif %}
 {% endblock %}
 
-{% block main_content %}
+{% block tab_content %}
     {% if wait.error %}
         <div class="hrc-panel">
             <div class="hrc-panel__header">{% trans "GeoRiva could not finish checking the catalog" %}</div>
@@ -25,14 +25,14 @@
         </div>
         <div class="hrc-actions">
             <a href="{{ again }}" class="button bicolor button--icon">{% icon name="rotate" wrapped=1 %}{% trans "Try again" %}</a>
-            <a href="{% url 'data_feed_detail' feed.pk %}" class="button button-secondary">{% trans "Back to the feed" %}</a>
+            <a href="{% url 'data_feed_collections' feed.pk %}" class="button button-secondary">{% trans "Back to the feed" %}</a>
         </div>
     {% else %}
         {% blocktrans asvar heading with name=feed.name %}GeoRiva is reading the catalog to see what has changed for “{{ name }}”{% endblocktrans %}
         {% include "georivaharvest/includes/survey_wait.html" with panel="hrc-panel" heading=heading wait=wait %}
         <div class="hrc-actions">
             <a href="{{ again }}?check={{ check }}" class="button button-secondary">{% trans "Check again now" %}</a>
-            <a href="{% url 'data_feed_detail' feed.pk %}" class="button button-secondary">{% trans "Back to the feed" %}</a>
+            <a href="{% url 'data_feed_collections' feed.pk %}" class="button button-secondary">{% trans "Back to the feed" %}</a>
         </div>
     {% endif %}
 {% endblock %}

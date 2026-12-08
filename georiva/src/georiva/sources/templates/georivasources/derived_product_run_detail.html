@@ -1,7 +1,6 @@
-{% extends "wagtailadmin/generic/base.html" %}
+{% extends "core/feeds/page/base.html" %}
 {% load i18n wagtailadmin_tags events_tags %}
 
-{% block titletag %}{% blocktrans with label=product.display_label %}Run — {{ label }}{% endblocktrans %}{% endblock %}
 
 {% block extra_css %}
     {{ block.super }}
@@ -92,7 +91,7 @@
     </style>
 {% endblock %}
 
-{% block main_content %}
+{% block tab_content %}
     <table class="grd-grid">
         <tbody>
             <tr>

@@ -1,9 +1,9 @@
-{% extends "wagtailadmin/generic/base.html" %}
+{% extends "core/feeds/page/base.html" %}
 {% load i18n wagtailadmin_tags %}
 
-{% block titletag %}{{ run_words.recover }} — {{ feed.name }}{% endblock %}
 
 {% block extra_css %}
+    {{ block.super }}
     <style>
         .frr-warning-box {
             background: color-mix(in srgb, var(--w-color-warning-100) 12%, transparent);
@@ -73,7 +73,7 @@
     </style>
 {% endblock %}
 
-{% block main_content %}
+{% block tab_content %}
     <div class="frr-warning-box">
         {% if liveness and real_feed.fetches_files %}
             <p class="frr-verdict frr-verdict--{{ liveness.verdict }}">

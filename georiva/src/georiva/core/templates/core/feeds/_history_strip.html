@@ -1,0 +1,24 @@
+{% load i18n %}
+{% comment %}
+    A feed's last runs or deliveries, oldest first, then when it next runs (#943), as its
+    listing card and its page's header both show them (ADR 0060). Takes `row`, a FeedRow.
+{% endcomment %}
+<div class="gfeed-row__history">
+    {% if row.history %}
+        <span class="gfeed-row__history-label">
+            {% if row.kind == "push" %}
+                {% blocktrans trimmed count counter=row.history|length %}Last delivery{% plural %}Last {{ counter }} deliveries{% endblocktrans %}
+            {% else %}
+                {% blocktrans trimmed count counter=row.history|length %}Last run{% plural %}Last {{ counter }} runs{% endblocktrans %}
+            {% endif %}
+        </span>
+        <span class="gfeed-strip">
+            {% for mark in row.history %}<span class="gfeed-mark gfeed-mark--{{ mark.colour }}" title="{{ mark.label }}" aria-label="{{ mark.label }}" role="img"></span>{% endfor %}
+        </span>
+    {% else %}
+        <span class="gfeed-row__history-label gfeed-row__history-label--empty">
+            {% if row.kind == "push" %}{% trans "No deliveries yet" %}{% else %}{% trans "No runs yet" %}{% endif %}
+        </span>
+    {% endif %}
+    {% if row.next_label %}<span class="gfeed-row__next">{{ row.next_label }}</span>{% endif %}
+</div>

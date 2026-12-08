@@ -373,8 +373,18 @@ class HistoryStripTests(FeedsListingBase):
 
     def test_a_push_feed_shows_its_deliveries(self):
         _push("WRF surface", "wrf", accepted_at=_ago(hours=2), rejected_at=_ago(hours=1))
-        self.assertEqual(self.marks("WRF surface"), ["positive", "critical"])
+        # Accepted, its file not yet ingested: pending, as the Deliveries tab says.
+        self.assertEqual(self.marks("WRF surface"), ["info", "critical"])
         self.assertIn("Last 2 deliveries", self.card("WRF surface").get_text())
+
+    def test_a_delivery_is_coloured_by_its_outcome_not_by_being_accepted(self):
+        from georiva.core.storage import BucketType
+        from georiva.ingestion.models import FileIngestion
+
+        _push("WRF surface", "wrf", accepted_at=_ago(hours=2))
+        FileIngestion.objects.create(bucket=BucketType.INCOMING, file_path="f.nc", status=FileIngestion.Status.FAILED)
+        self.assertEqual(self.marks("WRF surface"), ["critical"])
+        self.assertTrue(self.card("WRF surface").find(class_="gfeed-mark")["title"].startswith("Ingestion failed"))
 
     def test_the_next_run_is_read_from_the_feeds_beat_task(self):
         feed = _pull("CHIRPS Daily", "chirps", last_run_status="success", last_run_at=_ago(minutes=5))

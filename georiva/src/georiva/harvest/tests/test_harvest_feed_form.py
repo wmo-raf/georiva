@@ -108,7 +108,7 @@ class EditHarvestFeedTests(HarvestFeedAdminMixin, HarvestFeedMixin, TestCase):
     def test_an_operator_maps_an_upstream_asset_key_to_a_curated_variable(self):
         response = self.edit([{"asset_key": "rainfall", "variable": self.rain.pk}])
 
-        self.assertRedirects(response, reverse("data_feed_detail", kwargs={"pk": self.feed.pk}))
+        self.assertRedirects(response, form_url("edit", pk=self.feed.pk))
         self.assertEqual(self.feed.mapped_variables(self.collection), {"rainfall": self.rain})
 
     def test_the_mapping_offers_only_the_feeds_own_collections_variables(self):
@@ -166,7 +166,7 @@ class EditHarvestFeedTests(HarvestFeedAdminMixin, HarvestFeedMixin, TestCase):
             pinned_buckets='{"georiva-assets": "georiva-minio"}',
         )
 
-        self.assertRedirects(response, reverse("data_feed_detail", kwargs={"pk": self.feed.pk}))
+        self.assertRedirects(response, form_url("edit", pk=self.feed.pk))
         self.feed.refresh_from_db()
         self.assertEqual((self.feed.upstream_url, self.feed.upstream_collection_id), (UPSTREAM_URL, "chirps-daily"))
         self.assertEqual(self.feed.asset_hosts, [])
@@ -211,7 +211,7 @@ class EditHarvestFeedTests(HarvestFeedAdminMixin, HarvestFeedMixin, TestCase):
     def test_an_operator_sets_a_window_to_keep_a_local_copy_of(self):
         response = self.edit(materialize_start="2026-03-01 00:00", materialize_end="2026-03-31 00:00")
 
-        self.assertRedirects(response, reverse("data_feed_detail", kwargs={"pk": self.feed.pk}))
+        self.assertRedirects(response, form_url("edit", pk=self.feed.pk))
         self.feed.refresh_from_db()
         self.assertTrue(self.feed.materializes)
         window = (self.feed.materialize_start.date(), self.feed.materialize_end.date())
@@ -281,7 +281,7 @@ class EditStoreFeedTests(StoreFeedFormMixin, TestCase):
     def test_the_rolling_window_and_the_cadence_can_be_changed(self):
         response = self.edit(rolling_window_days="7", interval_minutes="360")
 
-        self.assertRedirects(response, reverse("data_feed_detail", kwargs={"pk": self.feed.pk}))
+        self.assertRedirects(response, form_url("edit", pk=self.feed.pk))
         self.feed.refresh_from_db()
         self.assertEqual((self.feed.rolling_window_days, self.feed.interval_minutes), (7, 360))
 
@@ -332,7 +332,7 @@ class EditStoreFeedTests(StoreFeedFormMixin, TestCase):
             pinned_chunk_locations='{"s3://georiva-assets/": ""}',
         )
 
-        self.assertRedirects(response, reverse("data_feed_detail", kwargs={"pk": self.feed.pk}))
+        self.assertRedirects(response, form_url("edit", pk=self.feed.pk))
         self.feed.refresh_from_db()
         self.assertEqual((self.feed.upstream_shape, self.feed.store_href), (UpstreamShape.STORE, STORE))
         self.assertEqual((self.feed.upstream_url, self.feed.upstream_collection_id), (UPSTREAM_URL, "chirps-daily"))
@@ -377,14 +377,14 @@ class EditStoreFeedTests(StoreFeedFormMixin, TestCase):
         self.assertEqual(self.feed.fixed_fields(), set())
 
     def test_the_feeds_page_says_what_it_points_at(self):
-        page = self.client.get(reverse("data_feed_detail", kwargs={"pk": self.feed.pk}))
+        page = self.client.get(reverse("data_feed_collections", kwargs={"pk": self.feed.pk}))
 
         self.assertContains(page, STORE)
         self.assertContains(page, "Rolling: runs from the last 3 days")
         self.assertContains(page, GFS)
 
     def test_the_feeds_page_leads_to_its_collections_page_and_to_no_edit_form(self):
-        page = self.client.get(reverse("data_feed_detail", kwargs={"pk": self.feed.pk}))
+        page = self.client.get(reverse("data_feed_collections", kwargs={"pk": self.feed.pk}))
 
         self.assertContains(page, f'href="{reverse("collection_items_list", args=[self.collection.pk])}"')
         self.assertNotContains(page, "/admin/collection/edit/")
@@ -429,7 +429,7 @@ class EditStoreFeedWithWindTests(StoreFeedFormMixin, TestCase):
     def test_both_parts_stay_mapped_when_the_feed_is_saved(self):
         response = self.edit(self.posted_rows())
 
-        self.assertRedirects(response, reverse("data_feed_detail", kwargs={"pk": self.feed.pk}))
+        self.assertRedirects(response, form_url("edit", pk=self.feed.pk))
 
     def test_an_array_a_wind_is_computed_from_cannot_be_unmapped(self):
         response = self.edit(self.posted_rows(DELETE="on"))

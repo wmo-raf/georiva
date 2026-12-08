@@ -306,7 +306,7 @@ class WizardProvisionSeamTests(WizardStepBase):
         self.assertTrue(rows["anomaly"].is_enabled)
         self.assertFalse(rows["promotion"].is_enabled)
 
-    def test_disabled_product_appears_on_the_feed_dashboard(self):
+    def test_disabled_product_appears_on_the_feeds_products_tab(self):
         anomaly = _definition(key="anomaly", config_schema=())
         promotion = _definition(key="promotion", recipe_type="promotion", config_schema=())
         self._complete_session(
@@ -320,7 +320,7 @@ class WizardProvisionSeamTests(WizardStepBase):
         ):
             self.client.get(reverse("wizard_provision", kwargs={"model_name": MODEL_NAME}))
             feed = DerivedProduct.objects.get(definition_key="promotion").data_feed
-            response = self.client.get(reverse("data_feed_detail", kwargs={"pk": feed.pk}))
+            response = self.client.get(reverse("derived_product_chain", kwargs={"feed_pk": feed.pk}))
 
         # The opted-out product is inert but still listed (disabled), ready to be
         # enabled later with one toggle.

@@ -1,0 +1,67 @@
+{% load i18n wagtailadmin_tags %}
+{% comment %}
+    A feed's Activity tab, Runs or Deliveries, the same for every kind (ADR 0060 §3): chips
+    counting every run or delivery of the feed whatever the filter, so a clicked chip never
+    hides the others, then When, Outcome, What happened and a figure, newest first.
+    Takes `activity`, from core.views.feed_page.Activity, and `empty_text`.
+{% endcomment %}
+{% if activity.total or activity.active %}
+    <ul class="gfeed-chips gfeed-activity__chips" aria-label="{% trans 'Outcome' %}">
+        <li>
+            <a class="gfeed-filter{% if not activity.active %} gfeed-filter--on{% endif %}" href="{{ activity.all_url }}">
+                {% trans "All" %} <span class="gfeed-filter__n">{{ activity.total }}</span>
+            </a>
+        </li>
+        {% for chip in activity.chips %}
+            <li>
+                <a class="gfeed-filter{% if activity.active == chip.value %} gfeed-filter--on{% endif %}" href="{{ chip.url }}">
+                    {{ chip.label }} <span class="gfeed-filter__n">{{ chip.count }}</span>
+                </a>
+            </li>
+        {% endfor %}
+    </ul>
+{% endif %}
+
+{% if activity.rows %}
+    <table class="listing gfeed-activity">
+        <thead>
+            <tr>
+                <th>{% trans "When" %}</th>
+                <th>{% trans "Outcome" %}</th>
+                <th>{% trans "What happened" %}</th>
+                <th class="gfeed-activity__number">{{ activity.number_heading }}</th>
+                <th></th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for row in activity.rows %}
+                <tr>
+                    <td class="gfeed-activity__when"><a href="{{ row.url }}">{{ row.when|date:"Y-m-d H:i" }}</a></td>
+                    <td data-outcome="{{ row.outcome }}"><span class="gfeed-chip gfeed-chip--{{ row.colour }}">{{ row.outcome_label }}</span></td>
+                    <td>
+                        <span class="gfeed-activity__what">{{ row.summary }}</span>
+                        {% for line in row.details %}<div class="gfeed-activity__summary">{{ line }}</div>{% endfor %}
+                        {% for label, url in row.links %}<div class="gfeed-activity__summary"><a href="{{ url }}">{{ label }}</a></div>{% endfor %}
+                    </td>
+                    <td class="gfeed-activity__number">{{ row.number|default:"—" }}</td>
+                    <td>
+                        {% if row.action %}
+                            <form method="post" action="{{ row.action.url }}">
+                                {% csrf_token %}
+                                {% for name, value in row.action.fields %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}
+                                <button type="submit" class="button button-small button-secondary">{{ row.action.label }}</button>
+                            </form>
+                        {% endif %}
+                    </td>
+                </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    {% if activity.page.paginator.num_pages > 1 %}
+        {% include "wagtailadmin/shared/pagination_nav.html" with items=activity.page elided_page_range=activity.page_range %}
+    {% endif %}
+{% elif activity.active %}
+    <p class="gfeed-empty">{% trans "Nothing with this outcome." %}</p>
+{% else %}
+    <p class="gfeed-empty">{{ empty_text }}</p>
+{% endif %}

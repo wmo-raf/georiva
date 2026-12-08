@@ -162,7 +162,7 @@ class CheckNewFilesViewTests(TestCase):
         DataFeedCollectionLink.objects.create(data_feed=self.feed, collection=self.rainfall)
 
     def _url(self):
-        return reverse("data_feed_fetch_runs", kwargs={"feed_pk": self.feed.pk})
+        return reverse("data_feed_detail", kwargs={"pk": self.feed.pk})
 
     def test_check_renders_results_grouped_per_collection(self):
         from georiva.sources.loader import CandidateFile

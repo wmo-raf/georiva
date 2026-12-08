@@ -1,0 +1,72 @@
+{% extends "core/feeds/page/base.html" %}
+{% load i18n %}
+{% comment %}
+    A pull or Harvest feed's Runs tab, its page's own address (ADR 0060): every run, newest
+    first, in the Activity list every kind shares. "Run now" is in the header; a feed that
+    fetches files can also ask its source what is new without fetching it.
+{% endcomment %}
+
+{% block extra_css %}
+    {{ block.super }}
+    <style>
+        .gruns-check {
+            margin-bottom: 1.5rem;
+            padding: 1rem 1.25rem;
+            border: 1px solid var(--w-color-border-furniture);
+            border-radius: 0.5rem;
+            background: var(--w-color-surface-header);
+        }
+        .gruns-check__title { margin: 0; font-size: 1rem; }
+        .gruns-check__collection { margin: 1rem 0 0.3rem; font-size: 0.95rem; }
+        .gruns-check__files { margin: 0; padding: 0; list-style: none; }
+        .gruns-check__files li { padding: 0.2rem 0; }
+        .gruns-meta { color: var(--w-color-text-meta); font-size: 0.85rem; }
+        .gruns-error { color: var(--w-color-critical-200); font-size: 0.85rem; }
+        .gruns-tools { display: flex; justify-content: flex-end; margin-bottom: 1rem; }
+        .gruns-tools form { margin: 0; }
+    </style>
+{% endblock %}
+
+{% block tab_content %}
+    {% if real_feed.fetches_files %}
+        <div class="gruns-tools">
+            <form method="post">
+                {% csrf_token %}
+                <input type="hidden" name="action" value="check_new_files">
+                <button class="button button-small button-secondary" type="submit">{% trans "Check for new files" %}</button>
+            </form>
+        </div>
+    {% endif %}
+
+    {% if check_results is not None %}
+        <div class="gruns-check">
+            <h3 class="gruns-check__title">{% trans "What the source offers now" %}</h3>
+            {% for entry in check_results %}
+                <h4 class="gruns-check__collection">
+                    {{ entry.collection.name }}
+                    <span class="gruns-meta">— {% blocktrans with new=entry.new_count existing=entry.existing_count %}{{ new }} new · {{ existing }} existing{% endblocktrans %}</span>
+                </h4>
+                {% if entry.error %}
+                    <div class="gruns-error">{{ entry.error }}</div>
+                {% elif entry.candidates %}
+                    <ul class="gruns-check__files">
+                        {% for candidate in entry.candidates %}
+                            <li>
+                                <code>{{ candidate.filename }}</code>
+                                {% if candidate.exists %}
+                                    <span class="gr-badge gr-badge--outline">{% trans "already exists" %}</span>
+                                {% else %}
+                                    <span class="gr-badge gr-badge--public">{% trans "new" %}</span>
+                                {% endif %}
+                            </li>
+                        {% endfor %}
+                    </ul>
+                {% else %}
+                    <p class="gruns-meta">{% trans "Source offered no files." %}</p>
+                {% endif %}
+            {% endfor %}
+        </div>
+    {% endif %}
+
+    {% include "core/feeds/page/_activity_list.html" with activity=activity empty_text=run_words.no_runs %}
+{% endblock %}

@@ -9,7 +9,7 @@ from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.http import HttpResponseForbidden, QueryDict
 from django.shortcuts import redirect, render
-from django.urls import reverse, reverse_lazy
+from django.urls import reverse
 from django.utils.translation import gettext as _
 from django.utils.translation import gettext_lazy
 
@@ -30,9 +30,9 @@ logger = logging.getLogger(__name__)
 
 
 def push_feed_delete(request, pk):
-    from georiva.ingestion.models import PushFeed
+    from georiva.ingestion.push_feed_tabs import get_feed, tab_context
 
-    feed = get_org_object_or_404(request, PushFeed, pk=pk)
+    feed = get_feed(request, pk)
 
     if request.method == "POST":
         name = feed.name
@@ -43,16 +43,7 @@ def push_feed_delete(request, pk):
     return render(
         request,
         "georivaingestion/push_feed_confirm_delete.html",
-        {
-            "breadcrumbs_items": [
-                {"url": reverse_lazy("wagtailadmin_home"), "label": _("Home")},
-                {"url": reverse("feed_list"), "label": _("Feeds")},
-                {"url": None, "label": _("Delete")},
-            ],
-            "header_title": _("Delete push feed — %s") % feed.name,
-            "header_icon": "bin",
-            "feed": feed,
-        },
+        tab_context(request, feed, None, trail=[{"url": None, "label": _("Delete")}], title=_("Delete push feed")),
     )
 
 
@@ -303,7 +294,7 @@ def _add_variables(feed, posted):
 
 
 def push_feed_edit(request, pk):
-    """The Configuration tab: a push feed's settings, and the variables it adds.
+    """The Settings tab: a push feed's settings, and the variables it adds.
 
     The feed owns what arrives; its collections and variables own how that is
     named, measured, shown and kept, and are changed in their own settings, which
@@ -339,7 +330,7 @@ def push_feed_edit(request, pk):
         request,
         "georivaingestion/push_feed_edit.html",
         {
-            **tab_context(feed, "configuration"),
+            **tab_context(request, feed, "settings"),
             "form": form,
             "variables": _variables(feed, request.user, return_url),
             "forecast_retention": _forecast_retention(feed, request.user, return_url),

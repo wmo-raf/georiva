@@ -1,0 +1,31 @@
+{% extends "wagtailadmin/generic/edit.html" %}
+{% load i18n static %}
+{% comment %}
+    A feed's Settings tab when its species' form is Wagtail's own (ADR 0060 §3): the form,
+    under the head every feed's page shares.
+{% endcomment %}
+
+{% block extra_css %}
+    {{ block.super }}
+    <link rel="stylesheet" href="{% static 'core/css/badges.css' %}">
+    <link rel="stylesheet" href="{% static 'core/css/panel.css' %}">
+    <link rel="stylesheet" href="{% static 'core/css/feed_rows.css' %}">
+    <link rel="stylesheet" href="{% static 'core/css/settings_tabs.css' %}">
+    <link rel="stylesheet" href="{% static 'core/css/feed_page.css' %}">
+{% endblock %}
+
+{% comment %}
+    The shell's header names the feed; Wagtail's own would say it again, with the model's class name.
+{% endcomment %}
+{% block main_header %}{% endblock %}
+{% block titletag %}{% trans "Settings" %} — {{ feed_page.feed.name }}{% endblock %}
+
+{% comment %}
+    Wagtail pins the form's "Collapse all" over the top right corner, where Wagtail's own header
+    would be; the shell's header starts below it.
+{% endcomment %}
+{% block before_form %}
+    <div class="gfeed-page--under-minimap">
+        {% include "core/feeds/page/_header.html" %}
+    </div>
+{% endblock %}

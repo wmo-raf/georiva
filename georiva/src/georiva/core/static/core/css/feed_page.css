@@ -1,0 +1,176 @@
+/* A feed's page, whatever its kind (ADR 0060): the header, and the pieces every
+   tab draws its body with. Panels are core's own (panel.css); the chips and mark
+   colours are the Feeds listing's (feed_rows.css); the tab strip is the Settings
+   tabs' own (settings_tabs.css). Colours are Wagtail admin --w-color-* tokens. */
+
+/* The header is a panel (panel.css): name, kind, health and actions in its grey head; the
+   reason, the facts and the rhythm under it. */
+.gfeed-page__head {
+    --gfeed-kind-pull: var(--w-color-text-link-default);
+    --gfeed-kind-push: color-mix(in srgb, var(--w-color-primary) 55%, var(--w-color-text-label));
+    --gfeed-kind-harvest: var(--w-color-text-meta);
+    margin-bottom: 1rem;
+    /* Its "⋯" menu opens below the head: let it out of the panel. */
+    overflow: visible;
+}
+.gfeed-page__head > .gr-panel__head { border-radius: 8px 8px 0 0; }
+
+.gfeed-page__kind { flex: none; display: inline-flex; }
+.gfeed-page__kind svg { width: 1.25rem; height: 1.25rem; }
+.gfeed-page--pull .gfeed-page__kind { color: var(--gfeed-kind-pull); }
+.gfeed-page--push .gfeed-page__kind { color: var(--gfeed-kind-push); }
+.gfeed-page--harvest .gfeed-page__kind { color: var(--gfeed-kind-harvest); }
+
+.gfeed-page__name {
+    font-size: 1.25rem;
+    line-height: 1.2;
+    overflow-wrap: anywhere;
+}
+
+.gfeed-page__kind-label {
+    font-size: 0.875rem;
+    color: var(--w-color-text-meta);
+}
+
+.gfeed-page__facts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem 1.25rem;
+    margin: 0;
+    font-size: 0.875rem;
+    color: var(--w-color-text-meta);
+}
+.gfeed-page__facts span { white-space: nowrap; }
+
+/* The rhythm: a band of the header's body (gr-panel__band) — the last runs or deliveries,
+   the last one, and what happens next. */
+.gfeed-rhythm {
+    display: grid;
+    grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr) minmax(0, 1fr);
+}
+.gfeed-rhythm__block { padding: 0.75rem 1.5rem; min-width: 0; }
+.gfeed-rhythm__block + .gfeed-rhythm__block { border-inline-start: 1px solid var(--w-color-border-furniture); }
+.gfeed-rhythm__label {
+    margin: 0 0 0.4rem;
+    font-size: 0.6875rem;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--w-color-text-meta);
+}
+.gfeed-rhythm__bars { display: flex; align-items: stretch; gap: 3px; height: 1.5rem; }
+.gfeed-rhythm__bar { flex: 0 0 7px; border-radius: 2px; }
+.gfeed-rhythm__bar:hover,
+.gfeed-rhythm__bar:focus-visible { outline: 2px solid var(--w-color-text-context); outline-offset: 1px; }
+.gfeed-rhythm__bar.gfeed-mark--info { animation: gfeed-pulse 1.4s ease-in-out infinite; }
+.gfeed-rhythm--inactive .gfeed-rhythm__bars { opacity: 0.55; }
+.gfeed-rhythm__quiet { margin: 0; line-height: 1.5rem; font-size: 0.875rem; font-style: italic; color: var(--w-color-text-meta); }
+.gfeed-rhythm__headline {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+    margin: 0;
+    font-size: 1rem;
+    font-weight: 600;
+}
+.gfeed-rhythm__headline a.gfeed-chip { text-decoration: none; }
+.gfeed-rhythm__headline--quiet { font-weight: 400; color: var(--w-color-text-meta); }
+.gfeed-rhythm__headline--critical { color: var(--w-color-text-error); }
+.gfeed-rhythm__detail {
+    margin: 0.15rem 0 0;
+    font-size: 0.8125rem;
+    color: var(--w-color-text-meta);
+    overflow-wrap: anywhere;
+}
+.gfeed-rhythm__pulse {
+    width: 0.625rem;
+    height: 0.625rem;
+    border-radius: 50%;
+    background: var(--w-color-info-100);
+    animation: gfeed-pulse 1.4s ease-in-out infinite;
+}
+@keyframes gfeed-pulse { 50% { opacity: 0.45; } }
+@media (prefers-reduced-motion: reduce) {
+    .gfeed-rhythm__bar.gfeed-mark--info,
+    .gfeed-rhythm__pulse { animation: none; }
+}
+@media (max-width: 50em) {
+    .gfeed-rhythm { grid-template-columns: minmax(0, 1fr); }
+    .gfeed-rhythm__block + .gfeed-rhythm__block { border-inline-start: 0; border-top: 1px solid var(--w-color-border-furniture); }
+}
+.gfeed-page__facts b { font-weight: 500; color: var(--w-color-text-label); }
+
+/* A tab's own explainer line, under the strip. */
+.gfeed-tab__intro {
+    margin: 0 0 1rem;
+    color: var(--w-color-text-meta);
+}
+
+/* The Runs and Deliveries lists (ADR 0060 §3): outcome chips, then a listing table. */
+.gfeed-activity__chips { margin-bottom: 1rem; }
+.gfeed-activity__when { white-space: nowrap; }
+.gfeed-activity__summary { color: var(--w-color-text-meta); font-size: 0.875rem; }
+.gfeed-activity__number { text-align: end; white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+/* The Collections tab's cards, the same for every kind (ADR 0060 §3). */
+.gfeed-cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(17.5rem, 1fr));
+    gap: 1rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.gfeed-card {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    padding: 1rem;
+    border: 1px solid var(--w-color-border-furniture);
+    border-radius: 0.5rem;
+    background: var(--w-color-surface-page);
+}
+
+/* Offered by the feed, not yet added. */
+.gfeed-card--available {
+    border-style: dashed;
+    opacity: 0.8;
+}
+
+.gfeed-card__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+}
+
+.gfeed-card__name { margin: 0; font-size: 1rem; font-weight: 600; }
+.gfeed-card__meta { margin: 0; font-size: 0.85rem; color: var(--w-color-text-meta); }
+.gfeed-card__tags { display: flex; flex-wrap: wrap; gap: 0.35rem; }
+
+.gfeed-card__actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    margin-top: auto;
+    padding-top: 0.25rem;
+}
+
+/* A card's Variables: where each comes from in what arrives. */
+.gfeed-card__variables summary {
+    cursor: pointer;
+    font-size: 0.875rem;
+    font-weight: 600;
+}
+.gfeed-card__variables table { margin-top: 0.5rem; }
+
+.gfeed-empty {
+    padding: 1.5rem;
+    color: var(--w-color-text-meta);
+    text-align: center;
+}
+
+/* A Settings tab drawn by Wagtail's own form keeps its "Collapse all" in the top right corner. */
+.gfeed-page--under-minimap { padding-top: 2.5rem; }

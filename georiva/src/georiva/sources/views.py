@@ -62,97 +62,240 @@ def _run_words(real_feed):
     }
 
 
-def data_feed_detail(request, pk):
-    """Dashboard view for a single DataFeed."""
-    feed = get_org_object_or_404(request, DataFeed, pk=pk)
+def _took(seconds):
+    """How long a run took, the way the Activity list says it: 4m 12s."""
+    if seconds is None:
+        return ""
+    seconds = int(round(seconds))
+    minutes, seconds = divmod(seconds, 60)
+    hours, minutes = divmod(minutes, 60)
+    if hours:
+        return f"{hours}h {minutes:02d}m"
+    if minutes:
+        return f"{minutes}m {seconds:02d}s"
+    return f"{seconds}s"
 
-    # Activity stat cards (PRD #217 follow-up): pure summaries — actions
-    # (Fetch now, checks, retries) live on the linked activity pages.
-    from georiva.sources.acquisition_tracking import feed_fetch_runs, retry_display
 
-    runs = feed_fetch_runs(feed)
-    last_run = runs.first()
-    acquisition_summary = {
-        "total_runs": runs.count(),
-        "last_run": last_run,
-        # Why the last run stopped is on the card; so is where its retry stands.
-        "retry": retry_display(last_run) if last_run else None,
-    }
+def _run_row(feed, real_feed):
+    """Turns one of ``feed``'s FetchRuns into a row of its Runs tab (ADR 0060 §3)."""
+    from georiva.core.views.feed_history import _RUN_COLOURS, GREY, WARNING
+    from georiva.core.views.feed_page import ActivityRow
+    from georiva.sources.acquisition_tracking import retry_display, run_duration_seconds, with_live_counters
+    from georiva.sources.models import FetchRun
 
-    from georiva.ingestion.ingestion_tracking import feed_ingestion_status_counts
-    from georiva.ingestion.models import FileIngestion
-
-    ingestion_counts = feed_ingestion_status_counts(feed)
-    ingestion_count_rows = [(value, label, ingestion_counts[value]) for value, label in FileIngestion.Status.choices]
-
-    raw_links = feed.collection_links.select_related("collection__catalog").all()
-    collection_links = [link.get_real_instance() for link in raw_links]
-
-    real_feed = feed.get_real_instance()
-    all_definitions = type(real_feed).get_collection_definitions()
-    enabled_keys = {link.definition_key for link in collection_links if link.definition_key}
-
-    # Pair each definition with its link (or None if not enabled)
-    # For enabled collections, count how many of the definition's variables are present
-    from django.utils.text import slugify as _slugify
-
-    definition_link_pairs = []
-    link_by_key = {link.definition_key: link for link in collection_links if link.definition_key}
-    for defn in all_definitions:
-        link = link_by_key.get(defn.key)
-        var_count = 0
-        if link and defn.variables:
-            def_slugs = {_slugify(v.key) for v in defn.variables}
-            existing_slugs = set(link.collection.variables.values_list("slug", flat=True))
-            var_count = len(def_slugs & existing_slugs)
-        definition_link_pairs.append(
-            {
-                "definition": defn,
-                "link": link,
-                "enabled": defn.key in enabled_keys,
-                "var_count": var_count,
-                "var_total": len(defn.variables),
-                "multi_variable": len(defn.variables) > 1,
+    def row(run):
+        run = with_live_counters(run)
+        status = FetchRun.Status(run.status)
+        colour, label = _RUN_COLOURS.get(status, GREY), status.label
+        if status == FetchRun.Status.COMPLETED and run.files_failed:
+            colour, label = WARNING, _("Partial")
+        if status == FetchRun.Status.RUNNING:
+            summary = _("Under way")
+        elif real_feed.fetches_files:
+            summary = _("%(requested)d requested · %(fetched)d fetched · %(skipped)d skipped · %(failed)d failed") % {
+                "requested": run.files_requested,
+                "fetched": run.files_fetched,
+                "skipped": run.files_skipped,
+                "failed": run.files_failed,
             }
+        else:
+            summary = _("%(indexed)d indexed · %(updated)d updated · %(removed)d removed · %(rejected)d rejected") % {
+                "indexed": run.harvest_indexed,
+                "updated": run.harvest_updated,
+                "removed": run.harvest_removed,
+                "rejected": run.harvest_rejected,
+            }
+        details = []
+        if run.stopped_early:
+            details.append(_("Stopped early: %s") % run.stopped_early)
+        elif run.error_message:
+            details.append(run.error_message[:200])
+        # Where a failed run's own retry stands: due, done, or given up.
+        if status == FetchRun.Status.FAILED and (retry := retry_display(run)) and retry["own"]:
+            details.append(retry["own"]["text"])
+        return ActivityRow(
+            when=run.started_at,
+            url=reverse("data_feed_fetch_run_detail", kwargs={"feed_pk": feed.pk, "run_pk": run.pk}),
+            outcome=run.status,
+            outcome_label=label,
+            colour=colour,
+            summary=summary,
+            details=details,
+            number=_took(run_duration_seconds(run)),
         )
 
-    # Derived-products chain panel — the primary management surface (ADR-0008).
-    # A malformed plugin declaration can't be laid out into stages; degrade to an
-    # empty panel rather than breaking the whole feed page.
-    from georiva.core.derived_products.chain import ChainError
-    from georiva.sources.product_service import build_chain
+    return row
 
-    try:
-        chain = build_chain(feed)
-        product_stage_lanes = chain["stages"]
-        product_orphans = chain["orphans"]
-    except ChainError as exc:
-        product_stage_lanes = []
-        product_orphans = []
-        messages.error(request, _("Derived-product chain is invalid: %s") % exc)
+
+def data_feed_detail(request, pk):
+    """A pull or Harvest feed's page: its Runs tab (ADR 0060). It is where "Run now"
+    and "Check for new files" post to."""
+    from georiva.core.views.feed_page import RUNS, activity, shell_context
+    from georiva.sources.acquisition_tracking import feed_fetch_runs
+    from georiva.sources.models import FetchRun
+
+    feed = get_org_object_or_404(request, DataFeed, pk=pk)
+    real_feed = feed.get_real_instance()
+    run_words = _run_words(real_feed)
+
+    if request.method == "POST" and request.POST.get("action") == "fetch_now":
+        running = FetchRun.objects.filter(data_feed=feed, status=FetchRun.Status.RUNNING)
+        if real_feed.runs_one_at_a_time and running.exists():
+            # Its task would not start another either (#683): say so rather than claim one started.
+            messages.warning(request, run_words["already_running"] % feed.name)
+        else:
+            real_feed.run_now(user=request.user)
+            messages.success(request, run_words["started"] % feed.name)
+        return redirect("data_feed_detail", pk=feed.pk)
+
+    # Synchronous, ephemeral dry run (PRD #217): results render on this POST
+    # response and are never persisted. Re-POSTing on refresh is harmless —
+    # the check is read-only. A feed that fetches no files has none to check for.
+    check_results = None
+    if request.method == "POST" and request.POST.get("action") == "check_new_files" and real_feed.fetches_files:
+        check_results = [
+            {
+                **entry,
+                "new_count": sum(1 for c in entry["candidates"] if not c.exists),
+                "existing_count": sum(1 for c in entry["candidates"] if c.exists),
+            }
+            for entry in real_feed.check_new_files()
+        ]
 
     context = {
-        "breadcrumbs_items": [
-            {"url": reverse_lazy("wagtailadmin_home"), "label": _("Home")},
-            {"url": reverse_lazy("feed_list"), "label": _("Feeds")},
-            {"url": None, "label": feed.name},
-        ],
+        **shell_context(request, feed, RUNS),
         "feed": feed,
         "real_feed": real_feed,
-        "collection_links": collection_links,
-        "definition_link_pairs": definition_link_pairs,
-        "product_stage_lanes": product_stage_lanes,
-        "product_orphans": product_orphans,
-        "acquisition_summary": acquisition_summary,
-        "ingestion_counts": ingestion_counts,
-        "ingestion_count_rows": ingestion_count_rows,
-        "feed_type_name": type(real_feed)._meta.verbose_name,
-        "run_words": _run_words(real_feed),
-        "header_title": feed.name,
-        "header_icon": "file-import",
+        "run_words": run_words,
+        "check_results": check_results,
+        "activity": activity(
+            request,
+            feed_fetch_runs(feed),
+            outcome_field="status",
+            outcomes=FetchRun.Status.choices,
+            row=_run_row(feed, real_feed),
+            number_heading=_("Took"),
+        ),
     }
+    return render(request, "georivasources/feed_runs.html", context)
 
-    return render(request, "georivasources/data_feed_detail.html", context)
+
+def data_feed_collections(request, pk):
+    """A pull or Harvest feed's Collections tab (ADR 0060 §3): the same card for every
+    collection, whatever fills it, under the species' own panel when it has one."""
+    from georiva.core.views.feed_page import COLLECTIONS, shell_context
+
+    feed = get_org_object_or_404(request, DataFeed, pk=pk)
+    real_feed = feed.get_real_instance()
+    context = {
+        **shell_context(request, feed, COLLECTIONS),
+        "feed": feed,
+        "real_feed": real_feed,
+        "collection_cards": _collection_cards(request, feed, real_feed),
+    }
+    return render(request, "georivasources/feed_collections.html", context)
+
+
+def _collection_cards(request, feed, real_feed):
+    """Each collection the feed fills, and each one its species offers that it does not yet,
+    as the Collections tab's cards."""
+
+    from georiva.core.views.collection_settings import collection_settings
+    from georiva.ingestion.derived_variables import primary_source_name
+
+    may_change = collection_settings.may_change(request.user)
+    here = reverse("data_feed_collections", kwargs={"pk": feed.pk})
+    links = [link.get_real_instance() for link in feed.collection_links.select_related("collection").all()]
+    link_by_key = {link.definition_key: link for link in links if link.definition_key}
+    # What a harvest maps each Variable from: shown under the card's Variables.
+    mapped_from = {}
+    for mapping in getattr(real_feed, "mapping_rows", None) or []:
+        mapped_from.setdefault(mapping.variable_id, []).append(mapping.asset_key)
+
+    def card_for(link, definition=None):
+        collection = link.collection
+        variables = list(collection.variables.order_by("name"))
+        meta = [collection.get_time_resolution_display()] if collection.time_resolution else []
+        if definition is not None and len(definition.variables) > 1:
+            meta.append(_("%(n)d of %(total)d variables") % {"n": len(variables), "total": len(definition.variables)})
+        elif not variables:
+            # Otherwise the Variables list's own summary says how many.
+            meta.append(_("No variables"))
+        # Its own cadence only where it differs from the feed's, which the header says.
+        if getattr(link, "interval_minutes", None):
+            meta.append(_("every %s") % _humanize_minutes(link.interval_minutes))
+        actions = [
+            {"label": _("Items"), "url": reverse("collection_items_list", args=[collection.pk]), "go": True},
+        ]
+        if definition is not None and len(definition.variables) > 1:
+            actions.append(
+                {
+                    "label": _("Choose variables"),
+                    "url": reverse("definition_collection_vars_edit", kwargs={"feed_pk": feed.pk, "link_pk": link.pk}),
+                }
+            )
+        if link.has_configurable_fields():
+            actions.append(
+                {
+                    "label": _("Edit config"),
+                    "url": reverse("definition_collection_edit", kwargs={"feed_pk": feed.pk, "link_pk": link.pk}),
+                }
+            )
+        if may_change:
+            actions.append({"label": _("Settings"), "url": collection_settings.settings_url(collection, next_url=here)})
+        if definition is not None:
+            actions.append(
+                {
+                    "label": _("Remove"),
+                    "url": reverse("definition_collection_remove", kwargs={"feed_pk": feed.pk, "link_pk": link.pk}),
+                    "danger": True,
+                }
+            )
+        return {
+            "name": collection.name,
+            "meta": meta,
+            "tags": [f"{key}: {value}" for key, value in (link.config or {}).items() if value],
+            "actions": actions,
+            "variables": [
+                {
+                    "name": v.name,
+                    "sources": mapped_from.get(v.pk) or [name for name in [primary_source_name(v)] if name],
+                }
+                for v in variables
+            ],
+        }
+
+    cards = []
+    definitions = type(real_feed).get_collection_definitions()
+    for definition in definitions:
+        link = link_by_key.get(definition.key)
+        if link is not None:
+            cards.append(card_for(link, definition))
+            continue
+        cards.append(
+            {
+                "name": definition.name,
+                "available": True,
+                "meta": [
+                    definition.time_resolution,
+                    ngettext("%(n)d variable", "%(n)d variables", len(definition.variables))
+                    % {"n": len(definition.variables)},
+                ],
+                "actions": [
+                    {
+                        "label": _("Add"),
+                        "url": reverse(
+                            "definition_collection_add", kwargs={"feed_pk": feed.pk, "definition_key": definition.key}
+                        ),
+                        "primary": True,
+                    }
+                ],
+            }
+        )
+    # A collection no definition declares: a harvest's, or one whose plugin dropped its definition.
+    declared = {definition.key for definition in definitions}
+    cards += [card_for(link) for link in links if link.definition_key not in declared]
+    return cards
 
 
 def _apply_product_toggle(request, product, *, confirm_ctx, redirect_url):
@@ -179,9 +322,8 @@ def _apply_product_toggle(request, product, *, confirm_ctx, redirect_url):
                     "product": product,
                     "product_label": product_label(product),
                     "dependent_labels": [product_label(d) for d in dependents],
-                    "header_title": _("Disable %s") % product_label(product),
-                    "header_icon": "warning",
                     **confirm_ctx,
+                    "header_title": _("Disable %s") % product_label(product),
                 },
             )
         disabled = disable_product(product)
@@ -201,17 +343,14 @@ def feed_product_toggle(request, feed_pk, product_pk):
     from georiva.sources.models import DerivedProduct
 
     product = get_org_object_or_404(request, DerivedProduct, pk=product_pk, data_feed_id=feed_pk)
-    detail_url = reverse("data_feed_detail", kwargs={"pk": feed_pk})
+    from georiva.core.views.feed_page import PRODUCTS, shell_context
+
+    detail_url = reverse("derived_product_chain", kwargs={"feed_pk": feed_pk})
     return _apply_product_toggle(
         request,
         product,
         confirm_ctx={
-            "breadcrumbs_items": [
-                {"url": reverse_lazy("wagtailadmin_home"), "label": _("Home")},
-                {"url": reverse_lazy("feed_list"), "label": _("Feeds")},
-                {"url": detail_url, "label": product.data_feed.name},
-                {"url": None, "label": _("Disable")},
-            ],
+            **shell_context(request, product.data_feed, PRODUCTS, trail=[{"url": None, "label": _("Disable")}]),
             "form_action": reverse(
                 "feed_product_toggle",
                 kwargs={"feed_pk": feed_pk, "product_pk": product_pk},
@@ -245,7 +384,7 @@ def feed_product_run(request, feed_pk, product_pk):
                 "reason": readiness.reason,
             },
         )
-    return redirect("data_feed_detail", pk=feed_pk)
+    return redirect("derived_product_chain", feed_pk=feed_pk)
 
 
 def feed_product_edit(request, feed_pk, product_pk):
@@ -265,6 +404,7 @@ def feed_product_edit(request, feed_pk, product_pk):
     from django.forms import modelform_factory
 
     from georiva.core.models import Collection
+    from georiva.core.views.feed_page import PRODUCTS, shell_context
     from georiva.sources.derivation_invocation import definition_for
     from georiva.sources.models import DerivedProduct
 
@@ -312,7 +452,7 @@ def feed_product_edit(request, feed_pk, product_pk):
                 product.interval_minutes = interval_value
             product.save()
             messages.success(request, _("'%s' updated.") % product.display_label)
-            return redirect("data_feed_detail", pk=feed_pk)
+            return redirect("derived_product_chain", feed_pk=feed_pk)
     else:
         display_form = display_form_cls(instance=product)
         collection_forms = [_collection_form(c) for c in collections]
@@ -323,14 +463,13 @@ def feed_product_edit(request, feed_pk, product_pk):
         request,
         "georivasources/product_edit.html",
         {
-            "breadcrumbs_items": [
-                {"url": reverse_lazy("wagtailadmin_home"), "label": _("Home")},
-                {"url": reverse_lazy("feed_list"), "label": _("Feeds")},
-                {"url": reverse("data_feed_detail", kwargs={"pk": feed_pk}), "label": product.data_feed.name},
-                {"url": None, "label": product.display_label},
-            ],
-            "header_title": _("Edit %s") % product.display_label,
-            "header_icon": "cog",
+            **shell_context(
+                request,
+                product.data_feed,
+                PRODUCTS,
+                trail=[{"url": None, "label": product.display_label}],
+                title=_("Edit %s") % product.display_label,
+            ),
             "feed": product.data_feed,
             "product": product,
             "definition": definition,
@@ -351,6 +490,7 @@ def feed_product_enable_new(request, feed_pk, definition_key):
     upgrade) from the chain panel's "New — not enabled" card. Shows its config
     form, then provisions + enables through the structural gate (materialising
     outputs) — no wizard re-run."""
+    from georiva.core.views.feed_page import PRODUCTS, shell_context
     from georiva.sources.product_service import ProductActionError, enable_new_definition
 
     feed = get_org_object_or_404(request, DataFeed, pk=feed_pk)
@@ -358,7 +498,7 @@ def feed_product_enable_new(request, feed_pk, definition_key):
     definition = next((d for d in real_feed.get_derived_products() if d.key == definition_key), None)
     if definition is None:
         messages.error(request, _("Unknown derived product: %s") % definition_key)
-        return redirect("data_feed_detail", pk=feed_pk)
+        return redirect("derived_product_chain", feed_pk=feed_pk)
 
     form_cls = build_product_config_form(definition)
 
@@ -371,7 +511,7 @@ def feed_product_enable_new(request, feed_pk, definition_key):
                 messages.success(request, _("'%s' enabled.") % definition.label)
             except ProductActionError as exc:
                 messages.error(request, str(exc))
-            return redirect("data_feed_detail", pk=feed_pk)
+            return redirect("derived_product_chain", feed_pk=feed_pk)
     else:
         form = form_cls(prefix="config") if form_cls else None
 
@@ -379,14 +519,13 @@ def feed_product_enable_new(request, feed_pk, definition_key):
         request,
         "georivasources/product_enable_new.html",
         {
-            "breadcrumbs_items": [
-                {"url": reverse_lazy("wagtailadmin_home"), "label": _("Home")},
-                {"url": reverse_lazy("feed_list"), "label": _("Feeds")},
-                {"url": reverse("data_feed_detail", kwargs={"pk": feed_pk}), "label": feed.name},
-                {"url": None, "label": _("Enable %s") % definition.label},
-            ],
-            "header_title": _("Enable %s") % definition.label,
-            "header_icon": "plus",
+            **shell_context(
+                request,
+                feed,
+                PRODUCTS,
+                trail=[{"url": None, "label": _("Enable %s") % definition.label}],
+                title=_("Enable %s") % definition.label,
+            ),
             "feed": feed,
             "definition": definition,
             "config_form": form,
@@ -398,6 +537,7 @@ def feed_product_delete_orphan(request, feed_pk, product_pk):
     """Delete an orphaned product's configuration row from the chain panel. The
     confirmation states that its already-published collections and data are kept
     — only the row is removed."""
+    from georiva.core.views.feed_page import PRODUCTS, shell_context
     from georiva.sources.models import DerivedProduct
     from georiva.sources.product_service import ProductActionError, delete_orphan
 
@@ -413,20 +553,19 @@ def feed_product_delete_orphan(request, feed_pk, product_pk):
             )
         except ProductActionError as exc:
             messages.error(request, str(exc))
-        return redirect("data_feed_detail", pk=feed_pk)
+        return redirect("derived_product_chain", feed_pk=feed_pk)
 
     return render(
         request,
         "georivasources/product_delete_orphan_confirm.html",
         {
-            "breadcrumbs_items": [
-                {"url": reverse_lazy("wagtailadmin_home"), "label": _("Home")},
-                {"url": reverse_lazy("feed_list"), "label": _("Feeds")},
-                {"url": reverse("data_feed_detail", kwargs={"pk": feed_pk}), "label": product.data_feed.name},
-                {"url": None, "label": _("Delete")},
-            ],
-            "header_title": _("Delete %s") % product.display_label,
-            "header_icon": "warning",
+            **shell_context(
+                request,
+                product.data_feed,
+                PRODUCTS,
+                trail=[{"url": None, "label": _("Delete")}],
+                title=_("Delete %s") % product.display_label,
+            ),
             "feed": product.data_feed,
             "product": product,
             "product_label": product.display_label,
@@ -450,11 +589,13 @@ def feed_product_rebind(request, feed_pk, product_pk):
             messages.success(request, _("Re-bound '%s'.") % product.display_label)
         except ProductActionError as exc:
             messages.error(request, str(exc))
-    return redirect("data_feed_detail", pk=feed_pk)
+    return redirect("derived_product_chain", feed_pk=feed_pk)
 
 
 def data_feed_edit(request, pk):
     """Edit feed name, interval, and global config fields inline."""
+    from georiva.core.views.feed_page import SETTINGS, shell_context
+
     feed = get_org_object_or_404(request, DataFeed, pk=pk)
     real_feed = feed.get_real_instance()
     real_cls = type(real_feed)
@@ -471,7 +612,7 @@ def data_feed_edit(request, pk):
         if form.is_valid():
             form.save()
             messages.success(request, _("Feed details updated."))
-            return redirect("data_feed_detail", pk=pk)
+            return redirect("data_feed_edit", pk=pk)
     else:
         form = form_cls(instance=real_feed)
 
@@ -479,14 +620,7 @@ def data_feed_edit(request, pk):
         request,
         "georivasources/data_feed_edit.html",
         {
-            "breadcrumbs_items": [
-                {"url": reverse_lazy("wagtailadmin_home"), "label": _("Home")},
-                {"url": reverse_lazy("feed_list"), "label": _("Feeds")},
-                {"url": reverse("data_feed_detail", kwargs={"pk": pk}), "label": feed.name},
-                {"url": None, "label": _("Edit")},
-            ],
-            "header_title": _("Edit %s") % feed.name,
-            "header_icon": "file-import",
+            **shell_context(request, feed, SETTINGS),
             "feed": feed,
             "form": form,
         },
@@ -505,6 +639,7 @@ def data_feed_delete(request, pk):
     from wagtail.admin.auth import permission_denied
     from wagtail.permissions import ModelPermissionPolicy
 
+    from georiva.core.views.feed_page import shell_context
     from georiva.sources.models import DerivedProduct
 
     feed = get_org_object_or_404(request, DataFeed, pk=pk)
@@ -540,14 +675,9 @@ def data_feed_delete(request, pk):
         request,
         "georivasources/data_feed_confirm_delete.html",
         {
-            "breadcrumbs_items": [
-                {"url": reverse_lazy("wagtailadmin_home"), "label": _("Home")},
-                {"url": reverse_lazy("feed_list"), "label": _("Feeds")},
-                {"url": reverse("data_feed_detail", kwargs={"pk": pk}), "label": feed.name},
-                {"url": None, "label": _("Delete")},
-            ],
-            "header_title": _("Delete %s") % feed.name,
-            "header_icon": "warning",
+            **shell_context(
+                request, feed, None, trail=[{"url": None, "label": _("Delete")}], title=_("Delete %s") % feed.name
+            ),
             "feed": feed,
             "catalog": catalog,
             "collections": collections,
@@ -562,6 +692,7 @@ def definition_collection_add(request, feed_pk, definition_key):
     Enable a CollectionDefinition for an existing DataFeed.
     Creates the Collection, Variables, and DataFeedCollectionLink.
     """
+    from georiva.core.views.feed_page import COLLECTIONS, shell_context
     from georiva.sources.setup_service import SourceSetupService
 
     feed = get_org_object_or_404(request, DataFeed, pk=feed_pk)
@@ -573,11 +704,11 @@ def definition_collection_add(request, feed_pk, definition_key):
     definition = definitions.get(definition_key)
     if not definition:
         messages.error(request, _("Unknown collection definition: %s") % definition_key)
-        return redirect("data_feed_detail", pk=feed_pk)
+        return redirect("data_feed_collections", pk=feed_pk)
 
     if not feed.catalog:
         messages.error(request, _("This DataFeed has no linked Catalog. Cannot add collections."))
-        return redirect("data_feed_detail", pk=feed_pk)
+        return redirect("data_feed_collections", pk=feed_pk)
 
     config_form_cls = real_cls.get_collection_link_model().get_form_class()
 
@@ -610,7 +741,7 @@ def definition_collection_add(request, feed_pk, definition_key):
                 config_values=config_values,
             )
             messages.success(request, _("Collection '%s' added.") % definition.name)
-            return redirect("data_feed_detail", pk=feed_pk)
+            return redirect("data_feed_collections", pk=feed_pk)
 
         for e in errors:
             messages.error(request, e)
@@ -621,14 +752,13 @@ def definition_collection_add(request, feed_pk, definition_key):
         request,
         "georivasources/definition_collection_form.html",
         {
-            "breadcrumbs_items": [
-                {"url": reverse_lazy("wagtailadmin_home"), "label": _("Home")},
-                {"url": reverse_lazy("feed_list"), "label": _("Feeds")},
-                {"url": reverse("data_feed_detail", kwargs={"pk": feed_pk}), "label": feed.name},
-                {"url": None, "label": _("Add Collection")},
-            ],
-            "header_title": _("Add Collection — %s") % definition.name,
-            "header_icon": "file-import",
+            **shell_context(
+                request,
+                feed,
+                COLLECTIONS,
+                trail=[{"url": None, "label": _("Add Collection")}],
+                title=_("Add Collection — %s") % definition.name,
+            ),
             "feed": feed,
             "definition": definition,
             "config_form": config_form,
@@ -640,6 +770,7 @@ def definition_collection_add(request, feed_pk, definition_key):
 
 def definition_collection_edit(request, feed_pk, link_pk):
     """Edit per-collection config for an existing link."""
+    from georiva.core.views.feed_page import COLLECTIONS, shell_context
     from georiva.sources.models import DataFeedCollectionLink
 
     feed = get_org_object_or_404(request, DataFeed, pk=feed_pk)
@@ -655,14 +786,14 @@ def definition_collection_edit(request, feed_pk, link_pk):
 
     if not form_cls:
         messages.info(request, _("This collection link has no configurable fields."))
-        return redirect("data_feed_detail", pk=feed_pk)
+        return redirect("data_feed_collections", pk=feed_pk)
 
     if request.method == "POST":
         form = form_cls(request.POST, instance=link)
         if form.is_valid():
             form.save()
             messages.success(request, _("Collection config updated."))
-            return redirect("data_feed_detail", pk=feed_pk)
+            return redirect("data_feed_collections", pk=feed_pk)
     else:
         form = form_cls(instance=link)
 
@@ -670,14 +801,13 @@ def definition_collection_edit(request, feed_pk, link_pk):
         request,
         "georivasources/definition_collection_form.html",
         {
-            "breadcrumbs_items": [
-                {"url": reverse_lazy("wagtailadmin_home"), "label": _("Home")},
-                {"url": reverse_lazy("feed_list"), "label": _("Feeds")},
-                {"url": reverse("data_feed_detail", kwargs={"pk": feed_pk}), "label": feed.name},
-                {"url": None, "label": _("Edit Collection Config")},
-            ],
-            "header_title": _("Edit Collection Config"),
-            "header_icon": "file-import",
+            **shell_context(
+                request,
+                feed,
+                COLLECTIONS,
+                trail=[{"url": None, "label": _("Edit Collection Config")}],
+                title=_("Edit Collection Config"),
+            ),
             "feed": feed,
             "link": link,
             "definition": definition,
@@ -690,6 +820,7 @@ def definition_collection_edit(request, feed_pk, link_pk):
 
 def definition_collection_remove_confirm(request, feed_pk, link_pk):
     """Confirmation page before removing a collection link and deleting the collection."""
+    from georiva.core.views.feed_page import COLLECTIONS, shell_context
     from georiva.sources.models import DataFeedCollectionLink
 
     feed = get_org_object_or_404(request, DataFeed, pk=feed_pk)
@@ -701,20 +832,19 @@ def definition_collection_remove_confirm(request, feed_pk, link_pk):
         collection_name = collection.name
         collection.delete()  # cascades: link → Variables → Items → Assets
         messages.success(request, _("'%s' and all its data have been deleted.") % collection_name)
-        return redirect("data_feed_detail", pk=feed_pk)
+        return redirect("data_feed_collections", pk=feed_pk)
 
     return render(
         request,
         "georivasources/definition_collection_remove_confirm.html",
         {
-            "breadcrumbs_items": [
-                {"url": reverse_lazy("wagtailadmin_home"), "label": _("Home")},
-                {"url": reverse_lazy("feed_list"), "label": _("Feeds")},
-                {"url": reverse("data_feed_detail", kwargs={"pk": feed_pk}), "label": feed.name},
-                {"url": None, "label": _("Remove Collection")},
-            ],
-            "header_title": _("Remove Collection — %s") % collection.name,
-            "header_icon": "warning",
+            **shell_context(
+                request,
+                feed,
+                COLLECTIONS,
+                trail=[{"url": None, "label": _("Remove Collection")}],
+                title=_("Remove Collection — %s") % collection.name,
+            ),
             "feed": feed,
             "link": link,
             "collection": collection,
@@ -726,6 +856,7 @@ def definition_collection_vars_edit(request, feed_pk, link_pk):
     """Manage which variables from the definition are active in the collection."""
     from django.utils.text import slugify
 
+    from georiva.core.views.feed_page import COLLECTIONS, shell_context
     from georiva.sources.models import DataFeedCollectionLink
     from georiva.sources.setup_service import SourceSetupService
 
@@ -739,7 +870,7 @@ def definition_collection_vars_edit(request, feed_pk, link_pk):
     definition = definitions.get(link.definition_key)
 
     if not definition or len(definition.variables) <= 1:
-        return redirect("data_feed_detail", pk=feed_pk)
+        return redirect("data_feed_collections", pk=feed_pk)
 
     existing_slugs = set(collection.variables.values_list("slug", flat=True))
 
@@ -758,7 +889,7 @@ def definition_collection_vars_edit(request, feed_pk, link_pk):
                 collection.variables.filter(slug=var_slug).delete()
 
         messages.success(request, _("Variables updated for '%s'.") % collection.name)
-        return redirect("data_feed_detail", pk=feed_pk)
+        return redirect("data_feed_collections", pk=feed_pk)
 
     # Pre-annotate each group's variables with active state so the template
     # doesn't need nested lookups.
@@ -775,14 +906,13 @@ def definition_collection_vars_edit(request, feed_pk, link_pk):
         request,
         "georivasources/definition_collection_vars.html",
         {
-            "breadcrumbs_items": [
-                {"url": reverse_lazy("wagtailadmin_home"), "label": _("Home")},
-                {"url": reverse_lazy("feed_list"), "label": _("Feeds")},
-                {"url": reverse("data_feed_detail", kwargs={"pk": feed_pk}), "label": feed.name},
-                {"url": None, "label": _("Manage Variables")},
-            ],
-            "header_title": _("Manage Variables — %s") % collection.name,
-            "header_icon": "list-ul",
+            **shell_context(
+                request,
+                feed,
+                COLLECTIONS,
+                trail=[{"url": None, "label": _("Manage Variables")}],
+                title=_("Manage Variables — %s") % collection.name,
+            ),
             "feed": feed,
             "link": link,
             "definition": definition,
@@ -1600,11 +1730,16 @@ def derived_product_runs(request, product_pk):
 
     rows = [{"run": run, "duration": run_duration_seconds(run)} for run in page]
 
+    from georiva.core.views.feed_page import PRODUCTS, shell_context
+
     context = {
-        # Rendered by the slim header via wagtailadmin/generic/base.html.
-        "breadcrumbs_items": _product_breadcrumbs(product),
-        "header_title": _("Runs — %s") % product.display_label,
-        "header_icon": "cogs",
+        **shell_context(
+            request,
+            product.data_feed,
+            PRODUCTS,
+            trail=[{"url": None, "label": product.display_label}],
+            title=_("Runs — %s") % product.display_label,
+        ),
         "product": product,
         "rows": rows,
         "page": page,
@@ -1623,7 +1758,10 @@ def _product_breadcrumbs(product, *, leaf_url=None):
     return [
         {"url": reverse_lazy("wagtailadmin_home"), "label": _("Home")},
         {"url": reverse_lazy("feed_list"), "label": _("Feeds")},
-        {"url": reverse("data_feed_detail", kwargs={"pk": product.data_feed_id}), "label": product.data_feed.name},
+        {
+            "url": reverse("derived_product_chain", kwargs={"feed_pk": product.data_feed_id}),
+            "label": product.data_feed.name,
+        },
         {"url": leaf_url, "label": product.display_label},
     ]
 
@@ -1653,75 +1791,19 @@ def derived_product_history(request, product_pk):
 
 
 def data_feed_fetch_runs(request, feed_pk):
-    """
-    Acquisition Activity run list (PRD #217, issue #218): one DataFeed's
-    FetchRuns, newest first, with a status filter and pagination. The read-side
-    query lives in feed_fetch_runs(); this view only paginates and shapes rows
-    (duration, error snippet) for display. Collection-agnostic (ADR-0003).
-    """
-    from django.core.paginator import Paginator
-
-    from georiva.sources.acquisition_tracking import (
-        feed_fetch_runs,
-        run_duration_seconds,
-        with_live_counters,
-    )
-    from georiva.sources.models import FetchRun
-
-    feed = get_org_object_or_404(request, DataFeed, pk=feed_pk)
-    real_feed = feed.get_real_instance()
-    run_words = _run_words(real_feed)
-
-    if request.method == "POST" and request.POST.get("action") == "fetch_now":
-        running = FetchRun.objects.filter(data_feed=feed, status=FetchRun.Status.RUNNING)
-        if real_feed.runs_one_at_a_time and running.exists():
-            # Its task would not start another either (#683): say so rather than claim one started.
-            messages.warning(request, run_words["already_running"] % feed.name)
-        else:
-            real_feed.run_now(user=request.user)
-            messages.success(request, run_words["started"] % feed.name)
-        return redirect("data_feed_fetch_runs", feed_pk=feed.pk)
-
-    # Synchronous, ephemeral dry run (PRD #217): results render on this POST
-    # response and are never persisted. Re-POSTing on refresh is harmless —
-    # the check is read-only. A feed that fetches no files has none to check for.
-    check_results = None
-    if request.method == "POST" and request.POST.get("action") == "check_new_files" and real_feed.fetches_files:
-        check_results = [
-            {
-                **entry,
-                "new_count": sum(1 for c in entry["candidates"] if not c.exists),
-                "existing_count": sum(1 for c in entry["candidates"] if c.exists),
-            }
-            for entry in real_feed.check_new_files()
-        ]
-
-    status = request.GET.get("status") or None
-
-    paginator = Paginator(feed_fetch_runs(feed, status=status), 25)
-    page = paginator.get_page(request.GET.get("page"))
-
-    rows = [{"run": with_live_counters(run), "duration": run_duration_seconds(run)} for run in page]
-
-    context = {
-        "breadcrumbs_items": [
-            {"url": reverse_lazy("wagtailadmin_home"), "label": _("Home")},
-            {"url": reverse_lazy("feed_list"), "label": _("Feeds")},
-            {"url": reverse("data_feed_detail", kwargs={"pk": feed.pk}), "label": feed.name},
-            {"url": None, "label": run_words["activity"]},
-        ],
-        "header_title": f"{run_words['activity']} — {feed.name}",
-        "header_icon": "download",
-        "feed": feed,
-        "real_feed": real_feed,
-        "run_words": run_words,
-        "rows": rows,
-        "page": page,
-        "statuses": FetchRun.Status.choices,
-        "current_status": status or "",
-        "check_results": check_results,
-    }
-    return render(request, "georivasources/data_feed_fetch_runs.html", context)
+    """``fetch-runs/``, once its own page: the feed's Runs tab is its page's address now
+    (ADR 0060 §4). A filter in the address is carried over; a form posting here is answered
+    there."""
+    if request.method == "POST":
+        return data_feed_detail(request, feed_pk)
+    get_org_object_or_404(request, DataFeed, pk=feed_pk)
+    params = request.GET.copy()
+    if "status" in params:
+        params["outcome"] = params.pop("status")[-1]
+    if "page" in params:
+        params["p"] = params.pop("page")[-1]
+    target = reverse("data_feed_detail", kwargs={"pk": feed_pk})
+    return redirect(f"{target}?{params.urlencode()}" if params else target)
 
 
 def data_feed_ingestions(request, feed_pk):
@@ -1735,6 +1817,7 @@ def data_feed_ingestions(request, feed_pk):
     from django.core.paginator import Paginator
 
     from georiva.core.models import Collection
+    from georiva.core.views.feed_page import INGESTIONS, shell_context
     from georiva.ingestion.ingestion_tracking import NO_COLLECTION, feed_file_ingestions
     from georiva.ingestion.models import FileIngestion
 
@@ -1802,14 +1885,7 @@ def data_feed_ingestions(request, feed_pk):
     page = paginator.get_page(request.GET.get("page"))
 
     context = {
-        "breadcrumbs_items": [
-            {"url": reverse_lazy("wagtailadmin_home"), "label": _("Home")},
-            {"url": reverse_lazy("feed_list"), "label": _("Feeds")},
-            {"url": reverse("data_feed_detail", kwargs={"pk": feed.pk}), "label": feed.name},
-            {"url": None, "label": _("Ingestion Activity")},
-        ],
-        "header_title": _("Ingestion Activity — %s") % feed.name,
-        "header_icon": "cogs",
+        **shell_context(request, feed, INGESTIONS),
         "feed": feed,
         "page": page,
         "records": list(page),
@@ -1885,11 +1961,11 @@ def data_feed_fetch_run_detail(request, feed_pk, run_pk):
         for f in run.fetched_files.all()
     ]
 
-    runs_url = reverse("data_feed_fetch_runs", kwargs={"feed_pk": feed.pk})
+    from georiva.core.views.feed_page import RUNS, shell_context
+
+    runs_url = reverse("data_feed_detail", kwargs={"pk": feed.pk})
     context = {
-        "breadcrumbs_items": _fetch_run_breadcrumbs(feed, run_words),
-        "header_title": f"{run_words['run']} — {feed.name}",
-        "header_icon": "download",
+        **shell_context(request, feed, RUNS, trail=[{"url": None, "label": _("Run")}], title=run_words["run"]),
         "feed": feed,
         "real_feed": real_feed,
         "run_words": run_words,
@@ -1933,7 +2009,7 @@ def _fetch_run_breadcrumbs(feed, run_words, *, leaf_url=None):
         {"url": reverse_lazy("wagtailadmin_home"), "label": _("Home")},
         {"url": reverse_lazy("feed_list"), "label": _("Feeds")},
         {"url": reverse("data_feed_detail", kwargs={"pk": feed.pk}), "label": feed.name},
-        {"url": reverse("data_feed_fetch_runs", kwargs={"feed_pk": feed.pk}), "label": run_words["activity"]},
+        {"url": reverse("data_feed_detail", kwargs={"pk": feed.pk}), "label": _("Runs")},
         {"url": leaf_url, "label": _("Run")},
     ]
 
@@ -1975,6 +2051,7 @@ def data_feed_fetch_run_recover(request, feed_pk, run_pk):
     actually started. Only reachable for runs still in RUNNING — anything
     else is already terminal and redirects straight back.
     """
+    from georiva.core.views.feed_page import RUNS, shell_context
     from georiva.sources.acquisition_recovery import (
         RETRY_ALREADY_UNDER_WAY,
         RETRY_CAP_REACHED,
@@ -2034,15 +2111,13 @@ def data_feed_fetch_run_recover(request, feed_pk, run_pk):
 
     run = with_live_counters(run)
     context = {
-        "breadcrumbs_items": [
-            {"url": reverse_lazy("wagtailadmin_home"), "label": _("Home")},
-            {"url": reverse_lazy("feed_list"), "label": _("Feeds")},
-            {"url": reverse("data_feed_detail", kwargs={"pk": feed.pk}), "label": feed.name},
-            {"url": detail_url, "label": _("Run")},
-            {"url": None, "label": _("Recover")},
-        ],
-        "header_title": f"{run_words['recover']} — {feed.name}",
-        "header_icon": "download",
+        **shell_context(
+            request,
+            feed,
+            RUNS,
+            trail=[{"url": detail_url, "label": _("Run")}, {"url": None, "label": _("Recover")}],
+            title=run_words["recover"],
+        ),
         "feed": feed,
         "real_feed": real_feed,
         "run_words": run_words,
@@ -2072,11 +2147,16 @@ def derived_product_run_detail(request, product_pk, run_pk):
 
     duration = run_duration_seconds(run)
     runs_url = reverse("derived_product_runs", kwargs={"product_pk": product.pk})
+    from georiva.core.views.feed_page import PRODUCTS, shell_context
+
     context = {
-        # Rendered by the slim header via wagtailadmin/generic/base.html.
-        "breadcrumbs_items": _derivation_run_breadcrumbs(product),
-        "header_title": _("Run — %s") % product.display_label,
-        "header_icon": "cogs",
+        **shell_context(
+            request,
+            product.data_feed,
+            PRODUCTS,
+            trail=[{"url": runs_url, "label": product.display_label}, {"url": None, "label": _("Run")}],
+            title=_("Run — %s") % product.display_label,
+        ),
         "product": product,
         "run": run,
         "duration": duration,
@@ -2142,27 +2222,35 @@ def derived_product_run_history(request, product_pk, run_pk):
 
 def derived_product_chain(request, feed_pk):
     """
-    Server-rendered chain diagram (ADR-0008): the planned DAG of a feed's
-    pipeline — collections are nodes, products are edges labeled with
-    recipe / status / readiness / trigger, including configured-but-unrun
-    (blocked) edges with their reason. No interactive graph library.
+    A pull or Harvest feed's Products tab (ADR 0060 §3): its derived products in
+    stages, where each is managed (ADR-0008), then the chain they make, drawn on
+    the server — collections are nodes, products are edges labeled with recipe /
+    status / readiness / trigger, including configured-but-unrun (blocked) edges
+    with their reason. No interactive graph library.
     """
+    from georiva.core.derived_products.chain import ChainError
+    from georiva.core.views.feed_page import PRODUCTS, shell_context
     from georiva.sources.derivation_chain import build_chain_graph
+    from georiva.sources.product_service import build_chain
 
     feed = get_org_object_or_404(request, DataFeed, pk=feed_pk)
     graph = build_chain_graph(feed)
 
+    # A malformed plugin declaration can't be laid out into stages; degrade to an
+    # empty panel rather than breaking the whole tab.
+    try:
+        chain = build_chain(feed)
+        product_stage_lanes, product_orphans = chain["stages"], chain["orphans"]
+    except ChainError as exc:
+        product_stage_lanes, product_orphans = [], []
+        messages.error(request, _("Derived-product chain is invalid: %s") % exc)
+
     context = {
-        "breadcrumbs_items": [
-            {"url": reverse_lazy("wagtailadmin_home"), "label": _("Home")},
-            {"url": reverse_lazy("feed_list"), "label": _("Feeds")},
-            {"url": reverse("data_feed_detail", kwargs={"pk": feed.pk}), "label": feed.name},
-            {"url": None, "label": _("Chain")},
-        ],
-        "header_title": _("Derivation chain — %s") % feed.name,
-        "header_icon": "site",
+        **shell_context(request, feed, PRODUCTS),
         "feed": feed,
         "graph": graph,
+        "product_stage_lanes": product_stage_lanes,
+        "product_orphans": product_orphans,
     }
     return render(request, "georivasources/derived_product_chain.html", context)
 

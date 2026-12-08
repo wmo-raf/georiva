@@ -1,9 +1,11 @@
 {% load i18n wagtailadmin_tags %}
 
 {% comment %}
-Overflow menu for one row of the Feeds listing. Everything here navigates or
-opens a confirmation page; nothing changes on click. Each kind shows its own
-pages: a pull or harvest feed its ingestions and product chain.
+Overflow menu for one feed, on its card in the Feeds listing and in its page's
+header (ADR 0060). Everything here navigates or opens a confirmation page;
+nothing changes on click. On the listing it leads to the feed's tabs; on the
+feed's own page (`in_page`) the tabs are already there, so it holds only what
+no tab does.
 
 Wagtail's {% dropdown %} is Stimulus-backed, so it re-attaches when the search
 box swaps this fragment in, and brings its own focus and Escape handling.
@@ -12,14 +14,19 @@ box swaps this fragment in, and brings its own focus and Escape handling.
     {% if row.catalog_url %}
         <a href="{{ row.catalog_url }}">{% icon name="globe" %}{% trans "Open in Catalogs" %}</a>
     {% endif %}
-    {% if row.edit_url %}
-        <a href="{{ row.edit_url }}">{% icon name="edit" %}{% trans "Edit details" %}</a>
+    {% if row.extras.recheck_url %}
+        <a href="{{ row.extras.recheck_url }}">{% icon name="resubmit" %}{% trans "Re-check upstream" %}</a>
     {% endif %}
-    {% if row.extras.ingestions_url %}
-        <a href="{{ row.extras.ingestions_url }}">{% icon name="download" %}{% trans "Ingestions" %}</a>
-    {% endif %}
-    {% if row.extras.chain_url %}
-        <a href="{{ row.extras.chain_url }}">{% icon name="link" %}{% trans "Product chain" %}</a>
+    {% if not in_page %}
+        {% if row.edit_url %}
+            <a href="{{ row.edit_url }}">{% icon name="cog" %}{% trans "Settings" %}</a>
+        {% endif %}
+        {% if row.extras.ingestions_url %}
+            <a href="{{ row.extras.ingestions_url }}">{% icon name="download" %}{% trans "Ingestions" %}</a>
+        {% endif %}
+        {% if row.extras.chain_url %}
+            <a href="{{ row.extras.chain_url }}">{% icon name="link" %}{% trans "Products" %}</a>
+        {% endif %}
     {% endif %}
     {% if row.delete_url %}
         <a href="{{ row.delete_url }}">{% icon name="bin" %}{% trans "Delete" %}</a>

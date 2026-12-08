@@ -13,6 +13,7 @@ from datetime import datetime
 
 from django.db.models import F, Window
 from django.db.models.functions import RowNumber
+from django.urls import reverse
 from django.utils.timesince import timesince
 from django.utils.translation import gettext as _
 from django.utils.translation import ngettext
@@ -37,10 +38,12 @@ _RUN_COLOURS = {
     FetchRun.Status.RUNNING: INFO,
 }
 
+#: By outcome, as the Deliveries tab colours them: an accepted file whose ingestion failed is a failure.
 _DELIVERY_COLOURS = {
-    Delivery.Status.ACCEPTED: POSITIVE,
-    Delivery.Status.REJECTED: CRITICAL,
-    Delivery.Status.RECEIVED: INFO,
+    Delivery.Outcome.INGESTED: POSITIVE,
+    Delivery.Outcome.REJECTED: CRITICAL,
+    Delivery.Outcome.INGESTION_FAILED: CRITICAL,
+    Delivery.Outcome.PENDING: INFO,
 }
 
 
@@ -51,6 +54,8 @@ class Mark:
     colour: str
     #: What its tooltip says: the outcome and how long ago.
     label: str
+    #: The run's own page, or the delivery's timeline.
+    url: str = ""
 
 
 def _ago(moment: datetime) -> str:
@@ -76,14 +81,19 @@ def _run_mark(run) -> Mark:
     label = status.label
     if status == FetchRun.Status.COMPLETED and run["files_failed"]:
         colour, label = WARNING, _("Completed, some files failed")
-    return Mark(colour, _("%(outcome)s %(when)s ago") % {"outcome": label, "when": _ago(run["started_at"])})
+    return Mark(
+        colour,
+        _("%(outcome)s %(when)s ago") % {"outcome": label, "when": _ago(run["started_at"])},
+        reverse("data_feed_fetch_run_detail", kwargs={"feed_pk": run["data_feed_id"], "run_pk": run["pk"]}),
+    )
 
 
 def _delivery_mark(delivery) -> Mark:
-    status = Delivery.Status(delivery["status"])
+    outcome = Delivery.Outcome(delivery["outcome"])
     return Mark(
-        _DELIVERY_COLOURS.get(status, GREY),
-        _("%(outcome)s %(when)s ago") % {"outcome": status.label, "when": _ago(delivery["received_at"])},
+        _DELIVERY_COLOURS.get(outcome, GREY),
+        _("%(outcome)s %(when)s ago") % {"outcome": outcome.label, "when": _ago(delivery["received_at"])},
+        reverse("events_timeline", args=[delivery["correlation_id"]]),
     )
 
 
@@ -94,15 +104,13 @@ def _latest(queryset, partition, order):
     )
 
 
-def _strips(rows, model, partition, order, fields, mark):
+def _strips(rows, queryset, partition, order, fields, mark):
     """Each row's marks, oldest first, keyed by its feed's pk."""
     ids = [row.feed.pk for row in rows]
     if not ids:
         return {}
     strips = {pk: [] for pk in ids}
-    for record in _latest(model.objects.filter(**{f"{partition}__in": ids}), partition, order).values(
-        partition, *fields
-    ):
+    for record in _latest(queryset.filter(**{f"{partition}__in": ids}), partition, order).values(partition, *fields):
         strips[record[partition]].append(record)
     # Read newest first; the strip reads oldest first, newest on the right.
     return {pk: [mark(record) for record in reversed(records)] for pk, records in strips.items()}
@@ -173,15 +181,31 @@ def attach_history(rows, now):
     """Give each row of a page its strip, its strip's label and when it next runs."""
     pulled = [row for row in rows if row.kind != "push"]
     pushed = [row for row in rows if row.kind == "push"]
-    runs = _strips(pulled, FetchRun, "data_feed_id", "started_at", ("status", "started_at", "files_failed"), _run_mark)
-    deliveries = _strips(pushed, Delivery, "push_feed_id", "received_at", ("status", "received_at"), _delivery_mark)
+    runs = _strips(
+        pulled,
+        FetchRun.objects.all(),
+        "data_feed_id",
+        "started_at",
+        ("pk", "status", "started_at", "files_failed"),
+        _run_mark,
+    )
+    deliveries = _strips(
+        pushed,
+        Delivery.objects.with_outcome(),
+        "push_feed_id",
+        "received_at",
+        ("outcome", "received_at", "correlation_id"),
+        _delivery_mark,
+    )
     schedules = _schedules(pulled)
     stages = _stages(pulled)
 
     for row in pulled:
         row.history = runs.get(row.feed.pk, [])
-        row.next_label = _next_label(row, schedules.get(row.feed.pk), now, stages.get(row.feed.pk))
+        row.next_at, row.stage = schedules.get(row.feed.pk), stages.get(row.feed.pk)
+        row.next_label = _next_label(row, row.next_at, now, row.stage)
     for row in pushed:
         row.history = deliveries.get(row.feed.pk, [])
         interval, since = row.feed.expected_interval, row.feed.overdue_reference()
-        row.next_label = _next_label(row, since + interval if interval and since else None, now)
+        row.next_at = since + interval if interval and since else None
+        row.next_label = _next_label(row, row.next_at, now)

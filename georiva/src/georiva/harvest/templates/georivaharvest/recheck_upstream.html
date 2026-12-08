@@ -1,10 +1,9 @@
-{% extends "wagtailadmin/generic/base.html" %}
+{% extends "core/feeds/page/base.html" %}
 {% load i18n wagtailadmin_tags %}
 {% comment %}
     A feed's Upstream surveyed again: any place its files have moved to is put
     to the operator, and pinned only on their yes (ADR 0042 §9).
 {% endcomment %}
-{% block titletag %}{% blocktrans with name=feed.name %}Check the catalog again — {{ name }}{% endblocktrans %}{% endblock %}
 
 {% block extra_css %}
     {{ block.super }}
@@ -53,7 +52,7 @@
     </style>
 {% endblock %}
 
-{% block main_content %}
+{% block tab_content %}
     <form method="post" action="">
         {% csrf_token %}
         {# Saving acts on the survey this page showed, kept under this token (#695). #}
@@ -100,7 +99,7 @@
             {% if fits %}
                 <button type="submit" class="button">{% trans "Save" %}</button>
             {% endif %}
-            <a href="{% url 'data_feed_detail' feed.pk %}" class="button button-secondary">{% trans "Back to the feed" %}</a>
+            <a href="{% url 'data_feed_collections' feed.pk %}" class="button button-secondary">{% trans "Back to the feed" %}</a>
         </div>
     </form>
 {% endblock %}

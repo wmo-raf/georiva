@@ -5,10 +5,10 @@
     and takes that page's panel and table classes.
 {% endcomment %}
 {% if shown %}
-    <section class="gr-collection-panel" aria-labelledby="ci-timeseries-title">
-        <div class="gr-collection-panel__header">
-            <h2 class="gr-collection-panel__title" id="ci-timeseries-title">{% trans "Timeseries" %}</h2>
-            <div class="gr-collection-panel__actions">
+    <section class="gr-panel" aria-labelledby="ci-timeseries-title">
+        <div class="gr-panel__head">
+            <h2 class="gr-panel__title" id="ci-timeseries-title">{% trans "Timeseries" %}</h2>
+            <div class="gr-panel__actions">
                 {% if full_zarr %}
                     {% status label=collection.get_timeseries_route_display classname="w-status--primary" %}
                 {% else %}

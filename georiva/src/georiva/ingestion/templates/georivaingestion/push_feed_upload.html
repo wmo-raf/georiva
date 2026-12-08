@@ -1,11 +1,9 @@
-{% extends "wagtailadmin/generic/base.html" %}
+{% extends "core/feeds/page/base.html" %}
 {% load i18n wagtailadmin_tags %}
 
-{% block titletag %}{% trans "Upload" %} — {{ feed.name }}{% endblock %}
 
 {% block extra_css %}
 {{ block.super }}
-{% include "georivaingestion/_push_feed_header_css.html" %}
 <style>
     .mup-form { max-width: 48em; }
     .mup-field { margin-bottom: 1.25em; }
@@ -90,8 +88,7 @@
 </style>
 {% endblock %}
 
-{% block main_content %}
-{% include "georivaingestion/_push_feed_header.html" %}
+{% block tab_content %}
 
 {% if upload_endpoint %}
     {% if upload_endpoint.blocked == "same_host" %}

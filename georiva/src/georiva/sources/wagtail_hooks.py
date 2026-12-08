@@ -9,6 +9,7 @@ from .registry import data_feed_viewset_registry
 from .utils import get_all_child_models
 from .views import (
     data_feed_add_select,
+    data_feed_collections,
     data_feed_delete,
     data_feed_detail,
     data_feed_edit,
@@ -77,6 +78,7 @@ def urlconf_georivasources():
         path("items/<int:item_pk>/lineage/", item_lineage, name="item_lineage"),
         path("data-feeds/select/", data_feed_add_select, name="data_feed_add_select"),
         path("data-feeds/<int:pk>/", data_feed_detail, name="data_feed_detail"),
+        path("data-feeds/<int:pk>/collections/", data_feed_collections, name="data_feed_collections"),
         path("data-feeds/<int:feed_pk>/fetch-runs/", data_feed_fetch_runs, name="data_feed_fetch_runs"),
         path(
             "data-feeds/<int:feed_pk>/fetch-runs/<int:run_pk>/",

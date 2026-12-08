@@ -1,0 +1,45 @@
+{% load i18n %}
+{% comment %}
+    The rhythm, a band of a feed's header panel under its facts (ADR 0060 §2): its last runs or deliveries as bars,
+    oldest first, each opening its own run or delivery; the last one in words; and what
+    happens next, which it always says. Takes `rhythm`, a core.views.feed_page.Rhythm.
+{% endcomment %}
+<section class="gr-panel__band gfeed-rhythm{% if row.is_inactive %} gfeed-rhythm--inactive{% endif %}" aria-label="{% if rhythm.unit == 'deliveries' %}{% trans 'Deliveries' %}{% else %}{% trans 'Runs' %}{% endif %}">
+    <div class="gfeed-rhythm__block gfeed-rhythm__block--marks">
+        <p class="gfeed-rhythm__label">
+            {% if rhythm.unit == "deliveries" %}
+                {% blocktrans trimmed count counter=rhythm.marks|length %}Last delivery{% plural %}Last {{ counter }} deliveries{% endblocktrans %}
+            {% else %}
+                {% blocktrans trimmed count counter=rhythm.marks|length %}Last run{% plural %}Last {{ counter }} runs{% endblocktrans %}
+            {% endif %}
+        </p>
+        {% if rhythm.marks %}
+            <div class="gfeed-rhythm__bars">
+                {% for mark in rhythm.marks %}<a href="{{ mark.url }}" class="gfeed-rhythm__bar gfeed-mark--{{ mark.colour }}" title="{{ mark.label }}" aria-label="{{ mark.label }}"></a>{% endfor %}
+            </div>
+        {% else %}
+            <p class="gfeed-rhythm__quiet">{% if rhythm.unit == "deliveries" %}{% trans "No deliveries yet" %}{% else %}{% trans "No runs yet" %}{% endif %}</p>
+        {% endif %}
+    </div>
+
+    <div class="gfeed-rhythm__block">
+        <p class="gfeed-rhythm__label">{% if rhythm.unit == "deliveries" %}{% trans "Last delivery" %}{% else %}{% trans "Last run" %}{% endif %}</p>
+        {% if rhythm.last %}
+            <p class="gfeed-rhythm__headline">
+                <a href="{{ rhythm.last.url }}" class="gfeed-chip gfeed-chip--{{ rhythm.last.colour }}">{{ rhythm.last.outcome_label }}</a>
+                {% if rhythm.last_ago %}{% blocktrans with when=rhythm.last_ago %}{{ when }} ago{% endblocktrans %}{% endif %}
+            </p>
+            {% if rhythm.last_detail %}<p class="gfeed-rhythm__detail">{{ rhythm.last_detail }}</p>{% endif %}
+        {% else %}
+            <p class="gfeed-rhythm__headline gfeed-rhythm__headline--quiet">{% trans "Never" %}</p>
+        {% endif %}
+    </div>
+
+    <div class="gfeed-rhythm__block">
+        <p class="gfeed-rhythm__label">{% if rhythm.unit == "deliveries" %}{% trans "Next delivery" %}{% else %}{% trans "Next run" %}{% endif %}</p>
+        <p class="gfeed-rhythm__headline{% if rhythm.next.tone %} gfeed-rhythm__headline--{{ rhythm.next.tone }}{% endif %}">
+            {% if rhythm.next.running %}<span class="gfeed-rhythm__pulse" aria-hidden="true"></span>{% endif %}{{ rhythm.next.headline|capfirst }}
+        </p>
+        {% if rhythm.next.detail %}<p class="gfeed-rhythm__detail">{{ rhythm.next.detail|capfirst }}</p>{% endif %}
+    </div>
+</section>

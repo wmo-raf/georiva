@@ -1,7 +1,6 @@
-{% extends "wagtailadmin/generic/base.html" %}
+{% extends "core/feeds/page/base.html" %}
 {% load i18n wagtailadmin_tags events_tags %}
 
-{% block titletag %}{{ run_words.run }} — {{ feed.name }}{% endblock %}
 
 {% block extra_css %}
     {{ block.super }}
@@ -352,7 +351,7 @@
     </style>
 {% endblock %}
 
-{% block main_content %}
+{% block tab_content %}
     <table class="gaqd-grid">
         <tbody>
         <tr>

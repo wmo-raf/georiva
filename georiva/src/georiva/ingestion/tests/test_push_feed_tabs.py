@@ -1,4 +1,5 @@
-"""The push feed page as four tabs: Deliveries, Upload, Senders and Configuration."""
+"""The push feed's page, in the shell every feed's page shares (ADR 0060): Deliveries, Upload,
+Senders, Collections and Settings."""
 
 from django.contrib.auth import get_user_model
 from django.test import TestCase
@@ -43,8 +44,8 @@ class TabStripTests(TabBase):
     def _tabs(self, url):
         page = html.fromstring(self.client.get(url).content)
         return {
-            a.text_content().strip(): ("w-tabs__tab--active" in a.get("class"), a.get("href"))
-            for a in page.xpath('//a[contains(@class, "w-tabs__tab")]')
+            a.text_content().strip(): (a.get("aria-current") == "page", a.get("href"))
+            for a in page.xpath('//nav[contains(@class, "gr-settings-tabs")]//a')
         }
 
     def test_every_tab_shows_the_strip_with_itself_active(self):
@@ -52,17 +53,18 @@ class TabStripTests(TabBase):
             ("", "Deliveries"),
             ("upload/", "Upload"),
             ("senders/", "Senders"),
-            ("edit/", "Configuration"),
+            ("collections/", "Collections"),
+            ("edit/", "Settings"),
         ):
             tabs = self._tabs(self.base + path)
-            self.assertEqual(set(tabs), {"Deliveries", "Upload", "Senders", "Configuration"}, path)
+            self.assertEqual(set(tabs), {"Deliveries", "Upload", "Senders", "Collections", "Settings"}, path)
             self.assertEqual([name for name, (on, _) in tabs.items() if on], [active], path)
             self.assertEqual(tabs[active][1], self.base + path)
 
     def test_every_tab_shows_the_feed_header(self):
-        for path in ("", "upload/", "senders/", "edit/"):
+        for path in ("", "upload/", "senders/", "collections/", "edit/"):
             response = self.client.get(self.base + path)
-            self.assertContains(response, 'class="pfh-meta"', msg_prefix=path)
+            self.assertContains(response, 'class="gfeed-page__facts"', msg_prefix=path)
             self.assertContains(response, "Observation", msg_prefix=path)
 
     def test_each_part_lives_on_its_own_tab(self):
@@ -78,8 +80,8 @@ class TabStripTests(TabBase):
         self.assertNotContains(senders, 'id="upload-form"')
 
 
-class ConfigurationTabTests(TabBase):
-    def test_saving_stays_on_configuration(self):
+class SettingsTabTests(TabBase):
+    def test_saving_stays_on_settings(self):
         response = self.client.post(
             self.base + "edit/",
             {"name": "Renamed", "valid_time_format": "CONTENT", "files_per_run": 1, "variables_json": "[]"},
@@ -96,8 +98,10 @@ class DeliveriesTabTests(TabBase):
     def _outcomes(self, url=None):
         page = html.fromstring(self.client.get(url or self.base).content)
         return {
-            row.xpath("string(td[3])").strip(): row.xpath("string(td[@data-outcome]/@data-outcome)")
-            for row in page.xpath('//table[contains(@class, "mup-deliveries")]/tbody/tr')
+            row.xpath('string(td[3]/span[@class="gfeed-activity__what"])').strip(): row.xpath(
+                "string(td[@data-outcome]/@data-outcome)"
+            )
+            for row in page.xpath('//table[contains(@class, "gfeed-activity")]/tbody/tr')
         }
 
     def test_each_delivery_has_one_outcome(self):
@@ -127,7 +131,7 @@ class DeliveriesTabTests(TabBase):
         page = html.fromstring(self.client.get(self.base).content)
         links = [
             bool(row.xpath(f'.//a[contains(@href, "/{ingestion.pk}/")]'))
-            for row in page.xpath('//table[contains(@class, "mup-deliveries")]/tbody/tr')
+            for row in page.xpath('//table[contains(@class, "gfeed-activity")]/tbody/tr')
         ]
         self.assertEqual(links, [True, False])
 
@@ -150,7 +154,7 @@ class DeliveriesTabTests(TabBase):
         _deliver(self.feed, "f.grib", ingestion=FileIngestion.Status.FAILED)
         response = self.client.get(self.base + "?outcome=ingested")
         self.assertContains(response, "Ingested")
-        self.assertContains(response, "No deliveries with this outcome.")
+        self.assertContains(response, "Nothing with this outcome.")
 
     def test_an_unknown_outcome_is_ignored(self):
         _deliver(self.feed, "f.grib", ingestion=FileIngestion.Status.FAILED)
