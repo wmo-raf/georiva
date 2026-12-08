@@ -2,7 +2,7 @@
 {% comment %}
     The head of a feed's page, whatever its kind (ADR 0060): what its card on the Feeds
     listing says, from the same FeedRow and the same partials, then why its health is
-    what it is, its recent history, and its tabs. Takes `feed_page` and `feed_kind_label`
+    what it is, its rhythm (its last runs or deliveries, the last one, and what happens next), and its tabs. Takes `feed_page` and `feed_kind_label`
     from core.views.feed_page.shell_context.
 {% endcomment %}
 {% with row=feed_page.row %}
@@ -34,23 +34,13 @@
         {% for fact in feed_page.facts %}
             <span>{{ fact.label }}: {% if fact.code %}<code>{{ fact.value }}</code>{% else %}<b>{{ fact.value }}</b>{% endif %}</span>
         {% endfor %}
-        {% if row.cadence_label %}<span>{{ row.cadence_label|capfirst }}</span>{% endif %}
-        {% if row.last_activity_at %}
-            <span>
-                {% if row.kind == "push" %}
-                    {% blocktrans with when=row.last_activity_label %}Last delivery {{ when }} ago{% endblocktrans %}
-                {% else %}
-                    {% blocktrans with when=row.last_activity_label %}Ran {{ when }} ago{% endblocktrans %}
-                {% endif %}
-            </span>
-        {% endif %}
     </p>
 
     {% if feed_page.reason %}
         <p class="gfeed-row__reason{% if feed_page.reason_tone == 'note' %} gfeed-row__reason--note{% endif %} gfeed-page__reason">{{ feed_page.reason }}</p>
     {% endif %}
 
-    {% include "core/feeds/_history_strip.html" with row=row %}
+    {% include "core/feeds/page/_rhythm.html" with rhythm=feed_page.rhythm row=row %}
 </header>
 
 {% trans "Feed" as feed_strip_label %}

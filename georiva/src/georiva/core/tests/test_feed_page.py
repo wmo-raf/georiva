@@ -145,6 +145,79 @@ class WhyTheHealthIsWhatItIsTests(FeedPageBase):
         self.assertEqual(self.reason(reverse("data_feed_detail", kwargs={"pk": feed.pk})), "")
 
 
+class RhythmPanelTests(FeedPageBase):
+    """The panel under the facts: the last runs or deliveries, the last one, and what happens next."""
+
+    def blocks(self, url):
+        panel = self.soup(url).select_one(".gfeed-rhythm")
+        return [" ".join(block.get_text(" ", strip=True).split()) for block in panel.select(".gfeed-rhythm__block")]
+
+    def schedule(self, feed, *, every_hours, last_run_ago):
+        from django_celery_beat.models import IntervalSchedule, PeriodicTask
+
+        interval = IntervalSchedule.objects.create(every=every_hours, period=IntervalSchedule.HOURS)
+        PeriodicTask.objects.create(
+            name=f"georiva.sources.tasks.run_data_feed_loader:{feed.pk}",
+            task="georiva.sources.tasks.run_data_feed_loader",
+            interval=interval,
+            last_run_at=timezone.now() - last_run_ago,
+        )
+
+    def test_each_bar_opens_its_own_run(self):
+        feed = _pull()
+        run = FetchRun.objects.create(data_feed=feed, status="completed", started_at=timezone.now())
+        soup = self.soup(reverse("data_feed_detail", kwargs={"pk": feed.pk}))
+        (bar,) = soup.select(".gfeed-rhythm__bar")
+        self.assertEqual(
+            bar["href"], reverse("data_feed_fetch_run_detail", kwargs={"feed_pk": feed.pk, "run_pk": run.pk})
+        )
+
+    def test_the_last_run_says_why_it_stopped(self):
+        feed = _pull()
+        FetchRun.objects.create(
+            data_feed=feed, status="failed", started_at=timezone.now(), error_message="Source answered 503"
+        )
+        _marks, last, _next = self.blocks(reverse("data_feed_detail", kwargs={"pk": feed.pk}))
+        self.assertIn("Failed", last)
+        self.assertIn("Source answered 503", last)
+
+    def test_a_scheduled_feed_says_when_it_next_runs(self):
+        feed = _pull(interval_minutes=360)
+        self.schedule(feed, every_hours=6, last_run_ago=timedelta(hours=4))
+        *_rest, next_block = self.blocks(reverse("data_feed_detail", kwargs={"pk": feed.pk}))
+        self.assertEqual(next_block, "Next run In ~2 hours Every 6 hours")
+
+    def test_an_inactive_feed_says_it_is_not_scheduled(self):
+        feed = _pull(is_active=False)
+        *_rest, next_block = self.blocks(reverse("data_feed_detail", kwargs={"pk": feed.pk}))
+        self.assertEqual(next_block, "Next run Not scheduled The feed is inactive")
+
+    def test_a_feed_never_run_says_so(self):
+        feed = _pull()
+        marks, last, _next = self.blocks(reverse("data_feed_detail", kwargs={"pk": feed.pk}))
+        self.assertEqual(marks, "Last 0 runs No runs yet")
+        self.assertEqual(last, "Last run Never")
+
+    def test_an_overdue_push_feed_says_by_how_much(self):
+        feed = _push(expected_interval=timedelta(hours=6))
+        PushFeed.objects.filter(pk=feed.pk).update(expected_since=timezone.now() - timedelta(days=1))
+        *_rest, next_block = self.blocks(reverse("push_feed_page", args=[feed.pk]))
+        self.assertEqual(next_block, "Next delivery Overdue by 18 hours Expected every 6 hours")
+
+    def test_the_last_delivery_names_its_file_and_its_bar_opens_its_timeline(self):
+        feed = _push()
+        delivery = Delivery.receive(push_feed=feed, filename="wrf_06.grib", file_path="test-org/wrf/wrf_06.grib")
+        soup = self.soup(reverse("push_feed_page", args=[feed.pk]))
+        self.assertIn("wrf_06.grib", soup.select(".gfeed-rhythm__block")[1].get_text())
+        self.assertEqual(soup.select_one(".gfeed-rhythm__bar")["href"], delivery.timeline_url())
+
+    def test_the_schedule_and_the_last_run_leave_the_facts_line(self):
+        feed = _pull(last_run_status="success", last_run_at=timezone.now())
+        facts = self.soup(reverse("data_feed_detail", kwargs={"pk": feed.pk})).select_one(".gfeed-page__facts")
+        self.assertNotIn("Every", facts.get_text())
+        self.assertNotIn("Ran", facts.get_text())
+
+
 class AddressesTests(FeedPageBase):
     def test_fetch_runs_leads_to_the_runs_tab_keeping_its_filter(self):
         feed = _pull()

@@ -40,15 +40,24 @@ partials, so they cannot disagree:
 
 - the kind's icon and label, the name, and the health chip (dashed when the feed is switched off);
 - the catalog, linked to its row in the Catalogs tree;
-- the cadence, when it next runs (or, while running, the stage it is in: ADR 0031 §10) and when it last ran or was
-  delivered to;
 - one line saying **why** the health is what it is, when there is something to say. For a pull feed that is the
   last run's message while it is Failed or Partial. For a push feed it is the overdue text. For a Harvest feed it is
   the upstream refusal. Each was shown somewhere different before: the push feed's separate overdue chip goes, and a
   stopped harvest is now said at the top of its page instead of inside its Upstream panel;
-- the strip of recent runs or deliveries, oldest first;
 - a slot for facts only one kind has: a push feed's format, type and filename format; a Harvest feed's upstream
-  host and the shape it was published as.
+  host and the shape it was published as;
+- the **rhythm panel**: one bordered panel holding when the feed runs, so the facts line above says only what the
+  feed is. It has three blocks:
+  - **Last 20 runs** (or deliveries): taller bars than the listing's marks, oldest first, each a link to its run's
+    page or its delivery's timeline. A delivery's bar is coloured by its outcome, as the Deliveries tab colours it,
+    so an accepted file whose ingestion failed reads as a failure, on the listing card too.
+  - **Last run** (or delivery): its outcome, how long ago, and one line: why it stopped, or what it did; a
+    delivery's file.
+  - **Next run** (or delivery): it always says something. "In ~2 hours" with the cadence under it; "Running now"
+    with the stage it is in (ADR 0031 §10); "Due now"; "Not scheduled" for an inactive feed; "Runs only when
+    started" without a schedule; for a push feed "Expected in ~X", "Overdue by X" or "No cadence set".
+
+  The listing card keeps its compact strip and "next run" label: a list needs density, a page has room.
 
 Its actions are the listing card's own "⋯" menu (`_feed_row_menu.html`), plus at most one primary button. That
 button is "Run now" for a pull or Harvest feed. A push feed has none; its Upload is a tab. "Re-check upstream" goes
@@ -103,7 +112,7 @@ loses sight of the feed's health.
 ### 6. One look
 
 The header, the tab strip, the lists, the cards and their empty states are shared partials and one stylesheet. They
-use the badges of `core/static/core/css/badges.css` and the Feeds listing's chips and history strip. The `gfeed-*`
+use the badges of `core/static/core/css/badges.css` and the Feeds listing's chips and mark colours. The `gfeed-*`
 dashboard styles and the push feed's `pfh-*` header styles go.
 
 ### 7. In code

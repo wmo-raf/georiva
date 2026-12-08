@@ -23,7 +23,7 @@ from georiva.ingestion.models import PushFeed
 from georiva.ingestion.push_health import PushHealth
 from georiva.sources.health import Health
 
-from .feed_history import attach_history
+from .feed_history import _about, _ago, _stage_label, attach_history
 from .feeds import HARVEST, KIND_ICONS, PULL, PUSH, _pull_rows, _push_rows
 
 #: The tab every page opens on: its Activity.
@@ -50,6 +50,33 @@ class Fact:
 
 
 @dataclass
+class Next:
+    """The rhythm panel's Next block: what happens next, always said (ADR 0060 §2)."""
+
+    headline: str
+    detail: str = ""
+    #: "" as is; "critical" for overdue; "quiet" for nothing scheduled.
+    tone: str = ""
+    running: bool = False
+
+
+@dataclass
+class Rhythm:
+    """The panel under the header's facts: its last runs or deliveries, the last one in
+    words, and what happens next."""
+
+    marks: list
+    #: The newest run or delivery as an :class:`ActivityRow`, or None.
+    last: object
+    last_ago: str
+    #: The one line under it: why a run stopped, or what it did; a delivery's file.
+    last_detail: str
+    next: Next
+    #: "runs" or "deliveries", for the panel's words.
+    unit: str
+
+
+@dataclass
 class FeedPage:
     """What the shell draws for one feed: its listing row, its tabs and what only its kind says."""
 
@@ -63,6 +90,7 @@ class FeedPage:
     reason_tone: str = "critical"
     #: The one primary button: a label and the address its POST goes to, or None.
     run_now: dict | None = None
+    rhythm: Rhythm | None = None
 
     @property
     def kind(self):
@@ -224,6 +252,70 @@ def _push_facts(feed):
     return facts
 
 
+def _next(row, now):
+    """What the Next block says, whatever the feed's state."""
+    push = row.kind == PUSH
+    cadence = row.cadence_label
+    if row.is_inactive:
+        return Next(_("Not scheduled"), _("the feed is inactive"), tone="quiet")
+    if row.health is Health.RUNNING:
+        detail = _stage_label(row.stage) if row.stage else ""
+        return Next(_("Running now"), detail, running=True)
+    if row.next_at is None:
+        if push:
+            return Next(_("No cadence set"), _("deliveries are not expected on a schedule"), tone="quiet")
+        return Next(_("Runs only when started"), "", tone="quiet")
+    if row.next_at <= now:
+        if push:
+            late = _about((now - row.next_at).total_seconds())
+            return Next(_("Overdue by %(late)s") % {"late": late}, cadence, tone="critical")
+        return Next(_("Due now"), cadence)
+    wait = _about((row.next_at - now).total_seconds())
+    if push:
+        return Next(_("Expected in ~%(wait)s") % {"wait": wait}, cadence)
+    return Next(_("in ~%(wait)s") % {"wait": wait}, cadence)
+
+
+def _last_run(feed, real_feed):
+    from georiva.sources.models import FetchRun
+    from georiva.sources.views import _run_row
+
+    run = FetchRun.objects.filter(data_feed=feed).order_by("-started_at", "-pk").first()
+    return _run_row(feed, real_feed)(run) if run is not None else None
+
+
+def _last_delivery(feed):
+    from django.db.models import OuterRef, Subquery
+
+    from georiva.core.storage import BucketType
+    from georiva.ingestion.models import Delivery, FileIngestion
+    from georiva.ingestion.push_feed_tabs import _delivery_row
+
+    ingestion = FileIngestion.objects.filter(bucket=BucketType.INCOMING, file_path=OuterRef("file_path"))
+    delivery = (
+        Delivery.objects.filter(push_feed=feed)
+        .with_outcome()
+        .annotate(ingestion_pk=Subquery(ingestion.values("pk")[:1]))
+        .select_related("sent_by", "push_sender")
+        .order_by("-received_at", "-id")
+        .first()
+    )
+    return _delivery_row(feed, "")(delivery) if delivery is not None else None
+
+
+def _rhythm(row, last, now):
+    return Rhythm(
+        marks=row.history,
+        last=last,
+        last_ago=_ago(last.when) if last is not None and last.when else "",
+        last_detail=(
+            "" if last is None else last.summary if row.kind == PUSH else next(iter(last.details), last.summary)
+        ),
+        next=_next(row, now),
+        unit="deliveries" if row.kind == PUSH else "runs",
+    )
+
+
 def feed_page(request, feed, active):
     """The shell of ``feed``'s page with ``active`` the tab being shown. ``feed`` is a
     ``DataFeed`` of any species, or a ``PushFeed``, already scoped to the organisation."""
@@ -240,7 +332,15 @@ def feed_page(request, feed, active):
     if row.kind == PUSH:
         tabs = _push_tabs(feed)
         reason, tone = _push_reason(row, now)
-        page = FeedPage(row=row, tabs=tabs, url=tabs[0].url, facts=_push_facts(feed), reason=reason, reason_tone=tone)
+        page = FeedPage(
+            row=row,
+            tabs=tabs,
+            url=tabs[0].url,
+            facts=_push_facts(feed),
+            reason=reason,
+            reason_tone=tone,
+            rhythm=_rhythm(row, _last_delivery(feed), now),
+        )
     else:
         real_feed = feed.get_real_instance()
         tabs = _pull_tabs(feed, real_feed)
@@ -253,6 +353,7 @@ def feed_page(request, feed, active):
             reason=reason,
             reason_tone=tone,
             run_now={"label": _("Run now"), "url": tabs[0].url},
+            rhythm=_rhythm(row, _last_run(feed, real_feed), now),
         )
 
     for tab in page.tabs:

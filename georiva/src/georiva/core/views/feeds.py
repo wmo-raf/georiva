@@ -92,6 +92,9 @@ class FeedRow:
     #: :func:`~georiva.core.views.feed_history.attach_history`.
     history: list = field(default_factory=list)
     next_label: str = ""
+    #: When it next runs or is next expected, or None; and a Running feed's stage.
+    next_at: datetime | None = None
+    stage: dict | None = None
 
     @property
     def kind_label(self):
