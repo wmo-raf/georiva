@@ -85,15 +85,15 @@ class Row:
     @property
     def swatch(self):
         """A Variable row's swatch: its gradient, ``"none"`` for the empty box, or None for no swatch."""
-        swatch = self.node.find(class_="gr-tree-swatch")
+        swatch = self.node.find(class_="gr-swatch")
         if swatch is None:
             return None
-        return "none" if "gr-tree-swatch--none" in swatch["class"] else swatch["style"]
+        return "none" if "gr-swatch--none" in swatch["class"] else swatch["style"]
 
     @property
     def styling(self):
         """The row's way to Styling (its swatch), or None."""
-        return self.node.find("a", class_="gr-tree-swatch")
+        return self.node.find("a", class_="gr-swatch")
 
     @property
     def swatch_label(self):

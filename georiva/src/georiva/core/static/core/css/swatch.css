@@ -1,0 +1,27 @@
+/* A Variable's default style, drawn small: its legend (a tooltip names the
+   style and its range) and its way to Styling. A dashed box with a "+" when
+   it has no style. Used by the Catalogs tree and the Collection page. */
+.gr-swatch {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 4.5rem;
+    height: 0.75rem;
+    border-radius: 0.2rem;
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--w-color-text-label) 20%, transparent);
+    color: var(--w-color-text-meta);
+    vertical-align: middle;
+    cursor: pointer;
+}
+.gr-swatch:hover,
+.gr-swatch:focus-visible {
+    outline: 2px solid var(--w-color-border-field-hover);
+    outline-offset: 2px;
+}
+.gr-swatch--none {
+    box-shadow: none;
+    border: 1.5px dashed var(--w-color-border-field-default);
+}
+.gr-swatch--none svg { width: 0.6rem; height: 0.6rem; }
+.gr-swatch--none:hover { color: var(--w-color-text-label); border-color: var(--w-color-border-field-hover); }

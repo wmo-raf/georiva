@@ -5,12 +5,17 @@ says which feeds fill it, each linked to its page. In turn, every feed
 dashboard links the collections it fills to their items page.
 """
 
+from urllib.parse import parse_qs, urlsplit
+
+from bs4 import BeautifulSoup
 from django.contrib.auth import get_user_model
 from django.test import TestCase
 from django.urls import reverse
 
 from georiva.core.models import Catalog
+from georiva.core.testing import make_style, sign_in_member
 from georiva.core.views.admin import collection_feeders
+from georiva.core.views.variable_settings import variable_settings
 from georiva.harvest.models import HarvestFeed
 from georiva.ingestion.models import PushFeed
 from georiva.organisations.testing import dial_org, make_org_tree, make_organisation
@@ -160,7 +165,43 @@ class DetailsAndVariablesTablesTests(TestCase):
         self.assertEqual([v.pk for v in response.context["all_variables"]], [self.variable.pk])
         self.assertEqual(response.context["variable_list"], [])
 
-    def test_each_variable_links_to_its_styling_page(self):
-        response = self.client.get(self.url)
+    def variable_row(self):
+        """The Variables table's one row, parsed."""
+        soup = BeautifulSoup(self.client.get(self.url).content, "html.parser")
+        return soup.find("table", class_="ci-variables-table").find("tbody").find("tr")
 
-        self.assertContains(response, reverse("variable_styling", args=[self.collection.pk, self.variable.pk]))
+    def test_a_variables_swatch_is_its_way_to_styling_and_back(self):
+        make_style(self.variable)
+
+        row = self.variable_row()
+
+        swatch = row.find("a", class_="gr-swatch")
+        self.assertEqual(swatch["style"], "background: linear-gradient(to right, #000000 0%, #ff0000 100%)")
+        self.assertEqual(swatch["data-w-tooltip-content-value"], "Official · 0 to 50 C · Edit styling")
+        href = urlsplit(swatch["href"])
+        self.assertEqual(href.path, reverse("variable_styling", args=[self.collection.pk, self.variable.pk]))
+        self.assertEqual(parse_qs(href.query)["next"], [self.url])
+        # The swatch is the only way to Styling: no button beside it.
+        self.assertNotIn("Styling", row.find("div", class_="ci-row-actions").get_text())
+
+    def test_a_variable_with_no_style_shows_an_empty_box_that_sets_one(self):
+        swatch = self.variable_row().find("a", class_="gr-swatch")
+
+        self.assertIn("gr-swatch--none", swatch["class"])
+        self.assertEqual(swatch["data-w-tooltip-content-value"], "No style yet: drawn in grey. Set a style")
+
+    def test_a_variables_settings_is_an_icon_alone(self):
+        settings = self.variable_row().find("div", class_="ci-row-actions").find("a")
+
+        self.assertEqual(urlsplit(settings["href"]).path, variable_settings.settings_url(self.variable))
+        # The icon alone shows; its words are for screen readers.
+        self.assertEqual(settings.find(class_="w-sr-only").get_text(strip=True), f"{self.variable.name} settings")
+        self.assertEqual(settings.get_text(strip=True), f"{self.variable.name} settings")
+
+    def test_a_member_who_may_not_change_variables_gets_no_settings_icon(self):
+        sign_in_member(self.client, username="looker")
+
+        row = self.variable_row()
+
+        self.assertIsNone(row.find("div", class_="ci-row-actions").find("a"))
+        self.assertIsNotNone(row.find("a", class_="gr-swatch"))

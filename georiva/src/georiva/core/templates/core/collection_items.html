@@ -6,6 +6,7 @@
 
 {% block extra_css %}
     {{ block.super }}
+    <link rel="stylesheet" href="{% static 'core/css/swatch.css' %}">
     <style>
         /* ── Panels: a header strip and a body (template conventions) ── */
         .gr-collection-panel {
@@ -111,20 +112,6 @@
 
         .ci-variable--inactive td {
             opacity: 0.55;
-        }
-
-        .ci-swatch {
-            display: inline-block;
-            width: 5rem;
-            height: 0.75rem;
-            border-radius: 2px;
-            border: 1px solid var(--w-color-border-furniture);
-            vertical-align: middle;
-        }
-
-        .ci-row-end {
-            text-align: end;
-            padding-inline-end: 1.5rem;
         }
 
         /* ── Items ────────────────────────────────────────────────────── */
@@ -452,22 +439,23 @@
                             {% endif %}
                         </td>
                         <td>
-                            {% with style=var.default_style %}
-                                {% if style %}
-                                    <span class="ci-swatch" title="{{ style.name }}"
-                                          style="background: {{ style.css_gradient }};"></span>
-                                {% else %}
-                                    <span class="ci-muted">—</span>
-                                {% endif %}
-                            {% endwith %}
+                            {# The Variable's legend and its way to Styling (core/css/swatch.css). #}
+                            <a class="gr-swatch{% if not var.swatch %} gr-swatch--none{% endif %}" href="{{ var.styling_url }}"
+                               {% if var.swatch %}style="background: {{ var.swatch }}"{% endif %}
+                               data-controller="w-tooltip" data-w-tooltip-content-value="{{ var.swatch_label }}"
+                               aria-label="{{ var.name }}: {{ var.swatch_label }}">{% if not var.swatch %}{% icon name="plus" %}{% endif %}</a>
                         </td>
-                        <td class="ci-row-end">
-                            {% if var.settings_url %}
-                                <a href="{{ var.settings_url }}"
-                                   class="button button-small button-secondary">{% trans "Settings" %}</a>
-                            {% endif %}
-                            <a href="{% url 'variable_styling' collection.pk var.pk %}"
-                               class="button button-small button-secondary">{% trans "Styling" %}</a>
+                        <td>
+                            <div class="ci-row-actions">
+                                {% if var.settings_url %}
+                                    {# The Items panel's View button, its icon alone: the label is for screen readers. #}
+                                    <a href="{{ var.settings_url }}"
+                                       class="button button-small bicolor button--icon button-secondary"
+                                       data-controller="w-tooltip" data-w-tooltip-content-value="{% trans 'Settings' %}">
+                                        {% icon name="cog" wrapped=1 %}<span class="w-sr-only">{% blocktrans with name=var.name %}{{ name }} settings{% endblocktrans %}</span>
+                                    </a>
+                                {% endif %}
+                            </div>
                         </td>
                     </tr>
                 {% endfor %}

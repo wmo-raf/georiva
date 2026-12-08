@@ -111,7 +111,7 @@ def _inactive() -> Badge:
     return Badge(_("inactive"), DASHED)
 
 
-def _swatch_label(variable, style) -> str:
+def swatch_label(variable, style) -> str:
     """What a Variable's swatch says: its default style and that style's range, in the served unit."""
     if style is None or not style.stops:
         return _("No style yet: drawn in grey. Set a style")
@@ -194,7 +194,7 @@ def catalog_tree(request) -> list[Row]:
             # The styling page asks no permission of its own, so neither does its button.
             styling_url=variable_settings.tab_url(variable, "styling", next_url=index_url(variable)),
             swatch=(style.css_gradient() or None) if style else None,
-            swatch_label=_swatch_label(variable, style),
+            swatch_label=swatch_label(variable, style),
             dimmed=not variable.is_active,
         )
 

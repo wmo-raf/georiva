@@ -146,33 +146,8 @@ a.gr-tree-node__name:hover { text-decoration: underline; }
     .gr-tree-node__data { display: none; }
 }
 
-/* A Variable's default style, drawn small: its legend (a tooltip names the
-   style and its range) and its way to Styling. A dashed box with a "+" when
-   it has no style. */
-.gr-tree-swatch {
-    flex: none;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 4.5rem;
-    height: 0.75rem;
-    border-radius: 0.2rem;
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--w-color-text-label) 20%, transparent);
-    color: var(--w-color-text-meta);
-    cursor: pointer;
-}
-.gr-tree-swatch:hover,
-.gr-tree-swatch:focus-visible {
-    outline: 2px solid var(--w-color-border-field-hover);
-    outline-offset: 2px;
-}
-.gr-tree-swatch--none {
-    box-shadow: none;
-    border: 1.5px dashed var(--w-color-border-field-default);
-}
-.gr-tree-swatch--none svg { width: 0.6rem; height: 0.6rem; }
-.gr-tree-swatch--none:hover { color: var(--w-color-text-label); border-color: var(--w-color-border-field-hover); }
-.gr-tree-node--dimmed .gr-tree-swatch { opacity: 0.55; }
+/* A Variable's swatch is the shared one (core/css/swatch.css). */
+.gr-tree-node--dimmed .gr-swatch { opacity: 0.55; }
 
 /* A row's one action (a Variable's swatch), just after its name. */
 .gr-tree-node__label--with-action { display: flex; gap: 0.6rem; align-items: center; }
@@ -192,7 +167,7 @@ a.gr-tree-node__name:hover { text-decoration: underline; }
 }
 .gr-tree .gr-tree-group--aligned > li > .gr-tree-node { column-gap: 0.5rem; }
 .gr-tree-group--aligned .gr-tree-node__label--with-action { display: contents; }
-.gr-tree-group--aligned .gr-tree-swatch { justify-self: start; }
+.gr-tree-group--aligned .gr-swatch { justify-self: start; }
 .gr-tree-group--aligned .gr-tree-node__badges { justify-self: end; }
 
 /* A line in a branch that is not a row: why the branch is empty. */
