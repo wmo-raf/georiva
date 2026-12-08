@@ -1,0 +1,52 @@
+{% load i18n %}
+{% comment %}
+    The images picker: a card per kind of image, and each place their files are kept
+    that is to be confirmed. The wizard's step 4 and "Add from the catalog" on a feed
+    (ADR 0061 §6) both put it in their form, with `wizard_views.image_step_context`
+    (`rows`, `locations`, `units`). The page links `georivaharvest/picker.css`.
+{% endcomment %}
+<div class="hwiz-panel">
+    <div class="hwiz-panel__header">{% trans "What to show" %}</div>
+    <div class="hwiz-panel__body">
+        <p class="hwiz-note">
+            {% trans "Each kind of image becomes something people can pick on your maps. The lowest and highest values set how it is coloured; they were worked out from one of the provider's files and you can change them now or later." %}
+        </p>
+        <div class="gr-map-settings">
+            {% for row in rows %}
+                {% if row.readable %}
+                    {% include "georivaharvest/includes/settings_card.html" %}
+                {% else %}
+                    <div class="gr-map-settings-card gr-map-settings-card--unreadable">
+                        <div class="gr-map-settings-card__head">
+                            <span class="gr-map-settings-card__title">{{ row.title|default:row.key }}</span>
+                        </div>
+                        {% if row.title and row.title != row.key %}<span class="gr-map-settings-card__id">{{ row.key }}</span>{% endif %}
+                        <p class="hwiz-problem">
+                            {% blocktrans with why=row.problem %}This one cannot be shown: its file could not be read ({{ why }}).{% endblocktrans %}
+                        </p>
+                    </div>
+                {% endif %}
+            {% endfor %}
+        </div>
+    </div>
+</div>
+
+{% if locations %}
+    <div class="hwiz-panel">
+        <div class="hwiz-panel__header">{% trans "Where the files are read from" %}</div>
+        <div class="hwiz-panel__body">
+            {% for location in locations %}
+                <label class="hwiz-check" for="allow_{{ location.index }}">
+                    <input type="checkbox" name="allow_{{ location.index }}" id="allow_{{ location.index }}"
+                           {% if location.allowed %}checked{% endif %}>
+                    <span>
+                        {% blocktrans with host=location.host %}This catalog keeps its files at <strong>{{ host }}</strong>, and they can be read without an account. Allow this feed to read from there?{% endblocktrans %}
+                    </span>
+                </label>
+            {% endfor %}
+            <p class="hwiz-note">
+                {% trans "GeoRiva will read this feed's files from the places you allow and from nowhere else. If the provider later moves them, the feed's page will ask you again." %}
+            </p>
+        </div>
+    </div>
+{% endif %}

@@ -1,0 +1,64 @@
+{% extends "core/feeds/settings/base.html" %}
+{% load i18n wagtailadmin_tags %}
+{% comment %}
+    "Add from a sample file", its second page (ADR 0061 §6): the New Push Feed Wizard's
+    Collection Setup, where each variable picked from the sample goes into one of the feed's
+    collections or a new one. Saving creates them all, or none.
+{% endcomment %}
+
+{% block extra_css %}
+{{ block.super }}
+<style>
+    .gr-addsample-actions { display: flex; gap: 1em; margin-top: 1.5em; }
+</style>
+{% include "georivaingestion/_collection_setup_css.html" %}
+{% endblock %}
+
+{% block settings_body %}
+<form id="add-sample-form" method="post">
+    {% csrf_token %}
+    <input type="hidden" name="collections_json">
+    <input type="hidden" name="assignments_json">
+
+    {% if sample_filename %}
+        <p class="w-field__help-text">
+            {% blocktrans trimmed with name=sample_filename %}From the sample file <code>{{ name }}</code>.{% endblocktrans %}
+        </p>
+    {% endif %}
+
+    {% trans "Put each variable into one of the feed's collections, or into a new one. A new collection's name gives its address, which must be one the feed does not have yet." as collections_help %}
+    {% trans "Edit the display name, output unit and expected value range for each variable, and choose its collection. Data is stored in the incoming unit (read from the sample file) and converted to the output unit you choose when read, and the value range is in the output unit. It drives color mapping and tile encoding, and was pre-filled from the sample file where possible." as variables_help %}
+    {% trans "New collection" as new_collection_label %}
+    {% include "georivaingestion/_collection_setup.html" %}
+
+    <div class="gr-addsample-actions">
+        <button type="submit" class="button bicolor button--icon">
+            {% icon name="plus" wrapped=1 %}
+            {% trans "Add to the feed" %}
+        </button>
+        <a href="{% url 'push_feed_add_sample' feed.pk %}" class="button button-secondary">{% trans "Back" %}</a>
+    </div>
+</form>
+{{ setup|json_script:"collection-setup" }}
+{% endblock %}
+
+{% block extra_js %}
+{{ block.super }}
+{% include "georivaingestion/_collection_setup_js.html" %}
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+    const setup = JSON.parse(document.getElementById('collection-setup').textContent);
+    GrCollectionSetup.init({
+        form: document.getElementById('add-sample-form'),
+        collBase: setup.collection_base,
+        selectedVars: setup.selected_variables,
+        sourceOptions: setup.source_options,
+        units: setup.units,
+        degreeUnitId: {{ degree_unit_id }},
+        existing: setup.existing,
+        prefillCollections: setup.prefill_collections,
+        prefillAssignments: setup.prefill_assignments,
+    });
+});
+</script>
+{% endblock %}

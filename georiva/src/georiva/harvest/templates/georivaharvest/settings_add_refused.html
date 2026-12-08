@@ -1,0 +1,20 @@
+{% extends "georivaharvest/settings_add_base.html" %}
+{% load i18n wagtailadmin_tags %}
+{% comment %}
+    "Add from the catalog" when the survey found the collection no longer the way the feed
+    was set up for, or moved: nothing can be added until a re-check has been saved.
+{% endcomment %}
+
+{% block add_body %}
+    <div class="hwiz-panel">
+        <div class="hwiz-panel__header">{% trans "Nothing can be added from the catalog now" %}</div>
+        <div class="hwiz-panel__body">
+            <p>{{ reason }}</p>
+            <p class="hwiz-note">{% trans "Nothing on this feed was changed." %}</p>
+        </div>
+    </div>
+    <p class="gr-settings-actions">
+        <a href="{{ recheck_url }}" class="button bicolor button--icon">{% icon name="rotate" wrapped=1 %}{% trans "Check the catalog again" %}</a>
+        <a href="{% url 'harvest_settings_variables' harvest.pk %}" class="button button-secondary">{% trans "Cancel" %}</a>
+    </p>
+{% endblock %}

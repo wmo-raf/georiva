@@ -78,12 +78,15 @@ def register_ingestion_dashboard_urls():
 
 @hooks.register("register_admin_urls")
 def register_push_feed_urls():
+    from .add_from_sample import push_feed_add_sample, push_feed_add_sample_collections, push_feed_add_sample_scan
     from .push_feed_tabs import push_feed_collections, push_feed_page, push_feed_senders
     from .push_feed_views import (
         delivery_retry,
         georiva_push_download,
+        push_feed_add_derived,
         push_feed_delete,
         push_feed_edit,
+        push_feed_file_format,
         push_sender_add,
         push_sender_revoke,
         push_sender_rotate,
@@ -101,6 +104,20 @@ def register_push_feed_urls():
         path("push-feeds/convert-range/", convert_range_view, name="push_feed_convert_range"),
         path("push-feeds/georiva_push.py", georiva_push_download, name="georiva_push_download"),
         path("push-feeds/<int:pk>/edit/", push_feed_edit, name="push_feed_edit"),
+        # Its Settings steps of its own (ADR 0061 §2).
+        path("push-feeds/<int:pk>/settings/file-format/", push_feed_file_format, name="push_feed_file_format"),
+        path("push-feeds/<int:pk>/settings/derived/", push_feed_add_derived, name="push_feed_add_derived"),
+        path("push-feeds/<int:pk>/settings/add-from-sample/", push_feed_add_sample, name="push_feed_add_sample"),
+        path(
+            "push-feeds/<int:pk>/settings/add-from-sample/scan/",
+            push_feed_add_sample_scan,
+            name="push_feed_add_sample_scan",
+        ),
+        path(
+            "push-feeds/<int:pk>/settings/add-from-sample/collections/",
+            push_feed_add_sample_collections,
+            name="push_feed_add_sample_collections",
+        ),
         path("push-feeds/<int:pk>/delete/", push_feed_delete, name="push_feed_delete"),
         path("push-feeds/<int:pk>/", push_feed_page, name="push_feed_page"),
         path("push-feeds/<int:pk>/upload/", push_feed_upload, name="push_feed_upload"),

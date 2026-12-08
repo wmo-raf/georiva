@@ -1,0 +1,26 @@
+{% load i18n %}
+{% comment %}
+    The sample's variables, to tick the ones to set up: shared by the New Push Feed Wizard's
+    Sample File step and a push feed's "Add from a sample file". Behaviour is GrSampleVariables,
+    in _sample_js.html.
+{% endcomment %}
+<div class="uwiz-select-all-row">
+    <label class="uwiz-check-label">
+        <input type="checkbox" id="select-all-vars">
+        <strong>{% trans "Select all" %}</strong>
+    </label>
+</div>
+<table class="listing uwiz-vars-table" id="variables-table">
+    <thead>
+        <tr>
+            <th class="uwiz-vars-table__check"></th>
+            <th>{% trans "Variable" %}</th>
+            <th>{% trans "Long name" %}</th>
+            <th>{% trans "Units" %}</th>
+        </tr>
+    </thead>
+    <tbody id="variables-tbody"></tbody>
+</table>
+<div class="uwiz-no-sel-warning" id="no-sel-warning">
+    {% trans "Please select at least one variable." %}
+</div>

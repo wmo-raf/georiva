@@ -169,54 +169,75 @@ class HarvestFeedForm(DataFeedForm):
     def _check_selection(self, row, row_cleaned):
         """A row of an array with extra axes names one value the survey saw of
         each, and a row of one with none names nothing (#830)."""
-        from georiva.core.selection import SelectionInvalid, chooses, described, selection_of
-
-        surveyed = self.instance.surveyed_selectable.get(row_cleaned["asset_key"], [])
-        axes = {axis["name"]: axis["values"] for axis in surveyed}
-        try:
-            selection = dict(selection_of(row_cleaned.get("selection") or {}))
-        except SelectionInvalid as invalid:
-            row.add_error("selection", str(invalid))
-            return
-        if chooses(selection, axes):
-            return
-        if not axes:
-            row.add_error("selection", _("This array has no extra axis to choose a value of. Leave it empty."))
-            return
-        choices = "; ".join(
-            f"{name.replace('_', ' ')}: {', '.join(str(value) for value in values)}" for name, values in axes.items()
-        )
-        said = described(selection_of(selection)) or _("nothing")
-        row.add_error(
-            "selection",
-            _("Choose one value of each of this array's axes (%(choices)s). It names %(said)s.")
-            % {"choices": choices, "said": said},
-        )
+        problem = selection_problem(self.instance, row_cleaned["asset_key"], row_cleaned.get("selection"))
+        if problem:
+            row.add_error("selection", problem)
 
     def _check_vector_parts(self, formset, collection):
         """An array a vector Variable is computed from stays mapped while the
         vector names it (ADR 0048): unmapped, the vector would quietly go blank."""
-        from georiva.core.models import Variable
-        from georiva.core.models.variable import VECTOR_TRANSFORMS
-        from georiva.core.selection import SelectionInvalid, field_key, selection_of
+        kept = [
+            (row_cleaned["asset_key"], row_cleaned.get("selection"))
+            for row in formset.forms
+            if (row_cleaned := getattr(row, "cleaned_data", None) or {}).get("asset_key")
+            and not row_cleaned.get("DELETE")
+        ]
+        for problem in lost_vector_parts(collection, kept):
+            self.add_error(None, problem)
 
-        # By field key, as a vector names its parts: an array at a Selection (#830).
-        kept = set()
-        for row in formset.forms:
-            row_cleaned = getattr(row, "cleaned_data", None) or {}
-            if row_cleaned.get("asset_key") and not row_cleaned.get("DELETE"):
-                try:
-                    kept.add(field_key(row_cleaned["asset_key"], selection_of(row_cleaned.get("selection") or {})))
-                except SelectionInvalid:
-                    continue
-        for variable in Variable.objects.filter(collection=collection, transform_type__in=VECTOR_TRANSFORMS):
-            components = variable.vector_components
-            if components is None:
-                continue
-            lost = [array for array in components.arrays if array not in kept]
-            if lost:
-                self.add_error(
-                    None,
+
+def selection_problem(feed, asset_key, selection) -> str | None:
+    """Why a mapping of ``asset_key`` at ``selection`` names no field of the store, or None:
+    an array with extra axes is read at one value the survey saw of each, and one with none
+    at nothing (#830)."""
+    from georiva.core.selection import SelectionInvalid, chooses, described, selection_of
+
+    surveyed = feed.surveyed_selectable.get(asset_key, [])
+    axes = {axis["name"]: axis["values"] for axis in surveyed}
+    try:
+        chosen = dict(selection_of(selection or {}))
+    except SelectionInvalid as invalid:
+        return str(invalid)
+    if chooses(chosen, axes):
+        return None
+    if not axes:
+        return str(_("This array has no extra axis to choose a value of. Leave it empty."))
+    choices = "; ".join(
+        f"{name.replace('_', ' ')}: {', '.join(str(value) for value in values)}" for name, values in axes.items()
+    )
+    said = described(selection_of(chosen)) or _("nothing")
+    return str(
+        _("Choose one value of each of this array's axes (%(choices)s). It names %(said)s.")
+        % {"choices": choices, "said": said}
+    )
+
+
+def lost_vector_parts(collection, kept) -> list[str]:
+    """For each vector Variable of ``collection`` computed from an array no longer among
+    ``kept`` — (asset key, selection) pairs, the mapping as it would be — why it may not be
+    unmapped (ADR 0048)."""
+    from georiva.core.models import Variable
+    from georiva.core.models.variable import VECTOR_TRANSFORMS
+    from georiva.core.selection import SelectionInvalid, field_key, selection_of
+
+    # By field key, as a vector names its parts: an array at a Selection (#830).
+    keys = set()
+    for asset_key, selection in kept:
+        try:
+            keys.add(field_key(asset_key, selection_of(selection or {})))
+        except SelectionInvalid:
+            continue
+    problems = []
+    for variable in Variable.objects.filter(collection=collection, transform_type__in=VECTOR_TRANSFORMS):
+        components = variable.vector_components
+        if components is None:
+            continue
+        lost = [array for array in components.arrays if array not in keys]
+        if lost:
+            problems.append(
+                str(
                     _("“%(name)s” is computed from %(arrays)s. Keep it mapped, or change “%(name)s” first.")
-                    % {"name": variable.name, "arrays": ", ".join(lost)},
+                    % {"name": variable.name, "arrays": ", ".join(lost)}
                 )
+            )
+    return problems

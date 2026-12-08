@@ -1151,7 +1151,7 @@ class RecheckUpstreamTests(RecheckPages, HarvestFeedMixin, TestCase):
 
         response = self.answer({"allow": f"{BUCKET}|{BUCKET_HOST}"})
 
-        self.assertRedirects(response, reverse("data_feed_detail", kwargs={"pk": self.feed.pk}))
+        self.assertRedirects(response, reverse("harvest_settings_upstream", kwargs={"pk": self.feed.pk}))
         self.feed.refresh_from_db()
         self.assertEqual(self.feed.pinned_buckets, {BUCKET: BUCKET_HOST})
         self.assertEqual(self.harvest().rejected, 0)

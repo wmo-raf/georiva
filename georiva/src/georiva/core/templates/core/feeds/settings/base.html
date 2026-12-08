@@ -1,0 +1,39 @@
+{% extends "core/feeds/page/base.html" %}
+{% load i18n %}
+{% comment %}
+    A page of a feed's Settings (ADR 0061): the feed's page with Settings current, the strip
+    of its steps, and — on an object's sub-page — the object's name and what else uses it.
+    A step's page puts its body in `settings_body`; context from
+    core.views.feed_settings.settings_context (an object's tabs: FeedFrame).
+{% endcomment %}
+
+{% block tab_content %}
+    {% trans "Settings steps" as steps_label %}
+    <nav class="gr-settings-steps" aria-label="{{ steps_label }}">
+        <ol class="gr-settings-steps__list">
+            {% for step in feed_steps %}
+                <li>
+                    <a class="gr-settings-steps__step" href="{{ step.url }}"{% if step.active %} aria-current="{% if settings_object %}location{% else %}page{% endif %}"{% endif %}>{{ step.label }}</a>
+                </li>
+            {% endfor %}
+        </ol>
+    </nav>
+
+    {% if settings_object %}
+        <div class="gr-settings-object">
+            <h2 class="gr-settings-object__name">
+                {{ settings_object.name }}
+                {% if settings_object.page_url %}<a class="gr-settings-object__page" href="{{ settings_object.page_url }}">{% trans "Open its items" %}</a>{% endif %}
+            </h2>
+            {% if settings_object.shared %}
+                <p class="help-block help-info gr-settings-object__shared">
+                    {% blocktrans trimmed with names=settings_object.shared|join:", " %}
+                        Also used by {{ names }}. A change here applies there too.
+                    {% endblocktrans %}
+                </p>
+            {% endif %}
+        </div>
+    {% endif %}
+
+    {% block settings_body %}{% endblock %}
+{% endblock %}

@@ -1,0 +1,23 @@
+{% load i18n %}
+{% comment %}
+    The Collection Setup: the collections, and each variable put into one, with its name, units,
+    water flag and range; shared by the New Push Feed Wizard's step 4 and a push feed's "Add from
+    a sample file". Goes inside a form with the hidden inputs collections_json and
+    assignments_json. Context: collections_help, variables_help, new_collection_label.
+    Styles in _collection_setup_css.html; behaviour is GrCollectionSetup, in _collection_setup_js.html.
+{% endcomment %}
+<div class="uwiz-section-title">{% trans "Collections" %}</div>
+<p class="w-field__help-text uwiz-section-help">{{ collections_help }}</p>
+<div id="collections-list"></div>
+<button type="button" id="add-coll-btn" class="button button-secondary button-small uwiz-add-coll-btn">
+    + {{ new_collection_label }}
+</button>
+<div class="uwiz-inline-error" id="coll-error"></div>
+
+<div class="uwiz-section-title">{% trans "Variable assignments" %}</div>
+<p class="w-field__help-text uwiz-section-help">{{ variables_help }}</p>
+<div class="gr-vc-list" id="variables-tbody"></div>
+<button type="button" class="button button-secondary button-small gr-vc-add" id="add-derived-btn">
+    + {% trans "Add derived variable" %}
+</button>
+<div class="uwiz-inline-error" id="vars-error"></div>

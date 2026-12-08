@@ -1,0 +1,117 @@
+{% extends "core/feeds/settings/base.html" %}
+{% load i18n wagtailadmin_tags %}
+{% comment %}
+    "Add from a sample file", under a push feed's Collections step (ADR 0061 §6): the New Push
+    Feed Wizard's Sample File, with what the feed has settled left out. The file's variables the
+    feed does not read yet are offered; they are put into collections on the next page.
+{% endcomment %}
+
+{% block extra_css %}
+{{ block.super }}
+<style>
+    .gr-addsample-reveal { display: none; }
+    .gr-addsample-reveal--visible { display: block; }
+    .gr-addsample-title {
+        font-weight: 700; font-size: 1em;
+        margin: 1.5em 0 0.75em; padding-bottom: 0.3em;
+        border-bottom: 1px solid var(--w-color-border-furniture);
+        color: var(--w-color-text-label);
+    }
+    .gr-addsample-actions { display: flex; gap: 1em; margin-top: 1.5em; }
+    .gr-addsample-actions .gr-addsample-reveal--visible { display: inline-flex; }
+</style>
+{% include "georivaingestion/_sample_css.html" %}
+{% endblock %}
+
+{% block settings_body %}
+<form id="add-sample-form" method="post" data-scan-url="{{ scan_url }}">
+    {% csrf_token %}
+    <input type="hidden" name="selected_variables_json" id="selected_variables_json">
+
+    <p class="w-field__help-text">
+        {% blocktrans trimmed with format=format_label %}
+            Upload a sample {{ format }} file. Its variables this feed does not read yet are offered; you put
+            each into a collection, new or one the feed has, on the next page. How the feed reads its files'
+            times, and whether they are forecasts, stays as it is.
+        {% endblocktrans %}
+    </p>
+
+    {% include "georivaingestion/_sample_drop.html" %}
+
+    <div class="gr-addsample-reveal" id="variables-section">
+        <div class="gr-addsample-title">{% trans "Select variables" %}</div>
+        <p class="w-field__help-text" id="already-read" hidden></p>
+        {% include "georivaingestion/_sample_variables.html" %}
+    </div>
+
+    <div class="gr-addsample-actions">
+        <button type="submit" class="button bicolor button--icon gr-addsample-reveal" id="next-btn">
+            {% icon name="arrow-right" wrapped=1 %}
+            {% trans "Next: Collections" %}
+        </button>
+        <a href="{% url 'push_feed_collections' feed.pk %}" class="button button-secondary">{% trans "Cancel" %}</a>
+    </div>
+</form>
+{{ prefill|json_script:"add-sample-prefill" }}
+{% endblock %}
+
+{% block extra_js %}
+{{ block.super }}
+{% include "georivaingestion/_sample_js.html" %}
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+    const prefill = JSON.parse(document.getElementById('add-sample-prefill').textContent);
+    const varsSection = document.getElementById('variables-section');
+    const nextBtn = document.getElementById('next-btn');
+    const alreadyEl = document.getElementById('already-read');
+    const picker = GrSampleVariables.init();
+    let scanned = false;
+
+    function reveal(visible) {
+        varsSection.classList.toggle('gr-addsample-reveal--visible', visible);
+        nextBtn.classList.toggle('gr-addsample-reveal--visible', visible);
+    }
+
+    function showAlreadyRead(names) {
+        alreadyEl.hidden = !names.length;
+        alreadyEl.textContent = names.length
+            ? '{% trans "Already read by this feed, so not offered:" %} ' + names.join(', ')
+            : '';
+    }
+
+    function show(variables, alreadyRead, selected) {
+        scanned = true;
+        picker.build(variables, selected);
+        showAlreadyRead(alreadyRead);
+        reveal(true);
+    }
+
+    const drop = GrSampleDrop.init({
+        uploadUrl: document.getElementById('add-sample-form').dataset.scanUrl,
+        csrfToken: document.querySelector('[name=csrfmiddlewaretoken]').value,
+        acceptExts: '{{ accept_extensions|escapejs }}'.split(',').map(function (e) { return e.trim().toLowerCase(); }).filter(Boolean),
+        formatLabel: '{{ format_label|escapejs }}',
+        maxBytes: {{ sample_max_bytes }},
+        tooBig: '{{ sample_too_big|escapejs }}',
+        onStart: function () { scanned = false; reveal(false); },
+        onScanned: function (data) { show(data.variables, data.already_read || [], []); },
+    });
+
+    if (prefill.sample_filename && prefill.variables.length) {
+        drop.restore(prefill.sample_filename);
+        show(prefill.variables, prefill.already_read, prefill.selected);
+    }
+
+    document.getElementById('add-sample-form').addEventListener('submit', function (e) {
+        const checked = picker.checked();
+        if (!scanned || !checked.length) {
+            e.preventDefault();
+            picker.warn(true);
+            return;
+        }
+        picker.warn(false);
+        document.getElementById('selected_variables_json').value = JSON.stringify(checked);
+    });
+});
+</script>
+{% endblock %}

@@ -1,0 +1,60 @@
+{% extends "core/feeds/settings/base.html" %}
+{% load i18n wagtailadmin_tags %}
+{% comment %}
+    A Harvest feed's Images and files (or Maps and places) step (ADR 0061 §2): its Variables,
+    each with what it is read from upstream and opening its own sub-page, and a way to add more
+    from what the Upstream offers.
+{% endcomment %}
+
+{% block settings_body %}
+    <p class="gr-settings-actions">
+        <a href="{{ add_url }}" class="button button-small bicolor button--icon">{% icon name="plus" wrapped=1 %}{% trans "Add from the catalog" %}</a>
+    </p>
+
+    {% if rows %}
+        <table class="listing">
+            <thead>
+                <tr>
+                    <th>{% trans "Variable" %}</th>
+                    <th>{% if harvest.is_store %}{% trans "Read from array" %}{% else %}{% trans "Read from asset" %}{% endif %}</th>
+                    <th>{% trans "Served in" %}</th>
+                    <th></th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for row in rows %}
+                    <tr>
+                        <td>
+                            <a href="{{ row.url }}">{{ row.name }}</a>
+                            {% if not row.active %}{% trans "Off" as off_label %}{% status label=off_label classname="w-status--label" %}{% endif %}
+                        </td>
+                        <td>
+                            {% if row.mapped_from %}
+                                <code>{{ row.mapped_from }}</code>{% if row.fixed_field %} · {% trans "first step only" %}{% endif %}
+                            {% elif row.vector %}
+                                {% trans "Computed from its two parts" %}
+                            {% else %}
+                                <a href="{{ row.mapping_url }}">{% trans "Not read: nothing is harvested for it" %}</a>
+                            {% endif %}
+                        </td>
+                        <td>{{ row.unit|default:"—" }}</td>
+                        <td><a href="{{ row.url }}" class="button button-small button-secondary">{% trans "Settings" %}</a></td>
+                    </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    {% else %}
+        <p>{% trans "This feed has no variables yet, so a harvest shows nothing. Add one from the catalog." %}</p>
+    {% endif %}
+
+    {% if unread %}
+        <p class="help-block help-info">
+            {% blocktrans trimmed count counter=unread|length %}
+                The catalog offers one more that no variable is read from:
+            {% plural %}
+                The catalog offers {{ counter }} more that no variable is read from:
+            {% endblocktrans %}
+            {{ unread|join:", " }}.
+        </p>
+    {% endif %}
+{% endblock %}

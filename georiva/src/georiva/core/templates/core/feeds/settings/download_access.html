@@ -1,0 +1,49 @@
+{% extends "core/feeds/settings/base.html" %}
+{% load i18n %}
+{% comment %}
+    The Download access of a feed's Catalog, Collections and Variables (ADR 0061 §3), set
+    through the Download access page's own proposal. One row, one setting, one Save.
+{% endcomment %}
+
+{% block settings_body %}
+    <div class="gr-settings-tab">
+        <p class="gr-settings-tab__intro">
+            {% trans "Who may download this feed's files. Open: anyone who can see the data. Restricted: members of this organisation, and people given access. Inherit: as the level above." %}
+            <a href="{{ data_access_url }}">{% trans "Grants and the download log are on the Download access page." %}</a>
+        </p>
+    </div>
+    <table class="listing gr-access-rows">
+        <thead>
+            <tr>
+                <th>{% trans "Data" %}</th>
+                <th>{% trans "Now" %}</th>
+                <th>{% trans "Set to" %}</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for row in rows %}
+                <tr>
+                    <td class="gr-access-rows__name gr-access-rows__name--{{ row.depth }}">
+                        {{ row.name }} <span class="gr-settings-meta">{{ row.kind_label }}</span>
+                    </td>
+                    <td>
+                        {% if row.restricted %}{% trans "Restricted" %}{% else %}{% trans "Open" %}{% endif %}
+                        {% if row.source %}<span class="gr-settings-meta">{% blocktrans with name=row.source %}from {{ name }}{% endblocktrans %}</span>{% endif %}
+                    </td>
+                    <td>
+                        <form method="post" class="gr-access-rows__form">
+                            {% csrf_token %}
+                            <input type="hidden" name="node" value="{{ row.ref }}">
+                            <select name="setting" aria-label="{% blocktrans with name=row.name %}Download access of {{ name }}{% endblocktrans %}">
+                                {% for value, label in row.choices %}
+                                    <option value="{{ value }}"{% if value == row.own %} selected{% endif %}>{{ label }}</option>
+                                {% endfor %}
+                            </select>
+                            <button type="submit" class="button button-small button-secondary">{% trans "Save" %}</button>
+                        </form>
+                    </td>
+                </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+{% endblock %}

@@ -1,0 +1,35 @@
+{% extends "core/feeds/settings/base.html" %}
+{% load i18n %}
+{% comment %}
+    Asked before a save of a collection's variables deletes any (ADR 0061 §6): each variable
+    unticked, and how many files of it go with it.
+{% endcomment %}
+
+{% block settings_body %}
+    <div class="gr-settings-tab">
+        <p class="help-block help-critical">
+            {% blocktrans trimmed with name=collection.name %}
+                Saving removes these variables from {{ name }}, with all their data. This cannot be undone.
+                To stop a variable without losing its data, switch it off in its settings instead.
+            {% endblocktrans %}
+        </p>
+        <ul>
+            {% for variable in doomed %}
+                <li>
+                    <strong>{{ variable.name }}</strong> —
+                    {% blocktrans count counter=variable.asset_count %}{{ counter }} file{% plural %}{{ counter }} files{% endblocktrans %}
+                </li>
+            {% endfor %}
+        </ul>
+        {% if adding %}
+            <p>{% trans "Added with them:" %} {% for v in adding %}{{ v.name }}{% if not forloop.last %}, {% endif %}{% endfor %}</p>
+        {% endif %}
+        <form method="post" class="gr-settings-tab__actions">
+            {% csrf_token %}
+            {% for key in selected_keys %}<input type="hidden" name="variables" value="{{ key }}">{% endfor %}
+            <input type="hidden" name="confirmed" value="1">
+            <button type="submit" class="button no">{% trans "Remove them and their data" %}</button>
+            <a href="{{ cancel_url }}" class="button button-secondary">{% trans "Go back" %}</a>
+        </form>
+    </div>
+{% endblock %}

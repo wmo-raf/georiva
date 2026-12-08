@@ -1,14 +1,14 @@
-{% extends "wagtailadmin/generic/base.html" %}
+{% extends settings_frame|default:"core/settings/_frame_own_page.html" %}
 {% load i18n wagtailadmin_tags %}
 
 {% comment %}
     One Settings tab (ADR 0059): the strip, then one short form with its own
     Save. A tab that explains a field extends this and fills `tab_explain`.
+    Drawn inside `settings_frame`: the object's own settings page, or the feed that
+    set it up (ADR 0061 §3). Without `editable` the form is read-only and has no Save.
 {% endcomment %}
 
-{% block titletag %}{{ header_title }}{% endblock %}
-
-{% block main_content %}
+{% block settings_body %}
     {% include "core/settings/_tab_strip.html" %}
 
     <div class="gr-settings-tab">
@@ -35,10 +35,14 @@
 
             {% block tab_explain %}{% endblock %}
 
-            <div class="gr-settings-tab__actions">
-                <button type="submit" class="button">{% trans "Save" %}</button>
-                <a href="{{ cancel_url }}" class="button button-secondary">{% trans "Cancel" %}</a>
-            </div>
+            {% if editable %}
+                <div class="gr-settings-tab__actions">
+                    <button type="submit" class="button">{% trans "Save" %}</button>
+                    <a href="{{ cancel_url }}" class="button button-secondary">{% trans "Cancel" %}</a>
+                </div>
+            {% else %}
+                <p class="gr-settings-tab__read-only">{% trans "You can read these settings but not change them." %}</p>
+            {% endif %}
         </form>
     </div>
 {% endblock %}

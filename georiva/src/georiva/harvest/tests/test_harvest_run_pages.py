@@ -67,20 +67,21 @@ class HarvestFeedDashboardTests(HarvestRunPagesMixin, TestCase):
         self.assertNoFileTalk(response)
 
     def test_it_shows_what_the_feed_is_set_up_to_index(self):
-        response = self.get("data_feed_collections", pk=self.feed.pk)
+        # Where it reads from is its Upstream step, what it reads its Images and files step (ADR 0061 §2).
+        upstream = self.get("harvest_settings_upstream", pk=self.feed.pk)
+        variables = self.get("harvest_settings_variables", pk=self.feed.pk)
 
-        self.assertContains(response, UPSTREAM_URL)
-        self.assertContains(response, "chirps-daily")
-        self.assertContains(response, "stac.upstream.example")
-        self.assertContains(response, "rainfall")
-        self.assertNotContains(response, "No collection definitions")
+        self.assertContains(upstream, UPSTREAM_URL)
+        self.assertContains(upstream, "chirps-daily")
+        self.assertContains(upstream, "stac.upstream.example")
+        self.assertContains(variables, "rainfall")
 
     def test_a_feed_with_nothing_mapped_says_it_indexes_nothing(self):
         self.feed.variable_mappings.all().delete()
 
-        response = self.get("data_feed_collections", pk=self.feed.pk)
+        response = self.get("harvest_settings_variables", pk=self.feed.pk)
 
-        self.assertContains(response, "No asset key is mapped")
+        self.assertContains(response, "Not read: nothing is harvested for it")
 
     def test_a_failed_last_run_shows_why_it_stopped_and_when_it_retries(self):
         self.harvest_an_unreachable_upstream()

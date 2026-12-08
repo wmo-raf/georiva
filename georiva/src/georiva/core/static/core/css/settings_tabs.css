@@ -74,3 +74,132 @@
     font-weight: 600;
     cursor: pointer;
 }
+
+/* A tab read by someone who may not change it, and the line naming the feed that set an object up (ADR 0061 §3). */
+.gr-settings-tab__read-only,
+.gr-settings-tab__set-up-by {
+    margin: 1.5rem 0;
+    color: var(--w-color-text-meta);
+}
+
+.gr-settings-tab__set-up-by {
+    margin-top: 0;
+}
+
+/* A feed's Settings (ADR 0061 §2): its steps, as a strip of pills under the feed's own tabs, so the two
+   strips are not read as one. */
+.gr-settings-steps {
+    margin: -1rem 0 2rem;
+}
+
+.gr-settings-steps__list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    counter-reset: gr-step;
+}
+
+.gr-settings-steps__step {
+    display: inline-flex;
+    gap: 0.4rem;
+    align-items: center;
+    padding: 0.35rem 0.85rem;
+    border: 1px solid var(--w-color-border-furniture);
+    border-radius: 999px;
+    color: var(--w-color-text-meta);
+    font-size: 0.875rem;
+    font-weight: 500;
+    text-decoration: none;
+}
+
+.gr-settings-steps__step::before {
+    counter-increment: gr-step;
+    content: counter(gr-step);
+    font-size: 0.75rem;
+    font-weight: 700;
+}
+
+.gr-settings-steps__step:hover {
+    color: var(--w-color-text-label);
+    border-color: var(--w-color-icon-primary);
+}
+
+.gr-settings-steps__step[aria-current="page"],
+.gr-settings-steps__step[aria-current="location"] {
+    border-color: var(--w-color-surface-button-default);
+    background: var(--w-color-surface-button-default);
+    color: var(--w-color-text-button);
+}
+
+/* One object under a step (a Collection, a Variable): its name and what else uses it, over its own tabs. */
+.gr-settings-object {
+    margin: 0 0 1rem;
+}
+
+.gr-settings-object__name {
+    margin: 0;
+    font-size: 1.25rem;
+}
+
+.gr-settings-object__shared {
+    margin: 0.5rem 0 0;
+}
+
+/* A fact a step shows but cannot change, with why (ADR 0061 §5). */
+.gr-settings-fixed {
+    margin: 0 0 1.5rem;
+}
+
+.gr-settings-fixed dt {
+    font-weight: 600;
+    color: var(--w-color-text-label);
+}
+
+.gr-settings-fixed dd {
+    margin: 0 0 0.75rem;
+}
+
+.gr-settings-fixed__why {
+    display: block;
+    color: var(--w-color-text-meta);
+    font-size: 0.875rem;
+}
+
+/* Buttons above a step's list. */
+.gr-settings-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin: 0 0 1.5rem;
+}
+
+/* A feed's Download access step: its Catalog, Collections and Variables, indented by level. */
+.gr-access-rows__name--1 {
+    padding-inline-start: 2rem;
+}
+
+.gr-access-rows__name--2 {
+    padding-inline-start: 4rem;
+}
+
+/* A muted second line under a name in a step's list. */
+.gr-settings-meta {
+    display: block;
+    color: var(--w-color-text-meta);
+    font-size: 0.8125rem;
+}
+
+.gr-access-rows__form {
+    display: flex;
+    gap: 0.5rem;
+    align-items: center;
+}
+
+.gr-settings-object__page {
+    margin-inline-start: 0.75rem;
+    font-size: 0.875rem;
+    font-weight: 400;
+}

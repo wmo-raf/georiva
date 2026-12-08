@@ -19,7 +19,6 @@ from georiva.ingestion.derived_variables import (
     derived_sources,
     is_direction,
     primary_source_name,
-    read_derived,
     validate_derived,
 )
 from georiva.ingestion.models import PushFeed
@@ -48,12 +47,11 @@ def push_feed_delete(request, pk):
 
 
 class PushFeedEditForm(forms.ModelForm):
-    """A push feed's own settings. Its catalog and collections are fixed once it exists,
-    and so is whether it is a forecast: the New Push Feed Wizard says so as it makes the
-    feed, and this form does not hold it (ADR 0059).
+    """A push feed's Feed step (ADR 0061 §2): what the wizard's Feed Settings asked, and where
+    a run's time is read from. How its files' times are read is its File format step's.
 
     Whether a collection keeps its past forecasts is the collection's to say, on
-    its Forecast retention tab (ADR 0059): the feed's form does not hold it."""
+    its Forecast retention tab (ADR 0059), under the feed's Collections step."""
 
     expected_interval_hours = forms.FloatField(
         required=False,
@@ -66,9 +64,8 @@ class PushFeedEditForm(forms.ModelForm):
         model = PushFeed
         fields = [
             "name",
-            "valid_time_format",
-            "reference_time_source",
             "files_per_run",
+            "reference_time_source",
         ]
         labels = {
             "reference_time_source": gettext_lazy("Run time from"),
@@ -89,57 +86,13 @@ class PushFeedEditForm(forms.ModelForm):
         return feed
 
 
-def _variables(feed, user, return_url):
-    """The feed's variables, to read: what each is called here and in the files, and its units.
+class PushFeedFileFormatForm(forms.ModelForm):
+    """A push feed's File format step (ADR 0061 §2): how a file's valid time is read, as the
+    wizard's Sample File step asked it. Whether the feed is a forecast is shown, not offered."""
 
-    How a Variable is named, measured and shown is changed in its settings
-    (ADR 0059); each row leads there, for whoever may change it, and a save there returns to ``return_url``."""
-    from georiva.core.views.variable_settings import variable_settings
-
-    may_change = variable_settings.may_change(user)
-    variables = (
-        feed.variables().select_related("collection", "unit", "source_unit").order_by("collection__name", "name")
-    )
-    return [
-        {
-            "name": v.name,
-            "slug": v.slug,
-            "collection": v.collection.name,
-            "source_long_name": v.source_long_name,
-            "source_name": primary_source_name(v),
-            "derived": _derived_fact(v),
-            "incoming_symbol": v.source_unit.symbol if v.source_unit_id else "",
-            "symbol": v.unit.symbol if v.unit_id else "",
-            "settings_url": variable_settings.settings_url(v, next_url=return_url) if may_change else None,
-        }
-        for v in variables
-    ]
-
-
-def _derived_fact(variable):
-    """What a derived Variable is worked out from, to read; None for one read straight from the file."""
-    derived = read_derived(variable)
-    return derived and {**derived, "is_direction": is_direction(derived["transform"])}
-
-
-def _forecast_retention(feed, user, return_url):
-    """What each forecast collection of the feed does with its past, and the tab that changes it;
-    a save there returns to ``return_url``."""
-    from georiva.core.views.collection_settings import collection_settings
-
-    may_change = collection_settings.may_change(user)
-    return [
-        {
-            "name": collection.name,
-            "keeps_past_forecasts": collection.retain_past_forecasts,
-            "url": (
-                collection_settings.tab_url(collection, "forecast-retention", next_url=return_url)
-                if may_change
-                else None
-            ),
-        }
-        for collection in feed.collections().filter(is_forecast=True).order_by("name")
-    ]
+    class Meta:
+        model = PushFeed
+        fields = ["valid_time_format"]
 
 
 def _component_units(feed):
@@ -294,52 +247,69 @@ def _add_variables(feed, posted):
 
 
 def push_feed_edit(request, pk):
-    """The Settings tab: a push feed's settings, and the variables it adds.
-
-    The feed owns what arrives; its collections and variables own how that is
-    named, measured, shown and kept, and are changed in their own settings, which
-    this page points to (ADR 0059)."""
-    from georiva.core.models import Unit
-    from georiva.ingestion.push_feed_tabs import get_feed, tab_context
+    """A push feed's Feed step (ADR 0061 §2): its name, how many files make a run, and how
+    often one is expected."""
+    from georiva.core.views.feed_settings import FEED, settings_context
+    from georiva.ingestion.push_feed_tabs import get_feed
 
     feed = get_feed(request, pk)
     form = PushFeedEditForm(request.POST or None, instance=feed)
-
-    if request.method == "POST":
-        variables_json = request.POST.get("variables_json", "")
-        try:
-            posted = json.loads(variables_json) if variables_json else []
-        except ValueError:
-            posted = None
-        if not isinstance(posted, list):
-            posted = None
-            messages.error(request, _("Invalid variable data — please try again."))
-
-        if posted is not None and form.is_valid():
-            problems = _add_variables(feed, posted)
-            if problems:
-                for problem in problems:
-                    messages.error(request, problem)
-            else:
-                form.save()
-                messages.success(request, _("Push feed '%s' updated.") % feed.name)
-                return redirect("push_feed_edit", pk=feed.pk)
-
-    return_url = reverse("push_feed_edit", args=[feed.pk])
+    if request.method == "POST" and form.is_valid():
+        form.save()
+        messages.success(request, _("Push feed '%s' updated.") % feed.name)
+        return redirect("push_feed_edit", pk=feed.pk)
     return render(
         request,
         "georivaingestion/push_feed_edit.html",
-        {
-            **tab_context(request, feed, "settings"),
-            "form": form,
-            "variables": _variables(feed, request.user, return_url),
-            "forecast_retention": _forecast_retention(feed, request.user, return_url),
-            "source_options": _source_options(feed),
-            "collection_options": [{"id": c.pk, "name": c.name} for c in feed.catalog.collections.order_by("name")],
-            "degree_unit_id": degree_unit().pk,
-            "units": list(Unit.objects.order_by("name").values("id", "name", "symbol")),
-        },
+        {**settings_context(request, feed, FEED), "form": form},
     )
+
+
+def push_feed_file_format(request, pk):
+    """A push feed's File format step (ADR 0061 §2): how a file's time is read. Whether its
+    files are forecasts was settled by the sample it was set up with, and is shown (§5)."""
+    from georiva.core.views.feed_settings import FILE_FORMAT, settings_context
+    from georiva.ingestion.push_feed_tabs import get_feed
+
+    feed = get_feed(request, pk)
+    form = PushFeedFileFormatForm(request.POST or None, instance=feed)
+    if request.method == "POST" and form.is_valid():
+        form.save()
+        messages.success(request, _("File format of '%s' updated.") % feed.name)
+        return redirect("push_feed_file_format", pk=feed.pk)
+    return render(
+        request,
+        "georivaingestion/push_feed_file_format.html",
+        {**settings_context(request, feed, FILE_FORMAT), "form": form},
+    )
+
+
+def push_feed_add_derived(request, pk):
+    """Add derived variables (wind speed or direction from U and V) to a push feed's collections,
+    from its Collections step. Only new variables are read: one that exists is its settings'."""
+    from georiva.ingestion.push_feed_tabs import get_feed
+
+    feed = get_feed(request, pk)
+    back = reverse("push_feed_collections", args=[feed.pk])
+    if request.method != "POST":
+        return redirect(back)
+    try:
+        posted = json.loads(request.POST.get("variables_json") or "[]")
+    except ValueError:
+        posted = None
+    if not isinstance(posted, list):
+        messages.error(request, _("Invalid variable data — please try again."))
+        return redirect(back)
+    problems = _add_variables(feed, posted)
+    if problems:
+        from georiva.ingestion.push_feed_tabs import push_feed_collections
+
+        for problem in problems:
+            messages.error(request, problem)
+        # Shown again, with why: nothing was added.
+        return push_feed_collections(request, feed.pk)
+    messages.success(request, _("Variables added to '%s'.") % feed.name)
+    return redirect(back)
 
 
 MANAGE_SENDERS = "georivaingestion.manage_push_senders"

@@ -6,6 +6,8 @@ and sources are on no tab, and its source unit is changed only by
 correct-source-unit (ADR 0046 §8), which the Units tab links to.
 """
 
+from urllib.parse import urlencode
+
 from django.urls import reverse
 from django.utils.translation import gettext_lazy as _
 
@@ -56,9 +58,12 @@ class UnitsTab(VariableTab):
         variable = self.object
         return {
             "source_unit": variable.source_unit,
+            # It comes back to this tab, wherever the tab was drawn: under a feed, or on its own page.
             "correct_source_unit_url": reverse(
                 "variable_correct_source_unit", args=[variable.collection_id, variable.pk]
-            ),
+            )
+            + "?"
+            + urlencode({"next": request.path}, safe="/"),
         }
 
 

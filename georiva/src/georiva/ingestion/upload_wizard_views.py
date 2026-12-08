@@ -419,15 +419,16 @@ def _forecast_evidence(plugin, file_path: str, filename: str) -> dict:
     return {"reasons": reasons, "run_in_filename": run is not None}
 
 
-def upload_wizard_upload_sample(request):
-    if request.method != "POST":
-        return JsonResponse({"error": "Method not allowed"}, status=405)
+def scan_sample(uploaded, *, file_format: str = "") -> dict:
+    """Read an uploaded sample file: each variable it holds, with its scanned value range, its
+    matched unit and what it declares of its time statistic, and why it looks like a forecast.
 
-    uploaded = request.FILES.get("sample_file")
+    Returns ``{"variables", "sample_filename", "forecast"}``, or ``{"error"}``. With
+    ``file_format`` (a Catalog's), a sample of another format is refused: a feed reads one."""
     if not uploaded:
-        return JsonResponse({"error": str(_("No file uploaded."))})
+        return {"error": str(_("No file uploaded."))}
     if uploaded.size > SAMPLE_MAX_BYTES:
-        return JsonResponse({"error": _sample_too_big()})
+        return {"error": _sample_too_big()}
 
     ext = Path(uploaded.name).suffix.lower()
     tmp_path = None
@@ -441,11 +442,21 @@ def upload_wizard_upload_sample(request):
 
         plugin = format_registry.get_for_file(tmp_path)
         if plugin is None:
-            return JsonResponse({"error": str(_("Unsupported file format: %s") % uploaded.name)})
+            return {"error": str(_("Unsupported file format: %s") % uploaded.name)}
+        if file_format and plugin.name != file_format:
+            return {
+                "error": str(
+                    _("This is a %(found)s file. This feed reads %(expected)s files only.")
+                    % {
+                        "found": _CATALOG_FORMAT_LABEL.get(plugin.name, plugin.name),
+                        "expected": _CATALOG_FORMAT_LABEL.get(file_format, file_format),
+                    }
+                )
+            }
 
         raw_variables = plugin.list_variables(tmp_path)
         if not raw_variables:
-            return JsonResponse({"error": str(_("No variables found in the uploaded file."))})
+            return {"error": str(_("No variables found in the uploaded file."))}
 
         variables = []
         for v in raw_variables:
@@ -462,14 +473,20 @@ def upload_wizard_upload_sample(request):
 
         forecast = _forecast_evidence(plugin, tmp_path, uploaded.name)
         plugin.clear_cache()
-        return JsonResponse({"variables": variables, "sample_filename": uploaded.name, "forecast": forecast})
+        return {"variables": variables, "sample_filename": uploaded.name, "forecast": forecast}
 
     except Exception as exc:
-        logger.error("upload_wizard_upload_sample error: %s", exc)
-        return JsonResponse({"error": str(exc)})
+        logger.error("scan_sample error: %s", exc)
+        return {"error": str(exc)}
     finally:
         if tmp_path and os.path.exists(tmp_path):
             os.unlink(tmp_path)
+
+
+def upload_wizard_upload_sample(request):
+    if request.method != "POST":
+        return JsonResponse({"error": "Method not allowed"}, status=405)
+    return JsonResponse(scan_sample(request.FILES.get("sample_file")))
 
 
 # =============================================================================
@@ -599,6 +616,173 @@ def upload_wizard_step3(request):
 # =============================================================================
 
 
+def setup_variables(scanned_variables, selected_names) -> list[dict]:
+    """The scanned variables picked for a Collection Setup, each with its Water flag proposed
+    from the file's own names, for the operator to confirm (ADR 0046 §6)."""
+    return [
+        {**v, "water": proposes_water(v["name"], v.get("long_name") or "", v.get("standard_name") or "")}
+        for v in scanned_variables
+        if v["name"] in selected_names
+    ]
+
+
+def check_collection_setup(collections, assignments, scanned_variables, *, catalog_id=None) -> list[str]:
+    """What is wrong with a Collection Setup: the collections posted and each variable's assignment
+    to one of them, against the variables the sample was scanned for. Empty when it can be saved.
+
+    Fills in what the form leaves out as it goes: a collection's slug from its name, a derived
+    variable's name from its display name, a direction's unit, the water flag. ``catalog_id``
+    is the catalog they go into when it exists already, whose Variables are checked against too.
+    """
+    errors = []
+    if not collections:
+        errors.append(_("Please define at least one collection."))
+
+    for i, c in enumerate(collections):
+        if not c.get("name", "").strip():
+            errors.append(_("Collection %d has no name.") % (i + 1))
+        if not c.get("slug", "").strip():
+            c["slug"] = slugify(c.get("name", ""))
+
+    assigned_idxs = {a.get("collection_idx") for a in assignments}
+    for i in range(len(collections)):
+        if i not in assigned_idxs:
+            errors.append(_("Collection '%s' has no variables assigned to it.") % collections[i].get("name", i + 1))
+
+    from georiva.core.models import Unit, Variable
+    from georiva.core.unit_utils import ureg
+
+    for a in assignments:
+        derived = a.get("derived")
+        if derived:
+            a["variable_name"] = derived_slug(a.get("long_name"))
+            if not a["variable_name"]:
+                errors.append(_("A derived variable needs a name."))
+            errors.extend(validate_derived(derived, a.get("long_name") or "?"))
+            file_units = {v["name"]: (v.get("units") or "").strip() for v in scanned_variables}
+            u_units = file_units.get((derived.get("u_source") or "").strip(), "")
+            v_units = file_units.get((derived.get("v_source") or "").strip(), "")
+            if u_units and v_units and not same_unit(u_units, v_units):
+                errors.append(
+                    _("Variable '%(var)s': U is in %(u)s but V is in %(v)s. Both components need the same unit.")
+                    % {"var": a.get("long_name") or "?", "u": u_units, "v": v_units}
+                )
+            if is_direction(derived.get("transform")):
+                # Direction is always degrees: one unit, nothing to convert.
+                a.update(unit_id=degree_unit().pk, unit_create="", units="", source_symbol="", source_unit_id=None)
+        var_label = a.get("variable_name", "?")
+        vmin, vmax = a.get("value_min"), a.get("value_max")
+        if (
+            not isinstance(vmin, (int, float))
+            or not isinstance(vmax, (int, float))
+            or isinstance(vmin, bool)
+            or isinstance(vmax, bool)
+        ):
+            errors.append(_("Variable '%s' needs numeric min and max values.") % var_label)
+        else:
+            # The rule lives on the model (ADR 0022); the wizard only
+            # rewords it with the variable's label for the step summary.
+            try:
+                Variable.validate_value_range(vmin, vmax)
+            except ValidationError:
+                errors.append(_("Variable '%s': min value must be less than max.") % var_label)
+
+        unit_id = a.get("unit_id")
+        unit_create = (a.get("unit_create") or "").strip()
+        output_symbol = unit_create
+        if not unit_id and not unit_create:
+            errors.append(_("Variable '%s' needs a unit.") % var_label)
+        elif unit_create:
+            try:
+                ureg(unit_create)
+            except Exception:
+                errors.append(_("Variable '%s': unit '%s' is not a valid unit symbol.") % (var_label, unit_create))
+        else:
+            output = Unit.objects.filter(pk=unit_id).first()
+            output_symbol = output.symbol if output else ""
+
+        # Values are served converted from the incoming unit (ADR 0046 §4), so
+        # the pair must convert — of water only when the operator says so (§6).
+        a["water"] = bool(a.get("water"))
+        incoming_symbol = _incoming_symbol(a)
+        if derived and is_direction(derived.get("transform")):
+            pass
+        elif not incoming_symbol:
+            errors.append(_("Variable '%s' needs its incoming unit: set the unit the file carries.") % var_label)
+        elif output_symbol:
+            try:
+                Conversion.between(incoming_symbol, output_symbol, water=a["water"])
+            except ConversionRefused as refused:
+                errors.append(
+                    _("Variable '%(var)s' cannot be served in %(b)s: %(why)s")
+                    % {"var": var_label, "b": output_symbol, "why": refused}
+                )
+
+    # Duplicate source_name check: each variable_name must map to exactly
+    # one collection per catalog (unambiguous collection resolution for
+    # GRIB/NetCDF ingestion).
+    source_name_to_collection = {}
+    for a in assignments:
+        if a.get("derived"):
+            continue
+        source_name = a.get("variable_name", "").strip()
+        coll_idx = a.get("collection_idx")
+        if not source_name or coll_idx is None or coll_idx >= len(collections):
+            continue
+        coll = collections[coll_idx]
+        coll_slug = coll.get("slug", "").strip() or slugify(coll.get("name", ""))
+        coll_name = coll.get("name", f"Collection {coll_idx + 1}")
+        if source_name in source_name_to_collection:
+            existing_slug, existing_name = source_name_to_collection[source_name]
+            if existing_slug != coll_slug:
+                errors.append(
+                    _(
+                        "Variable '%(var)s' is assigned to both '%(c1)s' and '%(c2)s' — "
+                        "each source_name must map to exactly one collection per catalog."
+                    )
+                    % {"var": source_name, "c1": existing_name, "c2": coll_name}
+                )
+        else:
+            source_name_to_collection[source_name] = (coll_slug, coll_name)
+
+    # A derived variable's slug comes from its name: unique within its collection.
+    seen_slugs = set()
+    for a in assignments:
+        slug = a["variable_name"] if a.get("derived") else slugify(a.get("variable_name", ""))
+        key = (a.get("collection_idx"), slug)
+        if a.get("derived") and key in seen_slugs:
+            errors.append(_("Two variables in one collection would both be '%s'.") % slug)
+        seen_slugs.add(key)
+
+    if catalog_id:
+        for a in assignments:
+            idx = a.get("collection_idx")
+            if not a.get("derived") or idx is None or idx >= len(collections):
+                continue
+            coll_slug = collections[idx].get("slug", "").strip() or slugify(collections[idx].get("name", ""))
+            if Variable.objects.filter(
+                collection__catalog_id=catalog_id, collection__slug=coll_slug, slug=a["variable_name"]
+            ).exists():
+                errors.append(
+                    _("Collection '%(coll)s' already has a variable '%(slug)s'.")
+                    % {"coll": collections[idx].get("name", coll_slug), "slug": a["variable_name"]}
+                )
+
+    # Also check against the Variables the catalog already has.
+    if catalog_id:
+        for ev in Variable.objects.filter(collection__catalog_id=catalog_id).select_related("collection"):
+            for source_name, (new_slug, new_name) in source_name_to_collection.items():
+                if slugify(source_name) == ev.slug and ev.collection.slug != new_slug:
+                    errors.append(
+                        _(
+                            "Variable '%(var)s' is already assigned to collection '%(existing)s' "
+                            "in this catalog — cannot also assign it to '%(new)s'."
+                        )
+                        % {"var": source_name, "existing": ev.collection.name, "new": new_name}
+                    )
+    return errors
+
+
 def upload_wizard_step4(request):
     from georiva.core.models import Unit
 
@@ -607,13 +791,7 @@ def upload_wizard_step4(request):
         return redirect("upload_wizard_step3")
 
     all_variables = session.get("variables", [])
-    selected_names = session.get("selected_variable_names", [])
-    # The Water flag is proposed from the file's own names, for the operator to confirm (ADR 0046 §6).
-    selected_variables = [
-        {**v, "water": proposes_water(v["name"], v.get("long_name") or "", v.get("standard_name") or "")}
-        for v in all_variables
-        if v["name"] in selected_names
-    ]
+    selected_variables = setup_variables(all_variables, session.get("selected_variable_names", []))
 
     catalog_name = _catalog_name_from_session(request, session)
     collection_base_name = f"{catalog_name} Collection" if catalog_name else "Collection"
@@ -656,156 +834,11 @@ def upload_wizard_step4(request):
         except (json.JSONDecodeError, ValueError):
             errors.append(_("Invalid assignment data — please try again."))
 
-        if not collections:
-            errors.append(_("Please define at least one collection."))
-
-        for i, c in enumerate(collections):
-            if not c.get("name", "").strip():
-                errors.append(_("Collection %d has no name.") % (i + 1))
-            if not c.get("slug", "").strip():
-                c["slug"] = slugify(c.get("name", ""))
-
-        assigned_idxs = {a.get("collection_idx") for a in assignments}
-        for i in range(len(collections)):
-            if i not in assigned_idxs:
-                errors.append(_("Collection '%s' has no variables assigned to it.") % collections[i].get("name", i + 1))
-
-        from georiva.core.models import Unit, Variable
-        from georiva.core.unit_utils import ureg
-
-        for a in assignments:
-            derived = a.get("derived")
-            if derived:
-                a["variable_name"] = derived_slug(a.get("long_name"))
-                if not a["variable_name"]:
-                    errors.append(_("A derived variable needs a name."))
-                errors.extend(validate_derived(derived, a.get("long_name") or "?"))
-                file_units = {v["name"]: (v.get("units") or "").strip() for v in session.get("variables", [])}
-                u_units = file_units.get((derived.get("u_source") or "").strip(), "")
-                v_units = file_units.get((derived.get("v_source") or "").strip(), "")
-                if u_units and v_units and not same_unit(u_units, v_units):
-                    errors.append(
-                        _("Variable '%(var)s': U is in %(u)s but V is in %(v)s. Both components need the same unit.")
-                        % {"var": a.get("long_name") or "?", "u": u_units, "v": v_units}
-                    )
-                if is_direction(derived.get("transform")):
-                    # Direction is always degrees: one unit, nothing to convert.
-                    a.update(unit_id=degree_unit().pk, unit_create="", units="", source_symbol="", source_unit_id=None)
-            var_label = a.get("variable_name", "?")
-            vmin, vmax = a.get("value_min"), a.get("value_max")
-            if (
-                not isinstance(vmin, (int, float))
-                or not isinstance(vmax, (int, float))
-                or isinstance(vmin, bool)
-                or isinstance(vmax, bool)
-            ):
-                errors.append(_("Variable '%s' needs numeric min and max values.") % var_label)
-            else:
-                # The rule lives on the model (ADR 0022); the wizard only
-                # rewords it with the variable's label for the step summary.
-                try:
-                    Variable.validate_value_range(vmin, vmax)
-                except ValidationError:
-                    errors.append(_("Variable '%s': min value must be less than max.") % var_label)
-
-            unit_id = a.get("unit_id")
-            unit_create = (a.get("unit_create") or "").strip()
-            output_symbol = unit_create
-            if not unit_id and not unit_create:
-                errors.append(_("Variable '%s' needs a unit.") % var_label)
-            elif unit_create:
-                try:
-                    ureg(unit_create)
-                except Exception:
-                    errors.append(_("Variable '%s': unit '%s' is not a valid unit symbol.") % (var_label, unit_create))
-            else:
-                output = Unit.objects.filter(pk=unit_id).first()
-                output_symbol = output.symbol if output else ""
-
-            # Values are served converted from the incoming unit (ADR 0046 §4), so
-            # the pair must convert — of water only when the operator says so (§6).
-            a["water"] = bool(a.get("water"))
-            incoming_symbol = _incoming_symbol(a)
-            if derived and is_direction(derived.get("transform")):
-                pass
-            elif not incoming_symbol:
-                errors.append(_("Variable '%s' needs its incoming unit: set the unit the file carries.") % var_label)
-            elif output_symbol:
-                try:
-                    Conversion.between(incoming_symbol, output_symbol, water=a["water"])
-                except ConversionRefused as refused:
-                    errors.append(
-                        _("Variable '%(var)s' cannot be served in %(b)s: %(why)s")
-                        % {"var": var_label, "b": output_symbol, "why": refused}
-                    )
-
-        # Duplicate source_name check: each variable_name must map to exactly
-        # one collection per catalog (unambiguous collection resolution for
-        # GRIB/NetCDF ingestion).
-        source_name_to_collection = {}
-        for a in assignments:
-            if a.get("derived"):
-                continue
-            source_name = a.get("variable_name", "").strip()
-            coll_idx = a.get("collection_idx")
-            if not source_name or coll_idx is None or coll_idx >= len(collections):
-                continue
-            coll = collections[coll_idx]
-            coll_slug = coll.get("slug", "").strip() or slugify(coll.get("name", ""))
-            coll_name = coll.get("name", f"Collection {coll_idx + 1}")
-            if source_name in source_name_to_collection:
-                existing_slug, existing_name = source_name_to_collection[source_name]
-                if existing_slug != coll_slug:
-                    errors.append(
-                        _(
-                            "Variable '%(var)s' is assigned to both '%(c1)s' and '%(c2)s' — "
-                            "each source_name must map to exactly one collection per catalog."
-                        )
-                        % {"var": source_name, "c1": existing_name, "c2": coll_name}
-                    )
-            else:
-                source_name_to_collection[source_name] = (coll_slug, coll_name)
-
-        # A derived variable's slug comes from its name: unique within its collection.
-        seen_slugs = set()
-        for a in assignments:
-            slug = a["variable_name"] if a.get("derived") else slugify(a.get("variable_name", ""))
-            key = (a.get("collection_idx"), slug)
-            if a.get("derived") and key in seen_slugs:
-                errors.append(_("Two variables in one collection would both be '%s'.") % slug)
-            seen_slugs.add(key)
-
-        if session.get("catalog_id"):
-            from georiva.core.models import Variable as _Variable
-
-            for a in assignments:
-                idx = a.get("collection_idx")
-                if not a.get("derived") or idx is None or idx >= len(collections):
-                    continue
-                coll_slug = collections[idx].get("slug", "").strip() or slugify(collections[idx].get("name", ""))
-                if _Variable.objects.filter(
-                    collection__catalog_id=session["catalog_id"], collection__slug=coll_slug, slug=a["variable_name"]
-                ).exists():
-                    errors.append(
-                        _("Collection '%(coll)s' already has a variable '%(slug)s'.")
-                        % {"coll": collections[idx].get("name", coll_slug), "slug": a["variable_name"]}
-                    )
-
-        # Also check against the Variables the catalog already has.
-        catalog_id = session.get("catalog_id")
-        if catalog_id:
-            from georiva.core.models import Variable
-
-            for ev in Variable.objects.filter(collection__catalog_id=catalog_id).select_related("collection"):
-                for source_name, (new_slug, new_name) in source_name_to_collection.items():
-                    if slugify(source_name) == ev.slug and ev.collection.slug != new_slug:
-                        errors.append(
-                            _(
-                                "Variable '%(var)s' is already assigned to collection '%(existing)s' "
-                                "in this catalog — cannot also assign it to '%(new)s'."
-                            )
-                            % {"var": source_name, "existing": ev.collection.name, "new": new_name}
-                        )
+        errors.extend(
+            check_collection_setup(
+                collections, assignments, session.get("variables", []), catalog_id=session.get("catalog_id")
+            )
+        )
 
         if errors:
             for e in errors:
@@ -903,9 +936,94 @@ def _unit_for_assignment(assignment: dict):
     return resolve_unit(symbol)
 
 
-def upload_wizard_provision(request):
-    from georiva.core.models import Catalog, Collection, Variable
+def provision_collections(catalog, collections, *, new_collection_fields=None) -> dict:
+    """The Collections a Collection Setup names, by their index in it: one of the catalog's
+    own for an ``existing_id``, else the one its slug names, created with ``new_collection_fields``
+    when the catalog has none. Called inside the caller's transaction."""
+    from georiva.core.models import Collection
+
+    found = {}
+    for idx, coll_data in enumerate(collections):
+        if coll_data.get("existing_id"):
+            found[idx] = Collection.objects.get(catalog=catalog, pk=coll_data["existing_id"])
+            continue
+        found[idx], _created = Collection.objects.get_or_create(
+            catalog=catalog,
+            slug=coll_data["slug"],
+            defaults={"name": coll_data["name"], **(new_collection_fields or {})},
+        )
+    return found
+
+
+def _free_slug(collection, slug: str) -> str:
+    """``slug``, or the first ``slug-2``, ``slug-3``… no Variable of the collection has."""
+    from georiva.core.models import Variable
+
+    taken = set(Variable.objects.filter(collection=collection, slug__startswith=slug).values_list("slug", flat=True))
+    candidate, n = slug, 1
+    while candidate in taken:
+        n += 1
+        candidate = f"{slug}-{n}"
+    return candidate
+
+
+def provision_variables(collections, assignments, scanned_variables, *, fresh_slugs=False) -> list:
+    """Create the Variables a Collection Setup assigns, each in ``collections[collection_idx]``:
+    a file variable read as it is, or wind speed or direction from two of them. Returns them.
+
+    By default a Variable whose slug its collection already has is left as it is: provisioning
+    again must not clobber a hand-tuned one (styling, transform, ranges). With ``fresh_slugs``
+    every assignment is a new Variable, under the first slug its collection does not have.
+    Called inside the caller's transaction."""
+    from georiva.core.models import Variable
     from georiva.core.provisioning import passthrough_sources
+
+    scanned = {v.get("name"): v for v in scanned_variables}
+    variables = []
+    for assignment in assignments:
+        collection = collections[assignment["collection_idx"]]
+        variable_name = assignment["variable_name"]
+        unit = _unit_for_assignment(assignment)
+        derived = assignment.get("derived")
+        if derived:
+            transform = derived["transform"]
+            sources = derived_sources(derived["u_source"], derived["v_source"])
+        else:
+            transform = Variable.TransformType.PASSTHROUGH
+            sources = passthrough_sources(variable_name)
+
+        # The range was typed in the output unit; it is stored in the
+        # unit the files carry (ADR 0046 §3).
+        source_unit = _source_unit_for_assignment(assignment) or unit
+        water = bool(assignment.get("water"))
+        seeding = Variable(source_unit=source_unit, unit=unit, water=water)
+        seeding.set_served_range(assignment["value_min"], assignment["value_max"])
+
+        fields = {
+            "name": assignment.get("long_name") or variable_name,
+            "source_long_name": (assignment.get("source_long_name") or "").strip(),
+            "transform_type": transform,
+            # A file that names no unit is taken to hold the one chosen for it.
+            "source_unit": source_unit,
+            "unit": unit,
+            "water": water,
+            "value_min": seeding.value_min,
+            "value_max": seeding.value_max,
+            "sources": sources,
+            # A vector computed from two fields is instant, whatever they are.
+            **(INSTANT.fields() if derived else _declared_fields(scanned.get(variable_name))),
+        }
+        slug = slugify(variable_name)
+        if fresh_slugs:
+            variable = Variable.objects.create(collection=collection, slug=_free_slug(collection, slug), **fields)
+        else:
+            variable, _created = Variable.objects.get_or_create(collection=collection, slug=slug, defaults=fields)
+        variables.append(variable)
+    return variables
+
+
+def upload_wizard_provision(request):
+    from georiva.core.models import Catalog
     from georiva.ingestion.models import PushFeed
     from georiva.organisations.access import require_active_org
 
@@ -949,14 +1067,7 @@ def upload_wizard_provision(request):
                 messages.error(request, _claimed_catalog_message(catalog))
                 return redirect("upload_wizard_step1")
 
-            created_collections = {}
-            for idx, coll_data in enumerate(session.get("collections", [])):
-                collection, _created = Collection.objects.get_or_create(
-                    catalog=catalog,
-                    slug=coll_data["slug"],
-                    defaults={"name": coll_data["name"]},
-                )
-                created_collections[idx] = collection
+            created_collections = provision_collections(catalog, session.get("collections", []))
 
             hours = session.get("expected_interval_hours")
             feed = PushFeed.objects.create(
@@ -970,46 +1081,7 @@ def upload_wizard_provision(request):
             # Its collections hold the answer; a session from before the question keeps forecasts (#851).
             feed.mark_collections(retain_past_forecasts=session.get("retain_past_forecasts", True))
 
-            scanned = {v.get("name"): v for v in session.get("variables", [])}
-            for assignment in session.get("assignments", []):
-                collection = created_collections[assignment["collection_idx"]]
-                variable_name = assignment["variable_name"]
-                unit = _unit_for_assignment(assignment)
-                derived = assignment.get("derived")
-                if derived:
-                    transform = derived["transform"]
-                    sources = derived_sources(derived["u_source"], derived["v_source"])
-                else:
-                    transform = Variable.TransformType.PASSTHROUGH
-                    sources = passthrough_sources(variable_name)
-
-                # The range was typed in the output unit; it is stored in the
-                # unit the files carry (ADR 0046 §3).
-                source_unit = _source_unit_for_assignment(assignment) or unit
-                water = bool(assignment.get("water"))
-                seeding = Variable(source_unit=source_unit, unit=unit, water=water)
-                seeding.set_served_range(assignment["value_min"], assignment["value_max"])
-
-                # get_or_create: re-provisioning into an existing collection must
-                # not clobber hand-tuned Variables (styling, transform, ranges).
-                Variable.objects.get_or_create(
-                    collection=collection,
-                    slug=slugify(variable_name),
-                    defaults={
-                        "name": assignment.get("long_name") or variable_name,
-                        "source_long_name": (assignment.get("source_long_name") or "").strip(),
-                        "transform_type": transform,
-                        # A file that names no unit is taken to hold the one chosen for it.
-                        "source_unit": source_unit,
-                        "unit": unit,
-                        "water": water,
-                        "value_min": seeding.value_min,
-                        "value_max": seeding.value_max,
-                        "sources": sources,
-                        # A vector computed from two fields is instant, whatever they are.
-                        **(INSTANT.fields() if derived else _declared_fields(scanned.get(variable_name))),
-                    },
-                )
+            provision_variables(created_collections, session.get("assignments", []), session.get("variables", []))
 
     except IntegrityError:
         messages.error(
@@ -1026,7 +1098,8 @@ def upload_wizard_provision(request):
         request,
         _("Push feed '%s' created with %d variable(s).") % (feed.name, feed.variables().count()),
     )
-    return redirect("feed_list")
+    # On the new feed's page, as every wizard ends (ADR 0061 §6).
+    return redirect("push_feed_page", pk=feed.pk)
 
 
 def _declared_fields(scanned: dict | None) -> dict:

@@ -837,12 +837,9 @@ def variable_styling(request, collection_pk, variable_pk):
             {"url": None, "label": variable.name},
         ],
         "header_title": _("Styling — %(variable)s") % {"variable": variable.name},
-        # Styling is a tab of the Variable's settings (ADR 0059). Whoever may not open the others is shown no strip.
-        "settings_tabs": (
-            variable_settings.strip(variable, active="styling", next_url=return_url)
-            if variable_settings.may_change(request.user)
-            else None
-        ),
+        # Styling is a tab of the Variable's settings (ADR 0059). Whoever may not open the others is shown no
+        # strip. Opened from a feed's Settings, the strip is the feed's, so its tabs lead back there (ADR 0061 §2).
+        "settings_tabs": _settings_strip(request, variable, return_url),
         "header_icon": "palette",
         "collection": collection,
         "variable": variable,
@@ -932,3 +929,14 @@ def variable_style_stops(request, collection_pk, variable_pk):
             "stops": served_ramp_stops(data["ramp"], variable, mode=data["mode"], steps=steps, reverse=data["reverse"]),
         }
     )
+
+
+def _settings_strip(request, variable, return_url):
+    from .feed_settings import variable_frame_for
+
+    if not variable_settings.may_change(request.user):
+        return None
+    frame = variable_frame_for(request, variable, return_url)
+    if frame is not None:
+        return frame.strip("styling")
+    return variable_settings.strip(variable, active="styling", next_url=return_url)

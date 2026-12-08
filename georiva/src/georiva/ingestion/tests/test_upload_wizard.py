@@ -5,6 +5,7 @@ import numpy as np
 import xarray as xr
 from django.contrib.auth import get_user_model
 from django.test import SimpleTestCase, TestCase
+from django.urls import reverse
 
 from georiva.core.models import Catalog, Collection, Unit, Variable
 from georiva.core.time_statistic import Declared
@@ -14,7 +15,6 @@ from georiva.organisations.testing import dial_org, join_org, make_organisation,
 
 User = get_user_model()
 
-FEED_LIST_URL = "/admin/feeds/"
 
 STEP1_URL = "/admin/push-feeds/wizard/step1/"
 STEP2_URL = "/admin/push-feeds/wizard/step2/"
@@ -370,8 +370,8 @@ class Step3CombinedTests(TestCase):
 
     def test_step3_refuses_oversized_samples_before_sending_them(self):
         response = self.client.get(STEP3_URL)
-        self.assertContains(response, f"const MAX_BYTES    = {SAMPLE_MAX_BYTES};")
-        self.assertContains(response, "file.size > MAX_BYTES")
+        self.assertContains(response, f"maxBytes: {SAMPLE_MAX_BYTES},")
+        self.assertContains(response, "file.size > o.maxBytes")
 
     def test_step3_without_feed_name_redirects_to_step2(self):
         _seed_session(self.client, {"catalog_mode": "create"})
@@ -1046,10 +1046,12 @@ class ProvisionTests(TestCase):
         _seed_session(self.client, _full_session())
         self.assertRedirects(self.client.get(PROVISION_URL), STEP5_URL, fetch_redirect_response=False)
 
-    def test_provision_redirects_to_config_list(self):
+    def test_provision_ends_on_the_new_feeds_page(self):
+        # As every wizard ends (ADR 0061 §6).
         _seed_session(self.client, _full_session())
         response = self.client.post(PROVISION_URL)
-        self.assertRedirects(response, FEED_LIST_URL, fetch_redirect_response=False)
+        feed = PushFeed.objects.get()
+        self.assertRedirects(response, reverse("push_feed_page", args=[feed.pk]), fetch_redirect_response=False)
 
     def test_provision_creates_core_variable(self):
         _seed_session(self.client, _full_session())

@@ -228,7 +228,8 @@ class UnitsTabTests(_Settings):
 
         correct = reverse("variable_correct_source_unit", args=[self.collection.pk, self.variable.pk])
         self.assertContains(response, str(unit("K")))
-        self.assertContains(response, f'href="{correct}"')
+        # It comes back to this tab.
+        self.assertContains(response, f'href="{correct}?next={self.tab_url("units")}"')
         self.assertNotContains(response, 'name="source_unit"')
 
     def test_a_unit_the_source_cannot_be_converted_to_is_refused_with_the_reason(self):

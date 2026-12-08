@@ -4,6 +4,12 @@ from wagtail import hooks
 
 @hooks.register("register_admin_urls")
 def register_harvest_wizard_urls():
+    from .settings_views import (
+        harvest_add_variables,
+        harvest_add_variables_read,
+        harvest_settings_upstream,
+        harvest_settings_variables,
+    )
     from .wizard_views import (
         harvest_recheck_upstream,
         harvest_wizard_step1,
@@ -22,4 +28,15 @@ def register_harvest_wizard_urls():
         path("harvest-feeds/wizard/images/read/", harvest_wizard_step4_read, name="harvest_wizard_step4_read"),
         path("harvest-feeds/wizard/save/", harvest_wizard_step5, name="harvest_wizard_step5"),
         path("harvest-feeds/<int:pk>/recheck/", harvest_recheck_upstream, name="harvest_recheck_upstream"),
+        # Its Settings steps of its own (ADR 0061 §2).
+        path("harvest-feeds/<int:pk>/settings/upstream/", harvest_settings_upstream, name="harvest_settings_upstream"),
+        path(
+            "harvest-feeds/<int:pk>/settings/variables/", harvest_settings_variables, name="harvest_settings_variables"
+        ),
+        path("harvest-feeds/<int:pk>/settings/variables/add/", harvest_add_variables, name="harvest_add_variables"),
+        path(
+            "harvest-feeds/<int:pk>/settings/variables/add/read/",
+            harvest_add_variables_read,
+            name="harvest_add_variables_read",
+        ),
     ]

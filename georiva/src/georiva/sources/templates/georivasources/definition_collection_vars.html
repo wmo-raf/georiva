@@ -1,4 +1,4 @@
-{% extends "core/feeds/page/base.html" %}
+{% extends "core/feeds/settings/base.html" %}
 {% load i18n wagtailadmin_tags %}
 
 
@@ -122,7 +122,7 @@
     </style>
 {% endblock %}
 
-{% block tab_content %}
+{% block settings_body %}
     <div class="dcv-header-info">
         <span class="dcv-collection-name">
             {{ collection.name }}
@@ -139,6 +139,9 @@
 
     <form method="post">
         {% csrf_token %}
+        <p class="help-block help-warning">
+            {% trans "Unticking a variable removes it and all its data. You are asked to confirm before anything is removed." %}
+        </p>
 
         <div class="dcv-vars-header">
             <span class="dcv-vars-label">
@@ -191,7 +194,7 @@
                 {% icon name="tick" wrapped=1 %}
                 {% trans "Save" %}
             </button>
-            <a href="{% url 'data_feed_collections' pk=feed.pk %}" class="button button-secondary">
+            <a href="{{ cancel_url }}" class="button button-secondary">
                 {% trans "Cancel" %}
             </a>
         </div>

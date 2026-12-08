@@ -311,22 +311,32 @@ class SettingsArea:
 
     def tab_view(self, request, tab, **kwargs):
         obj = self._resolve(request, kwargs)
+        return self.serve_tab(request, obj, tab, OwnPageFrame(self, obj, get_valid_next_url_from_request(request)))
+
+    def serve_tab(self, request, obj, tab, frame):
+        """Draw, or save, ``obj``'s tab ``tab`` inside ``frame``: on the object's own settings
+        page, or under the feed that set it up (ADR 0061 §3). The same tab either way: its
+        fields, cleaning, save and log entry do not know which."""
         tab_class = next((candidate for candidate in self.tabs_for(obj) if candidate.slug == tab), None)
         if tab_class is None:
             raise Http404
-        next_url = get_valid_next_url_from_request(request)
         if tab_class.surface_url(obj):
-            return redirect(self.tab_url(obj, tab, next_url=next_url))
+            return redirect(frame.tab_url(tab))
         current = tab_class(self, obj)
-        return_url = next_url or self.home_url(obj)
+        editable = frame.may_change(request.user)
+        if request.method == "POST" and not editable:
+            raise PermissionDenied
 
         form = current.get_form(request)
+        if not editable:
+            # Shown, so what was set can be read, but not offered to change (ADR 0061 §3).
+            for field in form.fields.values():
+                field.disabled = True
         if request.method == "POST" and form.is_valid():
             saved = current.save(request, form)
             messages.success(request, current.success_message(saved))
-            return current.after_save(request, saved, form) or redirect(return_url)
+            return current.after_save(request, saved, form) or redirect(frame.return_url(tab))
 
-        title = self.title(obj)
         return render(
             request,
             current.template_name,
@@ -334,18 +344,57 @@ class SettingsArea:
                 "object": obj,
                 "tab": current,
                 "form": form,
-                "settings_tabs": self.strip(obj, active=current.slug, next_url=next_url),
-                "next_url": next_url,
-                "cancel_url": return_url,
-                "breadcrumbs_items": [
-                    *self.breadcrumbs(obj),
-                    {"url": None, "label": _("Settings — %(tab)s") % {"tab": current.label}},
-                ],
-                "header_title": _("%(tab)s settings — %(object)s") % {"tab": current.label, "object": title},
-                "header_icon": self.icon,
+                "editable": editable,
+                "settings_frame": frame.template_name,
+                "settings_tabs": frame.strip(current.slug),
+                "next_url": frame.next_url,
+                "cancel_url": frame.cancel_url(),
+                **frame.context(request, current),
                 **current.get_context(request, form),
             },
         )
+
+
+class OwnPageFrame:
+    """Where a tab is drawn on its object's own settings page: under the Catalogs trail."""
+
+    template_name = "core/settings/_frame_own_page.html"
+
+    def __init__(self, area, obj, next_url=""):
+        self.area = area
+        self.object = obj
+        self.next_url = next_url
+
+    def may_change(self, user):
+        # The address itself is gated by the area (``_resolve``): whoever is here may change it.
+        return True
+
+    def tab_url(self, slug):
+        return self.area.tab_url(self.object, slug, next_url=self.next_url)
+
+    def strip(self, active):
+        return self.area.strip(self.object, active=active, next_url=self.next_url)
+
+    def return_url(self, slug):
+        return self.next_url or self.area.home_url(self.object)
+
+    def cancel_url(self):
+        return self.next_url or self.area.home_url(self.object)
+
+    def context(self, request, current):
+        from .feed_settings import set_up_by
+
+        title = self.area.title(self.object)
+        return {
+            "breadcrumbs_items": [
+                *self.area.breadcrumbs(self.object),
+                {"url": None, "label": _("Settings — %(tab)s") % {"tab": current.label}},
+            ],
+            "header_title": _("%(tab)s settings — %(object)s") % {"tab": current.label, "object": title},
+            "header_icon": self.area.icon,
+            # When a feed set the object up, the way to its settings there (ADR 0061 §3).
+            "set_up_by": set_up_by(request, self.object, current.slug),
+        }
 
 
 def _with_next(url, next_url):

@@ -68,6 +68,11 @@ georiva/src/georiva/          # Main Django application
 │   │                         #   (last runs or deliveries, the last one, what happens next), then a strip of tabs, each
 │   │                         #   kind's tabs declared there; every tab, and every page under one,
 │   │                         #   extends templates/core/feeds/page/base.html with `shell_context`;
+│   │                         #   feed_settings.py is a feed's Settings tab (ADR 0061): a strip of steps that
+│   │                         #   follow its wizard (`steps()`), each a page extending templates/core/feeds/settings/
+│   │                         #   base.html with `settings_context`; its Catalog, Collections and Variables are
+│   │                         #   changed there, their own SettingsTabs served under the feed (`FeedFrame`), and
+│   │                         #   their Download access too;
 │   │                         #   viewsets.py — Catalog keeps its index and delete, Collection its delete, Item and
 │   │                         #   Asset their listings; closed_forms.py (`NoDefaultFormsViewSetMixin`) takes the
 │   │                         #   add and edit routes out, and core/tests/test_no_default_forms.py fails if one
@@ -263,7 +268,12 @@ Defined in `api/urls.py`:
   Variable, Item or Asset — there is none, for the instance admin too (ADR 0059). Link to the Collection page
   (`collection_items_list`) to look, or to a Settings tab to change (`collection_settings.tab_url(obj, slug)`, shown
   only when `collection_settings.may_change(user)`; likewise `catalog_settings`, `variable_settings`). A new field on
-  one of these models is not editable until it is put on a tab. Download access is set only on the Download access page
+  one of these models is not editable until it is put on a tab. Download access is set only through
+  `DatasetTree.propose` — on the Download access page, or a feed's Download access step
+- **Feeds in the admin**: everything a feed's wizard set up is changed from the feed's Settings (ADR 0061), whose steps
+  follow the wizard — a new wizard question gets a place on its step, and a Catalog, Collection or Variable reached
+  from a feed is linked with `feed_settings.collection_url(feed, obj)` (likewise `catalog_url`, `variable_url`), not
+  its own settings page
 - **Singletons**: `storage`, `format_registry`, `loader_profile_viewset_registry` — import from their modules
 - **Celery tasks**: Late imports inside task body to avoid circular imports; `bind=True` + `acks_late=True`
 - **Celery queues**: split by what waits on the task, not by weight (ADR 0025). `georiva-ingestion` carries fetch

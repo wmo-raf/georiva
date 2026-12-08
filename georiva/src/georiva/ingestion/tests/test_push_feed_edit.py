@@ -76,6 +76,14 @@ class PushFeedEditBase(TestCase):
             value_max=320,
         )
         self.url = f"/admin/push-feeds/{self.feed.pk}/edit/"
+        # The feed's Settings (ADR 0061): its Feed step is ``url``; derived variables are added on its
+        # Collections step, and each Collection's Variables are listed on its sub-page under the feed.
+        self.settings_url = reverse("feed_settings", kwargs={"kind": "push", "feed_pk": self.feed.pk})
+        self.derived_url = reverse("push_feed_add_derived", args=[self.feed.pk])
+        self.variables_url = reverse(
+            "feed_settings_collection_tab",
+            kwargs={"kind": "push", "feed_pk": self.feed.pk, "collection_pk": self.collection.pk, "tab": "variables"},
+        )
 
     def _row(self, **overrides):
         row = {
@@ -89,14 +97,11 @@ class PushFeedEditBase(TestCase):
         return row
 
     def _post(self, rows, **settings):
-        data = {
-            "name": "Surface",
-            "valid_time_format": "YYYYMMDD",
-            "files_per_run": 1,
-            "variables_json": json.dumps(rows),
-        }
-        data.update(settings)
-        return self.client.post(self.url, data)
+        """Post the feed's own settings to its Feed step when there are any, and ``rows`` to its
+        Collections step's derived variables; the answer to the latter."""
+        if settings:
+            self.client.post(self.url, {"name": "Surface", "files_per_run": 1, **settings})
+        return self.client.post(self.derived_url, {"variables_json": json.dumps(rows)})
 
     def _add_data(self):
         item = Item.objects.create(
@@ -107,7 +112,7 @@ class PushFeedEditBase(TestCase):
 
 class PushFeedEditTests(PushFeedEditBase):
     def test_get_renders_both_units(self):
-        response = self.client.get(self.url)
+        response = self.client.get(self.variables_url)
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "2m temperature")
 
@@ -130,7 +135,9 @@ class PushFeedEditTests(PushFeedEditBase):
         self.assertEqual(self.feed.reference_time_source, "auto")
 
     def test_a_source_it_cannot_read_is_refused(self):
-        response = self._post([self._row()], reference_time_source="global:init")
+        response = self.client.post(
+            self.url, {"name": "Surface", "files_per_run": 1, "reference_time_source": "global:init"}
+        )
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "is not a run time source")
         self.feed.refresh_from_db()
@@ -138,16 +145,16 @@ class PushFeedEditTests(PushFeedEditBase):
 
     def test_the_page_shows_what_the_file_calls_the_variable(self):
         Variable.objects.filter(pk=self.variable.pk).update(source_long_name="2 metre temperature")
-        self.assertContains(self.client.get(self.url), "2 metre temperature")
+        self.assertContains(self.client.get(self.variables_url), "2 metre temperature")
 
     def test_the_page_no_longer_warns_that_data_is_not_reprocessed(self):
         self._add_data()
         self.assertNotContains(self.client.get(self.url), "not reprocessed")
 
-    def test_the_edit_link_is_on_the_list_and_every_tab(self):
+    def test_the_settings_link_is_on_the_list_and_every_tab(self):
         base = f"/admin/push-feeds/{self.feed.pk}/"
         for url in ("/admin/feeds/", base, f"{base}upload/", f"{base}senders/"):
-            self.assertContains(self.client.get(url), self.url)
+            self.assertContains(self.client.get(url), self.settings_url)
 
 
 class TheCollectionSideOwnsAVariablesPresentationTests(PushFeedEditBase):
@@ -215,39 +222,64 @@ class TheCollectionSideOwnsAVariablesPresentationTests(PushFeedEditBase):
         self.assertEqual((foreign.name, foreign.value_max), ("x", 1.0))
 
     def test_the_page_lists_each_variable_without_handing_it_to_the_editing_cards(self):
-        response = self.client.get(self.url)
+        response = self.client.get(self.variables_url)
 
         names = [row["name"] for row in response.context["variables"]]
         self.assertEqual(names, ["2m temperature", "Total precipitation"])
         self.assertNotContains(response, 'id="variable-rows"')
 
-    def test_each_variable_links_to_its_settings_and_back(self):
-        response = self.client.get(self.url)
+    def test_each_variable_links_to_its_settings_under_the_feed(self):
+        response = self.client.get(self.variables_url)
 
         for variable in (self.variable, self.rain):
-            settings = reverse("variable_settings_home", args=[self.collection.pk, variable.pk])
-            self.assertContains(response, f'href="{settings}?next={self.url}"')
+            settings = reverse(
+                "feed_settings_variable",
+                kwargs={
+                    "kind": "push",
+                    "feed_pk": self.feed.pk,
+                    "collection_pk": self.collection.pk,
+                    "variable_pk": variable.pk,
+                },
+            )
+            self.assertContains(response, f'href="{settings}"')
 
-    def test_the_link_opens_the_variables_settings_and_saving_returns_to_the_feed(self):
-        settings = reverse("variable_settings_home", args=[self.collection.pk, self.variable.pk])
-
-        tab = self.client.get(f"{settings}?next={self.url}", follow=True)
-        self.assertEqual(tab.status_code, 200)
-        saved = self.client.post(
-            tab.redirect_chain[-1][0], {"name": "Air temperature", "is_active": "on", "in_timeseries_store": "on"}
+    def test_the_link_opens_the_variables_settings_and_saving_stays_under_the_feed(self):
+        settings = reverse(
+            "feed_settings_variable",
+            kwargs={
+                "kind": "push",
+                "feed_pk": self.feed.pk,
+                "collection_pk": self.collection.pk,
+                "variable_pk": self.variable.pk,
+            },
         )
 
-        self.assertRedirects(saved, self.url, fetch_redirect_response=False)
+        tab = self.client.get(settings, follow=True)
+        self.assertEqual(tab.status_code, 200)
+        here = tab.redirect_chain[-1][0]
+        saved = self.client.post(here, {"name": "Air temperature", "is_active": "on", "in_timeseries_store": "on"})
+
+        self.assertRedirects(saved, here, fetch_redirect_response=False)
         self.variable.refresh_from_db()
         self.assertEqual(self.variable.name, "Air temperature")
 
-    def test_a_member_who_may_not_change_collections_is_not_offered_the_link(self):
+    def test_a_member_who_may_not_change_collections_reads_the_variables_settings(self):
         sign_in_member(self.client, "view_collection")
 
-        response = self.client.get(self.url)
+        response = self.client.get(self.variables_url)
 
         self.assertContains(response, "2m temperature")
-        self.assertNotContains(response, "/settings/")
+        settings = reverse(
+            "feed_settings_variable_tab",
+            kwargs={
+                "kind": "push",
+                "feed_pk": self.feed.pk,
+                "collection_pk": self.collection.pk,
+                "variable_pk": self.variable.pk,
+                "tab": "describe",
+            },
+        )
+        self.assertContains(self.client.get(settings), "You can read these settings but not change them.")
 
 
 class DerivedVariableEditTests(PushFeedEditBase):
@@ -323,7 +355,7 @@ class DerivedVariableEditTests(PushFeedEditBase):
         direction["derived"]["transform"] = "vector_direction"
         self._post(self._existing() + [self._new(), direction])
 
-        listed = self.client.get(self.url).context["variables"]
+        listed = self.client.get(self.variables_url).context["variables"]
 
         said = {row["name"]: row["derived"]["is_direction"] for row in listed if row["derived"]}
         self.assertEqual(said, {"10 m wind speed": False, "10 m wind direction": True})
@@ -370,7 +402,7 @@ class DerivedVariableEditTests(PushFeedEditBase):
     def test_a_stored_derived_variable_shows_its_components_and_a_posted_edit_changes_nothing(self):
         self._post(self._existing() + [self._new()])
         speed = Variable.objects.get(slug="10-m-wind-speed")
-        (row,) = [r for r in self.client.get(self.url).context["variables"] if r["slug"] == speed.slug]
+        (row,) = [r for r in self.client.get(self.variables_url).context["variables"] if r["slug"] == speed.slug]
         self.assertEqual((row["derived"]["u_source"], row["derived"]["v_source"]), ("u10", "v10"))
 
         edit = self._row(key=str(speed.pk), long_name="Wind speed 10 m", unit_id=self.kmh.pk, value_max=50)
