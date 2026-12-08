@@ -30,12 +30,10 @@ from django.utils.translation import ngettext
 from georiva.core.models import Catalog, Collection, Item, Variable, VariableStyle
 from georiva.organisations.ownership import scope_rows
 
+from .badges import DASHED, FILLED, OUTLINE, PLAIN, Badge
+
 CATALOG, COLLECTION, VARIABLE = "catalog", "collection", "variable"
 KINDS = {Catalog: CATALOG, Collection: COLLECTION, Variable: VARIABLE}
-
-#: How a badge is drawn (``gr-tree-badge--*``): a pill with an outline, a filled pill, bare text, or a
-#: dashed pill for what is set aside.
-OUTLINE, FILLED, PLAIN, DASHED = "outline", "filled", "plain", "dashed"
 
 #: A Collection's visibility, read at a glance: its badge's style and icon.
 VISIBILITY_BADGES = {
@@ -54,16 +52,6 @@ def index_url(node=None) -> str:
     """The Catalogs index, opened at ``node``: its row in view, everything above it open."""
     url = reverse("catalog:index")
     return f"{url}?{urlencode({'node': ref_of(node)})}" if node is not None else url
-
-
-@dataclass
-class Badge:
-    text: str
-    style: str = OUTLINE
-    #: A slug is read as code.
-    code: bool = False
-    #: A Wagtail icon drawn before the text.
-    icon: str | None = None
 
 
 @dataclass

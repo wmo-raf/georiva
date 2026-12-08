@@ -1,0 +1,48 @@
+/*
+ * Badges: the small facts an admin row reads beside a name. One vocabulary for
+ * every listing that shows them, the Catalogs tree and the Feeds listing among
+ * them. Drawn by core/badges/_badges.html from core.views.badges.Badge; a
+ * listing places the box (.gr-badges) in its own styles.
+ */
+
+.gr-badges {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+    align-items: center;
+}
+
+.gr-badge {
+    display: inline-flex;
+    gap: 0.25rem;
+    align-items: center;
+    padding: 0.05rem 0.45rem;
+    border: 1px solid transparent;
+    border-radius: 1rem;
+    font-size: 0.75rem;
+    line-height: 1.4;
+    white-space: nowrap;
+    color: var(--w-color-text-meta);
+}
+.gr-badge svg { width: 0.75rem; height: 0.75rem; }
+.gr-badge--outline { border-color: var(--w-color-border-field-default); }
+.gr-badge--filled {
+    background: color-mix(in srgb, var(--w-color-secondary) 20%, transparent);
+    color: var(--w-color-text-label);
+}
+/* A fact read beside the name with no pill around it: a slug, a format, a unit. */
+.gr-badge--plain { padding-inline: 0; }
+/* A slug keeps Wagtail's own <code> look, with room around the text. */
+code.gr-badge { padding: 0.1rem 0.4rem; }
+/* Set aside: switched off. */
+.gr-badge--dashed { border: 1px dashed var(--w-color-border-field-default); }
+/* A Collection's visibility: a tint and an icon that say who it is served to. */
+.gr-badge--public,
+.gr-badge--private,
+.gr-badge--internal { color: var(--w-color-text-label); }
+.gr-badge--public { background: color-mix(in srgb, var(--w-color-positive-100) 16%, transparent); }
+.gr-badge--public svg { color: var(--w-color-positive-100); }
+.gr-badge--private { background: color-mix(in srgb, var(--w-color-warning-100) 22%, transparent); }
+.gr-badge--private svg { color: var(--w-color-warning-100); }
+.gr-badge--internal { background: color-mix(in srgb, var(--w-color-text-meta) 14%, transparent); }
+.gr-badge--internal svg { color: var(--w-color-text-meta); }

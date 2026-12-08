@@ -37,6 +37,9 @@ from georiva.sources.health import Health
 from georiva.sources.models import DataFeed
 from georiva.sources.views import _humanize_minutes
 
+from .catalog_tree import index_url
+from .feed_history import attach_history
+
 PULL = "pull"
 PUSH = "push"
 HARVEST = "harvest"
@@ -47,6 +50,9 @@ KINDS = {
     PUSH: gettext_lazy("Push"),
     HARVEST: gettext_lazy("Harvest"),
 }
+
+#: Each kind's Wagtail icon, drawn in the kind's own colour (core/css/feed_rows.css).
+KIND_ICONS = {PULL: "download", PUSH: "upload", HARVEST: "globe"}
 
 #: Each health state's key in the ``?health=`` filter. States of the two kinds
 #: that read the same share a key, so they are one chip: a pull feed's Overdue
@@ -82,10 +88,28 @@ class FeedRow:
     cadence_label: str
     last_activity_at: datetime | None
     extras: dict = field(default_factory=dict)
+    #: The last runs or deliveries, oldest first, and when it next runs: set for a page by
+    #: :func:`~georiva.core.views.feed_history.attach_history`.
+    history: list = field(default_factory=list)
+    next_label: str = ""
 
     @property
     def kind_label(self):
         return KINDS[self.kind]
+
+    @property
+    def kind_icon(self):
+        return KIND_ICONS[self.kind]
+
+    @property
+    def is_inactive(self):
+        """Switched off by its operator: read as set aside, not as a state of health."""
+        return self.health is Health.INACTIVE
+
+    @property
+    def catalog_url(self):
+        """The feed's catalog, opened at its row in the Catalogs tree."""
+        return index_url(self.catalog) if self.catalog is not None else None
 
     @property
     def health_key(self):
@@ -126,7 +150,6 @@ def _pull_rows(request, now):
     for feed in feeds:
         health = Health.from_rank(feed.health_rank)
         feed_class = feed.get_real_instance_class() or DataFeed
-        source_label = str(feed_class._meta.verbose_name)
         rows.append(
             FeedRow(
                 kind=HARVEST if issubclass(feed_class, HarvestFeed) else PULL,
@@ -146,8 +169,6 @@ def _pull_rows(request, now):
                         else None
                     ),
                     "chain_url": reverse("derived_product_chain", kwargs={"feed_pk": feed.pk}),
-                    # Operators often name a feed after its plugin; then the label only repeats the name.
-                    "source_label": "" if source_label.casefold() == feed.name.casefold() else source_label,
                     # last_run_message survives a later success: shown only while it is current.
                     "failure_reason": (
                         feed.last_run_message
@@ -177,7 +198,8 @@ def _push_rows(request, now):
                     _("expected every %(interval)s")
                     % {"interval": _humanize_minutes(int(interval.total_seconds() // 60))}
                     if interval
-                    else _("no schedule")
+                    # No schedule: nothing to say on the card.
+                    else ""
                 ),
                 last_activity_at=feed.last_delivery_at(),
                 extras={
@@ -282,7 +304,13 @@ class FeedIndexView(BaseListingView):
         """Per-kind counts over every feed, whatever its health or the search."""
         counts = Counter(row.kind for row in self.all_rows)
         return [
-            {"key": kind, "label": label, "count": counts[kind], "url": self._listing_url(kind=kind)}
+            {
+                "key": kind,
+                "label": label,
+                "icon": KIND_ICONS[kind],
+                "count": counts[kind],
+                "url": self._listing_url(kind=kind),
+            }
             for kind, label in KINDS.items()
             if counts[kind] or kind == self.active_kind
         ]
@@ -306,6 +334,8 @@ class FeedIndexView(BaseListingView):
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         context["feed_rows"] = context["object_list"]
+        # Only the page's cards read their history.
+        attach_history(context["feed_rows"], timezone.now())
         context["kind_chips"] = self._kind_chips()
         context["all_kinds_url"] = self._listing_url(kind=None)
         context["all_kinds_count"] = len(self.all_rows)

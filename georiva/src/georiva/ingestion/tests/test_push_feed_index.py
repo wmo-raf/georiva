@@ -5,6 +5,7 @@ from datetime import timedelta
 from django.contrib.auth import get_user_model
 from django.test import TestCase
 from django.utils import timezone
+from django.utils.html import strip_tags
 
 from georiva.core.models import Catalog
 from georiva.ingestion.models import Delivery, PushFeed
@@ -96,7 +97,7 @@ class PushFeedIndexTests(TestCase):
         self.assertContains(response, "Surface variables")
         self.assertContains(response, "expected every 6 hours")
         self.assertContains(response, "last delivery 2\xa0hours ago")
-        self.assertContains(response, "1 file")
+        self.assertIn("1 file", " ".join(strip_tags(response.content.decode()).split()))
         self.assertContains(response, "2.0\xa0KB")
 
     def test_an_overdue_feed_gets_the_warning_chip(self):

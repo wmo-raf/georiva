@@ -33,10 +33,13 @@ class PushFeedListTests(TestCase):
         self.assertContains(response, "No feeds yet.")
 
     def test_list_shows_feed_name_and_catalog_and_links_to_its_page(self):
-        feed = _make_feed(_make_catalog("weather-models"))
+        from georiva.core.views.catalog_tree import index_url
+
+        catalog = _make_catalog("weather-models")
+        feed = _make_feed(catalog)
         response = self.client.get(LIST_URL)
         self.assertContains(response, "Surface variables")
-        self.assertContains(response, "weather-models")
+        self.assertContains(response, index_url(catalog).replace("&", "&amp;"))
         self.assertContains(response, f"/admin/push-feeds/{feed.pk}/")
 
     def test_list_links_to_the_add_data_chooser(self):

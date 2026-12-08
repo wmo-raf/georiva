@@ -69,44 +69,75 @@
     background-position-x: 0.625rem, 1rem;
 }
 
-/* Each feed is a card of its own, with space between (#939). Bottom
-   margin separates the last card from Wagtail's pagination bar. */
+/* Each kind of feed has its own quiet colour, on its icon only, as each kind of
+   row has in the Catalogs tree. Mixed from theme tokens, so it reads in the light
+   and the dark theme alike, and kept off the health hues. */
+.gfeed-rows,
+.gfeed-chips {
+    --gfeed-kind-pull: var(--w-color-text-link-default);
+    --gfeed-kind-push: color-mix(in srgb, var(--w-color-primary) 55%, var(--w-color-text-label));
+    --gfeed-kind-harvest: var(--w-color-text-meta);
+}
+
+.gfeed-filter__icon { width: 0.85rem; height: 0.85rem; }
+.gfeed-filter--pull .gfeed-filter__icon { color: var(--gfeed-kind-pull); }
+.gfeed-filter--push .gfeed-filter__icon { color: var(--gfeed-kind-push); }
+.gfeed-filter--harvest .gfeed-filter__icon { color: var(--gfeed-kind-harvest); }
+
+/* Each feed is one row, as each Catalog is in the tree: kind, name and health
+   on the left, its cadence and what it has brought in on the right, then its
+   actions. A body below only when something is wrong. Bottom margin separates
+   the last card from Wagtail's pagination. */
 .gfeed-rows {
     list-style: none;
     margin: 1rem 0 2rem;
     padding: 0;
     display: flex;
     flex-direction: column;
-    gap: 1rem;
+    gap: 0.75rem;
 }
 
 .gfeed-row {
     position: relative;
-    display: flex;
-    align-items: flex-start;
-    gap: 1rem;
-    padding: 0.85rem 1rem;
-    background: var(--w-color-surface-page);
     border: 1px solid var(--w-color-border-furniture);
-    border-radius: 4px;
+    border-radius: 0.5rem;
+    background: var(--w-color-surface-page);
+}
+
+.gfeed-row__head {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.5rem 0.6rem;
+    min-height: 2.75rem;
+    padding: 0.35rem 0.75rem;
+    border-bottom: 1px solid var(--w-color-border-furniture);
+    /* The row is the card's header; its body is below. */
+    border-start-start-radius: calc(0.5rem - 1px);
+    border-start-end-radius: calc(0.5rem - 1px);
+    background: var(--w-color-surface-header);
 }
 
 /* The whole card is a link (see .gfeed-row__link); say so on hover. */
-.gfeed-row:hover { background: var(--w-color-surface-button-outline-hover); }
-
-.gfeed-row__main { flex: 1 1 auto; min-width: 0; }
-
-/* Name, then the kind tag. */
-.gfeed-row__title {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    font-weight: 600;
+.gfeed-row:hover .gfeed-row__head {
+    background: color-mix(in srgb, var(--w-color-text-label) 7%, var(--w-color-surface-header));
 }
+
+.gfeed-row__kind { flex: none; display: inline-flex; }
+.gfeed-row__kind svg { width: 1.1rem; height: 1.1rem; }
+.gfeed-row--pull .gfeed-row__kind { color: var(--gfeed-kind-pull); }
+.gfeed-row--push .gfeed-row__kind { color: var(--gfeed-kind-push); }
+.gfeed-row--harvest .gfeed-row__kind { color: var(--gfeed-kind-harvest); }
 
 /* Stretched link: the whole card is clickable without nesting the action
    buttons inside an <a>, which would be invalid HTML and would break
    keyboard navigation. */
+.gfeed-row__link {
+    font-weight: 600;
+    color: var(--w-color-text-label);
+    text-decoration: none;
+    overflow-wrap: anywhere;
+}
 .gfeed-row__link::after {
     content: "";
     position: absolute;
@@ -114,26 +145,18 @@
     z-index: 1;
 }
 
-.gfeed-row__identity,
-.gfeed-row__health {
-    margin: 0.15rem 0 0;
-    font-size: 0.85rem;
+.gfeed-row__kind-label {
+    font-size: 0.8rem;
     color: var(--w-color-text-meta);
 }
 
 .gfeed-row__health {
-    display: flex;
+    display: inline-flex;
     align-items: center;
-    gap: 0.4rem;
     flex-wrap: wrap;
-}
-
-/* Raised above the stretched link so the error text stays selectable --
-   it is the thing an operator wants to copy into a ticket. */
-.gfeed-row__reason {
-    position: relative;
-    z-index: 2;
-    color: var(--w-color-text-label);
+    gap: 0.4rem;
+    font-size: 0.85rem;
+    color: var(--w-color-text-meta);
 }
 
 /* Every state is filled with its colour. */
@@ -141,9 +164,10 @@
     display: inline-flex;
     align-items: center;
     gap: 0.25rem;
-    padding: 0.05rem 0.45rem;
+    padding: 0.05rem 0.4rem;
     border-radius: 3px;
-    font-size: 0.8rem;
+    font-size: 0.75rem;
+    line-height: 1.4;
     color: var(--w-color-white);
 }
 
@@ -153,20 +177,15 @@
 .gfeed-chip--info     { background: var(--w-color-info-100); }
 .gfeed-chip--grey     { background: var(--w-color-surface-button-inactive); }
 
-.gfeed-chip__icon { width: 0.8rem; height: 0.8rem; }
+.gfeed-chip__icon { width: 0.7rem; height: 0.7rem; }
 
-/* Second scan column: present and comparable, but out of the left-edge
-   path of the name and health lines. */
-.gfeed-row__totals {
-    flex: 0 0 auto;
-    font-size: 0.8rem;
-    color: var(--w-color-text-meta);
-    text-align: end;
-    white-space: nowrap;
-}
+/* Switched off by its operator: still listed, read as set aside. */
+.gfeed-row--inactive .gfeed-row__kind,
+.gfeed-row--inactive .gfeed-row__link,
+.gfeed-row--inactive .gfeed-row__kind-label { opacity: 0.55; }
 
 .gfeed-row__actions {
-    flex: 0 0 auto;
+    flex: none;
     display: flex;
     align-items: center;
     gap: 0.35rem;
@@ -174,10 +193,78 @@
     z-index: 2;
 }
 
-/* Narrow screens: totals drop under the health line rather than
-   squeezing the identity text. */
-@media (max-width: 50rem) {
-    .gfeed-row { flex-wrap: wrap; }
-    .gfeed-row__main { flex: 1 1 100%; }
-    .gfeed-row__totals { text-align: start; }
+/* Under the row: its recent history, then anything wrong. */
+.gfeed-row__body {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    padding: 0.55rem 0.75rem 0.6rem;
+}
+
+/* The last runs or deliveries, oldest first, then when it next runs (#943). */
+.gfeed-row__history {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    font-size: 0.8rem;
+    color: var(--w-color-text-meta);
+}
+.gfeed-row__history-label { min-width: 7.5rem; }
+.gfeed-row__history-label--empty { font-style: italic; }
+.gfeed-row__next { margin-inline-start: auto; white-space: nowrap; }
+
+.gfeed-strip {
+    display: inline-flex;
+    gap: 2px;
+    /* Above the stretched link, so each mark's tooltip shows. */
+    position: relative;
+    z-index: 2;
+}
+/* One run or delivery, in its outcome's colour: the health chips' own. */
+.gfeed-mark {
+    width: 0.6rem;
+    height: 0.6rem;
+    border-radius: 2px;
+}
+.gfeed-mark--positive { background: var(--w-color-positive-100); }
+.gfeed-mark--warning  { background: var(--w-color-warning-100); }
+.gfeed-mark--critical { background: var(--w-color-critical-200); }
+.gfeed-mark--info     { background: var(--w-color-info-100); }
+.gfeed-mark--grey     { background: var(--w-color-surface-button-inactive); }
+.gfeed-row--inactive .gfeed-strip { opacity: 0.55; }
+
+/* Why the last run failed, whole, and above the stretched link so it stays
+   selectable: it is the thing an operator copies into a ticket. */
+.gfeed-row__reason {
+    position: relative;
+    z-index: 2;
+    margin: 0;
+    padding: 0.4rem 0.6rem;
+    border-radius: 0.25rem;
+    background: color-mix(in srgb, var(--w-color-critical-200) 10%, transparent);
+    color: var(--w-color-text-label);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.8rem;
+    overflow-wrap: anywhere;
+}
+.gfeed-row__reason--note {
+    background: color-mix(in srgb, var(--w-color-warning-100) 16%, transparent);
+    font-family: inherit;
+}
+
+/* Its cadence and what it has brought in, the way a Collection row in the tree
+   says what it holds: muted, at the row's end, pushing the actions over. */
+.gfeed-row__data {
+    margin-inline-start: auto;
+    color: var(--w-color-text-meta);
+    font-size: 0.8125rem;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+.gfeed-row__data b { color: var(--w-color-text-label); font-weight: 600; }
+
+/* Narrow screens keep the name, health and actions, as the tree drops its data line. */
+@media (max-width: 50em) {
+    .gfeed-row__data { display: none; }
+    .gfeed-row__actions { margin-inline-start: auto; }
 }

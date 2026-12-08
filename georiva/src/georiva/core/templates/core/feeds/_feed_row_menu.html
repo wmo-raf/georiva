@@ -9,6 +9,9 @@ Wagtail's {% dropdown %} is Stimulus-backed, so it re-attaches when the search
 box swaps this fragment in, and brings its own focus and Escape handling.
 {% endcomment %}
 {% dropdown toggle_icon="dots-horizontal" toggle_aria_label=_("More feed options") %}
+    {% if row.catalog_url %}
+        <a href="{{ row.catalog_url }}">{% icon name="globe" %}{% trans "Open in Catalogs" %}</a>
+    {% endif %}
     {% if row.edit_url %}
         <a href="{{ row.edit_url }}">{% icon name="edit" %}{% trans "Edit details" %}</a>
     {% endif %}

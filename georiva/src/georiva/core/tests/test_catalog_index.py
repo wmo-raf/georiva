@@ -63,7 +63,7 @@ class Row:
     @property
     def badges(self):
         box = self.node.find(class_="gr-tree-node__badges")
-        return [badge.get_text(" ", strip=True) for badge in box.find_all(class_="gr-tree-badge")]
+        return [badge.get_text(" ", strip=True) for badge in box.find_all(class_="gr-badge")]
 
     @property
     def badge_styles(self):
@@ -71,9 +71,9 @@ class Row:
         box = self.node.find(class_="gr-tree-node__badges")
         return {
             badge.get_text(" ", strip=True): next(
-                c.removeprefix("gr-tree-badge--") for c in badge["class"] if c.startswith("gr-tree-badge--")
+                c.removeprefix("gr-badge--") for c in badge["class"] if c.startswith("gr-badge--")
             )
-            for badge in box.find_all(class_="gr-tree-badge")
+            for badge in box.find_all(class_="gr-badge")
         }
 
     @property

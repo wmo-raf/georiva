@@ -9,6 +9,7 @@ own, so anything here is loaded once.
 
 {% block extra_css %}
     {{ block.super }}
+    <link rel="stylesheet" href="{% static 'core/css/badges.css' %}">
     <link rel="stylesheet" href="{% static 'core/css/feed_rows.css' %}">
 {% endblock %}
 
