@@ -1,0 +1,29 @@
+{% extends "georivaharvest/settings_add_base.html" %}
+{% load i18n wagtailadmin_tags %}
+{% comment %}
+    "Add from the catalog" on a feed of images (ADR 0061 §6): the wizard's images picker
+    (`includes/pick_images.html`), offering only what the feed does not read yet.
+{% endcomment %}
+
+{% block add_body %}
+    {% include "georivaharvest/includes/already_read.html" %}
+    {% if anything %}
+        <form method="post" action="">
+            {% csrf_token %}
+            {% include "georivaharvest/includes/pick_images.html" %}
+            <p class="gr-settings-actions">
+                <button type="submit" class="button button-longrunning" data-controller="w-progress"
+                        data-action="w-progress#activate" data-w-progress-active-value="{% trans 'Adding…' %}">
+                    {% icon name="spinner" %}
+                    <em data-w-progress-target="label">{% trans "Add" %}</em>
+                </button>
+                <a href="{{ cancel_url }}" class="button button-secondary">{% trans "Cancel" %}</a>
+            </p>
+        </form>
+    {% else %}
+        <p>{% trans "The catalog offers no kind of image that this feed does not show already." %}</p>
+        <p class="gr-settings-actions">
+            <a href="{{ cancel_url }}" class="button button-secondary">{% trans "Back" %}</a>
+        </p>
+    {% endif %}
+{% endblock %}

@@ -6,15 +6,19 @@ Pinned locations, the collection it harvests into, a Variable per chosen asset
 — or, for an Upstream store, per chosen array (ADR 0044 §8) — and the Variable
 mapping. A Variable that is already there is taken as it is:
 what an operator has hand-tuned is never overwritten.
+
+Another adds Variables to a feed that exists, from a fresh survey of its
+Upstream (ADR 0061 §6): the same Variables and mapping rows, made the same way.
 """
 
 from __future__ import annotations
 
+import itertools
 from dataclasses import dataclass, field
 from datetime import datetime
 
 from django.core.exceptions import ValidationError
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, models, transaction
 from django.utils.text import slugify
 from django.utils.translation import gettext as _
 
@@ -79,15 +83,11 @@ class FeedPlan:
 def provision_harvest_feed(organisation, plan: FeedPlan):
     """Create the feed `plan` describes, owned by `organisation`. Raises
     `SetupRefused` — having saved nothing — when it cannot."""
-    from georiva.core.models import Variable
-
-    from .models import HarvestFeed, UpstreamShape, VariableMapping
+    from .models import HarvestFeed, UpstreamShape
 
     if not plan.variables:
         raise SetupRefused(_("Choose at least one kind of image to show."))
-    slugs = [slugify(variable.slug or variable.asset_key)[:100] for variable in plan.variables]
-    if "" in slugs or len(set(slugs)) < len(slugs):
-        raise SetupRefused(_("Two of the chosen images would get the same short name. Choose one of them."))
+    slugs = _slugs(plan.variables)
 
     try:
         with transaction.atomic():
@@ -107,41 +107,131 @@ def provision_harvest_feed(organisation, plan: FeedPlan):
                 rolling_window_days=plan.rolling_window_days,
                 pinned_chunk_locations=dict(plan.pinned_chunk_locations),
             )
-            collection = feed.ensure_collection()
-            for position, (slug, planned) in enumerate(zip(slugs, plan.variables, strict=True)):
-                # get_or_create: a Variable curated here before is the operator's, as it stands.
-                # A new one takes its place in the order the operator chose (#763).
-                variable, _created = Variable.objects.get_or_create(
-                    collection=collection,
-                    slug=slug,
-                    defaults={
-                        "name": planned.name[:255] or planned.asset_key or slug,
-                        "unit_id": planned.unit_id,
-                        "source_unit_id": planned.source_unit_id or planned.unit_id,
-                        "water": planned.water,
-                        "value_min": planned.value_min,
-                        "value_max": planned.value_max,
-                        "description": planned.description,
-                        "sort_order": position,
-                        "time_statistic": planned.time_statistic,
-                        "statistic_window": planned.statistic_window,
-                        **_vector_fields(planned),
-                    },
-                )
-                if planned.components is None:
-                    VariableMapping.objects.create(
-                        feed=feed,
-                        asset_key=planned.asset_key,
-                        selection=dict(planned.selection),
-                        variable=variable,
-                        fixed_field=planned.fixed_field,
-                    )
+            # A Variable curated here before is the operator's, as it stands.
+            _create_variables(feed, feed.ensure_collection(), plan.variables, slugs, take_existing=True)
     except IntegrityError as clash:
         raise SetupRefused(_("This could not be saved: %(why)s") % {"why": clash}) from clash
     except ValidationError as refused:
         # A served unit the source unit cannot be shown in (ADR 0046 §4).
         raise SetupRefused(" ".join(refused.messages)) from refused
     return feed
+
+
+def add_harvest_variables(
+    feed,
+    variables: list[PlannedVariable],
+    *,
+    pinned_buckets: dict[str, str] | None = None,
+    asset_hosts: list[str] | None = None,
+    pinned_chunk_locations: dict[str, str] | None = None,
+    surveyed_assets: list[dict] | None = None,
+) -> list:
+    """Add `variables` to `feed`, which exists, from a fresh survey of its
+    Upstream (ADR 0061 §6): each a new Variable of its collection with its row
+    of the mapping, and the places the operator allowed pinned on the feed.
+
+    A new Variable never takes one already there: a short name another
+    Variable of the collection holds is given the first number free after it.
+    Together or not at all: raises `SetupRefused`, having saved nothing, when it
+    cannot. Returns the Variables made, in the order planned."""
+    from georiva.core.models import Variable
+
+    if not variables:
+        raise SetupRefused(_("Choose at least one to add."))
+    wanted = _slugs(variables)
+    try:
+        with transaction.atomic():
+            collection = feed.ensure_collection()
+            existing = Variable.objects.filter(collection=collection)
+            taken = set(existing.values_list("slug", flat=True))
+            slugs = []
+            for slug in wanted:
+                slugs.append(_free_slug(slug, taken))
+                taken.add(slugs[-1])
+            last = existing.aggregate(last=models.Max("sort_order"))["last"]
+            made = _create_variables(
+                feed,
+                collection,
+                variables,
+                slugs,
+                take_existing=False,
+                first_position=0 if last is None else last + 1,
+            )
+            feed.pinned_buckets = {**feed.pinned_buckets, **(pinned_buckets or {})}
+            feed.asset_hosts = sorted({*feed.asset_hosts, *(asset_hosts or [])})
+            feed.pinned_chunk_locations = {**feed.pinned_chunk_locations, **(pinned_chunk_locations or {})}
+            changed = ["pinned_buckets", "asset_hosts", "pinned_chunk_locations"]
+            if surveyed_assets is not None:
+                feed.surveyed_assets = list(surveyed_assets)
+                changed.append("surveyed_assets")
+            feed.save(update_fields=changed)
+    except IntegrityError as clash:
+        raise SetupRefused(_("This could not be saved: %(why)s") % {"why": clash}) from clash
+    except ValidationError as refused:
+        raise SetupRefused(" ".join(refused.messages)) from refused
+    return made
+
+
+def _slugs(variables: list[PlannedVariable]) -> list[str]:
+    """The short name each planned Variable asks for; refused when one is empty or two are alike."""
+    slugs = [slugify(variable.slug or variable.asset_key)[:100] for variable in variables]
+    if "" in slugs or len(set(slugs)) < len(slugs):
+        raise SetupRefused(_("Two of the chosen images would get the same short name. Choose one of them."))
+    return slugs
+
+
+def _free_slug(slug: str, taken: set[str]) -> str:
+    """`slug`, or — when it is taken — it with the first number free after it."""
+    if slug not in taken:
+        return slug
+    for number in itertools.count(2):
+        suffix = f"-{number}"
+        candidate = f"{slug[: 100 - len(suffix)]}{suffix}"
+        if candidate not in taken:
+            return candidate
+    raise AssertionError("unreachable")
+
+
+def _create_variables(
+    feed, collection, variables: list[PlannedVariable], slugs: list[str], *, take_existing: bool, first_position=0
+) -> list:
+    """A Variable of `collection` per planned one, under its slug, and its row
+    of the feed's Variable mapping; a vector over two arrays has none (ADR
+    0048). Each takes its place in the order planned (#763). With
+    `take_existing`, a Variable already under the slug is taken as it stands."""
+    from georiva.core.models import Variable
+
+    from .models import VariableMapping
+
+    made = []
+    for position, (slug, planned) in enumerate(zip(slugs, variables, strict=True), start=first_position):
+        fields = {
+            "name": planned.name[:255] or planned.asset_key or slug,
+            "unit_id": planned.unit_id,
+            "source_unit_id": planned.source_unit_id or planned.unit_id,
+            "water": planned.water,
+            "value_min": planned.value_min,
+            "value_max": planned.value_max,
+            "description": planned.description,
+            "sort_order": position,
+            "time_statistic": planned.time_statistic,
+            "statistic_window": planned.statistic_window,
+            **_vector_fields(planned),
+        }
+        if take_existing:
+            variable, _created = Variable.objects.get_or_create(collection=collection, slug=slug, defaults=fields)
+        else:
+            variable = Variable.objects.create(collection=collection, slug=slug, **fields)
+        if planned.components is None:
+            VariableMapping.objects.create(
+                feed=feed,
+                asset_key=planned.asset_key,
+                selection=dict(planned.selection),
+                variable=variable,
+                fixed_field=planned.fixed_field,
+            )
+        made.append(variable)
+    return made
 
 
 def _vector_fields(planned: PlannedVariable) -> dict:

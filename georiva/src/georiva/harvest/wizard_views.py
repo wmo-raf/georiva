@@ -354,8 +354,6 @@ def _collect(request, session: dict):
 
 
 def harvest_wizard_step4(request):
-    from georiva.core.models import Unit
-
     require_active_org(request)
     session = _session(request)
     survey = session.get("survey")
@@ -364,15 +362,10 @@ def harvest_wizard_step4(request):
     if survey["store"]:
         return _step4_store(request, session)
 
-    proposed = [location for location in survey["locations"] if location["proposed"]]
     posted = request.POST if request.method == "POST" else None
 
     if posted is not None:
-        chosen, errors = _chosen_images(survey, posted)
-        confirmed = [location for index, location in enumerate(proposed) if posted.get(f"allow_{index}")]
-        if not chosen and not errors:
-            errors.append(_("Choose at least one kind of image to show."))
-        errors += _unconfirmed(chosen, survey, confirmed)
+        chosen, confirmed, errors = settle_images(survey, posted, _("Choose at least one kind of image to show."))
         if errors:
             for error in errors:
                 messages.error(request, error)
@@ -386,21 +379,42 @@ def harvest_wizard_step4(request):
         "georivaharvest/wizard_step4_images.html",
         {
             "session": session,
-            "rows": _image_rows(survey, session.get("chosen"), posted),
-            "locations": [
-                {
-                    **location,
-                    "index": index,
-                    "allowed": bool(posted.get(f"allow_{index}"))
-                    if posted is not None
-                    else location in session.get("confirmed", []),
-                }
-                for index, location in enumerate(proposed)
-            ],
-            "units": Unit.objects.order_by("name"),
+            **image_step_context(survey, posted, session.get("chosen"), session.get("confirmed", [])),
             **_chrome(4),
         },
     )
+
+
+def settle_images(survey: dict, posted, none_chosen: str) -> tuple[list[dict], list[dict], list[str]]:
+    """`(the images chosen, the places confirmed, what is wrong)` of a posted
+    images step: the wizard's step 4, or images added to a feed after setup."""
+    proposed = [location for location in survey["locations"] if location["proposed"]]
+    chosen, errors = _chosen_images(survey, posted)
+    confirmed = [location for index, location in enumerate(proposed) if posted.get(f"allow_{index}")]
+    if not chosen and not errors:
+        errors.append(none_chosen)
+    errors += _unconfirmed(chosen, survey, confirmed)
+    return chosen, confirmed, errors
+
+
+def image_step_context(survey: dict, posted, chosen=None, confirmed=()) -> dict:
+    """What the images picker (`includes/pick_images.html`) shows: a card per
+    image, and each place to confirm, as posted or as chosen earlier."""
+    from georiva.core.models import Unit
+
+    proposed = [location for location in survey["locations"] if location["proposed"]]
+    return {
+        "rows": _image_rows(survey, chosen, posted),
+        "locations": [
+            {
+                **location,
+                "index": index,
+                "allowed": bool(posted.get(f"allow_{index}")) if posted is not None else location in confirmed,
+            }
+            for index, location in enumerate(proposed)
+        ],
+        "units": Unit.objects.order_by("name"),
+    }
 
 
 def _place(asset: dict) -> tuple[str, str]:
@@ -617,7 +631,12 @@ def _chosen_images(survey: dict, posted) -> tuple[list[dict], list[str]]:
 def _unconfirmed(chosen: list[dict], survey: dict, confirmed: list[dict]) -> list[str]:
     """An error for each place a chosen image's file lives that nobody agreed to read from."""
     agreed = {(location["host"], location["bucket"]) for location in confirmed}
-    agreed |= {(location["host"], location["bucket"]) for location in survey["locations"] if location["own"]}
+    # The catalog's own place, and — for a feed that exists — a place it reads from already.
+    agreed |= {
+        (location["host"], location["bucket"])
+        for location in survey["locations"]
+        if location["own"] or location.get("pinned")
+    }
     missing = sorted({image["host"] for image in chosen if (image["host"], image["bucket"]) not in agreed})
     return [
         _("“%(host)s” holds files of the images you chose. Allow GeoRiva to read from it, or leave those images out.")
@@ -784,55 +803,14 @@ def _chunk_places(store: dict) -> list[dict]:
 
 
 def _step4_store(request, session):
-    from georiva.core.models import Unit
-
-    survey = session["survey"]
-    store = survey["store"]
-    own = survey["locations"][0]
-    places = _chunk_places(store)
-    offered = _offered(store)
     posted = request.POST if request.method == "POST" else None
 
     if posted is not None:
-        ticked, errors = _ticked_fields(offered, posted)
-        allowed = [place for place in places if place["usable"] and posted.get(f"allow_{place['index']}")]
-        unseen = False
-        if not ticked and not errors:
-            errors.append(_("Choose at least one kind of map to show."))
-        if own["proposed"] and not posted.get("allow_store"):
-            errors.append(
-                _("“%(host)s” is where this collection is kept. Allow this feed to read from it, or nothing is shown.")
-                % {"host": own["host"]}
-            )
-        if not errors:
-            errors = _read_samples(session, ticked, allowed, places)
-            # What was read is kept whatever comes next: the next try reads only what it lacks.
-            _save(request, session)
-        if not errors:
-            chosen, errors, unseen = _chosen_fields(ticked, posted, session["samples"])
-            vectors = _chosen_vectors(_vector_pairs(ticked), posted)
-            errors = _mismatched_vectors(vectors, chosen) if not errors else errors
-        if errors:
-            for error in errors:
-                messages.error(request, error)
-        elif unseen:
-            messages.info(
-                request,
-                _(
-                    "GeoRiva read one map of each kind you chose, from the provider's newest complete data, and "
-                    "worked out the values below from it. Check them, then continue."
-                ),
-            )
-        else:
-            session.update(
-                {
-                    "chosen": chosen,
-                    "vectors": vectors,
-                    "confirmed": [own] if own["proposed"] else [],
-                    "chunk_places": {place["declared"]: place["region"] for place in allowed},
-                    "declined_places": [place for place in places if place not in allowed],
-                }
-            )
+        choice = settle_store_fields(
+            request, session, lambda: _save(request, session), _("Choose at least one kind of map to show.")
+        )
+        if choice is not None:
+            session.update(choice)
             _save(request, session)
             return redirect("harvest_wizard_step5")
 
@@ -841,25 +819,105 @@ def _step4_store(request, session):
         "georivaharvest/wizard_step4_fields.html",
         {
             "session": session,
-            **_store_fields(session, offered, posted),
-            "unoffered": [array for array in store["arrays"] if not array["offered"]],
-            "own": {
-                **own,
-                "allowed": bool(posted.get("allow_store")) if posted is not None else bool(session.get("confirmed")),
-            },
-            "places": [
-                {
-                    **place,
-                    "allowed": bool(posted.get(f"allow_{place['index']}"))
-                    if posted is not None
-                    else place["declared"] in session.get("chunk_places", {}),
-                }
-                for place in places
-            ],
-            "units": Unit.objects.order_by("name"),
+            **store_step_context(session, posted),
+            "read_url": reverse("harvest_wizard_step4_read"),
             **_chrome(4, store=True),
         },
     )
+
+
+def _allowed_places(places: list[dict], posted, pinned) -> list[dict]:
+    """The places a store's data may be read from: those the feed reads from already, and those allowed now."""
+    return [
+        place
+        for place in places
+        if place["usable"] and (place["declared"] in pinned or posted.get(f"allow_{place['index']}"))
+    ]
+
+
+def settle_store_fields(request, session: dict, keep, none_chosen: str, pinned=()) -> dict | None:
+    """Act on a posted fields step of a store: the wizard's step 4, or fields
+    added to a feed after setup, whose store places already `pinned` are
+    allowed without asking. Reads one map of each field ticked that has none
+    yet, and calls `keep()` so that what was read is kept, whatever comes next.
+
+    Returns what was chosen — `chosen`, `vectors`, `confirmed` (the store's own
+    place, when it was asked about), `chunk_places` and `declined_places` — or
+    `None` with a message for the operator: what is wrong, or that the values
+    of a field ticked for the first time are now shown to be checked."""
+    survey = session["survey"]
+    own, posted = survey["locations"][0], request.POST
+    places = _chunk_places(survey["store"])
+    ticked, errors = _ticked_fields(_offered(survey["store"]), posted)
+    allowed = _allowed_places(places, posted, pinned)
+    unseen = False
+    if not ticked and not errors:
+        errors.append(none_chosen)
+    if own["proposed"] and not posted.get("allow_store"):
+        errors.append(
+            _("“%(host)s” is where this collection is kept. Allow this feed to read from it, or nothing is shown.")
+            % {"host": own["host"]}
+        )
+    if not errors:
+        errors = _read_samples(session, ticked, allowed, places)
+        # What was read is kept whatever comes next: the next try reads only what it lacks.
+        keep()
+    if not errors:
+        chosen, errors, unseen = _chosen_fields(ticked, posted, session["samples"])
+        vectors = _chosen_vectors(_vector_pairs(ticked), posted)
+        errors = _mismatched_vectors(vectors, chosen) if not errors else errors
+    if errors:
+        for error in errors:
+            messages.error(request, error)
+        return None
+    if unseen:
+        messages.info(
+            request,
+            _(
+                "GeoRiva read one map of each kind you chose, from the provider's newest complete data, and "
+                "worked out the values below from it. Check them, then continue."
+            ),
+        )
+        return None
+    return {
+        "chosen": chosen,
+        "vectors": vectors,
+        "confirmed": [own] if own["proposed"] else [],
+        "chunk_places": {place["declared"]: place["region"] for place in allowed},
+        "declined_places": [place for place in places if place not in allowed],
+    }
+
+
+def store_step_context(session: dict, posted, pinned=()) -> dict:
+    """What the fields picker (`includes/pick_fields.html`) shows: the store's
+    own place and each place its data lives, the fields on offer and how each
+    ticked one appears. A place in `pinned` is one the feed reads from already."""
+    from georiva.core.models import Unit
+
+    store = session["survey"]["store"]
+    own = session["survey"]["locations"][0]
+    return {
+        **_store_fields(session, _offered(store), posted),
+        "unoffered": [array for array in store["arrays"] if not array["offered"]],
+        "own": {
+            **own,
+            "allowed": bool(posted.get("allow_store")) if posted is not None else bool(session.get("confirmed")),
+        },
+        "places": [
+            {
+                **place,
+                "pinned": place["declared"] in pinned,
+                "allowed": place["declared"] in pinned
+                or (
+                    bool(posted.get(f"allow_{place['index']}"))
+                    if posted is not None
+                    else place["declared"] in session.get("chunk_places", {})
+                ),
+            }
+            for place in _chunk_places(store)
+        ],
+        "units": Unit.objects.order_by("name"),
+    }
 
 
 def _store_fields(session: dict, offered: list[dict], posted) -> dict:
@@ -883,13 +941,22 @@ def harvest_wizard_step4_read(request):
     read is kept in the session, as Continue would keep it: it reads the same
     way, through `_read_samples`, and is the path without a script.
     """
-    from georiva.core.models import Unit
-
     require_active_org(request)
     session = _session(request)
     survey = session.get("survey")
     if not survey or not survey["harvestable"] or not survey["store"]:
         return JsonResponse({"error": _("This wizard has no data store to read from.")}, status=409)
+    return read_fields_answer(request, session, lambda: _save(request, session))
+
+
+def read_fields_answer(request, session: dict, keep, pinned=()) -> JsonResponse:
+    """The answer to a read of the fields ticked on a fields step: the
+    wizard's, or one adding fields to a feed after setup, whose store places
+    already `pinned` are allowed without asking. Calls `keep()` once what was
+    read is in `session["samples"]`."""
+    from georiva.core.models import Unit
+
+    survey = session["survey"]
     store, own = survey["store"], survey["locations"][0]
     places, offered, posted = _chunk_places(store), _offered(store), request.POST
     ticked, _errors = _ticked_fields(offered, posted)
@@ -900,9 +967,8 @@ def harvest_wizard_step4_read(request):
         for field in ticked:
             problems[field["field"]] = _("Allow reading from “%(host)s” above first.") % {"host": own["host"]}
     else:
-        allowed = [place for place in places if place["usable"] and posted.get(f"allow_{place['index']}")]
-        _read_samples(session, ticked, allowed, places, problems)
-        _save(request, session)
+        _read_samples(session, ticked, _allowed_places(places, posted, pinned), places, problems)
+        keep()
 
     shown = _store_fields(session, offered, posted)
     units = Unit.objects.order_by("name")
@@ -1439,46 +1505,81 @@ def _plan(form: dict, session: dict) -> tuple[FeedPlan | None, list[str]]:
     if errors:
         return None, errors
 
-    confirmed = session.get("confirmed", [])
     if store:
         return _store_plan(form, session, interval, catalog_id, start, end, days), []
-    used = {(image["host"], image["bucket"]) for image in session["chosen"]}
+    pinned_buckets, asset_hosts = image_pins(session["chosen"], session.get("confirmed", []))
     return (
         FeedPlan(
             name=form["feed_name"],
             upstream_url=session["upstream_url"],
             upstream_collection_id=session["collection_id"],
-            variables=[
-                PlannedVariable(
-                    asset_key=image["key"],
-                    name=image["name"],
-                    unit_id=image["unit_id"],
-                    source_unit_id=image["source_unit_id"],
-                    water=image["water"],
-                    value_min=image["value_min"],
-                    value_max=image["value_max"],
-                )
-                for image in session["chosen"]
-            ],
+            variables=planned_images(session["chosen"]),
             interval_minutes=interval,
             window_start=start,
             window_end=end,
             catalog_id=catalog_id,
             new_catalog_name=form["new_catalog_name"],
             new_catalog_slug=form["new_catalog_slug"],
-            # Only the confirmed places the chosen images are actually in.
-            pinned_buckets={
-                location["bucket"]: location["host"]
-                for location in confirmed
-                if location["bucket"] and (location["host"], location["bucket"]) in used
-            },
-            asset_hosts=sorted(
-                location["host"] for location in confirmed if not location["bucket"] and (location["host"], "") in used
-            ),
+            pinned_buckets=pinned_buckets,
+            asset_hosts=asset_hosts,
             surveyed_assets=_seen(session["survey"]["assets"]),
         ),
         [],
     )
+
+
+def planned_images(chosen: list[dict]) -> list[PlannedVariable]:
+    """A Variable for each image chosen, mapped from its asset key."""
+    return [
+        PlannedVariable(
+            asset_key=image["key"],
+            name=image["name"],
+            unit_id=image["unit_id"],
+            source_unit_id=image["source_unit_id"],
+            water=image["water"],
+            value_min=image["value_min"],
+            value_max=image["value_max"],
+        )
+        for image in chosen
+    ]
+
+
+def image_pins(chosen: list[dict], confirmed: list[dict]) -> tuple[dict[str, str], list[str]]:
+    """`(pinned buckets, asset hosts)`: only the confirmed places the chosen images are actually in."""
+    used = {(image["host"], image["bucket"]) for image in chosen}
+    buckets = {
+        location["bucket"]: location["host"]
+        for location in confirmed
+        if location["bucket"] and (location["host"], location["bucket"]) in used
+    }
+    hosts = sorted(
+        location["host"] for location in confirmed if not location["bucket"] and (location["host"], "") in used
+    )
+    return buckets, hosts
+
+
+def planned_fields(session: dict) -> list[PlannedVariable]:
+    """A Variable for each field of a store chosen, mapped from its array's
+    path at its Selection (#830), then one for each wind chosen over two of them."""
+    return [
+        PlannedVariable(
+            # By its array's path, at its Selection (#830); a field chosen before either was kept is its path.
+            asset_key=field.get("path", field["key"]),
+            selection=field.get("selection") or {},
+            slug=_selection_slug(field.get("path", field["key"]), field.get("selection") or {}),
+            name=field["name"],
+            unit_id=field["unit_id"],
+            source_unit_id=field["source_unit_id"],
+            water=field["water"],
+            value_min=field["value_min"],
+            value_max=field["value_max"],
+            description=field["description"],
+            fixed_field=field.get("fixed", False),
+            time_statistic=field.get("time_statistic", INSTANT.statistic),
+            statistic_window=field.get("statistic_window", INSTANT.window),
+        )
+        for field in session["chosen"]
+    ] + _planned_vectors(session)
 
 
 def _store_plan(form: dict, session: dict, interval, catalog_id, start, end, days) -> FeedPlan:
@@ -1490,39 +1591,26 @@ def _store_plan(form: dict, session: dict, interval, catalog_id, start, end, day
         name=form["feed_name"],
         upstream_url=session["upstream_url"],
         upstream_collection_id=session["collection_id"],
-        variables=[
-            PlannedVariable(
-                # By its array's path, at its Selection (#830); a field chosen before either was kept is its path.
-                asset_key=field.get("path", field["key"]),
-                selection=field.get("selection") or {},
-                slug=_selection_slug(field.get("path", field["key"]), field.get("selection") or {}),
-                name=field["name"],
-                unit_id=field["unit_id"],
-                source_unit_id=field["source_unit_id"],
-                water=field["water"],
-                value_min=field["value_min"],
-                value_max=field["value_max"],
-                description=field["description"],
-                fixed_field=field.get("fixed", False),
-                time_statistic=field.get("time_statistic", INSTANT.statistic),
-                statistic_window=field.get("statistic_window", INSTANT.window),
-            )
-            for field in session["chosen"]
-        ]
-        + _planned_vectors(session),
+        variables=planned_fields(session),
         interval_minutes=interval,
         window_start=start,
         window_end=end,
         catalog_id=catalog_id,
         new_catalog_name=form["new_catalog_name"],
         new_catalog_slug=form["new_catalog_slug"],
-        pinned_buckets={location["bucket"]: location["host"] for location in confirmed if location["bucket"]},
-        asset_hosts=sorted(location["host"] for location in confirmed if not location["bucket"]),
+        pinned_buckets=store_pins(confirmed)[0],
+        asset_hosts=store_pins(confirmed)[1],
         surveyed_assets=_seen_arrays(store["arrays"]),
         store_href=store["href"],
         rolling_window_days=days,
         pinned_chunk_locations=dict(session.get("chunk_places", {})),
     )
+
+
+def store_pins(confirmed: list[dict]) -> tuple[dict[str, str], list[str]]:
+    """`(pinned buckets, asset hosts)` the store's own place pins, once confirmed."""
+    buckets = {location["bucket"]: location["host"] for location in confirmed if location["bucket"]}
+    return buckets, sorted(location["host"] for location in confirmed if not location["bucket"])
 
 
 def _selection_slug(path: str, selection: dict) -> str:
