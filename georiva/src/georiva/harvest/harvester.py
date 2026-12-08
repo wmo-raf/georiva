@@ -80,6 +80,14 @@ UPSTREAM_UPDATED = "upstream_updated"
 #: Rows removed per statement when a window loses many at once.
 REMOVAL_BATCH = 500
 
+#: A harvest's stages, in order, as its run shows them (ADR 0031 §10).
+CHECKING = "Checking upstream"
+LISTING = "Listing window"
+INDEXING = "Indexing items"
+REMOVING = "Removing gone"
+#: A store harvest's last stage: which of its runs the store holds whole.
+RECORDING = "Recording runs"
+
 
 @dataclass
 class HarvestResult(RunResult):
@@ -151,6 +159,9 @@ def harvest(
 
 
 def _index_window(feed, collection, upstream, result: HarvestResult, *, recheck: bool = False) -> None:
+    progress = result.progress
+    progress.expect(CHECKING, LISTING, INDEXING, REMOVING, *([RECORDING] if feed.is_store else []))
+    progress.phase(CHECKING)
     if feed.upstream_refusal:
         # A re-check found the Upstream no longer usable; its rows stand until one finds it usable again.
         raise RunStopped(f"upstream refused — {feed.upstream_refusal} Re-check the upstream once that is resolved.")
@@ -181,6 +192,7 @@ def _index_window(feed, collection, upstream, result: HarvestResult, *, recheck:
     # — unless a row still names a store address the feed has since left.
     whole_window = recheck or not reach.is_store or _points_elsewhere(feed, collection, reach)
     settled = set() if whole_window else runs.settled_runs(collection, mapped, reach.runs_q())
+    progress.phase(LISTING)
     described, undescribed = _description(feed, upstream)
     try:
         if feed.is_store and described is None and undescribed:
@@ -232,6 +244,11 @@ def _index_window(feed, collection, upstream, result: HarvestResult, *, recheck:
     # The places in the Jurisdiction this run has already compared with the Upstream.
     judged = set()
 
+    def counted():
+        progress.count("indexed", result.indexed)
+        progress.count("updated", result.updated)
+        progress.count("rejected", result.rejected)
+
     def refused(key, asset, item) -> bool:
         refusal = allowlist.refusal(asset.href)
         if refusal:
@@ -239,7 +256,11 @@ def _index_window(feed, collection, upstream, result: HarvestResult, *, recheck:
             logger.warning("Harvest %s: rejected asset %r of item %s — %s", feed.name, key, item.id, refusal)
         return bool(refusal)
 
+    progress.phase(INDEXING, total=len(items))
+    counted()
     for item in items:
+        progress.advance()
+        counted()
         at = (item.reference_time, item.datetime)
         upstream_times.add(at)
         admitted = []
@@ -286,10 +307,14 @@ def _index_window(feed, collection, upstream, result: HarvestResult, *, recheck:
 
     _extend_collection(collection, created_items)
 
+    counted()
+
     # Last, and only here: the window was listed whole and indexed (ADR 0042 §6).
+    progress.phase(REMOVING)
     result.removed += jurisdiction.remove_gone(upstream_times, upstream_places, mapped, settled)
 
     if reach.is_store:
+        progress.phase(RECORDING)
         fixed = feed.fixed_fields()
         for _steps, by_array in expected.values():
             by_array.update(_fixed_steps(by_array, fixed))

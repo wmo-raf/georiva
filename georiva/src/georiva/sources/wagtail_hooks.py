@@ -14,6 +14,7 @@ from .views import (
     data_feed_edit,
     data_feed_fetch_run_detail,
     data_feed_fetch_run_history,
+    data_feed_fetch_run_progress,
     data_feed_fetch_run_recover,
     data_feed_fetch_runs,
     data_feed_ingestions,
@@ -81,6 +82,11 @@ def urlconf_georivasources():
             "data-feeds/<int:feed_pk>/fetch-runs/<int:run_pk>/",
             data_feed_fetch_run_detail,
             name="data_feed_fetch_run_detail",
+        ),
+        path(
+            "data-feeds/<int:feed_pk>/fetch-runs/<int:run_pk>/progress/",
+            data_feed_fetch_run_progress,
+            name="data_feed_fetch_run_progress",
         ),
         path(
             "data-feeds/<int:feed_pk>/fetch-runs/<int:run_pk>/recover/",

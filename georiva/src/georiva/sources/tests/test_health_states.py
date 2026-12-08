@@ -9,7 +9,7 @@ from django.utils import timezone
 from georiva.core.models import Catalog
 from georiva.organisations.testing import make_organisation
 from georiva.sources.health import Health
-from georiva.sources.models import DataFeed
+from georiva.sources.models import DataFeed, FetchRun
 
 
 def _make_feed(name="Test Feed", **kwargs):
@@ -82,17 +82,56 @@ class HealthAnnotationTests(TestCase):
         feed = DataFeed.objects.with_health().get()
         self.assertEqual(feed.health_rank, Health.NEW.rank)
 
-    def test_queued_and_running_collapse_to_one_state(self):
-        _make_feed(name="Queued Feed", last_run_status="queued", last_run_at=_ago(minutes=1))
-        _make_feed(name="Running Feed", last_run_status="running", last_run_at=_ago(minutes=1))
-        ranks = set(DataFeed.objects.with_health().values_list("health_rank", flat=True))
-        self.assertEqual(ranks, {Health.RUNNING.rank})
+    # ── Running: a run in progress whose worker is still beating (ADR 0031 §10) ──
+
+    def _running_run(self, feed, *, beat_minutes_ago=0):
+        return FetchRun.objects.create(
+            data_feed=feed, status=FetchRun.Status.RUNNING, heartbeat_at=_ago(minutes=beat_minutes_ago)
+        )
+
+    def test_a_feed_with_a_beating_run_is_running(self):
+        feed = _make_feed(last_run_status="success", last_run_at=_ago(minutes=10), interval_minutes=360)
+        self._running_run(feed)
+
+        self.assertEqual(DataFeed.objects.with_health().get().health_rank, Health.RUNNING.rank)
 
     def test_running_outranks_overdue(self):
         """An overdue feed that has been picked up reports recovery, not waiting."""
-        _make_feed(last_run_status="running", last_run_at=_ago(days=5), interval_minutes=360)
-        feed = DataFeed.objects.with_health().get()
-        self.assertEqual(feed.health_rank, Health.RUNNING.rank)
+        feed = _make_feed(last_run_status="success", last_run_at=_ago(days=5), interval_minutes=360)
+        self._running_run(feed)
+
+        self.assertEqual(DataFeed.objects.with_health().get().health_rank, Health.RUNNING.rank)
+
+    def test_running_outranks_the_failure_it_may_mend(self):
+        feed = _make_feed(last_run_status="failed", last_run_at=_ago(minutes=10))
+        self._running_run(feed)
+
+        self.assertEqual(DataFeed.objects.with_health().get().health_rank, Health.RUNNING.rank)
+
+    def test_a_feed_running_its_first_run_is_running_not_never_run(self):
+        feed = _make_feed(last_run_at=None, last_run_status="")
+        self._running_run(feed)
+
+        self.assertEqual(DataFeed.objects.with_health().get().health_rank, Health.RUNNING.rank)
+
+    def test_a_run_whose_heartbeat_went_quiet_is_not_running(self):
+        """Its worker is gone: the feed reads as it would without it — here, Overdue."""
+        feed = _make_feed(last_run_status="success", last_run_at=_ago(days=5), interval_minutes=360)
+        self._running_run(feed, beat_minutes_ago=10)
+
+        self.assertEqual(DataFeed.objects.with_health().get().health_rank, Health.STALE.rank)
+
+    def test_a_running_run_from_before_the_heartbeat_is_not_running(self):
+        feed = _make_feed(last_run_status="success", last_run_at=_ago(minutes=10), interval_minutes=360)
+        FetchRun.objects.create(data_feed=feed, status=FetchRun.Status.RUNNING)
+
+        self.assertEqual(DataFeed.objects.with_health().get().health_rank, Health.OK.rank)
+
+    def test_an_inactive_feed_running_an_operators_run_stays_inactive(self):
+        feed = _make_feed(is_active=False, last_run_status="success", last_run_at=_ago(minutes=10))
+        self._running_run(feed)
+
+        self.assertEqual(DataFeed.objects.with_health().get().health_rank, Health.INACTIVE.rank)
 
     def test_empty_result_is_ok_when_fresh(self):
         """'empty' is a real status choice -- a run that found no data still ran."""

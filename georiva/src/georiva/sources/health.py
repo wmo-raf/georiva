@@ -58,6 +58,30 @@ def _has_run(**conditions):
     return condition
 
 
+def _running_run():
+    """True while a run of the feed is running and its worker still beats (ADR 0031 §10).
+
+    A running run whose heartbeat has gone quiet has lost its worker, and one
+    from before the heartbeat says nothing either way: neither is Running."""
+
+    def condition():
+        from georiva.sources.models import FetchRun
+        from georiva.sources.run_heartbeat import dead_after_seconds
+
+        beating_since = Now() - Value(timedelta(seconds=dead_after_seconds()), output_field=DurationField())
+        return Q(
+            Exists(
+                FetchRun.objects.filter(
+                    data_feed=OuterRef("pk"),
+                    status=FetchRun.Status.RUNNING,
+                    heartbeat_at__gte=beating_since,
+                )
+            )
+        )
+
+    return condition
+
+
 def _seconds_since_last_run():
     return Extract(
         ExpressionWrapper(Now() - F("last_run_at"), output_field=DurationField()),
@@ -99,6 +123,9 @@ class Health(Enum):
     """
 
     INACTIVE = _State(90, _("Inactive"), "grey", "no-view", Q(is_active=False))
+    # A run under way is what anyone looking wants to know first: whatever the
+    # last one came to, this one may mend it, and a first run is not "never run".
+    RUNNING = _State(50, _("Running"), "info", "spinner", _running_run())
     # Ahead of FAILED: a failed run that is about to be retried is being dealt with.
     RETRYING = _State(
         45,
@@ -118,9 +145,6 @@ class Health(Enum):
     )
     PARTIAL = _State(20, _("Partial"), "warning", "warning", Q(last_run_status="partial"))
     NEW = _State(80, _("Never run"), "grey", "time", Q(last_run_at__isnull=True))
-    # RUNNING precedes STALE: a feed that is already overdue when a run starts
-    # should report that recovery is under way, not that it is still waiting.
-    RUNNING = _State(50, _("Running"), "info", "spinner", Q(last_run_status__in=("queued", "running")))
     STALE = _State(
         30,
         _("Overdue"),
