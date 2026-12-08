@@ -1,0 +1,21 @@
+{% extends "core/feeds/settings/base.html" %}
+{% load i18n %}
+{% comment %}
+    What the wizard fixed about a feed's Catalog: shown, with why it cannot change (ADR 0061 §5).
+{% endcomment %}
+
+{% block settings_body %}
+    {% include "core/settings/_tab_strip.html" %}
+    <dl class="gr-settings-fixed">
+        <dt>{% trans "Address name" %}</dt>
+        <dd>
+            <code>{{ catalog.slug }}</code>
+            <span class="gr-settings-fixed__why">{% trans "Fixed when the feed was created: every file and address of this catalog is named by it." %}</span>
+        </dd>
+        <dt>{% trans "File format" %}</dt>
+        <dd>
+            {{ format_label }}
+            <span class="gr-settings-fixed__why">{% trans "Fixed when the feed was created: it is how this catalog's files are read. Data in another format is another feed." %}</span>
+        </dd>
+    </dl>
+{% endblock %}

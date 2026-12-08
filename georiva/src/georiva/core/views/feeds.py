@@ -39,6 +39,7 @@ from georiva.sources.views import _humanize_minutes
 
 from .catalog_tree import index_url
 from .feed_history import attach_history
+from .feed_settings import settings_url
 
 PULL = "pull"
 PUSH = "push"
@@ -164,7 +165,7 @@ def _pull_rows(request, now, pk=None):
                 health=health,
                 detail_url=reverse("data_feed_detail", kwargs={"pk": feed.pk}),
                 # Its Settings tab (ADR 0060).
-                edit_url=reverse("data_feed_edit", kwargs={"pk": feed.pk}),
+                edit_url=settings_url(feed),
                 delete_url=feed.delete_url,
                 cadence_label=_("every %(interval)s") % {"interval": _humanize_minutes(feed.interval_minutes)},
                 last_activity_at=feed.last_run_at,
@@ -208,7 +209,7 @@ def _push_rows(request, now, pk=None):
                 feed=feed,
                 health=push_health(feed, now),
                 detail_url=reverse("push_feed_page", args=[feed.pk]),
-                edit_url=reverse("push_feed_edit", args=[feed.pk]),
+                edit_url=settings_url(feed),
                 delete_url=reverse("push_feed_delete", args=[feed.pk]),
                 cadence_label=(
                     _("expected every %(interval)s")

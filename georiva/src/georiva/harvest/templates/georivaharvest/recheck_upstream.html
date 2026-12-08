@@ -1,4 +1,4 @@
-{% extends "core/feeds/page/base.html" %}
+{% extends "core/feeds/settings/base.html" %}
 {% load i18n wagtailadmin_tags %}
 {% comment %}
     A feed's Upstream surveyed again: any place its files have moved to is put
@@ -52,7 +52,7 @@
     </style>
 {% endblock %}
 
-{% block tab_content %}
+{% block settings_body %}
     <form method="post" action="">
         {% csrf_token %}
         {# Saving acts on the survey this page showed, kept under this token (#695). #}

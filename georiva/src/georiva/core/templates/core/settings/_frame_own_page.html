@@ -1,0 +1,18 @@
+{% extends "wagtailadmin/generic/base.html" %}
+{% load i18n %}
+{% comment %}
+    A Settings tab on its object's own settings page (ADR 0059). When a feed set the object
+    up, one line says so and leads to the same tab under the feed (ADR 0061 §3).
+{% endcomment %}
+
+{% block titletag %}{{ header_title }}{% endblock %}
+
+{% block main_content %}
+    {% if set_up_by %}
+        <p class="gr-settings-tab__set-up-by">
+            {% blocktrans trimmed with name=set_up_by.name %}Set up by the feed “{{ name }}”.{% endblocktrans %}
+            <a href="{{ set_up_by.url }}">{% trans "Open its settings" %}</a>
+        </p>
+    {% endif %}
+    {% block settings_body %}{% endblock %}
+{% endblock %}

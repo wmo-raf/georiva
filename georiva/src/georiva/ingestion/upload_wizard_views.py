@@ -1026,7 +1026,8 @@ def upload_wizard_provision(request):
         request,
         _("Push feed '%s' created with %d variable(s).") % (feed.name, feed.variables().count()),
     )
-    return redirect("feed_list")
+    # On the new feed's page, as every wizard ends (ADR 0061 §6).
+    return redirect("push_feed_page", pk=feed.pk)
 
 
 def _declared_fields(scanned: dict | None) -> dict:

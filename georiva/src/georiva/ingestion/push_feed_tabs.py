@@ -118,16 +118,15 @@ def push_feed_page(request, pk):
 
 
 def push_feed_collections(request, pk):
-    """The Collections tab (ADR 0060 §3): the card every feed's collections share, each
-    with the variables a file is read for."""
-
-    from georiva.core.views.collection_settings import collection_settings
-    from georiva.core.views.feed_page import COLLECTIONS
-    from georiva.ingestion.derived_variables import primary_source_name, read_derived
+    """A push feed's Collections step (ADR 0061 §2): the card every feed's collections share,
+    each with the variables a file is read for and opening its own settings under the feed;
+    and the variables it adds, worked out from two others."""
+    from georiva.core.models import Unit
+    from georiva.core.views.feed_settings import COLLECTIONS, collection_url, settings_context
+    from georiva.ingestion.derived_variables import degree_unit, primary_source_name, read_derived
+    from georiva.ingestion.push_feed_views import _source_options
 
     feed = get_feed(request, pk)
-    may_change = collection_settings.may_change(request.user)
-    here = reverse("push_feed_collections", args=[feed.pk])
     cards = []
     for collection in feed.collections().order_by("name"):
         variables = list(collection.variables.order_by("name"))
@@ -135,9 +134,10 @@ def push_feed_collections(request, pk):
         if not variables:
             # Otherwise the Variables list's own summary says how many.
             meta.append(_("No variables"))
-        actions = [{"label": _("Items"), "url": reverse("collection_items_list", args=[collection.pk]), "go": True}]
-        if may_change:
-            actions.append({"label": _("Settings"), "url": collection_settings.settings_url(collection, next_url=here)})
+        actions = [
+            {"label": _("Items"), "url": reverse("collection_items_list", args=[collection.pk]), "go": True},
+            {"label": _("Settings"), "url": collection_url(feed, collection)},
+        ]
 
         def sources(variable):
             derived = read_derived(variable)
@@ -156,7 +156,15 @@ def push_feed_collections(request, pk):
     return render(
         request,
         "georivaingestion/push_feed_collections.html",
-        {**tab_context(request, feed, COLLECTIONS), "collection_cards": cards},
+        {
+            **settings_context(request, feed, COLLECTIONS),
+            "collection_cards": cards,
+            "add_sample_url": reverse("push_feed_add_sample", args=[feed.pk]),
+            "source_options": _source_options(feed),
+            "collection_options": [{"id": c.pk, "name": c.name} for c in feed.catalog.collections.order_by("name")],
+            "degree_unit_id": degree_unit().pk,
+            "units": list(Unit.objects.order_by("name").values("id", "name", "symbol")),
+        },
     )
 
 

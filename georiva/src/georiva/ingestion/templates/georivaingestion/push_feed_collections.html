@@ -1,8 +1,96 @@
-{% extends "core/feeds/page/base.html" %}
+{% extends "core/feeds/settings/base.html" %}
+{% load i18n wagtailadmin_tags static %}
 {% comment %}
-    A push feed's Collections tab (ADR 0060 §3): the card every feed's collections share.
+    A push feed's Collections step (ADR 0061 §2): the card every feed's collections share, each
+    opening its own settings under the feed; a way to add from a new sample file; and the
+    variables the feed works out from two others.
 {% endcomment %}
 
-{% block tab_content %}
+{% block extra_css %}
+{{ block.super }}
+<style>
+    .gfe-error { color: var(--w-color-critical-200); font-size: 0.9em; margin-top: 0.3em; }
+    .gfe-error--client { display: none; }
+    .gfe-error--client.gfe-error--visible { display: block; }
+    .gfe-actions { display: flex; gap: 1em; margin-top: 1.5em; }
+</style>
+{% include "georivaingestion/_variable_cards_css.html" %}
+{% endblock %}
+
+{% block settings_body %}
+    <p class="gr-settings-actions">
+        <a href="{{ add_sample_url }}" class="button button-small bicolor button--icon">{% icon name="plus" wrapped=1 %}{% trans "Add from a sample file" %}</a>
+    </p>
     {% include "core/feeds/page/_collection_cards.html" %}
+
+    <section class="gr-panel" id="derived">
+        <div class="gr-panel__head">
+            <h3 class="gr-panel__title">{% trans "Derived variables" %}</h3>
+        </div>
+        <div class="gr-panel__body">
+            <form id="edit-form" method="post" action="{% url 'push_feed_add_derived' feed.pk %}">
+                {% csrf_token %}
+                <input type="hidden" name="variables_json" id="variables_json">
+                <p class="w-field__help-text">
+                    {% trans "A variable worked out from two others in the files: wind speed or direction from U and V. The incoming unit is what the files carry and the output unit is what GeoRiva serves; the value range is in the output unit." %}
+                </p>
+                <div class="gr-vc-list" id="variables-tbody"></div>
+                <button type="button" class="button button-secondary button-small gr-vc-add" id="add-derived-btn">
+                    + {% trans "Add derived variable" %}
+                </button>
+                <div class="gfe-error gfe-error--client" id="vars-error"></div>
+                <div class="gfe-actions">
+                    <button type="submit" class="button">{% trans "Save derived variables" %}</button>
+                </div>
+            </form>
+        </div>
+    </section>
+
+    {{ units|json_script:"unit-options" }}
+    {{ source_options|json_script:"source-options" }}
+    {{ collection_options|json_script:"collection-options" }}
+{% endblock %}
+
+{% block extra_js %}
+{{ block.super }}
+{% include "georivaingestion/_variable_cards_js.html" %}
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+    const UNITS = JSON.parse(document.getElementById('unit-options').textContent);
+    const SOURCES = JSON.parse(document.getElementById('source-options').textContent);
+    const COLLECTIONS = JSON.parse(document.getElementById('collection-options').textContent);
+
+    GrVariableCards.init({
+        tbody: document.getElementById('variables-tbody'),
+        units: UNITS,
+        convertUrl: '{% url "push_feed_convert_range" %}',
+        degreeUnitId: {{ degree_unit_id }},
+    });
+
+    document.getElementById('add-derived-btn').addEventListener('click', function () {
+        const select = document.createElement('select');
+        select.className = 'w-field__input';
+        select.innerHTML = '<option value="">{% trans "— choose —" %}</option>' + COLLECTIONS.map(function (c) {
+            return '<option value="' + c.id + '">' + c.name.replace(/&/g, '&amp;').replace(/</g, '&lt;') + '</option>';
+        }).join('');
+        if (COLLECTIONS.length === 1) select.value = String(COLLECTIONS[0].id);
+        const card = GrVariableCards.addDerivedRow({sourceOptions: SOURCES, allowOther: true, collectionNode: select});
+        card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+
+    document.getElementById('edit-form').addEventListener('submit', function (e) {
+        const errEl = document.getElementById('vars-error');
+        const collected = GrVariableCards.collect();
+        if (collected.error) {
+            e.preventDefault();
+            if (collected.errorCard) collected.errorCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            errEl.textContent = collected.error;
+            errEl.classList.add('gfe-error--visible');
+            return;
+        }
+        errEl.classList.remove('gfe-error--visible');
+        document.getElementById('variables_json').value = JSON.stringify(collected.rows);
+    });
+});
+</script>
 {% endblock %}

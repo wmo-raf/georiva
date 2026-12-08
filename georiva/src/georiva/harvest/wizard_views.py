@@ -1642,7 +1642,7 @@ def harvest_recheck_upstream(request, pk):
         else:
             messages.success(request, _("The catalog was checked again. Nothing about where its files are changed."))
         _close_checks(request, feed)
-        return redirect("data_feed_detail", pk=feed.pk)
+        return redirect("harvest_settings_upstream", pk=feed.pk)
 
     return render(
         request,
@@ -1669,13 +1669,13 @@ def _close_checks(request, feed) -> None:
 
 
 def _recheck_chrome(request, feed) -> dict:
-    """A re-check is a page under the feed's Collections tab, where its Upstream is (ADR 0060 §5)."""
-    from georiva.core.views.feed_page import COLLECTIONS, shell_context
+    """A re-check is a page under the feed's Upstream step, where what it may read is (ADR 0061 §6)."""
+    from georiva.core.views.feed_settings import UPSTREAM, settings_context
 
-    return shell_context(
+    return settings_context(
         request,
         feed,
-        COLLECTIONS,
+        UPSTREAM,
         trail=[{"url": None, "label": _("Check the catalog again")}],
         title=_("Check the catalog again"),
     )
@@ -1791,7 +1791,7 @@ def _recheck_store(request, feed, found, fits: bool, reason: str, token: str):
         else:
             messages.success(request, _("The catalog was checked again. GeoRiva is looking at its data again."))
         _close_checks(request, feed)
-        return redirect("data_feed_detail", pk=feed.pk)
+        return redirect("harvest_settings_upstream", pk=feed.pk)
 
     return render(
         request,

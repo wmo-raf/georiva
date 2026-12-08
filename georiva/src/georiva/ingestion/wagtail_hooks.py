@@ -82,8 +82,11 @@ def register_push_feed_urls():
     from .push_feed_views import (
         delivery_retry,
         georiva_push_download,
+        push_feed_add_derived,
+        push_feed_add_sample,
         push_feed_delete,
         push_feed_edit,
+        push_feed_file_format,
         push_sender_add,
         push_sender_revoke,
         push_sender_rotate,
@@ -101,6 +104,10 @@ def register_push_feed_urls():
         path("push-feeds/convert-range/", convert_range_view, name="push_feed_convert_range"),
         path("push-feeds/georiva_push.py", georiva_push_download, name="georiva_push_download"),
         path("push-feeds/<int:pk>/edit/", push_feed_edit, name="push_feed_edit"),
+        # Its Settings steps of its own (ADR 0061 §2).
+        path("push-feeds/<int:pk>/settings/file-format/", push_feed_file_format, name="push_feed_file_format"),
+        path("push-feeds/<int:pk>/settings/derived/", push_feed_add_derived, name="push_feed_add_derived"),
+        path("push-feeds/<int:pk>/settings/add-from-sample/", push_feed_add_sample, name="push_feed_add_sample"),
         path("push-feeds/<int:pk>/delete/", push_feed_delete, name="push_feed_delete"),
         path("push-feeds/<int:pk>/", push_feed_page, name="push_feed_page"),
         path("push-feeds/<int:pk>/upload/", push_feed_upload, name="push_feed_upload"),

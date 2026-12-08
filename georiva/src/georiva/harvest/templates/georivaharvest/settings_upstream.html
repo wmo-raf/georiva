@@ -1,0 +1,51 @@
+{% extends "core/feeds/settings/base.html" %}
+{% load i18n wagtailadmin_tags %}
+{% comment %}
+    A Harvest feed's Upstream step (ADR 0061 §2, §5): where it reads from, fixed once the feed
+    exists, and the places it may read files at, which only a re-check of the Upstream changes
+    — proposed by the survey, confirmed by a person (ADR 0042 §9).
+{% endcomment %}
+
+{% block settings_body %}
+    <div class="gr-settings-tab">
+        <p class="gr-settings-tab__intro">{% trans "The online catalog this feed shows data from, and where GeoRiva may read its files." %}</p>
+        <dl class="gr-settings-fixed">
+            <dt>{% trans "Catalog address" %}</dt>
+            <dd>{{ harvest.upstream_url }}</dd>
+            <dt>{% trans "Collection" %}</dt>
+            <dd>{{ harvest.upstream_collection_id }}</dd>
+            <dt>{% trans "Published as" %}</dt>
+            <dd>
+                {{ harvest.get_upstream_shape_display }}
+                <span class="gr-settings-fixed__why">{% trans "Fixed when the feed was created. To show a different catalog or collection, create a new feed." %}</span>
+            </dd>
+            {% if harvest.store_href %}
+                <dt>{% trans "Data store" %}</dt>
+                <dd>
+                    {{ harvest.store_href }}
+                    <span class="gr-settings-fixed__why">{% trans "If the catalog moves its store, check the catalog again: GeoRiva proposes the new address for you to confirm." %}</span>
+                </dd>
+            {% endif %}
+        </dl>
+
+        <h3>{% trans "Where files may be read" %}</h3>
+        <dl class="gr-settings-fixed">
+            <dt>{% trans "Hosts" %}</dt>
+            <dd>{{ harvest.sorted_asset_hosts|join:", "|default:"—" }}{% if harvest.allow_http %} · {% trans "plain http allowed" %}{% endif %}</dd>
+            {% if harvest.pinned_buckets %}
+                <dt>{% trans "Buckets" %}</dt>
+                <dd>{% for bucket, host in harvest.pinned_buckets.items %}s3://{{ bucket }} → {{ host }}{% if not forloop.last %}<br>{% endif %}{% endfor %}</dd>
+            {% endif %}
+            {% if harvest.pinned_chunk_locations %}
+                <dt>{% trans "Places the store's data lives" %}</dt>
+                <dd>{% for place in harvest.pinned_chunk_locations %}{{ place }}{% if not forloop.last %}<br>{% endif %}{% endfor %}</dd>
+            {% endif %}
+        </dl>
+        <p class="gr-settings-tab__intro">
+            {% trans "These are never typed. Checking the catalog again shows what changed — new places, a moved store — and you confirm each one." %}
+        </p>
+        <div class="gr-settings-tab__actions">
+            <a href="{{ recheck_url }}" class="button bicolor button--icon">{% icon name="resubmit" wrapped=1 %}{% trans "Check the catalog again" %}</a>
+        </div>
+    </div>
+{% endblock %}

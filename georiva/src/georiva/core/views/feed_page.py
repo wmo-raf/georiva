@@ -24,12 +24,13 @@ from georiva.ingestion.push_health import PushHealth
 from georiva.sources.health import Health
 
 from .feed_history import _about, _ago, _stage_label, attach_history
+from .feed_settings import settings_url
 from .feeds import HARVEST, KIND_ICONS, PULL, PUSH, _pull_rows, _push_rows
 
 #: The tab every page opens on: its Activity.
 RUNS, DELIVERIES = "runs", "deliveries"
 INGESTIONS, PRODUCTS, UPLOAD, SENDERS = "ingestions", "products", "upload", "senders"
-COLLECTIONS, SETTINGS = "collections", "settings"
+SETTINGS = "settings"
 
 
 @dataclass
@@ -188,8 +189,8 @@ def _pull_tabs(feed, real_feed):
         tabs.append(Tab(INGESTIONS, _("Ingestions"), reverse("data_feed_ingestions", kwargs={"feed_pk": feed.pk})))
     tabs += [
         Tab(PRODUCTS, _("Products"), reverse("derived_product_chain", kwargs={"feed_pk": feed.pk})),
-        Tab(COLLECTIONS, _("Collections"), reverse("data_feed_collections", kwargs={"pk": feed.pk})),
-        Tab(SETTINGS, _("Settings"), reverse("data_feed_edit", kwargs={"pk": feed.pk})),
+        # Its Collections are a step of its Settings (ADR 0061 §2).
+        Tab(SETTINGS, _("Settings"), settings_url(feed)),
     ]
     return tabs
 
@@ -199,8 +200,7 @@ def _push_tabs(feed):
         Tab(DELIVERIES, _("Deliveries"), reverse("push_feed_page", args=[feed.pk])),
         Tab(UPLOAD, _("Upload"), reverse("push_feed_upload", args=[feed.pk])),
         Tab(SENDERS, _("Senders"), reverse("push_feed_senders", args=[feed.pk])),
-        Tab(COLLECTIONS, _("Collections"), reverse("push_feed_collections", args=[feed.pk])),
-        Tab(SETTINGS, _("Settings"), reverse("push_feed_edit", args=[feed.pk])),
+        Tab(SETTINGS, _("Settings"), settings_url(feed)),
     ]
 
 

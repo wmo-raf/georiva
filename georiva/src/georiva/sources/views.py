@@ -1,7 +1,9 @@
 import json
 
 from django.contrib import messages
+from django.core.exceptions import PermissionDenied
 from django.db.models import Count
+from django.http import Http404
 from django.shortcuts import redirect, render
 from django.urls import reverse, reverse_lazy
 from django.utils.translation import gettext as _
@@ -181,15 +183,18 @@ def data_feed_detail(request, pk):
 
 
 def data_feed_collections(request, pk):
-    """A pull or Harvest feed's Collections tab (ADR 0060 §3): the same card for every
-    collection, whatever fills it, under the species' own panel when it has one."""
-    from georiva.core.views.feed_page import COLLECTIONS, shell_context
+    """A pull feed's Collections step (ADR 0061 §2): the same card for every collection,
+    whatever fills it, each opening its own settings under the feed."""
+    from georiva.core.views.feed_settings import COLLECTIONS, settings_context, settings_url
+    from georiva.harvest.models import HarvestFeed
 
     feed = get_org_object_or_404(request, DataFeed, pk=pk)
     real_feed = feed.get_real_instance()
+    if isinstance(real_feed, HarvestFeed):
+        # A Harvest feed has one collection, which is a step of its own.
+        return redirect(settings_url(feed))
     context = {
-        **shell_context(request, feed, COLLECTIONS),
-        "feed": feed,
+        **settings_context(request, feed, COLLECTIONS),
         "real_feed": real_feed,
         "collection_cards": _collection_cards(request, feed, real_feed),
     }
@@ -200,11 +205,9 @@ def _collection_cards(request, feed, real_feed):
     """Each collection the feed fills, and each one its species offers that it does not yet,
     as the Collections tab's cards."""
 
-    from georiva.core.views.collection_settings import collection_settings
+    from georiva.core.views.feed_settings import collection_url
     from georiva.ingestion.derived_variables import primary_source_name
 
-    may_change = collection_settings.may_change(request.user)
-    here = reverse("data_feed_collections", kwargs={"pk": feed.pk})
     links = [link.get_real_instance() for link in feed.collection_links.select_related("collection").all()]
     link_by_key = {link.definition_key: link for link in links if link.definition_key}
     # What a harvest maps each Variable from: shown under the card's Variables.
@@ -226,6 +229,8 @@ def _collection_cards(request, feed, real_feed):
             meta.append(_("every %s") % _humanize_minutes(link.interval_minutes))
         actions = [
             {"label": _("Items"), "url": reverse("collection_items_list", args=[collection.pk]), "go": True},
+            # Everything about it, the link's source settings first (ADR 0061 §2).
+            {"label": _("Settings"), "url": collection_url(feed, collection)},
         ]
         if definition is not None and len(definition.variables) > 1:
             actions.append(
@@ -234,15 +239,6 @@ def _collection_cards(request, feed, real_feed):
                     "url": reverse("definition_collection_vars_edit", kwargs={"feed_pk": feed.pk, "link_pk": link.pk}),
                 }
             )
-        if link.has_configurable_fields():
-            actions.append(
-                {
-                    "label": _("Edit config"),
-                    "url": reverse("definition_collection_edit", kwargs={"feed_pk": feed.pk, "link_pk": link.pk}),
-                }
-            )
-        if may_change:
-            actions.append({"label": _("Settings"), "url": collection_settings.settings_url(collection, next_url=here)})
         if definition is not None:
             actions.append(
                 {
@@ -593,37 +589,47 @@ def feed_product_rebind(request, feed_pk, product_pk):
 
 
 def data_feed_edit(request, pk):
-    """Edit feed name, interval, and global config fields inline."""
-    from georiva.core.views.feed_page import SETTINGS, shell_context
+    """A pull feed's Feed step, or a Harvest feed's Schedule step (ADR 0061 §2): what the
+    wizard asked of the feed itself. Its catalog was chosen once, and is shown, not offered."""
+    from georiva.core.views.feed_settings import FEED, SCHEDULE, settings_context
+    from georiva.harvest.models import HarvestFeed
 
     feed = get_org_object_or_404(request, DataFeed, pk=pk)
     real_feed = feed.get_real_instance()
     real_cls = type(real_feed)
 
-    # This page lays out plain fields. A feed whose form has an inline table
-    # (a harvest feed's Variable mapping) is edited on its viewset's form.
-    if _has_inline_panels(real_cls) and real_feed.edit_url:
-        return redirect(real_feed.edit_url)
+    if isinstance(real_feed, HarvestFeed):
+        from georiva.harvest.settings_forms import HarvestScheduleForm
 
-    form_cls = _global_config_form_class(real_cls, include_base=True)
-
-    if request.method == "POST":
-        form = form_cls(request.POST, instance=real_feed)
-        if form.is_valid():
-            form.save()
-            messages.success(request, _("Feed details updated."))
-            return redirect("data_feed_edit", pk=pk)
+        form_cls, step = HarvestScheduleForm, SCHEDULE
     else:
-        form = form_cls(instance=real_feed)
+        # A species whose form holds rows of a related model is edited on its viewset's form.
+        if _has_inline_panels(real_cls) and real_feed.edit_url:
+            return redirect(real_feed.edit_url)
+        form_cls, step = _global_config_form_class(real_cls, include_base=True, exclude=("catalog",)), FEED
 
+    form = form_cls(request.POST or None, instance=real_feed)
+    if request.method == "POST" and form.is_valid():
+        form.save()
+        messages.success(request, _("Feed details updated."))
+        return redirect(request.path)
+
+    fixed = []
+    if feed.catalog_id is not None:
+        fixed.append(
+            {
+                "label": _("Catalog"),
+                "value": feed.catalog.name,
+                "why": _(
+                    "Chosen when the feed was created: everything it has fetched is in it. Its name and "
+                    "description are on the Catalog step."
+                ),
+            }
+        )
     return render(
         request,
         "georivasources/data_feed_edit.html",
-        {
-            **shell_context(request, feed, SETTINGS),
-            "feed": feed,
-            "form": form,
-        },
+        {**settings_context(request, feed, step), "form": form, "fixed": fixed},
     )
 
 
@@ -692,7 +698,7 @@ def definition_collection_add(request, feed_pk, definition_key):
     Enable a CollectionDefinition for an existing DataFeed.
     Creates the Collection, Variables, and DataFeedCollectionLink.
     """
-    from georiva.core.views.feed_page import COLLECTIONS, shell_context
+    from georiva.core.views.feed_settings import COLLECTIONS, settings_context
     from georiva.sources.setup_service import SourceSetupService
 
     feed = get_org_object_or_404(request, DataFeed, pk=feed_pk)
@@ -752,14 +758,13 @@ def definition_collection_add(request, feed_pk, definition_key):
         request,
         "georivasources/definition_collection_form.html",
         {
-            **shell_context(
+            **settings_context(
                 request,
                 feed,
                 COLLECTIONS,
                 trail=[{"url": None, "label": _("Add Collection")}],
                 title=_("Add Collection — %s") % definition.name,
             ),
-            "feed": feed,
             "definition": definition,
             "config_form": config_form,
             "multi_variable": len(definition.variables) > 1,
@@ -769,58 +774,59 @@ def definition_collection_add(request, feed_pk, definition_key):
 
 
 def definition_collection_edit(request, feed_pk, link_pk):
-    """Edit per-collection config for an existing link."""
-    from georiva.core.views.feed_page import COLLECTIONS, shell_context
+    """Where a link's config was edited: now its Collection's Source tab, under the feed (ADR 0061 §2)."""
+    from georiva.core.views.feed_settings import collection_url
     from georiva.sources.models import DataFeedCollectionLink
 
     feed = get_org_object_or_404(request, DataFeed, pk=feed_pk)
+    link = get_org_object_or_404(request, DataFeedCollectionLink, pk=link_pk, data_feed=feed)
+    return redirect(collection_url(feed, link.collection, "source"))
 
-    base_link = get_org_object_or_404(request, DataFeedCollectionLink, pk=link_pk, data_feed=feed)
-    link = base_link.get_real_instance()
 
+def collection_source_tab(request, feed, collection, frame):
+    """A pull feed's Collection's Source tab (ADR 0061 §2): what the wizard's Collections step
+    asked of the link — its plugin's own fields, and how often it is fetched. The cadence is
+    here even for a link whose plugin declares no field of its own."""
+    from django import forms
+
+    from georiva.sources.models import DataFeedCollectionLink
+
+    link = DataFeedCollectionLink.objects.filter(data_feed=feed, collection=collection).first()
+    if link is None:
+        raise Http404
+    link = link.get_real_instance()
+    form_cls = type(link).get_form_class() or forms.modelform_factory(
+        DataFeedCollectionLink, form=WagtailAdminModelForm, fields=["interval_minutes"]
+    )
+    editable = frame.may_change(request.user)
+    if request.method == "POST" and not editable:
+        raise PermissionDenied
+    form = form_cls(request.POST if request.method == "POST" else None, instance=link)
+    if not editable:
+        for field in form.fields.values():
+            field.disabled = True
+    if request.method == "POST" and form.is_valid():
+        form.save()
+        messages.success(request, _("Source settings of %s saved.") % collection.name)
+        return redirect(frame.return_url("source"))
     real_cls = type(feed.get_real_instance())
-    definitions = {d.key: d for d in real_cls.get_collection_definitions()}
-    definition = definitions.get(link.definition_key)
-
-    form_cls = type(link).get_form_class()
-
-    if not form_cls:
-        messages.info(request, _("This collection link has no configurable fields."))
-        return redirect("data_feed_collections", pk=feed_pk)
-
-    if request.method == "POST":
-        form = form_cls(request.POST, instance=link)
-        if form.is_valid():
-            form.save()
-            messages.success(request, _("Collection config updated."))
-            return redirect("data_feed_collections", pk=feed_pk)
-    else:
-        form = form_cls(instance=link)
-
-    return render(
+    definition = next((d for d in real_cls.get_collection_definitions() if d.key == link.definition_key), None)
+    return frame.render(
         request,
-        "georivasources/definition_collection_form.html",
+        "georivasources/collection_source_tab.html",
+        "source",
         {
-            **shell_context(
-                request,
-                feed,
-                COLLECTIONS,
-                trail=[{"url": None, "label": _("Edit Collection Config")}],
-                title=_("Edit Collection Config"),
-            ),
-            "feed": feed,
-            "link": link,
+            "form": form,
             "definition": definition,
-            "config_form": form,
-            "is_edit": True,
-            "multi_variable": False,  # variable selection not available on edit
+            "feed_interval": feed.interval_minutes,
+            "cancel_url": frame.cancel_url(),
         },
     )
 
 
 def definition_collection_remove_confirm(request, feed_pk, link_pk):
     """Confirmation page before removing a collection link and deleting the collection."""
-    from georiva.core.views.feed_page import COLLECTIONS, shell_context
+    from georiva.core.views.feed_settings import COLLECTIONS, settings_context
     from georiva.sources.models import DataFeedCollectionLink
 
     feed = get_org_object_or_404(request, DataFeed, pk=feed_pk)
@@ -838,14 +844,13 @@ def definition_collection_remove_confirm(request, feed_pk, link_pk):
         request,
         "georivasources/definition_collection_remove_confirm.html",
         {
-            **shell_context(
+            **settings_context(
                 request,
                 feed,
                 COLLECTIONS,
                 trail=[{"url": None, "label": _("Remove Collection")}],
                 title=_("Remove Collection — %s") % collection.name,
             ),
-            "feed": feed,
             "link": link,
             "collection": collection,
         },
@@ -853,10 +858,13 @@ def definition_collection_remove_confirm(request, feed_pk, link_pk):
 
 
 def definition_collection_vars_edit(request, feed_pk, link_pk):
-    """Manage which variables from the definition are active in the collection."""
+    """Manage which variables from the definition are in the collection.
+
+    Unticking a variable deletes it and its data, so a save that would is asked
+    about first, naming each and how many items hold it (ADR 0061 §6)."""
     from django.utils.text import slugify
 
-    from georiva.core.views.feed_page import COLLECTIONS, shell_context
+    from georiva.core.views.feed_settings import COLLECTIONS, collection_url, settings_context
     from georiva.sources.models import DataFeedCollectionLink
     from georiva.sources.setup_service import SourceSetupService
 
@@ -864,32 +872,53 @@ def definition_collection_vars_edit(request, feed_pk, link_pk):
     base_link = get_org_object_or_404(request, DataFeedCollectionLink, pk=link_pk, data_feed=feed)
     link = base_link.get_real_instance()
     collection = link.collection
+    back = collection_url(feed, collection, "variables")
 
     real_cls = type(feed.get_real_instance())
     definitions = {d.key: d for d in real_cls.get_collection_definitions()}
     definition = definitions.get(link.definition_key)
 
     if not definition or len(definition.variables) <= 1:
-        return redirect("data_feed_collections", pk=feed_pk)
+        return redirect(back)
 
     existing_slugs = set(collection.variables.values_list("slug", flat=True))
+    trail = [
+        {"url": collection_url(feed, collection), "label": collection.name},
+        {"url": None, "label": _("Choose variables")},
+    ]
 
     if request.method == "POST":
         selected_keys = set(request.POST.getlist("variables"))
+        adding = [v for v in definition.variables if v.key in selected_keys and slugify(v.key) not in existing_slugs]
+        removing = [v for v in definition.variables if v.key not in selected_keys and slugify(v.key) in existing_slugs]
+
+        if removing and request.POST.get("confirmed") != "1":
+            doomed = collection.variables.filter(slug__in=[slugify(v.key) for v in removing]).annotate(
+                asset_count=Count("assets")
+            )
+            return render(
+                request,
+                "georivasources/definition_collection_vars_confirm.html",
+                {
+                    **settings_context(
+                        request, feed, COLLECTIONS, trail=trail, title=_("Remove variables — %s") % collection.name
+                    ),
+                    "collection": collection,
+                    "doomed": doomed,
+                    "adding": adding,
+                    "selected_keys": sorted(selected_keys),
+                    "cancel_url": request.path,
+                },
+            )
+
         service = SourceSetupService()
-
-        for var_def in definition.variables:
-            var_slug = slugify(var_def.key)
-            in_collection = var_slug in existing_slugs
-            selected = var_def.key in selected_keys
-
-            if selected and not in_collection:
-                service._upsert_variable(collection, var_def)
-            elif not selected and in_collection:
-                collection.variables.filter(slug=var_slug).delete()
+        for var_def in adding:
+            service._upsert_variable(collection, var_def)
+        if removing:
+            collection.variables.filter(slug__in=[slugify(v.key) for v in removing]).delete()
 
         messages.success(request, _("Variables updated for '%s'.") % collection.name)
-        return redirect("data_feed_collections", pk=feed_pk)
+        return redirect(back)
 
     # Pre-annotate each group's variables with active state so the template
     # doesn't need nested lookups.
@@ -906,19 +935,15 @@ def definition_collection_vars_edit(request, feed_pk, link_pk):
         request,
         "georivasources/definition_collection_vars.html",
         {
-            **shell_context(
-                request,
-                feed,
-                COLLECTIONS,
-                trail=[{"url": None, "label": _("Manage Variables")}],
-                title=_("Manage Variables — %s") % collection.name,
+            **settings_context(
+                request, feed, COLLECTIONS, trail=trail, title=_("Choose variables — %s") % collection.name
             ),
-            "feed": feed,
             "link": link,
             "definition": definition,
             "collection": collection,
             "variable_groups": variable_groups,
             "var_total": len(definition.variables),
+            "cancel_url": back,
         },
     )
 
@@ -1002,7 +1027,7 @@ def _has_inline_panels(model_cls):
     return holds_inline(model_cls.panels)
 
 
-def _global_config_form_class(model_cls, include_base=False):
+def _global_config_form_class(model_cls, include_base=False, exclude=()):
     """
     Build a ModelForm for the DataFeed subclass covering:
       - base fields (name, is_active, interval_minutes) if include_base=True
@@ -1028,6 +1053,7 @@ def _global_config_form_class(model_cls, include_base=False):
         fields = all_fields
     else:
         fields = [f for f in all_fields if f not in base_field_names]
+    fields = [f for f in fields if f not in exclude]
 
     if not fields:
         return None
@@ -1244,14 +1270,14 @@ def wizard_step1_catalog(request, model_name):
         {"url": reverse_lazy("feed_list"), "label": _("Feeds")},
         {"url": reverse("setup_wizard_select"), "label": _("Setup Wizard")},
         {"url": None, "label": verbose_name},
-        {"url": None, "label": _("Step 1 of 3 — Catalog")},
+        {"url": None, "label": _("Step 1 — Catalog")},
     ]
     return render(
         request,
         "georivasources/wizard_step1_catalog.html",
         {
             "breadcrumbs_items": breadcrumbs,
-            "header_title": f"{verbose_name} — {_('Step 1 of 3 — Catalog')}",
+            "header_title": f"{verbose_name} — {_('Step 1 — Catalog')}",
             "header_icon": "folder-open-inverse",
             "model_name": model_name,
             "source_verbose_name": verbose_name,
@@ -1315,8 +1341,8 @@ def wizard_step2_feed(request, model_name):
         request,
         "georivasources/wizard_step2_feed.html",
         {
-            "breadcrumbs_items": _wizard_breadcrumbs(model_name, verbose_name, _("Step 2 of 3 — Feed Details")),
-            "header_title": f"{verbose_name} — {_('Step 2 of 3 — Feed Details')}",
+            "breadcrumbs_items": _wizard_breadcrumbs(model_name, verbose_name, _("Step 2 — Feed Details")),
+            "header_title": f"{verbose_name} — {_('Step 2 — Feed Details')}",
             "header_icon": "file-import",
             "model_name": model_name,
             "source_verbose_name": verbose_name,
@@ -1448,8 +1474,8 @@ def wizard_step3_collections(request, model_name):
         request,
         "georivasources/wizard_step3_collections.html",
         {
-            "breadcrumbs_items": _wizard_breadcrumbs(model_name, verbose_name, _("Step 3 of 3 — Collections")),
-            "header_title": f"{verbose_name} — {_('Step 3 of 3 — Collections')}",
+            "breadcrumbs_items": _wizard_breadcrumbs(model_name, verbose_name, _("Step 3 — Collections")),
+            "header_title": f"{verbose_name} — {_('Step 3 — Collections')}",
             "header_icon": "file-import",
             "model_name": model_name,
             "source_verbose_name": verbose_name,

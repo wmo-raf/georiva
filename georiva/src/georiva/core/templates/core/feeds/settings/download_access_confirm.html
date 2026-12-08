@@ -1,0 +1,18 @@
+{% extends "core/feeds/settings/base.html" %}
+{% load i18n %}
+{% comment %}
+    The confirmation before anything becomes Restricted (ADR 0057 §9), the Download access
+    page's own, under the feed's Download access step.
+{% endcomment %}
+
+{% block settings_body %}
+    {% include "downloads/data_access/_confirm_restrict.html" %}
+    <form method="post" class="gr-settings-tab__actions">
+        {% csrf_token %}
+        <input type="hidden" name="node" value="{{ node }}">
+        <input type="hidden" name="setting" value="{{ setting }}">
+        <input type="hidden" name="confirmed" value="1">
+        <button type="submit" class="button">{% blocktrans %}Set to {{ setting_label }}{% endblocktrans %}</button>
+        <a href="{{ cancel_url }}" class="button button-secondary">{% trans "Cancel" %}</a>
+    </form>
+{% endblock %}

@@ -1,4 +1,4 @@
-{% extends "core/feeds/page/base.html" %}
+{% extends "core/feeds/settings/base.html" %}
 {% load i18n wagtailadmin_tags %}
 
 
@@ -19,7 +19,18 @@
     </style>
 {% endblock %}
 
-{% block tab_content %}
+{% block settings_body %}
+    {% comment %}
+        What the wizard fixed, shown with why it cannot change (ADR 0061 §5).
+    {% endcomment %}
+    {% if fixed %}
+        <dl class="gr-settings-fixed">
+            {% for fact in fixed %}
+                <dt>{{ fact.label }}</dt>
+                <dd>{{ fact.value }}<span class="gr-settings-fixed__why">{{ fact.why }}</span></dd>
+            {% endfor %}
+        </dl>
+    {% endif %}
     <form method="post">
         {% csrf_token %}
 
@@ -42,7 +53,7 @@
             {% icon name="save" wrapped=1 %}
                 {% trans "Save Changes" %}
             </button>
-            <a href="{% url 'data_feed_detail' pk=feed.pk %}" class="button button-secondary">
+            <a href="{{ request.path }}" class="button button-secondary">
                 {% trans "Cancel" %}
             </a>
         </div>
