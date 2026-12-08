@@ -1835,6 +1835,7 @@ def data_feed_fetch_run_detail(request, feed_pk, run_pk):
         retry_display,
         run_duration_seconds,
         run_liveness_display,
+        run_progress_display,
         with_live_counters,
     )
     from georiva.sources.models import FetchedFile, FetchRun
@@ -1897,6 +1898,8 @@ def data_feed_fetch_run_detail(request, feed_pk, run_pk):
         "files": files,
         "runs_url": runs_url,
         "liveness": liveness,
+        "progress": run_progress_display(run),
+        "progress_url": reverse("data_feed_fetch_run_progress", kwargs={"feed_pk": feed.pk, "run_pk": run.pk}),
         "retry": retry_display(run),
         "history": build_history(
             request,
@@ -1905,6 +1908,24 @@ def data_feed_fetch_run_detail(request, feed_pk, run_pk):
         ),
     }
     return render(request, "georivasources/data_feed_fetch_run_detail.html", context)
+
+
+def data_feed_fetch_run_progress(request, feed_pk, run_pk):
+    """A run's progress panel alone: what its page fetches every few seconds
+    while the run runs (ADR 0031 §10)."""
+    from georiva.sources.acquisition_tracking import run_progress_display
+    from georiva.sources.models import FetchRun
+
+    feed = get_org_object_or_404(request, DataFeed, pk=feed_pk)
+    run = get_org_object_or_404(request, FetchRun, pk=run_pk, data_feed=feed)
+    return render(
+        request,
+        "georivasources/includes/run_progress.html",
+        {
+            "progress": run_progress_display(run),
+            "progress_url": reverse("data_feed_fetch_run_progress", kwargs={"feed_pk": feed.pk, "run_pk": run.pk}),
+        },
+    )
 
 
 def _fetch_run_breadcrumbs(feed, run_words, *, leaf_url=None):

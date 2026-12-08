@@ -129,6 +129,54 @@ def run_liveness_display(run, now=None):
     return liveness
 
 
+def run_progress_display(run, now=None):
+    """The run's stages shaped for its page (ADR 0031 §10), or None for an
+    ended run whose loop named none.
+
+    While it runs: each stage's status, how far through it is and its figures,
+    and when the worker running it was last heard from — `quiet` once that is
+    longer ago than the sweep's dead window. Once it has ended: how long each
+    stage took.
+    """
+    from datetime import datetime
+
+    from django.utils import timezone
+
+    from georiva.sources.models import FetchRun
+    from georiva.sources.run_heartbeat import dead_after_seconds
+
+    running = run.status == FetchRun.Status.RUNNING
+    if not run.phases and not running:
+        return None
+    now = now or timezone.now()
+
+    stages = []
+    for phase in run.phases or []:
+        status = phase.get("status", "pending")
+        total, position = phase.get("total"), phase.get("position") or 0
+        duration = phase.get("duration")
+        if status == "running" and running and phase.get("started_at"):
+            duration = (now - datetime.fromisoformat(phase["started_at"])).total_seconds()
+        stages.append(
+            {
+                "name": phase.get("name", ""),
+                "status": status,
+                "position": position,
+                "total": total,
+                "percent": min(100, round(100 * position / total)) if total else None,
+                "counts": " · ".join(f"{value} {name}" for name, value in (phase.get("counts") or {}).items()),
+                "duration_display": format_duration(duration) if duration is not None else "",
+            }
+        )
+
+    progress = {"running": running, "stages": stages}
+    if running and run.heartbeat_at:
+        heard = (now - run.heartbeat_at).total_seconds()
+        progress["heard_display"] = format_duration(heard)
+        progress["quiet"] = heard > dead_after_seconds()
+    return progress
+
+
 def format_duration(seconds):
     """Compact human duration for the liveness panel: 40s, 5m 20s, 2h 05m."""
     if seconds is None:

@@ -31,6 +31,7 @@ from django.conf import settings
 from django.db.models import Q
 from django.utils import timezone
 
+from georiva.core.phases import stopped
 from georiva.sources.run_heartbeat import dead_after_seconds
 
 logger = logging.getLogger(__name__)
@@ -139,7 +140,8 @@ def _sweep_run(run, reason) -> None:
         fetched_file.mark_failed(error=INTERRUPTED_FILE_ERROR, scope=scope)
 
     run.recompute_counters()
-    run.mark_interrupted(error=reason)
+    # The stage it was in when its worker died is where it failed (ADR 0031 §10).
+    run.mark_interrupted(error=reason, phases=stopped(run.phases))
     _backfill_feed_stats(run)
     logger.warning(
         "FetchRun %d (%s): marked interrupted — %s",

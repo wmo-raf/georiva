@@ -2,7 +2,7 @@
 
 ## Status
 
-accepted — see wmo-raf/georiva#473 (slices #477, #478, #479, #480); §9 added by #945
+accepted — see wmo-raf/georiva#473 (slices #477, #478, #479, #480); §9 added by #945, §10 by #947
 
 ## Context
 
@@ -92,6 +92,26 @@ fetching the rows that failed, with no help from the source plugin.
    dead, whose loop returns afterwards, stays interrupted and leaves its feed's
    last-run stats as the sweep left them; its retry reports what it came to.
 
+10. **A run says what it is doing** (#947). Its loop names its stages on the
+    run's phase tracker, the one builds use (ADR 0055 §2–4): every stage up
+    front as pending, then each in turn, with a position out of a total and
+    named figures where it has them. They are saved to `FetchRun.phases` on a
+    stage change and at most every ~5 seconds within one, outside the loop's
+    transaction. A harvest runs through Checking upstream, Listing window,
+    Indexing items (its indexed, updated and rejected counts as figures), Removing
+    gone and, for a store, Recording runs; a pull feed through Planning and
+    Fetching. The stage a run ends in closes done, or failed with the run; the
+    sweep fails the stage a dead run was in. A finished run keeps its stages,
+    so its page shows how long each took. While it runs, that page shows the
+    stages and when its worker was last heard from (its heartbeat, §9), and
+    refreshes them every few seconds. A feed is **Running** while it has a
+    running run whose heartbeat is fresh, read from that, not from
+    `last_run_status`, which nothing set to running: a run gone quiet is not
+    Running, and its feed reads as it would without it. Running is checked
+    before the run's previous outcome, so a run that may mend a failure, or a
+    feed's first run, shows as under way. Its card on the Feeds listing shows the
+    stage, "Indexing items · 120 / 340", in place of when it next runs.
+
 ## Consequences
 
 - An outage now costs a run seconds to minutes instead of hours, and the
@@ -109,6 +129,8 @@ fetching the rows that failed, with no help from the source plugin.
   connection) has the run declared dead and retried beside the live loop. The
   overlap is accepted: a harvest of the same window is idempotent, and the late
   loop's finish is dropped.
+- A harvest's run page says which part of it the time goes to: on 2026-12-08
+  a store harvest spent 15 of its 18 seconds listing its window.
 - The manual "Run now" job (`LoaderJobType`) stops each collection's run the
   same way, but does not short-circuit its remaining collections; only the
   feed's scheduled tick does.

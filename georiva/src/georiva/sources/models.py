@@ -784,6 +784,13 @@ class FetchRun(models.Model):
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.RUNNING)
     started_at = models.DateTimeField(auto_now_add=True)
     finished_at = models.DateTimeField(null=True, blank=True)
+    phases = models.JSONField(
+        default=list,
+        blank=True,
+        db_default=[],
+        help_text="The stages the run's loop named, in order, each with its status, progress and duration "
+        "(georiva.core.phases); saved while it runs (ADR 0031 §10).",
+    )
     heartbeat_at = models.DateTimeField(
         null=True,
         blank=True,
@@ -1054,8 +1061,16 @@ class FetchRun(models.Model):
     def mark_cancelled(self):
         return self._finish(self.Status.CANCELLED)
 
-    def mark_interrupted(self, error=""):
-        return self._finish(self.Status.INTERRUPTED, error_message=error)
+    def mark_interrupted(self, error="", **fields):
+        return self._finish(self.Status.INTERRUPTED, error_message=error, **fields)
+
+    def write_phases(self, phases: list[dict]) -> None:
+        """Save the stages of this run while it runs, committed now whatever its
+        loop holds open; a run that has ended keeps the stages it ended with."""
+        from georiva.core.phases import write_now
+
+        rows = type(self).objects.filter(pk=self.pk, status=self.Status.RUNNING)
+        write_now(lambda: rows.update(phases=phases), using=rows.db)
 
     def resume_generation(self):
         """How many retries deep this run's lineage is: 0 for an original

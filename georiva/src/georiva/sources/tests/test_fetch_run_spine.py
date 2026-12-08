@@ -394,3 +394,99 @@ class RecordNotAttemptedTests(TestCase):
         self.assertFalse(FetchRunStarted.objects.exists())
         self.assertEqual(FetchRunFinished.objects.get().outcome, "failed")
         self.assertFalse(FetchedFile.objects.exists())
+
+
+class RunPhasesTests(TestCase):
+    """A run's loop names its stages; the run keeps them (ADR 0031 §10)."""
+
+    def setUp(self):
+        catalog = Catalog.objects.create(
+            organisation=make_organisation(), name="Test", slug="test", file_format="grib2"
+        )
+        self.collection = Collection.objects.create(name="Col", slug="col", catalog=catalog)
+        self.feed = DataFeed.objects.create(name="Feed", catalog=catalog)
+
+    def _run(self, walk, result=None):
+        result = result or RunResult()
+        return run_tracked(
+            lambda fetch_run: walk(fetch_run, result.progress),
+            result=result,
+            data_feed=self.feed,
+            collection=self.collection,
+        )
+
+    @staticmethod
+    def _by_name(phases):
+        return {phase["name"]: phase for phase in phases}
+
+    def test_the_stages_a_loop_names_are_on_the_run_while_it_runs(self):
+        seen = {}
+
+        def walk(fetch_run, progress):
+            progress.expect("Listing window", "Indexing items")
+            progress.phase("Listing window")
+            seen["phases"] = FetchRun.objects.get(pk=fetch_run.pk).phases
+
+        self._run(walk)
+
+        phases = self._by_name(seen["phases"])
+        self.assertEqual(list(phases), ["Listing window", "Indexing items"])
+        self.assertEqual(phases["Listing window"]["status"], "running")
+        self.assertEqual(phases["Indexing items"]["status"], "pending")
+
+    def test_a_completed_run_keeps_its_stages_each_closed_with_its_duration(self):
+        def walk(fetch_run, progress):
+            progress.expect("Listing window", "Indexing items")
+            progress.phase("Listing window")
+            progress.phase("Indexing items", total=3)
+            progress.advance(3)
+            progress.count("indexed", 2)
+
+        self._run(walk)
+
+        phases = self._by_name(FetchRun.objects.get().phases)
+        self.assertEqual([p["status"] for p in phases.values()], ["done", "done"])
+        self.assertIsNotNone(phases["Listing window"]["duration"])
+        self.assertEqual((phases["Indexing items"]["position"], phases["Indexing items"]["total"]), (3, 3))
+        self.assertEqual(phases["Indexing items"]["counts"], {"indexed": 2})
+
+    def test_a_stopped_run_fails_the_stage_it_stopped_in(self):
+        def walk(fetch_run, progress):
+            progress.expect("Listing window", "Indexing items")
+            progress.phase("Listing window")
+            raise RunStopped(UNREACHABLE)
+
+        self._run(walk)
+
+        phases = self._by_name(FetchRun.objects.get().phases)
+        self.assertEqual(phases["Listing window"]["status"], "failed")
+        self.assertEqual(phases["Indexing items"]["status"], "pending")
+
+    def test_a_loop_that_names_no_stages_leaves_none(self):
+        self._run(lambda fetch_run, progress: None)
+
+        self.assertEqual(FetchRun.objects.get().phases, [])
+
+    def test_the_sweep_fails_the_stage_a_dead_run_was_in(self):
+        from georiva.sources.acquisition_recovery import sweep_stale_fetch_runs
+
+        run = FetchRun.objects.create(
+            data_feed=self.feed,
+            status=FetchRun.Status.RUNNING,
+            phases=[
+                {"name": "Listing window", "status": "done", "duration": 1.0},
+                {"name": "Indexing items", "status": "running", "duration": None},
+            ],
+        )
+
+        sweep_stale_fetch_runs(run_ids=[run.pk], resume=False)
+
+        run.refresh_from_db()
+        self.assertEqual([p["status"] for p in run.phases], ["done", "failed"])
+
+    def test_without_a_feed_the_stages_are_tracked_in_memory_only(self):
+        result = RunResult()
+
+        run_tracked(lambda fetch_run: result.progress.phase("Planning"), result=result, data_feed=None, collection=None)
+
+        self.assertEqual([p["name"] for p in result.progress.phases], ["Planning"])

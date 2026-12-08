@@ -1,0 +1,57 @@
+{% load i18n %}
+{% comment %}
+    A run's stages, and while it runs when its worker was last heard from
+    (ADR 0031 §10). Rendered in the run page and alone as the fragment that page
+    fetches every few seconds while the run runs.
+{% endcomment %}
+{% if progress %}
+    <section class="gr-run-progress-panel"
+             data-running="{{ progress.running|yesno:'true,false' }}"
+             data-refresh-url="{{ progress_url }}">
+        <header class="gr-run-progress-panel__header">
+            <h2 class="gr-run-progress-panel__title">{% trans "Progress" %}</h2>
+            {% if progress.running %}
+                <span class="gr-run-progress-panel__note">{% trans "Updates every few seconds" %}</span>
+            {% endif %}
+        </header>
+        <div class="gr-run-progress-panel__body">
+            {% if progress.heard_display %}
+                {% if progress.quiet %}
+                    <p class="gr-run-progress-heard gr-run-progress-quiet">
+                        {% blocktrans with heard=progress.heard_display %}Worker last heard from {{ heard }} ago. It has gone quiet: the worker running this run has stopped, and the recovery sweep will interrupt it and queue its retry.{% endblocktrans %}
+                    </p>
+                {% else %}
+                    <p class="gr-run-progress-heard">
+                        {% blocktrans with heard=progress.heard_display %}Worker last heard from {{ heard }} ago{% endblocktrans %}
+                    </p>
+                {% endif %}
+            {% endif %}
+            {% if progress.stages %}
+                <ol class="gr-run-progress-stages">
+                    {% for stage in progress.stages %}
+                        <li class="gr-run-progress-stage gr-run-progress-stage--{{ stage.status }}">
+                            <span class="gr-run-progress-stage__status">
+                                {% if stage.status == "running" %}{% trans "Running" %}
+                                {% elif stage.status == "done" %}{% trans "Done" %}
+                                {% elif stage.status == "failed" %}{% trans "Failed" %}
+                                {% elif stage.status == "blocked" %}{% trans "Blocked" %}
+                                {% else %}{% trans "Pending" %}{% endif %}
+                            </span>
+                            <span class="gr-run-progress-stage__name">{{ stage.name }}</span>
+                            {% if stage.total %}
+                                <span class="gr-run-progress-stage__bar">
+                                    <progress max="{{ stage.total }}" value="{{ stage.position }}">{{ stage.percent }}%</progress>
+                                    <span class="gr-run-progress-stage__count">{{ stage.position }} / {{ stage.total }}</span>
+                                </span>
+                            {% endif %}
+                            {% if stage.counts %}
+                                <span class="gr-run-progress-stage__figures">{{ stage.counts }}</span>
+                            {% endif %}
+                            <span class="gr-run-progress-stage__duration">{{ stage.duration_display }}</span>
+                        </li>
+                    {% endfor %}
+                </ol>
+            {% endif %}
+        </div>
+    </section>
+{% endif %}

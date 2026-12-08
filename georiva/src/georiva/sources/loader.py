@@ -107,6 +107,11 @@ class LoaderRunResult(RunResult):
         }
 
 
+#: A pull run's stages, as its run shows them (ADR 0031 §10).
+PLANNING = "Planning"
+FETCHING = "Fetching"
+
+
 def _format_duration(seconds: float) -> str:
     """A time limit as people write it: 2h, 15m, 90s."""
     for unit, size in (("h", 3600), ("m", 60)):
@@ -372,6 +377,14 @@ class Loader:
         run_started = self.clock()
 
         self.logger.info(f"Starting loader run for {self.collection.name}")
+        progress = result.progress
+        progress.expect(PLANNING, FETCHING)
+        progress.phase(PLANNING)
+
+        def counted():
+            progress.count("fetched", result.files_fetched)
+            progress.count("skipped", result.files_skipped)
+            progress.count("failed", result.files_failed)
 
         # Connect and generate requests from the data source. Either failing
         # means the source cannot serve this run (a plugin's run detection
@@ -395,6 +408,7 @@ class Loader:
 
         if not requests:
             self.logger.warning("No file requests generated")
+            progress.phase(FETCHING, total=0)
             return
 
         # Extract run time from first request (for forecasts)
@@ -472,6 +486,12 @@ class Loader:
 
         self.logger.info(f"{len(to_fetch)} to fetch, {result.files_skipped} skipped")
 
+        # Every request of the plan is a step of the stage: those already
+        # skipped or copied above are behind it before the first fetch.
+        progress.phase(FETCHING, total=result.files_requested)
+        progress.advance(result.files_requested - len(to_fetch))
+        counted()
+
         # Fetch files
         for i, (request, ff) in enumerate(to_fetch, 1):
             # Checked between files only: a file in progress has its own limit.
@@ -519,6 +539,8 @@ class Loader:
                 walk.in_flight = None
                 consecutive_transient = self._check_stop(fetch_result, consecutive_transient, breaker_threshold)
             walk.in_flight = None
+            progress.advance(label=request.filename)
+            counted()
 
     def _settle_plan(self, fetch_run, walk: _PlanWalk, stop_reason: str | None):
         """Let go of the source and leave no plan row unsettled, once the walk

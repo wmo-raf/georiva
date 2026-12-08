@@ -83,6 +83,23 @@ class LoaderFetchRunCreationTests(TestCase):
         self.assertEqual(run.files_failed, 0)
         self.assertIsNotNone(run.finished_at)
 
+    def test_a_run_plans_then_fetches_counting_each_file_of_its_plan(self):
+        a, b, c = (_mock_request(f"{n}.grib") for n in "abc")
+        self._run_loader([a, b, c], [_success_fetch_result(a), _failed_fetch_result(b), _success_fetch_result(c)])
+
+        phases = FetchRun.objects.get().phases
+        self.assertEqual([(p["name"], p["status"]) for p in phases], [("Planning", "done"), ("Fetching", "done")])
+        self.assertEqual((phases[1]["position"], phases[1]["total"]), (3, 3))
+        self.assertEqual(phases[1]["counts"], {"fetched": 2, "skipped": 0, "failed": 1})
+
+    def test_a_run_whose_plan_fails_fails_in_planning(self):
+        loader_requests = MagicMock(side_effect=RuntimeError("no run found"))
+        with patch("georiva.sources.loader.plan_requests", loader_requests):
+            self._run_loader([], [])
+
+        phases = FetchRun.objects.get().phases
+        self.assertEqual([(p["name"], p["status"]) for p in phases], [("Planning", "failed"), ("Fetching", "pending")])
+
     def test_failed_files_reflected_in_fetch_run(self):
         req = _mock_request("bad.grib")
         self._run_loader([req], [_failed_fetch_result(req)])

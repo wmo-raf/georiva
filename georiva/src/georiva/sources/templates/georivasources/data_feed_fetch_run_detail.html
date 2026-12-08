@@ -235,6 +235,120 @@
         .gaqd-back {
             margin-top: 2em;
         }
+
+        /* The run's stages (ADR 0031 §10): a panel, the shape of the dashboard's "Recent failures". */
+        .gr-run-progress-panel {
+            max-width: 60em;
+            margin: 2em 0;
+            border: 1px solid var(--w-color-border-furniture);
+            border-radius: 8px;
+            background: var(--w-color-surface-page);
+            overflow: hidden;
+        }
+
+        .gr-run-progress-panel__header {
+            display: flex;
+            align-items: baseline;
+            gap: 1em;
+            padding: 0.9em 1.5em;
+            background: var(--w-color-surface-header);
+            border-bottom: 1px solid var(--w-color-border-furniture);
+        }
+
+        .gr-run-progress-panel__title {
+            margin: 0;
+            font-size: 1.1em;
+        }
+
+        .gr-run-progress-panel__note {
+            font-size: 0.8em;
+            color: var(--w-color-text-meta);
+        }
+
+        .gr-run-progress-heard {
+            margin: 0;
+            padding: 0.7em 1.5em;
+            font-size: 0.9em;
+            color: var(--w-color-text-meta);
+            border-bottom: 1px solid var(--w-color-border-furniture);
+        }
+
+        .gr-run-progress-quiet {
+            color: var(--w-color-text-label);
+            background: var(--w-color-warning-100);
+        }
+
+        .gr-run-progress-stages {
+            list-style: none;
+            margin: 0;
+            padding: 0;
+        }
+
+        .gr-run-progress-stage {
+            display: grid;
+            grid-template-columns: 6em 12em 1fr auto;
+            align-items: center;
+            gap: 1em;
+            padding: 0.55em 1.5em;
+            border-bottom: 1px solid var(--w-color-border-furniture);
+        }
+
+        .gr-run-progress-stage:last-child {
+            border-bottom: 0;
+        }
+
+        .gr-run-progress-stage__status {
+            font-size: 0.75em;
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 0.03em;
+            color: var(--w-color-text-meta);
+        }
+
+        .gr-run-progress-stage--running .gr-run-progress-stage__status {
+            color: var(--w-color-info-100);
+        }
+
+        .gr-run-progress-stage--done .gr-run-progress-stage__status {
+            color: var(--w-color-positive-100);
+        }
+
+        .gr-run-progress-stage--failed .gr-run-progress-stage__status {
+            color: var(--w-color-critical-200);
+        }
+
+        .gr-run-progress-stage--pending .gr-run-progress-stage__name {
+            color: var(--w-color-text-meta);
+        }
+
+        .gr-run-progress-stage__bar {
+            display: flex;
+            align-items: center;
+            gap: 0.6em;
+            grid-column: 3;
+        }
+
+        .gr-run-progress-stage__bar progress {
+            flex: 1;
+            max-width: 16em;
+        }
+
+        .gr-run-progress-stage__count,
+        .gr-run-progress-stage__figures,
+        .gr-run-progress-stage__duration {
+            font-size: 0.85em;
+            color: var(--w-color-text-meta);
+            white-space: nowrap;
+        }
+
+        .gr-run-progress-stage__figures {
+            grid-column: 3;
+        }
+
+        .gr-run-progress-stage__duration {
+            grid-column: 4;
+            text-align: right;
+        }
     </style>
 {% endblock %}
 
@@ -318,6 +432,8 @@
         </tr>
         </tbody>
     </table>
+
+    {% include "georivasources/includes/run_progress.html" %}
 
     {# A harvest fetches no files: there is no table to show, not an empty one. #}
     {% if real_feed.fetches_files %}
@@ -462,6 +578,40 @@
 {% block extra_js %}
     {{ block.super }}
     <script>
+        /* While the run runs, its progress panel is fetched again every few
+           seconds; once the fetched panel says the run has ended, the page is
+           reloaded once, so its status, counts and files are the final ones. */
+        document.addEventListener('DOMContentLoaded', function () {
+            const REFRESH_MS = 5000;
+            let panel = document.querySelector('.gr-run-progress-panel');
+            if (!panel || panel.dataset.running !== 'true') {
+                return;
+            }
+            const url = panel.dataset.refreshUrl;
+            const timer = setInterval(async function () {
+                try {
+                    const response = await fetch(url, {headers: {'X-Requested-With': 'XMLHttpRequest'}});
+                    if (!response.ok) {
+                        return;
+                    }
+                    const holder = document.createElement('div');
+                    holder.innerHTML = await response.text();
+                    const fresh = holder.querySelector('.gr-run-progress-panel');
+                    if (!fresh) {
+                        return;
+                    }
+                    panel.replaceWith(fresh);
+                    panel = fresh;
+                    if (fresh.dataset.running !== 'true') {
+                        clearInterval(timer);
+                        window.location.reload();
+                    }
+                } catch (error) {
+                    /* A missed refresh is not worth a message: the next may land. */
+                }
+            }, REFRESH_MS);
+        });
+
         document.addEventListener('DOMContentLoaded', function () {
             const selectAll = document.getElementById('gaqd-select-all');
             if (!selectAll) {
