@@ -111,14 +111,11 @@
     gap: 0.5rem 0.6rem;
     min-height: 2.75rem;
     padding: 0.35rem 0.75rem;
-    border-radius: calc(0.5rem - 1px);
-    background: var(--w-color-surface-header);
-}
-/* With a body below, the row is its header. */
-.gfeed-row__head:not(:last-child) {
     border-bottom: 1px solid var(--w-color-border-furniture);
-    border-end-start-radius: 0;
-    border-end-end-radius: 0;
+    /* The row is the card's header; its body is below. */
+    border-start-start-radius: calc(0.5rem - 1px);
+    border-start-end-radius: calc(0.5rem - 1px);
+    background: var(--w-color-surface-header);
 }
 
 /* The whole card is a link (see .gfeed-row__link); say so on hover. */
@@ -196,8 +193,45 @@
     z-index: 2;
 }
 
-/* What is wrong, under the row, at the same inset. */
-.gfeed-row__body { padding: 0.6rem 0.75rem 0.7rem; }
+/* Under the row: its recent history, then anything wrong. */
+.gfeed-row__body {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    padding: 0.55rem 0.75rem 0.6rem;
+}
+
+/* The last runs or deliveries, oldest first, then when it next runs (#943). */
+.gfeed-row__history {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    font-size: 0.8rem;
+    color: var(--w-color-text-meta);
+}
+.gfeed-row__history-label { min-width: 7.5rem; }
+.gfeed-row__history-label--empty { font-style: italic; }
+.gfeed-row__next { margin-inline-start: auto; white-space: nowrap; }
+
+.gfeed-strip {
+    display: inline-flex;
+    gap: 2px;
+    /* Above the stretched link, so each mark's tooltip shows. */
+    position: relative;
+    z-index: 2;
+}
+/* One run or delivery, in its outcome's colour: the health chips' own. */
+.gfeed-mark {
+    width: 0.6rem;
+    height: 0.6rem;
+    border-radius: 2px;
+}
+.gfeed-mark--positive { background: var(--w-color-positive-100); }
+.gfeed-mark--warning  { background: var(--w-color-warning-100); }
+.gfeed-mark--critical { background: var(--w-color-critical-200); }
+.gfeed-mark--info     { background: var(--w-color-info-100); }
+.gfeed-mark--grey     { background: var(--w-color-surface-button-inactive); }
+.gfeed-row--inactive .gfeed-strip { opacity: 0.55; }
 
 /* Why the last run failed, whole, and above the stretched link so it stays
    selectable: it is the thing an operator copies into a ticket. */
@@ -228,7 +262,6 @@
     white-space: nowrap;
 }
 .gfeed-row__data b { color: var(--w-color-text-label); font-weight: 600; }
-.gfeed-row__data--empty { font-style: italic; }
 
 /* Narrow screens keep the name, health and actions, as the tree drops its data line. */
 @media (max-width: 50em) {

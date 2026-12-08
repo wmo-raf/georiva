@@ -38,6 +38,7 @@ from georiva.sources.models import DataFeed
 from georiva.sources.views import _humanize_minutes
 
 from .catalog_tree import index_url
+from .feed_history import attach_history
 
 PULL = "pull"
 PUSH = "push"
@@ -87,6 +88,10 @@ class FeedRow:
     cadence_label: str
     last_activity_at: datetime | None
     extras: dict = field(default_factory=dict)
+    #: The last runs or deliveries, oldest first, and when it next runs: set for a page by
+    #: :func:`~georiva.core.views.feed_history.attach_history`.
+    history: list = field(default_factory=list)
+    next_label: str = ""
 
     @property
     def kind_label(self):
@@ -329,6 +334,8 @@ class FeedIndexView(BaseListingView):
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         context["feed_rows"] = context["object_list"]
+        # Only the page's cards read their history.
+        attach_history(context["feed_rows"], timezone.now())
         context["kind_chips"] = self._kind_chips()
         context["all_kinds_url"] = self._listing_url(kind=None)
         context["all_kinds_count"] = len(self.all_rows)

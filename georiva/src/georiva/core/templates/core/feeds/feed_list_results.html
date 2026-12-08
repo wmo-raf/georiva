@@ -85,10 +85,9 @@ nothing, stranding the operator with no chip to click back to All.
 
 {% block results %}
     {% comment %}
-    One row per feed, as each Catalog is one row in the Catalogs tree: kind, name
+    One card per feed: a row as each Catalog is in the Catalogs tree (kind, name
     and health on the left; cadence and what it has brought in, muted, on the
-    right; then its actions. A body only when something is wrong: why the last
-    run failed, or how many deliveries were turned away.
+    right; then its actions), and a small body with its recent history.
     {% endcomment %}
     <div class="nice-padding">
         <ul class="gfeed-rows">
@@ -123,22 +122,19 @@ nothing, stranding the operator with no chip to click back to All.
                         Its cadence, then what it has brought in, the way a Collection row in the tree says what it holds.
                         {% endcomment %}
                         <span class="gfeed-row__data">
-                            {% if row.cadence_label %}{{ row.cadence_label }} &middot;{% endif %}
                             {% if row.kind == "push" %}
+                                {{ row.cadence_label }}
                                 {% if row.extras.accepted_files %}
+                                    {% if row.cadence_label %}&middot;{% endif %}
                                     {% blocktrans trimmed count counter=row.extras.accepted_files with n=row.extras.accepted_files|intcomma %}<b>{{ n }}</b> file{% plural %}<b>{{ n }}</b> files{% endblocktrans %}
                                     {% if row.extras.accepted_bytes %}&middot; {{ row.extras.accepted_bytes|filesizeformat }}{% endif %}
-                                {% else %}
-                                    <span class="gfeed-row__data--empty">{% trans "Nothing delivered yet" %}</span>
                                 {% endif %}
                             {% else %}
+                                {{ row.cadence_label }} &middot;
                                 {% blocktrans trimmed count counter=row.feed.collection_count %}<b>{{ counter }}</b> collection{% plural %}<b>{{ counter }}</b> collections{% endblocktrans %}
-                                &middot;
                                 {% if row.feed.total_runs %}
-                                    {% blocktrans trimmed count counter=row.feed.total_runs with n=row.feed.total_runs|intcomma %}<b>{{ n }}</b> run{% plural %}<b>{{ n }}</b> runs{% endblocktrans %}
+                                    &middot; {% blocktrans trimmed count counter=row.feed.total_runs with n=row.feed.total_runs|intcomma %}<b>{{ n }}</b> run{% plural %}<b>{{ n }}</b> runs{% endblocktrans %}
                                     {% if row.feed.total_bytes_transferred %}&middot; {{ row.feed.total_bytes_transferred|filesizeformat }}{% endif %}
-                                {% else %}
-                                    <span class="gfeed-row__data--empty">{% trans "never run" %}</span>
                                 {% endif %}
                             {% endif %}
                         </span>
@@ -153,17 +149,39 @@ nothing, stranding the operator with no chip to click back to All.
                         </div>
                     </div>
 
-                    {% if row.extras.failure_reason %}
-                        <div class="gfeed-row__body">
-                            <p class="gfeed-row__reason">{{ row.extras.failure_reason }}</p>
+                    {% comment %}
+                    Under the row: its last runs or deliveries, oldest first, and when it next runs (#943);
+                    then why the last run failed, or how many deliveries were turned away.
+                    {% endcomment %}
+                    <div class="gfeed-row__body">
+                        <div class="gfeed-row__history">
+                            {% if row.history %}
+                                <span class="gfeed-row__history-label">
+                                    {% if row.kind == "push" %}
+                                        {% blocktrans trimmed count counter=row.history|length %}Last delivery{% plural %}Last {{ counter }} deliveries{% endblocktrans %}
+                                    {% else %}
+                                        {% blocktrans trimmed count counter=row.history|length %}Last run{% plural %}Last {{ counter }} runs{% endblocktrans %}
+                                    {% endif %}
+                                </span>
+                                <span class="gfeed-strip">
+                                    {% for mark in row.history %}<span class="gfeed-mark gfeed-mark--{{ mark.colour }}" title="{{ mark.label }}" aria-label="{{ mark.label }}" role="img"></span>{% endfor %}
+                                </span>
+                            {% else %}
+                                <span class="gfeed-row__history-label gfeed-row__history-label--empty">
+                                    {% if row.kind == "push" %}{% trans "No deliveries yet" %}{% else %}{% trans "No runs yet" %}{% endif %}
+                                </span>
+                            {% endif %}
+                            {% if row.next_label %}<span class="gfeed-row__next">{{ row.next_label }}</span>{% endif %}
                         </div>
-                    {% elif row.extras.recent_rejections %}
-                        <div class="gfeed-row__body">
+
+                        {% if row.extras.failure_reason %}
+                            <p class="gfeed-row__reason">{{ row.extras.failure_reason }}</p>
+                        {% elif row.extras.recent_rejections %}
                             <p class="gfeed-row__reason gfeed-row__reason--note">
                                 {% blocktrans count counter=row.extras.recent_rejections %}{{ counter }} rejected in the last 7 days{% plural %}{{ counter }} rejected in the last 7 days{% endblocktrans %}
                             </p>
-                        </div>
-                    {% endif %}
+                        {% endif %}
+                    </div>
                 </li>
             {% endfor %}
         </ul>

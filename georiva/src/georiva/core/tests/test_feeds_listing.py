@@ -11,19 +11,23 @@ from datetime import timedelta
 
 from bs4 import BeautifulSoup
 from django.contrib.auth import get_user_model
+from django.db import connection
 from django.test import TestCase
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
+from django_celery_beat.models import IntervalSchedule, PeriodicTask
 
 from georiva.core.models import Catalog
 from georiva.core.views.catalog_tree import index_url
+from georiva.core.views.feed_history import HISTORY_LENGTH
 from georiva.core.views.feeds import HEALTH_KEYS
 from georiva.harvest.models import HarvestFeed
 from georiva.ingestion.models import Delivery, PushFeed
 from georiva.ingestion.push_health import PushHealth
 from georiva.organisations.testing import dial_org, make_organisation
 from georiva.sources.health import Health
-from georiva.sources.models import DataFeed
+from georiva.sources.models import DataFeed, FetchRun
 
 User = get_user_model()
 
@@ -284,8 +288,8 @@ class CardLookTests(FeedsListingBase):
         self.assertEqual(self.data(self.card("WRF surface")), "expected every 6 hours · 1 file")
 
     def test_a_push_feed_with_no_schedule_says_no_cadence(self):
-        _push("WRF surface", "wrf")
-        self.assertEqual(self.data(self.card("WRF surface")), "Nothing delivered yet")
+        _push("WRF surface", "wrf", accepted_at=_ago(hours=1))
+        self.assertEqual(self.data(self.card("WRF surface")), "1 file")
 
     def test_an_inactive_feed_is_set_aside_not_a_state(self):
         _pull("CHIRPS Daily", "chirps", is_active=False)
@@ -311,17 +315,108 @@ class CardLookTests(FeedsListingBase):
         )
         self.assertEqual(self.data(self.card("CHIRPS Daily")), "every 6 hours · 0 collections · 1,204 runs · 2.0 KB")
 
-    def test_a_feed_with_nothing_yet_says_so(self):
+    def test_a_feed_with_nothing_yet_says_so_under_its_row(self):
         _pull("CHIRPS Daily", "chirps")
         _push("WRF surface", "wrf")
-        self.assertIn("never run", self.data(self.card("CHIRPS Daily")))
-        self.assertEqual(self.data(self.card("WRF surface")), "Nothing delivered yet")
-
-    def test_a_healthy_feed_has_no_body(self):
-        _pull("CHIRPS Daily", "chirps", last_run_status="success", last_run_at=_ago(minutes=5))
-        self.assertIsNone(self.card("CHIRPS Daily").find(class_="gfeed-row__body"))
+        for name, words in (("CHIRPS Daily", "No runs yet"), ("WRF surface", "No deliveries yet")):
+            with self.subTest(name):
+                card = self.card(name)
+                self.assertEqual(card.find(class_="gfeed-row__history").get_text(" ", strip=True), words)
+                self.assertNotIn("never run", card.find(class_="gfeed-row__data").get_text())
 
     def test_a_failure_reason_is_shown_whole(self):
         reason = "HTTPError 503 fetching gfs.t06z.pgrb2.0p25.f012 — upstream unavailable after 3 attempts, giving up"
         _pull("GFS", "gfs", last_run_status="failed", last_run_at=_ago(minutes=5), last_run_message=reason)
         self.assertEqual(self.card("GFS").find(class_="gfeed-row__reason").get_text(strip=True), reason)
+
+
+def _run(feed, status, minutes_ago, files_failed=0):
+    run = FetchRun.objects.create(data_feed=feed, status=status, files_failed=files_failed)
+    FetchRun.objects.filter(pk=run.pk).update(started_at=_ago(minutes=minutes_ago))
+    return run
+
+
+class HistoryStripTests(FeedsListingBase):
+    """Under each row, its last runs or deliveries and when it next runs (#943)."""
+
+    def card(self, name):
+        soup = BeautifulSoup(self.client.get(self.url).content, "html.parser")
+        return soup.find("a", class_="gfeed-row__link", string=name).find_parent("li", class_="gfeed-row")
+
+    def marks(self, name):
+        return [
+            next(c.removeprefix("gfeed-mark--") for c in mark["class"] if c.startswith("gfeed-mark--"))
+            for mark in self.card(name).find_all(class_="gfeed-mark")
+        ]
+
+    def test_the_strip_reads_oldest_first_in_each_outcomes_colour(self):
+        feed = _pull("CHIRPS Daily", "chirps")
+        _run(feed, FetchRun.Status.FAILED, 40)
+        _run(feed, FetchRun.Status.INTERRUPTED, 30)
+        _run(feed, FetchRun.Status.COMPLETED, 20, files_failed=2)
+        _run(feed, FetchRun.Status.COMPLETED, 10)
+        _run(feed, FetchRun.Status.RUNNING, 1)
+        self.assertEqual(self.marks("CHIRPS Daily"), ["critical", "grey", "warning", "positive", "info"])
+
+    def test_the_strip_holds_the_last_twenty_runs(self):
+        feed = _pull("CHIRPS Daily", "chirps")
+        _run(feed, FetchRun.Status.FAILED, 300)
+        for n in range(HISTORY_LENGTH):
+            _run(feed, FetchRun.Status.COMPLETED, 200 - n)
+        self.assertEqual(self.marks("CHIRPS Daily"), ["positive"] * HISTORY_LENGTH)
+        self.assertIn(f"Last {HISTORY_LENGTH} runs", self.card("CHIRPS Daily").get_text())
+
+    def test_each_mark_says_its_outcome_and_when(self):
+        feed = _pull("CHIRPS Daily", "chirps")
+        _run(feed, FetchRun.Status.FAILED, 180)
+        self.assertEqual(self.card("CHIRPS Daily").find(class_="gfeed-mark")["title"], "Failed 3\xa0hours ago")
+
+    def test_a_push_feed_shows_its_deliveries(self):
+        _push("WRF surface", "wrf", accepted_at=_ago(hours=2), rejected_at=_ago(hours=1))
+        self.assertEqual(self.marks("WRF surface"), ["positive", "critical"])
+        self.assertIn("Last 2 deliveries", self.card("WRF surface").get_text())
+
+    def test_the_next_run_is_read_from_the_feeds_beat_task(self):
+        feed = _pull("CHIRPS Daily", "chirps", last_run_status="success", last_run_at=_ago(minutes=5))
+        interval = IntervalSchedule.objects.create(every=6, period=IntervalSchedule.HOURS)
+        task = PeriodicTask.objects.create(
+            name=f"georiva.sources.tasks.run_data_feed_loader:{feed.pk}",
+            task="georiva.sources.tasks.run_data_feed_loader",
+            interval=interval,
+        )
+        PeriodicTask.objects.filter(pk=task.pk).update(last_run_at=_ago(hours=4))
+        next_run = self.card("CHIRPS Daily").find(class_="gfeed-row__next")
+        self.assertEqual(next_run.get_text(strip=True), "next run in ~2 hours")
+
+    def test_a_running_feed_says_so(self):
+        _pull("CHIRPS Daily", "chirps", last_run_status="running", last_run_at=_ago(minutes=1))
+        self.assertEqual(self.card("CHIRPS Daily").find(class_="gfeed-row__next").get_text(strip=True), "running now")
+
+    def test_an_inactive_feed_has_no_next_run(self):
+        _pull("CHIRPS Daily", "chirps", is_active=False)
+        self.assertIsNone(self.card("CHIRPS Daily").find(class_="gfeed-row__next"))
+
+    def test_a_scheduled_push_feed_says_when_the_next_delivery_is_expected(self):
+        feed = _push("WRF surface", "wrf", accepted_at=_ago(hours=2))
+        feed.expected_interval = timedelta(hours=6)
+        feed.save()
+        self.assertEqual(
+            self.card("WRF surface").find(class_="gfeed-row__next").get_text(strip=True), "next expected in ~4 hours"
+        )
+
+    def test_a_page_reads_its_history_in_a_fixed_number_of_queries(self):
+        def queries():
+            with CaptureQueriesContext(connection) as captured:
+                self.client.get(self.url)
+            return len(captured)
+
+        feed = _pull("Feed 0", "feed-0")
+        _run(feed, FetchRun.Status.COMPLETED, 5)
+        _push("Push 0", "push-0", accepted_at=_ago(hours=1))
+        few = queries()
+        for n in range(1, 6):
+            feed = _pull(f"Feed {n}", f"feed-{n}")
+            for m in range(3):
+                _run(feed, FetchRun.Status.COMPLETED, 5 + m)
+            _push(f"Push {n}", f"push-{n}", accepted_at=_ago(hours=1), rejected_at=_ago(hours=2))
+        self.assertEqual(queries(), few)

@@ -1,0 +1,160 @@
+"""What a card on the Feeds listing says under its row (#943): the feed's last
+runs or deliveries as a strip of marks, oldest first, and when it next runs or
+is next expected.
+
+Read for one page of cards in a fixed number of queries, whatever its size:
+one windowed read of runs for its pull and harvest feeds, one of deliveries for
+its push feeds, and one of the beat tasks that schedule its pull and harvest
+feeds.
+"""
+
+from dataclasses import dataclass
+from datetime import datetime
+
+from django.db.models import F, Window
+from django.db.models.functions import RowNumber
+from django.utils.timesince import timesince
+from django.utils.translation import gettext as _
+from django.utils.translation import ngettext
+from django_celery_beat.models import PeriodicTask
+
+from georiva.ingestion.models import Delivery
+from georiva.sources.health import Health
+from georiva.sources.models import FetchRun
+
+#: How many marks a strip holds at most.
+HISTORY_LENGTH = 20
+
+#: Each outcome's colour, the health chips' own (``gfeed-mark--*``).
+POSITIVE, WARNING, CRITICAL, GREY, INFO = "positive", "warning", "critical", "grey", "info"
+
+_RUN_COLOURS = {
+    FetchRun.Status.COMPLETED: POSITIVE,
+    FetchRun.Status.FAILED: CRITICAL,
+    FetchRun.Status.CANCELLED: GREY,
+    FetchRun.Status.INTERRUPTED: GREY,
+    FetchRun.Status.RUNNING: INFO,
+}
+
+_DELIVERY_COLOURS = {
+    Delivery.Status.ACCEPTED: POSITIVE,
+    Delivery.Status.REJECTED: CRITICAL,
+    Delivery.Status.RECEIVED: INFO,
+}
+
+
+@dataclass
+class Mark:
+    """One run or delivery on the strip."""
+
+    colour: str
+    #: What its tooltip says: the outcome and how long ago.
+    label: str
+
+
+def _ago(moment: datetime) -> str:
+    # timesince says "1 week, 5 days"; on a mark the leading unit is enough.
+    return timesince(moment).split(",")[0]
+
+
+def _about(seconds: float) -> str:
+    """A wait said to the nearest unit, for a "~": 1 h 59 min is "2 hours", not "1 hour"."""
+    minutes = max(1, round(seconds / 60))
+    if minutes < 60:
+        return ngettext("%(n)d minute", "%(n)d minutes", minutes) % {"n": minutes}
+    hours = round(minutes / 60)
+    if hours < 48:
+        return ngettext("%(n)d hour", "%(n)d hours", hours) % {"n": hours}
+    days = round(hours / 24)
+    return ngettext("%(n)d day", "%(n)d days", days) % {"n": days}
+
+
+def _run_mark(run) -> Mark:
+    status = FetchRun.Status(run["status"])
+    colour = _RUN_COLOURS.get(status, GREY)
+    label = status.label
+    if status == FetchRun.Status.COMPLETED and run["files_failed"]:
+        colour, label = WARNING, _("Completed, some files failed")
+    return Mark(colour, _("%(outcome)s %(when)s ago") % {"outcome": label, "when": _ago(run["started_at"])})
+
+
+def _delivery_mark(delivery) -> Mark:
+    status = Delivery.Status(delivery["status"])
+    return Mark(
+        _DELIVERY_COLOURS.get(status, GREY),
+        _("%(outcome)s %(when)s ago") % {"outcome": status.label, "when": _ago(delivery["received_at"])},
+    )
+
+
+def _latest(queryset, partition, order):
+    """The newest ``HISTORY_LENGTH`` rows of each ``partition``, in one query."""
+    return queryset.annotate(position=Window(RowNumber(), partition_by=F(partition), order_by=F(order).desc())).filter(
+        position__lte=HISTORY_LENGTH
+    )
+
+
+def _strips(rows, model, partition, order, fields, mark):
+    """Each row's marks, oldest first, keyed by its feed's pk."""
+    ids = [row.feed.pk for row in rows]
+    if not ids:
+        return {}
+    strips = {pk: [] for pk in ids}
+    for record in _latest(model.objects.filter(**{f"{partition}__in": ids}), partition, order).values(
+        partition, *fields
+    ):
+        strips[record[partition]].append(record)
+    # Read newest first; the strip reads oldest first, newest on the right.
+    return {pk: [mark(record) for record in reversed(records)] for pk, records in strips.items()}
+
+
+def _schedules(rows):
+    """When each pull and harvest feed's beat task next fires, keyed by the feed's pk.
+
+    The task fires at the shortest interval among the feed and its collection
+    links (``sources/tasks.py``), so it, not the feed's own interval, says when
+    the feed next runs.
+    """
+    names = {f"georiva.sources.tasks.run_data_feed_loader:{row.feed.pk}": row.feed.pk for row in rows}
+    if not names:
+        return {}
+    schedules = {}
+    for task in PeriodicTask.objects.filter(name__in=names, enabled=True, interval__isnull=False).select_related(
+        "interval"
+    ):
+        since = task.last_run_at or task.start_time or task.date_changed
+        if since is not None:
+            schedules[names[task.name]] = since + task.interval.schedule.run_every
+    return schedules
+
+
+def _next_label(row, next_at, now):
+    if row.is_inactive:
+        return ""
+    if row.health is Health.RUNNING:
+        return _("running now")
+    if next_at is None:
+        return ""
+    if next_at <= now:
+        # A late push feed is already Overdue on its chip.
+        return "" if row.kind == "push" else _("due now")
+    when = _about((next_at - now).total_seconds())
+    if row.kind == "push":
+        return _("next expected in ~%(when)s") % {"when": when}
+    return _("next run in ~%(when)s") % {"when": when}
+
+
+def attach_history(rows, now):
+    """Give each row of a page its strip, its strip's label and when it next runs."""
+    pulled = [row for row in rows if row.kind != "push"]
+    pushed = [row for row in rows if row.kind == "push"]
+    runs = _strips(pulled, FetchRun, "data_feed_id", "started_at", ("status", "started_at", "files_failed"), _run_mark)
+    deliveries = _strips(pushed, Delivery, "push_feed_id", "received_at", ("status", "received_at"), _delivery_mark)
+    schedules = _schedules(pulled)
+
+    for row in pulled:
+        row.history = runs.get(row.feed.pk, [])
+        row.next_label = _next_label(row, schedules.get(row.feed.pk), now)
+    for row in pushed:
+        row.history = deliveries.get(row.feed.pk, [])
+        interval, since = row.feed.expected_interval, row.feed.overdue_reference()
+        row.next_label = _next_label(row, since + interval if interval and since else None, now)
