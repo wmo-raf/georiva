@@ -162,9 +162,10 @@
     display: inline-flex;
     align-items: center;
     gap: 0.25rem;
-    padding: 0.05rem 0.45rem;
+    padding: 0.05rem 0.4rem;
     border-radius: 3px;
-    font-size: 0.8rem;
+    font-size: 0.75rem;
+    line-height: 1.4;
     color: var(--w-color-white);
 }
 
@@ -174,7 +175,7 @@
 .gfeed-chip--info     { background: var(--w-color-info-100); }
 .gfeed-chip--grey     { background: var(--w-color-surface-button-inactive); }
 
-.gfeed-chip__icon { width: 0.8rem; height: 0.8rem; }
+.gfeed-chip__icon { width: 0.7rem; height: 0.7rem; }
 
 /* Switched off by its operator: still listed, read as set aside. */
 .gfeed-row--inactive .gfeed-row__kind,
@@ -191,12 +192,12 @@
     z-index: 2;
 }
 
-/* Lined up under the name, past the kind icon. */
+/* The same inset as the header. */
 .gfeed-row__body {
     display: flex;
     flex-direction: column;
-    gap: 0.4rem;
-    padding: 0.6rem 0.75rem 0.7rem 2.45rem;
+    gap: 0.65rem;
+    padding: 0.6rem 0.75rem 0.7rem;
     font-size: 0.85rem;
     color: var(--w-color-text-meta);
 }
@@ -231,8 +232,3 @@
 }
 .gfeed-row__data b { color: var(--w-color-text-label); font-weight: 600; }
 .gfeed-row__data--empty { font-style: italic; }
-
-/* Narrow screens: the body drops its indent. */
-@media (max-width: 50rem) {
-    .gfeed-row__body { padding-inline-start: 0.75rem; }
-}
