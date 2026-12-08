@@ -13,6 +13,8 @@
     .gfe-error--client { display: none; }
     .gfe-error--client.gfe-error--visible { display: block; }
     .gfe-actions { display: flex; gap: 1em; margin-top: 1.5em; }
+    /* Nothing to save until a derived variable is added. */
+    #edit-form:not(:has(#variables-tbody > *)) .gfe-actions { display: none; }
 </style>
 {% include "georivaingestion/_variable_cards_css.html" %}
 {% endblock %}

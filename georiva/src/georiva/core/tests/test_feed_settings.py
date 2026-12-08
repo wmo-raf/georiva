@@ -229,6 +229,47 @@ class VariableUnderAFeedTests(_FeedSettings):
         )
         self.assertIn("next=", response["Location"])
 
+    def test_the_styling_pages_tabs_lead_back_under_the_feed(self):
+        feed, _, variable = self.pull()
+        under = self.url("feed_settings_variable", feed, collection_pk=variable.collection_id, variable_pk=variable.pk)
+        styling = self.client.get(
+            self.url(
+                "feed_settings_variable_tab",
+                feed,
+                collection_pk=variable.collection_id,
+                variable_pk=variable.pk,
+                tab="styling",
+            )
+        )["Location"]
+
+        tabs = {str(tab["label"]): tab["url"] for tab in self.client.get(styling).context["settings_tabs"]}
+
+        self.assertTrue(tabs["Describe"].startswith(under), tabs["Describe"])
+        self.assertTrue(tabs["Units"].startswith(under), tabs["Units"])
+
+    def test_the_styling_page_reached_otherwise_keeps_the_variables_own_tabs(self):
+        _, _, variable = self.pull()
+        page = reverse("variable_styling", args=[variable.collection_id, variable.pk])
+
+        tabs = {str(tab["label"]): tab["url"] for tab in self.client.get(page).context["settings_tabs"]}
+
+        self.assertTrue(tabs["Describe"].startswith("/admin/collection/"), tabs["Describe"])
+
+    def test_correcting_the_source_unit_comes_back_to_the_units_tab(self):
+        feed, _, variable = self.pull()
+        units = self.url(
+            "feed_settings_variable_tab",
+            feed,
+            collection_pk=variable.collection_id,
+            variable_pk=variable.pk,
+            tab="units",
+        )
+        correct = self.client.get(units).context["correct_source_unit_url"]
+        self.assertIn(f"next={units}", correct)
+
+        page = self.client.get(correct)
+        self.assertEqual(page.context["cancel_url"], units)
+
 
 class HarvestStepsTests(_FeedSettings):
     def test_the_upstream_step_shows_what_is_fixed_and_offers_a_recheck(self):
@@ -260,6 +301,15 @@ class HarvestStepsTests(_FeedSettings):
 
         response = self.client.post(url, {"asset_key": ""})
         self.assertFalse(VariableMapping.objects.filter(feed=feed, variable=variable).exists())
+
+    def test_a_mapping_with_no_selection_shows_an_empty_box(self):
+        from georiva.harvest.settings_forms import OptionalJSONField
+
+        field = OptionalJSONField(required=False)
+
+        self.assertEqual((field.prepare_value(None), field.prepare_value({})), ("", ""))
+        self.assertEqual(field.prepare_value({"member": 0}), '{"member": 0}')
+        self.assertIsNone(field.clean(""))
 
     def test_two_variables_are_not_read_from_one_asset(self):
         feed, collection, variable = self.harvest(surveyed_assets=[{"key": "rain"}])

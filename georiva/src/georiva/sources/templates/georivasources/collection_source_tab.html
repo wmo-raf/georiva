@@ -14,7 +14,6 @@
     {% include "core/settings/_tab_strip.html" %}
     <div class="gr-settings-tab">
         <p class="gr-settings-tab__intro">
-            {% if definition %}{{ definition.name }}: {% endif %}
             {% blocktrans trimmed %}
                 How this collection is fetched from the source. Leave the interval empty to fetch it with the rest of the feed.
             {% endblocktrans %}

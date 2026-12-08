@@ -72,6 +72,15 @@ class HarvestScheduleForm(forms.ModelForm):
         return cleaned
 
 
+class OptionalJSONField(forms.JSONField):
+    """A JSON field that, holding nothing, shows an empty box rather than ``null``."""
+
+    def prepare_value(self, value):
+        if value is None or value == {}:
+            return ""
+        return super().prepare_value(value)
+
+
 class VariableMappingForm(forms.Form):
     """What one Variable of a Harvest feed is read from (ADR 0061 §2): an upstream asset key —
     for a store, an array at a Selection — or nothing, when it is not mapped. A Variable has at
@@ -79,7 +88,7 @@ class VariableMappingForm(forms.Form):
     it, as the whole mapping would stand."""
 
     asset_key = forms.CharField(required=False, max_length=255)
-    selection = forms.JSONField(required=False)
+    selection = OptionalJSONField(required=False)
     fixed_field = forms.BooleanField(required=False)
 
     def __init__(self, *args, feed, variable, **kwargs):

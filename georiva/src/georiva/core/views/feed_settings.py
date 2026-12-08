@@ -13,7 +13,7 @@ in it and their Variables — is reached here; anything else is not found.
 """
 
 from dataclasses import dataclass, field
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlparse
 
 from django.contrib import messages
 from django.db.models import Q
@@ -398,6 +398,29 @@ def collection_home(request, kind, feed_pk, collection_pk):
 def collection_tab(request, kind, feed_pk, collection_pk, tab):
     feed = get_feed(request, kind, feed_pk)
     return collection_frame(request, feed, _collection_of(request, feed, collection_pk)).serve(request, tab)
+
+
+def variable_frame_for(request, variable, next_url) -> FeedFrame | None:
+    """The frame of ``variable`` under the feed ``next_url`` is an address in, when it is one of
+    the variable's pages there: a page reached from a feed's Settings (Styling) keeps the feed's
+    tabs, so a click on one does not leave the feed (ADR 0061 §2)."""
+    from django.urls import Resolver404, resolve
+
+    try:
+        match = resolve(urlparse(next_url or "").path)
+    except Resolver404:
+        return None
+    if match.url_name not in ("feed_settings_variable", "feed_settings_variable_tab"):
+        return None
+    if match.kwargs.get("variable_pk") != variable.pk:
+        return None
+    try:
+        feed = get_feed(request, match.kwargs["kind"], match.kwargs["feed_pk"])
+        # The variable is the feed's: the address names it under the feed's catalog.
+        variable = _variable_of(request, feed, match.kwargs["collection_pk"], variable.pk)
+    except Http404:
+        return None
+    return variable_frame(request, feed, variable)
 
 
 def variable_home(request, kind, feed_pk, collection_pk, variable_pk):
