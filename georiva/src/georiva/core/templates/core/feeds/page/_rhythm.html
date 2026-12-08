@@ -1,10 +1,10 @@
 {% load i18n %}
 {% comment %}
-    The rhythm panel under a feed's facts (ADR 0060 §2): its last runs or deliveries as bars,
+    The rhythm, a band of a feed's header panel under its facts (ADR 0060 §2): its last runs or deliveries as bars,
     oldest first, each opening its own run or delivery; the last one in words; and what
     happens next, which it always says. Takes `rhythm`, a core.views.feed_page.Rhythm.
 {% endcomment %}
-<section class="gfeed-rhythm{% if row.is_inactive %} gfeed-rhythm--inactive{% endif %}" aria-label="{% if rhythm.unit == 'deliveries' %}{% trans 'Deliveries' %}{% else %}{% trans 'Runs' %}{% endif %}">
+<section class="gr-panel__band gfeed-rhythm{% if row.is_inactive %} gfeed-rhythm--inactive{% endif %}" aria-label="{% if rhythm.unit == 'deliveries' %}{% trans 'Deliveries' %}{% else %}{% trans 'Runs' %}{% endif %}">
     <div class="gfeed-rhythm__block gfeed-rhythm__block--marks">
         <p class="gfeed-rhythm__label">
             {% if rhythm.unit == "deliveries" %}

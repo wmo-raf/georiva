@@ -64,8 +64,9 @@ georiva/src/georiva/          # Main Django application
 │   │                         #   templates/core/badges/; feeds.py is the Feeds listing, and feed_history.py reads each
 │   │                         #   card's strip of recent runs or deliveries, in a fixed number of queries;
 │   │                         #   feed_page.py is a feed's page, one shell whatever its kind (ADR 0060): the card's
-│   │                         #   header, a rhythm panel (last runs or deliveries, the last one, what happens next) and a
-│   │                         #   strip of tabs, each kind's tabs declared there; every tab, and every page under one,
+│   │                         #   header as a panel (static/core/css/panel.css, the Collection page's too) with a rhythm band
+│   │                         #   (last runs or deliveries, the last one, what happens next), then a strip of tabs, each
+│   │                         #   kind's tabs declared there; every tab, and every page under one,
 │   │                         #   extends templates/core/feeds/page/base.html with `shell_context`;
 │   │                         #   viewsets.py — Catalog keeps its index and delete, Collection its delete, Item and
 │   │                         #   Asset their listings; closed_forms.py (`NoDefaultFormsViewSetMixin`) takes the

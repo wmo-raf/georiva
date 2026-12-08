@@ -127,9 +127,9 @@
         stages, where each is managed, then the chain they make.
     {% endcomment %}
     {% if product_stage_lanes or product_orphans %}
-        <section class="gfeed-panel">
-            <div class="gfeed-panel__head"><h3 class="gfeed-panel__title">{% trans "Derived products" %}</h3></div>
-            <div class="gfeed-panel__body">
+        <section class="gr-panel">
+            <div class="gr-panel__head"><h3 class="gr-panel__title">{% trans "Derived products" %}</h3></div>
+            <div class="gr-panel__body">
                 {% include "georivasources/includes/product_chain.html" with stage_lanes=product_stage_lanes orphans=product_orphans mode="manage" %}
             </div>
         </section>

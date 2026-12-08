@@ -51,7 +51,7 @@ class Fact:
 
 @dataclass
 class Next:
-    """The rhythm panel's Next block: what happens next, always said (ADR 0060 §2)."""
+    """The rhythm's Next block: what happens next, always said (ADR 0060 §2)."""
 
     headline: str
     detail: str = ""

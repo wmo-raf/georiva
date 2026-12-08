@@ -118,8 +118,8 @@ class EveryKindHasTheShellTests(FeedPageBase):
     def test_only_a_pull_or_harvest_feed_can_be_run_now(self):
         pull_soup = self.soup(reverse("data_feed_detail", kwargs={"pk": _pull().pk}))
         push_soup = self.soup(reverse("push_feed_page", args=[_push().pk]))
-        self.assertIsNotNone(pull_soup.select_one('.gfeed-page__actions input[value="fetch_now"]'))
-        self.assertIsNone(push_soup.select_one('.gfeed-page__actions input[value="fetch_now"]'))
+        self.assertIsNotNone(pull_soup.select_one('.gfeed-page__head .gr-panel__actions input[value="fetch_now"]'))
+        self.assertIsNone(push_soup.select_one('.gfeed-page__head .gr-panel__actions input[value="fetch_now"]'))
 
 
 class WhyTheHealthIsWhatItIsTests(FeedPageBase):
@@ -139,6 +139,14 @@ class WhyTheHealthIsWhatItIsTests(FeedPageBase):
         feed = _push(expected_interval=timedelta(hours=6))
         PushFeed.objects.filter(pk=feed.pk).update(expected_since=timezone.now() - timedelta(days=1))
         self.assertIn("Overdue", self.reason(reverse("push_feed_page", args=[feed.pk])))
+
+    def test_the_reason_is_a_band_right_under_the_panels_head(self):
+        feed = _pull(last_run_status="failed", last_run_at=timezone.now(), last_run_message="Source answered 503")
+        head = self.soup(reverse("data_feed_detail", kwargs={"pk": feed.pk})).select_one(".gfeed-page__head")
+        self.assertEqual(head.select_one(".gr-panel__head .gfeed-page__name").get_text(strip=True), "IFS forecasts")
+        alert = head.select_one(".gr-panel__head").find_next_sibling()
+        self.assertEqual(alert["class"][0], "gr-panel__alert")
+        self.assertEqual(alert.get_text(strip=True), "Source answered 503")
 
     def test_a_healthy_feed_says_nothing(self):
         feed = _pull(last_run_status="success", last_run_at=timezone.now())
@@ -278,7 +286,8 @@ class CollectionsTests(FeedPageBase):
         collection = Collection.objects.create(catalog=feed.catalog, name="Rain", slug="rain")
         DataFeedCollectionLink.objects.create(data_feed=feed, collection=collection)
         soup = self.soup(reverse("data_feed_collections", kwargs={"pk": feed.pk}))
-        self.assertEqual(soup.select_one(".gfeed-panel__title").get_text(strip=True), "Upstream")
+        upstream = soup.select_one(".gr-panel:not(.gfeed-page__head) .gr-panel__title")
+        self.assertEqual(upstream.get_text(strip=True), "Upstream")
         self.assertEqual([card.get_text(strip=True) for card in soup.select(".gfeed-card__name")], ["Rain"])
 
     def test_a_link_with_nothing_to_configure_offers_no_edit_config(self):

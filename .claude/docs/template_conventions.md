@@ -120,9 +120,12 @@ already has.
 - **Card** — a compact, self-contained summary of one thing, usually one of several in a grid or list (a catalog,
   a feed, an item). No header strip. E.g. `gr-catalog-card`, `gfeed-card`, `core/card_view.html`.
 
-A header strip plus a body is a panel; a compact summary of one entity in a listing is a card. Name new classes
-accordingly (`gr-<name>-panel`, `gr-<name>-card`), and copy the panel shape into the page's own `<style>` block
-rather than reusing another app's stylesheet. This is the project's own vocabulary — it is **not** Wagtail's
+A header strip plus a body is a panel; a compact summary of one entity in a listing is a card. Core's pages share
+one panel: `core/static/core/css/panel.css` — `gr-panel`, `gr-panel__head`, `gr-panel__title`, `gr-panel__note`,
+`gr-panel__actions`, `gr-panel__body`, plus `gr-panel__alert` (a tinted band under the head) and `gr-panel__band` (a
+part of the body set off by a rule). The Collection page, a feed's page header and its Upstream and Derived products
+panels use it; link it rather than copying the shape again. Elsewhere, name new classes `gr-<name>-panel` /
+`gr-<name>-card` and copy the shape into the page's own `<style>` block rather than reusing another app's stylesheet. This is the project's own vocabulary — it is **not** Wagtail's
 `{% panel %}` / `w-panel` component, which is a collapsible block used on editor screens.
 
 ## CSS variable namespaces

@@ -35,10 +35,13 @@ facts. No shared model base is introduced.
 
 ### 2. The header is the listing card, expanded
 
-The header shows the same facts as the feed's card on the Feeds listing, built from the same data and the same
-partials, so they cannot disagree:
+The header is a panel, the grey-headed one the Collection page's sections are drawn with (`core/css/panel.css`):
+the name, kind, health chip and actions in its grey head; the reason as a tinted band right under it; the facts and
+the rhythm in its body. The tabs follow the panel, outside it. It shows the same facts as the feed's card on the
+Feeds listing, built from the same data and the same partials, so they cannot disagree:
 
-- the kind's icon and label, the name, and the health chip (dashed when the feed is switched off);
+- the kind's icon and label, the name, and the health chip (dashed when the feed is switched off; on the page the
+  name keeps its full strength, unlike the listing card's faded one);
 - the catalog, linked to its row in the Catalogs tree;
 - one line saying **why** the health is what it is, when there is something to say. For a pull feed that is the
   last run's message while it is Failed or Partial. For a push feed it is the overdue text. For a Harvest feed it is
@@ -46,7 +49,7 @@ partials, so they cannot disagree:
   stopped harvest is now said at the top of its page instead of inside its Upstream panel;
 - a slot for facts only one kind has: a push feed's format, type and filename format; a Harvest feed's upstream
   host and the shape it was published as;
-- the **rhythm panel**: one bordered panel holding when the feed runs, so the facts line above says only what the
+- the **rhythm**: a band of the header's body, set off by a rule, holding when the feed runs, so the facts line above says only what the
   feed is. It has three blocks:
   - **Last 20 runs** (or deliveries): taller bars than the listing's marks, oldest first, each a link to its run's
     page or its delivery's timeline. A delivery's bar is coloured by its outcome, as the Deliveries tab colours it,

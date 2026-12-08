@@ -1,0 +1,67 @@
+/* A panel: a titled region of a page — a bordered, rounded block with a grey header strip
+   (title, a muted note, right-aligned actions) and a body below it. Core's pages share it:
+   the Collection page's panels, a feed's header and its Upstream and Derived products panels.
+   See .claude/docs/template_conventions.md, "Panel vs. card". */
+
+.gr-panel {
+    margin-bottom: 1.5rem;
+    border: 1px solid var(--w-color-border-furniture);
+    border-radius: 8px;
+    background: var(--w-color-surface-page);
+    overflow: hidden;
+}
+
+.gr-panel__head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 1rem;
+    padding: 0.9rem 1.5rem;
+    background: var(--w-color-surface-header);
+    border-bottom: 1px solid var(--w-color-border-furniture);
+}
+
+.gr-panel__title {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    margin: 0;
+    font-size: 1.1em;
+    font-weight: 600;
+}
+
+.gr-panel__note {
+    font-size: 0.85em;
+    color: var(--w-color-text-meta);
+}
+
+.gr-panel__actions {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    margin-left: auto;
+}
+.gr-panel__actions form { margin: 0; }
+
+/* The tag carries a half-em bottom margin for wrapping rows; in a header it lifts off the text. */
+.gr-panel__head .w-status { margin-block: 0; }
+
+/* Something to act on, said right under the header: a tinted band with a coloured rule. */
+.gr-panel__alert {
+    margin: 0;
+    padding: 0.6rem 1.5rem;
+    font-size: 0.875rem;
+    border-bottom: 1px solid var(--w-color-border-furniture);
+    border-inline-start: 3px solid var(--w-color-critical-200);
+    background: color-mix(in srgb, var(--w-color-critical-200) 8%, transparent);
+}
+.gr-panel__alert--note {
+    border-inline-start-color: var(--w-color-warning-100);
+    background: color-mix(in srgb, var(--w-color-warning-100) 12%, transparent);
+}
+
+.gr-panel__body { padding: 1rem 1.5rem; }
+.gr-panel__body > :last-child { margin-bottom: 0; }
+
+/* A part of the body set off by a rule above it, edge to edge. */
+.gr-panel__band { border-top: 1px solid var(--w-color-border-furniture); }

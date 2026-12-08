@@ -1,19 +1,20 @@
 {% load i18n wagtailadmin_tags %}
 {% comment %}
-    The head of a feed's page, whatever its kind (ADR 0060): what its card on the Feeds
-    listing says, from the same FeedRow and the same partials, then why its health is
-    what it is, its rhythm (its last runs or deliveries, the last one, and what happens next), and its tabs. Takes `feed_page` and `feed_kind_label`
-    from core.views.feed_page.shell_context.
+    The head of a feed's page, whatever its kind (ADR 0060): a panel (core/css/panel.css)
+    whose grey header says what its card on the Feeds listing says, from the same FeedRow and
+    the same partials; under it, why its health is what it is, its facts, and its rhythm (its
+    last runs or deliveries, the last one, and what happens next). Its tabs follow the panel.
+    Takes `feed_page` and `feed_kind_label` from core.views.feed_page.shell_context.
 {% endcomment %}
 {% with row=feed_page.row %}
-<header class="gfeed-page__head gfeed-page--{{ row.kind }}{% if row.is_inactive %} gfeed-page--inactive{% endif %}">
-    <div class="gfeed-page__title">
+<section class="gr-panel gfeed-page__head gfeed-page--{{ row.kind }}" aria-labelledby="gfeed-page-name">
+    <div class="gr-panel__head">
         <span class="gfeed-page__kind" title="{{ feed_kind_label }}">{% icon name=row.kind_icon %}</span>
-        <h2 class="gfeed-page__name">{{ row.name }}</h2>
+        <h2 class="gr-panel__title gfeed-page__name" id="gfeed-page-name">{{ row.name }}</h2>
         <span class="gfeed-page__kind-label">{{ feed_kind_label }}</span>
         {% include "core/feeds/_health_chip.html" with row=row %}
 
-        <div class="gfeed-page__actions">
+        <div class="gr-panel__actions">
             {% if feed_page.run_now %}
                 <form method="post" action="{{ feed_page.run_now.url }}">
                     {% csrf_token %}
@@ -27,21 +28,23 @@
         </div>
     </div>
 
-    <p class="gfeed-page__facts">
-        {% if row.catalog %}
-            <span>{% trans "Catalog" %}: {% if row.catalog_url %}<a href="{{ row.catalog_url }}">{{ row.catalog.name }}</a>{% else %}{{ row.catalog.name }}{% endif %}</span>
-        {% endif %}
-        {% for fact in feed_page.facts %}
-            <span>{{ fact.label }}: {% if fact.code %}<code>{{ fact.value }}</code>{% else %}<b>{{ fact.value }}</b>{% endif %}</span>
-        {% endfor %}
-    </p>
-
     {% if feed_page.reason %}
-        <p class="gfeed-row__reason{% if feed_page.reason_tone == 'note' %} gfeed-row__reason--note{% endif %} gfeed-page__reason">{{ feed_page.reason }}</p>
+        <p class="gr-panel__alert{% if feed_page.reason_tone == 'note' %} gr-panel__alert--note{% endif %} gfeed-page__reason">{{ feed_page.reason }}</p>
     {% endif %}
 
+    <div class="gr-panel__body">
+        <p class="gfeed-page__facts">
+            {% if row.catalog %}
+                <span>{% trans "Catalog" %}: {% if row.catalog_url %}<a href="{{ row.catalog_url }}">{{ row.catalog.name }}</a>{% else %}{{ row.catalog.name }}{% endif %}</span>
+            {% endif %}
+            {% for fact in feed_page.facts %}
+                <span>{{ fact.label }}: {% if fact.code %}<code>{{ fact.value }}</code>{% else %}<b>{{ fact.value }}</b>{% endif %}</span>
+            {% endfor %}
+        </p>
+    </div>
+
     {% include "core/feeds/page/_rhythm.html" with rhythm=feed_page.rhythm row=row %}
-</header>
+</section>
 
 {% trans "Feed" as feed_strip_label %}
 {% include "core/settings/_tab_strip.html" with settings_tabs=feed_page.tabs strip_label=feed_strip_label %}
