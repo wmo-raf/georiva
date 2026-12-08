@@ -4,6 +4,10 @@
 
 accepted
 
+> **Amended by ADR 0061.** A catalog object a feed set up is also changed from the feed's Settings, through these same
+> tabs; the rejected alternative "the feed's page as the home of every setting" is taken up there, with shared objects
+> edited in place and saying so. Download access is set through `DatasetTree.propose`, from either place.
+
 ## Context
 
 A data manager could reach a Catalog, Collection or Variable from many places in the admin, and the places disagreed

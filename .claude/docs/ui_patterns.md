@@ -17,6 +17,10 @@ base, panels and cards, colours); this file covers which layout a page is.
 A surface often combines them: a Card listing's card opens an Object page; an Object page's Settings tab is Settings
 tabs; its ⋯ menu or empty state starts a Wizard. Name each part by its layout when proposing one.
 
+**What a Wizard set up is changed on the Object page's Settings, laid out as the wizard's steps** (ADR 0061): one step
+per wizard step, with the wizard's words and order, then what the wizard did not ask. A person who set a thing up
+through a wizard finds every answer again under the thing, never on another object's page.
+
 If none fits, say so and say why before building something else; if the new page breaks a layout on purpose, that
 choice is worth an ADR.
 
@@ -91,6 +95,13 @@ its siblings, `core/templates/core/settings/`, `core/static/core/css/settings_ta
 
 There is no add or edit form for a catalog object: looking happens on its page, changing on a tab, creating in a
 Wizard. A tab shows only to a user who may use it. On an Object page the Settings tab is this layout inside the shell.
+
+**On a feed's page** (ADR 0061), Settings is a strip of steps (`gr-settings-steps`) under the feed's tabs, declared in
+`core/views/feed_settings.py`'s `steps()`. A step's page extends `core/feeds/settings/base.html` with
+`settings_context()`. A step over many objects lists them, and each opens a sub-page with the object's own Settings
+tabs, served under the feed by `FeedFrame` through `SettingsArea.serve_tab` — the same tab as on the object's own
+page, never a copy — and the tabs only a feed has beside them (`FeedTab`). A user who may not change the object reads
+its tabs with the fields disabled. A fixed answer is shown on its step with why (`gr-settings-fixed`).
 
 ## Wizard
 

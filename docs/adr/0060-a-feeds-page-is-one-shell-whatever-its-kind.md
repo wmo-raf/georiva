@@ -4,6 +4,10 @@
 
 accepted
 
+> **Amended by ADR 0061.** Collections is no longer a tab: it is a step of Settings, which is now a strip of steps that
+> follow the feed's wizard. A Harvest feed's Upstream panel is its Upstream step, and `setup_panel_template` is no
+> longer used by any kind core ships.
+
 ## Context
 
 The Feeds listing shows every feed the same way (#939, #943). Each card is a `FeedRow` with the kind, name, catalog,
