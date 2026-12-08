@@ -1,7 +1,10 @@
 """The Catalogs index's tree: an organisation's Catalogs, Collections and Variables (ADR 0059 §2).
 
-Loaded in three queries, whatever the size of the tree, wired together in
-memory and rendered whole by ``core/catalog_index_results.html``. The tree
+Loaded in five queries, whatever the size of the tree, wired together in
+memory and rendered whole by ``core/catalog_index_results.html``: the
+Catalogs, Collections and Variables, each Variable's default style (its row's
+swatch) and, grouped by Collection, how many Items each holds and how recent
+they are. The tree
 changes nothing: a row leads out to the Collection page or to a Settings tab,
 and it offers only what its reader may use.
 
@@ -13,20 +16,33 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass, field
+from datetime import UTC
 from urllib.parse import urlencode
 
+from django.db.models import Count, Max, Prefetch
 from django.urls import reverse
+from django.utils import timezone
+from django.utils.formats import date_format
+from django.utils.timesince import timesince
 from django.utils.translation import gettext as _
 from django.utils.translation import ngettext
 
-from georiva.core.models import Catalog, Collection, Variable
+from georiva.core.models import Catalog, Collection, Item, Variable, VariableStyle
 from georiva.organisations.ownership import scope_rows
 
 CATALOG, COLLECTION, VARIABLE = "catalog", "collection", "variable"
 KINDS = {Catalog: CATALOG, Collection: COLLECTION, Variable: VARIABLE}
 
-#: How a badge is drawn: a pill with an outline, a filled pill, or bare text (``gr-tree-badge--*``).
-OUTLINE, FILLED, PLAIN = "outline", "filled", "plain"
+#: How a badge is drawn (``gr-tree-badge--*``): a pill with an outline, a filled pill, bare text, or a
+#: dashed pill for what is set aside.
+OUTLINE, FILLED, PLAIN, DASHED = "outline", "filled", "plain", "dashed"
+
+#: A Collection's visibility, read at a glance: its badge's style and icon.
+VISIBILITY_BADGES = {
+    Collection.Visibility.PUBLIC: ("public", "globe"),
+    Collection.Visibility.PRIVATE: ("private", "lock"),
+    Collection.Visibility.INTERNAL: ("internal", "no-view"),
+}
 
 
 def ref_of(node) -> str:
@@ -46,6 +62,8 @@ class Badge:
     style: str = OUTLINE
     #: A slug is read as code.
     code: bool = False
+    #: A Wagtail icon drawn before the text.
+    icon: str | None = None
 
 
 @dataclass
@@ -63,6 +81,15 @@ class Row:
     delete_url: str | None = None
     #: A Variable's styling page, opened so that it leads back to this row.
     styling_url: str | None = None
+    #: A Variable's default style as a CSS gradient; None when it has no style (it is drawn in grey).
+    swatch: str | None = None
+    #: What the swatch says on hover: the style and its range in the served unit, and where it leads.
+    swatch_label: str = ""
+    #: A Collection's Items: how many, and how recent ("latest 3 hours ago"). None on other rows.
+    item_count: int | None = None
+    latest: str = ""
+    #: The exact time ``latest`` is said from, for its tooltip.
+    latest_exact: str = ""
     #: Switched off: still in the tree, dimmed.
     dimmed: bool = False
     is_open: bool = False
@@ -81,7 +108,40 @@ class Row:
 
 
 def _inactive() -> Badge:
-    return Badge(_("inactive"))
+    return Badge(_("inactive"), DASHED)
+
+
+def _swatch_label(variable, style) -> str:
+    """What a Variable's swatch says: its default style and that style's range, in the served unit."""
+    if style is None or not style.stops:
+        return _("No style yet: drawn in grey. Set a style")
+    low, high = (variable.served(value) for value in style.min_max_from_stops())
+    unit = f" {variable.unit.symbol}" if variable.unit_id else ""
+    return _("%(style)s · %(low)s to %(high)s%(unit)s · Edit styling") % {
+        "style": style.name,
+        "low": f"{low:g}",
+        "high": f"{high:g}",
+        "unit": unit,
+    }
+
+
+def _latest(collection, newest_time, newest_run) -> tuple[str, str]:
+    """How recent a Collection's Items are, and the exact time that is said from.
+
+    A forecast is placed by its newest run, since its newest valid time is days ahead;
+    anything else by its newest valid time.
+    """
+    if collection.is_forecast and newest_run is not None:
+        when, text = newest_run, _("latest run %(ago)s ago")
+    elif newest_time is not None:
+        when, text = newest_time, _("latest %(ago)s ago")
+    else:
+        return "", ""
+    exact = date_format(when.astimezone(UTC), "DATETIME_FORMAT") + " UTC"
+    if when > timezone.now():
+        return _("latest %(date)s") % {"date": date_format(when, "j M Y")}, exact
+    # timesince says "1 week, 5 days"; beside a name the leading unit is enough.
+    return text % {"ago": timesince(when).split(",")[0]}, exact
 
 
 def catalog_tree(request) -> list[Row]:
@@ -105,13 +165,23 @@ def catalog_tree(request) -> list[Row]:
     for collection in scope_rows(request, Collection.objects.order_by("sort_order", "name", "slug")):
         collections_of[collection.catalog_id].append(collection)
     variables_of = defaultdict(list)
-    for variable in scope_rows(request, Variable.objects.select_related("unit").order_by(*Variable.display_order())):
+    default_style = Prefetch("styles", queryset=VariableStyle.objects.filter(is_default=True))
+    variables = Variable.objects.select_related("unit").prefetch_related(default_style)
+    for variable in scope_rows(request, variables.order_by(*Variable.display_order())):
         variables_of[variable.collection_id].append(variable)
+    # One grouped read of the (collection, time) and (collection, reference_time, time) indexes.
+    items_of = {
+        row["collection_id"]: row
+        for row in Item.objects.filter(collection_id__in=[c.pk for cs in collections_of.values() for c in cs])
+        .values("collection_id")
+        .annotate(count=Count("pk"), newest_time=Max("time"), newest_run=Max("reference_time"))
+    }
 
     def variable_row(variable) -> Row:
         badges = []
         if variable.unit_id:
-            badges.append(Badge(variable.unit.symbol))
+            badges.append(Badge(variable.unit.symbol, PLAIN))
+        style = variable.default_style
         if not variable.is_active:
             badges.append(_inactive())
         return Row(
@@ -123,6 +193,8 @@ def catalog_tree(request) -> list[Row]:
             url=variable_settings.settings_url(variable, next_url=index_url(variable)) if may_change_variable else None,
             # The styling page asks no permission of its own, so neither does its button.
             styling_url=variable_settings.tab_url(variable, "styling", next_url=index_url(variable)),
+            swatch=(style.css_gradient() or None) if style else None,
+            swatch_label=_swatch_label(variable, style),
             dimmed=not variable.is_active,
         )
 
@@ -130,9 +202,12 @@ def catalog_tree(request) -> list[Row]:
         badges = []
         if not collection.is_active:
             badges.append(_inactive())
-        badges.append(Badge(collection.get_visibility_display().lower()))
+        style, icon = VISIBILITY_BADGES.get(collection.visibility, (OUTLINE, None))
+        badges.append(Badge(collection.get_visibility_display().lower(), style, icon=icon))
         if collection.is_forecast:
             badges.append(Badge(_("forecast"), FILLED))
+        items = items_of.get(collection.pk, {})
+        latest, latest_exact = _latest(collection, items.get("newest_time"), items.get("newest_run"))
         return Row(
             kind=COLLECTION,
             ref=ref_of(collection),
@@ -147,6 +222,9 @@ def catalog_tree(request) -> list[Row]:
                 else None
             ),
             delete_url=reverse("collection:delete", args=[collection.pk]) if may_delete_collection else None,
+            item_count=items.get("count", 0),
+            latest=latest,
+            latest_exact=latest_exact,
             dimmed=not collection.is_active,
             children=[variable_row(variable) for variable in variables_of[collection.pk]],
         )
@@ -154,7 +232,7 @@ def catalog_tree(request) -> list[Row]:
     def catalog_row(catalog) -> Row:
         children = [collection_row(collection) for collection in collections_of[catalog.pk]]
         # Neither slug nor file format has a form (ADR 0059 §4): this row is where they are read.
-        badges = [Badge(catalog.slug, PLAIN, code=True), Badge(catalog.get_file_format_display())]
+        badges = [Badge(catalog.slug, PLAIN, code=True), Badge(catalog.get_file_format_display(), PLAIN)]
         if not catalog.is_active:
             badges.append(_inactive())
         count = len(children)

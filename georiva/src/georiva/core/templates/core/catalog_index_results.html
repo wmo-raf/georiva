@@ -44,6 +44,17 @@
                                             <a class="gr-tree-node__name" href="{{ collection.url }}">{{ collection.name }}</a>
                                         </span>
                                         {% include "core/tree/_badges.html" with badges=collection.badges %}
+                                        {% if collection.item_count %}
+                                            <span class="gr-tree-node__data" title="{{ collection.latest_exact }}">
+                                                {% blocktrans trimmed count count=collection.item_count with shown=collection.item_count|floatformat:"g" %}
+                                                    <b>{{ shown }}</b> item
+                                                {% plural %}
+                                                    <b>{{ shown }}</b> items
+                                                {% endblocktrans %}{% if collection.latest %} · {{ collection.latest }}{% endif %}
+                                            </span>
+                                        {% else %}
+                                            <span class="gr-tree-node__data gr-tree-node__data--empty">{% trans "no data yet" %}</span>
+                                        {% endif %}
                                         {% include "core/tree/_menu.html" with row=collection %}
                                     </div>
                                     {% if collection.children %}
@@ -62,9 +73,11 @@
                                                         {% else %}
                                                             <span class="gr-tree-node__name">{{ variable.name }}</span>
                                                         {% endif %}
-                                                        {# Just after the name. Shown on hover and on focus, always on touch (core/css/tree.css). #}
-                                                        <a class="gr-tree-node__action button button-small button-secondary"
-                                                           href="{{ variable.styling_url }}">{% icon name="palette" %}{% trans "Styling" %}</a>
+                                                        {# Just after the name: the Variable's legend and its way to Styling (core/css/tree.css). #}
+                                                        <a class="gr-tree-swatch{% if not variable.swatch %} gr-tree-swatch--none{% endif %}" href="{{ variable.styling_url }}"
+                                                           {% if variable.swatch %}style="background: {{ variable.swatch }}"{% endif %}
+                                                           data-controller="w-tooltip" data-w-tooltip-content-value="{{ variable.swatch_label }}"
+                                                           aria-label="{{ variable.name }}: {{ variable.swatch_label }}">{% if not variable.swatch %}{% icon name="plus" %}{% endif %}</a>
                                                     </span>
                                                     {% include "core/tree/_badges.html" with badges=variable.badges %}
                                                 </div>

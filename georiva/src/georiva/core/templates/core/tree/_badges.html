@@ -1,6 +1,7 @@
-{# What a tree row says beside its name: `badges`, each with `text`, a `style` (outline, filled, plain) and `code`. #}
+{% load wagtailadmin_tags %}
+{# What a tree row says beside its name: `badges`, each with `text`, a `style` (outline, filled, plain, dashed, public, private, internal), `code` and an optional `icon`. #}
 <span class="gr-tree-node__badges">
     {% for badge in badges %}
-        {% if badge.code %}<code class="gr-tree-badge gr-tree-badge--{{ badge.style }}">{{ badge.text }}</code>{% else %}<span class="gr-tree-badge gr-tree-badge--{{ badge.style }}">{{ badge.text }}</span>{% endif %}
+        {% if badge.code %}<code class="gr-tree-badge gr-tree-badge--{{ badge.style }}">{{ badge.text }}</code>{% else %}<span class="gr-tree-badge gr-tree-badge--{{ badge.style }}">{% if badge.icon %}{% icon name=badge.icon %}{% endif %}{{ badge.text }}</span>{% endif %}
     {% endfor %}
 </span>
