@@ -1,6 +1,7 @@
 # Template Conventions (Django/Wagtail HTML)
 
-Conventions for all HTML templates in GeoRiva. Referenced from `CLAUDE.md`.
+Conventions for all HTML templates in GeoRiva. Referenced from `CLAUDE.md`. These are the building blocks; which
+layout a page is — Object page, Card listing, Tree, Settings tabs, Wizard — is in `ui_patterns.md`.
 
 ## General rules
 

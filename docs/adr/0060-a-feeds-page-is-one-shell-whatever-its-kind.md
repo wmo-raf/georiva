@@ -26,6 +26,9 @@ page. Each page carried its own copy of cards, dots and empty states (`gfeed-*`,
 Every feed's page is one **shell**: a shared header and a strip of tabs, each tab with its own address. What changes
 with the kind is what each tab holds and which tabs there are.
 
+This shell is the reference **Object page**, the layout `.claude/docs/ui_patterns.md` offers for any page about one
+thing.
+
 ### 1. The kinds meet at a view-model, not a model
 
 `PushFeed` stays its own model (ADR 0034 §2: someone else starts its activity, so it has deliveries, not runs). The

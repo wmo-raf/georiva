@@ -324,6 +324,9 @@ Check these when working on related areas:
   `{% block main_content %}` — never include `wagtailadmin/shared/header.html`), CSS/JS placement rules, and the
   `--w-color-*` / `--gr-*` CSS variable namespaces
   Also covers panel vs. card naming and when to copy markup from Wagtail's styleguide (`/admin/styleguide/`, dev only)
+- `.claude/docs/ui_patterns.md` — **Read before designing or proposing any new admin page or screen**, and suggest
+  one of its layouts rather than inventing one: **Object page** (one thing: header panel, tab strip, tabs — a feed's
+  page), **Card listing**, **Tree**, **Settings tabs**, **Wizard**; when to use each and its reference page
 
 ## Adding new features or fixing bugs
 

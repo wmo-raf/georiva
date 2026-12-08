@@ -1,0 +1,104 @@
+# UI patterns: page layouts for the admin
+
+Read this before designing or proposing a new admin page or screen. Pick one of the layouts below and say which, rather
+than inventing a new arrangement. `template_conventions.md` covers the building blocks these layouts are made of (page
+base, panels and cards, colours); this file covers which layout a page is.
+
+## Choosing a layout
+
+| The page is for… | Layout | Reference |
+|---|---|---|
+| one thing people watch and act on | **Object page** | a feed's page (ADR 0060) |
+| many things of a kind, to scan and pick from | **Card listing** | the Feeds listing |
+| things nested inside each other | **Tree** | the Catalogs index; the Data access page |
+| changing one thing, one concern at a time | **Settings tabs** | a Collection's Settings (ADR 0059) |
+| creating something, step by step | **Wizard** | the Harvest Feed Wizard |
+
+A surface often combines them: a Card listing's card opens an Object page; an Object page's Settings tab is Settings
+tabs; its ⋯ menu or empty state starts a Wizard. Name each part by its layout when proposing one.
+
+If none fits, say so and say why before building something else; if the new page breaks a layout on purpose, that
+choice is worth an ADR.
+
+## Object page
+
+The page for **one thing**: a feed today; a collection, catalog, organisation or sender could be one. Its reference
+is a feed's page (ADR 0060): `core/views/feed_page.py`, `core/templates/core/feeds/page/`,
+`core/static/core/css/feed_page.css`.
+
+Four parts, top to bottom:
+
+1. **Header panel** — a `gr-panel` (`core/static/core/css/panel.css`):
+   - **Head** (the grey strip): the kind's icon, the name, the kind's label, the status chip; then, right-aligned,
+     **at most one** primary action and the ⋯ menu. Everything else the thing can do goes in the menu or a tab.
+   - **Alert band** (`gr-panel__alert`, `--note` for amber): one line saying why the status is what it is, **only
+     when there is something to act on**. A healthy thing has none.
+   - **Facts** (the body): what the thing is — its parent linked, its source, its format. Never how it is doing.
+   - **Status band** (`gr-panel__band`), optional: how it is doing, set off by a rule. A feed's is its rhythm: last
+     runs as bars that link to each, the last one in words, and what happens next — which it always says
+     ("Not scheduled", never a blank).
+2. **Tab strip** — `core/templates/core/settings/_tab_strip.html` with `strip_label`. **Each tab has its own
+   address**; the first tab is the object's own address. A kind of object declares its tabs in one place
+   (`_pull_tabs` / `_push_tabs`); a kind with nothing for a tab leaves it out rather than showing it empty.
+3. **Tab bodies**, made of a few parts only:
+   - panels (`gr-panel`), e.g. Harvest's Upstream;
+   - an **activity list**: outcome chips that count the whole set and filter it (`?outcome=`), then a listing table
+     of When / Outcome / What happened / a figure, paginated (`?p=`) — `_activity_list.html` with
+     `feed_page.activity()`;
+   - a grid of **cards**, one per thing it holds — `_collection_cards.html`;
+   - an **empty state** that says what would fill it (`gfeed-empty`).
+4. **Pages under a tab** — one run, a form, a confirmation — keep the header panel and the tab strip, with their tab
+   marked current and the breadcrumbs running through it (`shell_context(..., trail=[...], title=...)`).
+
+Rules: the status chip and status band are the listing card's own data and partials, so the page and its card cannot
+disagree. A form drawn by Wagtail's own views (a species' settings) goes inside the shell, with Wagtail's header
+removed (`sources/templates/georivasources/feed_settings_viewset.html`).
+
+A thing with little to watch can be the short form: one scrolling page of read-only panels, no tabs, one "Settings"
+button — the Collection page (`core/templates/core/collection_items.html`).
+
+**The second Object page** moves the parts still named for feeds into generic ones before using them:
+`_activity_list.html`, `_collection_cards.html`, the empty state and their `gfeed-*` styles become `gr-object-*`
+partials and styles in `core/templates/core/object_page/` and `core/static/core/css/object_page.css`, with
+`FeedPage` / `shell_context` split into a generic part and the feed's own. Do it in that change, not later.
+
+## Card listing
+
+Many things of a kind, to scan, filter and open. Reference: the Feeds listing — `core/views/feeds.py`,
+`core/templates/core/feeds/feed_list.html` and `feed_list_results.html`, `core/static/core/css/feed_rows.css`.
+
+One card per thing: kind icon, name linked to its Object page, status chip, a short line of facts, one action button
+and the ⋯ menu (`_feed_row_menu.html`); under it a compact strip of recent outcomes and when it next acts
+(`_history_strip.html`). Filter chips with counts over the whole set, a search, a sort; paginated. A card is a
+summary, not a panel: no header strip (see "Panel vs. card" in `template_conventions.md`). Its data comes from one
+view-model row (`FeedRow`) read in a fixed number of queries, which the Object page reuses.
+
+## Tree
+
+Things nested inside each other — Catalog → Collection → Variable. Reference: the Catalogs index
+(`core/views/catalog_tree.py`) and the Data access page; shared look and behaviour in
+`core/static/core/css/tree.css`, `core/static/core/js/tree.js`, `core/templates/core/tree/`.
+
+Rendered whole by the server; branches start closed; a filter box replaces pagination; the address names the row it
+opens at (`?node=catalog:12`). The tree only looks: every row leads out — to an Object page, Settings tabs or a menu
+action. What a page does with a row is its own; how a row looks and opens is shared (ADR 0059 §2).
+
+## Settings tabs
+
+Changing one thing, **one concern per tab**, each tab with its own address, form and Save. Reference: a Collection's
+Settings (ADR 0059) — `core/views/settings_tabs.py` (`SettingsTab`, `SettingsArea`), `collection_settings.py` and
+its siblings, `core/templates/core/settings/`, `core/static/core/css/settings_tabs.css`.
+
+There is no add or edit form for a catalog object: looking happens on its page, changing on a tab, creating in a
+Wizard. A tab shows only to a user who may use it. On an Object page the Settings tab is this layout inside the shell.
+
+## Wizard
+
+Creating something step by step, where each step's choices depend on the last. References: the Harvest Feed Wizard
+(`harvest/wizard_views.py`, `harvest/templates/georivaharvest/wizard_*.html`), the pull feed wizard
+(`sources/templates/georivasources/wizard_*.html`) and the push feed wizard
+(`ingestion/templates/georivaingestion/wizard_*.html`).
+
+Step pills along the top, one step per page with Back and Next, and a last step that saves everything together or
+nothing. A wizard creates; it is not used to change something that exists (that is Settings tabs). The three wizards
+each carry their own frame CSS today; a new wizard copies the Harvest one's frame (`wizard_base.html`).
