@@ -208,6 +208,14 @@ class CollectionsTests(FeedPageBase):
         self.assertEqual(soup.select_one(".gfeed-panel__title").get_text(strip=True), "Upstream")
         self.assertEqual([card.get_text(strip=True) for card in soup.select(".gfeed-card__name")], ["Rain"])
 
+    def test_a_link_with_nothing_to_configure_offers_no_edit_config(self):
+        feed = _harvest()
+        collection = Collection.objects.create(catalog=feed.catalog, name="Rain", slug="rain")
+        DataFeedCollectionLink.objects.create(data_feed=feed, collection=collection)
+        soup = self.soup(reverse("data_feed_collections", kwargs={"pk": feed.pk}))
+        labels = [a.get_text(strip=True) for a in soup.select(".gfeed-card__actions a")]
+        self.assertNotIn("Edit config", labels)
+
     def test_a_push_feed_shows_its_collections_as_cards(self):
         feed = _push()
         Collection.objects.create(catalog=feed.catalog, name="Surface", slug="surface")

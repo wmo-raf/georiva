@@ -218,8 +218,9 @@ def _collection_cards(request, feed, real_feed):
         meta = [collection.get_time_resolution_display()] if collection.time_resolution else []
         if definition is not None and len(definition.variables) > 1:
             meta.append(_("%(n)d of %(total)d variables") % {"n": len(variables), "total": len(definition.variables)})
-        else:
-            meta.append(ngettext("%(n)d variable", "%(n)d variables", len(variables)) % {"n": len(variables)})
+        elif not variables:
+            # Otherwise the Variables list's own summary says how many.
+            meta.append(_("No variables"))
         # Its own cadence only where it differs from the feed's, which the header says.
         if getattr(link, "interval_minutes", None):
             meta.append(_("every %s") % _humanize_minutes(link.interval_minutes))
@@ -233,7 +234,7 @@ def _collection_cards(request, feed, real_feed):
                     "url": reverse("definition_collection_vars_edit", kwargs={"feed_pk": feed.pk, "link_pk": link.pk}),
                 }
             )
-        if link.has_configurable_fields:
+        if link.has_configurable_fields():
             actions.append(
                 {
                     "label": _("Edit config"),

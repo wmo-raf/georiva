@@ -162,3 +162,6 @@
     color: var(--w-color-text-meta);
     text-align: center;
 }
+
+/* A Settings tab drawn by Wagtail's own form keeps its "Collapse all" in the top right corner. */
+.gfeed-page--under-minimap { padding-top: 2.5rem; }

@@ -120,7 +120,6 @@ def push_feed_page(request, pk):
 def push_feed_collections(request, pk):
     """The Collections tab (ADR 0060 §3): the card every feed's collections share, each
     with the variables a file is read for."""
-    from django.utils.translation import ngettext
 
     from georiva.core.views.collection_settings import collection_settings
     from georiva.core.views.feed_page import COLLECTIONS
@@ -133,7 +132,9 @@ def push_feed_collections(request, pk):
     for collection in feed.collections().order_by("name"):
         variables = list(collection.variables.order_by("name"))
         meta = [collection.get_time_resolution_display()] if collection.time_resolution else []
-        meta.append(ngettext("%(n)d variable", "%(n)d variables", len(variables)) % {"n": len(variables)})
+        if not variables:
+            # Otherwise the Variables list's own summary says how many.
+            meta.append(_("No variables"))
         actions = [{"label": _("Items"), "url": reverse("collection_items_list", args=[collection.pk]), "go": True}]
         if may_change:
             actions.append({"label": _("Settings"), "url": collection_settings.settings_url(collection, next_url=here)})
