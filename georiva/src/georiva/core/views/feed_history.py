@@ -4,8 +4,8 @@ is next expected.
 
 Read for one page of cards in a fixed number of queries, whatever its size:
 one windowed read of runs for its pull and harvest feeds, one of deliveries for
-its push feeds, and one of the beat tasks that schedule its pull and harvest
-feeds.
+its push feeds, one of the beat tasks that schedule its pull and harvest
+feeds, and one of the stage each Running feed's run is in (ADR 0031 §10).
 """
 
 from dataclasses import dataclass
@@ -18,6 +18,7 @@ from django.utils.translation import gettext as _
 from django.utils.translation import ngettext
 from django_celery_beat.models import PeriodicTask
 
+from georiva.core.phases import current_phase
 from georiva.ingestion.models import Delivery
 from georiva.sources.health import Health
 from georiva.sources.models import FetchRun
@@ -127,11 +128,36 @@ def _schedules(rows):
     return schedules
 
 
-def _next_label(row, next_at, now):
+def _stages(rows):
+    """The stage each Running feed's newest running run is in, keyed by the feed's pk."""
+    ids = [row.feed.pk for row in rows if row.health is Health.RUNNING]
+    if not ids:
+        return {}
+    stages = {}
+    for feed_id, phases in (
+        FetchRun.objects.filter(data_feed_id__in=ids, status=FetchRun.Status.RUNNING)
+        .order_by("data_feed_id", "-started_at")
+        .distinct("data_feed_id")
+        .values_list("data_feed_id", "phases")
+    ):
+        stages[feed_id] = current_phase(phases)
+    return stages
+
+
+def _stage_label(stage):
+    """ "Indexing items · 120 / 340", or the stage's name alone when it has no total."""
+    if stage is None:
+        return _("running now")
+    if stage.get("total"):
+        return f"{stage['name']} · {stage.get('position', 0)} / {stage['total']}"
+    return stage["name"]
+
+
+def _next_label(row, next_at, now, stage=None):
     if row.is_inactive:
         return ""
     if row.health is Health.RUNNING:
-        return _("running now")
+        return _stage_label(stage)
     if next_at is None:
         return ""
     if next_at <= now:
@@ -150,10 +176,11 @@ def attach_history(rows, now):
     runs = _strips(pulled, FetchRun, "data_feed_id", "started_at", ("status", "started_at", "files_failed"), _run_mark)
     deliveries = _strips(pushed, Delivery, "push_feed_id", "received_at", ("status", "received_at"), _delivery_mark)
     schedules = _schedules(pulled)
+    stages = _stages(pulled)
 
     for row in pulled:
         row.history = runs.get(row.feed.pk, [])
-        row.next_label = _next_label(row, schedules.get(row.feed.pk), now)
+        row.next_label = _next_label(row, schedules.get(row.feed.pk), now, stages.get(row.feed.pk))
     for row in pushed:
         row.history = deliveries.get(row.feed.pk, [])
         interval, since = row.feed.expected_interval, row.feed.overdue_reference()

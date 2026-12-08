@@ -388,9 +388,34 @@ class HistoryStripTests(FeedsListingBase):
         next_run = self.card("CHIRPS Daily").find(class_="gfeed-row__next")
         self.assertEqual(next_run.get_text(strip=True), "next run in ~2 hours")
 
+    def _running(self, feed, phases=()):
+        return FetchRun.objects.create(
+            data_feed=feed, status=FetchRun.Status.RUNNING, heartbeat_at=timezone.now(), phases=list(phases)
+        )
+
+    def _next(self, name):
+        return self.card(name).find(class_="gfeed-row__next").get_text(strip=True)
+
     def test_a_running_feed_says_so(self):
-        _pull("CHIRPS Daily", "chirps", last_run_status="running", last_run_at=_ago(minutes=1))
-        self.assertEqual(self.card("CHIRPS Daily").find(class_="gfeed-row__next").get_text(strip=True), "running now")
+        self._running(_pull("CHIRPS Daily", "chirps", last_run_status="success", last_run_at=_ago(minutes=1)))
+        self.assertEqual(self._next("CHIRPS Daily"), "running now")
+
+    def test_a_running_feed_says_which_stage_it_is_in_and_how_far_through(self):
+        feed = _pull("CHIRPS Daily", "chirps", last_run_status="success", last_run_at=_ago(minutes=1))
+        self._running(
+            feed,
+            [
+                {"name": "Listing window", "status": "done", "position": 0, "total": None},
+                {"name": "Indexing items", "status": "running", "position": 120, "total": 340},
+                {"name": "Removing gone", "status": "pending", "position": 0, "total": None},
+            ],
+        )
+        self.assertEqual(self._next("CHIRPS Daily"), "Indexing items · 120 / 340")
+
+    def test_a_running_stage_with_no_total_is_named_alone(self):
+        feed = _pull("CHIRPS Daily", "chirps", last_run_status="success", last_run_at=_ago(minutes=1))
+        self._running(feed, [{"name": "Listing window", "status": "running", "position": 0, "total": None}])
+        self.assertEqual(self._next("CHIRPS Daily"), "Listing window")
 
     def test_an_inactive_feed_has_no_next_run(self):
         _pull("CHIRPS Daily", "chirps", is_active=False)
@@ -412,11 +437,13 @@ class HistoryStripTests(FeedsListingBase):
 
         feed = _pull("Feed 0", "feed-0")
         _run(feed, FetchRun.Status.COMPLETED, 5)
+        self._running(feed, [{"name": "Fetching", "status": "running", "position": 1, "total": 2}])
         _push("Push 0", "push-0", accepted_at=_ago(hours=1))
         few = queries()
         for n in range(1, 6):
             feed = _pull(f"Feed {n}", f"feed-{n}")
             for m in range(3):
                 _run(feed, FetchRun.Status.COMPLETED, 5 + m)
+            self._running(feed, [{"name": "Fetching", "status": "running", "position": 1, "total": 2}])
             _push(f"Push {n}", f"push-{n}", accepted_at=_ago(hours=1), rejected_at=_ago(hours=2))
         self.assertEqual(queries(), few)
