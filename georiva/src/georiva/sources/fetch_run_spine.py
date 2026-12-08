@@ -19,6 +19,8 @@ from datetime import datetime
 from django.db import transaction
 from django.utils import timezone
 
+from georiva.sources.run_heartbeat import RunHeartbeat
+
 logger = logging.getLogger(__name__)
 
 
@@ -121,6 +123,11 @@ def run_tracked(
     running, `FeedAlreadyRunning` is raised and no run begins. The running run
     is the claim, so a worker that dies holding it holds the feed until the
     stale-run sweep interrupts it (#683).
+
+    While the loop runs, a `RunHeartbeat` re-stamps the run, so the sweep knows
+    within minutes when the worker running it has died (ADR 0031 §9). A run the
+    sweep declared dead before its loop returned stays as the sweep left it,
+    and so does its feed's last-run stats: its retry reports what it came to.
     """
     from georiva.sources.models import FetchRun
 
@@ -133,6 +140,7 @@ def run_tracked(
             fetch_run = FetchRun.begin(data_feed=data_feed, collection=collection, resumed_from=resumed_from)
         began_at = fetch_run.started_at
 
+    heartbeat = RunHeartbeat(fetch_run.pk).start() if fetch_run else None
     try:
         walk(fetch_run)
 
@@ -147,24 +155,27 @@ def run_tracked(
         result.stop_reason = f"{type(e).__name__}: {e}"
 
     finally:
+        if heartbeat:
+            heartbeat.stop()
         result.finish()
         if settle:
             settle(fetch_run, result.stop_reason)
 
+        ended = True
         if fetch_run:
             counters = result.counters()
             # A run whose loop finished completed, whatever failed inside it;
             # one that stopped before the end failed (#478).
             if result.stop_reason:
-                fetch_run.mark_failed(
+                ended = fetch_run.mark_failed(
                     error=f"{FetchRun.STOPPED_PREFIX}{result.stop_reason}",
                     retry_after=result.retry_after,
                     **counters,
                 )
             else:
-                fetch_run.mark_completed(retry_after=result.retry_after, **counters)
+                ended = fetch_run.mark_completed(retry_after=result.retry_after, **counters)
 
-        if data_feed:
+        if data_feed and ended:
             data_feed._update_run_stats(result, collection, started_at=began_at)
 
     return result
