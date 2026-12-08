@@ -7,6 +7,7 @@ filter, opening and closing and the keyboard are the shared tree's script
 (core/js/tree.js) and are not driven here.
 """
 
+from datetime import UTC, datetime, timedelta
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from bs4 import BeautifulSoup
@@ -15,9 +16,10 @@ from django.db import connection
 from django.test import TestCase
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
+from django.utils import timezone
 
-from georiva.core.models import Catalog, Collection, DownloadAccess, Unit, Variable
-from georiva.core.testing import sign_in_member
+from georiva.core.models import Catalog, Collection, DownloadAccess, Item, Unit, Variable
+from georiva.core.testing import make_style, sign_in_member
 from georiva.organisations.testing import dial_org, make_org_tree, make_organisation
 
 User = get_user_model()
@@ -64,9 +66,39 @@ class Row:
         return [badge.get_text(" ", strip=True) for badge in box.find_all(class_="gr-tree-badge")]
 
     @property
+    def badge_styles(self):
+        """Each badge's style, by its text: ``{"public": "public", "mm": "plain"}``."""
+        box = self.node.find(class_="gr-tree-node__badges")
+        return {
+            badge.get_text(" ", strip=True): next(
+                c.removeprefix("gr-tree-badge--") for c in badge["class"] if c.startswith("gr-tree-badge--")
+            )
+            for badge in box.find_all(class_="gr-tree-badge")
+        }
+
+    @property
+    def data(self):
+        """What a Collection row says it holds, or None."""
+        data = self.node.find(class_="gr-tree-node__data")
+        return " ".join(data.get_text(" ", strip=True).split()) if data else None
+
+    @property
+    def swatch(self):
+        """A Variable row's swatch: its gradient, ``"none"`` for the empty box, or None for no swatch."""
+        swatch = self.node.find(class_="gr-tree-swatch")
+        if swatch is None:
+            return None
+        return "none" if "gr-tree-swatch--none" in swatch["class"] else swatch["style"]
+
+    @property
     def styling(self):
-        """The row's "Styling" button, or None."""
-        return self.node.find("a", class_="gr-tree-node__action")
+        """The row's way to Styling (its swatch), or None."""
+        return self.node.find("a", class_="gr-tree-swatch")
+
+    @property
+    def swatch_label(self):
+        """What the swatch says on hover."""
+        return self.styling["data-w-tooltip-content-value"]
 
     @property
     def menu(self):
@@ -243,7 +275,8 @@ class TheWholeTreeTests(_Index):
                 catalog = self.catalog(f"Cat{i}")
                 for j in range(2):
                     collection = self.collection(catalog, f"Col{i}-{j}")
-                    self.variable(collection, f"Var{i}-{j}")
+                    make_style(self.variable(collection, f"Var{i}-{j}"))
+                    Item.objects.create(collection=collection, time=timezone.now())
             self.client.get(self.url)  # warm what is cached: content types, permissions
             with CaptureQueriesContext(connection) as captured:
                 self.client.get(self.url)
@@ -295,6 +328,77 @@ class WhatARowSaysTests(_Index):
 
         self.assertEqual(tree.row(rain).badges, ["mm"])
         self.assertEqual(tree.row(off).badges, ["K", "inactive"])
+
+    def test_visibility_is_told_apart_and_format_and_unit_are_plain_facts(self):
+        models = self.catalog("Models")
+        public = self.collection(models, "Public one")
+        private = self.collection(models, "Private one", visibility=Collection.Visibility.PRIVATE)
+        internal = self.collection(models, "Internal one", visibility=Collection.Visibility.INTERNAL, is_active=False)
+        rain = self.variable(public, "Rain", symbol="mm")
+
+        tree = self.tree()
+
+        self.assertEqual(tree.row(public).badge_styles, {"public": "public"})
+        self.assertEqual(tree.row(private).badge_styles, {"private": "private"})
+        self.assertEqual(tree.row(internal).badge_styles, {"inactive": "dashed", "internal": "internal"})
+        self.assertEqual(tree.row(models).badge_styles["GRIB/GRIB2"], "plain")
+        self.assertEqual(tree.row(rain).badge_styles, {"mm": "plain"})
+
+    def test_a_collection_says_how_many_items_it_holds_and_how_recent_they_are(self):
+        models = self.catalog("Models")
+        daily = self.collection(models, "Daily")
+        now = timezone.now()
+        for hours in (3, 27, 51):
+            Item.objects.create(collection=daily, time=now - timedelta(hours=hours))
+
+        self.assertEqual(self.tree().row(daily).data, "3 items · latest 3 hours ago")
+
+    def test_a_forecast_says_how_recent_its_newest_run_is_not_its_furthest_step(self):
+        models = self.catalog("Models")
+        forecast = self.collection(models, "Forecast", is_forecast=True)
+        run = timezone.now() - timedelta(hours=6)
+        for step in (0, 24, 240):
+            Item.objects.create(collection=forecast, time=run + timedelta(hours=step), reference_time=run)
+
+        self.assertEqual(self.tree().row(forecast).data, "3 items · latest run 6 hours ago")
+
+    def test_a_collection_whose_newest_item_is_ahead_says_its_date(self):
+        ahead = self.collection(self.catalog("Models"), "Ahead")
+        Item.objects.create(collection=ahead, time=datetime(2099, 1, 2, tzinfo=UTC))
+
+        self.assertEqual(self.tree().row(ahead).data, "1 item · latest 2 Jan 2099")
+
+    def test_a_collection_with_no_items_says_so(self):
+        empty = self.collection(self.catalog("Models"), "Empty")
+
+        self.assertEqual(self.tree().row(empty).data, "no data yet")
+
+    def test_a_variable_shows_its_default_style_as_a_swatch_leading_to_styling(self):
+        surface = self.collection(self.catalog("Models"), "Surface")
+        styled = self.variable(surface, "Styled")
+        make_style(styled, "analyst", is_default=False, stops=[{"value": 0, "color": "#0000ff"}])
+        make_style(styled)
+        bare = self.variable(surface, "Bare")
+
+        tree = self.tree()
+
+        self.assertEqual(tree.row(styled).swatch, "background: linear-gradient(to right, #000000 0%, #ff0000 100%)")
+        self.assertEqual(tree.row(styled).swatch_label, "Official · 0 to 50 mm · Edit styling")
+        self.assertEqual(tree.row(bare).swatch, "none")
+        self.assertEqual(tree.row(bare).swatch_label, "No style yet: drawn in grey. Set a style")
+        # The swatch is the only way to Styling: no button beside it.
+        self.assertIsNone(tree.row(styled).node.find(class_="gr-tree-node__action"))
+
+    def test_a_swatch_says_its_range_in_the_served_unit(self):
+        surface = self.collection(self.catalog("Models"), "Surface")
+        kelvin, _ = Unit.objects.get_or_create(symbol="K", defaults={"name": "kelvin"})
+        celsius, _ = Unit.objects.get_or_create(symbol="°C", defaults={"name": "celsius"})
+        temperature = self.variable(surface, "Temperature", symbol="°C")
+        # Stored in kelvin, served in °C: the conversion a save would work out (ADR 0046 §5).
+        Variable.objects.filter(pk=temperature.pk).update(source_unit=kelvin, unit=celsius, scale=1, offset=-273.15)
+        make_style(temperature, stops=[{"value": 263.15, "color": "#0000ff"}, {"value": 313.15, "color": "#ff0000"}])
+
+        self.assertEqual(self.tree().row(temperature).swatch_label, "Official · -10 to 40 °C · Edit styling")
 
     def test_what_is_switched_off_stays_in_the_tree_dimmed(self):
         models = self.catalog("Models")
@@ -393,7 +497,7 @@ class WhereARowLeadsTests(_Index):
     def test_a_variable_offers_its_styling_returning_to_its_row(self):
         row = self.tree().row(self.rain)
 
-        self.assertEqual(row.styling.get_text(strip=True), "Styling")
+        self.assertIn("Rain", row.styling["aria-label"])
         href = urlsplit(row.styling["href"])
         self.assertEqual(href.path, reverse("variable_styling", args=[self.surface.pk, self.rain.pk]))
         self.assertEqual(node_of(parse_qs(href.query)["next"][0]), f"variable:{self.rain.pk}")

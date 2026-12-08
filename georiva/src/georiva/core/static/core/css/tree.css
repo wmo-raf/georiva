@@ -8,6 +8,14 @@
 .gr-tree-filter { flex: 1 1 12rem; }
 .gr-tree-empty { color: var(--w-color-text-meta); }
 
+/* Each kind of row has its own quiet colour, on its icon only. Mixed from
+   theme tokens, so it reads in the light and the dark theme alike. */
+.gr-tree {
+    --gr-tree-kind-catalog: color-mix(in srgb, var(--w-color-primary) 50%, var(--w-color-text-label));
+    --gr-tree-kind-collection: var(--w-color-text-link-default);
+    --gr-tree-kind-variable: var(--w-color-text-meta);
+}
+
 /* Rows with a kind icon, guide lines down each branch. */
 .gr-tree, .gr-tree ul { list-style: none; margin: 0; padding: 0; }
 .gr-tree ul {
@@ -17,6 +25,39 @@
 }
 /* A closed branch and a filtered-out row, whatever display a rule gives them. */
 .gr-tree [hidden] { display: none; }
+
+/* Each Catalog is a card: its row is the card's header, its Collections the
+   card's body. A flat list of matches stays a list. */
+.gr-tree:not(.gr-tree--flat) > li[role="treeitem"] {
+    margin-bottom: 0.75rem;
+    border: 1px solid var(--w-color-border-furniture);
+    border-radius: 0.5rem;
+    background: var(--w-color-surface-page);
+}
+/* No overflow clipping on the card, which would cut off the row's "⋯" menu: the header rounds itself. */
+.gr-tree:not(.gr-tree--flat) > li[role="treeitem"] > .gr-tree-node {
+    min-height: 2.75rem;
+    padding: 0.3rem 0.75rem 0.3rem 0.5rem;
+    border-radius: calc(0.5rem - 1px);
+    background: var(--w-color-surface-header);
+}
+.gr-tree:not(.gr-tree--flat) > li[role="treeitem"] > .gr-tree-node:hover {
+    background: color-mix(in srgb, var(--w-color-text-label) 7%, var(--w-color-surface-header));
+}
+.gr-tree:not(.gr-tree--flat) > li[role="treeitem"] > .gr-tree-node.gr-tree-node--active {
+    background: color-mix(in srgb, var(--w-color-secondary) 18%, var(--w-color-surface-header));
+}
+.gr-tree:not(.gr-tree--flat) > li[aria-expanded="true"] > .gr-tree-node {
+    border-bottom: 1px solid var(--w-color-border-furniture);
+    border-end-start-radius: 0;
+    border-end-end-radius: 0;
+}
+.gr-tree:not(.gr-tree--flat) > li[role="treeitem"] > .gr-tree-node .gr-tree-node__name { font-weight: 600; }
+.gr-tree:not(.gr-tree--flat) > li[role="treeitem"] > ul[role="group"] {
+    margin: 0;
+    padding: 0.375rem 0.5rem 0.5rem;
+    border: 0;
+}
 
 /* The row shows focus, not the whole branch beneath it (Wagtail outlines any focused element). */
 .gr-tree.gr-tree li[role="treeitem"]:focus,
@@ -71,7 +112,11 @@
 /* A flat list of matches has nothing to open. */
 .gr-tree--flat .gr-tree-node__toggle { display: none; }
 
-.gr-tree-node__kind { flex: none; display: inline-flex; color: var(--w-color-text-meta); }
+.gr-tree-node__kind { flex: none; display: inline-flex; color: var(--gr-tree-kind-variable); }
+.gr-tree > li > .gr-tree-node .gr-tree-node__kind { color: var(--gr-tree-kind-catalog); }
+.gr-tree > li > ul > li > .gr-tree-node .gr-tree-node__kind { color: var(--gr-tree-kind-collection); }
+/* A flat list of matches has no levels to tell apart. */
+.gr-tree--flat .gr-tree-node .gr-tree-node__kind { color: var(--w-color-text-meta); }
 .gr-tree-node__kind svg { width: 1rem; height: 1rem; }
 .gr-tree-node__label { flex: 1 1 auto; min-width: 0; display: grid; justify-items: start; }
 .gr-tree-node__name { color: var(--w-color-text-label); overflow-wrap: anywhere; }
@@ -87,9 +132,49 @@ a.gr-tree-node__name:hover { text-decoration: underline; }
 }
 .gr-tree-node__actions { flex: none; display: inline-flex; align-items: center; }
 
-/* A row's one wanted action (a Variable's Styling), just after its name. Its
-   space is always kept, so the row does not shift; it shows under the pointer,
-   on keyboard focus, and always where there is no pointer to hover with. */
+/* What a Collection holds: how many Items, and how recent. */
+.gr-tree-node__data {
+    flex: none;
+    color: var(--w-color-text-meta);
+    font-size: 0.8125rem;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+.gr-tree-node__data b { color: var(--w-color-text-label); font-weight: 600; }
+.gr-tree-node__data--empty { font-style: italic; }
+@media (max-width: 50em) {
+    .gr-tree-node__data { display: none; }
+}
+
+/* A Variable's default style, drawn small: its legend (a tooltip names the
+   style and its range) and its way to Styling. A dashed box with a "+" when
+   it has no style. */
+.gr-tree-swatch {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 4.5rem;
+    height: 0.75rem;
+    border-radius: 0.2rem;
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--w-color-text-label) 20%, transparent);
+    color: var(--w-color-text-meta);
+    cursor: pointer;
+}
+.gr-tree-swatch:hover,
+.gr-tree-swatch:focus-visible {
+    outline: 2px solid var(--w-color-border-field-hover);
+    outline-offset: 2px;
+}
+.gr-tree-swatch--none {
+    box-shadow: none;
+    border: 1.5px dashed var(--w-color-border-field-default);
+}
+.gr-tree-swatch--none svg { width: 0.6rem; height: 0.6rem; }
+.gr-tree-swatch--none:hover { color: var(--w-color-text-label); border-color: var(--w-color-border-field-hover); }
+.gr-tree-node--dimmed .gr-tree-swatch { opacity: 0.55; }
+
+/* A row's one action (a Variable's swatch), just after its name. */
 .gr-tree-node__label--with-action { display: flex; gap: 0.6rem; align-items: center; }
 
 /* A branch whose rows share their columns: every action starts where the
@@ -107,22 +192,8 @@ a.gr-tree-node__name:hover { text-decoration: underline; }
 }
 .gr-tree .gr-tree-group--aligned > li > .gr-tree-node { column-gap: 0.5rem; }
 .gr-tree-group--aligned .gr-tree-node__label--with-action { display: contents; }
-.gr-tree-group--aligned .gr-tree-node__action { justify-self: start; }
+.gr-tree-group--aligned .gr-tree-swatch { justify-self: start; }
 .gr-tree-group--aligned .gr-tree-node__badges { justify-self: end; }
-.gr-tree-node__action {
-    flex: none;
-    display: inline-flex;
-    gap: 0.3rem;
-    align-items: center;
-    opacity: 0;
-}
-.gr-tree-node__action svg { width: 0.85rem; height: 0.85rem; }
-.gr-tree-node:hover .gr-tree-node__action,
-.gr-tree-node:focus-within .gr-tree-node__action,
-li[role="treeitem"]:focus > .gr-tree-node .gr-tree-node__action { opacity: 1; }
-@media (hover: none) {
-    .gr-tree-node__action { opacity: 1; }
-}
 
 /* A line in a branch that is not a row: why the branch is empty. */
 .gr-tree-note {
@@ -150,5 +221,19 @@ li[role="treeitem"]:focus > .gr-tree-node .gr-tree-node__action { opacity: 1; }
     background: color-mix(in srgb, var(--w-color-secondary) 20%, transparent);
     color: var(--w-color-text-label);
 }
-/* A fact read beside the name with no pill around it: a slug, a unit. */
+/* A fact read beside the name with no pill around it: a slug, a format, a unit. */
 .gr-tree-badge--plain { padding-inline: 0; }
+/* A slug keeps Wagtail's own <code> look, with room around the text. */
+code.gr-tree-badge { padding: 0.1rem 0.4rem; }
+/* Set aside: switched off. */
+.gr-tree-badge--dashed { border: 1px dashed var(--w-color-border-field-default); }
+/* A Collection's visibility: a tint and an icon that say who it is served to. */
+.gr-tree-badge--public,
+.gr-tree-badge--private,
+.gr-tree-badge--internal { color: var(--w-color-text-label); }
+.gr-tree-badge--public { background: color-mix(in srgb, var(--w-color-positive-100) 16%, transparent); }
+.gr-tree-badge--public svg { color: var(--w-color-positive-100); }
+.gr-tree-badge--private { background: color-mix(in srgb, var(--w-color-warning-100) 22%, transparent); }
+.gr-tree-badge--private svg { color: var(--w-color-warning-100); }
+.gr-tree-badge--internal { background: color-mix(in srgb, var(--w-color-text-meta) 14%, transparent); }
+.gr-tree-badge--internal svg { color: var(--w-color-text-meta); }
