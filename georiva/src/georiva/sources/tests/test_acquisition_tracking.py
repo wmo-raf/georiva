@@ -60,7 +60,7 @@ class FeedFetchRunsTests(TestCase):
 
 
 class FetchRunListViewTests(TestCase):
-    """The Acquisition Activity page: a thin view over feed_fetch_runs."""
+    """The Runs tab, the feed page's own address (ADR 0060): a thin view over feed_fetch_runs."""
 
     def setUp(self):
         self.user = User.objects.create_superuser("admin_acq", "a@test.com", "pw")
@@ -69,7 +69,7 @@ class FetchRunListViewTests(TestCase):
         self.feed = _feed()
 
     def _url(self):
-        return reverse("data_feed_fetch_runs", kwargs={"feed_pk": self.feed.pk})
+        return reverse("data_feed_detail", kwargs={"pk": self.feed.pk})
 
     def test_lists_runs_with_status_counters_and_error(self):
         _run(
@@ -99,14 +99,13 @@ class FetchRunListViewTests(TestCase):
         self.assertContains(both, "90210")
         self.assertContains(both, "48151")
 
-        only_failed = self.client.get(self._url(), {"status": FetchRun.Status.FAILED})
+        only_failed = self.client.get(self._url(), {"outcome": FetchRun.Status.FAILED})
         self.assertContains(only_failed, "48151")
         self.assertNotContains(only_failed, "90210")
 
-    def test_breadcrumbs_chain_back_through_the_feed(self):
+    def test_breadcrumbs_chain_back_through_the_feeds_listing(self):
         response = self.client.get(self._url())
 
-        self.assertContains(response, reverse("data_feed_detail", kwargs={"pk": self.feed.pk}))
         self.assertContains(response, reverse("feed_list"))
 
     def test_each_run_row_links_to_its_detail_page(self):
@@ -127,11 +126,11 @@ class FetchRunListViewTests(TestCase):
             _run(self.feed, started_ago=i)
 
         first = self.client.get(self._url())
-        self.assertEqual(first.context["page"].paginator.num_pages, 2)
-        self.assertEqual(len(first.context["rows"]), 25)
+        self.assertEqual(first.context["activity"].page.paginator.num_pages, 2)
+        self.assertEqual(len(first.context["activity"].rows), 25)
 
-        second = self.client.get(self._url(), {"page": 2})
-        self.assertEqual(len(second.context["rows"]), 1)
+        second = self.client.get(self._url(), {"p": 2})
+        self.assertEqual(len(second.context["activity"].rows), 1)
 
     def test_requires_admin_login(self):
         self.client.logout()
@@ -211,10 +210,9 @@ class FetchRunDetailViewTests(TestCase):
 
         self.assertNotContains(response, "Stopped early")
 
-    def test_breadcrumbs_chain_back_through_the_run_list(self):
+    def test_breadcrumbs_chain_back_through_the_runs_tab(self):
         response = self.client.get(self._url())
 
-        self.assertContains(response, reverse("data_feed_fetch_runs", kwargs={"feed_pk": self.feed.pk}))
         self.assertContains(response, reverse("data_feed_detail", kwargs={"pk": self.feed.pk}))
 
     def test_run_of_another_feed_is_not_reachable(self):
@@ -236,70 +234,6 @@ class FetchRunDetailViewTests(TestCase):
         response = self.client.get(self._url())
 
         self.assertEqual(response.status_code, 302)
-
-
-class DataFeedDetailAcquisitionCardTests(TestCase):
-    """The Acquisition Activity stat card at the top of the feed detail page:
-    total runs, a last-run summary linking to that run, and a "View all"
-    link. Actions (Run Now, checks) live on the list pages, not here."""
-
-    @classmethod
-    def setUpClass(cls):
-        super().setUpClass()
-        from georiva.sources.tests.support import ensure_base_datafeed_viewset
-
-        ensure_base_datafeed_viewset()
-
-    def setUp(self):
-        self.user = User.objects.create_superuser("admin_panel", "p@test.com", "pw")
-        dial_org(self.client)
-        self.client.force_login(self.user)
-        self.feed = _feed()
-
-    def _detail_url(self):
-        return reverse("data_feed_detail", kwargs={"pk": self.feed.pk})
-
-    def test_card_shows_total_runs_and_last_run_summary(self):
-        _run(self.feed, started_ago=60)
-        _run(self.feed, started_ago=30)
-        last = _run(
-            self.feed,
-            FetchRun.Status.FAILED,
-            started_ago=1,
-            files_requested=90210,
-            files_failed=48151,
-        )
-
-        response = self.client.get(self._detail_url())
-
-        self.assertEqual(response.context["acquisition_summary"]["total_runs"], 3)
-        self.assertContains(response, "90210")  # last run requested
-        self.assertContains(response, "48151")  # last run failed
-        self.assertContains(response, "Failed")  # status badge
-        self.assertContains(  # summary links to the run's detail page
-            response,
-            reverse(
-                "data_feed_fetch_run_detail",
-                kwargs={"feed_pk": self.feed.pk, "run_pk": last.pk},
-            ),
-        )
-        self.assertContains(  # View all
-            response, reverse("data_feed_fetch_runs", kwargs={"feed_pk": self.feed.pk})
-        )
-
-    def test_card_with_no_runs_shows_an_empty_state(self):
-        response = self.client.get(self._detail_url())
-
-        self.assertContains(response, "No runs yet")
-
-    def test_detail_page_carries_no_activity_actions_or_tables(self):
-        _run(self.feed, files_requested=7)
-
-        response = self.client.get(self._detail_url())
-
-        self.assertNotContains(response, 'value="run_now"')
-        self.assertNotContains(response, 'value="check_new_files"')
-        self.assertNotContains(response, 'value="check_unprocessed"')
 
 
 class RunLivenessTests(TestCase):

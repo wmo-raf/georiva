@@ -1,0 +1,14 @@
+{% load wagtailadmin_tags %}
+{% comment %}
+    A feed's health, as its listing card and its page's header both show it (ADR 0060):
+    dashed when its operator switched it off, filled with its state's colour otherwise.
+    Takes `row`, a FeedRow.
+{% endcomment %}
+{% if row.is_inactive %}
+    <span class="gr-badge gr-badge--dashed">{{ row.health.label }}</span>
+{% else %}
+    <span class="gfeed-chip gfeed-chip--{{ row.health.color }}">
+        {% icon name=row.health.icon classname="gfeed-chip__icon" %}
+        {{ row.health.label }}
+    </span>
+{% endif %}

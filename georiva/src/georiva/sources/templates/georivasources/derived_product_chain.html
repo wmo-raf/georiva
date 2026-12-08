@@ -1,10 +1,10 @@
-{% extends "wagtailadmin/generic/base.html" %}
+{% extends "core/feeds/page/base.html" %}
 {% load i18n wagtailadmin_tags %}
 
-{% block titletag %}{% trans "Derivation Chain" %} — {{ feed.name }}{% endblock %}
 
 {% block extra_css %}
     {{ block.super }}
+    {% include "georivasources/includes/product_chain_styles.html" %}
     <style>
         .gchain-intro {
             margin: 1em 0 1.5em;
@@ -121,7 +121,21 @@
     </style>
 {% endblock %}
 
-{% block main_content %}
+{% block tab_content %}
+    {% comment %}
+        A pull or Harvest feed's Products tab (ADR 0060 §3): its derived products in
+        stages, where each is managed, then the chain they make.
+    {% endcomment %}
+    {% if product_stage_lanes or product_orphans %}
+        <section class="gfeed-panel">
+            <div class="gfeed-panel__head"><h3 class="gfeed-panel__title">{% trans "Derived products" %}</h3></div>
+            <div class="gfeed-panel__body">
+                {% include "georivasources/includes/product_chain.html" with stage_lanes=product_stage_lanes orphans=product_orphans mode="manage" %}
+            </div>
+        </section>
+    {% endif %}
+
+    <h3>{% trans "Chain" %}</h3>
     <p class="gchain-intro">
         {% trans "How this feed's products interconnect — collections are nodes, products are edges. Each edge is tagged with its state (enabled, disabled, new, or no longer provided), matching the management panel; blocked enabled edges show why." %}
     </p>

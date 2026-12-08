@@ -1,151 +1,101 @@
 {% load i18n wagtailadmin_tags %}
 {% comment %}
-    What a Harvest feed is set up to index, on its dashboard in place of the
-    Collections card: its Upstream, window, Variable mapping and Asset host
-    allowlist (ADR 0042 §2). Rendered with `feed`, the HarvestFeed itself.
-    Styled by the dashboard's own gfeed-* classes and Wagtail's listing table.
+    Where a Harvest feed's collection comes from, on its Collections tab above the card every
+    feed's collections share (ADR 0060 §3): its Upstream, window, local copy and Asset host
+    allowlist (ADR 0042 §2). Its Variable mapping is that card's Variables; "Re-check
+    upstream" is in the page's menu. Rendered with `feed`, the HarvestFeed itself.
 {% endcomment %}
-{% with collection=feed.collection mappings=feed.mapping_rows %}
-    <div class="gfeed-card">
-        <div class="gfeed-card__header">
-            <h3 class="gfeed-card__title">{% trans "Upstream" %}</h3>
-            {% if feed.recheck_url %}
-                <a class="button button-small button-secondary" href="{{ feed.recheck_url }}">{% trans "Re-check upstream" %}</a>
-            {% endif %}
-        </div>
-        <table class="listing">
-            <tbody>
-            <tr>
-                <th scope="row">{% trans "Upstream catalog" %}</th>
-                <td>{{ feed.upstream_url }}</td>
-            </tr>
-            <tr>
-                <th scope="row">{% trans "Upstream collection" %}</th>
-                <td>{{ feed.upstream_collection_id }}</td>
-            </tr>
-            <tr>
-                <th scope="row">{% trans "Published as" %}</th>
-                <td>{{ feed.get_upstream_shape_display }}</td>
-            </tr>
-            {% if feed.store_href %}
-                <tr>
-                    <th scope="row">{% trans "Upstream store" %}</th>
-                    <td>{{ feed.store_href }}</td>
-                </tr>
-            {% endif %}
-            {% if feed.upstream_refusal %}
-                <tr>
-                    <th scope="row">{% trans "Harvests stopped" %}</th>
-                    <td>{{ feed.upstream_refusal }} {% trans "Re-check the upstream once that is resolved." %}</td>
-                </tr>
-            {% endif %}
-            <tr>
-                <th scope="row">{% trans "Time window" %}</th>
-                <td>
-                    {% if feed.rolling_window_days %}
-                        {% blocktrans count days=feed.rolling_window_days %}Rolling: runs from the last day{% plural %}Rolling: runs from the last {{ days }} days{% endblocktrans %}
-                    {% else %}
-                        {% if feed.window_start %}{{ feed.window_start }}{% else %}{% trans "the upstream's beginning" %}{% endif %}
-                        →
-                        {% if feed.window_end %}{{ feed.window_end }}{% else %}{% trans "open" %}{% endif %}
-                    {% endif %}
-                </td>
-            </tr>
-            {% if feed.materializes %}
-                <tr>
-                    <th scope="row">{% trans "Local copy" %}</th>
-                    <td>
-                        {% if feed.materialize_start %}{{ feed.materialize_start }}{% else %}{% trans "the upstream's beginning" %}{% endif %}
-                        →
-                        {% if feed.materialize_end %}{{ feed.materialize_end }}{% else %}{% trans "open" %}{% endif %}
-                    </td>
-                </tr>
-                {% with refusals=feed.materialization_refusals %}
-                    {% if refusals %}
-                        <tr>
-                            <th scope="row">{% trans "Not kept locally" %}</th>
-                            <td>
-                                {% for refusal in refusals %}
-                                    {% blocktrans count count=refusal.count with reason=refusal.reason %}{{ count }} asset: {{ reason }}{% plural %}{{ count }} assets: {{ reason }}{% endblocktrans %}
-                                    — {% if refusal.retried %}{% trans "tried again by later harvests" %}{% else %}{% trans "not tried again until the href or the allowlist changes" %}{% endif %}{% if not forloop.last %}<br>{% endif %}
-                                {% endfor %}
-                            </td>
-                        </tr>
-                    {% endif %}
-                {% endwith %}
-            {% endif %}
-            <tr>
-                <th scope="row">{% trans "Asset host allowlist" %}</th>
-                <td>
-                    {{ feed.sorted_asset_hosts|join:", " }}
-                    {% if feed.allow_http %}· {% trans "plain http allowed" %}{% endif %}
-                </td>
-            </tr>
-            {% if feed.pinned_buckets %}
-                <tr>
-                    <th scope="row">{% trans "Pinned buckets" %}</th>
-                    <td>
-                        {% for bucket, host in feed.pinned_buckets.items %}
-                            s3://{{ bucket }} → {{ host }}{% if not forloop.last %}<br>{% endif %}
-                        {% endfor %}
-                    </td>
-                </tr>
-            {% endif %}
-            {% if feed.pinned_chunk_locations %}
-                <tr>
-                    <th scope="row">{% trans "Pinned chunk locations" %}</th>
-                    <td>
-                        {% for place in feed.pinned_chunk_locations %}
-                            {{ place }}{% if not forloop.last %}<br>{% endif %}
-                        {% endfor %}
-                    </td>
-                </tr>
-            {% endif %}
-            <tr>
-                <th scope="row">{% trans "Harvests into" %}</th>
-                <td>
-                    {% if collection %}
-                        {% url 'collection_items_list' collection.pk as items_url %}
-                        {% include "core/includes/go_button.html" with url=items_url label=collection.name %}
-                    {% else %}
-                        {% trans "No collection yet — it is created when the feed is saved or first harvests." %}
-                    {% endif %}
-                </td>
-            </tr>
-            </tbody>
-        </table>
+<section class="gfeed-panel">
+    <div class="gfeed-panel__head">
+        <h3 class="gfeed-panel__title">{% trans "Upstream" %}</h3>
     </div>
-
-    <div class="gfeed-card">
-        <div class="gfeed-card__header">
-            <h3 class="gfeed-card__title">
-                {% trans "Variable mapping" %}&nbsp;({{ mappings|length }})
-            </h3>
-            {% if feed.edit_url %}
-                <a class="button button-small button-secondary" href="{{ feed.edit_url }}">{% trans "Edit mapping" %}</a>
-            {% endif %}
-        </div>
-        {% if mappings %}
-            <table class="listing">
-                <thead>
-                <tr>
-                    <th>{% if feed.is_store %}{% trans "Array in the store" %}{% else %}{% trans "Upstream asset key" %}{% endif %}</th>
-                    <th>{% trans "Variable" %}</th>
-                </tr>
-                </thead>
-                <tbody>
-                {% for mapping in mappings %}
-                    <tr>
-                        <td>{{ mapping.asset_key }}</td>
-                        <td>{{ mapping.variable.name }}</td>
-                    </tr>
-                {% endfor %}
-                </tbody>
-            </table>
-        {% else %}
-            <p class="gfeed-empty-state">
-                {% trans "No asset key is mapped, so a harvest indexes nothing. Add Variables to the feed's collection, then map upstream asset keys to them." %}
-            </p>
+    <table class="listing">
+        <tbody>
+        <tr>
+            <th scope="row">{% trans "Upstream catalog" %}</th>
+            <td>{{ feed.upstream_url }}</td>
+        </tr>
+        <tr>
+            <th scope="row">{% trans "Upstream collection" %}</th>
+            <td>{{ feed.upstream_collection_id }}</td>
+        </tr>
+        <tr>
+            <th scope="row">{% trans "Published as" %}</th>
+            <td>{{ feed.get_upstream_shape_display }}</td>
+        </tr>
+        {% if feed.store_href %}
+            <tr>
+                <th scope="row">{% trans "Upstream store" %}</th>
+                <td>{{ feed.store_href }}</td>
+            </tr>
         {% endif %}
-    </div>
-{% endwith %}
+        <tr>
+            <th scope="row">{% trans "Time window" %}</th>
+            <td>
+                {% if feed.rolling_window_days %}
+                    {% blocktrans count days=feed.rolling_window_days %}Rolling: runs from the last day{% plural %}Rolling: runs from the last {{ days }} days{% endblocktrans %}
+                {% else %}
+                    {% if feed.window_start %}{{ feed.window_start }}{% else %}{% trans "the upstream's beginning" %}{% endif %}
+                    →
+                    {% if feed.window_end %}{{ feed.window_end }}{% else %}{% trans "open" %}{% endif %}
+                {% endif %}
+            </td>
+        </tr>
+        {% if feed.materializes %}
+            <tr>
+                <th scope="row">{% trans "Local copy" %}</th>
+                <td>
+                    {% if feed.materialize_start %}{{ feed.materialize_start }}{% else %}{% trans "the upstream's beginning" %}{% endif %}
+                    →
+                    {% if feed.materialize_end %}{{ feed.materialize_end }}{% else %}{% trans "open" %}{% endif %}
+                </td>
+            </tr>
+            {% with refusals=feed.materialization_refusals %}
+                {% if refusals %}
+                    <tr>
+                        <th scope="row">{% trans "Not kept locally" %}</th>
+                        <td>
+                            {% for refusal in refusals %}
+                                {% blocktrans count count=refusal.count with reason=refusal.reason %}{{ count }} asset: {{ reason }}{% plural %}{{ count }} assets: {{ reason }}{% endblocktrans %}
+                                — {% if refusal.retried %}{% trans "tried again by later harvests" %}{% else %}{% trans "not tried again until the href or the allowlist changes" %}{% endif %}{% if not forloop.last %}<br>{% endif %}
+                            {% endfor %}
+                        </td>
+                    </tr>
+                {% endif %}
+            {% endwith %}
+        {% endif %}
+        <tr>
+            <th scope="row">{% trans "Asset host allowlist" %}</th>
+            <td>
+                {{ feed.sorted_asset_hosts|join:", " }}
+                {% if feed.allow_http %}· {% trans "plain http allowed" %}{% endif %}
+            </td>
+        </tr>
+        {% if feed.pinned_buckets %}
+            <tr>
+                <th scope="row">{% trans "Pinned buckets" %}</th>
+                <td>
+                    {% for bucket, host in feed.pinned_buckets.items %}
+                        s3://{{ bucket }} → {{ host }}{% if not forloop.last %}<br>{% endif %}
+                    {% endfor %}
+                </td>
+            </tr>
+        {% endif %}
+        {% if feed.pinned_chunk_locations %}
+            <tr>
+                <th scope="row">{% trans "Pinned chunk locations" %}</th>
+                <td>
+                    {% for place in feed.pinned_chunk_locations %}
+                        {{ place }}{% if not forloop.last %}<br>{% endif %}
+                    {% endfor %}
+                </td>
+            </tr>
+        {% endif %}
+        </tbody>
+    </table>
+    {% if not feed.mapping_rows %}
+        <p class="help-block help-warning">
+            {% trans "No asset key is mapped, so a harvest indexes nothing. Add Variables to the feed's collection, then map upstream asset keys to them in Settings." %}
+        </p>
+    {% endif %}
+</section>

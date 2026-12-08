@@ -1,0 +1,22 @@
+{% extends "wagtailadmin/generic/base.html" %}
+{% load i18n static %}
+{% comment %}
+    Every page of a feed, a tab or a page under one, whatever the feed's kind (ADR 0060).
+    A child puts its body in `tab_content`, keeps `extra_css` with {{ block.super }}, and is
+    rendered with core.views.feed_page.shell_context in its context.
+{% endcomment %}
+
+{% block titletag %}{{ header_title }}{% endblock %}
+
+{% block extra_css %}
+    {{ block.super }}
+    <link rel="stylesheet" href="{% static 'core/css/badges.css' %}">
+    <link rel="stylesheet" href="{% static 'core/css/feed_rows.css' %}">
+    <link rel="stylesheet" href="{% static 'core/css/settings_tabs.css' %}">
+    <link rel="stylesheet" href="{% static 'core/css/feed_page.css' %}">
+{% endblock %}
+
+{% block main_content %}
+    {% include "core/feeds/page/_header.html" %}
+    {% block tab_content %}{% endblock %}
+{% endblock %}

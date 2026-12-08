@@ -1,0 +1,50 @@
+{% load i18n %}
+{% comment %}
+    A feed's Collections tab's cards, the same for every kind (ADR 0060 §3): each collection
+    the feed fills, and each one it offers but does not yet. Takes `collection_cards`, dicts
+    of name, meta (strings), tags (strings), actions ({label, url, go, primary, danger}),
+    variables ({name, sources}) and available (offered, not added).
+{% endcomment %}
+{% if collection_cards %}
+    <ul class="gfeed-cards">
+        {% for card in collection_cards %}
+            <li class="gfeed-card{% if card.available %} gfeed-card--available{% endif %}">
+                <div class="gfeed-card__head">
+                    <h3 class="gfeed-card__name">{{ card.name }}</h3>
+                    {% if card.available %}<span class="gr-badge gr-badge--dashed">{% trans "Not added" %}</span>{% endif %}
+                </div>
+                {% if card.meta %}<p class="gfeed-card__meta">{{ card.meta|join:" · " }}</p>{% endif %}
+                {% if card.tags %}
+                    <div class="gfeed-card__tags">{% for tag in card.tags %}<span class="gr-badge gr-badge--outline">{{ tag }}</span>{% endfor %}</div>
+                {% endif %}
+                {% if card.variables %}
+                    <details class="gfeed-card__variables">
+                        <summary>{% blocktrans count counter=card.variables|length %}{{ counter }} variable{% plural %}{{ counter }} variables{% endblocktrans %}</summary>
+                        <table class="listing">
+                            <thead><tr><th>{% trans "Variable" %}</th><th>{% trans "Read from" %}</th></tr></thead>
+                            <tbody>
+                                {% for variable in card.variables %}
+                                    <tr>
+                                        <td>{{ variable.name }}</td>
+                                        <td>{% for source in variable.sources %}<code>{{ source }}</code>{% if not forloop.last %}, {% endif %}{% empty %}—{% endfor %}</td>
+                                    </tr>
+                                {% endfor %}
+                            </tbody>
+                        </table>
+                    </details>
+                {% endif %}
+                <div class="gfeed-card__actions">
+                    {% for action in card.actions %}
+                        {% if action.go %}
+                            {% include "core/includes/go_button.html" with url=action.url label=action.label %}
+                        {% else %}
+                            <a href="{{ action.url }}" class="button button-small{% if action.danger %} no{% elif not action.primary %} button-secondary{% endif %}">{{ action.label }}</a>
+                        {% endif %}
+                    {% endfor %}
+                </div>
+            </li>
+        {% endfor %}
+    </ul>
+{% else %}
+    <p class="gfeed-empty">{% trans "This feed fills no collection yet." %}</p>
+{% endif %}

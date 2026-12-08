@@ -88,7 +88,10 @@ The tab list is declared in core, by each kind's feed page object. A plugin spec
 
 The existing addresses become the tabs' addresses, so links and bookmarks keep working. `data-feeds/<pk>/` is the
 Runs tab, `data-feeds/<pk>/fetch-runs/` redirects to it, and `ingestions/`, `chain/` (Products) and `edit/`
-(Settings) are their tabs. The `push-feeds/<pk>/…` addresses stay as they are.
+(Settings) are their tabs. The `push-feeds/<pk>/…` addresses stay as they are. Collections had no page of its own,
+so it is the one new address of each kind: `data-feeds/<pk>/collections/` and `push-feeds/<pk>/collections/`. A
+species whose settings form has an inline table (a Harvest feed's Variable mapping) keeps Wagtail's form at its
+viewset's address, drawn inside the shell as its Settings tab.
 
 ### 5. Pages under a tab keep the shell
 

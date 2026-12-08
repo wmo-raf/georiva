@@ -1,7 +1,6 @@
-{% extends "wagtailadmin/generic/base.html" %}
+{% extends "core/feeds/page/base.html" %}
 {% load i18n wagtailadmin_tags %}
 
-{% block titletag %}{% trans "Configuration" %} — {{ feed.name }}{% endblock %}
 
 {% block extra_css %}
 {{ block.super }}
@@ -26,11 +25,9 @@
     .gfe-retention li { margin-bottom: 0.3em; }
 </style>
 {% include "georivaingestion/_variable_cards_css.html" %}
-{% include "georivaingestion/_push_feed_header_css.html" %}
 {% endblock %}
 
-{% block main_content %}
-{% include "georivaingestion/_push_feed_header.html" %}
+{% block tab_content %}
 
 <form id="edit-form" method="post">
     {% csrf_token %}

@@ -63,12 +63,11 @@ class HarvestFeedDashboardTests(HarvestRunPagesMixin, TestCase):
 
         response = self.get("data_feed_detail", pk=self.feed.pk)
 
-        self.assertContains(response, "Harvest Activity")
         self.assertContains(response, "1 indexed · 0 updated · 0 removed · 1 rejected")
         self.assertNoFileTalk(response)
 
     def test_it_shows_what_the_feed_is_set_up_to_index(self):
-        response = self.get("data_feed_detail", pk=self.feed.pk)
+        response = self.get("data_feed_collections", pk=self.feed.pk)
 
         self.assertContains(response, UPSTREAM_URL)
         self.assertContains(response, "chirps-daily")
@@ -79,7 +78,7 @@ class HarvestFeedDashboardTests(HarvestRunPagesMixin, TestCase):
     def test_a_feed_with_nothing_mapped_says_it_indexes_nothing(self):
         self.feed.variable_mappings.all().delete()
 
-        response = self.get("data_feed_detail", pk=self.feed.pk)
+        response = self.get("data_feed_collections", pk=self.feed.pk)
 
         self.assertContains(response, "No asset key is mapped")
 
@@ -95,7 +94,7 @@ class HarvestFeedDashboardTests(HarvestRunPagesMixin, TestCase):
     def test_a_feed_never_harvested_renders(self):
         response = self.get("data_feed_detail", pk=self.feed.pk)
 
-        self.assertContains(response, "No runs yet.")
+        self.assertContains(response, "No harvest runs yet")
 
     def test_the_feeds_listing_lists_it(self):
         self.harvest_one_indexed_one_rejected()
@@ -110,20 +109,19 @@ class HarvestRunListTests(HarvestRunPagesMixin, TestCase):
     def test_runs_are_listed_with_harvest_counts(self):
         self.harvest_one_indexed_one_rejected()
 
-        response = self.get("data_feed_fetch_runs", feed_pk=self.feed.pk)
+        response = self.get("data_feed_detail", pk=self.feed.pk)
 
-        for column in ("Indexed", "Updated", "Removed", "Rejected", "Harvest now"):
-            self.assertContains(response, column)
+        self.assertContains(response, "1 indexed · 0 updated · 0 removed · 1 rejected")
         self.assertNoFileTalk(response)
         self.assertNotContains(response, "Fetch")
 
     def test_a_feed_never_harvested_has_no_runs_to_list(self):
-        response = self.get("data_feed_fetch_runs", feed_pk=self.feed.pk)
+        response = self.get("data_feed_detail", pk=self.feed.pk)
 
         self.assertContains(response, "No harvest runs yet")
 
     def test_run_now_harvests(self):
-        url = reverse("data_feed_fetch_runs", kwargs={"feed_pk": self.feed.pk})
+        url = reverse("data_feed_detail", kwargs={"pk": self.feed.pk})
 
         with mock.patch.object(run_harvest, "delay") as delay:
             response = self.client.post(url, {"action": "fetch_now"}, follow=True)
@@ -133,7 +131,7 @@ class HarvestRunListTests(HarvestRunPagesMixin, TestCase):
 
     def test_harvest_now_while_a_harvest_is_running_says_so_and_starts_nothing(self):
         FetchRun.objects.create(data_feed=self.feed, status=FetchRun.Status.RUNNING)
-        url = reverse("data_feed_fetch_runs", kwargs={"feed_pk": self.feed.pk})
+        url = reverse("data_feed_detail", kwargs={"pk": self.feed.pk})
 
         with mock.patch.object(run_harvest, "delay") as delay:
             response = self.client.post(url, {"action": "fetch_now"}, follow=True)
@@ -143,7 +141,7 @@ class HarvestRunListTests(HarvestRunPagesMixin, TestCase):
         self.assertNotContains(response, "Harvest started")
 
     def test_there_are_no_new_files_to_check_for(self):
-        url = reverse("data_feed_fetch_runs", kwargs={"feed_pk": self.feed.pk})
+        url = reverse("data_feed_detail", kwargs={"pk": self.feed.pk})
 
         response = self.client.post(url, {"action": "check_new_files"})
 

@@ -1,9 +1,9 @@
-{% extends "wagtailadmin/generic/base.html" %}
+{% extends "core/feeds/page/base.html" %}
 {% load i18n wagtailadmin_tags %}
 
-{% block titletag %}{% trans "Remove Collection" %} — {{ collection.name }}{% endblock %}
 
 {% block extra_css %}
+    {{ block.super }}
     <style>
         .rmc-warning-box {
             background: color-mix(in srgb, var(--w-color-critical-200) 8%, transparent);
@@ -67,7 +67,7 @@
     </style>
 {% endblock %}
 
-{% block main_content %}
+{% block tab_content %}
     <div class="rmc-collection-meta">
         <strong>
             {{ collection.name }}
@@ -111,7 +111,7 @@
             <button type="submit" class="button no">
                 {% trans "Yes, delete collection" %}
             </button>
-            <a href="{% url 'data_feed_detail' pk=feed.pk %}" class="button button-secondary">
+            <a href="{% url 'data_feed_collections' pk=feed.pk %}" class="button button-secondary">
                 {% trans "Cancel" %}
             </a>
         </div>

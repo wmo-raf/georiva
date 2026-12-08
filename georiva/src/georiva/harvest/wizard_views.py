@@ -1611,7 +1611,7 @@ def harvest_recheck_upstream(request, pk):
         return render(
             request,
             "georivaharvest/recheck_checking.html",
-            {"feed": feed, "wait": wait, "again": here, "check": token, **_recheck_chrome(feed)},
+            {"feed": feed, "wait": wait, "again": here, "check": token, **_recheck_chrome(request, feed)},
         )
     found = wait.found
 
@@ -1655,7 +1655,7 @@ def harvest_recheck_upstream(request, pk):
             "new": [{"value": f"{location.bucket}|{location.host}", "host": location.host} for location in new],
             "readable": [asset for asset in found.assets if asset.readable],
             "check": token,
-            **_recheck_chrome(feed),
+            **_recheck_chrome(request, feed),
         },
     )
 
@@ -1668,17 +1668,17 @@ def _close_checks(request, feed) -> None:
         request.session[_RECHECK_KEY] = checks
 
 
-def _recheck_chrome(feed) -> dict:
-    return {
-        "breadcrumbs_items": [
-            {"url": reverse("wagtailadmin_home"), "label": _("Home")},
-            {"url": reverse("feed_list"), "label": _("Feeds")},
-            {"url": reverse("data_feed_detail", kwargs={"pk": feed.pk}), "label": feed.name},
-            {"url": None, "label": _("Check the catalog again")},
-        ],
-        "header_title": _("Check the catalog again — %s") % feed.name,
-        "header_icon": "globe",
-    }
+def _recheck_chrome(request, feed) -> dict:
+    """A re-check is a page under the feed's Collections tab, where its Upstream is (ADR 0060 §5)."""
+    from georiva.core.views.feed_page import COLLECTIONS, shell_context
+
+    return shell_context(
+        request,
+        feed,
+        COLLECTIONS,
+        trail=[{"url": None, "label": _("Check the catalog again")}],
+        title=_("Check the catalog again"),
+    )
 
 
 def _recheck_store(request, feed, found, fits: bool, reason: str, token: str):
@@ -1700,7 +1700,14 @@ def _recheck_store(request, feed, found, fits: bool, reason: str, token: str):
         return render(
             request,
             "georivaharvest/recheck_store.html",
-            {"feed": feed, "found": found, "fits": False, "reason": reason, "check": token, **_recheck_chrome(feed)},
+            {
+                "feed": feed,
+                "found": found,
+                "fits": False,
+                "reason": reason,
+                "check": token,
+                **_recheck_chrome(request, feed),
+            },
         )
 
     store = found.store
@@ -1805,7 +1812,7 @@ def _recheck_store(request, feed, found, fits: bool, reason: str, token: str):
             "moved_refusal": moved_refusal,
             "new_host": own_to_pin.host if own_to_pin is not None else "",
             "check": token,
-            **_recheck_chrome(feed),
+            **_recheck_chrome(request, feed),
         },
     )
 

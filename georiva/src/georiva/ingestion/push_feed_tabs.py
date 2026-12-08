@@ -1,25 +1,13 @@
-"""The push feed's page, in tabs: Deliveries (what arrived), and three settings tabs:
-Upload, Senders and Configuration. Each tab is its own URL; they share the header and the strip.
+"""The push feed's page, in the shell every feed's page shares (ADR 0060): Deliveries
+(what arrived), Upload, Senders, Collections and Settings. Each tab is its own URL.
 """
 
-from django.db.models import Count
 from django.shortcuts import render
-from django.urls import reverse, reverse_lazy
+from django.urls import reverse
 from django.utils.translation import gettext as _
-from django.utils.translation import gettext_lazy
-from wagtail.admin.paginator import WagtailPaginator
 
 from georiva.ingestion import sender_version
 from georiva.organisations.access import get_org_object_or_404
-
-DELIVERIES_PER_PAGE = 25
-
-TABS = {
-    "deliveries": ("push_feed_page", gettext_lazy("Deliveries")),
-    "upload": ("push_feed_upload", gettext_lazy("Upload")),
-    "senders": ("push_feed_senders", gettext_lazy("Senders")),
-    "configuration": ("push_feed_edit", gettext_lazy("Configuration")),
-}
 
 
 def get_feed(request, pk):
@@ -31,108 +19,143 @@ def get_feed(request, pk):
     )
 
 
-def tab_context(feed, tab):
-    """What every tab renders above its own body: breadcrumbs, the feed header, the strip."""
-    from georiva.ingestion.upload_wizard_views import _CATALOG_FORMAT_LABEL
+def tab_context(request, feed, tab, **kwargs):
+    """What every tab renders above its own body: the feed's page shell, and the feed.
 
-    file_format = feed.catalog.file_format
-    return {
-        "breadcrumbs_items": [
-            {"url": reverse_lazy("wagtailadmin_home"), "label": _("Home")},
-            {"url": reverse("feed_list"), "label": _("Feeds")},
-            {"url": None, "label": feed.name},
-        ],
-        "header_title": f"{feed.name} — {TABS[tab][1]}",
-        "header_icon": "upload",
-        # 'feed', not 'config': wagtailadmin/admin_base.html assigns
-        # {% wagtail_config as config %}, which shadows a 'config' context var.
-        "feed": feed,
-        "overdue": feed.overdue_text(),
-        "format_label": _CATALOG_FORMAT_LABEL.get(file_format, file_format),
-        "push_feed_tabs": [
-            {"label": label, "url": reverse(url_name, args=[feed.pk]), "active": key == tab}
-            for key, (url_name, label) in TABS.items()
-        ],
-    }
+    ``tab`` is one of core.views.feed_page's tab slugs; ``kwargs`` go to its shell_context."""
+    from georiva.core.views.feed_page import shell_context
+
+    # 'feed', not 'config': wagtailadmin/admin_base.html assigns
+    # {% wagtail_config as config %}, which shadows a 'config' context var.
+    return {**shell_context(request, feed, tab, **kwargs), "feed": feed}
 
 
-def _outcome_chips(feed, active, query):
-    """Per-outcome counts over all of the feed's deliveries, so a clicked chip never hides the others."""
-    from georiva.ingestion.models import Delivery
+#: Each outcome's colour on the Deliveries tab, the health chips' own.
+_OUTCOME_COLOURS = {
+    "rejected": "critical",
+    "ingestion_failed": "critical",
+    "ingested": "positive",
+    "pending": "info",
+}
 
-    counts = dict(
-        Delivery.objects.filter(push_feed=feed)
-        .with_outcome()
-        .order_by()
-        .values_list("outcome")
-        .annotate(n=Count("id"))
-        .values_list("outcome", "n")
-    )
 
-    def url(outcome):
-        params = query.copy()
-        params.pop("p", None)
-        if outcome is None:
-            params.pop("outcome", None)
-        else:
-            params["outcome"] = outcome
-        encoded = params.urlencode()
-        return f"?{encoded}" if encoded else "?"
+def _delivery_row(feed, retry_next):
+    """Turns one delivery into a row of the Deliveries tab (ADR 0060 §3)."""
+    from django.template.defaultfilters import filesizeformat
 
-    chips = [
-        {"value": value, "label": label, "count": counts.get(value, 0), "url": url(value)}
-        for value, label in Delivery.Outcome.choices
-        if counts.get(value) or value == active
-    ]
-    return chips, sum(counts.values()), url(None)
+    from georiva.core.views.feed_page import ActivityRow
+    from georiva.ingestion.models import Delivery, FileIngestion
+
+    def row(delivery):
+        sender = _("found by sweep") if delivery.found_by_sweep else delivery.sender_name
+        details = [_("from %s") % sender] if sender else []
+        if delivery.reason:
+            details.append(delivery.reason)
+        links = []
+        # Only an accepted delivery handed its key to ingestion; one that never got that far
+        # would show the ingestion of a later write of the same key.
+        if delivery.ingestion_pk and delivery.status == Delivery.Status.ACCEPTED and delivery.file_path:
+            label = _("Ingestion: %s") % FileIngestion.Status(delivery.ingestion_status).label
+            links.append((label, reverse("file_ingestion_detail", args=[delivery.ingestion_pk])))
+        action = None
+        if delivery.status == Delivery.Status.REJECTED:
+            action = {
+                "url": reverse("delivery_retry", args=[feed.pk, delivery.pk]),
+                "label": _("Retry"),
+                "fields": [("next", retry_next)],
+            }
+        return ActivityRow(
+            when=delivery.received_at,
+            url=delivery.timeline_url(),
+            outcome=delivery.outcome,
+            outcome_label=Delivery.Outcome(delivery.outcome).label,
+            colour=_OUTCOME_COLOURS.get(delivery.outcome, "grey"),
+            summary=delivery.original_filename,
+            details=details,
+            links=links,
+            number=filesizeformat(delivery.bytes) if delivery.bytes else "",
+            action=action,
+        )
+
+    return row
 
 
 def push_feed_page(request, pk):
-    """The Deliveries tab: every delivery to the feed, newest first, filtered by outcome."""
+    """The Deliveries tab: every delivery to the feed, newest first, filtered by outcome.
+    It is the feed's page's own address."""
+    from django.db.models import OuterRef, Subquery
+
     from georiva.core.storage import BucketType
+    from georiva.core.views.feed_page import DELIVERIES, activity
     from georiva.ingestion.models import Delivery, FileIngestion
 
     feed = get_feed(request, pk)
-    active = request.GET.get("outcome")
-    if active not in Delivery.Outcome.values:
-        active = None
-
-    deliveries = Delivery.objects.filter(push_feed=feed).with_outcome().select_related("sent_by", "push_sender")
-    if active:
-        deliveries = deliveries.filter(outcome=active)
-    paginator = WagtailPaginator(deliveries.order_by("-received_at", "-id"), DELIVERIES_PER_PAGE)
-    page = paginator.get_page(request.GET.get("p"))
-
-    # Only an accepted delivery handed its key to ingestion; one that never got that far
-    # would show the ingestion of a later write of the same key.
-    accepted = [d for d in page if d.status == Delivery.Status.ACCEPTED and d.file_path]
-    ingestions = {
-        fi.file_path: fi
-        for fi in FileIngestion.objects.filter(
-            bucket=BucketType.INCOMING, file_path__in=[d.file_path for d in accepted]
-        )
-    }
-    for delivery in page:
-        delivery.file_ingestion = ingestions.get(delivery.file_path) if delivery in accepted else None
-        delivery.outcome_label = Delivery.Outcome(delivery.outcome).label
-
-    chips, total, all_url = _outcome_chips(feed, active, request.GET)
+    ingestion = FileIngestion.objects.filter(bucket=BucketType.INCOMING, file_path=OuterRef("file_path"))
+    deliveries = (
+        Delivery.objects.filter(push_feed=feed)
+        .with_outcome()
+        .annotate(ingestion_pk=Subquery(ingestion.values("pk")[:1]))
+        .select_related("sent_by", "push_sender")
+        .order_by("-received_at", "-id")
+    )
     query = request.GET.urlencode()
     return render(
         request,
         "georivaingestion/push_feed_deliveries.html",
         {
-            **tab_context(feed, "deliveries"),
-            "page_obj": page,
-            "elided_page_range": paginator.get_elided_page_range(page.number),
-            "deliveries": page.object_list,
-            "outcome_chips": chips,
-            "active_outcome": active,
-            "total_count": total,
-            "all_chip_url": all_url,
-            # The query the Retry buttons send back, so the redirect lands on the same chip and page.
-            "retry_next": f"?{query}" if query else "",
+            **tab_context(request, feed, DELIVERIES),
+            "activity": activity(
+                request,
+                deliveries,
+                outcome_field="outcome",
+                outcomes=Delivery.Outcome.choices,
+                # The query the Retry buttons send back, so the redirect lands on the same chip and page.
+                row=_delivery_row(feed, f"?{query}" if query else ""),
+                number_heading=_("Size"),
+            ),
         },
+    )
+
+
+def push_feed_collections(request, pk):
+    """The Collections tab (ADR 0060 §3): the card every feed's collections share, each
+    with the variables a file is read for."""
+    from django.utils.translation import ngettext
+
+    from georiva.core.views.collection_settings import collection_settings
+    from georiva.core.views.feed_page import COLLECTIONS
+    from georiva.ingestion.derived_variables import primary_source_name, read_derived
+
+    feed = get_feed(request, pk)
+    may_change = collection_settings.may_change(request.user)
+    here = reverse("push_feed_collections", args=[feed.pk])
+    cards = []
+    for collection in feed.collections().order_by("name"):
+        variables = list(collection.variables.order_by("name"))
+        meta = [collection.get_time_resolution_display()] if collection.time_resolution else []
+        meta.append(ngettext("%(n)d variable", "%(n)d variables", len(variables)) % {"n": len(variables)})
+        actions = [{"label": _("Items"), "url": reverse("collection_items_list", args=[collection.pk]), "go": True}]
+        if may_change:
+            actions.append({"label": _("Settings"), "url": collection_settings.settings_url(collection, next_url=here)})
+
+        def sources(variable):
+            derived = read_derived(variable)
+            if derived:
+                return [name for name in (derived.get("u_source"), derived.get("v_source")) if name]
+            return [name for name in [primary_source_name(variable)] if name]
+
+        cards.append(
+            {
+                "name": collection.name,
+                "meta": meta,
+                "actions": actions,
+                "variables": [{"name": v.name, "sources": sources(v)} for v in variables],
+            }
+        )
+    return render(
+        request,
+        "georivaingestion/push_feed_collections.html",
+        {**tab_context(request, feed, COLLECTIONS), "collection_cards": cards},
     )
 
 
@@ -164,7 +187,7 @@ def push_feed_senders(request, pk, issued=None):
         request,
         "georivaingestion/push_feed_senders.html",
         {
-            **tab_context(feed, "senders"),
+            **tab_context(request, feed, "senders"),
             "senders": _senders_with_versions(feed),
             "served_version": sender_version.served(),
             "can_manage_senders": can_manage_senders(request.user),

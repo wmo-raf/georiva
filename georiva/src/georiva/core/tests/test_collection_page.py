@@ -124,7 +124,7 @@ class FeedsLinkToTheirCollectionsTests(TestCase):
         )
         DataFeedCollectionLink.objects.create(data_feed=feed, collection=self.collection, definition_key="harvest")
 
-        response = self.client.get(reverse("data_feed_detail", kwargs={"pk": feed.pk}))
+        response = self.client.get(reverse("data_feed_collections", kwargs={"pk": feed.pk}))
 
         self.assertContains(response, self.items_url)
 

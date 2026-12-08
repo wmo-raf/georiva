@@ -1,7 +1,6 @@
-{% extends "wagtailadmin/generic/base.html" %}
+{% extends "core/feeds/page/base.html" %}
 {% load i18n wagtailadmin_tags %}
 
-{% block titletag %}{% trans "Edit Derived Product" %} — {{ product.display_label }}{% endblock %}
 
 {% block extra_css %}
     {{ block.super }}
@@ -102,7 +101,7 @@
     </style>
 {% endblock %}
 
-{% block main_content %}
+{% block tab_content %}
     {% if messages %}
         {% for msg in messages %}
             <div class="help-block help-block--{{ msg.tags }}">{{ msg }}</div>
@@ -216,7 +215,7 @@
 
         <div class="gpe-actions">
             <button type="submit" class="button">{% trans "Save" %}</button>
-            <a href="{% url 'data_feed_detail' pk=feed.pk %}" class="button button-secondary">{% trans "Cancel" %}</a>
+            <a href="{% url 'derived_product_chain' feed_pk=feed.pk %}" class="button button-secondary">{% trans "Cancel" %}</a>
         </div>
     </form>
 {% endblock %}

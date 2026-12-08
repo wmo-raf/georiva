@@ -1,0 +1,58 @@
+{% load i18n wagtailadmin_tags %}
+{% comment %}
+    The head of a feed's page, whatever its kind (ADR 0060): what its card on the Feeds
+    listing says, from the same FeedRow and the same partials, then why its health is
+    what it is, its recent history, and its tabs. Takes `feed_page` and `feed_kind_label`
+    from core.views.feed_page.shell_context.
+{% endcomment %}
+{% with row=feed_page.row %}
+<header class="gfeed-page__head gfeed-page--{{ row.kind }}{% if row.is_inactive %} gfeed-page--inactive{% endif %}">
+    <div class="gfeed-page__title">
+        <span class="gfeed-page__kind" title="{{ feed_kind_label }}">{% icon name=row.kind_icon %}</span>
+        <h2 class="gfeed-page__name">{{ row.name }}</h2>
+        <span class="gfeed-page__kind-label">{{ feed_kind_label }}</span>
+        {% include "core/feeds/_health_chip.html" with row=row %}
+
+        <div class="gfeed-page__actions">
+            {% if feed_page.run_now %}
+                <form method="post" action="{{ feed_page.run_now.url }}">
+                    {% csrf_token %}
+                    <input type="hidden" name="action" value="fetch_now">
+                    <button type="submit" class="button button-small bicolor button--icon">
+                        {% icon name="resubmit" wrapped=1 %}{{ feed_page.run_now.label }}
+                    </button>
+                </form>
+            {% endif %}
+            {% include "core/feeds/_feed_row_menu.html" with row=row in_page=True %}
+        </div>
+    </div>
+
+    <p class="gfeed-page__facts">
+        {% if row.catalog %}
+            <span>{% trans "Catalog" %}: {% if row.catalog_url %}<a href="{{ row.catalog_url }}">{{ row.catalog.name }}</a>{% else %}{{ row.catalog.name }}{% endif %}</span>
+        {% endif %}
+        {% for fact in feed_page.facts %}
+            <span>{{ fact.label }}: {% if fact.code %}<code>{{ fact.value }}</code>{% else %}<b>{{ fact.value }}</b>{% endif %}</span>
+        {% endfor %}
+        {% if row.cadence_label %}<span>{{ row.cadence_label|capfirst }}</span>{% endif %}
+        {% if row.last_activity_at %}
+            <span>
+                {% if row.kind == "push" %}
+                    {% blocktrans with when=row.last_activity_label %}Last delivery {{ when }} ago{% endblocktrans %}
+                {% else %}
+                    {% blocktrans with when=row.last_activity_label %}Ran {{ when }} ago{% endblocktrans %}
+                {% endif %}
+            </span>
+        {% endif %}
+    </p>
+
+    {% if feed_page.reason %}
+        <p class="gfeed-row__reason{% if feed_page.reason_tone == 'note' %} gfeed-row__reason--note{% endif %} gfeed-page__reason">{{ feed_page.reason }}</p>
+    {% endif %}
+
+    {% include "core/feeds/_history_strip.html" with row=row %}
+</header>
+
+{% trans "Feed" as feed_strip_label %}
+{% include "core/settings/_tab_strip.html" with settings_tabs=feed_page.tabs strip_label=feed_strip_label %}
+{% endwith %}

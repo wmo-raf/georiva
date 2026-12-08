@@ -1,0 +1,215 @@
+"""A feed's page: one shell whatever its kind (ADR 0060).
+
+Each tab's own body is covered where its page used to be tested. Here: what the
+shell itself promises — the same header for every kind, the tabs each kind
+declares, why the health is what it is, the old addresses leading to their
+tabs, and pages under a tab keeping the shell.
+"""
+
+from datetime import timedelta
+from unittest import mock
+
+from bs4 import BeautifulSoup
+from django.contrib.auth import get_user_model
+from django.test import TestCase
+from django.urls import reverse
+from django.utils import timezone
+
+from georiva.core.models import Catalog, Collection
+from georiva.harvest.models import HarvestFeed
+from georiva.ingestion.models import Delivery, PushFeed
+from georiva.organisations.testing import dial_org, make_organisation
+from georiva.sources.models import DataFeed, DataFeedCollectionLink, FetchRun
+
+User = get_user_model()
+
+
+def _catalog(slug):
+    return Catalog.objects.create(organisation=make_organisation(), name=slug.title(), slug=slug, file_format="grib")
+
+
+def _pull(**kwargs):
+    return DataFeed.objects.create(name="IFS forecasts", catalog=_catalog("ifs"), **kwargs)
+
+
+def _harvest(**kwargs):
+    return HarvestFeed.objects.create(
+        name="Upstream rain",
+        catalog=_catalog("upstream"),
+        upstream_url="https://stac.upstream.example/catalog.json",
+        upstream_collection_id="rain",
+        **kwargs,
+    )
+
+
+def _push(**kwargs):
+    return PushFeed.objects.create(catalog=_catalog("wrf"), name="WRF surface", valid_time_format="YYYYMMDD", **kwargs)
+
+
+class FeedPageBase(TestCase):
+    def setUp(self):
+        from georiva.sources.tests.support import ensure_base_datafeed_viewset
+
+        ensure_base_datafeed_viewset()
+        self.user = User.objects.create_superuser("op", "op@test.com", "pw")
+        dial_org(self.client)
+        self.client.force_login(self.user)
+
+    def soup(self, url, **params):
+        response = self.client.get(url, params)
+        self.assertEqual(response.status_code, 200)
+        return BeautifulSoup(response.content, "html.parser")
+
+    def tabs(self, soup):
+        strip = soup.select_one(".gr-settings-tabs")
+        return [link.get_text(strip=True) for link in strip.select("a")]
+
+    def current_tab(self, soup):
+        return soup.select_one('.gr-settings-tabs a[aria-current="page"]').get_text(strip=True)
+
+
+class EveryKindHasTheShellTests(FeedPageBase):
+    def test_a_pull_feed_opens_on_its_runs(self):
+        feed = _pull()
+        soup = self.soup(reverse("data_feed_detail", kwargs={"pk": feed.pk}))
+        self.assertEqual(soup.select_one(".gfeed-page__name").get_text(strip=True), "IFS forecasts")
+        self.assertEqual(soup.select_one(".gfeed-page__kind-label").get_text(strip=True), "Pull feed")
+        self.assertEqual(self.tabs(soup), ["Runs", "Ingestions", "Products", "Collections", "Settings"])
+        self.assertEqual(self.current_tab(soup), "Runs")
+
+    def test_a_harvest_feed_has_no_ingestions(self):
+        feed = _harvest()
+        soup = self.soup(reverse("data_feed_detail", kwargs={"pk": feed.pk}))
+        self.assertEqual(soup.select_one(".gfeed-page__kind-label").get_text(strip=True), "Harvest feed")
+        self.assertEqual(self.tabs(soup), ["Runs", "Products", "Collections", "Settings"])
+
+    def test_a_push_feed_opens_on_its_deliveries(self):
+        feed = _push()
+        soup = self.soup(reverse("push_feed_page", args=[feed.pk]))
+        self.assertEqual(soup.select_one(".gfeed-page__kind-label").get_text(strip=True), "Push feed")
+        self.assertEqual(self.tabs(soup), ["Deliveries", "Upload", "Senders", "Collections", "Settings"])
+        self.assertEqual(self.current_tab(soup), "Deliveries")
+
+    def test_every_tab_of_every_kind_draws_the_shell(self):
+        pull, harvest, push = _pull(), _harvest(), _push()
+        urls = [
+            reverse("data_feed_ingestions", kwargs={"feed_pk": pull.pk}),
+            reverse("derived_product_chain", kwargs={"feed_pk": pull.pk}),
+            reverse("data_feed_collections", kwargs={"pk": pull.pk}),
+            reverse("data_feed_edit", kwargs={"pk": pull.pk}),
+            reverse("data_feed_collections", kwargs={"pk": harvest.pk}),
+            reverse("push_feed_upload", args=[push.pk]),
+            reverse("push_feed_senders", args=[push.pk]),
+            reverse("push_feed_collections", args=[push.pk]),
+            reverse("push_feed_edit", args=[push.pk]),
+        ]
+        for url in urls:
+            with self.subTest(url=url):
+                soup = self.soup(url)
+                self.assertIsNotNone(soup.select_one(".gfeed-page__head"))
+                self.assertIsNotNone(soup.select_one('.gr-settings-tabs a[aria-current="page"]'))
+
+    def test_a_push_feed_names_its_file_shape_in_the_header(self):
+        soup = self.soup(reverse("push_feed_page", args=[_push().pk]))
+        facts = soup.select_one(".gfeed-page__facts").get_text(" ", strip=True)
+        self.assertIn("Format", facts)
+        self.assertIn("YYYYMMDD", facts)
+
+    def test_only_a_pull_or_harvest_feed_can_be_run_now(self):
+        pull_soup = self.soup(reverse("data_feed_detail", kwargs={"pk": _pull().pk}))
+        push_soup = self.soup(reverse("push_feed_page", args=[_push().pk]))
+        self.assertIsNotNone(pull_soup.select_one('.gfeed-page__actions input[value="fetch_now"]'))
+        self.assertIsNone(push_soup.select_one('.gfeed-page__actions input[value="fetch_now"]'))
+
+
+class WhyTheHealthIsWhatItIsTests(FeedPageBase):
+    def reason(self, url):
+        node = self.soup(url).select_one(".gfeed-page__reason")
+        return node.get_text(strip=True) if node else ""
+
+    def test_a_failed_pull_feed_says_why(self):
+        feed = _pull(last_run_status="failed", last_run_at=timezone.now(), last_run_message="Source answered 503")
+        self.assertEqual(self.reason(reverse("data_feed_detail", kwargs={"pk": feed.pk})), "Source answered 503")
+
+    def test_a_stopped_harvest_says_so_at_the_top(self):
+        feed = _harvest(upstream_refusal="The store has no arrays any more.")
+        self.assertIn("Harvests stopped", self.reason(reverse("data_feed_detail", kwargs={"pk": feed.pk})))
+
+    def test_an_overdue_push_feed_says_since_when(self):
+        feed = _push(expected_interval=timedelta(hours=6))
+        PushFeed.objects.filter(pk=feed.pk).update(expected_since=timezone.now() - timedelta(days=1))
+        self.assertIn("Overdue", self.reason(reverse("push_feed_page", args=[feed.pk])))
+
+    def test_a_healthy_feed_says_nothing(self):
+        feed = _pull(last_run_status="success", last_run_at=timezone.now())
+        self.assertEqual(self.reason(reverse("data_feed_detail", kwargs={"pk": feed.pk})), "")
+
+
+class AddressesTests(FeedPageBase):
+    def test_fetch_runs_leads_to_the_runs_tab_keeping_its_filter(self):
+        feed = _pull()
+        response = self.client.get(reverse("data_feed_fetch_runs", kwargs={"feed_pk": feed.pk}), {"status": "failed"})
+        target = reverse("data_feed_detail", kwargs={"pk": feed.pk}) + "?outcome=failed"
+        self.assertRedirects(response, target, fetch_redirect_response=False)
+
+    def test_run_now_posts_to_the_feeds_own_address(self):
+        feed = _pull()
+        with mock.patch.object(DataFeed, "run_now") as run_now:
+            response = self.client.post(reverse("data_feed_detail", kwargs={"pk": feed.pk}), {"action": "fetch_now"})
+        target = reverse("data_feed_detail", kwargs={"pk": feed.pk})
+        self.assertRedirects(response, target, fetch_redirect_response=False)
+        run_now.assert_called_once()
+
+    def test_another_organisations_feed_is_not_found(self):
+        feed = DataFeed.objects.create(name="Theirs", catalog=_catalog("theirs"))
+        Catalog.objects.filter(pk=feed.catalog_id).update(organisation=make_organisation(slug="other-org"))
+        response = self.client.get(reverse("data_feed_detail", kwargs={"pk": feed.pk}))
+        self.assertEqual(response.status_code, 404)
+
+
+class ActivityTests(FeedPageBase):
+    def test_runs_are_counted_by_outcome_and_filtered(self):
+        feed = _pull()
+        now = timezone.now()
+        for status in ("completed", "completed", "failed"):
+            FetchRun.objects.create(data_feed=feed, status=status, started_at=now, finished_at=now)
+        url = reverse("data_feed_detail", kwargs={"pk": feed.pk})
+        chips = {
+            chip.get_text(" ", strip=True) for chip in self.soup(url).select(".gfeed-activity__chips .gfeed-filter")
+        }
+        self.assertEqual(chips, {"All 3", "Completed 2", "Failed 1"})
+        rows = self.soup(url, outcome="failed").select("tbody tr")
+        self.assertEqual(len(rows), 1)
+
+    def test_a_rejected_delivery_can_be_retried_from_its_row(self):
+        feed = _push()
+        Delivery.objects.create(push_feed=feed, original_filename="f.nc", status="rejected", reason="no run hour")
+        soup = self.soup(reverse("push_feed_page", args=[feed.pk]))
+        row = soup.select_one("tbody tr")
+        self.assertIn("no run hour", row.get_text(" ", strip=True))
+        self.assertIsNotNone(row.select_one("form button"))
+
+
+class PagesUnderATabTests(FeedPageBase):
+    def test_a_run_keeps_its_feeds_shell(self):
+        feed = _pull()
+        run = FetchRun.objects.create(data_feed=feed, status="completed", started_at=timezone.now())
+        soup = self.soup(reverse("data_feed_fetch_run_detail", kwargs={"feed_pk": feed.pk, "run_pk": run.pk}))
+        self.assertEqual(self.current_tab(soup), "Runs")
+        self.assertEqual(soup.select_one(".gfeed-page__name").get_text(strip=True), "IFS forecasts")
+
+
+class CollectionsTests(FeedPageBase):
+    def test_a_harvest_shows_its_upstream_above_the_card_every_feed_has(self):
+        feed = _harvest()
+        collection = Collection.objects.create(catalog=feed.catalog, name="Rain", slug="rain")
+        DataFeedCollectionLink.objects.create(data_feed=feed, collection=collection)
+        soup = self.soup(reverse("data_feed_collections", kwargs={"pk": feed.pk}))
+        self.assertEqual(soup.select_one(".gfeed-panel__title").get_text(strip=True), "Upstream")
+        self.assertEqual([card.get_text(strip=True) for card in soup.select(".gfeed-card__name")], ["Rain"])
+
+    def test_a_push_feed_shows_its_collections_as_cards(self):
+        feed = _push()
+        Collection.objects.create(catalog=feed.catalog, name="Surface", slug="surface")
+        soup = self.soup(reverse("push_feed_collections", args=[feed.pk]))
+        self.assertEqual([card.get_text(strip=True) for card in soup.select(".gfeed-card__name")], ["Surface"])

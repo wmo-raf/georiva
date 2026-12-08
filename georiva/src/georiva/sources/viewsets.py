@@ -1,5 +1,6 @@
 from django.shortcuts import redirect
 from django.urls import reverse
+from django.utils.functional import cached_property
 from wagtail.admin.views import generic
 from wagtail.admin.viewsets.chooser import ChooserViewSet
 
@@ -29,8 +30,30 @@ class DataFeedCreateView(DataFeedDashboardUrlMixin, generic.CreateView):
         return super().dispatch(request, *args, **kwargs)
 
 
-class DataFeedEditView(DataFeedDashboardUrlMixin, generic.EditView):
-    pass
+class DataFeedEditView(generic.EditView):
+    """A feed's Settings tab, for a species whose form has an inline table (a Harvest
+    feed's Variable mapping): Wagtail's form, inside the feed's page (ADR 0060)."""
+
+    template_name = "georivasources/feed_settings_viewset.html"
+
+    @cached_property
+    def shell(self):
+        from georiva.core.views.feed_page import SETTINGS, shell_context
+
+        return shell_context(self.request, self.object, SETTINGS)
+
+    def get_breadcrumbs_items(self):
+        return self.shell["breadcrumbs_items"]
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context["feed_page"] = self.shell["feed_page"]
+        context["feed_kind_label"] = self.shell["feed_kind_label"]
+        return context
+
+    def get_success_url(self):
+        # Back to this tab, where the save is confirmed.
+        return self.get_edit_url()
 
 
 class DataFeedDeleteView(DataFeedSuccessUrlMixin, generic.DeleteView):

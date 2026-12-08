@@ -1,0 +1,8 @@
+{% extends "core/feeds/page/base.html" %}
+{% comment %}
+    A push feed's Collections tab (ADR 0060 §3): the card every feed's collections share.
+{% endcomment %}
+
+{% block tab_content %}
+    {% include "core/feeds/page/_collection_cards.html" %}
+{% endblock %}

@@ -1,0 +1,18 @@
+{% extends "wagtailadmin/generic/edit.html" %}
+{% load static %}
+{% comment %}
+    A feed's Settings tab when its species' form is Wagtail's own (ADR 0060 §3): the form,
+    under the head every feed's page shares.
+{% endcomment %}
+
+{% block extra_css %}
+    {{ block.super }}
+    <link rel="stylesheet" href="{% static 'core/css/badges.css' %}">
+    <link rel="stylesheet" href="{% static 'core/css/feed_rows.css' %}">
+    <link rel="stylesheet" href="{% static 'core/css/settings_tabs.css' %}">
+    <link rel="stylesheet" href="{% static 'core/css/feed_page.css' %}">
+{% endblock %}
+
+{% block before_form %}
+    {% include "core/feeds/page/_header.html" %}
+{% endblock %}

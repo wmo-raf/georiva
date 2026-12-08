@@ -137,9 +137,13 @@ class FeedRow:
         return any(query in text.casefold() for text in haystack)
 
 
-def _pull_rows(request, now):
+def _pull_rows(request, now, pk=None):
+    """The organisation's pull and harvest feeds as rows; only the one with ``pk`` when it is given."""
+    queryset = DataFeed.objects.with_health()
+    if pk is not None:
+        queryset = queryset.filter(pk=pk)
     feeds = (
-        scope_rows(request, DataFeed.objects.with_health())
+        scope_rows(request, queryset)
         .select_related("catalog")
         .annotate(
             collection_count=Count("collection_links", distinct=True),
@@ -156,12 +160,12 @@ def _pull_rows(request, now):
                 feed=feed,
                 health=health,
                 detail_url=reverse("data_feed_detail", kwargs={"pk": feed.pk}),
-                edit_url=feed.edit_url,
+                # Its Settings tab (ADR 0060).
+                edit_url=reverse("data_feed_edit", kwargs={"pk": feed.pk}),
                 delete_url=feed.delete_url,
                 cadence_label=_("every %(interval)s") % {"interval": _humanize_minutes(feed.interval_minutes)},
                 last_activity_at=feed.last_run_at,
                 extras={
-                    "runs_url": reverse("data_feed_fetch_runs", kwargs={"feed_pk": feed.pk}),
                     # A feed that fetches no files has none to ingest, and no page of them.
                     "ingestions_url": (
                         reverse("data_feed_ingestions", kwargs={"feed_pk": feed.pk})
@@ -169,6 +173,11 @@ def _pull_rows(request, now):
                         else None
                     ),
                     "chain_url": reverse("derived_product_chain", kwargs={"feed_pk": feed.pk}),
+                    "recheck_url": (
+                        reverse("harvest_recheck_upstream", kwargs={"pk": feed.pk})
+                        if issubclass(feed_class, HarvestFeed)
+                        else None
+                    ),
                     # last_run_message survives a later success: shown only while it is current.
                     "failure_reason": (
                         feed.last_run_message
@@ -181,8 +190,12 @@ def _pull_rows(request, now):
     return rows
 
 
-def _push_rows(request, now):
-    feeds = scope_rows(request, annotate_push_feeds(PushFeed.objects.select_related("catalog"), now))
+def _push_rows(request, now, pk=None):
+    """The organisation's push feeds as rows; only the one with ``pk`` when it is given."""
+    queryset = PushFeed.objects.select_related("catalog")
+    if pk is not None:
+        queryset = queryset.filter(pk=pk)
+    feeds = scope_rows(request, annotate_push_feeds(queryset, now))
     rows = []
     for feed in feeds:
         interval = feed.expected_interval

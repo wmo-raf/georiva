@@ -1,9 +1,9 @@
-{% extends "wagtailadmin/generic/base.html" %}
+{% extends "core/feeds/page/base.html" %}
 {% load i18n wagtailadmin_tags %}
 
-{% block titletag %}{% trans "Disable Derived Product" %} — {{ product_label }}{% endblock %}
 
 {% block extra_css %}
+    {{ block.super }}
     <style>
         .pdc-warning-box {
             background: color-mix(in srgb, var(--w-color-warning-100) 12%, transparent);
@@ -41,7 +41,7 @@
     </style>
 {% endblock %}
 
-{% block main_content %}
+{% block tab_content %}
     <div class="pdc-warning-box">
         <p class="pdc-warning-title">
             {% blocktrans %}Disabling “{{ product_label }}” will also disable the products that depend on it:{% endblocktrans %}

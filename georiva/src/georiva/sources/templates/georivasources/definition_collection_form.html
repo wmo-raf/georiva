@@ -1,10 +1,6 @@
-{% extends "wagtailadmin/generic/base.html" %}
+{% extends "core/feeds/page/base.html" %}
 {% load i18n wagtailadmin_tags %}
 
-{% block titletag %}
-    {% if is_edit %}{% trans "Edit Collection Config" %}{% else %}{% trans "Add Collection" %}{% endif %}
-    — {{ feed.name }}
-{% endblock %}
 
 {% block extra_css %}
     {{ block.super }}
@@ -132,7 +128,7 @@
     </style>
 {% endblock %}
 
-{% block main_content %}
+{% block tab_content %}
 
     {% if definition %}
         <div class="dcf-def-info">
@@ -207,7 +203,7 @@
                     {% trans "Add Collection" %}
                 {% endif %}
             </button>
-            <a href="{% url 'data_feed_detail' pk=feed.pk %}" class="button button-secondary">
+            <a href="{% url 'data_feed_collections' pk=feed.pk %}" class="button button-secondary">
                 {% trans "Cancel" %}
             </a>
         </div>

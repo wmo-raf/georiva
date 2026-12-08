@@ -812,7 +812,7 @@ class AnOperatorSeesWhatWasRefusedTests(MaterializeMixin, TestCase):
         self.client.force_login(get_user_model().objects.create_superuser("op", "op@test.com", "pw"))
         dial_org(self.client)
 
-        response = self.client.get(reverse("data_feed_detail", kwargs={"pk": self.feed.pk}))
+        response = self.client.get(reverse("data_feed_collections", kwargs={"pk": self.feed.pk}))
 
         self.assertContains(response, "Not kept locally")
         self.assertContains(response, "host elsewhere.example is not in the asset host allowlist")

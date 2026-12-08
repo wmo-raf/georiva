@@ -168,7 +168,7 @@ def push_feed_upload(request, pk):
         request,
         "georivaingestion/push_feed_upload.html",
         {
-            **tab_context(config, "upload"),
+            **tab_context(request, config, "upload"),
             "upload_endpoint": upload_endpoint_for(request),
             "variables": variables,
             "is_geotiff": is_geotiff,

@@ -1,0 +1,164 @@
+/* A feed's page, whatever its kind (ADR 0060): the header, and the pieces every
+   tab draws its body with. The chip, the strip and the reason are the Feeds
+   listing's own (feed_rows.css); the tab strip is the Settings tabs' own
+   (settings_tabs.css). Colours are Wagtail admin --w-color-* tokens. */
+
+.gfeed-page__head {
+    --gfeed-kind-pull: var(--w-color-text-link-default);
+    --gfeed-kind-push: color-mix(in srgb, var(--w-color-primary) 55%, var(--w-color-text-label));
+    --gfeed-kind-harvest: var(--w-color-text-meta);
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+    margin-bottom: 0.5rem;
+}
+
+.gfeed-page__title {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.5rem 0.75rem;
+}
+
+.gfeed-page__kind { flex: none; display: inline-flex; }
+.gfeed-page__kind svg { width: 1.5rem; height: 1.5rem; }
+.gfeed-page--pull .gfeed-page__kind { color: var(--gfeed-kind-pull); }
+.gfeed-page--push .gfeed-page__kind { color: var(--gfeed-kind-push); }
+.gfeed-page--harvest .gfeed-page__kind { color: var(--gfeed-kind-harvest); }
+
+.gfeed-page__name {
+    margin: 0;
+    font-size: 1.6rem;
+    line-height: 1.15;
+    overflow-wrap: anywhere;
+}
+
+.gfeed-page__kind-label {
+    font-size: 0.875rem;
+    color: var(--w-color-text-meta);
+}
+
+.gfeed-page--inactive .gfeed-page__kind,
+.gfeed-page--inactive .gfeed-page__name { opacity: 0.55; }
+
+.gfeed-page__actions {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    margin-inline-start: auto;
+}
+.gfeed-page__actions form { margin: 0; }
+
+.gfeed-page__facts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem 1.25rem;
+    margin: 0;
+    font-size: 0.875rem;
+    color: var(--w-color-text-meta);
+}
+.gfeed-page__facts span { white-space: nowrap; }
+.gfeed-page__facts b { font-weight: 500; color: var(--w-color-text-label); }
+
+/* On the page the reason is read, not scanned: the text face, not the listing's monospace. */
+.gfeed-page__reason {
+    font-family: inherit;
+    font-size: 0.875rem;
+}
+
+/* A tab's own explainer line, under the strip. */
+.gfeed-tab__intro {
+    margin: 0 0 1rem;
+    color: var(--w-color-text-meta);
+}
+
+/* The Runs and Deliveries lists (ADR 0060 §3): outcome chips, then a listing table. */
+.gfeed-activity__chips { margin-bottom: 1rem; }
+.gfeed-activity__when { white-space: nowrap; }
+.gfeed-activity__summary { color: var(--w-color-text-meta); font-size: 0.875rem; }
+.gfeed-activity__number { text-align: end; white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+/* A panel: a tab's section with a title bar, e.g. a Harvest feed's Upstream. */
+.gfeed-panel {
+    margin-bottom: 1.5rem;
+    border: 1px solid var(--w-color-border-furniture);
+    border-radius: 0.5rem;
+    overflow: hidden;
+}
+
+.gfeed-panel__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.6rem 1rem;
+    border-bottom: 1px solid var(--w-color-border-furniture);
+    background: var(--w-color-surface-header);
+}
+
+.gfeed-panel__title {
+    margin: 0;
+    font-size: 0.95rem;
+    font-weight: 600;
+}
+
+.gfeed-panel__body { padding: 1rem; }
+
+/* The Collections tab's cards, the same for every kind (ADR 0060 §3). */
+.gfeed-cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(17.5rem, 1fr));
+    gap: 1rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.gfeed-card {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    padding: 1rem;
+    border: 1px solid var(--w-color-border-furniture);
+    border-radius: 0.5rem;
+    background: var(--w-color-surface-page);
+}
+
+/* Offered by the feed, not yet added. */
+.gfeed-card--available {
+    border-style: dashed;
+    opacity: 0.8;
+}
+
+.gfeed-card__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+}
+
+.gfeed-card__name { margin: 0; font-size: 1rem; font-weight: 600; }
+.gfeed-card__meta { margin: 0; font-size: 0.85rem; color: var(--w-color-text-meta); }
+.gfeed-card__tags { display: flex; flex-wrap: wrap; gap: 0.35rem; }
+
+.gfeed-card__actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    margin-top: auto;
+    padding-top: 0.25rem;
+}
+
+/* A card's Variables: where each comes from in what arrives. */
+.gfeed-card__variables summary {
+    cursor: pointer;
+    font-size: 0.875rem;
+    font-weight: 600;
+}
+.gfeed-card__variables table { margin-top: 0.5rem; }
+
+.gfeed-empty {
+    padding: 1.5rem;
+    color: var(--w-color-text-meta);
+    text-align: center;
+}

@@ -2,9 +2,11 @@
 {% comment %}
     The tab strip of an object's Settings (ADR 0059): navigation only. Each tab
     is a page of its own with its own form and Save, so these are links.
-    Takes `settings_tabs`, from SettingsArea.strip(): label, url, active.
+    Takes `settings_tabs`, from SettingsArea.strip(): label, url, active. A feed's page
+    (ADR 0060) draws its tabs with it too, and names the strip with `strip_label`.
 {% endcomment %}
-<nav class="gr-settings-tabs" aria-label="{% trans 'Settings' %}">
+{% trans "Settings" as default_strip_label %}
+<nav class="gr-settings-tabs" aria-label="{{ strip_label|default:default_strip_label }}">
     <ul class="gr-settings-tabs__list">
         {% for entry in settings_tabs %}
             <li>

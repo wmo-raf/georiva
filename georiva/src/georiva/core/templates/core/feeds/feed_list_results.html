@@ -99,14 +99,7 @@ nothing, stranding the operator with no chip to click back to All.
                         <span class="gfeed-row__kind-label">{{ row.kind_label }}</span>
 
                         <span class="gfeed-row__health">
-                            {% if row.is_inactive %}
-                                <span class="gr-badge gr-badge--dashed">{{ row.health.label }}</span>
-                            {% else %}
-                                <span class="gfeed-chip gfeed-chip--{{ row.health.color }}">
-                                    {% icon name=row.health.icon classname="gfeed-chip__icon" %}
-                                    {{ row.health.label }}
-                                </span>
-                            {% endif %}
+                            {% include "core/feeds/_health_chip.html" with row=row %}
                             {% if row.last_activity_at %}
                                 <span>
                                     {% if row.kind == "push" %}
@@ -141,9 +134,9 @@ nothing, stranding the operator with no chip to click back to All.
 
                         <div class="gfeed-row__actions">
                             {% if row.kind == "push" %}
-                                <a class="button button-small button-secondary" href="{{ row.detail_url }}">{% trans "Upload" %}</a>
+                                <a class="button button-small button-secondary" href="{% url 'push_feed_upload' row.feed.pk %}">{% trans "Upload" %}</a>
                             {% else %}
-                                <a class="button button-small button-secondary" href="{{ row.extras.runs_url }}">{% trans "Runs" %}</a>
+                                <a class="button button-small button-secondary" href="{{ row.detail_url }}">{% trans "Runs" %}</a>
                             {% endif %}
                             {% include "core/feeds/_feed_row_menu.html" with row=row %}
                         </div>
@@ -154,25 +147,7 @@ nothing, stranding the operator with no chip to click back to All.
                     then why the last run failed, or how many deliveries were turned away.
                     {% endcomment %}
                     <div class="gfeed-row__body">
-                        <div class="gfeed-row__history">
-                            {% if row.history %}
-                                <span class="gfeed-row__history-label">
-                                    {% if row.kind == "push" %}
-                                        {% blocktrans trimmed count counter=row.history|length %}Last delivery{% plural %}Last {{ counter }} deliveries{% endblocktrans %}
-                                    {% else %}
-                                        {% blocktrans trimmed count counter=row.history|length %}Last run{% plural %}Last {{ counter }} runs{% endblocktrans %}
-                                    {% endif %}
-                                </span>
-                                <span class="gfeed-strip">
-                                    {% for mark in row.history %}<span class="gfeed-mark gfeed-mark--{{ mark.colour }}" title="{{ mark.label }}" aria-label="{{ mark.label }}" role="img"></span>{% endfor %}
-                                </span>
-                            {% else %}
-                                <span class="gfeed-row__history-label gfeed-row__history-label--empty">
-                                    {% if row.kind == "push" %}{% trans "No deliveries yet" %}{% else %}{% trans "No runs yet" %}{% endif %}
-                                </span>
-                            {% endif %}
-                            {% if row.next_label %}<span class="gfeed-row__next">{{ row.next_label }}</span>{% endif %}
-                        </div>
+                        {% include "core/feeds/_history_strip.html" with row=row %}
 
                         {% if row.extras.failure_reason %}
                             <p class="gfeed-row__reason">{{ row.extras.failure_reason }}</p>
