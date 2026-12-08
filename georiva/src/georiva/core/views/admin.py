@@ -183,6 +183,16 @@ def collection_items_list(request, collection_pk):
         for variable in all_variables:
             variable.settings_url = variable_settings.settings_url(variable)
 
+    # Each Variable's swatch is its legend and its way to Styling, and comes back here (as in the Catalogs tree).
+    # The styling page asks no permission of its own, so neither does its swatch.
+    from .catalog_tree import swatch_label
+
+    for variable in all_variables:
+        style = variable.default_style
+        variable.swatch = (style.css_gradient() or None) if style else None
+        variable.swatch_label = swatch_label(variable, style)
+        variable.styling_url = variable_settings.tab_url(variable, "styling", next_url=request.get_full_path())
+
     # Each fact with a tab leads to it: only for someone the tab would let in, only a tab this Collection has.
     settings_links = collection_settings.tab_links(collection, request.user)
 

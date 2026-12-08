@@ -91,7 +91,8 @@ class StylingTabTests(_Settings):
     def test_the_collection_page_still_links_a_variables_styling(self):
         response = self.client.get(self.page_url)
 
-        self.assertContains(response, f'href="{self.styling_url}"')
+        # Through the Variable's swatch, which comes back to the Collection page.
+        self.assertContains(response, f'href="{self.styling_url}?next=')
 
 
 class ReturnAddressOnStylingTests(_Settings):

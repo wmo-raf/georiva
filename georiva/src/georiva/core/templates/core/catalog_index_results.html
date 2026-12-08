@@ -73,8 +73,8 @@
                                                         {% else %}
                                                             <span class="gr-tree-node__name">{{ variable.name }}</span>
                                                         {% endif %}
-                                                        {# Just after the name: the Variable's legend and its way to Styling (core/css/tree.css). #}
-                                                        <a class="gr-tree-swatch{% if not variable.swatch %} gr-tree-swatch--none{% endif %}" href="{{ variable.styling_url }}"
+                                                        {# Just after the name: the Variable's legend and its way to Styling (core/css/swatch.css). #}
+                                                        <a class="gr-swatch{% if not variable.swatch %} gr-swatch--none{% endif %}" href="{{ variable.styling_url }}"
                                                            {% if variable.swatch %}style="background: {{ variable.swatch }}"{% endif %}
                                                            data-controller="w-tooltip" data-w-tooltip-content-value="{{ variable.swatch_label }}"
                                                            aria-label="{{ variable.name }}: {{ variable.swatch_label }}">{% if not variable.swatch %}{% icon name="plus" %}{% endif %}</a>
