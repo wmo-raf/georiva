@@ -61,7 +61,8 @@ georiva/src/georiva/          # Main Django application
 │   │                         #   nothing itself. Its look and behaviour are the shared tree's — static/core/css/tree.css,
 │   │                         #   static/core/js/tree.js, templates/core/tree/ — which the Download access page uses too;
 │   │                         #   its badges are the shared ones the Feeds listing uses too — badges.py, static/core/css/badges.css,
-│   │                         #   templates/core/badges/;
+│   │                         #   templates/core/badges/; feeds.py is the Feeds listing, and feed_history.py reads each
+│   │                         #   card's strip of recent runs or deliveries, in a fixed number of queries;
 │   │                         #   viewsets.py — Catalog keeps its index and delete, Collection its delete, Item and
 │   │                         #   Asset their listings; closed_forms.py (`NoDefaultFormsViewSetMixin`) takes the
 │   │                         #   add and edit routes out, and core/tests/test_no_default_forms.py fails if one
