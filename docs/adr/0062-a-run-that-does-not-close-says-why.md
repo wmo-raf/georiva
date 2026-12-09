@@ -42,12 +42,17 @@ is judged on every harvest, so a run already open fills in at the next harvest. 
 It is the run's explanation slot, not a store harvest's own. A file feed's closer (ADR 0026) may fill it in its own
 terms later. This decision fills it for store harvests only.
 
-### 2. A store run is Stuck when it holds every step and is still not whole
+### 2. A store run is Stuck when it is still short after a newer run has begun
 
-A store run is **Stuck** when it holds every step the store expects of it and its Shortfall is not empty. There is
-no time threshold. A run that is still arriving is short of steps and is not stuck. A run that has all its steps and
-still cannot close will not close by waiting: either a Variable is expected at a step the store does not hold (a
-wrong Time statistic, the GFS case), or a step has gone upstream.
+A store run is **Stuck** when it is open, its Shortfall is not empty, and a newer run of the same collection has a
+record. There is no time threshold. Upstream publishes a model's runs one after another, so once a newer run has begun
+the older one is finished there, and waiting will not close it: either a Variable is expected at a step the store does
+not hold (a wrong Time statistic, the GFS case), or a step never came or has gone upstream. The newest run is never
+Stuck. It is flagged once the run after it begins, six hours later for GFS.
+
+The first rule tried, "holds every step the store expects and is still short", was wrong. A run's held steps count a
+step once *any* Variable holds it, so a run whose one array trails the rest read as Stuck and closed by itself at the
+next harvest.
 
 ### 3. A harvest keeps what the store declares
 
@@ -57,9 +62,10 @@ still wins (ADR 0051); the store's value is kept so the admin can show where the
 
 ### 4. Where an admin sees it
 
-- **The Feeds card** carries a badge, from the shared badges (`core/views/badges.py`), when the feed has a Stuck run.
-  `feed_history.py` reads it from the recorded Shortfall with the card's other history, in a fixed number of queries.
-- **The feed's rhythm band** (ADR 0060) says so, for example "No complete run · 5 runs stuck".
+- **The Feeds card** carries a warning chip beside its health, "1 run stuck", when the feed has Stuck runs. It is
+  a chip, the health chips' own, not a badge: a badge does not link. `feed_history.py` reads it from the recorded
+  Shortfall with the card's other history, in one more query for the page.
+- **The feed's rhythm band** (ADR 0060) shows the same chip under its last run.
 - Both link to **the newest Stuck run's page**. Stuck runs nearly always share a cause, so the newest explains the rest.
   A harvest feed gets no Model runs tab.
 - **The run page** shows a **Why this run is open** panel under its facts. It has one row per short Variable: expected
@@ -99,6 +105,8 @@ judges the open runs under the new declaration.
 - **Compute Stuck on read.** This means joining Assets for every open run of every feed on each Feeds page load. It
   was rejected: the harvest already has the numbers.
 - **A time threshold for Stuck.** It was rejected for store runs: rule §2 is exact and needs no tuning.
+- **Flag a hole straight away** (a Variable missing a lead earlier than one it holds, such as lead 0 while +3h is held).
+  It would flag the newest GFS run at once, but a store that writes steps out of order would raise brief false alarms.
 - **A Model runs tab on a harvest feed's page.** It was deferred: a link to the newest Stuck run answers the question
   asked, and browsing runs is not yet a need.
 - **Queue a harvest when a Time statistic is saved.** It was rejected: it would tie a Settings tab to harvest dispatch.

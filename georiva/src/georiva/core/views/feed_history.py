@@ -5,7 +5,8 @@ is next expected.
 Read for one page of cards in a fixed number of queries, whatever its size:
 one windowed read of runs for its pull and harvest feeds, one of deliveries for
 its push feeds, one of the beat tasks that schedule its pull and harvest
-feeds, and one of the stage each Running feed's run is in (ADR 0031 §10).
+feeds, one of the stage each Running feed's run is in (ADR 0031 §10), and one
+of the model runs each pull and harvest feed has Stuck (ADR 0062).
 """
 
 from dataclasses import dataclass
@@ -20,7 +21,7 @@ from django.utils.translation import ngettext
 from django_celery_beat.models import PeriodicTask
 
 from georiva.core.phases import current_phase
-from georiva.ingestion.models import Delivery
+from georiva.ingestion.models import Delivery, RunIngestion
 from georiva.sources.health import Health
 from georiva.sources.models import FetchRun
 
@@ -152,6 +153,39 @@ def _stages(rows):
     return stages
 
 
+@dataclass
+class Stuck:
+    """A feed's Stuck model runs (ADR 0062): how many, and the newest one's page."""
+
+    count: int
+    url: str
+
+    @property
+    def label(self):
+        return ngettext("%(n)d run stuck", "%(n)d runs stuck", self.count) % {"n": self.count}
+
+
+def _stuck(rows):
+    """Each pull and harvest feed's Stuck model runs, keyed by the feed's pk: read
+    from the Shortfall a harvest recorded, never worked out here."""
+    ids = [row.feed.pk for row in rows]
+    if not ids:
+        return {}
+    newest = {}
+    counts = {}
+    for feed_id, run_pk in (
+        RunIngestion.objects.filter(RunIngestion.stuck_q(), collection__feed_links__data_feed_id__in=ids)
+        .order_by("-reference_time")
+        .values_list("collection__feed_links__data_feed_id", "pk")
+    ):
+        newest.setdefault(feed_id, run_pk)
+        counts[feed_id] = counts.get(feed_id, 0) + 1
+    return {
+        feed_id: Stuck(counts[feed_id], reverse("run_ingestion_detail", args=[run_pk]))
+        for feed_id, run_pk in newest.items()
+    }
+
+
 def _stage_label(stage):
     """ "Indexing items · 120 / 340", or the stage's name alone when it has no total."""
     if stage is None:
@@ -199,9 +233,11 @@ def attach_history(rows, now):
     )
     schedules = _schedules(pulled)
     stages = _stages(pulled)
+    stuck = _stuck(pulled)
 
     for row in pulled:
         row.history = runs.get(row.feed.pk, [])
+        row.stuck = stuck.get(row.feed.pk)
         row.next_at, row.stage = schedules.get(row.feed.pk), stages.get(row.feed.pk)
         row.next_label = _next_label(row, row.next_at, now, row.stage)
     for row in pushed:

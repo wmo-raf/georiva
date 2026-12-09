@@ -100,6 +100,7 @@ nothing, stranding the operator with no chip to click back to All.
 
                         <span class="gfeed-row__health">
                             {% include "core/feeds/_health_chip.html" with row=row %}
+                            {% include "core/feeds/_stuck_chip.html" with stuck=row.stuck %}
                             {% if row.last_activity_at %}
                                 <span>
                                     {% if row.kind == "push" %}

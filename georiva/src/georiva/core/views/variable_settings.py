@@ -76,6 +76,21 @@ class TimeStatisticTab(VariableTab):
         "(a rainfall total, a daily maximum)."
     )
     labels = {"time_statistic": _("Statistic"), "statistic_window": _("Window")}
+    template_name = "core/settings/variable_time_statistic.html"
+
+    def get_context(self, request, form):
+        """What the store harvesting it last declared of its array, where that differs (ADR 0062)."""
+        from georiva.harvest.models import VariableMapping
+        from georiva.ingestion.run_shortfall import declared_label
+
+        variable = self.object
+        mapping = VariableMapping.objects.filter(variable=variable).first()
+        if mapping is None:
+            return {}
+        mapping.variable = variable
+        if not mapping.store_disagrees:
+            return {}
+        return {"store_declares": declared_label(mapping.declared_by_store)}
 
 
 class StylingTab(SettingsTab):

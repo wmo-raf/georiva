@@ -219,6 +219,7 @@ def _index_window(feed, collection, upstream, result: HarvestResult, *, recheck:
     # declaration is the one that decides which steps it has (ADR 0051).
     for path, variable in by_array.items():
         variable.agrees_with(declared.get(path), source=f"array {path!r} of the store harvest {feed.name!r} reads")
+    _keep_declared(feed, by_array, declared)
 
     # The Upstream is asked for the window and is not trusted to have kept to it.
     # Each asset is located before anything looks at it: the href that is judged,
@@ -390,6 +391,22 @@ def _description(feed, upstream):
     if described is None:
         raise RunStopped(f"source unavailable — upstream has no collection {feed.upstream_collection_id!r}")
     return described, None
+
+
+def _keep_declared(feed, by_array, declared) -> None:
+    """Keep what the store said of each array it was asked about on its mapping,
+    so the admin can show where it disagrees with the Variable (ADR 0062). An
+    array the store was not asked about, or said nothing of, keeps what it had."""
+    from georiva.harvest.models import VariableMapping
+
+    for key, said in declared.items():
+        variable = by_array.get(key)
+        if variable is None:
+            continue
+        kept = {"statistic": said.statistic, "window": said.window}
+        VariableMapping.objects.filter(feed=feed, variable=variable).exclude(store_declared=kept).update(
+            store_declared=kept
+        )
 
 
 def _listed(

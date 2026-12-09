@@ -347,8 +347,9 @@ store harvest records it for every run it judges (ADR 0062); empty once the run 
 _Avoid_: missing files, gap report
 
 **Stuck run**:
-A store run that holds every step the store expects of it and still has a **Shortfall**. Waiting will not close it:
-a Variable is expected at a step the store does not hold (a wrong **Time statistic**), or a step has gone upstream.
+An open store run that still has a **Shortfall** once a newer run of its collection has begun. Upstream has moved on,
+so waiting will not close it: a Variable is expected at a step the store does not hold (a wrong **Time statistic**),
+or a step never came or has gone upstream. The newest run is never Stuck.
 Its Feeds card and rhythm band say so and link to its page, which shows why (ADR 0062).
 _Avoid_: stalled run, hung run
 

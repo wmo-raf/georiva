@@ -1,0 +1,19 @@
+{% extends "core/settings/tab.html" %}
+{% load i18n wagtailadmin_tags %}
+
+{% comment %}
+    The Time statistic tab. Where the store harvesting the variable declares its array otherwise, it says so: the
+    variable's own value decides which steps a run is expected to hold (ADR 0051, ADR 0062).
+{% endcomment %}
+
+{% block tab_explain %}
+    {% if store_declares %}
+        <div class="help-block help-warning">
+            {% icon name="warning" %}
+            {% blocktrans trimmed with declared=store_declares %}
+                The store declares this array as {{ declared }}. This variable's own value decides which steps each
+                run is expected to hold, so a run can stay open waiting for a step the store never publishes.
+            {% endblocktrans %}
+        </div>
+    {% endif %}
+{% endblock %}

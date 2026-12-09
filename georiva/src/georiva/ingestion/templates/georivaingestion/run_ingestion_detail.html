@@ -1,10 +1,11 @@
 {% extends "wagtailadmin/generic/base.html" %}
-{% load i18n events_tags %}
+{% load i18n static wagtailadmin_tags events_tags %}
 
 {% block titletag %}{% blocktrans %}Run — {{ run }}{% endblocktrans %}{% endblock %}
 
 {% block extra_css %}
     {{ block.super }}
+    <link rel="stylesheet" href="{% static 'core/css/panel.css' %}">
     <style>
         .gr-run__facts {
             display: grid;
@@ -23,6 +24,30 @@
 
         .gr-run__actions {
             margin-top: 1.5em;
+        }
+
+        .gr-run__why {
+            margin-top: 1.5em;
+        }
+
+        .gr-run__why .listing {
+            margin: 0;
+        }
+
+        .gr-run__steps {
+            font-family: var(--w-font-mono, monospace);
+            font-size: 0.9em;
+        }
+
+        .gr-run__declared {
+            margin: 0.25em 0 0;
+            font-size: 0.875rem;
+            color: var(--w-color-text-meta);
+        }
+
+        .gr-run__hint {
+            margin: 0;
+            color: var(--w-color-text-meta);
         }
     </style>
 {% endblock %}
@@ -43,11 +68,77 @@
         <dd>{{ run.file_count }}{% if run.expected_file_count %} / {{ run.expected_file_count }}{% endif %}</dd>
     </dl>
 
+    {% if shortfall %}
+        {% comment %}Why the run is open, from the Shortfall its harvest recorded (ADR 0062).{% endcomment %}
+        <section class="gr-panel gr-run__why" aria-labelledby="gr-run-why-title">
+            <div class="gr-panel__head">
+                <h2 class="gr-panel__title" id="gr-run-why-title">{% trans "Why this run is open" %}</h2>
+                <span class="gr-panel__note">
+                    {% blocktrans trimmed count counter=shortfall.rows|length %}
+                        One variable is short of steps it is expected at.
+                    {% plural %}
+                        {{ counter }} variables are short of steps they are expected at.
+                    {% endblocktrans %}
+                </span>
+                {% if run.is_stuck %}{% status label=_("Stuck") classname="w-status--label" %}{% endif %}
+            </div>
+            <table class="listing">
+                <thead>
+                    <tr>
+                        <th>{% trans "Variable" %}</th>
+                        <th>{% trans "Steps held" %}</th>
+                        <th>{% trans "Missing" %}</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for row in shortfall.rows %}
+                        <tr>
+                            <td>
+                                <a href="{{ row.url }}">{{ row.variable.name }}</a>
+                                {% if row.store_says %}
+                                    <p class="gr-run__declared">
+                                        {% blocktrans trimmed with store=row.store_says variable=row.variable_says %}
+                                            The store says {{ store }}; this variable says {{ variable }}.
+                                        {% endblocktrans %}
+                                    </p>
+                                {% endif %}
+                            </td>
+                            <td>{% if row.expected %}{{ row.held }} / {{ row.expected }}{% else %}{% trans "None" %}{% endif %}</td>
+                            <td>
+                                {% if row.missing %}
+                                    <span class="gr-run__steps">{{ row.missing|join:", " }}</span>
+                                    {% if row.more %}{% blocktrans with n=row.more %}and {{ n }} more{% endblocktrans %}{% endif %}
+                                {% else %}
+                                    {% trans "The store holds none of this array whole" %}
+                                {% endif %}
+                            </td>
+                        </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+            {% if shortfall.feed %}
+                <div class="gr-panel__band gr-panel__head">
+                    <p class="gr-run__hint">{% trans "A change to a variable takes effect at the next harvest." %}</p>
+                    <div class="gr-panel__actions">
+                        <form method="post" action="{{ shortfall.run_now_url }}">
+                            {% csrf_token %}
+                            <input type="hidden" name="action" value="fetch_now">
+                            <button type="submit" class="button button-small bicolor button--icon">
+                                {% icon name="resubmit" wrapped=1 %}{% trans "Run now" %}
+                            </button>
+                        </form>
+                    </div>
+                </div>
+            {% endif %}
+        </section>
+    {% endif %}
+
     {% if run.is_open %}
         <form method="post" class="gr-run__actions">
             {% csrf_token %}
             <input type="hidden" name="action" value="close">
             <button type="submit" class="button button-secondary">{% trans "Close this run" %}</button>
+            {% if shortfall %}<p class="gr-run__hint">{% trans "A manual close publishes this run as it is, gaps included. It does not fix the cause: the next run will be short the same way." %}</p>{% endif %}
         </form>
     {% endif %}
 
