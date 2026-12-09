@@ -341,6 +341,17 @@ transaction as the state change it describes (ADR 0030). The truth for *history*
 *current state*.
 _Avoid_: event (bare), audit log, activity, history row
 
+**Shortfall** (`RunIngestion.shortfall`):
+Why an open run is not whole: for each Variable that is short, the leads it is expected at and has no row for. A
+store harvest records it for every run it judges (ADR 0062); empty once the run is whole.
+_Avoid_: missing files, gap report
+
+**Stuck run**:
+A store run that holds every step the store expects of it and still has a **Shortfall**. Waiting will not close it:
+a Variable is expected at a step the store does not hold (a wrong **Time statistic**), or a step has gone upstream.
+Its Feeds card and rhythm band say so and link to its page, which shows why (ADR 0062).
+_Avoid_: stalled run, hung run
+
 **Run row**:
 A tracking record that is a lock and state machine — `FileIngestion`, `RunIngestion`, `FetchRun`, `DerivationRun` —
 overwritten in place. Authoritative for current state where it and an event disagree.
