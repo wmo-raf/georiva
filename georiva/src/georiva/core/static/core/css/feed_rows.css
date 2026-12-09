@@ -193,6 +193,13 @@
     z-index: 2;
 }
 
+/* A chip that is a link of its own (a feed's Stuck runs, ADR 0062): above the stretched link, so it opens. */
+.gfeed-chip--link {
+    position: relative;
+    z-index: 2;
+    text-decoration: none;
+}
+
 /* Under the row: its recent history, then anything wrong. */
 .gfeed-row__body {
     display: flex;
