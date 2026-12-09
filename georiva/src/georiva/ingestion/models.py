@@ -792,6 +792,15 @@ class RunIngestion(models.Model):
             "time statistic is not instant (ADR 0051). A Variable not here is not held whole."
         ),
     )
+    shortfall = models.JSONField(
+        default=dict,
+        blank=True,
+        help_text=(
+            "Why the run is not whole (ADR 0062): for each Variable that is short, by pk, the lead times in seconds "
+            "it is expected at and has no row for. An empty list means the store holds none of its array whole. "
+            "Empty when the run is whole, and on routes that do not record it."
+        ),
+    )
     last_file_at = models.DateTimeField(
         null=True,
         blank=True,
@@ -839,6 +848,34 @@ class RunIngestion(models.Model):
     @property
     def is_complete(self) -> bool:
         return self.status == self.COMPLETE_STATUS
+
+    @classmethod
+    def stuck_q(cls) -> models.Q:
+        """The runs that are **Stuck** (ADR 0062): open and short, with a newer
+        run of their collection already begun — upstream has moved on, so
+        waiting will not close one."""
+        newer = cls.objects.filter(
+            collection=models.OuterRef("collection"), reference_time__gt=models.OuterRef("reference_time")
+        )
+        return models.Q(status=cls.Status.OPEN) & ~models.Q(shortfall={}) & models.Q(models.Exists(newer))
+
+    @property
+    def is_stuck(self) -> bool:
+        return bool(
+            self.is_open
+            and self.shortfall
+            and type(self)
+            .objects.filter(collection_id=self.collection_id, reference_time__gt=self.reference_time)
+            .exists()
+        )
+
+    def shortfall_by_variable(self) -> dict[int, list[timedelta]]:
+        """``shortfall`` as read: Variable pk → the lead times it is short of, in order."""
+        return {
+            int(pk): [timedelta(seconds=seconds) for seconds in leads]
+            for pk, leads in (self.shortfall or {}).items()
+            if isinstance(leads, list)
+        }
 
     @property
     def version(self) -> int:
@@ -908,6 +945,7 @@ class RunIngestion(models.Model):
         expected: int | None,
         complete: bool,
         expected_by_variable: dict[int, frozenset[timedelta]] | None = None,
+        shortfall: dict[int, frozenset[timedelta]] | None = None,
     ):
         """Register what a harvested Upstream store holds of one run (ADR 0044 §6).
 
@@ -915,7 +953,8 @@ class RunIngestion(models.Model):
         many steps of the run have a row, ``expected`` how many the store
         expects of it, ``expected_by_variable`` the lead times it expects of
         each mapped Variable's array, by Variable pk, and ``complete`` whether
-        every one of them is held for every mapped Variable. Opens the row on
+        every one of them is held for every mapped Variable, ``shortfall`` which
+        lead times each short Variable lacks (ADR 0062). Opens the row on
         its first Held step; closes it, as ``store_held``, once complete;
         reopens it, bumping ``revision``, when a closed run is found no longer
         complete. Returns the row, or ``None``
@@ -939,6 +978,7 @@ class RunIngestion(models.Model):
                     run.expected_file_count = expected
                 if expected_by_variable is not None:
                     run.expected_steps_by_variable = cls.encode_expected_by_variable(expected_by_variable)
+                run.shortfall = {} if complete else cls.encode_expected_by_variable(shortfall or {})
                 run.save(
                     update_fields=[
                         "status",
@@ -948,6 +988,7 @@ class RunIngestion(models.Model):
                         "file_count",
                         "expected_file_count",
                         "expected_steps_by_variable",
+                        "shortfall",
                         "updated_at",
                     ]
                 )

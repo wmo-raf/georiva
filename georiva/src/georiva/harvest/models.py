@@ -467,6 +467,16 @@ class VariableMapping(models.Model):
             "with lead time, such as orography or a land–sea mask. A run is then complete without its later steps."
         ),
     )
+    store_declared = models.JSONField(
+        default=dict,
+        blank=True,
+        editable=False,
+        help_text=(
+            "What the upstream store last declared of this array's time statistic, as "
+            '{"statistic": …, "window": …}; empty while it has said nothing. Kept to show where it disagrees '
+            "with the Variable's own, which decides (ADR 0051, ADR 0062)."
+        ),
+    )
 
     class Meta:
         ordering = ["id"]
@@ -486,6 +496,21 @@ class VariableMapping(models.Model):
 
     def __str__(self):
         return f"{self.field_key} → {self.variable_id}"
+
+    @property
+    def declared_by_store(self):
+        """What the store last declared of the array, as a `Declared`, or `None`."""
+        from georiva.core.time_statistic import Declared
+
+        if not self.store_declared.get("statistic"):
+            return None
+        return Declared(self.store_declared["statistic"], self.store_declared.get("window", ""))
+
+    @property
+    def store_disagrees(self) -> bool:
+        """Whether the store declares the array otherwise than its Variable does."""
+        declared = self.declared_by_store
+        return declared is not None and declared != self.variable.declared
 
     @property
     def field_key(self) -> str:

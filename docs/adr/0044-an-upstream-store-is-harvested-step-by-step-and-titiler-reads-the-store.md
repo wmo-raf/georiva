@@ -11,6 +11,9 @@ Revises ADR 0043 §9 for stores only.
 Amended after a second real store was read (ECMWF AIFS Single, virtual): §11 now says which kinds of place a store's
 data may be pinned in, and what happens when an operator confirms some and not others. Nothing is reversed.
 
+Amended by [ADR 0062](0062-a-run-that-does-not-close-says-why.md): §6's judgement of a run also records its
+Shortfall, and a harvest keeps what the store declares of each array's Time statistic on its mapping.
+
 Amended when stores of ensembles and statistics were surveyed (dynamical.org's ECMWF IFS ENS and Google WeatherNext 3,
 wmo-raf/georiva#830): §8 now offers an array with extra axes, read at one value of each — its Selection — where the
 collection lists their values and the store keeps one map per value. Arrays with levels whose values are not listed

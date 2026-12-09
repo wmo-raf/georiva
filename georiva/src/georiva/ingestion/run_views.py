@@ -55,11 +55,14 @@ def run_ingestion_detail(request, run_ingestion_id):
         _run_history_sources(run),
         all_url=reverse("run_ingestion_history", args=[run.pk]),
     )
+    from .run_shortfall import explain
+
     return render(
         request,
         "georivaingestion/run_ingestion_detail.html",
         {
             "run": run,
+            "shortfall": explain(run),
             "history": history,
             "breadcrumbs_items": _run_breadcrumbs(run),
             "header_title": _("Run — %s") % run,

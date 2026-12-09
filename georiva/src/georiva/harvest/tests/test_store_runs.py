@@ -15,7 +15,7 @@ from django.urls import reverse
 
 from georiva.core.models import Collection, Item, Variable
 from georiva.core.time_statistic import Declared
-from georiva.harvest.models import HarvestFeed
+from georiva.harvest.models import HarvestFeed, VariableMapping
 from georiva.ingestion.models import RunIngestion
 from georiva.ingestion.run_closers import close_quiet_runs
 from georiva.organisations.testing import dial_org
@@ -370,6 +370,150 @@ class AnArrayNotHeldAtARunsFirstStepTests(StoreRunsMixin, TestCase):
             self.harvest()
 
         self.assertTrue(self.record().is_open)
+
+
+class AShortfallTests(StoreRunsMixin, TestCase):
+    """A run that is not whole records why: each short Variable and the steps it
+    lacks. One still short once a newer run has begun is Stuck (ADR 0062)."""
+
+    arrays = {**StoreFeedMixin.arrays, CLOUD: (RUN_STEP_GRID, WHOLE_FIELD)}
+
+    def setUp(self):
+        super().setUp()
+        self.cloud = self.map_variable(CLOUD, "total-cloud-cover")
+        self.upstream.declare(CLOUD, Declared("mean", "preceding_interval"))
+
+    def declare_cloud(self, statistic, window):
+        Variable.objects.filter(pk=self.cloud.pk).update(time_statistic=statistic, statistic_window=window)
+
+    def begin_newer_run(self):
+        newer = self.run + hours(6)
+        self.hold("temperature_2m", 0, run=newer)
+        return newer
+
+    def stuck(self):
+        return set(RunIngestion.objects.filter(RunIngestion.stuck_q()).values_list("reference_time", flat=True))
+
+    def harvest_quietly(self, **kwargs):
+        # A Variable declared otherwise than its store logs on every harvest.
+        with self.assertLogs("georiva.core.models.variable", "WARNING"):
+            self.harvest(**kwargs)
+
+    def test_a_variable_declared_instant_where_its_store_holds_no_first_step_is_short_of_it(self):
+        self.hold_run("temperature_2m")
+        self.hold(CLOUD, 3, 6)
+
+        self.harvest_quietly()
+
+        self.assertEqual(self.record().shortfall_by_variable(), {self.cloud.pk: [hours(0)]})
+
+    def test_a_short_run_is_stuck_once_a_newer_run_has_begun(self):
+        self.hold_run("temperature_2m")
+        self.hold(CLOUD, 3, 6)
+        newer = self.begin_newer_run()
+
+        self.harvest_quietly()
+
+        self.assertTrue(self.record().is_stuck)
+        self.assertFalse(self.record(newer).is_stuck)
+        self.assertEqual(self.stuck(), {self.run})
+
+    def test_a_run_still_arriving_is_short_and_not_stuck(self):
+        self.declare_cloud("mean", "preceding_interval")
+        self.hold_run("temperature_2m")
+        self.hold(CLOUD, 3)
+
+        self.harvest()
+
+        record = self.record()
+        self.assertEqual(record.shortfall_by_variable(), {self.cloud.pk: [hours(6)]})
+        self.assertFalse(record.is_stuck)
+        self.assertEqual(self.stuck(), set())
+
+    def test_a_step_still_missing_once_a_newer_run_has_begun_is_stuck(self):
+        self.declare_cloud("mean", "preceding_interval")
+        self.hold_run("temperature_2m")
+        self.hold(CLOUD, 3)
+        self.begin_newer_run()
+
+        self.harvest()
+
+        self.assertEqual(self.stuck(), {self.run})
+
+    def test_a_variable_whose_array_the_store_holds_none_of_is_short_of_unnamed_steps(self):
+        self.declare_cloud("mean", "preceding_interval")
+        self.hold_run("temperature_2m")
+
+        self.harvest()
+
+        self.assertEqual(self.record().shortfall_by_variable(), {self.cloud.pk: []})
+
+    def test_a_whole_run_has_no_shortfall(self):
+        self.declare_cloud("mean", "preceding_interval")
+        self.hold_run("temperature_2m")
+        self.hold(CLOUD, 3, 6)
+        self.begin_newer_run()
+
+        self.harvest()
+
+        record = self.record()
+        self.assertTrue(record.is_complete)
+        self.assertEqual(record.shortfall, {})
+        self.assertFalse(record.is_stuck)
+
+    def test_correcting_the_declaration_clears_it_at_the_next_harvest_and_the_run_closes(self):
+        self.hold_run("temperature_2m")
+        self.hold(CLOUD, 3, 6)
+        self.harvest_quietly()
+
+        self.declare_cloud("mean", "preceding_interval")
+        self.harvest()
+
+        record = self.record()
+        self.assertTrue(record.is_complete)
+        self.assertEqual(record.shortfall, {})
+
+
+class WhatTheStoreDeclaresTests(StoreRunsMixin, TestCase):
+    """A harvest keeps what the store declares of each array on its mapping, to
+    show where it disagrees with the Variable (ADR 0062). The Variable decides."""
+
+    arrays = {**StoreFeedMixin.arrays, CLOUD: (RUN_STEP_GRID, WHOLE_FIELD)}
+
+    def setUp(self):
+        super().setUp()
+        self.cloud = self.map_variable(CLOUD, "total-cloud-cover")
+        self.upstream.declare(CLOUD, Declared("mean", "preceding_interval"))
+        self.hold_run("temperature_2m")
+        self.hold(CLOUD, 3, 6)
+
+    def mapping(self):
+        return VariableMapping.objects.select_related("variable").get(feed=self.feed, variable=self.cloud)
+
+    def test_it_is_kept_and_shown_to_disagree_with_a_variable_declared_otherwise(self):
+        with self.assertLogs("georiva.core.models.variable", "WARNING"):
+            self.harvest()
+
+        mapping = self.mapping()
+        self.assertEqual(mapping.declared_by_store, Declared("mean", "preceding_interval"))
+        self.assertTrue(mapping.store_disagrees)
+        self.cloud.refresh_from_db()
+        self.assertEqual(self.cloud.time_statistic, "instant")
+
+    def test_a_variable_declared_as_the_store_says_agrees(self):
+        Variable.objects.filter(pk=self.cloud.pk).update(time_statistic="mean", statistic_window="preceding_interval")
+
+        self.harvest()
+
+        self.assertFalse(self.mapping().store_disagrees)
+
+    def test_an_array_the_store_says_nothing_of_keeps_nothing(self):
+        with self.assertLogs("georiva.core.models.variable", "WARNING"):
+            self.harvest()
+
+        mapping = VariableMapping.objects.get(feed=self.feed, variable=self.temperature)
+        self.assertIsNone(mapping.declared_by_store)
+        self.assertFalse(mapping.store_disagrees)
 
 
 #: A running total since the run started, held at its first step as a field of

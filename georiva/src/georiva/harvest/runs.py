@@ -16,7 +16,9 @@ itself, from the rows it holds:
   the next harvest does not ask the store about it, and its rows stand;
 - a run found no longer complete — a step gone upstream, found by a full
   re-check, or a Variable mapped since it closed — reopens at the next revision;
-- a run that has aged out of a Rolling window loses its record with its rows.
+- a run that has aged out of a Rolling window loses its record with its rows;
+- a run judged not whole records its Shortfall: which Variables are short, and
+  of which steps (ADR 0062).
 """
 
 from __future__ import annotations
@@ -92,14 +94,15 @@ def keep_runs(
     )
     for run in sorted(judged):
         asked = expected.get(run)
-        complete = _whole(held, run, variable_pks, asked or recorded.get(run))
+        judged_on = asked or recorded.get(run)
         RunIngestion.record_held_steps(
             collection,
             run,
             held=steps.get(run, 0),
             expected=asked.steps if asked else None,
             expected_by_variable=asked.by_variable if asked else None,
-            complete=complete,
+            complete=_whole(held, run, variable_pks, judged_on),
+            shortfall=_shortfall(held, run, variable_pks, judged_on),
         )
 
 
@@ -125,6 +128,23 @@ def _whole(held, run, variable_pks, expected: Expected | None) -> bool:
         expected.by_variable.get(pk) and expected.by_variable[pk] <= held.get((run, pk), frozenset())
         for pk in variable_pks
     )
+
+
+def _shortfall(held, run, variable_pks, expected: Expected | None) -> dict[int, frozenset[timedelta]]:
+    """Why `run` is not whole (ADR 0062): each of `variable_pks` that is short,
+    with the lead times it is expected at and holds no row for. A Variable
+    expected at none — the store holds none of its array whole — is short of
+    them all, which the store did not name: an empty set. Nothing when the store
+    said nothing of the run, so there is nothing to judge it against."""
+    if not expected or not expected.steps:
+        return {}
+    short = {}
+    for pk in variable_pks:
+        wanted = expected.by_variable.get(pk)
+        missing = wanted - held.get((run, pk), frozenset()) if wanted else frozenset()
+        if not wanted or missing:
+            short[pk] = missing
+    return short
 
 
 def _recorded(records) -> dict[datetime, Expected | None]:

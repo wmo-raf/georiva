@@ -96,6 +96,8 @@ class FeedRow:
     #: When it next runs or is next expected, or None; and a Running feed's stage.
     next_at: datetime | None = None
     stage: dict | None = None
+    #: Its Stuck model runs, a :class:`~georiva.core.views.feed_history.Stuck`, or None (ADR 0062).
+    stuck: object = None
 
     @property
     def kind_label(self):
