@@ -1,32 +1,40 @@
 {% load i18n %}
 {% comment %}
-    The Connect panel for the active variable (#580). The <details> is the
-    card: its <summary> is the variable header, its body the endpoint rows.
-    Works without JS; JS only adds copy, the side panel and #connect opening.
+    The Connect panel for the active variable (#580). The card's header names
+    the variable and is the panel's toggle: the <summary> of a <details> that
+    holds nothing else. Under it, the apps that show the variable (ADR 0063),
+    seen whether the panel is open or not; under them, the panel's body,
+    shown while the <details> is open (CSS :has) — so the panel works without
+    JS, and no link sits inside the <summary>. JS only adds copy, the side
+    panel and #connect opening.
 {% endcomment %}
-<details class="gr-connect" id="connect">
-    <summary class="gr-items-variable-header">
-        <span class="gr-items-variable-icon" aria-hidden="true">
-            <i class="bi bi-layers"></i>
-        </span>
-        <div class="gr-items-variable-heading">
-            <h3 class="gr-items-variable-name">{{ active_variable.name }}</h3>
-            <span class="gr-items-variable-meta">
-                {% if active_variable.units %}
-                    <span class="gr-mono gr-items-variable-unit">{{ active_variable.units }}</span>
-                {% endif %}
-                <span class="gr-items-variable-count">
-                    {{ items.paginator.count }} {% trans "item" %}{{ items.paginator.count|pluralize }}
-                </span>
+<div class="gr-connect">
+    <details class="gr-connect-disclosure" id="connect">
+        <summary class="gr-items-variable-header" aria-controls="grConnectBody">
+            <span class="gr-items-variable-icon" aria-hidden="true">
+                <i class="bi bi-layers"></i>
             </span>
-        </div>
-        <span class="gr-btn gr-btn-outline gr-connect-toggle">
-            <i class="bi bi-plug"></i> {% trans "Connect" %}
-            <i class="bi bi-chevron-down gr-connect-chevron"></i>
-        </span>
-    </summary>
+            <div class="gr-items-variable-heading">
+                <h3 class="gr-items-variable-name">{{ active_variable.name }}</h3>
+                <span class="gr-items-variable-meta">
+                    {% if active_variable.units %}
+                        <span class="gr-mono gr-items-variable-unit">{{ active_variable.units }}</span>
+                    {% endif %}
+                    <span class="gr-items-variable-count">
+                        {{ items.paginator.count }} {% trans "item" %}{{ items.paginator.count|pluralize }}
+                    </span>
+                </span>
+            </div>
+            <span class="gr-btn gr-btn-outline gr-connect-toggle">
+                <i class="bi bi-plug"></i> {% trans "Connect" %}
+                <i class="bi bi-chevron-down gr-connect-chevron"></i>
+            </span>
+        </summary>
+    </details>
 
-    <div class="gr-connect-body">
+    {% include "datasets/includes/app_strip.html" with links=app_links %}
+
+    <div class="gr-connect-body" id="grConnectBody">
         {% if connect.private %}
             <p class="gr-connect-note">
                 <i class="bi bi-key"></i>
@@ -108,7 +116,7 @@
             {% endfor %}
         </ul>
     </div>
-</details>
+</div>
 
 <div class="gr-sidepanel-backdrop" id="grSidePanelBackdrop" hidden></div>
 <aside class="gr-sidepanel" id="grSidePanel" role="dialog" aria-label="{% trans 'How to use' %}" tabindex="-1" hidden>

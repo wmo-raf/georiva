@@ -362,8 +362,84 @@ class CollectionListingItemLinkTests(TestCase):
 
     def _panel(self, **params):
         body = self._page(**params)
-        panel = body[body.index('<details class="gr-connect"') :]
-        return panel[: panel.index("</details>")]
+        panel = body[body.index('<div class="gr-connect">') :]
+        return panel[: panel.index('<div class="gr-sidepanel-backdrop"')]
+
+    # -- View in app (ADR 0063) ----------------------------------------------
+
+    def _rendered(self, *answers, **params):
+        """The page, with one served app per ``answers`` entry: a function from
+        a Variable to its AppLinks, which the app's ``links_for`` maps over."""
+        from unittest.mock import patch
+
+        from georiva.core.web_apps import WebAppMount
+
+        def links_for(answer):
+            return lambda request, variables: {v.pk: answer(v) for v in variables if answer(v)}
+
+        mounts = [
+            WebAppMount(
+                plugin=f"app{n}_plugin",
+                slug=f"app{n}",
+                index=f"app{n}/index.html",
+                name=f"App {n}",
+                path=f"/app/app{n}/",
+                icon="cloud-sun",
+                links_for=links_for(answer),
+            )
+            for n, answer in enumerate(answers)
+        ]
+        with patch("georiva.pages.home.portal_apps.served_web_apps", return_value=mounts):
+            return self._page(**params)
+
+    def _strip(self, body):
+        panel = body[body.index('<div class="gr-connect">') :]
+        panel = panel[: panel.index('<div class="gr-connect-body"')]
+        return panel[panel.index("</details>") :]
+
+    def _sidebar_row(self, body, variable):
+        row = body[body.index(f'value="{variable.slug}"') :]
+        return row[: row.index("</label>")]
+
+    def test_the_apps_showing_the_variable_are_chips_under_the_header(self):
+        from georiva.core.web_apps import AppLink
+
+        body = self._rendered(
+            lambda v: [AppLink("Rain", {"quantity": v.slug})],
+            lambda v: [AppLink("Wet", {"q": "w"})],
+            variable=self.other_variable.slug,
+        )
+        strip = self._strip(body)
+
+        self.assertIn('class="gr-app-strip"', strip)
+        self.assertIn('href="/app/app0/?quantity=rainfall" target="_blank" rel="noopener"', strip)
+        self.assertIn('href="/app/app1/?q=w"', strip)
+        summary = body[body.index('<summary class="gr-items-variable-header"') :]
+        self.assertNotIn("<a ", summary[: summary.index("</summary>")])
+
+    def test_no_app_showing_the_variable_is_no_strip(self):
+        body = self._rendered(lambda v: [])
+
+        self.assertNotIn("gr-app-strip", body)
+        self.assertIn("gr-connect-toggle", body)
+
+    def test_the_sidebar_marks_each_variable_an_app_shows(self):
+        from georiva.core.web_apps import AppLink
+
+        body = self._rendered(lambda v: [AppLink("Rain")] if v.pk == self.other_variable.pk else [])
+
+        self.assertIn("In App 0", self._sidebar_row(body, self.other_variable))
+        self.assertNotIn("gr-app-mark", self._sidebar_row(body, self.variable))
+
+    def test_a_variable_in_many_apps_shows_two_marks_and_a_count(self):
+        from georiva.core.web_apps import AppLink
+
+        body = self._rendered(*[lambda v: [AppLink("x")]] * 3)
+        row = self._sidebar_row(body, self.variable)
+
+        self.assertEqual(row.count('class="gr-app-mark"'), 2)
+        self.assertIn("+1", row)
+        self.assertIn("In App 0, App 1, App 2", row)
 
     def test_the_stac_row_points_at_the_selected_variable(self):
         # A STAC Collection is one Variable, so the link needs all three slugs;

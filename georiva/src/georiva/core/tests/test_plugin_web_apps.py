@@ -532,3 +532,102 @@ class PluginWebAppTests(SimpleTestCase):
             served = web_apps.served_web_apps(urlconf)
 
         self.assertEqual([m.path for m in served], ["/tools/viewer/"])
+
+    # -- app links (ADR 0063) ----------------------------------------------
+
+    def test_an_apps_links_follow_it_to_its_mount(self):
+        """The plugin writes the query; core puts it under whatever address the
+        operator chose, which the plugin never sees."""
+        name = self.make_plugin(
+            "plugin_with_links",
+            """
+            from georiva.core.web_apps import AppLink, WebApp
+
+            def links_for(request, variables):
+                return {v.pk: [AppLink("Wind", {"source": "ifs", "quantity": "wind"})] for v in variables if v.pk == 7}
+
+            app = WebApp(slug="demo-viewer", index="demo_viewer/index.html", links_for=links_for)
+            """,
+        )
+
+        with self.instance(name, GEORIVA_WEB_APP_MOUNTS={name: "viewer"}):
+            (mount,) = web_apps.web_app_mounts()
+
+        links = web_apps.variable_links(mount, RequestFactory().get("/"), [_Variable(7), _Variable(8)])
+
+        self.assertEqual(
+            {pk: [(link.label, url) for link, url in answered] for pk, answered in links.items()},
+            {7: [("Wind", "/app/viewer/?source=ifs&quantity=wind")]},
+        )
+
+    def test_an_app_without_links_for_offers_nothing(self):
+        name = self.make_plugin("plugin_without_links", WORKING)
+
+        with self.instance(name):
+            (mount,) = web_apps.web_app_mounts()
+
+        self.assertEqual(web_apps.variable_links(mount, RequestFactory().get("/"), [_Variable()]), {})
+
+    def test_an_app_is_not_asked_about_no_variables(self):
+        def asked(request, variables):
+            raise AssertionError("asked about nothing")
+
+        mount = _mount(asked)
+
+        self.assertEqual(web_apps.variable_links(mount, RequestFactory().get("/"), []), {})
+
+    def test_a_links_for_that_is_not_callable_is_refused_but_the_page_is_kept(self):
+        name = self.make_plugin(
+            "plugin_with_a_non_callable_links_for",
+            """
+            from georiva.core.web_apps import WebApp
+
+            app = WebApp(slug="demo-viewer", index="demo_viewer/index.html", links_for="not a function")
+            """,
+        )
+
+        with self.instance(name), self.assertLogs("georiva.core.web_apps", level="ERROR") as logged:
+            (mount,) = web_apps.web_app_mounts()
+
+        self.assertIsNone(mount.links_for)
+        self.assertIn("links_for", logged.output[0])
+
+    def test_an_app_whose_links_for_raises_costs_only_its_links(self):
+        """Asked while a public page renders; a fault there must not cost the page."""
+
+        def raises(request, variables):
+            raise RuntimeError("the plugin's own bug")
+
+        with self.assertLogs("georiva.core.web_apps", level="ERROR"):
+            self.assertEqual(web_apps.variable_links(_mount(raises), RequestFactory().get("/"), [_Variable()]), {})
+
+    def test_an_app_answering_with_something_other_than_app_links_offers_nothing(self):
+        mount = _mount(lambda request, variables: {7: ["/app/s/?x=1"]})
+
+        with self.assertLogs("georiva.core.web_apps", level="ERROR"):
+            self.assertEqual(web_apps.variable_links(mount, RequestFactory().get("/"), [_Variable()]), {})
+
+    def test_an_app_answering_for_a_variable_it_was_not_asked_about_offers_nothing(self):
+        mount = _mount(lambda request, variables: {99: [web_apps.AppLink("Elsewhere")]})
+
+        with self.assertLogs("georiva.core.web_apps", level="ERROR"):
+            self.assertEqual(web_apps.variable_links(mount, RequestFactory().get("/"), [_Variable()]), {})
+
+    def test_a_variable_answered_with_no_links_is_absent(self):
+        mount = _mount(lambda request, variables: {7: []})
+
+        self.assertEqual(web_apps.variable_links(mount, RequestFactory().get("/"), [_Variable()]), {})
+
+    def test_a_link_may_name_a_path_under_the_mount(self):
+        on_a_path = web_apps.AppLink("Rain", {"q": "rain"}, path="/map")
+        self.assertEqual(on_a_path.url("/app/viewer/"), "/app/viewer/map?q=rain")
+        self.assertEqual(web_apps.AppLink("All").url("/app/viewer/"), "/app/viewer/")
+
+
+class _Variable:
+    def __init__(self, pk=7):
+        self.pk = pk
+
+
+def _mount(links_for):
+    return web_apps.WebAppMount("p", "s", "s/index.html", "S", "/app/s/", links_for=links_for)

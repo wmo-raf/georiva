@@ -1,3 +1,4 @@
+from dataclasses import replace
 from unittest.mock import patch
 
 from django.test import RequestFactory, TestCase
@@ -5,9 +6,9 @@ from wagtail.admin.panels import get_edit_handler
 from wagtail.models import Page, Site
 from wagtail.test.utils import WagtailPageTestCase
 
-from georiva.core.web_apps import DEFAULT_ICON, WebAppMount
+from georiva.core.web_apps import DEFAULT_ICON, AppLink, WebAppMount
 from georiva.pages.home.models import GeoRivaSettings, HomePage, PortalAppEntry
-from georiva.pages.home.portal_apps import portal_apps
+from georiva.pages.home.portal_apps import portal_apps, variable_app_links
 from georiva.pages.home.widgets import PortalAppSelect
 
 
@@ -146,6 +147,75 @@ class PortalAppsTests(TestCase):
         )
 
         self.assertEqual([a.plugin for a in self.apps(self.FORECAST)], ["forecast_plugin"])
+
+
+class _Variable:
+    def __init__(self, pk):
+        self.pk = pk
+
+
+RAIN, WIND = _Variable(1), _Variable(2)
+
+
+class VariableAppLinksTests(TestCase):
+    """Where a dataset page offers to view its Variables (ADR 0063): the apps the
+    site lists, in its order and under its titles, each answering once for all."""
+
+    FORECAST = PortalAppsTests.FORECAST
+    DROUGHT = PortalAppsTests.DROUGHT
+    setUp = PortalAppsTests.setUp
+    serving = PortalAppsTests.serving
+    request = PortalAppsTests.request
+    entry = PortalAppsTests.entry
+
+    @staticmethod
+    def answering(mount, **links_by_pk):
+        """``mount``, answering ``{pk: [AppLink]}`` for the variables it is asked about."""
+        answers = {int(pk.removeprefix("v")): links for pk, links in links_by_pk.items()}
+        return replace(
+            mount,
+            links_for=lambda request, variables: {v.pk: answers[v.pk] for v in variables if v.pk in answers},
+        )
+
+    def links(self, *mounts, variables=(RAIN, WIND)):
+        with self.serving(*mounts):
+            return variable_app_links(self.request(), variables)
+
+    def titles(self, answer):
+        return {pk: [link.title for link in links] for pk, links in answer.items()}
+
+    def test_an_app_that_shows_a_variable_is_offered_at_its_mount(self):
+        forecast = self.answering(self.FORECAST, v2=[AppLink("Wind", {"source": "ifs", "overlay": "wind"})])
+
+        answer = self.links(forecast, self.DROUGHT)
+
+        (link,) = answer[WIND.pk]
+        self.assertEqual(
+            (link.title, link.url, link.app.icon),
+            ("Forecast Viewer · Wind", "/app/forecast/?source=ifs&overlay=wind", "cloud-sun"),
+        )
+        self.assertNotIn(RAIN.pk, answer)
+
+    def test_an_app_the_site_hides_is_not_offered(self):
+        self.entry("forecast_plugin", hidden=True)
+        forecast = self.answering(self.FORECAST, v1=[AppLink("Rain")])
+
+        self.assertEqual(self.links(forecast), {})
+
+    def test_apps_are_offered_under_the_sites_titles_in_the_sites_order(self):
+        self.entry("drought_plugin", sort_order=0, title="Dryness")
+        forecast = self.answering(self.FORECAST, v1=[AppLink("Rain")])
+        drought = self.answering(self.DROUGHT, v1=[AppLink("SPI")])
+
+        self.assertEqual(
+            self.titles(self.links(forecast, drought)),
+            {RAIN.pk: ["Dryness · SPI", "Forecast Viewer · Rain"]},
+        )
+
+    def test_no_variables_no_links(self):
+        forecast = self.answering(self.FORECAST, v1=[AppLink("Rain")])
+
+        self.assertEqual(self.links(forecast, variables=[None]), {})
 
 
 class PortalAppsRenderingTests(WagtailPageTestCase):

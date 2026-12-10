@@ -33,6 +33,7 @@ from georiva.organisations.lookups import PAGE_TREE
 from georiva.pages.datasets.connect import connect_context
 from georiva.pages.datasets.open_data import download_rows, iso_utc, slice_values, store_cards
 from georiva.pages.datasets.runs import listed_run
+from georiva.pages.home.portal_apps import variable_app_links
 from georiva.stac.ids import stac_item_path
 
 ITEMS_PER_PAGE = 24
@@ -91,6 +92,20 @@ def _format_level_label(vd, vv):
     unit = VERTICAL_DIMENSION_CONFIG.get(vd, {}).get("unit", "")
     value_str = f"{vv:g}"
     return f"{value_str} {unit}" if unit else value_str
+
+
+#: How many app marks a sidebar row draws before it says "+n".
+APP_MARKS_SHOWN = 2
+
+
+def _mark_apps(variable, links):
+    """Set ``variable.app_marks`` (the apps showing it, once each, at most
+    :data:`APP_MARKS_SHOWN`), ``app_marks_more`` (how many past those) and
+    ``app_marks_label`` (every one, for a tooltip and a screen reader)."""
+    apps = list({link.app.plugin: link.app for link in links}.values())
+    variable.app_marks = apps[:APP_MARKS_SHOWN]
+    variable.app_marks_more = max(len(apps) - APP_MARKS_SHOWN, 0)
+    variable.app_marks_label = ", ".join(app.title for app in apps)
 
 
 def _group_variables_by_level(variables):
@@ -294,9 +309,12 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
         )
         coverage = set(coverage_qs)
 
-        # Annotate variables with a drawable-coverage flag
+        # Annotate variables with a drawable-coverage flag, and with the apps that
+        # show them (ADR 0063): every app is asked once, for the whole sidebar.
+        app_links = variable_app_links(request, variables)
         for variable in variables:
             variable.has_coverage = variable.slug in coverage
+            _mark_apps(variable, app_links.get(variable.pk, []))
 
         ungrouped_variables, variable_groups = _group_variables_by_level(variables)
 
@@ -365,6 +383,7 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
                 "active_var_slug": active_var_slug,
                 "active_variable": active_variable,
                 "connect": connect_context(request, catalog, collection, active_variable),
+                "app_links": app_links.get(active_variable.pk, []) if active_variable else [],
                 "items": items_page,
                 "page_range": page_range,
                 "filters": filters,

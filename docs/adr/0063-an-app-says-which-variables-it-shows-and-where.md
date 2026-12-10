@@ -1,0 +1,86 @@
+# An app says which Variables it shows, and where
+
+## Status
+
+accepted. Amends [ADR 0039](0039-plugins-contribute-page-routes-under-a-reserved-prefix.md): a `WebApp` may declare
+`links_for`. Uses the portal's Apps list (`pages/home/portal_apps.py`).
+
+## Context
+
+A dataset page shows one Variable at a time: its items, and the **Connect panel**'s endpoints. The same Variable may be
+on a map in an **App**. The forecast viewer, for one, binds each of its quantities to a Collection's Variable, or to a
+u/v pair for a vector. Nothing led from the dataset page to the app, so a visitor who found the data could not see
+it drawn as the app draws it, short of finding the app and the model and the quantity by hand.
+
+Core does not know which Variables an app shows. It knows only what a plugin declares in its `web_app` module: a
+slug, an entry document, a name, an icon, a description (ADR 0039). Which Variables the viewer shows is in its
+own tables (`ForecastSource`, `QuantityBinding`), and the shape of a link that opens it at one of them is between its
+own two halves.
+
+## Decision
+
+1. **The app answers.** A `WebApp` may declare `links_for(request, variables) -> {variable_pk: [AppLink]}`: the
+   places the app shows each of `variables` to whoever made `request`, a Variable it does not show left out. It is
+   asked once for a whole page's Variables — the sidebar marks every one — so an app answers in a query or two, not
+   a query per Variable. An app that declares none is never offered. Core
+   does not guess — not "every app for every Variable", not "an app for its Collections" — and an editor does not
+   restate it in a setting, because the app's own records are the one source that cannot drift from what it shows.
+2. **The link's shape is the app's.** An `AppLink` is a `label` for people ("Wind"), a `query` and an optional
+   `path`. Core joins them to the app's **Mount** — the address the operator chose, which the plugin never sees — and
+   never reads them. Both halves of a plugin ship from one repository at one version (ADR 0036), so the query its
+   Python half writes and the parameters its bundle reads cannot be deployed apart; keeping them in step is the
+   plugin's test, not core's.
+3. **What the app shows, and nothing more.** `links_for` filters the way the app's own data does: the viewer asks
+   its bindings, on Collections `visible_to(request)`, scoped to the active organisation — the queryset its
+   catalogue serves. The button and the app cannot disagree.
+4. **The site's list decides which apps are asked.** A dataset page asks the apps its site lists
+   (`portal_apps`), in that order, under the titles the site gave them. An app a site hides is offered nowhere.
+5. **A link is where the app starts, not a promise.** A link outlives the page it was drawn on: a binding is
+   removed, a Collection goes private. An app opened with parameters it cannot honour opens at its default view and
+   says nothing.
+6. **An app that fails costs itself its links.** `links_for` is asked while a public page renders. If it raises,
+   or answers with anything but `AppLink`s for the Variables it was asked about, core logs it and offers no link for
+   that app; the page renders.
+
+On the dataset page, two things show it:
+
+- **A "View in" strip** in the Connect panel, under its header, one chip per place: the app, and what it shows the
+  Variable as — "Forecast Viewer · Precipitation", "Forecast Viewer · Wind" on a u10 page. Several apps are several
+  chips, which wrap; none is no strip. Links open in a new tab, so the listing a visitor was reading stays where
+  it was.
+- **Marks in the sidebar's variable list**: each app's icon beside a Variable it shows, two at most, then "+n". They
+  are not links — they sit inside the Variable's radio label — and say which apps in a tooltip and to a screen reader.
+
+The Connect panel's header stays the Connect toggle, the `<summary>` of a `<details>` that holds nothing else. The strip is
+the `<details>`' neighbour, so it is in view whether the panel is open or not, and the panel's body is the strip's
+neighbour, shown while the `<details>` is open (`:has`) — the panel still works without JS, and no link sits inside
+a `<summary>`, where it would be interactive content inside a button.
+
+## Consequences
+
+- A plugin opts in by writing a function, and reads its own tables there; core gains no table and no setting.
+- The viewer reads `source` and `quantity` from its address once, on load.
+- Every app is asked once per dataset page render, for every Variable in the sidebar; the viewer answers in two
+  queries.
+- An app whose bundle cannot yet take parameters should not declare `links_for`: a link that opens the app's
+  default view looks broken.
+
+## Out of scope
+
+- Time. A link opens the app at its usual run and step; a time parameter can be added without changing the seam.
+- An app writing its state back to its address, so that any view can be shared.
+- Links from the admin's Collection page. `variable_links` is there to be asked.
+- A plugin that is not an app (a Publication) saying where it publishes a Variable.
+
+## Alternatives considered
+
+- **A Wagtail hook any plugin may register.** It would let a non-app answer, but the button means "open this app",
+  and only a `WebApp` has an address core can build on. A hook would have to return whole URLs, and so learn the
+  operator's mount.
+- **An editor ticks "show in app" on a Variable.** It restates the app's bindings, and drifts the moment one is
+  removed.
+- **Links nested in the `<summary>`.** No layout change, but nested interactive content.
+- **A button beside Connect, a menu for several.** Tried first: it crowded the header with two actions of one
+  weight, and hid which quantity the app would open on behind the app's name.
+- **A tile in the page header, for the whole Collection.** Seen first, but about the Collection, not the Variable on
+  screen, so where it opens was a guess.

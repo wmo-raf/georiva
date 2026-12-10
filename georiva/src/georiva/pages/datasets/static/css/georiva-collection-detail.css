@@ -459,8 +459,126 @@
     transition: transform var(--gr-dur) var(--gr-ease);
 }
 
-.gr-connect[open] .gr-connect-chevron {
+.gr-connect-disclosure[open] .gr-connect-chevron {
     transform: rotate(180deg);
+}
+
+/* The body is the toggle's neighbour, not its content, so the apps strip can
+   sit between them and stay in view while the panel is closed. */
+.gr-connect-body {
+    display: none;
+}
+
+.gr-connect:has(.gr-connect-disclosure[open]) .gr-connect-body {
+    display: block;
+}
+
+/* View in: the apps that show the active variable (ADR 0063) */
+.gr-app-strip {
+    align-items: center;
+    border-top: 1px solid var(--gr-accent-border);
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem 0.75rem;
+    padding: 0.65rem 1.1rem;
+}
+
+.gr-app-strip-label {
+    color: var(--gr-text-2);
+    font-size: 0.72rem;
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+}
+
+.gr-app-strip-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    list-style: none;
+    margin: 0;
+    padding: 0;
+}
+
+.gr-app-chip {
+    align-items: center;
+    background: var(--gr-light);
+    border: 1px solid var(--gr-light-border);
+    border-radius: 999px;
+    color: var(--gr-text-1);
+    display: inline-flex;
+    font-size: 0.82rem;
+    gap: 0.5rem;
+    padding: 0.3rem 0.75rem 0.3rem 0.35rem;
+    text-decoration: none;
+    transition: border-color var(--gr-dur) var(--gr-ease), background var(--gr-dur) var(--gr-ease);
+}
+
+.gr-app-chip:hover,
+.gr-app-chip:focus-visible {
+    background: var(--gr-accent-dim);
+    border-color: var(--gr-accent-border);
+    color: var(--gr-text-1);
+}
+
+.gr-app-chip-icon {
+    align-items: center;
+    background: var(--gr-accent-dim);
+    border-radius: 50%;
+    color: var(--gr-accent-dark);
+    display: inline-flex;
+    font-size: 0.8rem;
+    height: 1.4rem;
+    justify-content: center;
+    width: 1.4rem;
+}
+
+.gr-app-chip-app {
+    font-weight: 600;
+}
+
+.gr-app-chip-label,
+.gr-app-chip-arrow {
+    color: var(--gr-text-2);
+}
+
+.gr-app-chip-arrow {
+    font-size: 0.7rem;
+}
+
+/* The apps that show a sidebar variable: marks, not links */
+.gr-app-marks {
+    display: inline-flex;
+    flex: none;
+    gap: 0.2rem;
+}
+
+.gr-app-mark {
+    align-items: center;
+    background: var(--gr-accent-dim);
+    border-radius: 4px;
+    color: var(--gr-accent-dark);
+    display: inline-flex;
+    font-size: 0.72rem;
+    height: 1.15rem;
+    justify-content: center;
+    min-width: 1.15rem;
+}
+
+.gr-app-mark-more {
+    font-size: 0.65rem;
+    font-weight: 600;
+    padding: 0 0.2rem;
+}
+
+.gr-app-marks .visually-hidden,
+.gr-app-chip .visually-hidden {
+    clip: rect(0 0 0 0);
+    height: 1px;
+    overflow: hidden;
+    position: absolute;
+    white-space: nowrap;
+    width: 1px;
 }
 
 .gr-connect-body {
