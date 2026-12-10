@@ -922,6 +922,7 @@
     border-top: 0;
 }
 
-.gr-item-app-strips .gr-app-strip[hidden] {
+/* A variable no app shows has no strip: then no empty box either. */
+.gr-item-app-strips:not(:has(.gr-app-strip:not([hidden]))) {
     display: none;
 }
