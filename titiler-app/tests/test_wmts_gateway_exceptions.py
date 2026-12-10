@@ -33,6 +33,10 @@ for one, so neither side can be reworded alone. The 404 keeps a text of its own
 and the constants below say why. The gateway and the shim are separate services
 and no import binds them; this suite is the binding.
 
+The same arms also carry the CORS headers Titiler's own answers do (#954), on
+every gated route, so a browser map on another origin reads the 401 or 404
+rather than a CORS failure.
+
 Skipped, not failed, where Docker is unavailable.
 """
 
@@ -260,10 +264,11 @@ def _as_the_shim_would(exc):
     return _vocabulary(rendered.find(f"{{{OWS_NS}}}Exception"))
 
 
-def get(gateway, path, api_key=DENIED_KEY, **params):
+def get(gateway, path, api_key=DENIED_KEY, headers=None, **params):
     return httpx.get(
         f"{gateway}{path}",
         params={API_KEY_PARAM: api_key, **params},
+        headers=headers,
         timeout=10,
     )
 
@@ -282,12 +287,27 @@ def kvp(gateway, api_key=DENIED_KEY, request="GetTile", **params):
     )
 
 
-def tile(gateway, api_key=DENIED_KEY):
+def tile(gateway, api_key=DENIED_KEY, headers=None):
     """A REST tile on the same organisation — the endpoint's neighbour."""
     return get(
         gateway,
         f"/titiler/{ORG}/forecasts/gfs/temperature/tiles/WebMercatorQuad/6/38/32.png",
         api_key=api_key,
+        headers=headers,
+    )
+
+
+def vector_tile(gateway, api_key=DENIED_KEY, headers=None):
+    """A Martin tile: gated the same way, on a route of its own."""
+    return get(
+        gateway,
+        "/martin/boundary_stats/3/4/4",
+        api_key=api_key,
+        headers=headers,
+        org=ORG,
+        catalog="forecasts",
+        collection="gfs",
+        variable="temperature",
     )
 
 
@@ -401,3 +421,54 @@ class TestNothingElseChanged:
 
         assert response.status_code == 200
         assert response.text == "TILE"
+
+
+#: A web map served from somewhere other than the instance — the map tester,
+#: or any portal embedding a layer from the Connect panel.
+ORIGIN = "http://maps.example.org"
+
+
+class TestABrowserOnAnotherOriginCanReadTheRefusal:
+    """The gate's refusals carry the CORS headers Titiler's own answers do
+    (#954). Without them a browser reports a CORS failure and the page never
+    learns the status — so the one failure its user can fix, the key, is the
+    one it cannot see."""
+
+    @pytest.mark.parametrize(
+        "request_tile, api_key, status",
+        [
+            (tile, EXPIRED_KEY, 401),
+            (tile, DENIED_KEY, 404),
+            (kvp, EXPIRED_KEY, 401),
+            (kvp, DENIED_KEY, 404),
+            (vector_tile, EXPIRED_KEY, 401),
+            (vector_tile, DENIED_KEY, 404),
+        ],
+    )
+    def test_a_refusal_names_the_origin_that_asked(self, gateway, request_tile, api_key, status):
+        response = request_tile(gateway, api_key=api_key, headers={"Origin": ORIGIN})
+
+        assert response.status_code == status
+        assert response.headers.get("access-control-allow-origin") == ORIGIN
+        assert response.headers.get("access-control-allow-credentials") == "true"
+        assert "Origin" in response.headers.get("vary", "")
+
+    def test_the_kvp_report_keeps_its_body(self, gateway):
+        """Readable is the point: an OpenLayers WMTS source can now parse it."""
+        response = kvp(gateway, api_key=EXPIRED_KEY, headers={"Origin": ORIGIN})
+
+        assert _vocabulary(exception_of(response)) == _as_the_shim_would(REFUSED)
+
+    def test_the_challenge_header_survives_alongside(self, gateway):
+        response = tile(gateway, api_key=EXPIRED_KEY, headers={"Origin": ORIGIN})
+
+        assert "www-authenticate" in response.headers
+
+    def test_a_request_with_no_origin_gets_no_cors_headers(self, gateway):
+        """Nothing to echo, so nothing is claimed: a same-origin page or a
+        script never asked, and a credentials grant with no origin means
+        nothing."""
+        response = tile(gateway, api_key=EXPIRED_KEY)
+
+        assert "access-control-allow-origin" not in response.headers
+        assert "access-control-allow-credentials" not in response.headers
