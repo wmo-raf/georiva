@@ -273,12 +273,13 @@ def get(gateway, path, api_key=DENIED_KEY, headers=None, **params):
     )
 
 
-def kvp(gateway, api_key=DENIED_KEY, request="GetTile", **params):
+def kvp(gateway, api_key=DENIED_KEY, request="GetTile", headers=None, **params):
     """A KVP request on the org-scoped endpoint, as it looks behind the proxy."""
     return get(
         gateway,
         f"/titiler/{ORG}/wmts",
         api_key=api_key,
+        headers=headers,
         SERVICE="WMTS",
         VERSION="1.0.0",
         REQUEST=request,
