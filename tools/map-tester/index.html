@@ -1,0 +1,493 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>GeoRiva map tester — XYZ & WMTS in Leaflet, MapLibre, OpenLayers</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/maplibre-gl@5/dist/maplibre-gl.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/ol@10/ol.css">
+<script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/maplibre-gl@5/dist/maplibre-gl.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/ol@10/dist/ol.js"></script>
+<style>
+  :root { --bg:#f6f7f9; --fg:#1d2330; --muted:#6b7280; --line:#d9dde3; --ok:#1a7f37; --bad:#c62828; --warn:#a15c00; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:13px/1.4 system-ui, sans-serif; color:var(--fg); background:var(--bg); height:100vh; display:flex; flex-direction:column; }
+  header { padding:10px 14px; border-bottom:1px solid var(--line); background:#fff; display:grid; gap:6px; }
+  h1 { font-size:15px; margin:0; }
+  label { display:grid; grid-template-columns:150px 1fr; align-items:center; gap:8px; }
+  label span { color:var(--muted); }
+  input[type=text], input[type=password], select { font:12px ui-monospace, monospace; padding:4px 6px; border:1px solid var(--line); border-radius:4px; width:100%; }
+  .row { display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
+  .row select { width:auto; max-width:340px; }
+  button { font:inherit; padding:4px 10px; border:1px solid var(--line); border-radius:4px; background:#fff; cursor:pointer; }
+  button.primary { background:#1d4ed8; color:#fff; border-color:#1d4ed8; }
+  fieldset { border:1px solid var(--line); border-radius:4px; padding:2px 8px; margin:0; display:flex; gap:10px; }
+  legend { color:var(--muted); font-size:11px; padding:0 4px; }
+  #notice { color:var(--muted); font-size:12px; }
+  #notice.bad { color:var(--bad); }
+  main { flex:1; display:grid; grid-template-columns:repeat(3, 1fr); min-height:0; }
+  .pane { display:flex; flex-direction:column; border-right:1px solid var(--line); min-width:0; }
+  .pane h2 { margin:0; padding:6px 10px; font-size:13px; background:#fff; border-bottom:1px solid var(--line); display:flex; justify-content:space-between; gap:8px; }
+  .pane h2 small { color:var(--muted); font-weight:normal; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .map { flex:1; min-height:0; position:relative; }
+  .stats { font:11px ui-monospace, monospace; background:#fff; border-top:1px solid var(--line); padding:6px 10px; display:grid; align-content:start; gap:2px; height:140px; flex:none; overflow:auto; }
+  .stats .counts b { margin-right:10px; }
+  .ok { color:var(--ok); } .bad { color:var(--bad); } .warn { color:var(--warn); }
+  .url { word-break:break-all; color:var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <h1>GeoRiva map tester <small style="font-weight:normal;color:var(--muted)">— paste URLs from a collection page's Connect panel</small></h1>
+  <label><span>XYZ tiles</span><input id="xyz" type="text" placeholder="http://host/titiler/{org}/{catalog}/{collection}/{variable}/tiles/WebMercatorQuad/{z}/{x}/{y}.png?time={Time}"></label>
+  <label><span>WMTS service URL</span><input id="kvp" type="text" placeholder="http://host/titiler/{org}/wmts"></label>
+  <label><span>WMTS Capabilities</span><input id="caps" type="text" placeholder="http://host/api/wmts/{org}/WMTSCapabilities.xml"></label>
+  <label><span>API key</span><input id="key" type="password" placeholder="grv_… — replaces YOUR_KEY in every URL (private collections)"></label>
+  <div class="row">
+    <button class="primary" id="load">Load</button>
+    <fieldset><legend>Protocol (all panes)</legend>
+      <label style="display:flex"><input type="radio" name="proto" value="xyz" checked> XYZ</label>
+      <label style="display:flex"><input type="radio" name="proto" value="wmts"> WMTS</label>
+    </fieldset>
+    <fieldset><legend>OpenLayers WMTS</legend>
+      <select id="olCapsFrom" title="Which capabilities document OpenLayers reads">
+        <option value="kvp">caps from service URL (GetCapabilities)</option>
+        <option value="doc">caps from Capabilities document</option>
+      </select>
+      <select id="encoding" title="How OpenLayers asks for a tile">
+        <option value="KVP">KVP GetTile</option>
+        <option value="REST">REST template</option>
+      </select>
+    </fieldset>
+    <span id="reftimeWrap" hidden>Run <select id="reftime"></select></span>
+    <span>Time <button id="prev" title="Previous time">◀</button> <select id="time"></select> <button id="next" title="Next time">▶</button></span>
+    <span>Opacity <input id="opacity" type="range" min="0" max="1" step="0.05" value="0.85"></span>
+    <label style="display:flex"><input type="checkbox" id="basemap" checked> basemap</label>
+  </div>
+  <div id="notice">Paste at least the XYZ URL and press Load. Times come from the collection's EDR document.</div>
+</header>
+
+<main>
+  <section class="pane"><h2>Leaflet 1.9 <small id="leaflet-mode"></small></h2><div class="map" id="leaflet"></div><div class="stats" id="leaflet-stats"></div></section>
+  <section class="pane"><h2>MapLibre GL 5 <small id="maplibre-mode"></small></h2><div class="map" id="maplibre"></div><div class="stats" id="maplibre-stats"></div></section>
+  <section class="pane"><h2>OpenLayers 10 <small id="ol-mode"></small></h2><div class="map" id="ol"></div><div class="stats" id="ol-stats"></div></section>
+</main>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const BASEMAP = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
+const BASEMAP_ATTR = "© OpenStreetMap contributors";
+const FIELDS = ["xyz", "kvp", "caps", "key"];
+
+// ---------------------------------------------------------------- state
+const state = {
+  steps: [],           // [{time, reftime?}] from EDR — the same pairing the Connect snippets build
+  hasRuns: false,
+  proto: "xyz",
+  layerId: null,       // catalog:collection:variable
+  caps: null,          // {kvpHref, style, bbox, dims} for this layer, parsed from the Capabilities document
+  opacity: 0.85,
+};
+
+// ---------------------------------------------------------------- URL helpers
+const iso = (t) => t.replace("+00:00", "Z");       // as the Connect snippets do
+const withKey = (u) => {
+  const k = $("key").value.trim();
+  return k ? u.replaceAll("YOUR_KEY", encodeURIComponent(k)) : u;
+};
+// /titiler/{org}/{catalog}/{collection}/{variable}/tiles/...
+function parseTileUrl(u) {
+  const url = new URL(u.replace(/\{[^}]+\}/g, "0"));
+  const m = url.pathname.match(/\/titiler\/([^/]+)\/([^/]+)\/([^/]+)\/([^/]+)\/tiles\//);
+  if (!m) throw new Error("The XYZ URL is not a /titiler/{org}/{catalog}/{collection}/{variable}/tiles/… template.");
+  const [, org, catalog, collection, variable] = m;
+  return { origin: url.origin, org, catalog, collection, variable };
+}
+function current() {
+  const s = state.steps[+$("time").value];
+  return s ? { Time: iso(s.time), Reftime: s.reftime ? iso(s.reftime) : "", Style: state.caps?.style || "" } : null;
+}
+function fill(template, dims) {
+  return template
+    .replaceAll("{Time}", encodeURIComponent(dims.Time))
+    .replaceAll("{Reftime}", encodeURIComponent(dims.Reftime))
+    .replaceAll("{Style}", encodeURIComponent(dims.Style));
+}
+// The template Leaflet and MapLibre draw from, with {z}/{x}/{y} placeholders. Neither library reads
+// WMTS capabilities, so for WMTS this page reads them and hands each library a KVP GetTile template on
+// the capabilities' GetTile address. Not the REST ResourceURL: in WebMercatorQuad that is the XYZ
+// template with its placeholders renamed (connect.py builds one from the other), so it tests nothing new.
+function templateFor(proto) {
+  if (proto === "xyz") return withKey($("xyz").value.trim());
+  if (!state.caps) return null;
+  const href = state.caps.kvpHref || withKey($("kvp").value.trim());
+  if (!href) return null;
+  const has = (id) => state.caps.dims.some((d) => d.id === id);
+  const params = [
+    "SERVICE=WMTS", "REQUEST=GetTile", "VERSION=1.0.0",
+    `LAYER=${encodeURIComponent(state.layerId)}`, "STYLE={Style}", "FORMAT=image%2Fpng",
+    "TILEMATRIXSET=WebMercatorQuad", "TILEMATRIX={z}", "TILEROW={y}", "TILECOL={x}",
+    ...(has("Time") ? ["TIME={Time}"] : []), ...(has("Reftime") ? ["REFTIME={Reftime}"] : []),
+  ].join("&");
+  return href + (/[?&]$/.test(href) ? "" : href.includes("?") ? "&" : "?") + params;
+}
+const wmtsLabel = () => "WMTS KVP GetTile";
+
+// ---------------------------------------------------------------- diagnostics
+// A map library reports that a tile failed, never why. Fetch the URL again to read the status;
+// a TypeError means the browser hid the response — no Access-Control-Allow-Origin on it.
+class Stats {
+  constructor(id) { this.el = $(id + "-stats"); this.reset(); }
+  reset() { this.req = 0; this.ok = 0; this.fail = 0; this.last = ""; this.err = ""; this.probing = false; this.probed = new Set(); this.render(); }
+  requested(url) { this.req++; this.last = url; this.render(); }
+  loaded() { this.ok++; this.render(); }
+  failed(url) {
+    this.fail++; if (url) this.last = url; this.render();
+    if (url && !this.probing && this.probed.size < 20 && !this.probed.has(url)) this.probe(url);
+  }
+  async probe(url) {
+    this.probing = true; this.probed.add(url);
+    try {
+      const r = await fetch(url, { mode: "cors" });
+      const body = r.ok ? `${r.headers.get("content-type")} — the library failed to decode it` : (await r.text()).slice(0, 240);
+      this.err = `<span class="bad">HTTP ${r.status}</span> ${escapeHtml(body)}<div class="url">${escapeHtml(url)}</div>`;
+    } catch (e) {
+      this.err = `<span class="bad">Blocked by CORS</span> — the response carried no Access-Control-Allow-Origin. ` +
+        `nginx's tile gate answers a denied tile (401/403→404) without one: check the API key and visibility.` +
+        `<div class="url">${escapeHtml(url)}</div>`;
+    }
+    this.probing = false; this.render();
+  }
+  // Nothing to draw: say why, rather than leave a blank map.
+  nothing(proto) {
+    this.err = !current() ? `<span class="bad">no time selected</span>`
+      : proto === "wmts" ? `<span class="bad">no ${wmtsLabel()} for this layer</span> — ${escapeHtml(state.capsMsg || "capabilities not loaded")}`
+      : `<span class="bad">no XYZ URL</span>`;
+    this.render();
+  }
+  render() {
+    this.el.innerHTML =
+      `<div class="counts"><b>requested ${this.req}</b><b class="ok">loaded ${this.ok}</b><b class="${this.fail ? "bad" : ""}">failed ${this.fail}</b></div>` +
+      (this.err ? `<div>last error: ${this.err}</div>` : "") +
+      (this.last ? `<div class="url">last tile: ${escapeHtml(this.last)}</div>` : "");
+  }
+}
+const escapeHtml = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+const notice = (msg, bad = false) => { $("notice").textContent = msg; $("notice").className = bad ? "bad" : ""; };
+
+// ---------------------------------------------------------------- view sync
+// Leaflet and OpenLayers count zoom on 256 px tiles; MapLibre on 512 px, so its zoom is one less.
+let syncing = false;
+function syncFrom(source, lon, lat, zoom256) {
+  if (syncing) return;
+  syncing = true;
+  if (source !== "leaflet") leaflet.map.setView([lat, lon], zoom256, { animate: false });
+  if (source !== "maplibre") maplibre.map.jumpTo({ center: [lon, lat], zoom: zoom256 - 1 });
+  if (source !== "ol") { const v = olMap.map.getView(); v.setCenter(ol.proj.fromLonLat([lon, lat])); v.setZoom(zoom256); }
+  setTimeout(() => (syncing = false), 50);
+}
+
+// ---------------------------------------------------------------- Leaflet
+// Follows connect_howto_xyz.html: L.tileLayer(TILES, {Time, Reftime}); a new time is
+// Object.assign(layer.options, …) + layer.redraw().
+const leaflet = {
+  stats: new Stats("leaflet"),
+  init() {
+    this.map = L.map("leaflet", { zoomSnap: 1 }).setView([0, 20], 3);
+    this.base = L.tileLayer(BASEMAP, { attribution: BASEMAP_ATTR, maxZoom: 19 }).addTo(this.map);
+    this.map.on("moveend", () => { const c = this.map.getCenter(); syncFrom("leaflet", c.lng, c.lat, this.map.getZoom()); });
+    // Flexbox sizes the pane after L.map() measured it.
+    new ResizeObserver(() => this.map.invalidateSize()).observe($("leaflet"));
+  },
+  draw(proto) {
+    if (this.layer) this.map.removeLayer(this.layer);
+    this.stats.reset();
+    const tpl = templateFor(proto), dims = current();
+    $("leaflet-mode").textContent = proto === "xyz" ? "L.tileLayer ← XYZ template" : `L.tileLayer ← ${wmtsLabel()}`;
+    if (!tpl || !dims) return this.stats.nothing(proto);
+    // Leaflet fills {Time}/{Reftime}/{Style} from options, unencoded — exactly what the snippet does.
+    this.layer = L.tileLayer(tpl, { ...dims, opacity: state.opacity, maxZoom: 19 })
+      .on("tileloadstart", (e) => this.stats.requested(e.tile.src))
+      .on("tileload", () => this.stats.loaded())
+      .on("tileerror", (e) => this.stats.failed(e.tile.src))
+      .addTo(this.map);
+  },
+  setTime() {
+    if (!this.layer) return;
+    this.stats.reset();
+    Object.assign(this.layer.options, current());
+    this.layer.redraw();
+  },
+  setOpacity(o) { this.layer?.setOpacity(o); },
+  setBasemap(on) { on ? this.base.addTo(this.map) : this.map.removeLayer(this.base); },
+  fit(b) { this.map.fitBounds([[b[1], b[0]], [b[3], b[2]]]); },
+};
+
+// ---------------------------------------------------------------- MapLibre
+// Follows connect_howto_xyz.html: a raster source with tiles: [tilesFor(step)], tileSize 256;
+// a new time is getSource("data").setTiles([…]).
+const maplibre = {
+  stats: new Stats("maplibre"),
+  init() {
+    this.map = new maplibregl.Map({
+      container: "maplibre",
+      style: {
+        version: 8,
+        sources: { base: { type: "raster", tiles: [BASEMAP], tileSize: 256, attribution: BASEMAP_ATTR, maxzoom: 19 } },
+        layers: [{ id: "base", type: "raster", source: "base" }],
+      },
+      center: [20, 0], zoom: 2,
+      // The only hook MapLibre gives on a tile request.
+      transformRequest: (url, type) => { if (type === "Tile" && !url.startsWith("https://tile.openstreetmap.org")) this.stats.requested(url); return { url }; },
+    });
+    this.ready = new Promise((r) => this.map.on("load", r));
+    this.map.on("moveend", () => { const c = this.map.getCenter(); syncFrom("maplibre", c.lng, c.lat, Math.round(this.map.getZoom() + 1)); });
+    this.map.on("sourcedata", (e) => { if (e.sourceId === "data" && e.tile && e.dataType === "source") this.stats.loaded(); });
+    this.map.on("error", (e) => { if (e.sourceId === "data" || e.error?.url) this.stats.failed(e.error?.url || this.stats.last); });
+  },
+  tilesFor(proto) {
+    const tpl = templateFor(proto), dims = current();
+    return tpl && dims ? fill(tpl, dims) : null;
+  },
+  async draw(proto) {
+    await this.ready;
+    if (this.map.getLayer("data")) this.map.removeLayer("data");
+    if (this.map.getSource("data")) this.map.removeSource("data");
+    this.stats.reset();
+    $("maplibre-mode").textContent = proto === "xyz" ? "raster source ← XYZ template" : `raster source ← ${wmtsLabel()}`;
+    const tiles = this.tilesFor(proto);
+    if (!tiles) return this.stats.nothing(proto);
+    this.proto = proto;
+    this.map.addSource("data", { type: "raster", tiles: [tiles], tileSize: 256 });
+    this.map.addLayer({ id: "data", type: "raster", source: "data", paint: { "raster-opacity": state.opacity } });
+  },
+  setTime() {
+    const src = this.map.getSource("data");
+    if (!src) return;
+    this.stats.reset();
+    src.setTiles([this.tilesFor(this.proto)]);
+  },
+  setOpacity(o) { if (this.map.getLayer("data")) this.map.setPaintProperty("data", "raster-opacity", o); },
+  setBasemap(on) { this.map.setLayoutProperty("base", "visibility", on ? "visible" : "none"); },
+};
+
+// ---------------------------------------------------------------- OpenLayers
+// XYZ: ol.source.XYZ. WMTS: the layer built by optionsFromCapabilities from a parsed
+// capabilities document, so this pane is the one that tests the document end to end.
+const olMap = {
+  stats: new Stats("ol"),
+  init() {
+    this.base = new ol.layer.Tile({ source: new ol.source.XYZ({ url: BASEMAP, attributions: BASEMAP_ATTR, maxZoom: 19 }) });
+    this.map = new ol.Map({ target: "ol", layers: [this.base], view: new ol.View({ center: ol.proj.fromLonLat([20, 0]), zoom: 3 }) });
+    this.map.on("moveend", () => {
+      const v = this.map.getView(), [lon, lat] = ol.proj.toLonLat(v.getCenter());
+      syncFrom("ol", lon, lat, Math.round(v.getZoom()));
+    });
+  },
+  wire(source) {
+    // The URL OpenLayers asks for: its own tile URL function on the tile's coordinate.
+    const src = (t) => source.getTileUrlFunction()(t.getTileCoord(), 1, source.getProjection());
+    source.on("tileloadstart", (e) => this.stats.requested(src(e.tile)));
+    source.on("tileloadend", () => this.stats.loaded());
+    source.on("tileloaderror", (e) => this.stats.failed(src(e.tile)));
+    return source;
+  },
+  async draw(proto) {
+    if (this.layer) this.map.removeLayer(this.layer);
+    this.layer = null;
+    this.stats.reset();
+    const dims = current();
+    if (!dims) return;
+    let source;
+    if (proto === "xyz") {
+      $("ol-mode").textContent = "ol.source.XYZ ← XYZ template";
+      this.proto = "xyz";
+      this.xyzTemplate = templateFor("xyz");
+      source = new ol.source.XYZ({ url: fill(this.xyzTemplate, dims), crossOrigin: "anonymous" });
+    } else {
+      const from = $("olCapsFrom").value, encoding = $("encoding").value;
+      const capsUrl = from === "kvp" ? kvpCapabilitiesUrl() : withKey($("caps").value.trim());
+      $("ol-mode").textContent = `optionsFromCapabilities(${from === "kvp" ? "service" : "document"}) · ${encoding}`;
+      this.proto = "wmts";
+      let caps;
+      try {
+        const r = await fetch(capsUrl);
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        caps = new ol.format.WMTSCapabilities().read(await r.text());
+      } catch (e) {
+        this.stats.err = `<span class="bad">capabilities failed: ${escapeHtml(e.message)}</span><div class="url">${escapeHtml(capsUrl)}</div>`;
+        this.stats.render();
+        return;
+      }
+      const opts = ol.source.WMTS.optionsFromCapabilities(caps, { layer: state.layerId, matrixSet: "WebMercatorQuad", requestEncoding: encoding });
+      if (!opts) {
+        this.stats.err = `<span class="bad">layer ${escapeHtml(state.layerId)} is not in these capabilities (${encoding})</span>`;
+        this.stats.render();
+        return;
+      }
+      opts.crossOrigin = "anonymous";
+      // optionsFromCapabilities wraps the dateline only when the layer's WGS84BoundingBox spans exactly
+      // −180…180. A global grid advertised to its last cell centre (e.g. 179.75) does not, and OpenLayers
+      // then asks for negative TileCols, which the server rightly refuses (400). A client has to say so.
+      opts.wrapX = true;
+      source = new ol.source.WMTS(opts);
+      this.setDims(source, dims);
+    }
+    this.layer = new ol.layer.Tile({ source: this.wire(source), opacity: state.opacity });
+    this.map.addLayer(this.layer);
+  },
+  // Only the dimensions the layer advertises: OpenLayers sends every key in KVP.
+  setDims(source, dims) {
+    const want = {};
+    for (const k of Object.keys(source.getDimensions())) if (dims[k] !== undefined) want[k] = dims[k];
+    source.updateDimensions(want);
+  },
+  setTime() {
+    if (!this.layer) return;
+    this.stats.reset();
+    const src = this.layer.getSource(), dims = current();
+    if (this.proto === "xyz") src.setUrl(fill(this.xyzTemplate, dims));
+    else this.setDims(src, dims);
+  },
+  setOpacity(o) { this.layer?.setOpacity(o); },
+  setBasemap(on) { this.base.setVisible(on); },
+};
+
+function kvpCapabilitiesUrl() {
+  const u = new URL(withKey($("kvp").value.trim()));
+  u.searchParams.set("SERVICE", "WMTS");
+  u.searchParams.set("REQUEST", "GetCapabilities");
+  return u.toString();
+}
+
+// ---------------------------------------------------------------- loading
+async function loadTimes(t) {
+  const edr = `${t.origin}/api/edr/collections/${t.catalog}.${t.collection}/`;
+  const key = $("key").value.trim();
+  const r = await fetch(key ? `${edr}?api_key=${encodeURIComponent(key)}` : edr);
+  if (!r.ok) throw new Error(`EDR ${edr} → HTTP ${r.status}`);
+  const doc = await r.json();
+  const runs = doc["x-georiva"]?.runs;
+  state.hasRuns = Array.isArray(runs) && runs.length > 0;
+  // The pairing connect_howto_xyz.html builds: one entry per (run, valid time).
+  state.steps = state.hasRuns
+    ? runs.flatMap((run) => run.valid_times.map((time) => ({ time, reftime: run.reference_time })))
+    : (doc.extent?.temporal?.values || []).map((time) => ({ time }));
+  return edr;
+}
+
+function fillPickers() {
+  const reftimes = [...new Set(state.steps.map((s) => s.reftime).filter(Boolean))];
+  $("reftimeWrap").hidden = !state.hasRuns;
+  $("reftime").replaceChildren(...reftimes.map((r) => new Option(r, r)));
+  fillTimes();
+}
+function fillTimes() {
+  const run = state.hasRuns ? $("reftime").value : null;
+  const opts = state.steps
+    .map((s, i) => [s, i])
+    .filter(([s]) => !run || s.reftime === run)
+    .map(([s, i]) => new Option(s.time, i));
+  $("time").replaceChildren(...opts);
+  // Newest for plain series (EDR lists oldest first); the first step for a run.
+  if (!state.hasRuns && opts.length) $("time").value = opts[opts.length - 1].value;
+}
+
+// EDR lists the collection's times, not this variable's: an accumulation has no step 0, so the first
+// step can 404. Start on the Default the capabilities document gives this layer, when there is one.
+function selectDefaultStep() {
+  const def = (id) => state.caps?.dims.find((d) => d.id === id)?.def;
+  const t = def("Time"), rt = def("Reftime");
+  if (!t) return;
+  if (state.hasRuns && rt) {
+    const run = state.steps.find((s) => iso(s.reftime) === rt)?.reftime;
+    if (run) { $("reftime").value = run; fillTimes(); }
+  }
+  const opt = [...$("time").options].find((o) => iso(state.steps[+o.value].time) === t);
+  if (opt) $("time").value = opt.value;
+}
+
+async function loadCapsLayer() {
+  state.caps = null;
+  const url = $("caps").value.trim();
+  if (!url) return "no Capabilities URL — WMTS mode unavailable in Leaflet/MapLibre";
+  const r = await fetch(withKey(url));
+  if (!r.ok) return `Capabilities → HTTP ${r.status}`;
+  const xml = new DOMParser().parseFromString(await r.text(), "application/xml");
+  const W = "http://www.opengis.net/wmts/1.0", OWS = "http://www.opengis.net/ows/1.1";
+  const layer = [...xml.getElementsByTagNameNS(W, "Layer")]
+    .find((l) => l.getElementsByTagNameNS(OWS, "Identifier")[0]?.textContent === state.layerId);
+  if (!layer) return `layer ${state.layerId} is not in the Capabilities document`;
+  const style = [...layer.getElementsByTagNameNS(W, "Style")];
+  const defStyle = (style.find((s) => s.getAttribute("isDefault") === "true") || style[0])?.getElementsByTagNameNS(OWS, "Identifier")[0]?.textContent;
+  const lc = layer.getElementsByTagNameNS(OWS, "LowerCorner")[0]?.textContent.split(" ").map(Number);
+  const uc = layer.getElementsByTagNameNS(OWS, "UpperCorner")[0]?.textContent.split(" ").map(Number);
+  const dims = [...layer.getElementsByTagNameNS(W, "Dimension")].map((d) => ({
+    id: d.getElementsByTagNameNS(OWS, "Identifier")[0]?.textContent,
+    def: d.getElementsByTagNameNS(W, "Default")[0]?.textContent,
+    n: d.getElementsByTagNameNS(W, "Value").length,
+  }));
+  // The GetTile address a KVP client is told to use (OperationsMetadata), key included when keyed.
+  const getTile = [...xml.getElementsByTagNameNS(OWS, "Operation")].find((o) => o.getAttribute("name") === "GetTile");
+  const kvpHref = getTile?.getElementsByTagNameNS(OWS, "Get")[0]?.getAttributeNS("http://www.w3.org/1999/xlink", "href");
+  state.caps = { kvpHref, style: defStyle, bbox: lc && uc ? [...lc, ...uc] : null, dims };
+  return "Capabilities: " + dims.map((d) => `${d.id} ${d.n} values (default ${d.def})`).join(", ") + (defStyle ? `; style ${defStyle}` : "");
+}
+
+async function load() {
+  FIELDS.forEach((f) => localStorage.setItem("map-tester:" + f, f === "key" ? "" : $(f).value));
+  let t;
+  try { t = parseTileUrl($("xyz").value.trim()); } catch (e) { return notice(e.message, true); }
+  state.layerId = `${t.catalog}:${t.collection}:${t.variable}`;
+  if (!$("kvp").value.trim()) $("kvp").value = `${t.origin}/titiler/${t.org}/wmts`;
+  if (!$("caps").value.trim()) $("caps").value = `${t.origin}/api/wmts/${t.org}/WMTSCapabilities.xml`;
+  notice("Loading times and capabilities…");
+  try {
+    const [edr, capsMsg] = await Promise.all([loadTimes(t), loadCapsLayer().catch((e) => `Capabilities failed: ${e.message}`)]);
+    state.capsMsg = capsMsg;
+    if (!state.steps.length) return notice(`${edr} lists no times — nothing can draw.`, true);
+    fillPickers();
+    selectDefaultStep();
+    notice(`${state.layerId} · ${state.steps.length} steps from EDR${state.hasRuns ? " (with runs)" : ""} · ${capsMsg}`);
+    if (state.caps?.bbox) leaflet.fit(state.caps.bbox);   // the move syncs the other two
+  } catch (e) {
+    return notice(e.message, true);
+  }
+  drawAll();
+}
+
+function drawAll() {
+  state.proto = document.querySelector("input[name=proto]:checked").value;
+  leaflet.draw(state.proto);
+  maplibre.draw(state.proto);
+  olMap.draw(state.proto);
+}
+function setTimeAll() { leaflet.setTime(); maplibre.setTime(); olMap.setTime(); }
+function step(d) {
+  const sel = $("time"), i = sel.selectedIndex + d;
+  if (i >= 0 && i < sel.options.length) { sel.selectedIndex = i; setTimeAll(); }
+}
+
+// ---------------------------------------------------------------- wiring
+leaflet.init(); maplibre.init(); olMap.init();
+const qs = new URLSearchParams(location.search);
+FIELDS.forEach((f) => { $(f).value = qs.get(f) || localStorage.getItem("map-tester:" + f) || ""; });
+// ?proto=wmts&encoding=REST&olCapsFrom=doc pick the toggles, so one link reproduces a setup.
+if (qs.get("proto")) document.querySelector(`input[name=proto][value=${qs.get("proto")}]`).checked = true;
+["olCapsFrom", "encoding"].forEach((f) => { if (qs.get(f)) $(f).value = qs.get(f); });
+$("load").onclick = load;
+document.querySelectorAll("input[name=proto]").forEach((r) => (r.onchange = drawAll));
+$("olCapsFrom").onchange = $("encoding").onchange = () => { if (state.proto === "wmts") olMap.draw("wmts"); };
+$("reftime").onchange = () => { fillTimes(); setTimeAll(); };
+$("time").onchange = setTimeAll;
+$("prev").onclick = () => step(-1);
+$("next").onclick = () => step(1);
+$("opacity").oninput = (e) => { state.opacity = +e.target.value; leaflet.setOpacity(state.opacity); maplibre.setOpacity(state.opacity); olMap.setOpacity(state.opacity); };
+$("basemap").onchange = (e) => { leaflet.setBasemap(e.target.checked); maplibre.setBasemap(e.target.checked); olMap.setBasemap(e.target.checked); };
+if ($("xyz").value) load();
+</script>
+</body>
+</html>
