@@ -1205,7 +1205,22 @@ the operator chooses the real one (`GEORIVA_WEB_APP_MOUNTS`), because what an or
 the organisation's to pick. A label can be claimed by one plugin only.
 _Avoid_: slug (the field's name, not the concept), mount point, install path
 
+**App link**:
+A place an **App** opens at one Variable — the forecast viewer at the model and quantity it binds that Variable to.
+The app answers which Variables it shows, from what it already holds (`WebApp.links_for`), and builds the link's
+query; core joins it to the app's **Mount** and never reads it. A Variable an app does not answer for has no link to
+it. The **Connect panel** offers a Variable's links as chips in its "View in" strip, and the dataset page marks the
+Variables an app shows in its sidebar. See ADR 0063.
+_Avoid_: deep link (the mechanism, not the concept), app binding, integration
+
 **Explorer**:
 The built-in surface for browsing datasets and inspecting their data, with a detail page for each item. Generic to any
 dataset and part of core. It shows what data exists and that it is correct; helping people act on it is an **App**'s job.
 _Avoid_: viewer (a viewer is an app), portal
+
+**Connect panel**:
+The card on an **Explorer** dataset page that says every way to reach the active Variable from outside that page:
+for a program, its service endpoints (STAC, WMTS, XYZ tiles, EDR), behind the Connect toggle; for a person, the
+**App links** that open it in an **App**, in the "View in" strip. Its header names the Variable. A name for the code
+and the docs; the page's own words stay "Connect" and "View in". See #580, ADR 0063.
+_Avoid_: access panel (**Download access** is who may download), integrations, API panel (it holds the apps too)

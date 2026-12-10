@@ -181,6 +181,7 @@
                                                    {% if variable.slug == active_var_slug %}checked{% endif %}
                                                    {% if not variable.has_coverage %}disabled{% endif %}>
                                             <span class="gr-items-var-label">{{ variable.name }}</span>
+{% include "datasets/includes/app_marks.html" %}
                                             {% if variable.units %}
                                                 <small class="gr-mono gr-items-var-unit">{{ variable.units }}</small>
                                             {% endif %}
@@ -203,6 +204,7 @@
                                                                {% if variable.slug == active_var_slug %}checked{% endif %}
                                                                {% if not variable.has_coverage %}disabled{% endif %}>
                                                         <span class="gr-items-var-label">{{ variable.name }}</span>
+{% include "datasets/includes/app_marks.html" %}
                                                         {% if variable.units %}
                                                             <small class="gr-mono gr-items-var-unit">{{ variable.units }}</small>
                                                         {% endif %}
@@ -423,7 +425,7 @@
         document.addEventListener('DOMContentLoaded', function () {
             // ── Copy: the Connect panel's absolute URLs and the metadata table's extent ──
             document.addEventListener('click', function (event) {
-                const btn = event.target.closest('#connect [data-copy], .gr-meta-table [data-copy]');
+                const btn = event.target.closest('#grConnectBody [data-copy], .gr-meta-table [data-copy]');
                 if (!btn) return;
                 navigator.clipboard.writeText(btn.dataset.copy).then(function () {
                     const icon = btn.querySelector('i');

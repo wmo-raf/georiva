@@ -1,0 +1,17 @@
+{% load i18n %}
+{% comment %}
+    The apps that show a sidebar variable (ADR 0063): each app's icon, at most
+    two, then "+n". Not links — they sit inside the variable's radio label —
+    so a tooltip and screen-reader text say which apps.
+{% endcomment %}
+{% if variable.app_marks %}
+    <span class="gr-app-marks" title="{% blocktrans with apps=variable.app_marks_label %}In {{ apps }}{% endblocktrans %}">
+        {% for app in variable.app_marks %}
+            <span class="gr-app-mark" aria-hidden="true"><i class="bi bi-{{ app.icon }}"></i></span>
+        {% endfor %}
+        {% if variable.app_marks_more %}
+            <span class="gr-app-mark gr-app-mark-more" aria-hidden="true">+{{ variable.app_marks_more }}</span>
+        {% endif %}
+        <span class="visually-hidden">{% blocktrans with apps=variable.app_marks_label %}In {{ apps }}{% endblocktrans %}</span>
+    </span>
+{% endif %}

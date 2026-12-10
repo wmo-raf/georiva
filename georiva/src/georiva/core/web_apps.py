@@ -37,8 +37,10 @@ would try to parse.
 
 import logging
 import re
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
 from pathlib import Path
+from urllib.parse import urlencode
 
 from django.conf import settings
 from django.contrib.staticfiles import finders
@@ -91,6 +93,33 @@ class WebApp:
     icon: str = ""
     description: str = ""
 
+    #: ``links_for(request, variables) -> {variable_pk: [AppLink]}``: where this
+    #: app shows each of ``variables`` to whoever made ``request`` (ADR 0063). A
+    #: Variable it does not show is left out. Asked once for a whole page's
+    #: Variables, so an app answers in a query, not a query per Variable. An app
+    #: that declares none is never offered as a place to view a Variable.
+    links_for: Callable | None = None
+
+
+@dataclass(frozen=True)
+class AppLink:
+    """One place an app opens at a given variable (ADR 0063).
+
+    ``label`` names what the app shows there — the viewer's quantity, say
+    "Wind" — for people. ``query`` and ``path`` are the app's own: core joins
+    them to the address the operator mounted the app at and never reads them,
+    so how an app is deep-linked stays between its two halves.
+    """
+
+    label: str
+    query: dict = field(default_factory=dict)
+    path: str = ""
+
+    def url(self, mount_path):
+        """This link under ``mount_path`` — a :class:`WebAppMount`'s ``path``."""
+        url = mount_path + self.path.lstrip("/")
+        return f"{url}?{urlencode(self.query)}" if self.query else url
+
 
 @dataclass(frozen=True)
 class WebAppMount:
@@ -103,6 +132,7 @@ class WebAppMount:
     path: str
     icon: str = DEFAULT_ICON
     description: str = ""
+    links_for: Callable | None = field(default=None, compare=False, repr=False)
 
 
 def first_segments(patterns):
@@ -212,6 +242,15 @@ def web_app_mounts(reserved=()):
             )
             continue
 
+        if app.links_for is not None and not callable(app.links_for):
+            logger.error(
+                "plugin %r declares links_for %r, which is not callable; it is never offered as a place "
+                "to view a variable",
+                plugin,
+                app.links_for,
+            )
+            app = replace(app, links_for=None)
+
         candidates.append((plugin, app, label))
 
     kept = _claim_labels(candidates, chosen_labels)
@@ -228,6 +267,7 @@ def web_app_mounts(reserved=()):
             path=f"/{prefix}{label}/",
             icon=_icon_name(app.icon),
             description=app.description or "",
+            links_for=app.links_for,
         )
         logger.info("plugin %r serves %r at %s", plugin, mount.name, mount.path)
         mounts.append(mount)
@@ -301,6 +341,38 @@ def served_web_apps(urlconf=None):
         if isinstance(mount, WebAppMount) and mount not in mounts:
             mounts.append(mount)
     return mounts
+
+
+def variable_links(mount, request, variables):
+    """``{variable_pk: [(AppLink, url)]}``: where ``mount``'s app shows each of ``variables`` to ``request``.
+
+    The app answers, from what it already holds (ADR 0063); core only asks and
+    builds the addresses. A Variable the app does not show is absent. An app
+    that raises, or answers with anything but a mapping of the Variables it was
+    asked about to lists of :class:`AppLink`, costs itself its links and is
+    logged — it is asked while a public page renders, and must not cost the page.
+    """
+    variables = list(variables)
+    if mount.links_for is None or not variables:
+        return {}
+
+    try:
+        answer = mount.links_for(request, variables)
+        answer = {pk: list(links) for pk, links in dict(answer).items()}
+    except Exception:
+        logger.exception("plugin %r failed to say where it shows a page's variables; it offers no link", mount.plugin)
+        return {}
+
+    asked = {variable.pk for variable in variables}
+    if not set(answer) <= asked or not all(isinstance(link, AppLink) for links in answer.values() for link in links):
+        logger.error(
+            "plugin %r answered links_for with something other than AppLinks for the variables it was asked about; "
+            "it offers no link",
+            mount.plugin,
+        )
+        return {}
+
+    return {pk: [(link, link.url(mount.path)) for link in links] for pk, links in answer.items() if links}
 
 
 class WebAppIndexView(View):

@@ -7,11 +7,15 @@ it. Each site decides what it shows: a ``PortalAppEntry`` row may hide an app,
 restate its title, description or icon, or move it up. Everything else is
 shown as the plugin describes it — a newly installed app needs nothing from
 anybody to be found.
+
+The same list decides where a dataset page offers to view a variable
+(:func:`variable_app_links`, ADR 0063): an app a site hides is not offered
+there either, and an app a site renames is offered under its new title.
 """
 
 from dataclasses import dataclass
 
-from georiva.core.web_apps import DEFAULT_ICON, served_web_apps
+from georiva.core.web_apps import DEFAULT_ICON, served_web_apps, variable_links
 
 
 @dataclass(frozen=True)
@@ -23,6 +27,50 @@ class PortalApp:
     description: str
     icon: str
     url: str
+
+
+@dataclass(frozen=True)
+class PortalAppLink:
+    """One place an app shows a variable, ready to draw."""
+
+    app: PortalApp
+    label: str
+    url: str
+
+    @property
+    def title(self):
+        """The app and what it shows there: "Forecast Viewer · Wind"."""
+        return f"{self.app.title} · {self.label}" if self.label else self.app.title
+
+
+def variable_app_links(request, variables):
+    """``{variable_pk: [PortalAppLink]}``: where the apps this request's site lists show each of ``variables``.
+
+    In the list's order, under the site's titles. Each app answers once for
+    all of them (``WebApp.links_for``); a Variable no app shows is absent, and
+    an app this site hides offers nothing.
+    """
+    variables = [variable for variable in variables if variable is not None]
+    if not variables:
+        return {}
+
+    apps = portal_apps(request)
+    if not apps:
+        return {}
+
+    mounts = {mount.plugin: mount for mount in served_web_apps()}
+    links = {}
+
+    for app in apps:
+        mount = mounts.get(app.plugin)
+        if mount is None:
+            continue
+        for pk, answered in variable_links(mount, request, variables).items():
+            links.setdefault(pk, []).extend(
+                PortalAppLink(app=app, label=str(link.label), url=url) for link, url in answered
+            )
+
+    return links
 
 
 def portal_apps(request):
