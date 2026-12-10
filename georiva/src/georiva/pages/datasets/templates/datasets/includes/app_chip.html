@@ -1,0 +1,13 @@
+{% load i18n %}
+{% comment %}
+    One place an app shows a variable (ADR 0063): the app, and what it shows
+    the variable as. Opens in a new tab, so the page stays where it was; a
+    screen reader is told so.
+{% endcomment %}
+<a class="gr-app-chip" href="{{ link.url }}" target="_blank" rel="noopener">
+    <span class="gr-app-chip-icon" aria-hidden="true"><i class="bi bi-{{ link.app.icon }}"></i></span>
+    <span class="gr-app-chip-app">{{ link.app.title }}</span>
+    {% if link.label %}<span class="gr-app-chip-label">{{ link.label }}</span>{% endif %}
+    <i class="bi bi-box-arrow-up-right gr-app-chip-arrow" aria-hidden="true"></i>
+    <span class="visually-hidden">{% trans "(opens in a new tab)" %}</span>
+</a>

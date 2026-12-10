@@ -43,12 +43,13 @@ class PortalAppLink:
         return f"{self.app.title} · {self.label}" if self.label else self.app.title
 
 
-def variable_app_links(request, variables):
+def variable_app_links(request, variables, run=None, time=None):
     """``{variable_pk: [PortalAppLink]}``: where the apps this request's site lists show each of ``variables``.
 
     In the list's order, under the site's titles. Each app answers once for
     all of them (``WebApp.links_for``); a Variable no app shows is absent, and
-    an app this site hides offers nothing.
+    an app this site hides offers nothing. ``run`` and ``time`` are the run and
+    valid time on screen, told to each app that takes them (#958).
     """
     variables = [variable for variable in variables if variable is not None]
     if not variables:
@@ -65,7 +66,7 @@ def variable_app_links(request, variables):
         mount = mounts.get(app.plugin)
         if mount is None:
             continue
-        for pk, answered in variable_links(mount, request, variables).items():
+        for pk, answered in variable_links(mount, request, variables, run=run, time=time).items():
             links.setdefault(pk, []).extend(
                 PortalAppLink(app=app, label=str(link.label), url=url) for link, url in answered
             )

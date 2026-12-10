@@ -909,3 +909,22 @@
         text-align: left;
     }
 }
+
+/* ── View in: the apps showing the variable on the map, at this item's time (#958) ── */
+.gr-item-app-strip {
+    background: var(--gr-light);
+    border: 1px solid var(--gr-light-border);
+    border-radius: var(--gr-radius-lg);
+    margin-bottom: 1rem;
+    min-height: 2.9rem;
+}
+
+.gr-item-app-strip .gr-app-strip-chips[hidden],
+.gr-item-app-strip-none[hidden] {
+    display: none;
+}
+
+.gr-item-app-strip-none {
+    color: var(--gr-text-2);
+    font-size: 0.82rem;
+}

@@ -35,6 +35,7 @@ answers an asset-shaped sub-path with a 404 rather than with HTML a script tag
 would try to parse.
 """
 
+import inspect
 import logging
 import re
 from collections.abc import Callable
@@ -98,6 +99,11 @@ class WebApp:
     #: Variable it does not show is left out. Asked once for a whole page's
     #: Variables, so an app answers in a query, not a query per Variable. An app
     #: that declares none is never offered as a place to view a Variable.
+    #:
+    #: It may also take ``run`` and ``time`` keywords — the run and the valid
+    #: time on screen, aware datetimes or None (#958) — and write them into its
+    #: own query. One that does not is asked without them, and opens at its
+    #: usual run and step.
     links_for: Callable | None = None
 
 
@@ -343,11 +349,13 @@ def served_web_apps(urlconf=None):
     return mounts
 
 
-def variable_links(mount, request, variables):
+def variable_links(mount, request, variables, run=None, time=None):
     """``{variable_pk: [(AppLink, url)]}``: where ``mount``'s app shows each of ``variables`` to ``request``.
 
     The app answers, from what it already holds (ADR 0063); core only asks and
-    builds the addresses. A Variable the app does not show is absent. An app
+    builds the addresses. ``run`` and ``time`` are the run and valid time on
+    screen, or None; they are told to an app whose ``links_for`` takes them, and
+    never appended to a link by core (#958). A Variable the app does not show is absent. An app
     that raises, or answers with anything but a mapping of the Variables it was
     asked about to lists of :class:`AppLink`, costs itself its links and is
     logged — it is asked while a public page renders, and must not cost the page.
@@ -357,7 +365,10 @@ def variable_links(mount, request, variables):
         return {}
 
     try:
-        answer = mount.links_for(request, variables)
+        if _takes_time(mount.links_for):
+            answer = mount.links_for(request, variables, run=run, time=time)
+        else:
+            answer = mount.links_for(request, variables)
         answer = {pk: list(links) for pk, links in dict(answer).items()}
     except Exception:
         logger.exception("plugin %r failed to say where it shows a page's variables; it offers no link", mount.plugin)
@@ -426,6 +437,18 @@ class WebAppIndexView(View):
         if found is None:
             return None
         return Path(found).read_bytes()
+
+
+def _takes_time(links_for):
+    """Whether ``links_for`` takes ``run`` and ``time`` keywords, or any keyword at all."""
+    try:
+        parameters = inspect.signature(links_for).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters):
+        return True
+    named = {p.name for p in parameters if p.kind is not inspect.Parameter.POSITIONAL_ONLY}
+    return {"run", "time"} <= named
 
 
 def _path_prefix():
