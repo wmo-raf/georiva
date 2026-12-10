@@ -37,8 +37,10 @@ own two halves.
 4. **The site's list decides which apps are asked.** A dataset page asks the apps its site lists
    (`portal_apps`), in that order, under the titles the site gave them. An app a site hides is offered nowhere.
 5. **A link is where the app starts, not a promise.** A link outlives the page it was drawn on: a binding is
-   removed, a Collection goes private. An app opened with parameters it cannot honour opens at its default view and
-   says nothing.
+   removed, a Collection goes private. An app opened with parameters it cannot honour opens at the nearest view it
+   has, and may say what it showed instead (#958): once a link names a run, a silent swap can show a visitor a
+   different forecast from the one that was shared. The viewer opens a run it no longer offers as its latest, at
+   the same moment, and says so above its time bar.
 6. **An app that fails costs itself its links.** `links_for` is asked while a public page renders. If it raises,
    or answers with anything but `AppLink`s for the Variables it was asked about, core logs it and offers no link for
    that app; the page renders.
