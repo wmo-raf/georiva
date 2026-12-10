@@ -1,7 +1,8 @@
 /* A feed's page, whatever its kind (ADR 0060): the header, and the pieces every
-   tab draws its body with. Panels are core's own (panel.css); the chips and mark
-   colours are the Feeds listing's (feed_rows.css); the tab strip is the Settings
-   tabs' own (settings_tabs.css). Colours are Wagtail admin --w-color-* tokens. */
+   tab draws its body with. Panels are core's own (panel.css), and so are the status
+   chips (status.css) and filter chips (cards.css); the mark colours are the
+   Feeds listing's (feed_rows.css); the tab strip is the Settings tabs' own
+   (settings_tabs.css). Colours are Wagtail admin --w-color-* tokens. */
 
 /* The header is a panel (panel.css): name, kind, health and actions in its grey head; the
    reason, the facts and the rhythm under it. */
@@ -74,7 +75,7 @@
     font-size: 1rem;
     font-weight: 600;
 }
-.gfeed-rhythm__headline a.gfeed-chip { text-decoration: none; }
+.gfeed-rhythm__headline a.gr-status { text-decoration: none; }
 .gfeed-rhythm__headline--quiet { font-weight: 400; color: var(--w-color-text-meta); }
 .gfeed-rhythm__headline--critical { color: var(--w-color-text-error); }
 .gfeed-rhythm__detail {

@@ -45,7 +45,7 @@ class StuckRunsAdminTests(StoreRunsMixin, TestCase):
         return reverse("run_ingestion_detail", args=[self.record(run).pk])
 
     def stuck_chip(self, response):
-        return BeautifulSoup(response.content, "html.parser").select_one("a.gfeed-chip--warning")
+        return BeautifulSoup(response.content, "html.parser").select_one("a.gr-status--warning")
 
     def test_the_feeds_card_flags_the_stuck_run_and_opens_it(self):
         chip = self.stuck_chip(self.client.get(reverse("feed_list")))

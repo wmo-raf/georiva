@@ -61,8 +61,11 @@ georiva/src/georiva/          # Main Django application
 │   │                         #   nothing itself. Its look and behaviour are the shared tree's — static/core/css/tree.css,
 │   │                         #   static/core/js/tree.js, templates/core/tree/ — which the Download access page uses too;
 │   │                         #   its badges are the shared ones the Feeds listing uses too — badges.py, static/core/css/badges.css,
-│   │                         #   templates/core/badges/; feeds.py is the Feeds listing, and feed_history.py reads each
-│   │                         #   card's strip of recent runs or deliveries, in a fixed number of queries;
+│   │                         #   templates/core/badges/; cards.py is the card listing (`CardListingMixin`, `CardRow`, `ChipGroup`)
+│   │                         #   with templates/core/cards/, static/core/css/cards.css and the status chip
+│   │                         #   (templates/core/status/_chip.html, status.css); feeds.py is the Feeds listing, built
+│   │                         #   on it, and feed_history.py reads each card's strip of recent runs or deliveries, in a
+│   │                         #   fixed number of queries;
 │   │                         #   feed_page.py is a feed's page, one shell whatever its kind (ADR 0060): the card's
 │   │                         #   header as a panel (static/core/css/panel.css, the Collection page's too) with a rhythm band
 │   │                         #   (last runs or deliveries, the last one, what happens next), then a strip of tabs, each

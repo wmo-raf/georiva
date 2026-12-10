@@ -1,0 +1,203 @@
+/* A card listing (core/cards/listing_results.html): filter chips and a sort, then one card per
+   thing. The filter chips are used on their own too (a feed's Activity tab).
+   Colours are Wagtail admin --w-color-* tokens. */
+
+.gr-cards-controls {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    flex-wrap: wrap;
+    margin-top: 1rem;
+}
+
+.gr-filters {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+}
+
+.gr-filter-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    list-style: none;
+    margin: 0;
+    padding: 0;
+}
+
+.gr-filter {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    padding: 0.15rem 0.6rem;
+    border: 1px solid var(--w-color-border-furniture);
+    border-radius: 999px;
+    font-size: 0.8rem;
+    color: var(--w-color-text-label);
+}
+
+.gr-filter--on {
+    border-color: var(--w-color-secondary);
+    font-weight: 600;
+}
+
+.gr-filter__n { color: var(--w-color-text-meta); }
+.gr-filter--on .gr-filter__n { color: inherit; }
+.gr-filter__icon { width: 0.85rem; height: 0.85rem; }
+
+.gr-cards-sort {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    font-size: 0.85rem;
+}
+
+/* Wagtail sizes every select for a form field (2.625rem tall, 1.19rem
+   text); beside the filter chips it should be their size. */
+.gr-cards-sort select {
+    min-height: 0;
+    font-size: 0.85rem;
+    line-height: 1.6;
+    padding-block: 0.15rem;
+    padding-inline: 0.6rem 1.75rem;
+    /* Wagtail's arrow is two gradients placed for the tall field: move them in and up. */
+    background-position-x: calc(100% - 1rem), calc(100% - 0.625rem);
+    background-position-y: center, center;
+}
+
+/* Right-to-left: the arrow is on the left (Wagtail flips it the same way). */
+[dir="rtl"] .gr-cards-sort select {
+    background-position-x: 0.625rem, 1rem;
+}
+
+/* Each thing is one card, as each Catalog is a row in the tree: icon, name, label and
+   status on the left, its facts on the right, then its actions; a body below, if any.
+   Bottom margin separates the last card from Wagtail's pagination. */
+.gr-cards {
+    list-style: none;
+    margin: 1rem 0 2rem;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+}
+
+.gr-cards-card {
+    position: relative;
+    border: 1px solid var(--w-color-border-furniture);
+    border-radius: 0.5rem;
+    background: var(--w-color-surface-page);
+}
+
+.gr-cards-card__head {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.5rem 0.6rem;
+    min-height: 2.75rem;
+    padding: 0.35rem 0.75rem;
+    /* The row is the card's header; its body is below. */
+    border-radius: calc(0.5rem - 1px);
+    background: var(--w-color-surface-header);
+}
+
+.gr-cards-card__head:not(:last-child) {
+    border-bottom: 1px solid var(--w-color-border-furniture);
+    border-end-start-radius: 0;
+    border-end-end-radius: 0;
+}
+
+/* The whole card is a link (see .gr-cards-card__link); say so on hover. */
+.gr-cards-card:hover .gr-cards-card__head {
+    background: color-mix(in srgb, var(--w-color-text-label) 7%, var(--w-color-surface-header));
+}
+
+.gr-cards-card__icon { flex: none; display: inline-flex; }
+.gr-cards-card__icon svg { width: 1.1rem; height: 1.1rem; }
+
+/* Stretched link: the whole card is clickable without nesting the action
+   buttons inside an <a>, which would be invalid HTML and would break
+   keyboard navigation. */
+.gr-cards-card__link {
+    font-weight: 600;
+    color: var(--w-color-text-label);
+    text-decoration: none;
+    overflow-wrap: anywhere;
+}
+.gr-cards-card__link::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+}
+
+.gr-cards-card__label {
+    font-size: 0.8rem;
+    color: var(--w-color-text-meta);
+}
+
+.gr-cards-card__status {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    font-size: 0.85rem;
+    color: var(--w-color-text-meta);
+}
+
+/* Switched off by its operator: still listed, read as set aside. */
+.gr-cards-card--inactive .gr-cards-card__icon,
+.gr-cards-card--inactive .gr-cards-card__link,
+.gr-cards-card--inactive .gr-cards-card__label { opacity: 0.55; }
+
+/* What it holds or does, muted, at the row's end, pushing the actions over. */
+.gr-cards-card__facts {
+    margin-inline-start: auto;
+    color: var(--w-color-text-meta);
+    font-size: 0.8125rem;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+.gr-cards-card__facts b { color: var(--w-color-text-label); font-weight: 600; }
+
+.gr-cards-card__actions {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    position: relative;
+    z-index: 2;
+}
+
+.gr-cards-card__body {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    padding: 0.55rem 0.75rem 0.6rem;
+}
+
+/* Why it failed, whole, and above the stretched link so it stays selectable:
+   it is the thing an operator copies into a ticket. */
+.gr-cards-card__reason {
+    position: relative;
+    z-index: 2;
+    margin: 0;
+    padding: 0.4rem 0.6rem;
+    border-radius: 0.25rem;
+    background: color-mix(in srgb, var(--w-color-critical-200) 10%, transparent);
+    color: var(--w-color-text-label);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.8rem;
+    overflow-wrap: anywhere;
+}
+.gr-cards-card__reason--note {
+    background: color-mix(in srgb, var(--w-color-warning-100) 16%, transparent);
+    font-family: inherit;
+}
+
+/* Narrow screens keep the name, status and actions, as the tree drops its data line. */
+@media (max-width: 50em) {
+    .gr-cards-card__facts { display: none; }
+    .gr-cards-card__actions { margin-inline-start: auto; }
+}

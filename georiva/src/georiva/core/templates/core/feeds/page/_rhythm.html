@@ -27,7 +27,7 @@
         <p class="gfeed-rhythm__label">{% if rhythm.unit == "deliveries" %}{% trans "Last delivery" %}{% else %}{% trans "Last run" %}{% endif %}</p>
         {% if rhythm.last %}
             <p class="gfeed-rhythm__headline">
-                <a href="{{ rhythm.last.url }}" class="gfeed-chip gfeed-chip--{{ rhythm.last.colour }}">{{ rhythm.last.outcome_label }}</a>
+                <a href="{{ rhythm.last.url }}" class="gr-status gr-status--{{ rhythm.last.colour }}">{{ rhythm.last.outcome_label }}</a>
                 {% if rhythm.last_ago %}{% blocktrans with when=rhythm.last_ago %}{{ when }} ago{% endblocktrans %}{% endif %}
             </p>
             {% if rhythm.last_detail %}<p class="gfeed-rhythm__detail">{{ rhythm.last_detail }}</p>{% endif %}

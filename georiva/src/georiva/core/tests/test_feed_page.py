@@ -258,9 +258,7 @@ class ActivityTests(FeedPageBase):
         for status in ("completed", "completed", "failed"):
             FetchRun.objects.create(data_feed=feed, status=status, started_at=now, finished_at=now)
         url = reverse("data_feed_detail", kwargs={"pk": feed.pk})
-        chips = {
-            chip.get_text(" ", strip=True) for chip in self.soup(url).select(".gfeed-activity__chips .gfeed-filter")
-        }
+        chips = {chip.get_text(" ", strip=True) for chip in self.soup(url).select(".gfeed-activity__chips .gr-filter")}
         self.assertEqual(chips, {"All 3", "Completed 2", "Failed 1"})
         rows = self.soup(url, outcome="failed").select("tbody tr")
         self.assertEqual(len(rows), 1)

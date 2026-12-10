@@ -147,8 +147,8 @@ class DeliveriesTabTests(TabBase):
         self.assertEqual(set(self._outcomes(self.base + "?outcome=ingestion_failed")), {"f.grib", "g.grib"})
         page = html.fromstring(response.content)
         chips = {
-            " ".join(a.text_content().split()): "gfeed-filter--on" in a.get("class")
-            for a in page.xpath('//a[contains(@class, "gfeed-filter")]')
+            " ".join(a.text_content().split()): "gr-filter--on" in a.get("class")
+            for a in page.xpath('//a[contains(@class, "gr-filter")]')
         }
         self.assertEqual(chips, {"All 3": False, "Rejected 1": False, "Ingestion failed 2": True})
 

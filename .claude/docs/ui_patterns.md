@@ -68,14 +68,27 @@ partials and styles in `core/templates/core/object_page/` and `core/static/core/
 
 ## Card listing
 
-Many things of a kind, to scan, filter and open. Reference: the Feeds listing — `core/views/feeds.py`,
-`core/templates/core/feeds/feed_list.html` and `feed_list_results.html`, `core/static/core/css/feed_rows.css`.
+Many things of a kind, to scan, filter and open. Shared pieces in core; the Feeds listing is the reference user
+(`core/views/feeds.py`, `core/templates/core/feeds/feed_list.html` and `feed_list_results.html`).
 
-One card per thing: kind icon, name linked to its Object page, status chip, a short line of facts, one action button
-and the ⋯ menu (`_feed_row_menu.html`); under it a compact strip of recent outcomes and when it next acts
-(`_history_strip.html`). Filter chips with counts over the whole set, a search, a sort; paginated. A card is a
-summary, not a panel: no header strip (see "Panel vs. card" in `template_conventions.md`). Its data comes from one
-view-model row (`FeedRow`) read in a fixed number of queries, which the Object page reuses.
+One card per thing: icon, name linked to its Object page, a muted label, status chip, a short line of facts, one
+action button and the ⋯ menu; under it, if the listing has one, a body (the Feeds listing's strip of recent outcomes,
+`_history_strip.html`, is its own). Filter chips with counts, a search, a sort; paginated. A card is a summary, not a
+panel: no header strip (see "Panel vs. card" in `template_conventions.md`).
+
+To build one:
+
+- **View**: mix `CardListingMixin` (`core/views/cards.py`) into Wagtail's `BaseListingView`, or a snippet's
+  `IndexView`. Set `chip_groups` (`ChipGroup`s; each counts over the rows the groups before it leave), `sort_options`
+  (`SortOption`s, the first the default), `noun_plural`, `add_label` and `get_add_url()`. Implement `get_rows()` —
+  every row, built in Python, for tens to a few hundred — and `decorate_page(rows)` for what costs a query per row:
+  it runs on the page's rows only, in a fixed number of queries.
+- **Rows**: subclass `CardRow` (`name`, `detail_url`, `icon`, `status`, `label`, `is_inactive`, `classname`,
+  `search_texts`). `status` is any state with `label`, `color` (critical, warning, positive, info, grey), `icon` and
+  `rank`; it is drawn by `core/status/_chip.html` (`core/css/status.css`), which the Object page's header uses too.
+- **Template**: the results fragment extends `core/cards/listing_results.html` and fills `card_status`, `card_facts`,
+  `card_actions` and `card_body`, each with `row`. The page shell links `core/css/cards.css`, `core/css/status.css`
+  and `core/js/cards.js`; a listing's own styling (a kind's colour) goes in its own stylesheet, through `classname`.
 
 ## Tree
 

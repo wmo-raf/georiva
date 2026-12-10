@@ -1,165 +1,70 @@
-{% extends "wagtailadmin/generic/listing_results.html" %}
+{% extends "core/cards/listing_results.html" %}
 {% load i18n wagtailadmin_tags %}
 
 {% comment %}
-Results-only fragment of the Feeds listing, swapped in by the header search box.
-The stylesheet is linked from feed_list.html.
-
-The controls go in before_results, NOT results: Wagtail wraps {% block results %}
-in {% if object_list %}, so anything inside it disappears when a filter matches
-nothing, stranding the operator with no chip to click back to All.
+    Results-only fragment of the Feeds listing, swapped in by the header search box: a card
+    listing (core/cards/listing_results.html), each card a feed. The stylesheets are linked
+    from feed_list.html.
 {% endcomment %}
-{% block before_results %}
+
+{% block card_status %}
     {{ block.super }}
-    <div class="nice-padding">
-        <div class="gfeed-controls">
-            <div class="gfeed-filters">
-                <ul class="gfeed-chips" aria-label="{% trans 'Kind' %}">
-                    <li>
-                        <a class="gfeed-filter{% if active_kind is None %} gfeed-filter--on{% endif %}"
-                           href="{{ all_kinds_url }}">
-                            {% trans "All kinds" %} <span class="gfeed-filter__n">{{ all_kinds_count }}</span>
-                        </a>
-                    </li>
-                    {% for chip in kind_chips %}
-                        <li>
-                            <a class="gfeed-filter gfeed-filter--{{ chip.key }}{% if active_kind == chip.key %} gfeed-filter--on{% endif %}"
-                               href="{{ chip.url }}">
-                                {% icon name=chip.icon classname="gfeed-filter__icon" %}
-                                {{ chip.label }} <span class="gfeed-filter__n">{{ chip.count }}</span>
-                            </a>
-                        </li>
-                    {% endfor %}
-                </ul>
-                <ul class="gfeed-chips" aria-label="{% trans 'Health' %}">
-                    <li>
-                        <a class="gfeed-filter{% if active_health is None %} gfeed-filter--on{% endif %}"
-                           href="{{ all_health_url }}">
-                            {% trans "Any health" %} <span class="gfeed-filter__n">{{ all_health_count }}</span>
-                        </a>
-                    </li>
-                    {% for chip in health_chips %}
-                        <li>
-                            <a class="gfeed-filter{% if active_health == chip.key %} gfeed-filter--on{% endif %}"
-                               href="{{ chip.url }}">
-                                {{ chip.state.label }} <span class="gfeed-filter__n">{{ chip.count }}</span>
-                            </a>
-                        </li>
-                    {% endfor %}
-                </ul>
-            </div>
-
-            <form class="gfeed-sort" method="get" action="">
-                {% if search_form.q.value %}<input type="hidden" name="q" value="{{ search_form.q.value }}">{% endif %}
-                {% if active_kind %}<input type="hidden" name="kind" value="{{ active_kind }}">{% endif %}
-                {% if active_health %}<input type="hidden" name="health" value="{{ active_health }}">{% endif %}
-                <label for="gfeed-sort-select">{% trans "Sort" %}</label>
-                <select id="gfeed-sort-select" name="sort" data-gfeed-sort>
-                    {% for option in sort_options %}
-                        <option value="{{ option.value }}"{% if option.value == active_sort %} selected{% endif %}>{{ option.label }}</option>
-                    {% endfor %}
-                </select>
-                <noscript><button type="submit" class="button button-small">{% trans "Apply" %}</button></noscript>
-            </form>
-        </div>
-    </div>
-{% endblock %}
-
-{% block no_results_message %}
-    {% if is_searching or active_kind or active_health %}
-        <p>
-            {% if is_searching %}
-                {% blocktrans with query=search_form.q.value %}No feeds match &ldquo;{{ query }}&rdquo; with these filters.{% endblocktrans %}
+    {% include "core/feeds/_stuck_chip.html" with stuck=row.stuck %}
+    {% if row.last_activity_at %}
+        <span>
+            {% if row.kind == "push" %}
+                {% blocktrans with when=row.last_activity_label %}last delivery {{ when }} ago{% endblocktrans %}
             {% else %}
-                {% trans "No feeds match this filter." %}
+                {% blocktrans with when=row.last_activity_label %}ran {{ when }} ago{% endblocktrans %}
             {% endif %}
-            <a href="{{ clear_filters_url }}">{% trans "Clear the filters" %}</a>
-        </p>
-    {% else %}
-        <p>
-            {% trans "No feeds yet." %}
-            <a href="{{ add_url }}">{% trans "Add your first feed" %}</a>
-        </p>
+        </span>
     {% endif %}
 {% endblock %}
 
-{% block results %}
+{% block card_facts %}
     {% comment %}
-    One card per feed: a row as each Catalog is in the Catalogs tree (kind, name
-    and health on the left; cadence and what it has brought in, muted, on the
-    right; then its actions), and a small body with its recent history.
+        Its cadence, then what it has brought in, the way a Collection row in the tree says what it holds.
     {% endcomment %}
-    <div class="nice-padding">
-        <ul class="gfeed-rows">
-            {% for row in feed_rows %}
-                <li class="gfeed-row gfeed-row--{{ row.kind }}{% if row.is_inactive %} gfeed-row--inactive{% endif %}">
-                    <div class="gfeed-row__head">
-                        <span class="gfeed-row__kind" title="{{ row.kind_label }}">{% icon name=row.kind_icon %}</span>
-                        <a class="gfeed-row__link" href="{{ row.detail_url }}">{{ row.name }}</a>
-                        <span class="gfeed-row__kind-label">{{ row.kind_label }}</span>
+    {% if row.kind == "push" %}
+        {{ row.cadence_label }}
+        {% if row.extras.accepted_files %}
+            {% if row.cadence_label %}&middot;{% endif %}
+            {% blocktrans trimmed count counter=row.extras.accepted_files with n=row.extras.accepted_files|intcomma %}<b>{{ n }}</b> file{% plural %}<b>{{ n }}</b> files{% endblocktrans %}
+            {% if row.extras.accepted_bytes %}&middot; {{ row.extras.accepted_bytes|filesizeformat }}{% endif %}
+        {% endif %}
+    {% else %}
+        {{ row.cadence_label }} &middot;
+        {% blocktrans trimmed count counter=row.feed.collection_count %}<b>{{ counter }}</b> collection{% plural %}<b>{{ counter }}</b> collections{% endblocktrans %}
+        {% if row.feed.total_runs %}
+            &middot; {% blocktrans trimmed count counter=row.feed.total_runs with n=row.feed.total_runs|intcomma %}<b>{{ n }}</b> run{% plural %}<b>{{ n }}</b> runs{% endblocktrans %}
+            {% if row.feed.total_bytes_transferred %}&middot; {{ row.feed.total_bytes_transferred|filesizeformat }}{% endif %}
+        {% endif %}
+    {% endif %}
+{% endblock %}
 
-                        <span class="gfeed-row__health">
-                            {% include "core/feeds/_health_chip.html" with row=row %}
-                            {% include "core/feeds/_stuck_chip.html" with stuck=row.stuck %}
-                            {% if row.last_activity_at %}
-                                <span>
-                                    {% if row.kind == "push" %}
-                                        {% blocktrans with when=row.last_activity_label %}last delivery {{ when }} ago{% endblocktrans %}
-                                    {% else %}
-                                        {% blocktrans with when=row.last_activity_label %}ran {{ when }} ago{% endblocktrans %}
-                                    {% endif %}
-                                </span>
-                            {% endif %}
-                        </span>
+{% block card_actions %}
+    {% if row.kind == "push" %}
+        <a class="button button-small button-secondary" href="{% url 'push_feed_upload' row.feed.pk %}">{% trans "Upload" %}</a>
+    {% else %}
+        <a class="button button-small button-secondary" href="{{ row.detail_url }}">{% trans "Runs" %}</a>
+    {% endif %}
+    {% include "core/feeds/_feed_row_menu.html" with row=row %}
+{% endblock %}
 
-                        {% comment %}
-                        Its cadence, then what it has brought in, the way a Collection row in the tree says what it holds.
-                        {% endcomment %}
-                        <span class="gfeed-row__data">
-                            {% if row.kind == "push" %}
-                                {{ row.cadence_label }}
-                                {% if row.extras.accepted_files %}
-                                    {% if row.cadence_label %}&middot;{% endif %}
-                                    {% blocktrans trimmed count counter=row.extras.accepted_files with n=row.extras.accepted_files|intcomma %}<b>{{ n }}</b> file{% plural %}<b>{{ n }}</b> files{% endblocktrans %}
-                                    {% if row.extras.accepted_bytes %}&middot; {{ row.extras.accepted_bytes|filesizeformat }}{% endif %}
-                                {% endif %}
-                            {% else %}
-                                {{ row.cadence_label }} &middot;
-                                {% blocktrans trimmed count counter=row.feed.collection_count %}<b>{{ counter }}</b> collection{% plural %}<b>{{ counter }}</b> collections{% endblocktrans %}
-                                {% if row.feed.total_runs %}
-                                    &middot; {% blocktrans trimmed count counter=row.feed.total_runs with n=row.feed.total_runs|intcomma %}<b>{{ n }}</b> run{% plural %}<b>{{ n }}</b> runs{% endblocktrans %}
-                                    {% if row.feed.total_bytes_transferred %}&middot; {{ row.feed.total_bytes_transferred|filesizeformat }}{% endif %}
-                                {% endif %}
-                            {% endif %}
-                        </span>
+{% block card_body %}
+    {% comment %}
+        Under the row: its last runs or deliveries, oldest first, and when it next runs (#943);
+        then why the last run failed, or how many deliveries were turned away.
+    {% endcomment %}
+    <div class="gr-cards-card__body">
+        {% include "core/feeds/_history_strip.html" with row=row %}
 
-                        <div class="gfeed-row__actions">
-                            {% if row.kind == "push" %}
-                                <a class="button button-small button-secondary" href="{% url 'push_feed_upload' row.feed.pk %}">{% trans "Upload" %}</a>
-                            {% else %}
-                                <a class="button button-small button-secondary" href="{{ row.detail_url }}">{% trans "Runs" %}</a>
-                            {% endif %}
-                            {% include "core/feeds/_feed_row_menu.html" with row=row %}
-                        </div>
-                    </div>
-
-                    {% comment %}
-                    Under the row: its last runs or deliveries, oldest first, and when it next runs (#943);
-                    then why the last run failed, or how many deliveries were turned away.
-                    {% endcomment %}
-                    <div class="gfeed-row__body">
-                        {% include "core/feeds/_history_strip.html" with row=row %}
-
-                        {% if row.extras.failure_reason %}
-                            <p class="gfeed-row__reason">{{ row.extras.failure_reason }}</p>
-                        {% elif row.extras.recent_rejections %}
-                            <p class="gfeed-row__reason gfeed-row__reason--note">
-                                {% blocktrans count counter=row.extras.recent_rejections %}{{ counter }} rejected in the last 7 days{% plural %}{{ counter }} rejected in the last 7 days{% endblocktrans %}
-                            </p>
-                        {% endif %}
-                    </div>
-                </li>
-            {% endfor %}
-        </ul>
+        {% if row.extras.failure_reason %}
+            <p class="gr-cards-card__reason">{{ row.extras.failure_reason }}</p>
+        {% elif row.extras.recent_rejections %}
+            <p class="gr-cards-card__reason gr-cards-card__reason--note">
+                {% blocktrans count counter=row.extras.recent_rejections %}{{ counter }} rejected in the last 7 days{% plural %}{{ counter }} rejected in the last 7 days{% endblocktrans %}
+            </p>
+        {% endif %}
     </div>
 {% endblock %}

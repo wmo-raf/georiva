@@ -5,9 +5,9 @@
     core.views.feed_history.Stuck, and draws nothing without one.
 {% endcomment %}
 {% if stuck %}
-    <a class="gfeed-chip gfeed-chip--warning gfeed-chip--link" href="{{ stuck.url }}"
+    <a class="gr-status gr-status--warning gr-status--link" href="{{ stuck.url }}"
        title="{% trans 'Model runs that will not close: open the newest to see why' %}">
-        {% icon name="warning" classname="gfeed-chip__icon" %}
+        {% icon name="warning" classname="gr-status__icon" %}
         {{ stuck.label }}
     </a>
 {% endif %}
