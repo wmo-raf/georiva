@@ -483,11 +483,6 @@
     padding: 0.65rem 1.1rem;
 }
 
-/* A page that switches variable in place hides the other variables' strips. */
-.gr-app-strip[hidden] {
-    display: none;
-}
-
 .gr-app-strip-label {
     color: var(--gr-text-2);
     font-size: 0.72rem;

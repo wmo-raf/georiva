@@ -1,28 +1,14 @@
 {% load i18n %}
 {% comment %}
     Where the apps this site lists show the active variable (ADR 0063): one
-    chip per place — the app, and what it shows the variable as. Nothing when
-    no app shows it. Every link opens in a new tab, so the listing stays where
-    it was; a screen reader is told so.
-
-    On a page that switches variable in place (the item page), pass
-    ``variable``: the strip is that variable's, and hidden unless it is
-    ``active``. The page's script shows the one on the map.
+    chip per place. Nothing when no app shows it.
 {% endcomment %}
 {% if links %}
-    <div class="gr-app-strip"{% if variable %} data-variable="{{ variable }}"{% if not active %} hidden{% endif %}{% endif %}>
-        <span class="gr-app-strip-label" id="grAppStripLabel{% if variable %}-{{ variable }}{% endif %}">{% trans "View in" %}</span>
-        <ul class="gr-app-strip-chips" aria-labelledby="grAppStripLabel{% if variable %}-{{ variable }}{% endif %}">
+    <div class="gr-app-strip">
+        <span class="gr-app-strip-label" id="grAppStripLabel">{% trans "View in" %}</span>
+        <ul class="gr-app-strip-chips" aria-labelledby="grAppStripLabel">
             {% for link in links %}
-                <li>
-                    <a class="gr-app-chip" href="{{ link.url }}" target="_blank" rel="noopener">
-                        <span class="gr-app-chip-icon" aria-hidden="true"><i class="bi bi-{{ link.app.icon }}"></i></span>
-                        <span class="gr-app-chip-app">{{ link.app.title }}</span>
-                        {% if link.label %}<span class="gr-app-chip-label">{{ link.label }}</span>{% endif %}
-                        <i class="bi bi-box-arrow-up-right gr-app-chip-arrow" aria-hidden="true"></i>
-                        <span class="visually-hidden">{% trans "(opens in a new tab)" %}</span>
-                    </a>
-                </li>
+                <li>{% include "datasets/includes/app_chip.html" %}</li>
             {% endfor %}
         </ul>
     </div>

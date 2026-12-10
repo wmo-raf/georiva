@@ -64,9 +64,11 @@ the `<details>`' neighbour, so it is in view whether the panel is open or not, a
 neighbour, shown while the `<details>` is open (`:has`) — the panel still works without JS, and no link sits inside
 a `<summary>`, where it would be interactive content inside a button.
 
-The item page has a **View in** strip of its own, under the map, opened at the item's run and valid time. Its map
-switches variable in place, so every mapped variable's strip is drawn and the one on the map shown. An item card
-on the dataset page carries no link: the card is one link already, and a link inside it would be nested.
+The item page has a **View in** row of its own, above the map and across it and its Variable panel, opened at the
+item's run and valid time. Its map switches variable in place, so every mapped variable's chips are drawn and the
+one on the map shown; a variable no app shows has a line saying so, so the row, and the map under it, stay put as
+the visitor switches. No app showing any of them is no row. An item card on the dataset page carries no link: the
+card is one link already, and a link inside it would be nested.
 
 ## Consequences
 

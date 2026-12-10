@@ -1197,23 +1197,27 @@ class AppLinkTimeTests(ForecastRunsFixture):
     valid time. The app writes them into its own query; core only tells it."""
 
     @staticmethod
-    def _links_for(request, variables, run=None, time=None):
+    def _links_for(shown=None):
+        """An app showing the Variables slugged ``shown``, or every one."""
         from georiva.core.web_apps import AppLink
 
-        query = {"v": "x"}
-        if run:
-            query["run"] = run.strftime("%Y%m%d%H")
-        if time:
-            query["time"] = time.strftime("%Y%m%d%H")
-        return {v.pk: [AppLink(v.slug, query)] for v in variables}
+        def links_for(request, variables, run=None, time=None):
+            query = {"v": "x"}
+            if run:
+                query["run"] = run.strftime("%Y%m%d%H")
+            if time:
+                query["time"] = time.strftime("%Y%m%d%H")
+            return {v.pk: [AppLink(v.slug, query)] for v in variables if shown is None or v.slug in shown}
 
-    def _body(self, url, **params):
+        return links_for
+
+    def _body(self, url, shown=None, **params):
         from unittest.mock import patch
 
         from georiva.core.web_apps import WebAppMount
 
         mount = WebAppMount(
-            "viewer_plugin", "viewer", "viewer/index.html", "Viewer", "/app/viewer/", links_for=self._links_for
+            "viewer_plugin", "viewer", "viewer/index.html", "Viewer", "/app/viewer/", links_for=self._links_for(shown)
         )
         with patch("georiva.pages.home.portal_apps.served_web_apps", return_value=[mount]):
             response = self.client.get(url, params)
@@ -1221,7 +1225,7 @@ class AppLinkTimeTests(ForecastRunsFixture):
         return response.content.decode()
 
     def _strip_hrefs(self, body):
-        strip = body[body.index('class="gr-app-strip"') :]
+        strip = body[body.index('class="gr-app-strip') :]
         strip = strip[: strip.index("</ul>")]
         return re.findall(r'href="([^"]+)"', strip)
 
@@ -1247,14 +1251,35 @@ class AppLinkTimeTests(ForecastRunsFixture):
         body = self._body(f"{self._collection_url()}items/{pk}/")
         self.assertEqual(self._strip_hrefs(body), ["/app/viewer/?v=x&amp;run=2026030106&amp;time=2026030112"])
 
-    def test_the_item_page_has_a_strip_per_variable_on_its_map(self):
+    def _item_strip(self, pk, shown=None, **params):
+        body = self._body(f"{self._collection_url()}items/{pk}/", shown=shown, **params)
+        row = 'class="gr-app-strip gr-item-app-strip"'
+        if row not in body:
+            return None
+        strip = body[body.index(row) :]
+        return strip[: strip.index("</section>")]
+
+    def test_the_item_page_strip_is_above_the_map(self):
+        """Seen before the map, without scrolling past it."""
+        body = self._body(f"{self._collection_url()}items/{self.items[self.R1][0]}/")
+        self.assertLess(body.index('class="gr-app-strip gr-item-app-strip"'), body.index('class="gr-map-shell"'))
+
+    def test_the_item_page_strip_holds_each_mapped_variables_links_and_shows_the_one_on_the_map(self):
         """The map switches variable in place, so each variable's links are drawn and the active one shown."""
-        pk = self.items[self.R1][0]
-        body = self._body(f"{self._collection_url()}items/{pk}/", variable="rain")
-        strips = re.findall(r'<div class="gr-app-strip"[^>]*>', body)
-        self.assertEqual(len(strips), 2, strips)
-        self.assertIn('data-variable="rain"', next(s for s in strips if "hidden" not in s))
-        self.assertIn('data-variable="t2m"', next(s for s in strips if "hidden" in s))
+        strip = self._item_strip(self.items[self.R1][0], variable="rain")
+        lists = re.findall(r'<ul class="gr-app-strip-chips"[^>]*>', strip)
+        self.assertEqual(len(lists), 2, lists)
+        self.assertIn('data-variable="rain"', next(tag for tag in lists if "hidden" not in tag))
+        self.assertIn('data-variable="t2m"', next(tag for tag in lists if "hidden" in tag))
+
+    def test_a_variable_no_app_shows_keeps_the_row_with_a_line_saying_so(self):
+        """The row stays, so the map does not jump as the visitor switches variable."""
+        strip = self._item_strip(self.items[self.R1][0], shown={"rain"}, variable="t2m")
+        self.assertIn("No app shows Air temperature", strip)
+        self.assertEqual(len(re.findall(r'<ul class="gr-app-strip-chips"', strip)), 1)
+
+    def test_no_row_when_no_app_shows_any_variable_on_the_map(self):
+        self.assertIsNone(self._item_strip(self.items[self.R1][0], shown=set()))
 
 
 class StoreSnippetTests(TestCase):

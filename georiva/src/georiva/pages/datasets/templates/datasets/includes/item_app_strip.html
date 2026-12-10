@@ -1,0 +1,27 @@
+{% load i18n %}
+{% comment %}
+    The item page's View in row (ADR 0063, #958), above the map: where the apps
+    this site lists show the variable on the map, opened at this item's run and
+    valid time. The map switches variable in place, so every mapped variable
+    has its chips, or a line saying no app shows it, and only the one on the
+    map is shown. The row stays as the visitor switches, so the map does not
+    jump; there is no row when no app shows any variable here.
+{% endcomment %}
+{% if strips %}
+    <section class="gr-app-strip gr-item-app-strip" aria-labelledby="grItemAppStripLabel">
+        <span class="gr-app-strip-label" id="grItemAppStripLabel">{% trans "View in" %}</span>
+        {% for strip in strips %}
+            {% if strip.links %}
+                <ul class="gr-app-strip-chips" data-variable="{{ strip.slug }}"{% if not strip.active %} hidden{% endif %}>
+                    {% for link in strip.links %}
+                        <li>{% include "datasets/includes/app_chip.html" %}</li>
+                    {% endfor %}
+                </ul>
+            {% else %}
+                <span class="gr-item-app-strip-none" data-variable="{{ strip.slug }}"{% if not strip.active %} hidden{% endif %}>
+                    {% blocktrans with name=strip.name %}No app shows {{ name }}{% endblocktrans %}
+                </span>
+            {% endif %}
+        {% endfor %}
+    </section>
+{% endif %}

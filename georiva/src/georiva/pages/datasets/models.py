@@ -481,15 +481,22 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
 
         # Where the apps this site lists show each variable on the map, opened at
         # this item's run and valid time (#958). The map switches variable in
-        # place, so every variable's strip is drawn and the one on the map shown.
+        # place, so every variable has its links, or none, and the one on the
+        # map is shown; no row at all when no app shows any of them.
         app_links = variable_app_links(
             request, [a.variable for a in map_assets], run=item.reference_time, time=item.time
         )
         app_strips = [
-            {"slug": a.variable.slug, "links": app_links[a.variable.pk], "active": a.variable.slug == active_var_slug}
+            {
+                "slug": a.variable.slug,
+                "name": a.variable.name,
+                "links": app_links.get(a.variable.pk, []),
+                "active": a.variable.slug == active_var_slug,
+            }
             for a in map_assets
-            if a.variable.pk in app_links
         ]
+        if not app_links:
+            app_strips = []
 
         # Open the data: each store once, the slice, its arrays and a snippet.
         open_data = store_cards(item, store_assets, active_var_slug, set(map_slugs))
