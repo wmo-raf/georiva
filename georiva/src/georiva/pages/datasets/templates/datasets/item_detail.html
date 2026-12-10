@@ -304,6 +304,15 @@
                 </div>
 
             </div>
+
+            {# Where the apps this site lists show each variable on the map, at this item's run and time (#958). #}
+            {% if app_strips %}
+                <div class="gr-item-app-strips">
+                    {% for strip in app_strips %}
+                        {% include "datasets/includes/app_strip.html" with links=strip.links variable=strip.slug active=strip.active %}
+                    {% endfor %}
+                </div>
+            {% endif %}
         </div>
     </div>
 
@@ -694,6 +703,10 @@
             document.addEventListener('gr:variable-change', function (event) {
                 const slug = event.detail.slug;
                 if (stacItemLink && stacItemPaths[slug]) stacItemLink.href = stacItemPaths[slug];
+                // The View in strip of a variable no app shows is absent: then none is shown.
+                document.querySelectorAll('.gr-item-app-strips .gr-app-strip').forEach(function (strip) {
+                    strip.hidden = strip.dataset.variable !== slug;
+                });
                 document.querySelectorAll('.gr-follows-map').forEach(function (card) {
                     const rows = card.querySelectorAll('.gr-open-data-row');
                     if (![...rows].some(function (row) { return row.dataset.variable === slug; })) return;

@@ -29,6 +29,7 @@ import sys
 import tempfile
 import textwrap
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from types import ModuleType
 
@@ -617,6 +618,41 @@ class PluginWebAppTests(SimpleTestCase):
         mount = _mount(lambda request, variables: {7: []})
 
         self.assertEqual(web_apps.variable_links(mount, RequestFactory().get("/"), [_Variable()]), {})
+
+    def test_an_app_that_takes_a_time_is_told_the_run_and_time_on_screen(self):
+        """#958: the query stays the app's, so the time reaches the app, not the link."""
+        run, time = datetime(2026, 3, 1, 6, tzinfo=UTC), datetime(2026, 3, 1, 12, tzinfo=UTC)
+
+        def links_for(request, variables, run=None, time=None):
+            return {7: [web_apps.AppLink("Rain", {"run": run.isoformat(), "time": time.isoformat()})]}
+
+        links = web_apps.variable_links(_mount(links_for), RequestFactory().get("/"), [_Variable()], run=run, time=time)
+
+        self.assertEqual(
+            [url for _link, url in links[7]],
+            ["/app/s/?run=2026-03-01T06%3A00%3A00%2B00%3A00&time=2026-03-01T12%3A00%3A00%2B00%3A00"],
+        )
+
+    def test_an_app_that_takes_no_time_is_asked_as_before(self):
+        """An app whose ``links_for`` names no time opens at its usual run and step."""
+        mount = _mount(lambda request, variables: {7: [web_apps.AppLink("Rain", {"q": "rain"})]})
+
+        links = web_apps.variable_links(
+            mount, RequestFactory().get("/"), [_Variable()], run=datetime(2026, 3, 1, tzinfo=UTC)
+        )
+
+        self.assertEqual([url for _link, url in links[7]], ["/app/s/?q=rain"])
+
+    def test_an_app_is_told_no_time_when_the_page_has_none(self):
+        told = {}
+
+        def links_for(request, variables, **at):
+            told.update(at)
+            return {}
+
+        web_apps.variable_links(_mount(links_for), RequestFactory().get("/"), [_Variable()])
+
+        self.assertEqual(told, {"run": None, "time": None})
 
     def test_a_link_may_name_a_path_under_the_mount(self):
         on_a_path = web_apps.AppLink("Rain", {"q": "rain"}, path="/map")

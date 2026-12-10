@@ -1190,6 +1190,73 @@ class ItemMapTimeCardTests(ForecastRunsFixture):
         self.assertIn("<dd>02 Mar 2026</dd>", self._text(self._card(self.items[self.R2][2])))
 
 
+@override_settings(GEORIVA_BASE_DOMAIN="georiva.test", ALLOWED_HOSTS=["*"])
+class AppLinkTimeTests(ForecastRunsFixture):
+    """An App link opens the app at the time on screen (#958): the dataset page's
+    strip at the run the visitor chose, the item page's at the item's run and
+    valid time. The app writes them into its own query; core only tells it."""
+
+    @staticmethod
+    def _links_for(request, variables, run=None, time=None):
+        from georiva.core.web_apps import AppLink
+
+        query = {"v": "x"}
+        if run:
+            query["run"] = run.strftime("%Y%m%d%H")
+        if time:
+            query["time"] = time.strftime("%Y%m%d%H")
+        return {v.pk: [AppLink(v.slug, query)] for v in variables}
+
+    def _body(self, url, **params):
+        from unittest.mock import patch
+
+        from georiva.core.web_apps import WebAppMount
+
+        mount = WebAppMount(
+            "viewer_plugin", "viewer", "viewer/index.html", "Viewer", "/app/viewer/", links_for=self._links_for
+        )
+        with patch("georiva.pages.home.portal_apps.served_web_apps", return_value=[mount]):
+            response = self.client.get(url, params)
+        self.assertEqual(response.status_code, 200)
+        return response.content.decode()
+
+    def _strip_hrefs(self, body):
+        strip = body[body.index('class="gr-app-strip"') :]
+        strip = strip[: strip.index("</ul>")]
+        return re.findall(r'href="([^"]+)"', strip)
+
+    def _collection_url(self):
+        return f"{self.index.url}{self.catalog.slug}/{self.collection.slug}/"
+
+    def test_the_default_run_is_not_named(self):
+        """The viewer opens its own latest run; a copied link does not stay on an old one."""
+        hrefs = self._strip_hrefs(self._body(self._collection_url()))
+        self.assertEqual(hrefs, ["/app/viewer/?v=x"])
+
+    def test_a_chosen_run_is_named(self):
+        hrefs = self._strip_hrefs(self._body(self._collection_url(), run=self.R1.isoformat()))
+        self.assertEqual(hrefs, ["/app/viewer/?v=x&amp;run=2026030100"])
+
+    def test_a_run_that_is_not_there_is_not_named(self):
+        """The page lists its default instead, and says so; the link follows the page."""
+        body = self._body(self._collection_url(), run="2020-01-01T00:00:00+00:00")
+        self.assertEqual(self._strip_hrefs(body), ["/app/viewer/?v=x"])
+
+    def test_the_item_page_names_the_items_run_and_valid_time(self):
+        pk = self.items[self.R2][1]
+        body = self._body(f"{self._collection_url()}items/{pk}/")
+        self.assertEqual(self._strip_hrefs(body), ["/app/viewer/?v=x&amp;run=2026030106&amp;time=2026030112"])
+
+    def test_the_item_page_has_a_strip_per_variable_on_its_map(self):
+        """The map switches variable in place, so each variable's links are drawn and the active one shown."""
+        pk = self.items[self.R1][0]
+        body = self._body(f"{self._collection_url()}items/{pk}/", variable="rain")
+        strips = re.findall(r'<div class="gr-app-strip"[^>]*>', body)
+        self.assertEqual(len(strips), 2, strips)
+        self.assertIn('data-variable="rain"', next(s for s in strips if "hidden" not in s))
+        self.assertIn('data-variable="t2m"', next(s for s in strips if "hidden" in s))
+
+
 class StoreSnippetTests(TestCase):
     """The "Open in Python" snippet opens the same field GeoRiva reads: the
     store over HTTP, the feed's confirmed places authorized, the item's slice."""

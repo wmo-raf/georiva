@@ -20,7 +20,8 @@ own two halves.
 ## Decision
 
 1. **The app answers.** A `WebApp` may declare `links_for(request, variables) -> {variable_pk: [AppLink]}`: the
-   places the app shows each of `variables` to whoever made `request`, a Variable it does not show left out. It is
+   places the app shows each of `variables` to whoever made `request`, a Variable it does not show left out (it may
+   also be told the time on screen, §7). It is
    asked once for a whole page's Variables — the sidebar marks every one — so an app answers in a query or two, not
    a query per Variable. An app that declares none is never offered. Core
    does not guess — not "every app for every Variable", not "an app for its Collections" — and an editor does not
@@ -41,6 +42,13 @@ own two halves.
 6. **An app that fails costs itself its links.** `links_for` is asked while a public page renders. If it raises,
    or answers with anything but `AppLink`s for the Variables it was asked about, core logs it and offers no link for
    that app; the page renders.
+7. **The time on screen is told, not appended** (#958). `links_for` may take `run` and `time` keywords: the run and
+   valid time on screen, aware datetimes or None. Core passes them to an app whose `links_for` takes them and asks
+   one that does not as before; it never writes them into a link, so the query stays the app's (§2). A dataset
+   page tells the run only when the visitor chose one in its **Forecast run** filter and it is listed: its default
+   run is the app's default too, and a link copied from it should not stay on a run a newer one has replaced. An
+   item page tells the item's run and valid time. A run the app does not offer — the viewer offers complete runs
+   only — opens its usual run, as an unknown model does (§5).
 
 On the dataset page, two things show it:
 
@@ -56,10 +64,15 @@ the `<details>`' neighbour, so it is in view whether the panel is open or not, a
 neighbour, shown while the `<details>` is open (`:has`) — the panel still works without JS, and no link sits inside
 a `<summary>`, where it would be interactive content inside a button.
 
+The item page has a **View in** strip of its own, under the map, opened at the item's run and valid time. Its map
+switches variable in place, so every mapped variable's strip is drawn and the one on the map shown. An item card
+on the dataset page carries no link: the card is one link already, and a link inside it would be nested.
+
 ## Consequences
 
 - A plugin opts in by writing a function, and reads its own tables there; core gains no table and no setting.
-- The viewer reads `source` and `quantity` from its address once, on load.
+- The viewer reads `source` and `quantity` from its address once, on load, and `run` and `time` when a link names
+  them (§7).
 - Every app is asked once per dataset page render, for every Variable in the sidebar; the viewer answers in two
   queries.
 - An app whose bundle cannot yet take parameters should not declare `links_for`: a link that opens the app's
@@ -67,7 +80,6 @@ a `<summary>`, where it would be interactive content inside a button.
 
 ## Out of scope
 
-- Time. A link opens the app at its usual run and step; a time parameter can be added without changing the seam.
 - An app writing its state back to its address, so that any view can be shared.
 - Links from the admin's Collection page. `variable_links` is there to be asked.
 - A plugin that is not an app (a Publication) saying where it publishes a Variable.

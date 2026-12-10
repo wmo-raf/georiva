@@ -281,10 +281,15 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
         # A forecast page lists one run: the one asked for, else the latest
         # complete one (pages/datasets/runs.py). Other collections filter by a
         # run only when one is asked for.
+        # The run an App link is opened at (#958): only one the visitor chose,
+        # and that is listed. The default run is the app's own default, and a
+        # link copied from it should not stay on a run since superseded.
         run = None
+        chosen_run = None
         if collection.is_forecast:
             run = listed_run(collection, run_str, named_var_slug)
             run_time = run.reference_time
+            chosen_run = run_time if run_str and not run.unavailable else None
         else:
             run_time = parse_datetime(run_str) if run_str else None
 
@@ -311,7 +316,7 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
 
         # Annotate variables with a drawable-coverage flag, and with the apps that
         # show them (ADR 0063): every app is asked once, for the whole sidebar.
-        app_links = variable_app_links(request, variables)
+        app_links = variable_app_links(request, variables, run=chosen_run)
         for variable in variables:
             variable.has_coverage = variable.slug in coverage
             _mark_apps(variable, app_links.get(variable.pk, []))
@@ -474,6 +479,18 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
         # control never flashes in before JS can hide it.
         boundary_levels_active = boundary_levels_by_variable.get(active_var_slug, [])
 
+        # Where the apps this site lists show each variable on the map, opened at
+        # this item's run and valid time (#958). The map switches variable in
+        # place, so every variable's strip is drawn and the one on the map shown.
+        app_links = variable_app_links(
+            request, [a.variable for a in map_assets], run=item.reference_time, time=item.time
+        )
+        app_strips = [
+            {"slug": a.variable.slug, "links": app_links[a.variable.pk], "active": a.variable.slug == active_var_slug}
+            for a in map_assets
+            if a.variable.pk in app_links
+        ]
+
         # Open the data: each store once, the slice, its arrays and a snippet.
         open_data = store_cards(item, store_assets, active_var_slug, set(map_slugs))
         # Metadata: the item's times as copyable values, and when it was last written.
@@ -545,6 +562,7 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
                 "all_downloads": all_downloads,
                 "shown_download": shown_download,
                 "open_data": open_data,
+                "app_strips": app_strips,
                 "item_times": item_times,
                 "item_updated": item_updated,
                 "stac_item_href": stac_item_href,
