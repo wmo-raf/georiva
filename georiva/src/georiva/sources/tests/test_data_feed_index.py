@@ -199,8 +199,9 @@ class HealthChipScopingTests(DataFeedIndexBase):
             last_run_at=_ago(minutes=5),
         )
 
-        chips = {chip["state"]: chip["count"] for chip in self.client.get(self.url).context["health_chips"]}
-        self.assertEqual(chips[Health.FAILED], 1)
+        health = self.client.get(self.url).context["chip_groups_by_param"]["health"]
+        chips = {chip["key"]: chip["count"] for chip in health["chips"]}
+        self.assertEqual(chips["failed"], 1)
 
     def test_the_all_total_does_not_count_another_organisations_feeds(self):
         _make_feed("Ours Healthy", last_run_status="success", last_run_at=_ago(minutes=5))
@@ -212,7 +213,7 @@ class HealthChipScopingTests(DataFeedIndexBase):
         )
 
         response = self.client.get(self.url)
-        self.assertEqual(response.context["all_health_count"], 1)
+        self.assertEqual(response.context["chip_groups_by_param"]["health"]["all_count"], 1)
 
     def test_a_neighbour_only_state_gets_no_chip_at_all(self):
         """Not just a wrong number: a state only another institution is in must
@@ -225,8 +226,8 @@ class HealthChipScopingTests(DataFeedIndexBase):
             last_run_at=_ago(minutes=5),
         )
 
-        states = [chip["state"] for chip in self.client.get(self.url).context["health_chips"]]
-        self.assertNotIn(Health.FAILED, states)
+        states = [chip["key"] for chip in self.client.get(self.url).context["chip_groups_by_param"]["health"]["chips"]]
+        self.assertNotIn("failed", states)
 
     def test_scoping_still_leaves_the_all_total_above_the_filtered_page(self):
         """Scoping narrows by organisation, not by the active health filter —
@@ -242,7 +243,7 @@ class HealthChipScopingTests(DataFeedIndexBase):
 
         response = self.client.get(self.url, {"health": "failed"})
         self.assertEqual(len(response.context["object_list"]), 1)
-        self.assertEqual(response.context["all_health_count"], 2)
+        self.assertEqual(response.context["chip_groups_by_param"]["health"]["all_count"], 2)
 
 
 class UrlIntegrityTests(DataFeedIndexBase):

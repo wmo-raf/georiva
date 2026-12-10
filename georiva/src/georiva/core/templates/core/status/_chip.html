@@ -1,0 +1,15 @@
+{% load wagtailadmin_tags %}
+{% comment %}
+    A thing's status, as its card in a listing and its page's header both show it: dashed when its
+    operator switched it off, filled with its state's colour otherwise. Takes `status`, any state
+    with `label`, `color` (critical, warning, positive, info or grey) and `icon`, and `inactive`.
+    Styled by core/css/status.css.
+{% endcomment %}
+{% if inactive %}
+    <span class="gr-badge gr-badge--dashed">{{ status.label }}</span>
+{% else %}
+    <span class="gr-status gr-status--{{ status.color }}">
+        {% icon name=status.icon classname="gr-status__icon" %}
+        {{ status.label }}
+    </span>
+{% endif %}

@@ -13,7 +13,6 @@ the tens of feeds an organisation has, and filtered, searched, sorted and paged 
 a list.
 """
 
-from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime
 
@@ -37,6 +36,7 @@ from georiva.sources.health import Health
 from georiva.sources.models import DataFeed
 from georiva.sources.views import _humanize_minutes
 
+from .cards import CardListingMixin, CardRow, ChipGroup, ChipOption, SortOption
 from .catalog_tree import index_url
 from .feed_history import attach_history
 from .feed_settings import settings_url
@@ -76,14 +76,16 @@ HEALTH_KEYS = {
 }
 
 
-@dataclass
-class FeedRow:
-    """Everything one row of the listing renders, whatever the feed's kind."""
+@dataclass(kw_only=True)
+class FeedRow(CardRow):
+    """Everything one feed's card renders, whatever its kind; its page's header reads it too.
+
+    Its status is its health, a :class:`~georiva.sources.health.Health` or
+    :class:`~georiva.ingestion.push_health.PushHealth` state.
+    """
 
     kind: str
     feed: object
-    health: object  # a Health or PushHealth state
-    detail_url: str
     edit_url: str | None
     delete_url: str | None
     cadence_label: str
@@ -99,6 +101,18 @@ class FeedRow:
     #: Its Stuck model runs, a :class:`~georiva.core.views.feed_history.Stuck`, or None (ADR 0062).
     stuck: object = None
 
+    def __post_init__(self):
+        # Switched off by its operator: read as set aside, not as a state of health.
+        self.is_inactive = self.status is Health.INACTIVE
+        self.classname = f"gfeed-row--{self.kind}"
+        self.label = KINDS[self.kind]
+        if self.catalog is not None:
+            self.search_texts = [self.catalog.name, self.catalog.slug]
+
+    @property
+    def health(self):
+        return self.status
+
     @property
     def kind_label(self):
         return KINDS[self.kind]
@@ -106,11 +120,6 @@ class FeedRow:
     @property
     def kind_icon(self):
         return KIND_ICONS[self.kind]
-
-    @property
-    def is_inactive(self):
-        """Switched off by its operator: read as set aside, not as a state of health."""
-        return self.health is Health.INACTIVE
 
     @property
     def catalog_url(self):
@@ -127,20 +136,8 @@ class FeedRow:
         return timesince(self.last_activity_at).split(",")[0] if self.last_activity_at else ""
 
     @property
-    def name(self):
-        return self.feed.name
-
-    @property
     def catalog(self):
         return self.feed.catalog
-
-    def matches(self, query):
-        """Whether the search box's text is in the feed's name or its catalog's."""
-        query = query.casefold()
-        haystack = [self.feed.name]
-        if self.catalog is not None:
-            haystack += [self.catalog.name, self.catalog.slug]
-        return any(query in text.casefold() for text in haystack)
 
 
 def _pull_rows(request, now, pk=None):
@@ -160,11 +157,14 @@ def _pull_rows(request, now, pk=None):
     for feed in feeds:
         health = Health.from_rank(feed.health_rank)
         feed_class = feed.get_real_instance_class() or DataFeed
+        kind = HARVEST if issubclass(feed_class, HarvestFeed) else PULL
         rows.append(
             FeedRow(
-                kind=HARVEST if issubclass(feed_class, HarvestFeed) else PULL,
+                name=feed.name,
+                icon=KIND_ICONS[kind],
+                kind=kind,
                 feed=feed,
-                health=health,
+                status=health,
                 detail_url=reverse("data_feed_detail", kwargs={"pk": feed.pk}),
                 # Its Settings tab (ADR 0060).
                 edit_url=settings_url(feed),
@@ -207,9 +207,11 @@ def _push_rows(request, now, pk=None):
         interval = feed.expected_interval
         rows.append(
             FeedRow(
+                name=feed.name,
+                icon=KIND_ICONS[PUSH],
                 kind=PUSH,
                 feed=feed,
-                health=push_health(feed, now),
+                status=push_health(feed, now),
                 detail_url=reverse("push_feed_page", args=[feed.pk]),
                 edit_url=settings_url(feed),
                 delete_url=reverse("push_feed_delete", args=[feed.pk]),
@@ -250,127 +252,64 @@ def _by_last_activity(row):
     return (never, stamp, _kind_order(row), row.feed.pk)
 
 
-class FeedIndexView(BaseListingView):
-    """The Feeds listing. Wagtail's listing view, paging a list of :class:`FeedRow`
-    rather than a queryset, so its header search, results swap and pagination
-    are kept."""
+def _health_options():
+    """One chip per health key, in rank order: states of the two kinds that read the
+    same share a key, so they are one chip, labelled by the first."""
+    states = {}
+    for state in sorted(HEALTH_KEYS, key=lambda state: state.rank):
+        states.setdefault(HEALTH_KEYS[state], state)
+    return [ChipOption(key, state.label) for key, state in states.items()]
+
+
+class FeedIndexView(CardListingMixin, BaseListingView):
+    """The Feeds listing: a card listing (``core/views/cards.py``) over every kind of feed."""
 
     paginate_by = 20
     page_title = gettext_lazy("Feeds")
     header_icon = "file-import"
-    is_searchable = True
     index_url_name = "feed_list"
     index_results_url_name = "feed_list_results"
     template_name = "core/feeds/feed_list.html"
     results_template_name = "core/feeds/feed_list_results.html"
+    noun_plural = gettext_lazy("feeds")
+    add_label = gettext_lazy("Add your first feed")
 
-    #: Sort options offered by the selector, keyed by the ?sort= value.
-    SORT_OPTIONS = {
-        "health": (gettext_lazy("Health"), _by_health),
-        "name": (gettext_lazy("Name A–Z"), _by_name),
-        "last_activity": (gettext_lazy("Last activity"), _by_last_activity),
-    }
-    DEFAULT_SORT = "health"
+    # Health counts within the selected kind, so it comes second.
+    chip_groups = [
+        ChipGroup(
+            param="kind",
+            label=gettext_lazy("Kind"),
+            all_label=gettext_lazy("All kinds"),
+            options=[
+                ChipOption(kind, label, icon=KIND_ICONS[kind], classname=f"gfeed-filter--{kind}")
+                for kind, label in KINDS.items()
+            ],
+            key_of=lambda row: row.kind,
+        ),
+        ChipGroup(
+            param="health",
+            label=gettext_lazy("Health"),
+            all_label=gettext_lazy("Any health"),
+            options=_health_options(),
+            key_of=lambda row: row.health_key,
+        ),
+    ]
+    sort_options = [
+        SortOption("health", gettext_lazy("Health"), _by_health),
+        SortOption("name", gettext_lazy("Name A–Z"), _by_name),
+        SortOption("last_activity", gettext_lazy("Last activity"), _by_last_activity),
+    ]
 
-    @cached_property
-    def all_rows(self):
-        """Every feed of the organisation, unfiltered: what the chips count."""
+    def get_rows(self):
         now = timezone.now()
         return _pull_rows(self.request, now) + _push_rows(self.request, now)
 
-    @cached_property
-    def active_kind(self):
-        """The requested kind, or None. An unknown value shows every kind."""
-        kind = self.request.GET.get("kind")
-        return kind if kind in KINDS else None
-
-    @cached_property
-    def active_health(self):
-        """The requested health key, or None. An unknown value is ignored: a stale
-        bookmark shows the board, not an error."""
-        key = self.request.GET.get("health")
-        return key if key in HEALTH_KEYS.values() else None
-
-    @cached_property
-    def active_sort(self):
-        requested = self.request.GET.get("sort")
-        return requested if requested in self.SORT_OPTIONS else self.DEFAULT_SORT
-
-    def _of_kind(self, rows):
-        return [row for row in rows if self.active_kind is None or row.kind == self.active_kind]
-
-    def get_queryset(self):
-        rows = self._of_kind(self.all_rows)
-        if self.active_health is not None:
-            rows = [row for row in rows if row.health_key == self.active_health]
-        if self.is_searching:
-            rows = [row for row in rows if row.matches(self.search_query)]
-        return sorted(rows, key=self.SORT_OPTIONS[self.active_sort][1])
-
-    def _listing_url(self, **changes):
-        """A listing URL keeping search, sort and the other filter, with pagination reset."""
-        params = self.request.GET.copy()
-        params.pop(self.page_kwarg, None)
-        for key, value in changes.items():
-            if value is None:
-                params.pop(key, None)
-            else:
-                params[key] = value
-        encoded = params.urlencode()
-        return f"?{encoded}" if encoded else "?"
-
-    def _kind_chips(self):
-        """Per-kind counts over every feed, whatever its health or the search."""
-        counts = Counter(row.kind for row in self.all_rows)
-        return [
-            {
-                "key": kind,
-                "label": label,
-                "icon": KIND_ICONS[kind],
-                "count": counts[kind],
-                "url": self._listing_url(kind=kind),
-            }
-            for kind, label in KINDS.items()
-            if counts[kind] or kind == self.active_kind
-        ]
-
-    def _health_chips(self):
-        """Per-state counts within the selected kind, whatever the health filter or
-        the search, so a clicked chip never hides the others. States sharing a key
-        are one chip, shown in rank order."""
-        rows = self._of_kind(self.all_rows)
-        counts = Counter(row.health_key for row in rows)
-        states = {}
-        for state in HEALTH_KEYS:
-            states.setdefault(HEALTH_KEYS[state], state)
-        chips = [
-            {"key": key, "state": state, "count": counts[key], "url": self._listing_url(health=key)}
-            for key, state in states.items()
-            if counts[key] or key == self.active_health
-        ]
-        return sorted(chips, key=lambda chip: (chip["state"].rank, chip["key"])), len(rows)
-
-    def get_context_data(self, **kwargs):
-        context = super().get_context_data(**kwargs)
-        context["feed_rows"] = context["object_list"]
+    def decorate_page(self, rows):
         # Only the page's cards read their history.
-        attach_history(context["feed_rows"], timezone.now())
-        context["kind_chips"] = self._kind_chips()
-        context["all_kinds_url"] = self._listing_url(kind=None)
-        context["all_kinds_count"] = len(self.all_rows)
-        context["active_kind"] = self.active_kind
-        health_chips, health_total = self._health_chips()
-        context["health_chips"] = health_chips
-        context["all_health_url"] = self._listing_url(health=None)
-        context["all_health_count"] = health_total
-        context["active_health"] = self.active_health
-        context["active_sort"] = self.active_sort
-        context["sort_options"] = [
-            {"value": value, "label": label} for value, (label, _order) in self.SORT_OPTIONS.items()
-        ]
-        context["add_url"] = reverse("add_data")
-        context["clear_filters_url"] = self._listing_url(kind=None, health=None, q=None)
-        return context
+        attach_history(rows, timezone.now())
+
+    def get_add_url(self):
+        return reverse("add_data")
 
     @cached_property
     def header_buttons(self):
@@ -397,7 +336,7 @@ def _redirect_to_feeds(request, kind, health):
     sort = request.GET.get("sort")
     if sort == "last_run":
         params["sort"] = "last_activity"
-    elif sort in FeedIndexView.SORT_OPTIONS:
+    elif sort in {option.value for option in FeedIndexView.sort_options}:
         params["sort"] = sort
     if health is not None:
         params["health"] = HEALTH_KEYS[health]

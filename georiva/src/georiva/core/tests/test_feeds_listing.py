@@ -95,7 +95,7 @@ class OneListingOfEveryKindTests(FeedsListingBase):
         _push("WRF surface", "wrf", accepted_at=_ago(hours=1))
 
     def test_every_kind_is_listed_with_its_tag(self):
-        rows = {row.name: str(row.kind_label) for row in self.client.get(self.url).context["feed_rows"]}
+        rows = {row.name: str(row.kind_label) for row in self.client.get(self.url).context["rows"]}
         self.assertEqual(rows, {"CHIRPS Daily": "Pull", "Upstream rain": "Harvest", "WRF surface": "Push"})
 
     def test_each_kind_keeps_its_own_main_action(self):
@@ -113,9 +113,9 @@ class OneListingOfEveryKindTests(FeedsListingBase):
 
     def test_kind_chips_count_every_kind_whatever_the_filters(self):
         response = self.client.get(self.url, {"kind": "push", "health": "ok", "q": "wrf"})
-        counts = {chip["key"]: chip["count"] for chip in response.context["kind_chips"]}
+        counts = {chip["key"]: chip["count"] for chip in response.context["chip_groups_by_param"]["kind"]["chips"]}
         self.assertEqual(counts, {"pull": 1, "push": 1, "harvest": 1})
-        self.assertEqual(response.context["all_kinds_count"], 3)
+        self.assertEqual(response.context["chip_groups_by_param"]["kind"]["all_count"], 3)
 
     def test_search_matches_the_catalog_as_well_as_the_name(self):
         self.assertEqual(self.names(q="Wrf"), ["WRF surface"])
@@ -132,7 +132,8 @@ class SharedHealthTests(FeedsListingBase):
         _pull("Pull late", "pull-late", last_run_status="success", last_run_at=_ago(days=5), interval_minutes=360)
         _push("Push late", "push-late", overdue=True)
 
-        chips = {chip["key"]: chip["count"] for chip in self.client.get(self.url).context["health_chips"]}
+        health = self.client.get(self.url).context["chip_groups_by_param"]["health"]
+        chips = {chip["key"]: chip["count"] for chip in health["chips"]}
         self.assertEqual(chips, {"ok": 2, "overdue": 2})
         self.assertEqual(self.names(health="overdue"), ["Pull late", "Push late"])
 
@@ -141,9 +142,9 @@ class SharedHealthTests(FeedsListingBase):
         _push("Push rejecting", "push-rejecting", rejected_at=_ago(hours=1))
 
         response = self.client.get(self.url, {"kind": "push"})
-        chips = {chip["key"]: chip["count"] for chip in response.context["health_chips"]}
+        chips = {chip["key"]: chip["count"] for chip in response.context["chip_groups_by_param"]["health"]["chips"]}
         self.assertEqual(chips, {"rejections": 1})
-        self.assertEqual(response.context["all_health_count"], 1)
+        self.assertEqual(response.context["chip_groups_by_param"]["health"]["all_count"], 1)
 
     def test_the_worst_feed_of_either_kind_comes_first(self):
         _pull("Aaa fine", "aaa", last_run_status="success", last_run_at=_ago(minutes=5))
@@ -190,7 +191,7 @@ class ScopingTests(FeedsListingBase):
 
         response = self.client.get(self.url)
         self.assertEqual([row.name for row in response.context["object_list"]], ["Our push"])
-        self.assertEqual(response.context["all_kinds_count"], 1)
+        self.assertEqual(response.context["chip_groups_by_param"]["kind"]["all_count"], 1)
 
 
 class OldAddressesTests(FeedsListingBase):
@@ -222,18 +223,18 @@ class RowLayoutTests(FeedsListingBase):
     def test_the_health_chip_comes_after_the_name(self):
         _pull("CHIRPS Daily", "chirps", last_run_status="failed", last_run_at=_ago(minutes=5))
         content = self.client.get(self.url).content.decode()
-        self.assertLess(content.index(">CHIRPS Daily<"), content.index("gfeed-chip--critical"))
+        self.assertLess(content.index(">CHIRPS Daily<"), content.index("gr-status--critical"))
 
     def test_every_state_is_filled_with_its_colour(self):
         _pull("CHIRPS Daily", "chirps", last_run_status="success", last_run_at=_ago(minutes=5))
         _push("WRF surface", "wrf")
         response = self.client.get(self.url)
-        self.assertContains(response, "gfeed-chip--positive")
-        self.assertContains(response, "gfeed-chip--grey")
+        self.assertContains(response, "gr-status--positive")
+        self.assertContains(response, "gr-status--grey")
 
     def test_a_healthy_row_shows_no_reason(self):
         _pull("CHIRPS Daily", "chirps", last_run_status="success", last_run_at=_ago(minutes=5))
-        self.assertNotContains(self.client.get(self.url), "gfeed-row__reason")
+        self.assertNotContains(self.client.get(self.url), "gr-cards-card__reason")
 
     def test_the_kind_tag_is_not_coloured_like_a_state(self):
         _push("WRF surface", "wrf")
@@ -246,11 +247,11 @@ class CardLookTests(FeedsListingBase):
 
     def card(self, name, **params):
         soup = BeautifulSoup(self.client.get(self.url, params).content, "html.parser")
-        link = soup.find("a", class_="gfeed-row__link", string=name)
-        return link.find_parent("li", class_="gfeed-row")
+        link = soup.find("a", class_="gr-cards-card__link", string=name)
+        return link.find_parent("li", class_="gr-cards-card")
 
     def data(self, card):
-        return " ".join(card.find(class_="gfeed-row__data").get_text(" ", strip=True).split())
+        return " ".join(card.find(class_="gr-cards-card__facts").get_text(" ", strip=True).split())
 
     def test_each_kind_has_its_own_icon(self):
         _pull("CHIRPS Daily", "chirps")
@@ -264,7 +265,7 @@ class CardLookTests(FeedsListingBase):
             with self.subTest(kind):
                 card = self.card(name)
                 self.assertIn(f"gfeed-row--{kind}", card["class"])
-                self.assertIn(f"#icon-{icon}", str(card.find(class_="gfeed-row__kind")))
+                self.assertIn(f"#icon-{icon}", str(card.find(class_="gr-cards-card__icon")))
 
     def test_the_kind_chips_carry_the_same_icons(self):
         _pull("CHIRPS Daily", "chirps")
@@ -294,8 +295,8 @@ class CardLookTests(FeedsListingBase):
     def test_an_inactive_feed_is_set_aside_not_a_state(self):
         _pull("CHIRPS Daily", "chirps", is_active=False)
         card = self.card("CHIRPS Daily")
-        self.assertIn("gfeed-row--inactive", card["class"])
-        self.assertIsNone(card.find(class_="gfeed-chip"))
+        self.assertIn("gr-cards-card--inactive", card["class"])
+        self.assertIsNone(card.find(class_="gr-status"))
         self.assertEqual(card.find(class_="gr-badge--dashed").get_text(strip=True), "Inactive")
 
     def test_an_inactive_feed_keeps_its_health_filter_and_sorts_last(self):
@@ -322,12 +323,12 @@ class CardLookTests(FeedsListingBase):
             with self.subTest(name):
                 card = self.card(name)
                 self.assertEqual(card.find(class_="gfeed-row__history").get_text(" ", strip=True), words)
-                self.assertNotIn("never run", card.find(class_="gfeed-row__data").get_text())
+                self.assertNotIn("never run", card.find(class_="gr-cards-card__facts").get_text())
 
     def test_a_failure_reason_is_shown_whole(self):
         reason = "HTTPError 503 fetching gfs.t06z.pgrb2.0p25.f012 — upstream unavailable after 3 attempts, giving up"
         _pull("GFS", "gfs", last_run_status="failed", last_run_at=_ago(minutes=5), last_run_message=reason)
-        self.assertEqual(self.card("GFS").find(class_="gfeed-row__reason").get_text(strip=True), reason)
+        self.assertEqual(self.card("GFS").find(class_="gr-cards-card__reason").get_text(strip=True), reason)
 
 
 def _run(feed, status, minutes_ago, files_failed=0):
@@ -341,7 +342,7 @@ class HistoryStripTests(FeedsListingBase):
 
     def card(self, name):
         soup = BeautifulSoup(self.client.get(self.url).content, "html.parser")
-        return soup.find("a", class_="gfeed-row__link", string=name).find_parent("li", class_="gfeed-row")
+        return soup.find("a", class_="gr-cards-card__link", string=name).find_parent("li", class_="gr-cards-card")
 
     def marks(self, name):
         return [

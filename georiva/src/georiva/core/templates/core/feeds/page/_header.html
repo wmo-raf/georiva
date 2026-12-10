@@ -12,7 +12,7 @@
         <span class="gfeed-page__kind" title="{{ feed_kind_label }}">{% icon name=row.kind_icon %}</span>
         <h2 class="gr-panel__title gfeed-page__name" id="gfeed-page-name">{{ row.name }}</h2>
         <span class="gfeed-page__kind-label">{{ feed_kind_label }}</span>
-        {% include "core/feeds/_health_chip.html" with row=row %}
+        {% include "core/status/_chip.html" with status=row.status inactive=row.is_inactive %}
 
         <div class="gr-panel__actions">
             {% if feed_page.run_now %}

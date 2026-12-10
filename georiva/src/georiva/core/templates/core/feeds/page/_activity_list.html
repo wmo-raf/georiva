@@ -6,16 +6,16 @@
     Takes `activity`, from core.views.feed_page.Activity, and `empty_text`.
 {% endcomment %}
 {% if activity.total or activity.active %}
-    <ul class="gfeed-chips gfeed-activity__chips" aria-label="{% trans 'Outcome' %}">
+    <ul class="gr-filter-chips gfeed-activity__chips" aria-label="{% trans 'Outcome' %}">
         <li>
-            <a class="gfeed-filter{% if not activity.active %} gfeed-filter--on{% endif %}" href="{{ activity.all_url }}">
-                {% trans "All" %} <span class="gfeed-filter__n">{{ activity.total }}</span>
+            <a class="gr-filter{% if not activity.active %} gr-filter--on{% endif %}" href="{{ activity.all_url }}">
+                {% trans "All" %} <span class="gr-filter__n">{{ activity.total }}</span>
             </a>
         </li>
         {% for chip in activity.chips %}
             <li>
-                <a class="gfeed-filter{% if activity.active == chip.value %} gfeed-filter--on{% endif %}" href="{{ chip.url }}">
-                    {{ chip.label }} <span class="gfeed-filter__n">{{ chip.count }}</span>
+                <a class="gr-filter{% if activity.active == chip.value %} gr-filter--on{% endif %}" href="{{ chip.url }}">
+                    {{ chip.label }} <span class="gr-filter__n">{{ chip.count }}</span>
                 </a>
             </li>
         {% endfor %}
@@ -37,7 +37,7 @@
             {% for row in activity.rows %}
                 <tr>
                     <td class="gfeed-activity__when"><a href="{{ row.url }}">{{ row.when|date:"Y-m-d H:i" }}</a></td>
-                    <td data-outcome="{{ row.outcome }}"><span class="gfeed-chip gfeed-chip--{{ row.colour }}">{{ row.outcome_label }}</span></td>
+                    <td data-outcome="{{ row.outcome }}"><span class="gr-status gr-status--{{ row.colour }}">{{ row.outcome_label }}</span></td>
                     <td>
                         <span class="gfeed-activity__what">{{ row.summary }}</span>
                         {% for line in row.details %}<div class="gfeed-activity__summary">{{ line }}</div>{% endfor %}

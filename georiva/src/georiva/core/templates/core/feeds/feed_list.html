@@ -2,29 +2,20 @@
 {% load i18n static %}
 
 {% comment %}
-Outer shell of the Feeds listing: page chrome plus the row stylesheet. The rows
-live in feed_list_results.html, which the header search box re-renders on its
-own, so anything here is loaded once.
+Outer shell of the Feeds listing: page chrome plus the card listing's stylesheets and
+script. The cards live in feed_list_results.html, which the header search box re-renders
+on its own, so anything here is loaded once.
 {% endcomment %}
 
 {% block extra_css %}
     {{ block.super }}
     <link rel="stylesheet" href="{% static 'core/css/badges.css' %}">
+    <link rel="stylesheet" href="{% static 'core/css/status.css' %}">
+    <link rel="stylesheet" href="{% static 'core/css/cards.css' %}">
     <link rel="stylesheet" href="{% static 'core/css/feed_rows.css' %}">
 {% endblock %}
 
 {% block extra_js %}
     {{ block.super }}
-    <script>
-        document.addEventListener('DOMContentLoaded', function () {
-            // Delegated on document so it survives the results swap, which
-            // replaces the controls on every search keystroke. The row menus
-            // need no JS: Wagtail's dropdown is Stimulus-backed and re-attaches.
-            document.addEventListener('change', function (event) {
-                if (event.target.matches('[data-gfeed-sort]')) {
-                    event.target.closest('form').submit();
-                }
-            });
-        });
-    </script>
+    <script src="{% static 'core/js/cards.js' %}"></script>
 {% endblock %}

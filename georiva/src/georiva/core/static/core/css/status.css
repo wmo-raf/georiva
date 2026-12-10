@@ -1,0 +1,29 @@
+/* A thing's status (core/status/_chip.html): a small pill filled with its state's colour.
+   Also an outcome in a table or a headline, and a status that is a link of its own.
+   Colours are Wagtail admin --w-color-* tokens. */
+
+.gr-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    padding: 0.05rem 0.4rem;
+    border-radius: 3px;
+    font-size: 0.75rem;
+    line-height: 1.4;
+    color: var(--w-color-white);
+}
+
+.gr-status--critical { background: var(--w-color-critical-200); }
+.gr-status--warning  { background: var(--w-color-warning-100); color: var(--w-color-text-label); }
+.gr-status--positive { background: var(--w-color-positive-100); }
+.gr-status--info     { background: var(--w-color-info-100); }
+.gr-status--grey     { background: var(--w-color-surface-button-inactive); }
+
+.gr-status__icon { width: 0.7rem; height: 0.7rem; }
+
+/* A status that is a link of its own (a feed's Stuck runs, ADR 0062): above a card's stretched link, so it opens. */
+.gr-status--link {
+    position: relative;
+    z-index: 2;
+    text-decoration: none;
+}
