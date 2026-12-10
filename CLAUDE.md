@@ -168,6 +168,8 @@ georiva/src/georiva/          # Main Django application
   u and v (ADR 0048); `app/warm.py` opens each published
   store as a worker starts, in the background (#684; `GEORIVA_STORE_WARM`)
 - `source-plugin-boilerplate/` — Cookiecutter template for new source plugins
+- `tools/map-tester/` — Dev tool: draws a layer's Connect-panel URLs (XYZ, WMTS KVP/REST) in Leaflet, MapLibre and
+  OpenLayers side by side; check it after changing those URLs, the how-to snippets, the WMTS shim or the tile gate
 - `docs/` — Architecture docs, plugin guides, data model guide
 - `deploy/` — Nginx config, plugin installation scripts
 
