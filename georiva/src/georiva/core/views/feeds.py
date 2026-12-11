@@ -13,7 +13,6 @@ the tens of feeds an organisation has, and filtered, searched, sorted and paged 
 a list.
 """
 
-from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime
 
@@ -62,6 +61,10 @@ KIND_ICONS = {PULL: "download", PUSH: "upload", HARVEST: "globe"}
 #: address, so it never changes with the language the labels are shown in.
 HEALTH_KEYS = {
     Health.FAILED: "failed",
+    Health.INGESTION_FAILING: "ingestion-failing",
+    PushHealth.INGESTION_FAILING: "ingestion-failing",
+    Health.STUCK: "stuck",
+    Health.DERIVATION_FAILING: "derivation-failing",
     Health.GAPS: "gaps",
     Health.PARTIAL: "partial",
     Health.STALE: "overdue",
@@ -234,39 +237,28 @@ def _push_rows(request, now, pk=None):
     return rows
 
 
-#: Below Running on the shared scale: Failed, Gaps, Partial, Overdue, Retrying, Rejections.
+#: Below Running on the shared scale, a state needs attention: Failed, Ingestion failing,
+#: Gaps, Stuck, Partial, Derivation failing, Overdue, Retrying, Rejections.
 ATTENTION_RANK = Health.RUNNING.rank
 
+#: The four groups the home page's Feed health panel counts, each a ``?health=`` value
+#: on the listing: a group of several states is a key of its own, matching them all.
+ATTENTION, HEALTHY, RUNNING, NOT_ACTIVE = "attention", "ok", "running", "not-active"
+HEALTH_GROUPS = {
+    ATTENTION: {key for state, key in HEALTH_KEYS.items() if state.rank < ATTENTION_RANK},
+    NOT_ACTIVE: {HEALTH_KEYS[Health.INACTIVE], HEALTH_KEYS[Health.NEW], HEALTH_KEYS[PushHealth.NEW]},
+}
 
-@dataclass(frozen=True)
-class HealthCount:
-    """How many of an organisation's feeds are in one health state, and its key in ``?health=``."""
 
-    key: str
-    label: str
-    count: int
-
-
-def health_counts(request, now):
-    """The organisation's feeds: how many there are, and a :class:`HealthCount` per
-    state needing attention that any is in, worst first.
-
-    The same health the listing shows, read without building its rows: one query
-    for the pull and harvest feeds' ranks, one for the push feeds.
-    """
-    pulled = [
-        Health.from_rank(rank)
-        for rank in scope_rows(request, DataFeed.objects.with_health()).values_list("health_rank", flat=True)
-    ]
-    pushed = [push_health(feed, now) for feed in scope_rows(request, annotate_push_feeds(PushFeed.objects.all(), now))]
-    states = pulled + pushed
-    attention = sorted((state for state in states if state.rank < ATTENTION_RANK), key=lambda state: state.rank)
-    counts = Counter(HEALTH_KEYS[state] for state in attention)
-    # States sharing a key are one chip on the listing, labelled by the first.
-    labels = {}
-    for state in attention:
-        labels.setdefault(HEALTH_KEYS[state], state.label)
-    return len(states), [HealthCount(key, label, counts[key]) for key, label in labels.items()]
+def health_group(state):
+    """Which of the panel's four groups ``state`` is in."""
+    if state.rank < ATTENTION_RANK:
+        return ATTENTION
+    if state is Health.RUNNING:
+        return RUNNING
+    if HEALTH_KEYS[state] == HEALTH_KEYS[Health.OK]:
+        return HEALTHY
+    return NOT_ACTIVE
 
 
 def _kind_order(row):
@@ -328,6 +320,7 @@ class FeedIndexView(CardListingMixin, BaseListingView):
             all_label=gettext_lazy("Any health"),
             options=_health_options(),
             key_of=lambda row: row.health_key,
+            aliases=HEALTH_GROUPS,
         ),
     ]
     sort_options = [

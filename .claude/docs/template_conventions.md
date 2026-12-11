@@ -115,9 +115,9 @@ already has.
 ## Panel vs. card
 
 - **Panel** — a titled region of a page: a bordered, rounded block with a header strip (title, a muted note,
-  right-aligned actions) and a body below it. It groups and labels related content. The reference is the
-  dashboard's "Recent failures" (`gr-failures` in `events/static/georivaevents/history.css`); the item-preview page's
-  "Item details" (`gr-item-panel`) copies its shape. Also `vs-panel`, `vz-section`.
+  right-aligned actions) and a body below it. It groups and labels related content. The reference is core's
+  `gr-panel` (below), e.g. the home page's Feed health panel; the item-preview page's "Item details"
+  (`gr-item-panel`) copies its shape. Also `vs-panel`, `vz-section`.
 - **Card** — a compact, self-contained summary of one thing, usually one of several in a grid or list (a catalog,
   a feed, an item). No header strip. E.g. `gr-catalog-card`, `gfeed-card`, `core/card_view.html`.
 

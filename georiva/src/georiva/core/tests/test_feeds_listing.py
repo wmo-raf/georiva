@@ -460,76 +460,158 @@ class HistoryStripTests(FeedsListingBase):
         self.assertEqual(queries(), few)
 
 
-class HomeSummaryTests(FeedsListingBase):
-    """The Feeds item on the admin home page: a count of feeds, and one linked count per
-    health state needing attention, each opening the listing filtered to it."""
+class FeedHealthPanelTests(FeedsListingBase):
+    """The home page's Feed health panel (ADR 0064): four groups, each a count and a square per
+    feed, then the feeds needing attention, worst first, each with why."""
 
-    def summary(self):
+    def health(self):
         from django.test import RequestFactory
 
-        from georiva.core.views.summary_items import FeedSummaryItem
+        from georiva.core.views.feed_health import feed_health
 
         request = RequestFactory().get("/admin/")
         request.user = self.user
         request.active_org = make_organisation()
-        context = FeedSummaryItem(request).get_context_data({})
-        return context["count"], {state.key: (state.count, link) for state, link in context["attention"]}
+        return feed_health(request)
 
-    def test_a_failing_harvest_is_counted_by_its_runs(self):
+    def groups(self):
+        return {group.key: group for group in self.health().groups}
+
+    def home(self):
+        return BeautifulSoup(self.client.get(reverse("wagtailadmin_home")).content, "html.parser")
+
+    def test_a_failing_harvest_needs_attention(self):
         _harvest("Upstream rain", "upstream", last_run_status="failed", last_run_at=_ago(minutes=5))
 
-        total, attention = self.summary()
-        self.assertEqual(total, 1)
-        self.assertEqual(attention, {"failed": (1, f"{self.url}?health=failed")})
+        self.assertEqual([row.name for row in self.groups()["attention"].rows], ["Upstream rain"])
 
-    def test_states_needing_attention_are_counted_worst_first_and_the_rest_only_in_the_total(self):
+    def test_every_feed_is_in_one_group_and_needing_attention_comes_worst_first(self):
         _pull("Pull fine", "pull-fine", last_run_status="success", last_run_at=_ago(minutes=5))
         _pull("Never ran", "never")
+        _pull("Off", "off", is_active=False)
         _pull("Pull late", "pull-late", last_run_status="success", last_run_at=_ago(days=5), interval_minutes=360)
-        _push("Push late", "push-late", overdue=True)
         _push("Push rejecting", "push-rejecting", rejected_at=_ago(hours=1))
 
-        total, attention = self.summary()
-        self.assertEqual(total, 5)
-        self.assertEqual(list(attention), ["rejections", "overdue"])
-        self.assertEqual(attention["overdue"][0], 2)
+        health = self.health()
+        counts = {group.key: group.count for group in health.groups}
+        self.assertEqual(counts, {"attention": 2, "ok": 1, "running": 0, "not-active": 2})
+        self.assertEqual(health.total, 5)
+        self.assertEqual([row.name for row in health.attention], ["Push rejecting", "Pull late"])
 
-    def test_every_key_it_links_to_is_a_chip_on_the_listing(self):
+    def test_each_group_opens_the_listing_on_the_same_feeds(self):
         _pull("Pull broken", "pull-broken", last_run_status="failed", last_run_at=_ago(minutes=5))
         _push("Push rejecting", "push-rejecting", rejected_at=_ago(hours=1))
+        _pull("Pull fine", "pull-fine", last_run_status="success", last_run_at=_ago(minutes=5))
+        _pull("Never ran", "never")
 
-        _, attention = self.summary()
-        for key, (count, link) in attention.items():
-            response = self.client.get(link)
-            chips = {chip["key"]: chip["count"] for chip in response.context["chip_groups_by_param"]["health"]["chips"]}
-            self.assertEqual(chips[key], count, key)
-            self.assertEqual(len(response.context["object_list"]), count, key)
+        for group in self.health().groups:
+            listed = [row.name for row in self.client.get(group.url).context["object_list"]]
+            self.assertEqual(sorted(listed), sorted(row.name for row in group.rows), group.key)
+
+    def test_each_feed_needing_attention_says_why(self):
+        from georiva.core.storage import BucketType
+        from georiva.ingestion.models import FileIngestion
+
+        _pull(
+            "Pull broken",
+            "pull-broken",
+            last_run_status="failed",
+            last_run_at=_ago(minutes=5),
+            last_run_message="Source answered 503",
+        )
+        _push("WRF surface", "wrf", accepted_at=_ago(hours=2))
+        FileIngestion.objects.create(bucket=BucketType.INCOMING, file_path="f.nc", status=FileIngestion.Status.FAILED)
+
+        reasons = {row.name: row.reason for row in self.health().attention}
+        self.assertEqual(reasons["Pull broken"], "Source answered 503")
+        self.assertTrue(reasons["WRF surface"].startswith("Latest delivery failed to ingest"), reasons)
+        self.assertTrue(reasons["WRF surface"].endswith("f.nc"), reasons)
+
+    def test_a_squares_title_names_the_feed_and_its_state_and_opens_it(self):
+        feed = _pull("Pull broken", "pull-broken", last_run_status="failed", last_run_at=_ago(minutes=5))
+
+        square = self.home().select_one(".gr-feed-health__square")
+        self.assertEqual(square["title"], "Pull broken: Failed")
+        self.assertEqual(square["href"], reverse("data_feed_detail", kwargs={"pk": feed.pk}))
+        self.assertIn("gr-feed-health__square--critical", square["class"])
+
+    def test_squares_past_the_limit_are_counted(self):
+        from georiva.core.views import feed_health
+
+        for n in range(3):
+            _pull(f"Fine {n}", f"fine-{n}", last_run_status="success", last_run_at=_ago(minutes=5))
+        original, feed_health.SQUARE_LIMIT = feed_health.SQUARE_LIMIT, 2
+        try:
+            healthy = self.groups()["ok"]
+        finally:
+            feed_health.SQUARE_LIMIT = original
+        self.assertEqual((len(healthy.rows), healthy.more, healthy.count), (2, 1, 3))
+
+    def test_nothing_needing_attention_is_said_and_its_group_is_grey(self):
+        _pull("Pull fine", "pull-fine", last_run_status="success", last_run_at=_ago(minutes=5))
+
+        self.assertEqual(self.groups()["attention"].colour, "grey")
+        self.assertIn("No feed needs attention.", self.home().select_one(".gr-feed-health").get_text())
+
+    def test_a_collection_no_feed_fills_whose_latest_ingestion_failed_is_named(self):
+        from georiva.core.models import Collection
+        from georiva.ingestion.models import FileIngestion
+
+        catalog = _catalog("uploads")
+        collection = Collection.objects.create(catalog=catalog, name="Legacy rain", slug="legacy")
+        failed = FileIngestion.objects.create(bucket="sources", file_path="a.tif", status=FileIngestion.Status.FAILED)
+        failed.collections.add(collection)
+
+        orphans = self.health().orphans
+        self.assertEqual([orphan.name for orphan in orphans], ["Legacy rain"])
+        self.assertIn("group=collection%3Auploads%2Flegacy", orphans[0].url)
+
+    def test_a_push_feeds_collections_are_its_own(self):
+        from georiva.core.models import Collection
+        from georiva.ingestion.models import FileIngestion
+
+        feed = _push("WRF surface", "wrf")
+        collection = Collection.objects.create(catalog=feed.catalog, name="WRF", slug="wrf")
+        failed = FileIngestion.objects.create(bucket="sources", file_path="a.nc", status=FileIngestion.Status.FAILED)
+        failed.collections.add(collection)
+
+        self.assertEqual(self.health().orphans, [])
 
     def test_another_organisations_feeds_are_not_counted(self):
         neighbour = make_organisation("neighbour-org")
         _pull("Their pull", "their-pull", organisation=neighbour, last_run_status="failed", last_run_at=_ago(hours=1))
-        _push("Their push", "their-push", organisation=neighbour, rejected_at=_ago(hours=1))
         _push("Our push", "our-push", accepted_at=_ago(hours=1))
 
-        self.assertEqual(self.summary(), (1, {}))
+        health = self.health()
+        self.assertEqual(health.total, 1)
+        self.assertEqual(health.attention, [])
 
-    def test_it_is_on_the_home_page(self):
+    def test_it_replaces_recent_failures_on_the_home_page(self):
         _pull("Pull broken", "pull-broken", last_run_status="failed", last_run_at=_ago(minutes=5))
 
-        response = self.client.get(reverse("wagtailadmin_home"))
-        self.assertContains(response, "1 Feed")
-        self.assertContains(response, f'href="{self.url}?health=failed"')
+        home = self.home()
+        panel = home.select_one(".gr-feed-health")
+        self.assertIn("Feed health", panel.select_one(".gr-panel__title").get_text())
+        self.assertIsNotNone(panel.find("a", href=reverse("events_failures")))
+        self.assertIsNone(home.select_one(".gr-failures"))
 
     def test_its_queries_do_not_grow_with_the_feeds(self):
+        from georiva.core.storage import BucketType
+        from georiva.ingestion.models import FileIngestion
+
         def queries():
             with CaptureQueriesContext(connection) as captured:
-                self.summary()
+                self.health()
             return len(captured)
 
+        # One of each kind and of each reason that reads more, then more of them.
+        FileIngestion.objects.create(bucket=BucketType.INCOMING, file_path="f.nc", status=FileIngestion.Status.FAILED)
         _pull("Pull 0", "pull-0", last_run_status="failed", last_run_at=_ago(minutes=5))
-        _push("Push 0", "push-0", rejected_at=_ago(hours=1))
+        _harvest("Harvest 0", "harvest-0", last_run_status="failed", last_run_at=_ago(minutes=5))
+        _push("Push 0", "push-0", accepted_at=_ago(hours=1))
         few = queries()
         for n in range(1, 4):
+            _pull(f"Pull {n}", f"pull-{n}", last_run_status="failed", last_run_at=_ago(minutes=5))
             _harvest(f"Harvest {n}", f"harvest-{n}", last_run_status="failed", last_run_at=_ago(minutes=5))
             _push(f"Push {n}", f"push-{n}", accepted_at=_ago(hours=1))
         self.assertEqual(queries(), few)

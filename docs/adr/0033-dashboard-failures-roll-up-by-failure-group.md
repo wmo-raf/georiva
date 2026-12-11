@@ -2,7 +2,8 @@
 
 ## Status
 
-accepted
+superseded by [ADR 0064](0064-the-home-page-says-how-feeds-are-doing-now.md): the home page shows feed health now,
+not failure groups. The failure group key (§2) stays, for the Failures page's filter.
 
 ## Context
 

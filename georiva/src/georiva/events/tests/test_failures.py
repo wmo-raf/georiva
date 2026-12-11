@@ -1,15 +1,14 @@
-"""The failures panel on the admin homepage and the Failures page behind it (ADR 0030, ADR 0033)."""
+"""The Failures page: the organisation's failed and refused events of the last days, reached from the
+home page's Feed health panel (ADR 0030, ADR 0064)."""
 
-import datetime
 import uuid
 
 from django.contrib.auth.models import Group, Permission
 from django.db import connection
 from django.test import TestCase, override_settings
-from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
-from django.utils import timezone
 
+from georiva.events.failures import failures_url
 from georiva.events.models import EventIndex
 from georiva.events.testing import event_context
 from georiva.ingestion.models import FileIngestion
@@ -62,14 +61,6 @@ class FailuresTestCase(TestCase):
     def _request(self):
         return self.client.get(reverse("wagtailadmin_home")).wsgi_request
 
-    def _panel(self, **kwargs):
-        from georiva.events.failures import failure_groups
-
-        return failure_groups(self._request(), **kwargs)
-
-    def _group(self, label):
-        return next(g for g in self._panel().groups if g.label == label)
-
 
 class FailureGroupKeyTests(FailuresTestCase):
     """``record()`` writes each event's failure group key onto its index row."""
@@ -95,107 +86,13 @@ class FailureGroupKeyTests(FailuresTestCase):
         self.assertEqual(completed.failure_group_key, "collection:chirps/rainfall")
 
 
-class FailuresPanelTests(FailuresTestCase):
-    def test_it_lists_one_line_per_group_for_this_organisation_newest_first(self):
-        groups = self._panel().groups
-
-        self.assertEqual(sorted(g.label for g in groups), ["CHIRPS", "chirps/rainfall", "promotion"])
-        self.assertEqual(groups, sorted(groups, key=lambda g: g.latest.occurred_at, reverse=True))
-
-    def test_repeated_failures_of_one_subject_collapse_into_a_count(self):
-        for name in ("a", "b", "c"):
-            _fail_a_file(self.kenya, f"kenya/chirps/rainfall/{name}.tif")
-
-        group = self._group("chirps/rainfall")
-        self.assertEqual((group.failed, group.refused), (4, 0))
-        self.assertTrue(group.latest.summary.startswith("Failed kenya/chirps/rainfall/c.tif"))
-
-    def test_refusals_are_counted_apart_from_failures(self):
-        _fail_a_file(self.kenya, "kenya/chirps/rainfall/old.tif", outcome="refused", error="No timestamps found")
-
-        group = self._group("chirps/rainfall")
-        self.assertEqual((group.failed, group.refused), (1, 1))
-
-    def test_different_collections_are_different_groups(self):
-        _fail_a_file(self.kenya, "kenya/chirps/tmax/bad.tif")
-
-        labels = [g.label for g in self._panel().groups]
-        self.assertIn("chirps/rainfall", labels)
-        self.assertIn("chirps/tmax", labels)
-
-    def test_each_group_links_to_its_subject_its_list_and_its_latest_timeline(self):
-        feed = self._group("CHIRPS")
-
-        self.assertEqual(feed.url, reverse("data_feed_detail", args=[self.feed.pk]))
-        self.assertEqual(
-            feed.list_url,
-            reverse("events_failures") + f"?type=georivasources.fetchrunfinished&group=feed%3A{self.feed.pk}",
-        )
-        self.assertIn("/events/timeline/", feed.latest.timeline_url)
-
-    def test_other_organisations_and_unattributed_events_never_appear(self):
-        page = self.client.get(reverse("wagtailadmin_home"))
-
-        self.assertContains(page, "bad.tif")
-        self.assertNotContains(page, "theirs.tif")
-        self.assertNotContains(page, "atlantis")
-
-    def test_another_organisations_failures_never_join_this_ones_group(self):
-        self.assertEqual(self._group("chirps/rainfall").failed, 1)
-
-    def test_nothing_older_than_the_window_is_counted(self):
-        # The append-only trigger forbids backdating an UPDATE, so insert an old row directly.
-        EventIndex.objects.create(
-            event_id=uuid.uuid4(),
-            event_type="georivaingestion.fileingestionfinished",
-            correlation_id=uuid.uuid4(),
-            occurred_at=timezone.now() - datetime.timedelta(days=30),
-            organisation=self.kenya,
-            outcome_class="failed",
-            failure_group_key="collection:chirps/rainfall",
-        )
-        self.assertEqual(self._group("chirps/rainfall").failed, 1)
-
-    def test_the_number_of_lines_is_capped_and_the_rest_is_counted(self):
-        for i in range(12):
-            _fail_a_file(self.kenya, f"kenya/chirps/c{i}/bad.tif")
-
-        panel = self._panel()
-        self.assertEqual(len(panel.groups), 10)
-        self.assertEqual(panel.more, 5)
-        self.assertContains(self.client.get(reverse("wagtailadmin_home")), "and 5 more")
-
-    def test_it_renders_an_empty_state(self):
-        self.assertEqual(self._panel(days=0).groups, [])
-        with override_settings(GEORIVA_FAILURES_PANEL_DAYS=0):
-            page = self.client.get(reverse("wagtailadmin_home"))
-        self.assertContains(page, "No failures in the last 0 days")
-
-    def test_it_links_to_the_failures_page(self):
-        self.assertContains(self.client.get(reverse("wagtailadmin_home")), reverse("events_failures"))
-
-    def test_the_cost_does_not_grow_with_the_number_of_failures(self):
-        for i in range(20):
-            _fail_a_file(self.kenya, f"kenya/chirps/rainfall/{i}.tif")
-        request = self._request()
-
-        from georiva.events.failures import failure_groups
-
-        with CaptureQueriesContext(connection) as queries:
-            failure_groups(request)
-
-        # groups, newest per group, introspection, one per type that appears (three),
-        # and the collection link's lookup
-        self.assertLessEqual(len(queries), 7)
-
-    def test_it_adds_no_menu_entry_and_leaves_the_health_panel_alone(self):
+class FailuresPageTests(FailuresTestCase):
+    def test_it_adds_no_menu_entry(self):
         from wagtail.admin.menu import admin_menu
 
         urls = [item.url for item in admin_menu.registered_menu_items if getattr(item, "url", None)]
         self.assertFalse([url for url in urls if "/events/failures" in url], urls)
 
-
-class FailuresPageTests(FailuresTestCase):
     def test_it_lists_every_failure_of_this_organisation(self):
         page = self.client.get(reverse("events_failures"))
 
@@ -212,7 +109,7 @@ class FailuresPageTests(FailuresTestCase):
         _fail_a_file(self.kenya, "kenya/chirps/rainfall/more.tif")
         _fail_a_file(self.kenya, "kenya/chirps/tmax/elsewhere.tif")
 
-        page = self.client.get(self._group("chirps/rainfall").list_url)
+        page = self.client.get(failures_url("georivaingestion.fileingestionfinished", "collection:chirps/rainfall"))
 
         self.assertEqual(len(page.context["rows"]), 2)
         self.assertContains(page, "more.tif")
@@ -268,4 +165,5 @@ class BackfillTests(FailuresTestCase):
 
         self.assertEqual(EventIndex.objects.get(pk=failed).failure_group_key, f"feed:{self.feed.pk}")
         self.assertEqual(EventIndex.objects.get(pk=completed).failure_group_key, "")
-        self.assertEqual(self._group("CHIRPS").failed, 2)
+        page = self.client.get(failures_url("georivasources.fetchrunfinished", f"feed:{self.feed.pk}"))
+        self.assertEqual(len(page.context["rows"]), 2)

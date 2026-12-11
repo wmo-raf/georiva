@@ -17,7 +17,7 @@ def register_event_urls():
     from .views import failures, timeline, unattributed_events
 
     # No menu entry for the Timeline: it is reached by link, from a History row.
-    # Nor for Failures: it is reached from the dashboard's failures panel (ADR 0033).
+    # Nor for Failures: it is reached from the home page's Feed health panel (ADR 0064).
     return [
         path("events/failures/", failures, name="events_failures"),
         path("events/unattributed/", unattributed_events, name="events_unattributed"),
@@ -36,11 +36,3 @@ def register_unattributed_events_menu_item():
     return UnattributedEventsMenuItem(
         "Unattributed events", reverse("events_unattributed"), icon_name="warning", order=30
     )
-
-
-@hooks.register("construct_homepage_panels")
-def add_failures_panel(request, panels):
-    """Failed and refused transitions, org-wide — the one deliberate exception to ADR 0019."""
-    from .panels import FailuresPanel
-
-    panels.append(FailuresPanel())

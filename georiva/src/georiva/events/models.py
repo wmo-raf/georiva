@@ -110,7 +110,7 @@ class DomainEvent(AppendOnlyModel):
 
     @property
     def outcome_class(self) -> str:
-        """``ok`` / ``failed`` / ``refused`` — what the failures panel filters on."""
+        """``ok`` / ``failed`` / ``refused`` — what the Failures page filters on."""
         return OutcomeClass.OK
 
     def summary(self) -> str:
@@ -159,7 +159,7 @@ class DomainEvent(AppendOnlyModel):
 class EventIndex(AppendOnlyModel):
     """One row per Domain event, written by ``record()`` in the event's transaction.
 
-    The Timeline and failures panel read this one table and fetch details per
+    The Timeline and Failures page read this one table and fetch details per
     type, so there is no cross-table UNION whose shape would depend on which
     plugins are installed.
     """

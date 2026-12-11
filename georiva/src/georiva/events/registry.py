@@ -1,7 +1,7 @@
 """The event-type registry, populated at app-ready (ADR 0030).
 
 Every concrete subclass of :class:`~georiva.events.models.DomainEvent` in an
-installed app is an event type. The Timeline and failures panel read the index
+installed app is an event type. The Timeline and Failures page read the index
 table and then fetch details *per type* from this registry, so a deployment
 without a given plugin never queries that plugin's tables — and a type whose
 table is absent is skipped rather than fatal.

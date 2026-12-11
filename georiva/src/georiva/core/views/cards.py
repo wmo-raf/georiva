@@ -75,6 +75,11 @@ class ChipGroup:
     all_label: str
     options: list
     key_of: Callable
+    #: Keys that are no chip of their own but match several: ``{alias: {key, …}}``.
+    aliases: dict = field(default_factory=dict)
+
+    def matches(self, key, selected):
+        return key in self.aliases[selected] if selected in self.aliases else key == selected
 
 
 @dataclass(frozen=True)
@@ -121,7 +126,8 @@ class CardListingMixin:
         active = {}
         for group in self.chip_groups:
             value = self.request.GET.get(group.param)
-            active[group.param] = value if value in {option.key for option in group.options} else None
+            known = {option.key for option in group.options} | set(group.aliases)
+            active[group.param] = value if value in known else None
         return active
 
     @cached_property
@@ -138,7 +144,7 @@ class CardListingMixin:
         for group in groups:
             key = self.chip_filters[group.param]
             if key is not None:
-                rows = [row for row in rows if group.key_of(row) == key]
+                rows = [row for row in rows if group.matches(group.key_of(row), key)]
         return rows
 
     def get_queryset(self):
