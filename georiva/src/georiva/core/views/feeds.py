@@ -135,6 +135,11 @@ class FeedRow(CardRow):
         return index_url(self.catalog) if self.catalog is not None else None
 
     @property
+    def stuck_chip(self):
+        """Its Stuck runs, for the card's own chip: None when its health already says Stuck."""
+        return None if self.health is Health.STUCK else self.stuck
+
+    @property
     def health_key(self):
         return HEALTH_KEYS[self.health]
 

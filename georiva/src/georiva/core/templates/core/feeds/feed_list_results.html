@@ -9,7 +9,7 @@
 
 {% block card_status %}
     {{ block.super }}
-    {% include "core/feeds/_stuck_chip.html" with stuck=row.stuck %}
+    {% include "core/feeds/_stuck_chip.html" with stuck=row.stuck_chip %}
     {% if row.last_activity_at %}
         <span>
             {% if row.kind == "push" %}

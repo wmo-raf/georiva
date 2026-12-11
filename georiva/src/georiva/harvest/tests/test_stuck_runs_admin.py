@@ -1,7 +1,7 @@
 """An admin sees why a store run does not close (ADR 0062).
 
-A harvest records each open run's Shortfall; the Feeds card and the feed's page
-flag a feed's Stuck runs and open the newest, whose page names each short
+A harvest records each open run's Shortfall; the Feeds card says Stuck once, as its
+health, and the feed's page flags its Stuck runs and opens the newest, whose page names each short
 Variable, the steps it lacks, and where the store declares its array otherwise.
 """
 
@@ -47,11 +47,15 @@ class StuckRunsAdminTests(StoreRunsMixin, TestCase):
     def stuck_chip(self, response):
         return BeautifulSoup(response.content, "html.parser").select_one("a.gr-status--warning")
 
-    def test_the_feeds_card_flags_the_stuck_run_and_opens_it(self):
-        chip = self.stuck_chip(self.client.get(reverse("feed_list")))
+    def stuck_chip_link(self, soup):
+        return soup.select_one("a.gr-status--warning")
 
-        self.assertIn("1 run stuck", chip.get_text())
-        self.assertEqual(chip["href"], self.run_url())
+    def test_the_feeds_card_says_stuck_once(self):
+        # Its health already says Stuck; its page opens the run.
+        card = BeautifulSoup(self.client.get(reverse("feed_list")).content, "html.parser")
+
+        self.assertIn("Stuck", card.select_one(".gr-status--warning").get_text())
+        self.assertIsNone(self.stuck_chip_link(card))
 
     def test_the_feeds_page_flags_it_too(self):
         chip = self.stuck_chip(self.client.get(reverse("data_feed_detail", kwargs={"pk": self.feed.pk})))
