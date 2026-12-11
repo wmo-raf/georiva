@@ -66,20 +66,31 @@
             opacity: 0.55;
         }
 
-        .ci-app-link {
+        /* Each App link is a button, its hidden tag (if any) under it (#959). */
+        .ci-app-links {
             display: flex;
-            align-items: center;
-            gap: 0.3rem;
-            width: fit-content;
+            flex-direction: column;
+            align-items: flex-start;
+            gap: 0.4rem;
         }
 
-        .ci-app-link + .ci-app-link {
-            margin-top: 0.3rem;
+        .ci-app-link-row {
+            display: flex;
+            flex-direction: column;
+            align-items: flex-start;
+            gap: 0.2rem;
+        }
+
+        .ci-app-link-row > * {
+            flex-shrink: 0;
+            white-space: nowrap;
+            margin: 0;
         }
 
         .ci-app-link__icon {
             width: 0.75rem;
             height: 0.75rem;
+            margin-inline-start: 0.35rem;
         }
 
         /* ── Items ────────────────────────────────────────────────────── */
@@ -416,18 +427,23 @@
                         </td>
                         {% if any_app_links %}
                             <td>
-                                {# Where an App shows this Variable (ADR 0063, #959): each opens it in a new tab. #}
-                                {% for link in var.app_links %}
-                                    <a href="{{ link.url }}" target="_blank" rel="noopener"
-                                       class="ci-app-link"
-                                       {% if link.hidden %}data-controller="w-tooltip" data-w-tooltip-content-value="{% trans 'This site hides the app: visitors are not offered this link.' %}"{% endif %}>
-                                        {{ link.title }}
-                                        {% if link.hidden %}<span class="ci-muted">({% trans "Hidden on the site" %})</span>{% endif %}
-                                        {% icon name="link-external" classname="ci-app-link__icon" %}
-                                    </a>
-                                {% empty %}
+                                {# Where an App shows this Variable (ADR 0063, #959): one button each, opening it in a new tab. #}
+                                {% if var.app_links %}
+                                    <div class="ci-app-links">
+                                        {% for link in var.app_links %}
+                                            <div class="ci-app-link-row">
+                                                <a href="{{ link.url }}" target="_blank" rel="noopener"
+                                                   class="button button-small button-secondary ci-app-link">{{ link.title }}{% icon name="link-external" classname="ci-app-link__icon" %}</a>
+                                                {% if link.hidden %}
+                                                    <span class="w-status" data-controller="w-tooltip"
+                                                          data-w-tooltip-content-value="{% trans 'This site hides the app: visitors are not offered this link.' %}">{% trans "Hidden on the site" %}</span>
+                                                {% endif %}
+                                            </div>
+                                        {% endfor %}
+                                    </div>
+                                {% else %}
                                     <span class="ci-muted">—</span>
-                                {% endfor %}
+                                {% endif %}
                             </td>
                         {% endif %}
                         <td>

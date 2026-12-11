@@ -255,7 +255,10 @@ class AppLinksTests(TestCase):
         (link,) = table.find("tbody").find_all("a", class_="ci-app-link")
         self.assertEqual(link["href"], f"/app/app0/?quantity={self.variable.slug}")
         self.assertEqual(link["target"], "_blank")
-        self.assertIn("App 0 · Rain", link.get_text(" ", strip=True))
+        self.assertEqual(link.get_text(" ", strip=True), "App 0 · Rain")
+        # A button, and no hidden tag for an app the site lists.
+        self.assertIn("button", link["class"])
+        self.assertIsNone(link.find_parent(class_="ci-app-link-row").find(class_="w-status"))
 
     def test_an_app_the_site_hides_is_shown_and_marked(self):
         site = Site.objects.get(hostname=self.client.defaults["HTTP_HOST"].split(":")[0])
@@ -264,7 +267,11 @@ class AppLinksTests(TestCase):
         with self.serving(lambda v: [AppLink("Rain")]):
             (link,) = self.table().find_all("a", class_="ci-app-link")
 
-        self.assertIn("Hidden on the site", link.get_text(" ", strip=True))
+        # The button says where it goes; a tag under it says the site hides the app.
+        self.assertEqual(link.get_text(" ", strip=True), "App 0 · Rain")
+        tag = link.find_parent(class_="ci-app-link-row").find(class_="w-status")
+        self.assertEqual(tag.get_text(strip=True), "Hidden on the site")
+        self.assertIn("visitors are not offered", tag["data-w-tooltip-content-value"])
 
     def test_no_app_showing_any_variable_is_no_column(self):
         with self.serving(lambda v: []):
