@@ -20,12 +20,12 @@ from django.utils.translation import gettext_lazy
 
 from georiva.harvest.models import HarvestFeed
 from georiva.ingestion.models import PushFeed
-from georiva.ingestion.push_health import PushHealth
 from georiva.sources.health import Health
 
+from .feed_health import attach_reasons
 from .feed_history import _about, _ago, _stage_label, attach_history
 from .feed_settings import settings_url
-from .feeds import HARVEST, KIND_ICONS, PULL, PUSH, _pull_rows, _push_rows
+from .feeds import ATTENTION_RANK, HARVEST, KIND_ICONS, PULL, PUSH, _pull_rows, _push_rows
 
 #: The tab every page opens on: its Activity.
 RUNS, DELIVERIES = "runs", "deliveries"
@@ -204,26 +204,26 @@ def _push_tabs(feed):
     ]
 
 
-def _pull_reason(row, real_feed):
+def _pull_reason(row, real_feed, now):
     """A stopped harvest first: nothing else will change until it is re-checked."""
     refusal = getattr(real_feed, "upstream_refusal", "")
     if refusal:
         return _("Harvests stopped: %(reason)s Re-check the upstream once that is resolved.") % {"reason": refusal}, (
             "critical"
         )
-    if row.extras.get("failure_reason"):
-        return row.extras["failure_reason"], "critical" if row.health is Health.FAILED else "note"
-    return "", "critical"
+    return _health_reason(row, now)
 
 
 def _push_reason(row, now):
-    feed = row.feed
-    if row.health is PushHealth.REJECTIONS:
-        count = row.extras.get("recent_rejections") or 0
-        return _("%(n)d rejected in the last 7 days.") % {"n": count}, "critical"
-    if row.health is PushHealth.OVERDUE:
-        return feed.overdue_text(now) or "", "note"
-    return "", "critical"
+    return _health_reason(row, now)
+
+
+def _health_reason(row, now):
+    """Why its health is what it is, as the home page's Feed health panel says it (ADR 0064)."""
+    if row.health.rank >= ATTENTION_RANK:
+        return "", "critical"
+    attach_reasons([row], now)
+    return row.reason, "critical" if row.health.color == "critical" else "note"
 
 
 def _pull_facts(real_feed):
@@ -344,7 +344,7 @@ def feed_page(request, feed, active):
     else:
         real_feed = feed.get_real_instance()
         tabs = _pull_tabs(feed, real_feed)
-        reason, tone = _pull_reason(row, real_feed)
+        reason, tone = _pull_reason(row, real_feed, now)
         page = FeedPage(
             row=row,
             tabs=tabs,

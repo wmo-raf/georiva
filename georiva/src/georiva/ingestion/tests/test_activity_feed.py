@@ -78,23 +78,14 @@ class ActivityFeedCancelWiringTests(TestCase):
         self.assertContains(response, "CSRF_TOKEN")
 
 
-class DashboardPanelViewAllTests(TestCase):
+class ActivityPageIsReachableTests(TestCase):
+    """The page has no menu item: the Feeds listing's header is its way in."""
+
     def setUp(self):
         self.user = User.objects.create_superuser("admin_dp", "dp@test.com", "pw")
         dial_org(self.client)
         self.client.force_login(self.user)
 
-    def test_dashboard_panel_has_view_all_link(self):
-        # The "View all →" link must be in the panel template itself,
-        # not just in the sidebar menu.
-        from django.template.loader import render_to_string
-        from django.test import RequestFactory
-
-        from georiva.ingestion.panels import IngestionActivityPanel
-
-        request = RequestFactory().get("/admin/")
-        request.user = self.user
-        panel = IngestionActivityPanel()
-        ctx = panel.get_context_data({"request": request})
-        html = render_to_string(panel.template_name, ctx)
-        self.assertIn("/admin/ingestion/activity/", html)
+    def test_the_feeds_listing_links_to_it(self):
+        response = self.client.get("/admin/feeds/")
+        self.assertContains(response, f'href="{ACTIVITY_URL}"')

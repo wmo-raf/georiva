@@ -58,7 +58,6 @@ INSTALLED_APPS = [
     "django_countries",
     "django_celery_beat",
     "django_celery_results",
-    "django_vue_utilities",
     "wagtailiconchooser",
     "wagtailfontawesomesvg",
     "wagtail_color_panel",
@@ -695,12 +694,6 @@ LOGGING = {
         "level": GEORIVA_LOG_LEVEL,
     },
 }
-
-VUE_FRONTEND_USE_TYPESCRIPT = False
-VUE_FRONTEND_USE_DEV_SERVER = DEBUG
-VUE_FRONTEND_DEV_SERVER_URL = env.str("VUE_FRONTEND_DEV_SERVER_URL", default="http://localhost:5173")
-VUE_FRONTEND_DEV_SERVER_PATH = "/static/vue/src"
-VUE_FRONTEND_STATIC_PATH = "vue"
 
 # Temp directory for intermediate files processing.
 GEORIVA_TEMP_DIR = env("GEORIVA_TEMP_DIR", default="/var/tmp/georiva")

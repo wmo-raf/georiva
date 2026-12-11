@@ -66,6 +66,8 @@ georiva/src/georiva/          # Main Django application
 │   │                         #   (templates/core/status/_chip.html, status.css); feeds.py is the Feeds listing, built
 │   │                         #   on it, and feed_history.py reads each card's strip of recent runs or deliveries, in a
 │   │                         #   fixed number of queries;
+│   │                         #   feed_health.py is the home page's Feed health panel (ADR 0064), read from the
+│   │                         #   listing's own rows: five groups of feeds, then those needing attention, with why;
 │   │                         #   feed_page.py is a feed's page, one shell whatever its kind (ADR 0060): the card's
 │   │                         #   header as a panel (static/core/css/panel.css, the Collection page's too) with a rhythm band
 │   │                         #   (last runs or deliveries, the last one, what happens next), then a strip of tabs, each

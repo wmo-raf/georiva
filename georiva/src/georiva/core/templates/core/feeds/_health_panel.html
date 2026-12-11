@@ -1,0 +1,72 @@
+{% load i18n wagtailadmin_tags %}
+{% comment %}
+    The home page's Feed health panel (ADR 0064): a panel (core/css/panel.css) of five groups,
+    each a count and a square per feed, then the feeds needing attention, worst first, with why.
+    Takes `health`, a core.views.feed_health.FeedHealth. Styled by core/css/feed_health.css.
+{% endcomment %}
+<section class="gr-panel gr-feed-health" aria-labelledby="gr-feed-health-title">
+    <div class="gr-panel__head">
+        <h2 class="gr-panel__title" id="gr-feed-health-title">{% trans "Feed health" %}</h2>
+        <span class="gr-panel__note">{% blocktrans trimmed count n=health.total %}{{ n }} feed{% plural %}{{ n }} feeds{% endblocktrans %}</span>
+        <div class="gr-panel__actions">
+            <a href="{{ listing_url }}">{% trans "All feeds" %} →</a>
+            <a href="{{ failures_url }}">{% trans "Failure history" %} →</a>
+        </div>
+    </div>
+
+    <div class="gr-panel__body">
+        <ul class="gr-feed-health__groups">
+            {% for group in health.groups %}
+                <li class="gr-feed-health__group gr-feed-health__group--{{ group.colour }} gr-feed-health__group--{{ group.key }}">
+                    <a class="gr-feed-health__count" href="{{ group.url }}">
+                        <span class="gr-feed-health__n">{{ group.count }}</span>
+                        <span class="gr-feed-health__label">{{ group.label }}</span>
+                    </a>
+                    {% if group.rows %}
+                        <ul class="gr-feed-health__squares" aria-label="{{ group.label }}">
+                            {% for row in group.rows %}
+                                <li><a class="gr-feed-health__square gr-feed-health__square--{{ row.health.color }}"
+                                       href="{{ row.detail_url }}" title="{{ row.name }}: {{ row.health.label }}"
+                                       aria-label="{{ row.name }}: {{ row.health.label }}"></a></li>
+                            {% endfor %}
+                            {% if group.more %}
+                                <li><a class="gr-feed-health__more" href="{{ group.url }}">+{{ group.more }}</a></li>
+                            {% endif %}
+                        </ul>
+                    {% endif %}
+                </li>
+            {% endfor %}
+        </ul>
+    </div>
+
+    {% if health.attention %}
+        <div class="gr-panel__band gr-feed-health__attention">
+            <h3 class="gr-feed-health__heading">{% trans "Needs attention, worst first" %}</h3>
+            <ul class="gr-feed-health__rows">
+                {% for row in health.attention %}
+                    <li class="gr-feed-health__row gr-feed-health__row--{{ row.kind }}">
+                        <span class="gr-feed-health__kind" title="{{ row.kind_label }}">{% icon name=row.kind_icon %}</span>
+                        <a class="gr-feed-health__name" href="{{ row.detail_url }}">{{ row.name }}</a>
+                        <span class="gr-feed-health__kind-label">{{ row.kind_label }}</span>
+                        {% include "core/status/_chip.html" with status=row.status inactive=row.is_inactive %}
+                        {% if row.reason %}<span class="gr-feed-health__reason">{{ row.reason }}</span>{% endif %}
+                    </li>
+                {% endfor %}
+            </ul>
+            {% if health.more_attention %}
+                <a class="gr-feed-health__more-rows" href="{{ health.attention_url }}">{% blocktrans count n=health.more_attention %}and {{ n }} more{% plural %}and {{ n }} more{% endblocktrans %} →</a>
+            {% endif %}
+        </div>
+    {% elif health.total %}
+        <p class="gr-panel__band gr-feed-health__clear">{% icon name="check" %}{% trans "No feed needs attention." %}</p>
+    {% else %}
+        <p class="gr-panel__band gr-feed-health__clear gr-feed-health__clear--none">{% trans "No feeds yet." %} <a href="{% url 'add_data' %}">{% trans "Add your first feed" %}</a></p>
+    {% endif %}
+
+    {% if health.orphans %}
+        <p class="gr-panel__band gr-feed-health__orphans">
+            {% blocktrans trimmed count n=health.orphans|length %}Ingestion failing in {{ n }} collection without a feed:{% plural %}Ingestion failing in {{ n }} collections without a feed:{% endblocktrans %}
+            {% for orphan in health.orphans %}<a href="{{ orphan.url }}">{{ orphan.name }}</a>{% if not forloop.last %}, {% endif %}{% endfor %}
+        </p>
+    {% endif %}
+</section>

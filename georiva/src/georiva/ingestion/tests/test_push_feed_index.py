@@ -116,7 +116,7 @@ class PushFeedIndexTests(TestCase):
         ok = _feed("ok", name="Fine feed", organisation=self.org)
         _delivery(ok, "accepted", self.now)
         _feed("new", name="Empty feed", organisation=self.org)
-        response = self.client.get(f"{LIST_URL}?health=no-deliveries")
+        response = self.client.get(f"{LIST_URL}?health=new")
         self.assertContains(response, "Empty feed")
         self.assertNotContains(response, "Fine feed")
         self.assertContains(response, "No deliveries")

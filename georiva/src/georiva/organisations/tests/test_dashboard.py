@@ -136,11 +136,10 @@ class DashboardScopingTests(TestCase):
         rebuilt the list would drop the panels other GeoRiva modules registered,
         and their absence fails it too.
         """
-        from georiva.events.panels import FailuresPanel
-        from georiva.ingestion.wagtail_hooks import IngestionActivityPanel
+        from georiva.core.views.feed_health import FeedHealthPanel
 
-        # The failures panel scopes itself through the dispatcher (events/failures.py).
-        allowed = set(dashboard.SCOPED_DASHBOARD_PANELS.values()) | {IngestionActivityPanel, FailuresPanel}
+        # The Feed health panel scopes itself through the dispatcher (core/views/feeds.py).
+        allowed = set(dashboard.SCOPED_DASHBOARD_PANELS.values()) | {FeedHealthPanel}
         panels = self.dashboard().context["panels"]
         self.assertEqual({type(panel) for panel in panels}, allowed)
 

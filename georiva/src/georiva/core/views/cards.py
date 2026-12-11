@@ -75,6 +75,12 @@ class ChipGroup:
     all_label: str
     options: list
     key_of: Callable
+    #: Keys matching several others, ``{alias: {key, …}}``: one with an option is a chip
+    #: counting them all, one without is a filter only.
+    aliases: dict = field(default_factory=dict)
+
+    def matches(self, key, selected):
+        return key in self.aliases[selected] if selected in self.aliases else key == selected
 
 
 @dataclass(frozen=True)
@@ -121,7 +127,8 @@ class CardListingMixin:
         active = {}
         for group in self.chip_groups:
             value = self.request.GET.get(group.param)
-            active[group.param] = value if value in {option.key for option in group.options} else None
+            known = {option.key for option in group.options} | set(group.aliases)
+            active[group.param] = value if value in known else None
         return active
 
     @cached_property
@@ -138,7 +145,7 @@ class CardListingMixin:
         for group in groups:
             key = self.chip_filters[group.param]
             if key is not None:
-                rows = [row for row in rows if group.key_of(row) == key]
+                rows = [row for row in rows if group.matches(group.key_of(row), key)]
         return rows
 
     def get_queryset(self):
@@ -163,6 +170,8 @@ class CardListingMixin:
     def _chip_group_context(self, index, group):
         rows = self._narrowed(self.all_rows, self.chip_groups[:index])
         counts = Counter(group.key_of(row) for row in rows)
+        for alias, keys in group.aliases.items():
+            counts[alias] = sum(counts[key] for key in keys)
         active = self.chip_filters[group.param]
         return {
             "param": group.param,

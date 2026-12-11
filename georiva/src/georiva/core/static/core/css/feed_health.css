@@ -1,0 +1,140 @@
+/* The home page's Feed health panel (core/feeds/_health_panel.html, ADR 0064): five groups
+   on a muted tint of their colour, the alert band's recipe (core/css/panel.css), each a count
+   and a square per feed; then the feeds needing attention. Colours are --w-color-* tokens. */
+
+.gr-feed-health {
+    --gfh-critical: var(--w-color-critical-200);
+    --gfh-warning: var(--w-color-warning-100);
+    --gfh-positive: var(--w-color-positive-100);
+    --gfh-info: var(--w-color-info-100);
+    --gfh-grey: var(--w-color-surface-button-inactive);
+}
+
+.gr-feed-health__groups {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+    gap: 0.75rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.gr-feed-health__group {
+    --gfh-colour: var(--gfh-grey);
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    min-width: 0;
+    padding: 0.9rem 1rem;
+    border-radius: 6px;
+    background: color-mix(in srgb, var(--gfh-colour) 10%, transparent);
+}
+.gr-feed-health__group--critical { --gfh-colour: var(--gfh-critical); }
+.gr-feed-health__group--positive { --gfh-colour: var(--gfh-positive); }
+.gr-feed-health__group--info     { --gfh-colour: var(--gfh-info); }
+
+.gr-feed-health__count {
+    display: flex;
+    align-items: baseline;
+    gap: 0.5rem;
+    color: var(--w-color-text-label);
+    text-decoration: none;
+}
+.gr-feed-health__count:hover .gr-feed-health__label { text-decoration: underline; }
+
+.gr-feed-health__n {
+    font-size: 1.75rem;
+    font-weight: 700;
+    line-height: 1.1;
+}
+.gr-feed-health__group--critical .gr-feed-health__n { color: var(--gfh-critical); }
+.gr-feed-health__group--positive .gr-feed-health__n { color: var(--gfh-positive); }
+.gr-feed-health__group--info .gr-feed-health__n     { color: var(--gfh-info); }
+
+.gr-feed-health__label {
+    font-size: 0.875rem;
+    color: var(--w-color-text-meta);
+}
+
+.gr-feed-health__squares {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 3px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.gr-feed-health__square {
+    display: block;
+    width: 1rem;
+    height: 1rem;
+    border-radius: 3px;
+    background: var(--gfh-grey);
+}
+.gr-feed-health__square:hover,
+.gr-feed-health__square:focus-visible { outline: 2px solid var(--w-color-text-label); outline-offset: 1px; }
+.gr-feed-health__square--critical { background: var(--gfh-critical); }
+.gr-feed-health__square--warning  { background: var(--gfh-warning); }
+.gr-feed-health__square--positive { background: var(--gfh-positive); }
+.gr-feed-health__square--info     { background: var(--gfh-info); }
+
+.gr-feed-health__more { margin-left: 0.25rem; font-size: 0.8rem; }
+
+.gr-feed-health__attention { padding: 0.5rem 1.5rem 0.75rem; }
+
+.gr-feed-health__heading {
+    margin: 0.5rem 0;
+    font-size: 0.85rem;
+    font-weight: 600;
+    color: var(--w-color-text-meta);
+}
+
+.gr-feed-health__rows { margin: 0; padding: 0; list-style: none; }
+
+.gr-feed-health__row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.35rem 0.75rem;
+    padding: 0.7rem 0;
+    border-top: 1px solid var(--w-color-border-furniture);
+}
+
+.gr-feed-health__kind { display: inline-flex; }
+.gr-feed-health__kind svg { width: 1.1rem; height: 1.1rem; }
+.gr-feed-health__row--pull .gr-feed-health__kind    { color: var(--w-color-text-link-default); }
+.gr-feed-health__row--push .gr-feed-health__kind    { color: color-mix(in srgb, var(--w-color-primary) 55%, var(--w-color-text-label)); }
+.gr-feed-health__row--harvest .gr-feed-health__kind { color: var(--w-color-text-meta); }
+
+.gr-feed-health__name { font-weight: 600; }
+.gr-feed-health__kind-label { font-size: 0.875rem; color: var(--w-color-text-meta); }
+.gr-feed-health__reason { flex: 1 1 18rem; min-width: 0; font-size: 0.875rem; }
+.gr-feed-health__more-rows { display: inline-block; padding-top: 0.5rem; font-size: 0.875rem; }
+
+.gr-feed-health__clear {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    margin: 0;
+    padding: 0.8rem 1.5rem;
+    font-weight: 600;
+    color: var(--w-color-positive-100);
+}
+.gr-feed-health__clear svg { width: 1rem; height: 1rem; }
+.gr-feed-health__clear--none { font-weight: 400; color: var(--w-color-text-meta); }
+
+.gr-feed-health__orphans {
+    margin: 0;
+    padding: 0.7rem 1.5rem;
+    font-size: 0.85rem;
+    color: var(--w-color-text-meta);
+}
+
+/* A switched-off feed's square is dashed and empty, as its card's chip is (core/status/_chip.html). */
+.gr-feed-health__group--inactive .gr-feed-health__square {
+    background: transparent;
+    border: 1.5px dashed var(--w-color-text-meta);
+    box-sizing: border-box;
+}

@@ -37,7 +37,6 @@ updates:
 
   - package-ecosystem: npm
     directories:
-      - /georiva/src/georiva/ingestion/ingestion-dashboard
       - /georiva/src/georiva/config/datetime-selector
     schedule:
       interval: weekly

@@ -178,9 +178,9 @@ def timeline(request, correlation_id):
 def failures(request):
     """Every failed and refused event in the window, newest first (ADR 0033).
 
-    Behind the dashboard's failures panel, under the same ADR 0030 exception and
-    reached only from it: no menu entry. ``?type=&group=`` narrows it to one
-    failure group, the panel line that linked here.
+    Behind the home page's Feed health panel (its "Failure history" link, ADR 0064), under
+    the ADR 0030 exception, and reached only from it: no menu entry. ``?type=&group=``
+    narrows it to one failure group, as the panel's footnote links to a collection's.
     """
     from urllib.parse import urlencode
 

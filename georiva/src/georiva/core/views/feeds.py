@@ -61,19 +61,27 @@ KIND_ICONS = {PULL: "download", PUSH: "upload", HARVEST: "globe"}
 #: address, so it never changes with the language the labels are shown in.
 HEALTH_KEYS = {
     Health.FAILED: "failed",
+    Health.INGESTION_FAILING: "ingestion-failing",
+    PushHealth.INGESTION_FAILING: "ingestion-failing",
+    Health.STUCK: "stuck",
+    Health.DERIVATION_FAILING: "derivation-failing",
     Health.GAPS: "gaps",
     Health.PARTIAL: "partial",
     Health.STALE: "overdue",
     Health.RETRYING: "retrying",
     Health.RUNNING: "running",
     Health.OK: "ok",
-    Health.NEW: "never-run",
+    Health.NEW: "new",
     Health.INACTIVE: "inactive",
     PushHealth.REJECTIONS: "rejections",
     PushHealth.OVERDUE: "overdue",
     PushHealth.OK: "ok",
-    PushHealth.NEW: "no-deliveries",
+    PushHealth.NEW: "new",
 }
+
+#: A chip's label where the states sharing its key read differently on their cards: a pull
+#: feed that has never run and a push feed with no deliveries yet are both New.
+CHIP_LABELS = {"new": gettext_lazy("New")}
 
 
 @dataclass(kw_only=True)
@@ -233,6 +241,23 @@ def _push_rows(request, now, pk=None):
     return rows
 
 
+#: Below Running on the shared scale, a state needs attention: Failed, Ingestion failing,
+#: Gaps, Stuck, Partial, Derivation failing, Overdue, Retrying, Rejections.
+ATTENTION_RANK = Health.RUNNING.rank
+
+#: The five groups the home page's Feed health panel counts, each a ``?health=`` value on
+#: the listing. Needs attention is several states, so it is a key of its own, matching them all.
+ATTENTION, HEALTHY, RUNNING, NEW, INACTIVE = "attention", "ok", "running", "new", "inactive"
+HEALTH_GROUPS = {ATTENTION: {key for state, key in HEALTH_KEYS.items() if state.rank < ATTENTION_RANK}}
+
+
+def health_group(state):
+    """Which of the panel's five groups ``state`` is in."""
+    if state.rank < ATTENTION_RANK:
+        return ATTENTION
+    return HEALTH_KEYS[state]
+
+
 def _kind_order(row):
     return list(KINDS).index(row.kind)
 
@@ -253,12 +278,15 @@ def _by_last_activity(row):
 
 
 def _health_options():
-    """One chip per health key, in rank order: states of the two kinds that read the
-    same share a key, so they are one chip, labelled by the first."""
+    """One chip per health key, in rank order: states of the two kinds that mean the same
+    share a key, so they are one chip, labelled by the first unless it has its own label."""
     states = {}
     for state in sorted(HEALTH_KEYS, key=lambda state: state.rank):
         states.setdefault(HEALTH_KEYS[state], state)
-    return [ChipOption(key, state.label) for key, state in states.items()]
+    # First, the home page's Needs attention group (ADR 0064): a chip of its own, so a
+    # listing opened from it says what it is filtered to.
+    attention = ChipOption(ATTENTION, gettext_lazy("Needs attention"))
+    return [attention] + [ChipOption(key, CHIP_LABELS.get(key, state.label)) for key, state in states.items()]
 
 
 class FeedIndexView(CardListingMixin, BaseListingView):
@@ -292,6 +320,7 @@ class FeedIndexView(CardListingMixin, BaseListingView):
             all_label=gettext_lazy("Any health"),
             options=_health_options(),
             key_of=lambda row: row.health_key,
+            aliases=HEALTH_GROUPS,
         ),
     ]
     sort_options = [
@@ -313,7 +342,16 @@ class FeedIndexView(CardListingMixin, BaseListingView):
 
     @cached_property
     def header_buttons(self):
-        return [HeaderButton(label=_("Add feed"), url=reverse("add_data"), icon_name="plus")]
+        return [
+            HeaderButton(label=_("Add feed"), url=reverse("add_data"), icon_name="plus"),
+            # Its only way in: the page has no menu item.
+            HeaderButton(
+                label=_("Ingestion activity"),
+                url=reverse("ingestion_activity_feed"),
+                icon_name="history",
+                classname="button-secondary",
+            ),
+        ]
 
     def get_breadcrumbs_items(self):
         return [

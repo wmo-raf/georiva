@@ -347,6 +347,14 @@ def hide_some_menus(request, menu_items):
     menu_items[:] = [item for item in menu_items if item.name not in hidden_menus]
 
 
+@hooks.register("construct_homepage_panels")
+def add_feed_health_panel(request, panels):
+    """How the organisation's feeds are doing now (ADR 0064)."""
+    from .views.feed_health import FeedHealthPanel
+
+    panels.append(FeedHealthPanel())
+
+
 @hooks.register("construct_homepage_summary_items")
 def construct_homepage_summary_items(request, summary_items):
     hidden_summary_items = ["PagesSummaryItem", "DocumentsSummaryItem", "ImagesSummaryItem"]

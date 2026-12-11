@@ -101,7 +101,6 @@ class AdminColoursAreThemeAwareTests(SimpleTestCase):
 
         self.assertIn("events/templates/georivaevents/timeline.html", names)
         self.assertIn("core/static/core/css/feed_rows.css", names)
-        self.assertIn("ingestion/ingestion-dashboard/src/IngestionDashboard.vue", names)
         self.assertNotIn("pages/datasets/static/css/georiva-map.css", names)  # public
         self.assertNotIn("config/static/css/georiva.css", names)  # public
         self.assertFalse(any(name.startswith("static/") for name in names))  # collectstatic

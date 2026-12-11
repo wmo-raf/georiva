@@ -270,3 +270,95 @@ class PolymorphicHealthTests(TestCase):
 
         names = list(DataFeed.objects.with_health().order_by("health_rank", "name").values_list("name", flat=True))
         self.assertEqual(names, ["Sub Failed", "Base Healthy"])
+
+
+class WhatTheFeedBringsInTests(TestCase):
+    """Ingestion failing, Stuck and Derivation failing (ADR 0064): the run completed, but what it
+    brought did not make it in. Each says what is wrong now, so the next success clears it."""
+
+    def setUp(self):
+        from georiva.core.models import Collection
+        from georiva.sources.models import DataFeedCollectionLink
+
+        self.feed = _make_feed("Chirps", last_run_status="success", last_run_at=_ago(minutes=5))
+        self.collection = Collection.objects.create(catalog=self.feed.catalog, name="Rain", slug="rain")
+        DataFeedCollectionLink.objects.create(data_feed=self.feed, collection=self.collection)
+
+    def health(self):
+        return Health.from_rank(DataFeed.objects.with_health().get(pk=self.feed.pk).health_rank)
+
+    def ingest(self, name, status, minutes_ago):
+        from georiva.ingestion.models import FileIngestion
+
+        ingestion = FileIngestion.objects.create(bucket="sources", file_path=name, status=status)
+        ingestion.collections.add(self.collection)
+        FileIngestion.objects.filter(pk=ingestion.pk).update(created_at=_ago(minutes=minutes_ago))
+
+    def attempt(self, product, status, minutes_ago, unit):
+        from georiva.processing.models import DerivationRun
+
+        DerivationRun.objects.create(
+            recipe_type="promotion",
+            recipe_version="1",
+            unit_hash=unit * 64,
+            origin=f"derived_product:{product.pk}",
+            status=status,
+            completed_at=_ago(minutes=minutes_ago),
+        )
+
+    def test_the_latest_file_failing_to_ingest_is_ingestion_failing(self):
+        self.ingest("a.tif", "completed", 30)
+        self.ingest("b.tif", "failed", 10)
+        self.assertIs(self.health(), Health.INGESTION_FAILING)
+
+    def test_a_later_file_ingested_clears_it(self):
+        self.ingest("a.tif", "failed", 30)
+        self.ingest("b.tif", "completed", 10)
+        self.assertIs(self.health(), Health.OK)
+
+    def test_another_feeds_collection_failing_is_not_this_ones(self):
+        from georiva.core.models import Collection
+        from georiva.sources.models import DataFeedCollectionLink
+
+        other = _make_feed("Other", last_run_status="success", last_run_at=_ago(minutes=5))
+        mine, self.collection = self.collection, Collection.objects.create(catalog=other.catalog, name="T", slug="t")
+        DataFeedCollectionLink.objects.create(data_feed=other, collection=self.collection)
+        self.ingest("b.tif", "failed", 10)
+        self.collection = mine
+        self.assertIs(self.health(), Health.OK)
+
+    def test_a_failed_run_outranks_a_failing_ingestion(self):
+        DataFeed.objects.filter(pk=self.feed.pk).update(last_run_status="failed")
+        self.ingest("b.tif", "failed", 10)
+        self.assertIs(self.health(), Health.FAILED)
+
+    def test_a_stuck_model_run_is_stuck(self):
+        from georiva.ingestion.models import RunIngestion
+
+        RunIngestion.objects.create(
+            collection=self.collection, reference_time=_ago(hours=12), shortfall={"cloud": {"missing": [0]}}
+        )
+        RunIngestion.objects.create(collection=self.collection, reference_time=_ago(hours=6))
+        self.assertIs(self.health(), Health.STUCK)
+
+    def test_the_newest_open_run_is_not_stuck(self):
+        from georiva.ingestion.models import RunIngestion
+
+        RunIngestion.objects.create(collection=self.collection, reference_time=_ago(hours=6), shortfall={"x": {}})
+        self.assertIs(self.health(), Health.OK)
+
+    def test_a_products_latest_attempt_failing_is_derivation_failing(self):
+        from georiva.sources.models import DerivedProduct
+
+        product = DerivedProduct.objects.create(data_feed=self.feed, definition_key="anomaly", recipe_type="promotion")
+        self.attempt(product, "completed", 30, "a")
+        self.attempt(product, "failed", 10, "b")
+        self.assertIs(self.health(), Health.DERIVATION_FAILING)
+
+    def test_a_later_attempt_succeeding_clears_it(self):
+        from georiva.sources.models import DerivedProduct
+
+        product = DerivedProduct.objects.create(data_feed=self.feed, definition_key="anomaly", recipe_type="promotion")
+        self.attempt(product, "failed", 30, "a")
+        self.attempt(product, "completed", 10, "b")
+        self.assertIs(self.health(), Health.OK)
