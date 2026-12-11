@@ -202,6 +202,20 @@ class VariableAppLinksTests(TestCase):
 
         self.assertEqual(self.links(forecast), {})
 
+    def test_an_operator_is_offered_a_hidden_app_too_marked_as_hidden(self):
+        # The admin's Collection page (#959): what every app shows, and which the site hides.
+        self.entry("forecast_plugin", hidden=True, title="Forecasts")
+        forecast = self.answering(self.FORECAST, v1=[AppLink("Rain")])
+        drought = self.answering(self.DROUGHT, v1=[AppLink("SPI")])
+
+        with self.serving(forecast, drought):
+            answer = variable_app_links(self.request(), [RAIN, WIND], include_hidden=True)
+
+        self.assertEqual(
+            [(link.title, link.hidden) for link in answer[RAIN.pk]],
+            [("Forecasts · Rain", True), ("Drought Monitor · SPI", False)],
+        )
+
     def test_apps_are_offered_under_the_sites_titles_in_the_sites_order(self):
         self.entry("drought_plugin", sort_order=0, title="Dryness")
         forecast = self.answering(self.FORECAST, v1=[AppLink("Rain")])

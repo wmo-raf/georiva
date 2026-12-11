@@ -193,6 +193,14 @@ def collection_items_list(request, collection_pk):
         variable.swatch_label = swatch_label(variable, style)
         variable.styling_url = variable_settings.tab_url(variable, "styling", next_url=request.get_full_path())
 
+    # Where each Variable is shown in an App (ADR 0063, #959): every app, asked as this operator, the ones the
+    # site hides included and marked, so a binding can be checked before visitors are offered it.
+    from georiva.pages.home.portal_apps import variable_app_links
+
+    app_links = variable_app_links(request, all_variables, include_hidden=True)
+    for variable in all_variables:
+        variable.app_links = app_links.get(variable.pk, [])
+
     # Each fact with a tab leads to it: only for someone the tab would let in, only a tab this Collection has.
     settings_links = collection_settings.tab_links(collection, request.user)
 
@@ -208,6 +216,7 @@ def collection_items_list(request, collection_pk):
         "data_access_url": manage_url(collection) if org_role(request) is not None else None,
         "variable_list": variable_list,
         "all_variables": all_variables,
+        "any_app_links": bool(app_links),
         "active_var_slug": active_var_slug,
         "active_variable": active_variable,
         # Two items of different runs share a valid time; the data, not the forecast flag, says it has runs (#685).
