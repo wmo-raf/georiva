@@ -286,7 +286,10 @@ def _health_options():
     states = {}
     for state in sorted(HEALTH_KEYS, key=lambda state: state.rank):
         states.setdefault(HEALTH_KEYS[state], state)
-    return [ChipOption(key, state.label) for key, state in states.items()]
+    # First, the home page's Needs attention group (ADR 0064): a chip of its own, so a
+    # listing opened from it says what it is filtered to.
+    attention = ChipOption(ATTENTION, gettext_lazy("Needs attention"))
+    return [attention] + [ChipOption(key, state.label) for key, state in states.items()]
 
 
 class FeedIndexView(CardListingMixin, BaseListingView):

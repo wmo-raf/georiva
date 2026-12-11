@@ -134,7 +134,7 @@ class SharedHealthTests(FeedsListingBase):
 
         health = self.client.get(self.url).context["chip_groups_by_param"]["health"]
         chips = {chip["key"]: chip["count"] for chip in health["chips"]}
-        self.assertEqual(chips, {"ok": 2, "overdue": 2})
+        self.assertEqual(chips, {"attention": 2, "ok": 2, "overdue": 2})
         self.assertEqual(self.names(health="overdue"), ["Pull late", "Push late"])
 
     def test_health_chips_count_within_the_selected_kind(self):
@@ -143,7 +143,7 @@ class SharedHealthTests(FeedsListingBase):
 
         response = self.client.get(self.url, {"kind": "push"})
         chips = {chip["key"]: chip["count"] for chip in response.context["chip_groups_by_param"]["health"]["chips"]}
-        self.assertEqual(chips, {"rejections": 1})
+        self.assertEqual(chips, {"attention": 1, "rejections": 1})
         self.assertEqual(response.context["chip_groups_by_param"]["health"]["all_count"], 1)
 
     def test_the_worst_feed_of_either_kind_comes_first(self):
@@ -526,6 +526,17 @@ class FeedHealthPanelTests(FeedsListingBase):
         self.assertEqual(reasons["Pull broken"], "Source answered 503")
         self.assertTrue(reasons["WRF surface"].startswith("Latest delivery failed to ingest"), reasons)
         self.assertTrue(reasons["WRF surface"].endswith("f.nc"), reasons)
+
+    def test_the_listing_it_opens_shows_its_filter_as_a_chip(self):
+        _pull("Pull broken", "pull-broken", last_run_status="failed", last_run_at=_ago(minutes=5))
+        _push("Push rejecting", "push-rejecting", rejected_at=_ago(hours=1))
+        _pull("Pull fine", "pull-fine", last_run_status="success", last_run_at=_ago(minutes=5))
+
+        chips = self.client.get(self.url, {"health": "attention"}).context["chip_groups_by_param"]["health"]["chips"]
+        first = chips[0]
+        self.assertEqual(
+            (first["key"], str(first["label"]), first["count"], first["on"]), ("attention", "Needs attention", 2, True)
+        )
 
     def test_a_squares_title_names_the_feed_and_its_state_and_opens_it(self):
         feed = _pull("Pull broken", "pull-broken", last_run_status="failed", last_run_at=_ago(minutes=5))
