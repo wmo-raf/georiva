@@ -1,4 +1,4 @@
-/* The home page's Feed health panel (core/feeds/_health_panel.html, ADR 0064): four groups
+/* The home page's Feed health panel (core/feeds/_health_panel.html, ADR 0064): five groups
    on a muted tint of their colour, the alert band's recipe (core/css/panel.css), each a count
    and a square per feed; then the feeds needing attention. Colours are --w-color-* tokens. */
 
@@ -130,4 +130,11 @@
     padding: 0.7rem 1.5rem;
     font-size: 0.85rem;
     color: var(--w-color-text-meta);
+}
+
+/* A switched-off feed's square is dashed and empty, as its card's chip is (core/status/_chip.html). */
+.gr-feed-health__group--inactive .gr-feed-health__square {
+    background: transparent;
+    border: 1.5px dashed var(--w-color-text-meta);
+    box-sizing: border-box;
 }

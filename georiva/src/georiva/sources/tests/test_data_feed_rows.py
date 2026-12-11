@@ -154,7 +154,7 @@ class HealthFilterTests(RowRenderBase):
     def test_chips_cover_every_state_present(self):
         response = self.client.get(self.url)
         counts = {c["key"]: c["count"] for c in response.context["chip_groups_by_param"]["health"]["chips"]}
-        self.assertEqual(counts, {"failed": 2, "ok": 1, "inactive": 1})
+        self.assertEqual(counts, {"attention": 2, "failed": 2, "ok": 1, "inactive": 1})
 
     def test_chip_links_reset_pagination_and_keep_the_search(self):
         """Filtering must reset pagination -- Wagtail paginates on 'p'."""

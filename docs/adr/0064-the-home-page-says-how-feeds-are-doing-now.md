@@ -23,14 +23,15 @@ ingest, a model run stays open for good, or a derived product's attempts fail, a
 ## Decision
 
 1. **One Feed health panel replaces Recent failures and the Feeds summary item** (`core/views/feed_health.py`). A
-   `gr-panel`: four groups (Needs attention, Healthy, Running, Not active), each a count and one square per feed,
-   on a muted tint of its colour; then the feeds needing attention, worst first, each with one line saying why;
+   `gr-panel`: five groups (Needs attention, Healthy, Running, New, Inactive), each a count and one square per
+   feed, on a muted tint of its colour; a switched-off feed's square is dashed, as its chip is; then the feeds needing attention, worst first, each with one line saying why;
    then a footnote naming the collections no feed fills whose latest ingestion failed. A state needs attention when
    it ranks below Running.
 
 2. **It reads the listing's own rows and health**, so the panel, the listing and a feed's page cannot disagree.
-   Each group opens the listing filtered to it: a group of several states is a `?health=` key of its own
-   (`attention`, `not-active`). A feed page's reason band says what the panel's row says.
+   Each group opens the listing filtered to it. Needs attention, several states, is a `?health=` key and a chip of
+   its own; a pull feed's Never run and a push feed's No deliveries share one key and one chip, New, while their
+   cards keep their own words. A feed page's reason band says what the panel's row says.
 
 3. **Feed health gains three states**, each clearing on the next success, as Failed does:
    - **Ingestion failing** (rank 12, after Failed): the latest file into one of the feed's collections failed; for a

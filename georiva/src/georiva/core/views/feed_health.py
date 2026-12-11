@@ -2,7 +2,7 @@
 doing now, at a glance, and which need attention and why.
 
 It reads the health the Feeds listing shows, from the listing's own rows, so the two
-never disagree: four groups, each a count and a square per feed, then the feeds
+never disagree: five groups, each a count and a square per feed, then the feeds
 needing attention, worst first, each with its reason. A state clears with the next
 success: the panel says what is wrong now, and the Failures page what went wrong.
 
@@ -32,7 +32,8 @@ from .feed_history import _stuck
 from .feeds import (
     ATTENTION,
     HEALTHY,
-    NOT_ACTIVE,
+    INACTIVE,
+    NEW,
     RUNNING,
     _pull_rows,
     _push_rows,
@@ -49,11 +50,12 @@ GROUPS = {
     ATTENTION: gettext_lazy("Needs attention"),
     HEALTHY: gettext_lazy("Healthy"),
     RUNNING: gettext_lazy("Running"),
-    NOT_ACTIVE: gettext_lazy("Not active"),
+    NEW: gettext_lazy("New"),
+    INACTIVE: gettext_lazy("Inactive"),
 }
 
 #: Each group's colour, a status colour (core/css/status.css); Needs attention is grey at 0.
-_GROUP_COLOURS = {ATTENTION: "critical", HEALTHY: "positive", RUNNING: "info", NOT_ACTIVE: "grey"}
+_GROUP_COLOURS = {ATTENTION: "critical", HEALTHY: "positive", RUNNING: "info", NEW: "grey", INACTIVE: "grey"}
 
 
 @dataclass
@@ -99,7 +101,7 @@ def feed_health(request, now=None) -> FeedHealth:
     for row in rows:
         grouped[health_group(row.health)].append(row)
     grouped[ATTENTION].sort(key=lambda row: (row.health.rank, row.name.casefold()))
-    for key in (HEALTHY, RUNNING, NOT_ACTIVE):
+    for key in (HEALTHY, RUNNING, NEW, INACTIVE):
         grouped[key].sort(key=lambda row: row.name.casefold())
 
     groups = []

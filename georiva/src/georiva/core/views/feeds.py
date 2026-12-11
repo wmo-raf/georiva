@@ -71,13 +71,17 @@ HEALTH_KEYS = {
     Health.RETRYING: "retrying",
     Health.RUNNING: "running",
     Health.OK: "ok",
-    Health.NEW: "never-run",
+    Health.NEW: "new",
     Health.INACTIVE: "inactive",
     PushHealth.REJECTIONS: "rejections",
     PushHealth.OVERDUE: "overdue",
     PushHealth.OK: "ok",
-    PushHealth.NEW: "no-deliveries",
+    PushHealth.NEW: "new",
 }
+
+#: A chip's label where the states sharing its key read differently on their cards: a pull
+#: feed that has never run and a push feed with no deliveries yet are both New.
+CHIP_LABELS = {"new": gettext_lazy("New")}
 
 
 @dataclass(kw_only=True)
@@ -241,24 +245,17 @@ def _push_rows(request, now, pk=None):
 #: Gaps, Stuck, Partial, Derivation failing, Overdue, Retrying, Rejections.
 ATTENTION_RANK = Health.RUNNING.rank
 
-#: The four groups the home page's Feed health panel counts, each a ``?health=`` value
-#: on the listing: a group of several states is a key of its own, matching them all.
-ATTENTION, HEALTHY, RUNNING, NOT_ACTIVE = "attention", "ok", "running", "not-active"
-HEALTH_GROUPS = {
-    ATTENTION: {key for state, key in HEALTH_KEYS.items() if state.rank < ATTENTION_RANK},
-    NOT_ACTIVE: {HEALTH_KEYS[Health.INACTIVE], HEALTH_KEYS[Health.NEW], HEALTH_KEYS[PushHealth.NEW]},
-}
+#: The five groups the home page's Feed health panel counts, each a ``?health=`` value on
+#: the listing. Needs attention is several states, so it is a key of its own, matching them all.
+ATTENTION, HEALTHY, RUNNING, NEW, INACTIVE = "attention", "ok", "running", "new", "inactive"
+HEALTH_GROUPS = {ATTENTION: {key for state, key in HEALTH_KEYS.items() if state.rank < ATTENTION_RANK}}
 
 
 def health_group(state):
-    """Which of the panel's four groups ``state`` is in."""
+    """Which of the panel's five groups ``state`` is in."""
     if state.rank < ATTENTION_RANK:
         return ATTENTION
-    if state is Health.RUNNING:
-        return RUNNING
-    if HEALTH_KEYS[state] == HEALTH_KEYS[Health.OK]:
-        return HEALTHY
-    return NOT_ACTIVE
+    return HEALTH_KEYS[state]
 
 
 def _kind_order(row):
@@ -281,15 +278,15 @@ def _by_last_activity(row):
 
 
 def _health_options():
-    """One chip per health key, in rank order: states of the two kinds that read the
-    same share a key, so they are one chip, labelled by the first."""
+    """One chip per health key, in rank order: states of the two kinds that mean the same
+    share a key, so they are one chip, labelled by the first unless it has its own label."""
     states = {}
     for state in sorted(HEALTH_KEYS, key=lambda state: state.rank):
         states.setdefault(HEALTH_KEYS[state], state)
     # First, the home page's Needs attention group (ADR 0064): a chip of its own, so a
     # listing opened from it says what it is filtered to.
     attention = ChipOption(ATTENTION, gettext_lazy("Needs attention"))
-    return [attention] + [ChipOption(key, state.label) for key, state in states.items()]
+    return [attention] + [ChipOption(key, CHIP_LABELS.get(key, state.label)) for key, state in states.items()]
 
 
 class FeedIndexView(CardListingMixin, BaseListingView):
