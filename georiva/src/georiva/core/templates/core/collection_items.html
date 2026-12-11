@@ -66,6 +66,33 @@
             opacity: 0.55;
         }
 
+        /* Each App link is a button, its hidden tag (if any) under it (#959). */
+        .ci-app-links {
+            display: flex;
+            flex-direction: column;
+            align-items: flex-start;
+            gap: 0.4rem;
+        }
+
+        .ci-app-link-row {
+            display: flex;
+            flex-direction: column;
+            align-items: flex-start;
+            gap: 0.2rem;
+        }
+
+        .ci-app-link-row > * {
+            flex-shrink: 0;
+            white-space: nowrap;
+            margin: 0;
+        }
+
+        .ci-app-link__icon {
+            width: 0.75rem;
+            height: 0.75rem;
+            margin-inline-start: 0.35rem;
+        }
+
         /* ── Items ────────────────────────────────────────────────────── */
         .ci-items-tabs {
             padding: 0 1.5rem;
@@ -349,6 +376,7 @@
                     <th>{% trans "Range" %}</th>
                     <th>{% trans "Statistic" %}</th>
                     <th>{% trans "Style" %}</th>
+                    {% if any_app_links %}<th>{% trans "Shown in" %}</th>{% endif %}
                     <th></th>
                 </tr>
                 </thead>
@@ -397,6 +425,27 @@
                                data-controller="w-tooltip" data-w-tooltip-content-value="{{ var.swatch_label }}"
                                aria-label="{{ var.name }}: {{ var.swatch_label }}">{% if not var.swatch %}{% icon name="plus" %}{% endif %}</a>
                         </td>
+                        {% if any_app_links %}
+                            <td>
+                                {# Where an App shows this Variable (ADR 0063, #959): one button each, opening it in a new tab. #}
+                                {% if var.app_links %}
+                                    <div class="ci-app-links">
+                                        {% for link in var.app_links %}
+                                            <div class="ci-app-link-row">
+                                                <a href="{{ link.url }}" target="_blank" rel="noopener"
+                                                   class="button button-small button-secondary ci-app-link">{{ link.title }}{% icon name="link-external" classname="ci-app-link__icon" %}</a>
+                                                {% if link.hidden %}
+                                                    <span class="w-status" data-controller="w-tooltip"
+                                                          data-w-tooltip-content-value="{% trans 'This site hides the app: visitors are not offered this link.' %}">{% trans "Hidden on the site" %}</span>
+                                                {% endif %}
+                                            </div>
+                                        {% endfor %}
+                                    </div>
+                                {% else %}
+                                    <span class="ci-muted">—</span>
+                                {% endif %}
+                            </td>
+                        {% endif %}
                         <td>
                             <div class="ci-row-actions">
                                 {% if var.settings_url %}

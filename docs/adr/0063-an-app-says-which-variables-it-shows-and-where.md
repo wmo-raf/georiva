@@ -4,6 +4,7 @@
 
 accepted. Amends [ADR 0039](0039-plugins-contribute-page-routes-under-a-reserved-prefix.md): a `WebApp` may declare
 `links_for`. Uses the portal's Apps list (`pages/home/portal_apps.py`).
+Amended by #959: the admin's Collection page shows App links too, hidden apps marked.
 
 ## Context
 
@@ -72,6 +73,14 @@ one on the map shown; a variable no app shows has a line saying so, so the row, 
 the visitor switches. No app showing any of them is no row. An item card on the dataset page carries no link: the
 card is one link already, and a link inside it would be nested.
 
+The admin's **Collection page** (#959) has a **Shown in** column on its Variables table: each place an app shows the
+Variable, as "Forecast Viewer · Wind", opening in a new tab. A column, not the header panel, because a link is
+about one Variable (as the dataset page's strip is). It asks every app the instance serves, as the operator, so an
+operator who has just bound a Variable can check it is offered: the site's titles and order, and an app the site
+hides listed too, marked "Hidden on the site" (`variable_app_links(..., include_hidden=True)`). The operator sees
+what a member sees: a private Collection's links reach no visitor, which its Visibility fact already says. No app
+showing any Variable is no column.
+
 ## Consequences
 
 - A plugin opts in by writing a function, and reads its own tables there; core gains no table and no setting.
@@ -85,7 +94,6 @@ card is one link already, and a link inside it would be nested.
 ## Out of scope
 
 - An app writing its state back to its address, so that any view can be shared.
-- Links from the admin's Collection page. `variable_links` is there to be asked.
 - A plugin that is not an app (a Publication) saying where it publishes a Variable.
 
 ## Alternatives considered

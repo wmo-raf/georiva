@@ -5,20 +5,24 @@ says which feeds fill it, each linked to its page. In turn, every feed
 dashboard links the collections it fills to their items page.
 """
 
+from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 from bs4 import BeautifulSoup
 from django.contrib.auth import get_user_model
 from django.test import TestCase
 from django.urls import reverse
+from wagtail.models import Site
 
 from georiva.core.models import Catalog
 from georiva.core.testing import make_style, sign_in_member
 from georiva.core.views.admin import collection_feeders
 from georiva.core.views.variable_settings import variable_settings
+from georiva.core.web_apps import AppLink, WebAppMount
 from georiva.harvest.models import HarvestFeed
 from georiva.ingestion.models import PushFeed
 from georiva.organisations.testing import dial_org, make_org_tree, make_organisation
+from georiva.pages.home.models import GeoRivaSettings, PortalAppEntry
 from georiva.sources.models import DataFeed, DataFeedCollectionLink, DerivedProduct, DerivedProductOutput
 
 User = get_user_model()
@@ -212,3 +216,65 @@ class DetailsAndVariablesTablesTests(TestCase):
 
         self.assertIsNone(row.find("div", class_="ci-row-actions").find("a"))
         self.assertIsNotNone(row.find("a", class_="gr-swatch"))
+
+
+class AppLinksTests(TestCase):
+    """The Variables table says which Apps show each Variable, and opens them (#959, ADR 0063)."""
+
+    def setUp(self):
+        dial_org(self.client)
+        self.client.force_login(User.objects.create_superuser("applinks", "a@x.com", "pw"))
+        tree = make_org_tree(make_organisation())
+        self.collection, self.variable = tree["collection"], tree["variable"]
+        self.url = reverse("collection_items_list", args=[self.collection.pk])
+
+    def serving(self, *answers):
+        """One served app per entry of ``answers``: a Variable's AppLinks, or [] for none."""
+        mounts = [
+            WebAppMount(
+                plugin=f"app{n}_plugin",
+                slug=f"app{n}",
+                index=f"app{n}/index.html",
+                name=f"App {n}",
+                path=f"/app/app{n}/",
+                links_for=lambda request, variables, answer=answer: {v.pk: answer(v) for v in variables if answer(v)},
+            )
+            for n, answer in enumerate(answers)
+        ]
+        return patch("georiva.pages.home.portal_apps.served_web_apps", return_value=mounts)
+
+    def table(self):
+        soup = BeautifulSoup(self.client.get(self.url).content, "html.parser")
+        return soup.find("table", class_="ci-variables-table")
+
+    def test_each_app_showing_a_variable_is_a_link_in_its_row(self):
+        with self.serving(lambda v: [AppLink("Rain", {"quantity": v.slug})]):
+            table = self.table()
+
+        self.assertIn("Shown in", [th.get_text(strip=True) for th in table.find("thead").find_all("th")])
+        (link,) = table.find("tbody").find_all("a", class_="ci-app-link")
+        self.assertEqual(link["href"], f"/app/app0/?quantity={self.variable.slug}")
+        self.assertEqual(link["target"], "_blank")
+        self.assertEqual(link.get_text(" ", strip=True), "App 0 · Rain")
+        # A button, and no hidden tag for an app the site lists.
+        self.assertIn("button", link["class"])
+        self.assertIsNone(link.find_parent(class_="ci-app-link-row").find(class_="w-status"))
+
+    def test_an_app_the_site_hides_is_shown_and_marked(self):
+        site = Site.objects.get(hostname=self.client.defaults["HTTP_HOST"].split(":")[0])
+        PortalAppEntry.objects.create(settings=GeoRivaSettings.for_site(site), plugin="app0_plugin", hidden=True)
+
+        with self.serving(lambda v: [AppLink("Rain")]):
+            (link,) = self.table().find_all("a", class_="ci-app-link")
+
+        # The button says where it goes; a tag under it says the site hides the app.
+        self.assertEqual(link.get_text(" ", strip=True), "App 0 · Rain")
+        tag = link.find_parent(class_="ci-app-link-row").find(class_="w-status")
+        self.assertEqual(tag.get_text(strip=True), "Hidden on the site")
+        self.assertIn("visitors are not offered", tag["data-w-tooltip-content-value"])
+
+    def test_no_app_showing_any_variable_is_no_column(self):
+        with self.serving(lambda v: []):
+            table = self.table()
+
+        self.assertNotIn("Shown in", table.find("thead").get_text())
