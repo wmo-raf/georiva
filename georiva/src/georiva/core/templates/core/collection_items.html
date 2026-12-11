@@ -419,7 +419,7 @@
                                 {# Where an App shows this Variable (ADR 0063, #959): each opens it in a new tab. #}
                                 {% for link in var.app_links %}
                                     <a href="{{ link.url }}" target="_blank" rel="noopener"
-                                       class="ci-app-link{% if link.hidden %} ci-app-link--hidden{% endif %}"
+                                       class="ci-app-link"
                                        {% if link.hidden %}data-controller="w-tooltip" data-w-tooltip-content-value="{% trans 'This site hides the app: visitors are not offered this link.' %}"{% endif %}>
                                         {{ link.title }}
                                         {% if link.hidden %}<span class="ci-muted">({% trans "Hidden on the site" %})</span>{% endif %}

@@ -4,6 +4,7 @@
 
 accepted. Amends [ADR 0039](0039-plugins-contribute-page-routes-under-a-reserved-prefix.md): a `WebApp` may declare
 `links_for`. Uses the portal's Apps list (`pages/home/portal_apps.py`).
+Amended by #959: the admin's Collection page shows App links too, hidden apps marked.
 
 ## Context
 

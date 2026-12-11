@@ -5,20 +5,24 @@ says which feeds fill it, each linked to its page. In turn, every feed
 dashboard links the collections it fills to their items page.
 """
 
+from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 from bs4 import BeautifulSoup
 from django.contrib.auth import get_user_model
 from django.test import TestCase
 from django.urls import reverse
+from wagtail.models import Site
 
 from georiva.core.models import Catalog
 from georiva.core.testing import make_style, sign_in_member
 from georiva.core.views.admin import collection_feeders
 from georiva.core.views.variable_settings import variable_settings
+from georiva.core.web_apps import AppLink, WebAppMount
 from georiva.harvest.models import HarvestFeed
 from georiva.ingestion.models import PushFeed
 from georiva.organisations.testing import dial_org, make_org_tree, make_organisation
+from georiva.pages.home.models import GeoRivaSettings, PortalAppEntry
 from georiva.sources.models import DataFeed, DataFeedCollectionLink, DerivedProduct, DerivedProductOutput
 
 User = get_user_model()
@@ -226,10 +230,6 @@ class AppLinksTests(TestCase):
 
     def serving(self, *answers):
         """One served app per entry of ``answers``: a Variable's AppLinks, or [] for none."""
-        from unittest.mock import patch
-
-        from georiva.core.web_apps import WebAppMount
-
         mounts = [
             WebAppMount(
                 plugin=f"app{n}_plugin",
@@ -248,8 +248,6 @@ class AppLinksTests(TestCase):
         return soup.find("table", class_="ci-variables-table")
 
     def test_each_app_showing_a_variable_is_a_link_in_its_row(self):
-        from georiva.core.web_apps import AppLink
-
         with self.serving(lambda v: [AppLink("Rain", {"quantity": v.slug})]):
             table = self.table()
 
@@ -260,18 +258,12 @@ class AppLinksTests(TestCase):
         self.assertIn("App 0 · Rain", link.get_text(" ", strip=True))
 
     def test_an_app_the_site_hides_is_shown_and_marked(self):
-        from wagtail.models import Site
-
-        from georiva.core.web_apps import AppLink
-        from georiva.pages.home.models import GeoRivaSettings, PortalAppEntry
-
         site = Site.objects.get(hostname=self.client.defaults["HTTP_HOST"].split(":")[0])
         PortalAppEntry.objects.create(settings=GeoRivaSettings.for_site(site), plugin="app0_plugin", hidden=True)
 
         with self.serving(lambda v: [AppLink("Rain")]):
             (link,) = self.table().find_all("a", class_="ci-app-link")
 
-        self.assertIn("ci-app-link--hidden", link["class"])
         self.assertIn("Hidden on the site", link.get_text(" ", strip=True))
 
     def test_no_app_showing_any_variable_is_no_column(self):
