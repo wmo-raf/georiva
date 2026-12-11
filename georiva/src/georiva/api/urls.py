@@ -3,8 +3,8 @@ from django.urls import include, path
 from georiva.core.machine_plane.config_view import TileConfigView
 from georiva.core.plugins import api_urlpatterns as plugin_api_urlpatterns
 from georiva.edr import urls as edr_urls
-from georiva.ingestion.dashboard_views import upload_session_status_api
 from georiva.ingestion.run_api import RunListView
+from georiva.ingestion.upload_session_api import upload_session_status_api
 from georiva.stac import urls as georiva_stac_urls
 from georiva.wmts import urls as georiva_wmts_urls
 

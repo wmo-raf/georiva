@@ -1190,12 +1190,6 @@ wheels = [
 ]
 
 [[package]]
-name = "django-vue-utils"
-version = "0.1.8"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/1d/ff/36dd5967ad1c943745ae1390eca3311257e71b7aa1d1ff86c561f77ae267/django-vue-utils-0.1.8.tar.gz", hash = "sha256:3b92bb467b8ca47e408ca6ede3134ecd7d11efd52dc7300c826c72354f197e47", size = 2803728, upload-time = "2024-05-16T05:41:36.215Z" }
-
-[[package]]
 name = "djangorestframework"
 version = "3.18.3"
 source = { registry = "https://pypi.org/simple" }
@@ -1520,7 +1514,6 @@ dependencies = [
     { name = "django-task-ferry" },
     { name = "django-timescaledb" },
     { name = "django-timezone-field" },
-    { name = "django-vue-utils" },
     { name = "drf-spectacular" },
     { name = "eccodeslib" },
     { name = "fsspec" },
@@ -1574,7 +1567,6 @@ requires-dist = [
     { name = "django-task-ferry", specifier = "==0.1.1" },
     { name = "django-timescaledb", specifier = "==0.2.13" },
     { name = "django-timezone-field", specifier = "==7.2.2" },
-    { name = "django-vue-utils", specifier = "==0.1.8" },
     { name = "drf-spectacular" },
     { name = "eccodeslib", specifier = ">=2.47.3.22,<2.50" },
     { name = "fsspec", specifier = ">=2024.6.0" },

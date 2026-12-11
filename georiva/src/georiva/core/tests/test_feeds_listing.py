@@ -458,3 +458,78 @@ class HistoryStripTests(FeedsListingBase):
             self._running(feed, [{"name": "Fetching", "status": "running", "position": 1, "total": 2}])
             _push(f"Push {n}", f"push-{n}", accepted_at=_ago(hours=1), rejected_at=_ago(hours=2))
         self.assertEqual(queries(), few)
+
+
+class HomeSummaryTests(FeedsListingBase):
+    """The Feeds item on the admin home page: a count of feeds, and one linked count per
+    health state needing attention, each opening the listing filtered to it."""
+
+    def summary(self):
+        from django.test import RequestFactory
+
+        from georiva.core.views.summary_items import FeedSummaryItem
+
+        request = RequestFactory().get("/admin/")
+        request.user = self.user
+        request.active_org = make_organisation()
+        context = FeedSummaryItem(request).get_context_data({})
+        return context["count"], {state.key: (state.count, link) for state, link in context["attention"]}
+
+    def test_a_failing_harvest_is_counted_by_its_runs(self):
+        _harvest("Upstream rain", "upstream", last_run_status="failed", last_run_at=_ago(minutes=5))
+
+        total, attention = self.summary()
+        self.assertEqual(total, 1)
+        self.assertEqual(attention, {"failed": (1, f"{self.url}?health=failed")})
+
+    def test_states_needing_attention_are_counted_worst_first_and_the_rest_only_in_the_total(self):
+        _pull("Pull fine", "pull-fine", last_run_status="success", last_run_at=_ago(minutes=5))
+        _pull("Never ran", "never")
+        _pull("Pull late", "pull-late", last_run_status="success", last_run_at=_ago(days=5), interval_minutes=360)
+        _push("Push late", "push-late", overdue=True)
+        _push("Push rejecting", "push-rejecting", rejected_at=_ago(hours=1))
+
+        total, attention = self.summary()
+        self.assertEqual(total, 5)
+        self.assertEqual(list(attention), ["rejections", "overdue"])
+        self.assertEqual(attention["overdue"][0], 2)
+
+    def test_every_key_it_links_to_is_a_chip_on_the_listing(self):
+        _pull("Pull broken", "pull-broken", last_run_status="failed", last_run_at=_ago(minutes=5))
+        _push("Push rejecting", "push-rejecting", rejected_at=_ago(hours=1))
+
+        _, attention = self.summary()
+        for key, (count, link) in attention.items():
+            response = self.client.get(link)
+            chips = {chip["key"]: chip["count"] for chip in response.context["chip_groups_by_param"]["health"]["chips"]}
+            self.assertEqual(chips[key], count, key)
+            self.assertEqual(len(response.context["object_list"]), count, key)
+
+    def test_another_organisations_feeds_are_not_counted(self):
+        neighbour = make_organisation("neighbour-org")
+        _pull("Their pull", "their-pull", organisation=neighbour, last_run_status="failed", last_run_at=_ago(hours=1))
+        _push("Their push", "their-push", organisation=neighbour, rejected_at=_ago(hours=1))
+        _push("Our push", "our-push", accepted_at=_ago(hours=1))
+
+        self.assertEqual(self.summary(), (1, {}))
+
+    def test_it_is_on_the_home_page(self):
+        _pull("Pull broken", "pull-broken", last_run_status="failed", last_run_at=_ago(minutes=5))
+
+        response = self.client.get(reverse("wagtailadmin_home"))
+        self.assertContains(response, "1 Feed")
+        self.assertContains(response, f'href="{self.url}?health=failed"')
+
+    def test_its_queries_do_not_grow_with_the_feeds(self):
+        def queries():
+            with CaptureQueriesContext(connection) as captured:
+                self.summary()
+            return len(captured)
+
+        _pull("Pull 0", "pull-0", last_run_status="failed", last_run_at=_ago(minutes=5))
+        _push("Push 0", "push-0", rejected_at=_ago(hours=1))
+        few = queries()
+        for n in range(1, 4):
+            _harvest(f"Harvest {n}", f"harvest-{n}", last_run_status="failed", last_run_at=_ago(minutes=5))
+            _push(f"Push {n}", f"push-{n}", accepted_at=_ago(hours=1))
+        self.assertEqual(queries(), few)

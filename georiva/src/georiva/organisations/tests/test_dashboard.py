@@ -137,10 +137,9 @@ class DashboardScopingTests(TestCase):
         and their absence fails it too.
         """
         from georiva.events.panels import FailuresPanel
-        from georiva.ingestion.wagtail_hooks import IngestionActivityPanel
 
         # The failures panel scopes itself through the dispatcher (events/failures.py).
-        allowed = set(dashboard.SCOPED_DASHBOARD_PANELS.values()) | {IngestionActivityPanel, FailuresPanel}
+        allowed = set(dashboard.SCOPED_DASHBOARD_PANELS.values()) | {FailuresPanel}
         panels = self.dashboard().context["panels"]
         self.assertEqual({type(panel) for panel in panels}, allowed)
 

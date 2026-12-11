@@ -6,7 +6,6 @@ from wagtail.snippets.views.snippets import SnippetViewSet
 from georiva.organisations.scoping import OrgScopedViewSetMixin
 
 from .models import RunIngestion
-from .panels import IngestionActivityPanel
 
 
 class RunIngestionViewSet(OrgScopedViewSetMixin, SnippetViewSet):
@@ -15,21 +14,14 @@ class RunIngestionViewSet(OrgScopedViewSetMixin, SnippetViewSet):
 
 register_snippet(RunIngestionViewSet)
 
-# No menu item: the Ingestion Activity page is reached through the homepage
-# activity panel, and acquisition monitoring lives on each feed's dashboard
+# No menu item: the Ingestion Activity page is reached from the Feeds listing's
+# header, and acquisition monitoring lives on each feed's dashboard
 # (ADR 0019).
 
 
 @hooks.register("register_admin_urls")
-def register_ingestion_dashboard_urls():
+def register_ingestion_urls():
     from .activity_views import ingestion_activity_feed
-    from .dashboard_views import (
-        collection_fetch_runs_api,
-        collection_ingestion_jobs_api,
-        collection_ingestion_logs_api,
-        collection_upload_sessions_api,
-        ingestion_dashboard_api,
-    )
     from .run_views import file_ingestion_detail, file_ingestion_history, run_ingestion_detail, run_ingestion_history
     from .sse_views import ingestion_events_sse
 
@@ -48,27 +40,6 @@ def register_ingestion_dashboard_urls():
         ),
         path("ingestion/activity/", ingestion_activity_feed, name="ingestion_activity_feed"),
         path("api/ingestion/events/", ingestion_events_sse, name="ingestion_events_sse"),
-        path("api/ingestion/dashboard/", ingestion_dashboard_api, name="ingestion_dashboard_api"),
-        path(
-            "api/ingestion/collections/<int:collection_id>/ingestion-logs/",
-            collection_ingestion_logs_api,
-            name="collection_ingestion_logs_api",
-        ),
-        path(
-            "api/ingestion/collections/<int:collection_id>/ingestion-jobs/",
-            collection_ingestion_jobs_api,
-            name="collection_ingestion_jobs_api",
-        ),
-        path(
-            "api/ingestion/collections/<int:collection_id>/fetch-runs/",
-            collection_fetch_runs_api,
-            name="collection_fetch_runs_api",
-        ),
-        path(
-            "api/ingestion/collections/<int:collection_id>/upload-sessions/",
-            collection_upload_sessions_api,
-            name="collection_upload_sessions_api",
-        ),
     ]
 
 
@@ -155,11 +126,6 @@ def register_upload_wizard_urls():
         path("push-feeds/wizard/provision/", upload_wizard_provision, name="upload_wizard_provision"),
         path("push-feeds/wizard/upload-sample/", upload_wizard_upload_sample, name="upload_wizard_upload_sample"),
     ]
-
-
-@hooks.register("construct_homepage_panels")
-def add_ingestion_activity_panel(request, panels):
-    panels.append(IngestionActivityPanel())
 
 
 @hooks.register("register_permissions")

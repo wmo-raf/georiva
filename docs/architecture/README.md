@@ -637,9 +637,9 @@ Analysis results and key data summaries will be presentable as mini-dashboards e
 lightweight, auto-updating views that surface insights from the analysis layer without requiring users to build custom
 visualizations.
 
-> **As-built status (v0.2):** Not yet a general capability. An operational **ingestion dashboard**
-> frontend exists (`ingestion/ingestion-dashboard/`), and the `visualization/` app currently provides
-> Wagtail admin hooks only (its DRF views are a stub). Map visualization is delivered via the
+> **As-built status (v0.2):** Not yet a general capability. Feed health is a summary item on the
+> admin home page, counting feeds by health and linking to the Feeds listing, and the `visualization/`
+> app currently provides Wagtail admin hooks only (its DRF views are a stub). Map visualization is delivered via the
 > `tile-config` endpoint, encoded PNGs + WeatherLayers GL, Titiler raster tiles, and Martin vector
 > tiles rather than embedded analysis mini-dashboards.
 

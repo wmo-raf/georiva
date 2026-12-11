@@ -13,6 +13,7 @@ the tens of feeds an organisation has, and filtered, searched, sorted and paged 
 a list.
 """
 
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime
 
@@ -233,6 +234,41 @@ def _push_rows(request, now, pk=None):
     return rows
 
 
+#: Below Running on the shared scale: Failed, Gaps, Partial, Overdue, Retrying, Rejections.
+ATTENTION_RANK = Health.RUNNING.rank
+
+
+@dataclass(frozen=True)
+class HealthCount:
+    """How many of an organisation's feeds are in one health state, and its key in ``?health=``."""
+
+    key: str
+    label: str
+    count: int
+
+
+def health_counts(request, now):
+    """The organisation's feeds: how many there are, and a :class:`HealthCount` per
+    state needing attention that any is in, worst first.
+
+    The same health the listing shows, read without building its rows: one query
+    for the pull and harvest feeds' ranks, one for the push feeds.
+    """
+    pulled = [
+        Health.from_rank(rank)
+        for rank in scope_rows(request, DataFeed.objects.with_health()).values_list("health_rank", flat=True)
+    ]
+    pushed = [push_health(feed, now) for feed in scope_rows(request, annotate_push_feeds(PushFeed.objects.all(), now))]
+    states = pulled + pushed
+    attention = sorted((state for state in states if state.rank < ATTENTION_RANK), key=lambda state: state.rank)
+    counts = Counter(HEALTH_KEYS[state] for state in attention)
+    # States sharing a key are one chip on the listing, labelled by the first.
+    labels = {}
+    for state in attention:
+        labels.setdefault(HEALTH_KEYS[state], state.label)
+    return len(states), [HealthCount(key, label, counts[key]) for key, label in labels.items()]
+
+
 def _kind_order(row):
     return list(KINDS).index(row.kind)
 
@@ -313,7 +349,16 @@ class FeedIndexView(CardListingMixin, BaseListingView):
 
     @cached_property
     def header_buttons(self):
-        return [HeaderButton(label=_("Add feed"), url=reverse("add_data"), icon_name="plus")]
+        return [
+            HeaderButton(label=_("Add feed"), url=reverse("add_data"), icon_name="plus"),
+            # Its only way in: the page has no menu item.
+            HeaderButton(
+                label=_("Ingestion activity"),
+                url=reverse("ingestion_activity_feed"),
+                icon_name="history",
+                classname="button-secondary",
+            ),
+        ]
 
     def get_breadcrumbs_items(self):
         return [

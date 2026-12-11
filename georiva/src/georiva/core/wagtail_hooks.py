@@ -38,7 +38,7 @@ from .views.feeds import feed_list, feed_list_results, pull_feeds_redirect, push
 from .views.item_deletion import collection_items_delete
 from .views.source_unit import correct_source_unit
 from .views.style_templates import StyleTemplateViewSet
-from .views.summary_items import CatalogSummaryItem, CollectionSummaryItem, PluginSummaryItem
+from .views.summary_items import CatalogSummaryItem, CollectionSummaryItem, FeedSummaryItem, PluginSummaryItem
 from .views.trace import item_trace
 from .views.variable_settings import variable_settings
 from .views.viewsets import AssetViewSet, BoundaryChooserViewSet, ItemViewSet, admin_viewsets, catalog_viewset
@@ -356,6 +356,7 @@ def construct_homepage_summary_items(request, summary_items):
     summary_items[:] = [
         CatalogSummaryItem(request),
         CollectionSummaryItem(request),
+        FeedSummaryItem(request),
         PluginSummaryItem(request),
     ]
 

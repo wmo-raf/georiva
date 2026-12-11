@@ -1,0 +1,11 @@
+{% load i18n wagtailadmin_tags %}
+
+<li>
+    {% icon name="file-import" %}
+    <a href="{{ link }}">
+        {% blocktrans trimmed count counter=count %}{{ counter }} Feed{% plural %}{{ counter }} Feeds{% endblocktrans %}
+    </a>
+    {% for state, state_link in attention %}
+        · <a href="{{ state_link }}">{{ state.count }} {{ state.label|lower }}</a>
+    {% endfor %}
+</li>

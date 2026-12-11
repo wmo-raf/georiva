@@ -1,10 +1,13 @@
 from django.conf import settings
 from django.urls import reverse
+from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
 from wagtail.admin.site_summary import SummaryItem
 
 from georiva.core.models import Catalog, Collection
 from georiva.organisations.access import scoped_queryset
+
+from .feeds import health_counts
 
 
 class _CountSummaryItem(SummaryItem):
@@ -94,3 +97,25 @@ class PluginSummaryItem(_CountSummaryItem):
 
     def get_link(self):
         return reverse("plugin_list")
+
+
+class FeedSummaryItem(SummaryItem):
+    """How many feeds the organisation has, and how many need attention, by health.
+
+    A signpost to the Feeds listing, not a copy of it: each count opens the
+    listing filtered to its health, so what a feed's health is stays the
+    listing's to say. Harvest feeds are counted by their runs, like every pull
+    feed, since a harvest ingests no file.
+    """
+
+    order = 115
+    template_name = "core/summary_feeds.html"
+
+    def get_context_data(self, parent_context):
+        total, attention = health_counts(self.request, timezone.now())
+        link = reverse("feed_list")
+        return {
+            "count": total,
+            "link": link,
+            "attention": [(state, f"{link}?health={state.key}") for state in attention],
+        }
