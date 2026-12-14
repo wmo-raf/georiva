@@ -170,7 +170,8 @@ georiva/src/georiva/          # Main Django application
 ├── accounts/                 # Per-user identity: API keys (grv_…) + DRF auth + account panel
 ├── downloads/                # Download access (ADR 0057): access.py is the one resolver (`effective_download_access`,
 │                             #   `is_restricted`, `may_download`, `asset_public_url`, `download_gate_path`); views.py is
-│                             #   the Download gate; models.py the DownloadLog. Never read `download_access` fields directly
+│                             #   the Download gate; models.py the DownloadLog. Never decide access from a `download_access` field — it is one
+│                             #   object's own setting, and the answer is inherited; reading it to show that setting is fine
 ├── pages/                    # Wagtail CMS pages (home, datasets)
 ├── api/                      # The `/api/` URL conf (urls.py): core's routes, then each plugin's `api_urls`
 ├── events/                   # Domain events beside run rows (ADR 0030): recording, context, the Failures page
