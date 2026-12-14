@@ -102,10 +102,10 @@ is caught before any row is written.
 | Field | Type | Default | Purpose |
 |---|---|---|---|
 | `role` | str | — | The recipe's name for this output. |
-| `collection` | str | — | Feed-local output collection **key** (not a catalog slug); it materialises as a `Collection` with `slug = slugify(key)`. |
+| `collection` | str | — | Feed-local output collection **key** (not a catalog slug); it materialises as a `Collection` whose slug is the key itself, verbatim. |
 | `title` | str | `""` | Catalog display name of the materialised collection. Blank → the slug. |
 | `description` | str | `""` | Catalog description of the collection. |
-| `visibility` | str | `"public"` | `public` (served) or `internal` (a derivation intermediate — read by the engine, never served). |
+| `visibility` | str | `"public"` | `public` (served to anyone), `private` (served to members of the owning organisation) or `internal` (a derivation intermediate — read by the engine, never served). |
 
 ### `ConfigField`
 

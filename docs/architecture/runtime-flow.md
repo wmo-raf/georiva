@@ -10,12 +10,18 @@ The single most important structural fact:
 > ingestion. The only thing joining the two halves is an object landing in a
 > MinIO bucket.
 
-That seam is why a human dropping a GRIB into the `incoming` bucket by hand
+That seam is why a file a push feed's sender delivers to the `incoming` bucket
 enters exactly the same pipeline as a scheduled plugin fetch.
+
+This document follows a **pull feed** — a source plugin's fetch. Two other ways
+in are covered in the [architecture document](README.md): a **push feed**
+(§3.2; its files join at Phase 3) and a **harvest** (§3.4; it indexes upstream
+data in place and writes no file, so Phases 2–4 do not apply to it).
 
 Related reading: [writing-a-source-plugin.md](../plugins/writing-a-source-plugin.md),
 [download-dedup.md](download-dedup.md), ADR-0003 (acquisition model),
-ADR-0004 (staging tier), ADR-0008 (configurable derivation products).
+ADR-0004 (staging tier), ADR-0008 (configurable derivation products),
+ADR-0031 (fetch runs stop on source failures and retry their own plan).
 
 ---
 
@@ -46,7 +52,7 @@ ADR-0004 (staging tier), ADR-0008 (configurable derivation products).
    process_incoming_file      process_staging_file
           │                            │
    IngestionService            StagingItem (store-only)
-   COG / PNG / assets                  │
+   COG assets                          │
    STAC Item + Assets          dispatch_for_input
           │                            │
           ▼                            ▼
@@ -58,10 +64,12 @@ ADR-0004 (staging tier), ADR-0008 (configurable derivation products).
 ## Phase 1 — Scheduling
 
 There is **one `PeriodicTask` per `DataFeed`**, not per collection
-(`sources/tasks.py:123`). It is created or updated on every `DataFeed.save()`
-and on every collection-link save/delete, and it fires at the **shortest**
-effective interval across the feed and all of its links, so no collection is
-starved (`tasks.py:140-156`).
+(`create_or_update_data_feed_periodic_task`, `sources/tasks.py`). It is created
+or updated on every `DataFeed.save()` and on every collection-link save/delete,
+and it fires at the **shortest** effective interval across the feed and all of
+its links, so no collection is starved. The task it fires is the feed species'
+`run_task_name`: `run_data_feed_loader` for a pull feed, `run_harvest` (on
+`georiva-default`) for a harvest feed.
 
 ```
 celery beat
@@ -70,6 +78,8 @@ celery beat
         └─ for each collection_link:
              ├─ skip unless link.is_due()          ← per-collection cadence gate
              └─ data_feed.get_loader(collection).run()
+                  (once one run finds the source unavailable, the rest of
+                   this tick are recorded as not attempted, not asked)
 ```
 
 Two design points:
@@ -77,59 +87,73 @@ Two design points:
 - **Feed-level task, link-level gate.** The task fires often (shortest cadence);
   each `link.is_due()` decides whether that collection actually runs.
 - **Links run sequentially inside one task**, deliberately — it keeps
-  cross-collection dedup in `Loader._find_existing_catalog_path()` working
-  (`tasks.py:92`).
+  cross-collection dedup in `Loader._find_existing_catalog_path()` working.
 
 Other entry points into the same machinery:
 
 | Trigger | Path |
 |---|---|
-| Operator "Run now" | `DataFeed.run_now()` → task_ferry `LoaderJob` with live progress (`models.py:284`) |
+| Operator "Run now" | `DataFeed.run_now()` → task_ferry `LoaderJob` with live progress |
 | Management command / tests | `DataFeed.run_now(async_run=False)` → `Loader.run()` inline |
-| Operator "Check for new files" | `DataFeed.check_new_files()` → `Loader.check_new_files()` — read-only, persists nothing (`models.py:263`) |
+| Operator "Check for new files" | `DataFeed.check_new_files()` → `Loader.check_new_files()` — read-only, persists nothing |
 | Per-file retry | `retry_fetched_file` task → `Loader.fetch_one()` |
-| Scheduled derived products | `sweep_scheduled_products`, a 5-min beat on `georiva-default` gated by each product's `is_due()` (`tasks.py:17`) |
+| A run's own retry | `sweep_stale_fetch_runs` dispatches each run whose retry is due; the retry fetches the earlier run's failed requests (ADR-0031) |
+| Scheduled derived products | `sweep_scheduled_products`, a beat on `georiva-default` gated by each product's `is_due()` |
 
 ---
 
 ## Phase 2 — Acquisition (`Loader.run()`)
 
 ```
-Loader.run()                                        loader.py:226
-  ├─ FetchRun.objects.create(status='running')
-  ├─ fetch_strategy.connect()
-  ├─ requests = data_source.generate_requests_for_collection(collection)
-  │                                                 ← time-window logic, plugin code
-  ├─ triage each request:
-  │    ├─ already in this collection's tier bucket? → skip, FetchedFile.mark_skipped()
-  │    ├─ exists under a sibling collection?        → bucket.copy(), no download
-  │    └─ otherwise                                 → queue for fetch
-  │
-  ├─ for each queued request:  _fetch_and_store()
-  │    ├─ fetch_strategy.fetch(request, temp_path)
-  │    ├─ _validate_file()                          ← generic: exists, ≥1000 bytes
-  │    ├─ data_source.post_process_fetched_file()   ← plugin hook
-  │    └─ bucket.save(storage_path)                 ← THE HANDOFF
-  │
-  └─ finally: disconnect, rmtree temp, FetchRun.mark_completed(),
-              data_feed._update_run_stats(result, collection)
+Loader.run()
+  └─ run_tracked(...)                               sources/fetch_run_spine.py
+       ├─ FetchRun.begin()                          ← the run row, with a heartbeat
+       ├─ Loader._walk_plan(fetch_run)
+       │    ├─ fetch_strategy.connect()
+       │    ├─ requests = plan_requests(...)        ← the earlier run's failed requests
+       │    │                                         on a retry; else the plugin's
+       │    │                                         generate_requests_for_collection()
+       │    ├─ one PENDING FetchedFile per request  ← the whole plan, before any fetch
+       │    ├─ triage each request:
+       │    │    ├─ already in this collection's tier bucket? → FetchedFile.mark_skipped()
+       │    │    ├─ exists under a sibling collection?        → bucket.copy(), no download
+       │    │    └─ otherwise                                 → queue for fetch
+       │    └─ for each queued request:  _fetch_and_store()
+       │         ├─ fetch_strategy.fetch(request, temp_path)
+       │         ├─ _validate_file()                ← generic: exists, ≥1000 bytes
+       │         ├─ data_source.post_process_fetched_file()   ← plugin hook
+       │         └─ bucket.save(storage_path)       ← THE HANDOFF
+       │       (raises RunStopped on a SOURCE failure, or after a run of
+       │        consecutive TRANSIENT ones — the circuit breaker)
+       └─ settle: mark the run and its unfetched rows, disconnect, remove temp,
+                  data_feed._update_run_stats(result, collection)
 ```
 
-`FetchRun` / `FetchedFile` are the acquisition audit trail (ADR-0003). Each
-`FetchedFile` stores the serialized `FileRequest` as `request_payload`, which is
-what makes single-file re-fetch possible later.
+`FetchRun` / `FetchedFile` are the acquisition audit trail (ADR-0003). A run is
+per `(feed execution, collection)`. Its lifecycle belongs to the run-tracking
+spine (`run_tracked`), which a harvest's loop shares. Each `FetchedFile` stores
+the serialized `FileRequest` as `request_payload`, which is what makes a
+single-file re-fetch, and a run's retry of its own plan, possible later.
+
+A run that stops is marked failed with the reason, its remaining rows are
+marked not attempted, and it is given a retry time; the retry repeats only the
+failed requests (ADR-0031). A running run beats a heartbeat, and
+`sweep_stale_fetch_runs` interrupts one that has gone quiet. The loop names its
+stages (planning, fetching) on `result.progress`, shown on the run's page.
 
 **Tier routing happens here, and it is computed rather than stored**
-(`loader.py:151`). A collection lands in the **STAGING** bucket iff some enabled
+(`Loader._tier_bucket_type`). A collection lands in the **STAGING** bucket iff some enabled
 `DerivedProduct` of this feed consumes it at the staging tier; otherwise it lands
 in **SOURCES**. See `collection_routes_to_staging()`. This is the fork that
 decides everything downstream — and because it is derived from the product
 declarations, "publish vs. products" cannot drift out of sync.
 
-Storage path is `{catalog.slug}/{collection.slug}/{filename}`, with
-`build_filename()` prefixing `GR--<reference_time>--` when the request carries a
-`reference_time` (`loader.py:551`). This is flat per collection; the
-time-partitioned layout is the *asset* path written later by ingestion.
+Storage path is `{org}/{catalog}/{collection}/{filename}` — built from
+`catalog.storage_prefix`, never from anything the plugin or the remote server
+supplies — with `build_filename()` prefixing `GR--<reference_time>--` when the
+request carries a `reference_time` (`Loader._get_storage_path`). This is flat
+per collection; the time-partitioned layout is the *asset* path written later
+by ingestion.
 
 ---
 
@@ -143,12 +167,16 @@ list. Two independent consumers watch two separate lists:
 | `incoming`, `sources` | `georiva:minio:events` | `minio-consumer` | `process_incoming_file` |
 | `staging` | `georiva:minio:staging-events` | `staging-consumer` | `process_staging_file` |
 
-Both are `blpop` loops run as management commands (`ingestion/consumer.py:157`,
-`ingestion/staging_consumer.py:222`). There is **no HTTP webhook endpoint** — the
+Both are `blpop` loops run as management commands (`ingestion/consumer.py`,
+`ingestion/staging_consumer.py`). There is **no HTTP webhook endpoint** — the
 transport is Redis, not MQTT and not HTTP.
 
-`incoming` is also the manual drop-zone, so operator uploads and plugin fetches
-converge here.
+Plugin fetches land in `sources` or `staging`, never in `incoming`. `incoming`
+is where a push feed's files arrive, and it is not an open drop zone: the
+consumer admits a file only when one of that feed's senders wrote it, or
+GeoRiva wrote it for a person uploading in the admin. Anything else is moved
+to the quarantine bucket (ADR-0034). An admitted file then takes Phase 4a like
+any other.
 
 ---
 
@@ -159,14 +187,18 @@ process_incoming_file(file_path, origin_bucket)     queue: georiva-ingestion
   └─ FileIngestionJob  →  JobHandler.run(job)       (in-place, not re-enqueued)
        ├─ acquire the FileIngestion distributed lock
        ├─ IngestionService.process_file()
-       │    extract → clip → encode → write COG / PNG / JSON assets
+       │    extract → clip → write COG
        │    → create STAC Item + Assets
        └─ mark FileIngestion completed or failed
 ```
 
 The job runs synchronously inside the worker that received the task — it is not
 re-enqueued — so the task_ferry state machine and Redis progress work without
-spawning a second task (`ingestion/tasks.py:64-73`).
+spawning a second task (`process_incoming_file`, `ingestion/tasks.py`).
+
+Values are written in the Variable's source unit; nothing is converted on the
+way in (ADR-0046). No PNG texture and no JSON sidecar is written (ADR-0021,
+ADR-0024).
 
 ---
 
@@ -194,10 +226,16 @@ rather than Celery retry:
 
 | Task | Queue | Role |
 |---|---|---|
-| `sweep_unprocessed` | `georiva-default` | Re-scan for files with no completed ingestion |
-| `sweep_staging` | `georiva-default` | Same, for the staging tier |
+| `sweep_unprocessed` | `georiva-default` | Reset stale locks, re-scan `incoming`/`sources` for files with no completed ingestion, retry failures |
+| `sweep_stale_fetch_runs` | `georiva-default` | Interrupt fetch runs whose heartbeat stopped, and dispatch each run whose retry is due |
+| `sweep_derivations` | `georiva-default` | Re-dispatch derivations whose inputs changed or became ready |
+| `close_quiet_run_ingestions` | `georiva-default` | Close a model run nothing has arrived for |
+| `record_overdue_push_feeds`, `reject_abandoned_deliveries` | `georiva-default` | Push-feed housekeeping |
 | `cleanup_archives` | `georiva-default` | Age out archived files |
 | `prune_ingestion_logs` | `georiva-default` | Trim ingestion history |
+
+`sweep_staging`, the staging tier's counterpart of `sweep_unprocessed`, is a
+task and a management command but is not on the beat schedule.
 
 This also explains why the loader's time window is derived from **ingested items**
 (`Collection.get_latest_item_date()`) rather than from fetched files: a file that
@@ -208,10 +246,10 @@ run re-offers it. Failure is self-healing at both layers.
 
 ## The `Loader`, specifically
 
-`Loader` (`sources/loader.py:116`) is core's acquisition orchestrator — one
+`Loader` (`sources/loader.py`) is core's acquisition orchestrator — one
 instance per `(DataFeed, Collection)` pair, built fresh for each run and thrown
 away. Plugins never construct or subclass it; `DataFeed.get_loader(collection)`
-does that (`sources/models.py:212`).
+does that.
 
 It holds the three collaborators and owns the loop between them:
 
@@ -224,22 +262,24 @@ Loader(
 self.fetch_strategy = self.data_source.fetch_strategy()   # HOW to fetch
 ```
 
-It instantiates the fetch strategy itself (`loader.py:138`) — which is why a
+It instantiates the fetch strategy itself — which is why a
 `BaseDataSource` assigns the strategy **class**, not an instance.
 
 What the Loader owns, and a plugin therefore does not:
 
-- **Temp directory** — `mkdtemp` under `GEORIVA_TEMP_DIR`, `rmtree`'d in the
-  `finally` (`loader.py:580-593`).
+- **Temp directory** — `mkdtemp` under `GEORIVA_TEMP_DIR`, removed when the
+  run settles.
 - **Storage paths** and the `GR--` reference-time filename prefix.
 - **Tier routing** — the `_tier_bucket` property.
 - **Dedup** — `_already_exists` (same collection) and
   `_find_existing_catalog_path` (sibling collections, satisfied with a
   server-side `bucket.copy()`).
 - **Generic validation** — file exists and is ≥1000 bytes; an `expected_size`
-  mismatch only warns (`loader.py:526`). Format-specific validation belongs in
+  mismatch only warns. Format-specific validation belongs in
   the plugin's `post_process_fetched_file`.
 - **Persistence** — `FetchRun`, `FetchedFile`, and the feed's run statistics.
+- **Stopping and retrying** — the circuit breaker, the run time limit, and the
+  retry of a run's own plan.
 
 Entry points:
 
@@ -253,11 +293,13 @@ It is also a context manager (`__enter__`/`__exit__` connect/disconnect plus tem
 cleanup), though `run()` manages that itself.
 
 `run()` stops at `bucket.save()` and returns a `LoaderRunResult` (counts, errors,
-`stored_paths`, and a `status` of `success` / `partial` / `failed` / `empty`).
+`stored_paths`, and a `status` of `success` / `partial` / `failed` / `empty` /
+`queued` — the last when an asynchronous source has accepted requests it has
+not served yet).
 
 > **Gotcha for plugin authors:** after `post_process_fetched_file` returns, the
 > Loader mutates the request — `request.filename = new_filename or request.filename`
-> (`loader.py:496`) — *before* computing the storage path. The filename you return
+> — *before* computing the storage path. The filename you return
 > is the one that lands in the bucket and the one the format plugin will parse.
 
 ---

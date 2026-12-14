@@ -2,7 +2,7 @@
 
 ## Status
 
-proposed
+accepted — implemented, and amended by ADR-0010 as the note below says.
 
 > **Amended by [ADR-0010](0010-pinned-collection-bindings-for-derived-products.md).**
 > The declared-inputs-by-slug design here (an `InputRef`/`OutputRef` `collection`

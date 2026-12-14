@@ -82,6 +82,7 @@ transaction.
 - **Derived items are not touched when an input is deleted.** The input's
   `DerivationLink` rows cascade away and the derived item keeps serving what
   it was computed from. Tracked in wmo-raf/georiva#495.
+  **Closed by [ADR 0041](0041-derived-items-follow-their-inputs-out.md).**
 - **Proxy-cached renders outlive the data.** Deleting an Item removes it from
   every catalog surface at once, and from storage on commit. Tiles and previews
   already cached in nginx's `tile_content` zone, under URLs already issued, can

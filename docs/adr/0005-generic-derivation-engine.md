@@ -1,5 +1,11 @@
 # Generic Derivation Engine
 
+## Status
+
+accepted. Since then: [ADR 0008](0008-configurable-derivation-products.md) adds configured, trackable products on top of the code-registered recipes;
+[ADR 0025](0025-the-ingestion-queue-admits-only-fetch-and-extraction.md) refines the queue split, [ADR 0037](0037-bookkeeping-has-its-own-queue-and-worker.md) moves per-asset bookkeeping to a queue of its own, and
+[ADR 0058](0058-timeseries-are-read-directly-by-default-a-collection-may-keep-a-time-chunked-store.md) removes virtual-Zarr manifests; [ADR 0041](0041-derived-items-follow-their-inputs-out.md) extends this ADR (a derived item follows its inputs out).
+
 ## Context
 
 [ADR-0004](./0004-staging-tier-and-abstract-stac-models.md) introduces a Staging tier that holds raw inputs

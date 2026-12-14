@@ -11,6 +11,9 @@ Amended after the first real Upstream was tried (Digital Earth Africa's CHIRPS):
 up and how a redirect and an `s3://` href are treated. Nothing is reversed: the Upstream still proposes and a person
 still decides.
 
+Superseded in part by [ADR 0058](0058-timeseries-are-read-directly-by-default-a-collection-may-keep-a-time-chunked-store.md): virtual Zarr is removed, so the note that its manifests skip remote assets no
+longer applies.
+
 ## Context
 
 GeoRiva serves cloud-natively but acquires like a download portal: nothing is visible until its bytes are in MinIO.

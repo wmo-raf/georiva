@@ -1,5 +1,10 @@
 # SSE for the Ingestion Activity Feed
 
+## Status
+
+accepted. [ADR 0019](0019-retire-the-monitoring-menu-and-acquisition-feed.md) later removed the Acquisition Feed and its SSE endpoint; the Ingestion Activity stream this ADR
+decided stays.
+
 The Ingestion Activity Feed needs real-time push from server to browser. We chose Server-Sent Events (SSE)
 over polling and over WebSockets.
 

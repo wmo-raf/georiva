@@ -71,7 +71,7 @@ pattern replaced.
 context = {
     "breadcrumbs_items": [
         {"url": reverse("wagtailadmin_home"), "label": _("Home")},
-        {"url": reverse("data_feed_list"), "label": _("Data Feeds")},
+        {"url": reverse("feed_list"), "label": _("Feeds")},
         {"url": None, "label": current_page_label},  # leaf: url=None, NOT ""
     ],
     "header_title": …,      # slim header's sr-only h1 + titletag fallback
@@ -117,7 +117,7 @@ already has.
 - **Panel** — a titled region of a page: a bordered, rounded block with a header strip (title, a muted note,
   right-aligned actions) and a body below it. It groups and labels related content. The reference is core's
   `gr-panel` (below), e.g. the home page's Feed health panel; the item-preview page's "Item details"
-  (`gr-item-panel`) copies its shape. Also `vs-panel`, `vz-section`.
+  (`gr-item-panel`) copies its shape. Also `vs-panel`.
 - **Card** — a compact, self-contained summary of one thing, usually one of several in a grid or list (a catalog,
   a feed, an item). No header strip. E.g. `gr-catalog-card`, `gfeed-card`, `core/card_view.html`.
 
@@ -194,8 +194,9 @@ never from fixed values.
 - **Neutral pills and badges** take the same shape as the coloured ones beside them:
   `color-mix(in srgb, var(--w-color-text-meta) 15%, transparent)`. Neutral marks (rails, stripes, dots) are
   `--w-color-icon-secondary`; a grey chip with white text is `--w-color-surface-button-inactive`.
-- **Enforced** by `core/tests/test_admin_theme_colours.py`, which scans admin templates, app stylesheets and the
-  dashboard's Vue sources. An intentional exception goes in its pinned `ALLOWED` count, with the comment beside it.
+- **Enforced** by `core/tests/test_admin_theme_colours.py`, which scans admin templates and app stylesheets (and any
+  `src/**/*.vue` an app ships — core has none today). An intentional exception goes in its pinned `ALLOWED` count,
+  with the comment beside it.
 - **Page-local variables** (`--geo-*` and the like) are fine, but define them *from* `--w-color-*` tokens, not hex.
 - **A tint or hover with no semantic token:** mix one in, e.g.
   `color-mix(in srgb, var(--w-color-text-label) 6%, var(--w-color-surface-header))`.

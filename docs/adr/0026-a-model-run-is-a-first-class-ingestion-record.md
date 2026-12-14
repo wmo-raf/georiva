@@ -5,6 +5,10 @@
 > **Amended by [ADR 0034](0034-push-feeds-replace-manual-upload.md)** — a push feed closes a run as `declared_set`
 > once its `files_per_run` deliveries have ingested.
 
+> **Also amended**, in sections of their own below: by [ADR 0030](0030-domain-events-beside-run-rows.md) (domain events), and by the public runs route
+> (issue #592, headed "ADR 0036" below). [ADR 0044](0044-an-upstream-store-is-harvested-step-by-step-and-titiler-reads-the-store.md) §6 adds a closer: a store harvest closes a run once every mapped
+> Variable holds every step.
+
 ## Status
 
 accepted

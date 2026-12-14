@@ -2,32 +2,34 @@
 
 |             |            |
 |-------------|------------|
-| **Status**  | Stable     |
-| **Version** | 1.0        |
-| **Date**    | 2026-06-03 |
+| **Status**  | Current    |
+| **Version** | 1.1        |
+| **Date**    | 2026-12-14 |
+
+Version 1.1 rewrote sections 1–3 against the code as it stands: `FileIngestion`, `FetchRun` /
+`FetchedFile`, `run_data_feed_loader`, the tier bucket and org-first keys. The idea is unchanged.
 
 ---
 
 ## Table of Contents
 
 - [1. Overview](#1-overview)
-- [2. DataFeed and Multiple Collections](#2-datafeed-and-multiple-collections)
+- [2. A Feed and Its Collections](#2-a-feed-and-its-collections)
 - [3. Download Deduplication](#3-download-deduplication)
     - [3.1 Tier 1 — Same-Collection Existence Check](#31-tier-1--same-collection-existence-check)
     - [3.2 Tier 2 — Cross-Collection Copy](#32-tier-2--cross-collection-copy)
     - [3.3 Storage Path Convention](#33-storage-path-convention)
-- [4. Full Run Flow](#4-full-run-flow)
-- [5. Mental Model: How to Organize Plugin Collections](#5-mental-model-how-to-organize-plugin-collections)
-    - [5.1 Collections by Level](#51-collections-by-level--same-file-dedup-applies)
-    - [5.2 Collections by Period](#52-collections-by-period--different-files-dedup-does-not-apply-cross-collection)
-    - [5.3 Decision Guide](#53-decision-guide)
+- [4. Mental Model: How to Organize Plugin Collections](#4-mental-model-how-to-organize-plugin-collections)
+    - [4.1 Collections by Level](#41-collections-by-level--same-file-dedup-applies)
+    - [4.2 Collections by Period](#42-collections-by-period--different-files-dedup-does-not-apply-cross-collection)
+    - [4.3 Decision Guide](#43-decision-guide)
 
 ---
 
 ## 1. Overview
 
 A `DataFeed` links to **one or more** `Collection` objects. When the feed runs it processes each
-collection sequentially, building a `Loader` for each one.
+due collection in turn, building a `Loader` for each one.
 
 There are two reasons to attach multiple Collections to one DataFeed:
 
@@ -53,123 +55,78 @@ Both collections request the same file for each step:
   aifs_20260128060000_12h_oper_fc.grib2
 
 Run order (sequential):
-  1. ecmwf-surface loader runs → downloads the GRIB2, stores it, IngestionLog → PENDING
-  2. ecmwf-pressure-levels loader runs → _find_existing_catalog_path() finds the PENDING entry
+  1. ecmwf-surface loader runs → downloads the GRIB2, stores it; its FileIngestion → PENDING
+  2. ecmwf-pressure-levels loader runs → _find_existing_catalog_path() finds the file
      → issues a server-side MinIO copy instead of a second HTTP download
 ```
 
 ---
 
-## 2. DataFeed and Multiple Collections
+## 2. A Feed and Its Collections
 
-**Key files:**
+`DataFeed` (`sources/models.py`) is a polymorphic base model. Plugin-specific subclasses (e.g.
+`CHIRPSDataFeed`, `ECMWFAIFSDataFeed`) extend it with source-specific configuration.
 
-- `georiva/src/georiva/sources/models.py:13` — `DataFeed` model
-- `georiva/src/georiva/sources/models.py:61` — `collections` ManyToManyField
-- `georiva/src/georiva/sources/models.py:232` — sequential collection loop in `DataFeed.run()`
+A feed reaches its collections through `collection_links` — `DataFeedCollectionLink` rows, each
+carrying that collection's own configuration, cadence (`interval_minutes`) and `last_run_at`.
+There is no direct many-to-many field.
 
-`DataFeed` is a polymorphic base model. Plugin-specific subclasses (e.g. `CHIRPSDataFeed`,
-`ECMWFAIFSDataFeed`) extend it with source-specific configuration fields such as period selection
-or forecast run hours.
-
-The `collections` field is a `ManyToManyField` to `Collection`. A single DataFeed can own many
-collections. When `DataFeed.run()` is called without a specific collection, it iterates every
-linked collection in sequence:
-
-```python
-# sources/models.py:232
-collections = [collection] if collection else list(self.collections.all())
-for coll in collections:
-    loader = self.get_loader(coll)
-    result = loader.run()
-    self.record_run(result, coll)
-```
+The scheduled task `run_data_feed_loader` (`sources/tasks.py`) walks the links in one task and
+runs each link that `is_due()`; `DataFeed.run_now(async_run=False)` does the same inline for one
+collection or all of them. Each collection's run is its own `FetchRun`, with one `FetchedFile`
+per planned request, so per-collection progress is tracked independently even when collections
+share a feed. An operator's "Run now" is a `LoaderJob`.
 
 Sequential (not parallel) processing is intentional: it is what makes cross-collection dedup
-work. By the time Collection B runs, Collection A has already stored its files and registered
-`IngestionLog` entries, so the loader for B can find them.
-
-Each collection run produces a `DataFeedRun` record, so per-collection progress is tracked
-independently even when collections share a DataFeed.
+work. By the time Collection B runs, Collection A has already stored its files, so the loader
+for B can find them.
 
 ---
 
 ## 3. Download Deduplication
 
-Dedup is implemented in `Loader` (`georiva/src/georiva/sources/loader.py`). During a loader run,
-each `FileRequest` passes through two checks before a download is attempted.
+Dedup is implemented in `Loader` (`sources/loader.py`). During a run, each planned `FileRequest`
+passes through two checks before a download is attempted. Both look in the collection's **tier
+bucket** (`Loader._tier_bucket`): `staging` when an enabled derived product of the feed consumes
+the collection at the staging tier, otherwise `sources`.
 
 ### 3.1 Tier 1 — Same-Collection Existence Check
 
-**Location:** `loader.py:285` — `Loader._already_exists()`
-
-```python
-def _already_exists(self, request) -> bool:
-    storage_path = self._get_storage_path(request)
-    return storage.sources.exists(storage_path)
-```
-
-If the file is already present in MinIO at the expected path for *this* collection, the request
-is skipped entirely (`files_skipped` counter incremented, no I/O). This handles re-runs and
-idempotent scheduling.
+`Loader._already_exists()` asks whether the tier bucket already holds the file at the path
+expected for *this* collection. If it does, the request is skipped (`files_skipped`, its
+`FetchedFile` marked skipped, no I/O). This handles re-runs and idempotent scheduling.
 
 ### 3.2 Tier 2 — Cross-Collection Copy
 
-**Location:** `loader.py:290` — `Loader._find_existing_catalog_path()`
+If the file is not in the current collection, `Loader._find_existing_catalog_path()` checks
+whether a **sibling collection** — another collection of the same feed — already has it. Two
+strategies are tried in order:
 
-If the file is not in the current collection, the loader checks whether a **sibling collection**
-(another collection on the same DataFeed, within the same Catalog) already has it. Two strategies
-are tried in order:
+1. **A `FileIngestion` query (fast, no storage I/O).** It looks for a row in the same tier
+   bucket, under the catalog's `{org}/{catalog}/` prefix, whose path ends in the filename and is
+   not under this collection, with status `PENDING` or `PROCESSING`. `COMPLETED` is excluded
+   because `SourceFileManager.cleanup()` deletes a source file once it has ingested; a completed
+   row names a path that no longer exists.
+2. **A direct existence check (fallback).** For each other link in `collection_links`, it asks
+   the tier bucket for `{org}/{catalog}/{sibling}/{filename}`. This catches a file that is in
+   storage with no `FileIngestion` row: a dropped event, or a consumer restart.
 
-**Strategy 1 — IngestionLog query (fast, no MinIO I/O):**
-
-```python
-IngestionLog.objects
-.filter(
-    bucket=BucketType.SOURCES,
-    catalog_slug=catalog_slug,
-    file_path__endswith=f"/{filename}",
-    status__in=[IngestionLog.Status.PENDING, IngestionLog.Status.PROCESSING],
-)
-.exclude(collection_slug=collection_slug)
-.values_list("file_path", flat=True)
-.first()
-```
-
-Only `PENDING` and `PROCESSING` statuses are checked. `COMPLETED` is excluded because
-`SourceFileManager.cleanup()` deletes source files after successful ingestion; querying for
-completed entries would return paths that no longer exist.
-
-**Strategy 2 — Direct MinIO existence check (fallback):**
-
-```python
-for sibling in self.data_feed.collections.exclude(pk=self.collection.pk):
-    candidate = f"{sibling.catalog.slug}/{sibling.slug}/{filename}"
-    if storage.sources.exists(candidate):
-        return candidate
-```
-
-Handles files present in MinIO with no `IngestionLog` entry: dropped events, manual uploads,
-or consumer restarts that left orphaned files without a corresponding log row.
-
-**When a match is found:**
-
-```python
-storage.sources.copy(existing_path, dest_path)
-```
-
-A server-side MinIO copy is issued instead of an HTTP fetch. If the copy fails, the file is
-added to the normal fetch queue as a fallback (`requests_to_fetch`).
+When a match is found, the Loader issues a server-side copy in the tier bucket instead of an HTTP
+fetch, and the request's `FetchedFile` is marked stored with zero bytes transferred. If the copy
+fails, the request joins the normal fetch queue.
 
 ### 3.3 Storage Path Convention
 
-**Location:** `loader.py:426` — `Loader._get_storage_path()`
+`Loader._get_storage_path()` builds the key:
 
 ```
-{catalog_slug}/{collection_slug}/{filename}
+{org}/{catalog}/{collection}/{filename}
 ```
 
-Filename follows `core/storage/filename.py:build_filename()`:
+The first two segments are `catalog.storage_prefix`; the org segment comes from the catalog's
+organisation, never from the plugin or the remote server.
+
+Filename follows `build_filename()` (`core/storage/filename.py`):
 
 | Has `reference_time`? | Filename pattern                       | Example                            |
 |-----------------------|----------------------------------------|------------------------------------|
@@ -179,47 +136,12 @@ Filename follows `core/storage/filename.py:build_filename()`:
 Cross-collection dedup relies on **filename matching**, which is why sibling collections with the
 same original filename (and the same `reference_time`, if any) are considered candidates.
 
----
-
-## 4. Full Run Flow
-
-```
-DataFeed.run(collection=None)
-  │
-  ├─ collections = self.collections.all()   # All linked collections
-  │
-  ├─ FOR EACH collection (sequential):
-  │    │
-  │    ├─ Loader(data_source, collection, data_feed=self)
-  │    │    │
-  │    │    ├─ data_source.generate_requests_for_collection(collection)
-  │    │    │    └─ Yields FileRequest objects (url, filename, valid_time, reference_time)
-  │    │    │
-  │    │    ├─ FOR EACH request:
-  │    │    │    ├─ [Tier 1] _already_exists(request)
-  │    │    │    │   └─ storage.sources.exists(path) → skip if True
-  │    │    │    │
-  │    │    │    ├─ [Tier 2] _find_existing_catalog_path(request)
-  │    │    │    │   ├─ IngestionLog query (PENDING/PROCESSING in sibling collections)
-  │    │    │    │   └─ Direct MinIO check on sibling paths
-  │    │    │    │   → storage.sources.copy(src, dst) if found
-  │    │    │    │
-  │    │    │    └─ _fetch_and_store(request)  ← only if both checks miss
-  │    │    │        ├─ Fetch to temp dir
-  │    │    │        ├─ Validate (size, format)
-  │    │    │        ├─ post_process_fetched_file() hook (e.g. gunzip)
-  │    │    │        └─ storage.sources.save(path, file)
-  │    │    │
-  │    │    └─ IngestionLog entries created by minio-consumer on bucket notification
-  │    │
-  │    └─ DataFeed.record_run(result, collection)   # DataFeedRun row
-  │
-  └─ Returns list[LoaderRunResult]
-```
+The full run loop — plan, triage, fetch, store, settle — is drawn in
+[`runtime-flow.md`](runtime-flow.md), Phase 2.
 
 ---
 
-## 5. Mental Model: How to Organize Plugin Collections
+## 4. Mental Model: How to Organize Plugin Collections
 
 A plugin's `generate_requests_for_collection()` is called once per linked Collection. The
 Collection passed in acts as a **filter/selector**: the plugin inspects the collection's slug,
@@ -228,7 +150,7 @@ name, or extra metadata to decide which files to request for that collection.
 There are two distinct reasons to split a source into multiple Collections, and they behave
 differently with respect to deduplication.
 
-### 5.1 Collections by Level — same file, dedup applies
+### 4.1 Collections by Level — same file, dedup applies
 
 **The situation:** A single source file contains data for multiple variable groups. You want
 separate Collections in the catalog so API consumers can discover them independently (surface
@@ -261,8 +183,8 @@ Catalog: ecmwf-aifs
 ```
 
 Both Collections generate a `FileRequest` with the same filename for each step. The format
-plugin (`FormatPlugin.extract_variable()`) selects the right layer from the GRIB2 using
-`VariableSource.vertical_dimension` / `VariableSource.vertical_value`.
+plugin (`BaseFormatPlugin.extract_variable()`) selects the right layer from the GRIB2 using the
+`vertical_dimension` / `vertical_value` of each Variable's source block.
 
 **How dedup works here:**
 
@@ -270,19 +192,19 @@ plugin (`FormatPlugin.extract_variable()`) selects the right layer from the GRIB
 Step 1: ecmwf-aifs-surface loader runs
   → requests aifs_20260128060000_12h_oper_fc.grib2
   → not in MinIO yet → downloads (HTTP fetch, ~hundreds of MB)
-  → stores at: ecmwf-aifs/ecmwf-aifs-surface/GR--20260128T0600--aifs_...12h_oper_fc.grib2
-  → minio-consumer fires → IngestionLog row: PENDING
+  → stores at: {org}/ecmwf-aifs/ecmwf-aifs-surface/GR--20260128T0600--aifs_...12h_oper_fc.grib2
+  → minio-consumer fires → FileIngestion row: PENDING
 
 Step 2: ecmwf-aifs-pressure-levels loader runs
   → requests the same filename
   → Tier 1: not at its own path → miss
-  → Tier 2: _find_existing_catalog_path() finds the PENDING IngestionLog entry from step 1
-  → storage.sources.copy(src, dst)  ← server-side copy, no re-download
+  → Tier 2: _find_existing_catalog_path() finds the PENDING FileIngestion from step 1
+  → the tier bucket's copy(src, dst)  ← server-side copy, no re-download
 ```
 
 The file is downloaded once per forecast step, regardless of how many Collections need it.
 
-### 5.2 Collections by Period — different files, dedup does not apply cross-collection
+### 4.2 Collections by Period — different files, dedup does not apply cross-collection
 
 **The situation:** The same physical parameter is published at different temporal resolutions.
 Each resolution has its own files at its own URLs. File names differ, so the cross-collection
@@ -313,13 +235,13 @@ Catalog: chirps
 - Cross-collection: does not apply. The filenames are different, so `_find_existing_catalog_path()`
   never finds a match across collections.
 - Tier 1 (same-collection): still applies. On the next scheduled run, if `chirps-v2.0.2025.01.tif`
-  is already stored under `chirps/chirps-monthly/`, the loader skips it. Re-runs are idempotent.
+  is already stored under `{org}/chirps/chirps-monthly/`, the loader skips it. Re-runs are idempotent.
 
 The reason to link both period collections to **one DataFeed** (rather than two separate feeds)
 is operational: one schedule, one configuration form in the admin, one set of credentials, and
 one job to monitor per run.
 
-### 5.3 Decision Guide
+### 4.3 Decision Guide
 
 **First question: do multiple Collections need the same file?**
 
@@ -359,4 +281,4 @@ Same filename across collections?
 
 When a new plugin needs multiple Collections, link them all to **one** DataFeed. Sequential
 processing guarantees the copy path works without coordination: the earlier collection always
-runs first and registers its IngestionLog entry before the later collection begins its check.
+runs first and stores its file before the later collection begins its check.

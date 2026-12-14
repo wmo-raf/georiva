@@ -42,8 +42,12 @@ Equivalently, without just:
 
 ```bash
 cp .env.sample .env  # then edit required values
+touch deploy/plugins.toml   # `just up` does this: the plugin installer bind-mounts it
 docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d
 ```
+
+Either way, `.env` must name the Docker network the stack joins (`GEORIVA_NETWORK_NAME`). The network is external,
+so create it once: `docker network create <name>`.
 
 Once up, the app is at http://localhost and the STAC Browser at http://localhost/stac-browser/. See the project
 [README](../README.md#development-setup) for the full quick-start.
@@ -88,12 +92,29 @@ docker compose exec georiva python manage.py setup_minio       # buckets, polici
 
 ### Running Tests
 
-Tests run inside the app container with Django's test runner:
+Django tests run in the app container, through `just test`. Do not run `georiva test` from a shell in the container:
+its database connection goes through PgBouncer, which cannot create the test database, and its Redis is the live
+stack's. `just test` points the run at the database directly and at Redis databases of its own, keeps the test
+database between runs, and runs in parallel.
 
 ```bash
-just shell
-georiva test            # or: python manage.py test
+just test georiva.ingestion.tests                # one app's tests, in parallel
+just test --parallel 1 georiva.ingestion.tests   # serially, e.g. for pdb
+just test-worktree 1 georiva.stac.tests          # from a git worktree (slot 1–9, one per worktree)
+just titiler-test                                # the tile server's tests, on the host
 ```
+
+`GEORIVA_TEST_WORKERS` in `.env` sets how many workers run (unset = half the cores).
+
+### Before you push
+
+```bash
+just format    # sorts imports, applies ruff's safe fixes, formats
+just lint      # what CI runs: the same checks, reporting only
+```
+
+CI runs `just lint` and fails the pull request on any difference. It also runs the Django and Titiler tests and
+checks for missing migrations. Rules live in `ruff.toml` at the repo root.
 
 ---
 
@@ -173,11 +194,11 @@ main
 
 ### Submitting Changes
 
-1. Fork the repository and create a branch from `dev`
+1. Fork the repository and create a branch from `main`
 2. Make your changes, keeping commits focused and descriptive
 3. Add or update tests for any new functionality
-4. Make sure the test suite passes
-5. Open a pull request against `dev` with a clear description of what the change does and why
+4. Run `just format`, and make sure `just lint` and the test suite pass
+5. Open a pull request against `main` with a clear description of what the change does and why
 
 ### Pull Request Guidelines
 

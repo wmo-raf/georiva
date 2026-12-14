@@ -10,7 +10,7 @@ base, panels and cards, colours); this file covers which layout a page is.
 |---|---|---|
 | one thing people watch and act on | **Object page** | a feed's page (ADR 0060) |
 | many things of a kind, to scan and pick from | **Card listing** | the Feeds listing |
-| things nested inside each other | **Tree** | the Catalogs index; the Data access page |
+| things nested inside each other | **Tree** | the Catalogs index; the Download access page |
 | changing one thing, one concern at a time | **Settings tabs** | a Collection's Settings (ADR 0059) |
 | creating something, step by step | **Wizard** | the Harvest Feed Wizard |
 
@@ -100,7 +100,7 @@ To build one:
 ## Tree
 
 Things nested inside each other — Catalog → Collection → Variable. Reference: the Catalogs index
-(`core/views/catalog_tree.py`) and the Data access page; shared look and behaviour in
+(`core/views/catalog_tree.py`) and the Download access page; shared look and behaviour in
 `core/static/core/css/tree.css`, `core/static/core/js/tree.js`, `core/templates/core/tree/`.
 
 Rendered whole by the server; branches start closed; a filter box replaces pagination; the address names the row it

@@ -4,6 +4,9 @@
 
 accepted
 
+One exception has been recorded since: an org-wide Failures page, reached from the home page's Feed health panel, not from a menu
+([ADR 0030](0030-domain-events-beside-run-rows.md), as narrowed by [ADR 0064](0064-the-home-page-says-how-feeds-are-doing-now.md)).
+
 ## Context
 
 The admin sidebar carried a "Monitoring" submenu holding two org-wide live

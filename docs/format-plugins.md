@@ -2,7 +2,7 @@
 
 > Part of the [GeoRiva documentation](README.md). Format plugins are the component the ingestion pipeline uses to read
 > raw files; for where they sit in the wider flow see the
-> [Storage & Ingestion Architecture](plugins/georiva-storage-architecture.md), and for how the data they read maps to
+> [Storage reference](plugins/storage.md), and for how the data they read maps to
 > Variables see the [Data Model Guide](georiva-data-model-guide.md).
 >
 > Format plugins carry no styling: a variable's `value_range`, `palette` (ramp name), `palette_stops` and `style_template` seeds are
@@ -58,7 +58,8 @@ Call `var_info.compute()` to materialize to a numpy array with correct image ori
 
 ## Plugin contract
 
-Every plugin must implement four abstract methods and may optionally override two concrete methods:
+Every plugin must implement four abstract methods. Two concrete methods have defaults worth overriding when the
+format can do better, and a few more members matter only to some formats (see [Other members](#other-members)).
 
 ### Required (abstract)
 
@@ -69,6 +70,8 @@ Detect whether this plugin can read the file. Checks file extension first, then 
 **`list_variables(file_path) → list[dict]`**
 
 Return metadata for every variable in the file. Each dict must include at minimum: `name`, `long_name`, `units`, `dimensions`, `shape`. Format-specific fields are allowed (e.g. `band_index` for GeoTIFF, `key` for GRIB).
+
+Where the file declares a variable's time statistic (an accumulation, a mean over a window), add those fields too, so a wizard can propose them: GRIB reads the message's `stepType` and NetCDF the variable's `cell_methods`, both through the helpers in `core/time_statistic.py` ([ADR 0051](adr/0051-a-variable-declares-its-time-statistic-a-non-instant-field-has-no-step-0.md)).
 
 **`get_timestamps(file_path, variable_name, **kwargs) → list[datetime]`**
 
@@ -87,6 +90,24 @@ Materializes data to numpy. The default implementation calls `open_variable()` t
 **`get_metadata_for_variable(file_path, variable_name, *, timestamp, **kwargs) → dict`**
 
 Returns `{width, height, bounds, crs}` without reading pixel data. The default implementation opens the variable lazily and reads only the metadata fields. Override when you can get this information cheaper (e.g. GeoTIFF reads it directly from the rasterio file header).
+
+### Other members
+
+**`time_from_filename: bool = False`**
+
+Set it to `True` for a format with no time of its own (GeoTIFF does). For a push feed on such a format, a file whose name does not give a valid time under the feed's `valid_time_format` is refused when it arrives, before ingestion.
+
+**`get_reference_time(file_path, hint=None) → datetime | None`**, with `reference_time_hints` and `reference_time_auto_checks`
+
+The model run time the file states, as one UTC datetime, or `None`. A forecast push feed's file must state its run: the `GR--` filename prefix is tried first, then the feed's run time source, which ends here ([ADR 0056](adr/0056-a-forecast-push-states-its-run-or-is-refused.md)). `hint` is the feed's `ReferenceTimeSource`; `reference_time_hints` lists the kinds this format can read besides `auto` and `filename` (`ATTRIBUTE`, `VARIABLE`), and `reference_time_auto_checks` says, in an operator's words, where `auto` looks — it is quoted in the message refusing a file whose run time was not found. Raise `AmbiguousReferenceTime` when the file holds more than one run. The default says nothing, which is right for a format with no time of its own.
+
+**`forecast_evidence(file_path) → str`**
+
+Why the file looks like a forecast, in an operator's words, or an empty string. Only a proposal: the push feed wizard pre-ticks "Forecast data?" on it.
+
+**`clear_cache()`**
+
+Closes every dataset the plugin cached in `self._dataset_cache`. Ingestion calls it once it has finished reading a file. If your plugin keeps open handles anywhere else, override it and release them there.
 
 
 ## Existing plugins
@@ -336,6 +357,31 @@ Override `extract_variable` if your format has a more efficient materialization 
 
 If the defaults work well enough for your format, don't override — less code to maintain.
 
+### Step 7: Register it, and add the file format choice
+
+A plugin class does nothing until it is registered. Registration is by decorator, or by a call:
+
+```python
+from georiva.formats.registry import FormatRegistry, format_registry
+
+
+@FormatRegistry.register
+class HDF5FormatPlugin(BaseFormatPlugin):
+    ...
+
+# or, wherever your app starts up:
+format_registry.register(HDF5FormatPlugin)
+```
+
+The three built-in plugins are registered in `formats/apps.py` (`FormatsConfig.ready`). There is no discovery of
+third-party format plugins: the module that registers yours has to be imported at startup, from an `AppConfig.ready`
+of an installed app.
+
+Ingestion finds the plugin by the catalog's format, `format_registry.get(catalog.file_format)`, so the plugin's
+`name` must equal a value of `Catalog.FileFormat` (`core/models/catalog.py`). That is a fixed list of choices —
+`grib2`, `netcdf`, `geotiff`, and `zarr`, which has no format plugin (a harvested store is read another way). A new
+format needs a new choice there, and the migration that goes with it.
+
 ### Checklist
 
 - [ ] `name` and `display_name` class attributes set
@@ -348,6 +394,10 @@ If the defaults work well enough for your format, don't override — less code t
 - [ ] `VariableInfo.needs_flip` set correctly for south-to-north data
 - [ ] `metadata` dict includes `source_file`, `full_width`, `full_height`
 - [ ] No `.values` or `.compute()` calls inside `open_variable`
+- [ ] 0–360° longitudes recentred with `recentre_longitudes` before windowing
+- [ ] `time_from_filename` set if the format has no time of its own
+- [ ] `get_reference_time` implemented if files of this format can state a model run
+- [ ] Plugin registered, and its `name` added to `Catalog.FileFormat`
 
 
 ## Common patterns
@@ -368,12 +418,18 @@ The `window` parameter is `(x_offset, y_offset, width, height)` in pixel coordin
 
 ### Longitude normalization
 
-GRIB and NetCDF files may use 0–360° longitude. The spatial helpers normalize to -180–180° when computing bounds:
+GRIB and NetCDF files may use 0–360° longitude. Wrapping the coordinate values alone is not enough: the columns
+would stay in their stored order, and a global grid that starts at Greenwich would be placed 180° off. Call
+`formats.grid.recentre_longitudes` in `open_variable`, on the whole grid and before any window is cut from it:
 
 ```python
-if np.nanmax(lons) > 180:
-    lons = np.where(lons > 180, lons - 360, lons)
+from georiva.formats.grid import recentre_longitudes
+
+var = recentre_longitudes(var, lon_name)   # reorders the columns with their coordinates
 ```
+
+It leaves a grid already within -180–180° alone, drops a repeated seam column, and raises `UnsupportedGridError`
+for a regional grid that straddles 180°. Bounds are then computed from the recentred axis.
 
 ### Bounds computation
 

@@ -4,6 +4,9 @@
 
 accepted
 
+[ADR 0057](0057-downloads-can-be-restricted-to-grantees-without-hiding-the-data.md) closes, for restricted data, the side door this ADR left open (the anonymously readable
+`georiva-assets` bucket, under Consequences).
+
 ## Context
 
 ADR 0014 gave a `Collection` a `private` tier and hid it on all four Django

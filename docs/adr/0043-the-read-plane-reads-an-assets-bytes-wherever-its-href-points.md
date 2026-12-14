@@ -11,6 +11,10 @@ accepted — see wmo-raf/georiva#605. Read-side counterpart of
 asset's bytes are, its counterpart for *what values* they hold: one read module, by asset, converting to the unit asked
 for.
 
+§9 ("No byte cache") is revised, for Upstream stores only, by [ADR 0044](0044-an-upstream-store-is-harvested-step-by-step-and-titiler-reads-the-store.md) §13: Titiler keeps a small bounded cache of
+decoded fields per worker. Superseded in part by [ADR 0058](0058-timeseries-are-read-directly-by-default-a-collection-may-keep-a-time-chunked-store.md): virtual Zarr is removed, so the note that its manifests
+skip remote assets no longer applies.
+
 ## Context
 
 ADR 0042 puts upstream URLs in `Asset.href`. The field admits them, but every reader treats `href` as a key in the

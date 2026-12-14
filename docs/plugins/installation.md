@@ -25,13 +25,20 @@ a site that builds its own image (a fork, or its own CI) bakes plugins in with t
 A GeoRiva plugin is a standard Python package that is also a Django/Wagtail app. The lifecycle has
 two phases:
 
-**Install phase** — the package is installed into the virtualenv (via `pip install`). This makes
-the Python code importable. It is handled by `deploy/plugins/install_plugin.sh` (when you build your own image), by the
-`georiva-plugins` service (on a server), or by `install_dev_plugins` in `deploy/plugins/utils.sh` (local development).
+**Install phase** — the package is made importable. How depends on where you run:
+
+- **Your own image** — `deploy/plugins/install_plugin.sh` copies the plugin to `/georiva/plugins` and
+  `pip install`s it into the virtualenv at build time.
+- **A server on the published images** — the `georiva-plugins` service installs into the shared
+  `/georiva/site-plugins` volume, not into the virtualenv: plugin source goes to `/georiva/site-plugins/src`
+  and the dependencies core does not already provide to `/georiva/site-plugins/lib`, as prebuilt wheels only
+  (`--only-binary=:all:`) and pinned by core's constraints, so a plugin can never move a version core ships.
+- **Local development** — `install_dev_plugins` in `deploy/plugins/utils.sh` installs each checkout under
+  `dev-plugins/` as an editable package.
 
 **Discovery phase** — Django needs to know the app label so it can load models, migrations, signals,
 and admin hooks. `settings/base.py` scans the directories listed in `GEORIVA_PLUGIN_DIRS` (default:
-`/georiva/plugins`) and, for each plugin folder, derives the app's import name from the package it
+`/georiva/plugins` and `/georiva/site-plugins/src`) and, for each plugin folder, derives the app's import name from the package it
 contains (the package under `src/`) rather than from the folder name — so a plugin checkout can use
 any directory name. The derived names are added to `INSTALLED_APPS`. The dev plugin directory
 (`GEORIVA_DEV_PLUGIN_DIR`, default `/georiva/dev-plugins`) is also scanned automatically when it exists.
@@ -150,8 +157,10 @@ every plugin inside it is installed as an editable package at container startup.
 cp docker-compose.override.sample.yml docker-compose.override.yml
 ```
 
-The template bind-mounts `./dev-plugins:/georiva/dev-plugins` into every backend service — there are
-no per-plugin mount lines to add.
+The template bind-mounts `./dev-plugins:/georiva/dev-plugins` into the app, the default, ingestion and
+processing workers, and beat — there are no per-plugin mount lines to add. It does **not** cover the
+bookkeeping worker or the two consumers (`georiva-minio-consumer`, `georiva-staging-consumer`); if your
+plugin has to be loaded in one of those, add the same mount for that service in your override file.
 
 **Step 2** — clone the plugin repos you want to work on into `dev-plugins/`:
 
@@ -171,10 +180,11 @@ just up    # picks up docker-compose.override.yml automatically when it exists
 # or: docker compose -f docker-compose.yml -f docker-compose.dev.yml -f docker-compose.override.yml up -d
 ```
 
-At startup, `install_dev_plugins` runs `pip install -e --no-build-isolation` against each plugin in
-the live bind-mount (building with the setuptools already in the image — no network needed for the
-build itself, only to fetch a plugin's own new dependencies). Settings auto-discovers the plugins and
-adds them to `INSTALLED_APPS`, so edits to plugin source are reflected immediately.
+At startup, `install_dev_plugins` runs `pip install -e` against each plugin in the live bind-mount.
+This is a normal isolated build, so it needs network access for the build tools as well as for the
+plugin's own dependencies (only the build-time `install_plugin.sh` uses `--no-build-isolation`).
+Settings auto-discovers the plugins and adds them to `INSTALLED_APPS`, so edits to plugin source are
+reflected immediately.
 
 **Step 4** — run migrations for your plugin's models:
 
@@ -338,6 +348,30 @@ once.
 
 `slug` is only a default. Operators rename the mount with `GEORIVA_WEB_APP_MOUNTS`, and a plugin should
 reverse its own page by `reverse("web_app_georiva_my_plugin")` rather than writing the path down.
+
+`WebApp` takes three more optional fields:
+
+- `icon` and `description` — how the public portal's Apps menu presents the app: a Bootstrap Icons name
+  (`"cloud-sun"`, without the `bi-`) and a sentence saying what it is for. Both are defaults; each
+  organisation's editors may restate them for their own site.
+- `links_for(request, variables)` — returns `{variable_pk: [AppLink]}`: where the app shows each of those
+  Variables ([ADR 0063](../adr/0063-an-app-says-which-variables-it-shows-and-where.md)). It is asked once for
+  a whole page's Variables, so answer in one query. It may also accept `run` and `time` keywords, the run and
+  valid time on screen. An app that declares none is never offered as a place to view a Variable.
+
+```python
+from georiva.core.web_apps import AppLink, WebApp
+
+
+def links_for(request, variables, run=None, time=None):
+    return {v.pk: [AppLink(label="Wind", query={"layer": v.slug})] for v in variables if v.slug == "wind-speed"}
+
+
+app = WebApp(slug="my-app", index="my_app/index.html", name="My App", icon="cloud-sun", links_for=links_for)
+```
+
+For a link to the app in the admin, put `core.menus.open_web_app_item(__package__)` in your plugin's own
+submenu under Apps; core never adds an app to the menu by itself.
 
 Operators: `/app/` is reserved for plugin pages instance-wide, so a Wagtail page with the slug `app` at
 the root of a page tree would not be reachable. Setting `GEORIVA_WEB_APP_PATH_PREFIX=` (empty) mounts

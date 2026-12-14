@@ -6,6 +6,12 @@ accepted
 
 Refined by ADR 0037, which gives zonal statistics and virtual-Zarr builds a queue and worker of their own.
 
+Amended by [ADR 0042](0042-remote-collections-are-harvested-and-the-mirror-governs-only-what-it-created.md) §8: materializing a harvested Remote COG is a fetch, and is admitted to `georiva-ingestion`
+as a fifth task beside the four named below.
+
+Superseded in part by [ADR 0058](0058-timeseries-are-read-directly-by-default-a-collection-may-keep-a-time-chunked-store.md): virtual Zarr is removed, so what this ADR says of virtual-Zarr manifest builds no
+longer applies. The rest stands.
+
 Refines ADR 0005 (generic derivation engine), which introduced
 `georiva-processing` to keep long derivation runs off `georiva-ingestion`.
 

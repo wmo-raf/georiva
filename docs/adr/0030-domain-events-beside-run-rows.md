@@ -1,7 +1,8 @@
 # Domain events beside run rows
 
 > **Amended by [ADR 0033](0033-dashboard-failures-roll-up-by-failure-group.md)** — the failures panel shows one line
-> per failure group.
+> per failure group. ADR 0033 is itself superseded by [ADR 0064](0064-the-home-page-says-how-feeds-are-doing-now.md): the home page lists no events now, and the
+> org-wide Failures page stays as history.
 
 ## Status
 
