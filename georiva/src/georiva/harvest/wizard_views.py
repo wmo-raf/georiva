@@ -55,6 +55,7 @@ from georiva.organisations.access import require_active_org, scoped_queryset
 
 from . import background_survey
 from .asset_hosts import WEB, AssetHostAllowlist, chunk_place
+from .forms import fixed_field_problem
 from .models import DEFAULT_ROLLING_WINDOW_DAYS, MAX_ROLLING_WINDOW_DAYS
 from .setup import FeedPlan, PlannedVariable, SetupRefused, provision_harvest_feed
 from .survey import Shape, collection_card, reason_for, survey_catalog
@@ -1207,6 +1208,10 @@ def _chosen_fields(ticked: list[dict], posted, samples: dict) -> tuple[list[dict
         name = posted.get(f"name_{index}", "").strip() or array["label"]
         units, wrong = _settled_units(index, array["unit"], name, posted)
         errors += wrong
+        fixed = "run" in array["axes"] and bool(posted.get(f"fixed_{index}"))
+        statistic = sample.get("time_statistic", INSTANT.statistic)
+        if fixed and (problem := fixed_field_problem(statistic)):
+            errors.append(f"“{name}”: {problem}")
         chosen.append(
             {
                 # Its field key: its path, with its Selection after it where it has one (#830).
@@ -1217,8 +1222,8 @@ def _chosen_fields(ticked: list[dict], posted, samples: dict) -> tuple[list[dict
                 "name": name,
                 **units,
                 "description": posted.get(f"about_{index}", "").strip(),
-                "fixed": "run" in array["axes"] and bool(posted.get(f"fixed_{index}")),
-                "time_statistic": sample.get("time_statistic", INSTANT.statistic),
+                "fixed": fixed,
+                "time_statistic": statistic,
                 "statistic_window": sample.get("statistic_window", INSTANT.window),
             }
         )

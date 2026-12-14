@@ -163,6 +163,8 @@ class HarvestFeedForm(DataFeedForm):
                 row.add_error("asset_key", _("This is not an array the upstream store offers for mapping."))
             elif offered is not None:
                 self._check_selection(row, row_cleaned)
+            if row_cleaned.get("fixed_field") and (problem := fixed_field_problem(variable.time_statistic)):
+                row.add_error("fixed_field", problem)
         if self.instance.is_store and collection is not None:
             self._check_vector_parts(formset, collection)
 
@@ -209,6 +211,25 @@ def selection_problem(feed, asset_key, selection) -> str | None:
     return str(
         _("Choose one value of each of this array's axes (%(choices)s). It names %(said)s.")
         % {"choices": choices, "said": said}
+    )
+
+
+def fixed_field_problem(time_statistic) -> str | None:
+    """Why an array of `time_statistic` may not be a Fixed field, or None. A Fixed
+    field is expected at its run's first step only (#782), and a statistic has no
+    value there (ADR 0051): its runs would be expected at no step, and never close."""
+    from georiva.core.time_statistic import Declared
+    from georiva.ingestion.run_shortfall import declared_label
+
+    if not time_statistic or Declared(time_statistic).is_instant:
+        return None
+    statistic = declared_label(Declared(time_statistic))
+    return str(
+        _(
+            "Only an instantaneous field can be fixed. A fixed field is held at each run's first step only, "
+            "and a %(statistic)s has no value there, so no run of it would ever be complete."
+        )
+        % {"statistic": statistic}
     )
 
 

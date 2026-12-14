@@ -331,6 +331,49 @@ class TimeStatisticTabTests(_Settings):
             self.assertEqual(getattr(saved, field), getattr(before, field), field)
 
 
+class TimeStatisticOfAFixedFieldTests(_Settings):
+    """A Fixed field is held at each run's first step only, where a statistic has
+    none (#969): a Variable mapped as one stays instantaneous until it is unticked."""
+
+    def setUp(self):
+        from georiva.harvest.models import HarvestFeed, VariableMapping
+
+        super().setUp()
+        feed = HarvestFeed.objects.create(
+            name="Upstream",
+            catalog=self.collection.catalog,
+            upstream_url="https://stac.upstream.example/catalog.json",
+            upstream_collection_id="orography",
+        )
+        self.mapping = VariableMapping.objects.create(
+            feed=feed, asset_key="orography", variable=self.variable, fixed_field=True
+        )
+
+    def post(self, statistic, window):
+        posted = {"time_statistic": statistic, "statistic_window": window}
+        return self.client.post(self.tab_url("time-statistic"), posted)
+
+    def test_a_statistic_is_refused_with_the_reason(self):
+        response = self.post("sum", "run_start")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "mapped as a fixed field")
+        self.assertEqual(self.saved().time_statistic, "instant")
+
+    def test_it_stays_instantaneous_without_complaint(self):
+        response = self.post("instant", "")
+
+        self.assertRedirects(response, self.page_url)
+
+    def test_once_unticked_a_statistic_is_saved(self):
+        self.mapping.fixed_field = False
+        self.mapping.save()
+
+        self.post("sum", "run_start")
+
+        self.assertEqual(self.saved().time_statistic, "sum")
+
+
 class PermissionTests(_Settings):
     def assertRefused(self, response):
         # Wagtail's admin answers a PermissionDenied with a redirect home and a message.

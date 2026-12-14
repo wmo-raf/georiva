@@ -1017,6 +1017,23 @@ class WizardSetsTheTimeStatisticTests(StoreWizardMixin, TestCase):
             Variable.objects.get(time_statistic="sum").statistic_window, Variable.StatisticWindow.RUN_START
         )
 
+    def test_a_statistic_cannot_be_confirmed_a_fixed_field(self):
+        self.reach_fields()
+        self.tick(0, 1)
+
+        refused = self.tick(
+            0,
+            1,
+            fixed_1="on",
+            **{f"name_{index}": f"Field {index}" for index in (0, 1)},
+            **{f"unit_{index}": self.celsius.pk for index in (0, 1)},
+            **{f"low_{index}": "0" for index in (0, 1)},
+            **{f"high_{index}": "100" for index in (0, 1)},
+        )
+
+        self.assertIn("Only an instantaneous field can be fixed", self.errors(refused))
+        self.assertRedirects(self.client.get(step(5)), step(4))
+
     def test_an_array_that_says_nothing_makes_an_instant_variable(self):
         self.upstream.field_declared = {}
         self.reach_fields()

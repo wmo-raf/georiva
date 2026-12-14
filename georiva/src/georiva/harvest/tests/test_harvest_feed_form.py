@@ -374,6 +374,15 @@ class EditStoreFeedTests(StoreFeedFormMixin, TestCase):
 
         self.assertEqual(self.feed.fixed_fields(), {"temperature_2m"})
 
+    def test_a_statistic_cannot_be_a_fixed_field(self):
+        Variable.objects.filter(pk=self.temperature.pk).update(time_statistic="sum", statistic_window="run_start")
+
+        response = self.edit([{"asset_key": "temperature_2m", "variable": self.temperature.pk, "fixed_field": "on"}])
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("Only an instantaneous field can be fixed", self.errors(response))
+        self.assertFalse(VariableMapping.objects.exists())
+
     def test_an_array_left_unticked_is_no_fixed_field(self):
         self.edit([{"asset_key": "temperature_2m", "variable": self.temperature.pk}])
 
