@@ -1,0 +1,89 @@
+{% load i18n %}
+{% comment %}
+    A month of days, one square a day (core.views.month_calendar): its colour how the day went,
+    its strength how busy it was against how busy it should have been, a cross on a failed day
+    and a dot on a mixed one so the colour never stands alone. Hovering or focusing a square
+    says what the day held; clicking it opens the day. Days are UTC days.
+    Takes `month`, a core.views.month_calendar.Month, and `unit`, what a day holds ("runs").
+{% endcomment %}
+<div class="gr-cal">
+    <div class="gr-cal__bar">
+        {% if month.prev_url %}
+            <a class="gr-cal__step" href="{{ month.prev_url }}" aria-label="{% trans 'Previous month' %}">‹</a>
+        {% else %}
+            <span class="gr-cal__step gr-cal__step--off" aria-hidden="true">‹</span>
+        {% endif %}
+        <h2 class="gr-cal__title">{{ month.title }}</h2>
+        {% if month.next_url %}
+            <a class="gr-cal__step" href="{{ month.next_url }}" aria-label="{% trans 'Next month' %}">›</a>
+        {% else %}
+            <span class="gr-cal__step gr-cal__step--off" aria-hidden="true">›</span>
+        {% endif %}
+        <span class="gr-cal__zone" title="{% trans 'Days run from midnight to midnight UTC' %}">UTC</span>
+    </div>
+
+    <div class="gr-cal__layout">
+        <table class="gr-cal__grid">
+            <caption class="w-sr-only">{% blocktrans with title=month.title %}{{ unit }} in {{ title }}, day by day{% endblocktrans %}</caption>
+            <thead>
+                <tr>{% for name in month.weekdays %}<th scope="col">{{ name }}</th>{% endfor %}</tr>
+            </thead>
+            <tbody>
+                {% for week in month.weeks %}
+                    <tr>
+                        {% for day in week %}
+                            <td>
+                                {% if day %}
+                                    {% if day.url %}<a{% else %}<span{% endif %}
+                                        class="gr-cal__day gr-cal__day--{{ day.state }}{% if day.level %} gr-cal__day--l{{ day.level }}{% endif %}{% if day.today %} gr-cal__day--today{% endif %}"
+                                        {% if day.url %}href="{{ day.url }}"{% endif %}
+                                        aria-label="{{ day.label }}">
+                                        <span class="gr-cal__num" aria-hidden="true">{{ day.date.day }}</span>
+                                        {% if day.mark %}<span class="gr-cal__mark gr-cal__mark--{{ day.mark }}" aria-hidden="true"></span>{% endif %}
+                                        {% if day.title %}
+                                            <span class="gr-cal__tip" aria-hidden="true">
+                                                <strong class="gr-cal__tip-title">{{ day.title }}</strong>
+                                                {% for line in day.lines %}<span class="gr-cal__tip-line">{{ line }}</span>{% endfor %}
+                                                {% if day.url %}<span class="gr-cal__tip-hint">{% blocktrans %}Click to see these {{ unit }}{% endblocktrans %}</span>{% endif %}
+                                            </span>
+                                        {% endif %}
+                                    {% if day.url %}</a>{% else %}</span>{% endif %}
+                                {% endif %}
+                            </td>
+                        {% endfor %}
+                    </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+
+        <div class="gr-cal__side">
+            <section class="gr-panel">
+                <div class="gr-panel__head"><h3 class="gr-panel__title">{% trans "This month" %}</h3></div>
+                <div class="gr-panel__body">
+                    <p class="gr-cal__note">
+                        {% blocktrans count n=month.counted_days %}{{ n }} day so far{% plural %}{{ n }} days so far{% endblocktrans %}
+                    </p>
+                    <ul class="gr-cal__summary">
+                        {% for row in month.summary %}
+                            <li>
+                                <span class="gr-cal__swatch gr-cal__day--{{ row.state }}{% if row.state != 'missed' %} gr-cal__day--l4{% endif %}" aria-hidden="true"></span>
+                                <strong class="gr-cal__count">{{ row.n }}</strong> {{ row.label }}
+                            </li>
+                        {% endfor %}
+                    </ul>
+                </div>
+            </section>
+            <section class="gr-panel">
+                <div class="gr-panel__head"><h3 class="gr-panel__title">{% trans "How busy" %}</h3></div>
+                <div class="gr-panel__body">
+                    <div class="gr-cal__ramp">
+                        <span>{% blocktrans %}Fewer {{ unit }}{% endblocktrans %}</span>
+                        {% for step in "1234" %}<span class="gr-cal__swatch gr-cal__day--healthy gr-cal__day--l{{ step }}" aria-hidden="true"></span>{% endfor %}
+                        <span>{% if month.expected_label %}{{ month.expected_label }}{% else %}{% trans "the month's busiest day" %}{% endif %}</span>
+                    </div>
+                    {% if month.missed_note %}<p class="gr-cal__note">{{ month.missed_note }}</p>{% endif %}
+                </div>
+            </section>
+        </div>
+    </div>
+</div>

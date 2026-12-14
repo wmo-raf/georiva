@@ -2,11 +2,20 @@
 {% comment %}
     A feed's Activity tab, Runs or Deliveries, the same for every kind (ADR 0060 §3): chips
     counting every run or delivery of the feed whatever the filter, so a clicked chip never
-    hides the others, then When, Outcome, What happened and a figure, newest first.
+    hides the others, then When, Outcome, What happened and a figure, newest first. A day the
+    Calendar view opened (`?day=`) narrows it all, chips too, and shows first as a chip clearing it.
     Takes `activity`, from core.views.feed_page.Activity, and `empty_text`.
 {% endcomment %}
-{% if activity.total or activity.active %}
+{% if activity.total or activity.active or activity.day %}
     <ul class="gr-filter-chips gfeed-activity__chips" aria-label="{% trans 'Outcome' %}">
+        {% if activity.day %}
+            <li>
+                <a class="gr-filter gr-filter--on gr-filter--day" href="{{ activity.day_clear_url }}" aria-label="{% trans 'Show every day' %}">
+                    {% blocktrans with day=activity.day|date:"D j M Y" %}Day: {{ day }}{% endblocktrans %}
+                    {% icon name="cross" classname="gr-filter__icon" %}
+                </a>
+            </li>
+        {% endif %}
         <li>
             <a class="gr-filter{% if not activity.active %} gr-filter--on{% endif %}" href="{{ activity.all_url }}">
                 {% trans "All" %} <span class="gr-filter__n">{{ activity.total }}</span>
@@ -62,6 +71,8 @@
     {% endif %}
 {% elif activity.active %}
     <p class="gfeed-empty">{% trans "Nothing with this outcome." %}</p>
+{% elif activity.day %}
+    <p class="gfeed-empty">{% trans "Nothing on this day." %}</p>
 {% else %}
     <p class="gfeed-empty">{{ empty_text }}</p>
 {% endif %}

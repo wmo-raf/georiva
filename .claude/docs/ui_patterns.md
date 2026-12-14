@@ -48,7 +48,14 @@ Four parts, top to bottom:
    - panels (`gr-panel`), e.g. Harvest's Upstream;
    - an **activity list**: outcome chips that count the whole set and filter it (`?outcome=`), then a listing table
      of When / Outcome / What happened / a figure, paginated (`?p=`) — `_activity_list.html` with
-     `feed_page.activity()`;
+     `feed_page.activity()`. `?day=YYYY-MM-DD` narrows it, chips too, to one UTC day, shown as a chip clearing it;
+   - a **month calendar** of the same activity, behind a List | Calendar switch (`?view=calendar&month=YYYY-MM`,
+     `_activity_views.html`): one square a day, its colour how the day went and its strength how busy it was against
+     the schedule, a cross on a failed day and a dot on a mixed one; hovering says what the day held, clicking opens
+     the list at that day. The component is core's — `core/views/month_calendar.py` judges and lays out days from
+     each day's tally of outcomes, `core/templates/core/calendar/_month.html`, `core/static/core/css/calendar.css`;
+     what a day holds is its caller's (a feed's: `core/views/feed_calendar.py`). Another calendar brings its own
+     outcomes and their groups, not a new way of judging a day;
    - a grid of **cards**, one per thing it holds — `_collection_cards.html`;
    - an **empty state** that says what would fill it (`gfeed-empty`).
 4. **Pages under a tab** — one run, a form, a confirmation — keep the header panel and the tab strip, with their tab
