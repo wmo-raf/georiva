@@ -136,26 +136,40 @@ class Activity:
     page: object
     page_range: list
     number_heading: str
+    #: The day ``?day=`` narrows it to, or None; and the address without it.
+    day: object = None
+    day_clear_url: str = ""
 
 
 ACTIVITY_PER_PAGE = 25
 
 
-def activity(request, records, *, outcome_field, outcomes, row, number_heading):
+def activity(request, records, *, outcome_field, outcomes, row, number_heading, date_field):
     """An Activity tab's list over ``records``, newest first: chips counting each of ``outcomes``
     (value, label) over all of them, the rows of the page asked for, filtered by ``?outcome=``.
-    ``row`` turns one record into an :class:`ActivityRow`."""
+    ``row`` turns one record into an :class:`ActivityRow`.
+
+    ``?day=YYYY-MM-DD`` narrows it all, chips too, to what ``date_field`` puts on that UTC day:
+    the day a square of its Calendar view opens."""
     from django.db.models import Count
     from wagtail.admin.paginator import WagtailPaginator
+
+    from .month_calendar import day_bounds, parse_day
+
+    day = parse_day(request.GET.get("day"))
+    if day is not None:
+        start, end = day_bounds(day)
+        records = records.filter(**{f"{date_field}__gte": start, f"{date_field}__lt": end})
 
     counts = dict(records.order_by().values_list(outcome_field).annotate(n=Count("pk")).values_list(outcome_field, "n"))
     active = request.GET.get("outcome")
     if active not in {value for value, _label in outcomes}:
         active = None
 
-    def url(value):
+    def url(value, drop=("p",)):
         params = request.GET.copy()
-        params.pop("p", None)
+        for name in drop:
+            params.pop(name, None)
         if value is None:
             params.pop("outcome", None)
         else:
@@ -180,6 +194,35 @@ def activity(request, records, *, outcome_field, outcomes, row, number_heading):
         page=page,
         page_range=list(paginator.get_elided_page_range(page.number)),
         number_heading=number_heading,
+        day=day,
+        day_clear_url=url(active, drop=("p", "day")),
+    )
+
+
+@dataclass
+class Views:
+    """The List | Calendar switch over an Activity tab."""
+
+    calendar: bool
+    list_url: str
+    calendar_url: str
+
+
+def activity_views(request, list_url):
+    """Which view of an Activity tab ``?view=`` asks for, and the address of each: the
+    Calendar opens on the month of the day the list is narrowed to, if it is."""
+    from django.utils.http import urlencode
+
+    from .month_calendar import parse_day
+
+    params = {"view": "calendar"}
+    day = parse_day(request.GET.get("day"))
+    if day is not None:
+        params["month"] = day.strftime("%Y-%m")
+    return Views(
+        calendar=request.GET.get("view") == "calendar",
+        list_url=list_url,
+        calendar_url=f"{list_url}?{urlencode(params)}",
     )
 
 

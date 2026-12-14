@@ -1,0 +1,186 @@
+/* A month of days (core/templates/core/calendar/_month.html, core/views/month_calendar.py):
+   one square a day, coloured by how the day went with the status chips' own colours, and
+   strengthened by how busy it was, 1 to 4. A failed day carries a cross and a mixed one a dot,
+   so the colour never stands alone. And the List | Calendar switch over an Activity tab. */
+
+.gr-views {
+    display: inline-flex;
+    margin-bottom: 1rem;
+    border: 1px solid var(--w-color-border-furniture);
+    border-radius: 6px;
+    overflow: hidden;
+}
+.gr-views__option {
+    padding: 0.35rem 0.9rem;
+    font-size: 0.875rem;
+    color: var(--w-color-text-label);
+    text-decoration: none;
+}
+.gr-views__option + .gr-views__option { border-inline-start: 1px solid var(--w-color-border-furniture); }
+.gr-views__option[aria-current="page"] {
+    font-weight: 600;
+    color: var(--w-color-text-button);
+    background: var(--w-color-surface-button-default);
+}
+
+.gr-cal__bar {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    margin-bottom: 1rem;
+}
+.gr-cal__title { margin: 0 0.5rem; min-width: 9rem; font-size: 1.1rem; text-align: center; }
+.gr-cal__step {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 2rem;
+    height: 2rem;
+    border: 1px solid var(--w-color-border-furniture);
+    border-radius: 6px;
+    color: var(--w-color-text-label);
+    text-decoration: none;
+}
+.gr-cal__step--off { opacity: 0.35; }
+.gr-cal__zone {
+    margin-inline-start: 0.5rem;
+    padding: 0.05rem 0.4rem;
+    border: 1px solid var(--w-color-border-furniture);
+    border-radius: 4px;
+    font-size: 0.7rem;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    color: var(--w-color-text-meta);
+}
+
+.gr-cal__layout { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 1.5rem; }
+.gr-cal__side { flex: 1 1 18rem; min-width: 0; }
+
+.gr-cal__grid {
+    border-collapse: separate;
+    border-spacing: 0.4rem;
+    padding: 0.6rem;
+    border: 1px solid var(--w-color-border-furniture);
+    border-radius: 8px;
+    background: var(--w-color-surface-page);
+}
+.gr-cal__grid th {
+    font-size: 0.6875rem;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--w-color-text-meta);
+}
+.gr-cal__grid td { padding: 0; }
+
+/* A day, or a swatch of one in the side panels: --gr-cal-c mixed in at 30–100%. */
+.gr-cal__day,
+.gr-cal__swatch {
+    --gr-cal-c: var(--w-color-border-furniture);
+    --gr-cal-mix: 100%;
+    background: color-mix(in srgb, var(--gr-cal-c) var(--gr-cal-mix), transparent);
+}
+.gr-cal__day {
+    position: relative;
+    display: block;
+    box-sizing: border-box;
+    width: 4.25rem;
+    height: 3.5rem;
+    padding: 0.3rem 0.45rem;
+    border-radius: 6px;
+    color: var(--w-color-text-label);
+    text-decoration: none;
+}
+.gr-cal__day--healthy     { --gr-cal-c: var(--w-color-positive-100); }
+.gr-cal__day--mixed       { --gr-cal-c: var(--w-color-warning-100); }
+.gr-cal__day--failed      { --gr-cal-c: var(--w-color-critical-200); }
+.gr-cal__day--nothing_new { --gr-cal-c: var(--w-color-surface-button-inactive); }
+.gr-cal__day--running     { --gr-cal-c: var(--w-color-info-100); }
+.gr-cal__day--plain       { --gr-cal-mix: 25%; color: var(--w-color-text-meta); }
+.gr-cal__day--missed {
+    background: transparent;
+    border: 2px dashed var(--w-color-critical-200);
+}
+.gr-cal__day--l1 { --gr-cal-mix: 30%; }
+.gr-cal__day--l2 { --gr-cal-mix: 52%; }
+.gr-cal__day--l3 { --gr-cal-mix: 76%; }
+.gr-cal__day--l4 { --gr-cal-mix: 100%; }
+/* Strong squares are a filled colour in either theme: white figures, dark on amber. */
+.gr-cal__day--l3,
+.gr-cal__day--l4 { color: var(--w-color-white); }
+.gr-cal__day--mixed.gr-cal__day--l3,
+.gr-cal__day--mixed.gr-cal__day--l4 { color: var(--w-color-black); }
+
+.gr-cal__day--today { outline: 2px solid var(--w-color-text-label); outline-offset: 2px; }
+a.gr-cal__day:hover,
+a.gr-cal__day:focus-visible { outline: 2px solid var(--w-color-text-context); outline-offset: 2px; }
+
+.gr-cal__num { font-size: 0.875rem; font-weight: 600; }
+
+.gr-cal__mark { position: absolute; top: 0.4rem; inset-inline-end: 0.4rem; }
+.gr-cal__mark--dot {
+    width: 0.5rem;
+    height: 0.5rem;
+    border-radius: 50%;
+    background: currentColor;
+}
+.gr-cal__mark--cross { width: 0.7rem; height: 0.7rem; }
+.gr-cal__mark--cross::before,
+.gr-cal__mark--cross::after {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 0;
+    width: 100%;
+    height: 2px;
+    border-radius: 1px;
+    background: currentColor;
+    transform: rotate(45deg);
+}
+.gr-cal__mark--cross::after { transform: rotate(-45deg); }
+
+/* What the day held, above its square while hovered or focused. */
+.gr-cal__tip {
+    display: none;
+    position: absolute;
+    bottom: calc(100% + 0.5rem);
+    left: 50%;
+    z-index: 10;
+    width: 16rem;
+    padding: 0.6rem 0.75rem;
+    border-radius: 6px;
+    transform: translateX(-50%);
+    font-size: 0.8125rem;
+    font-weight: 400;
+    line-height: 1.45;
+    text-align: start;
+    color: var(--w-color-text-button);
+    background: var(--w-color-surface-tooltip);
+    box-shadow: 0 6px 18px rgb(0 0 0 / 20%);
+    pointer-events: none;
+}
+.gr-cal__grid td:first-child .gr-cal__tip { left: 0; transform: none; }
+.gr-cal__grid td:last-child .gr-cal__tip { left: auto; right: 0; transform: none; }
+.gr-cal__day:hover .gr-cal__tip,
+.gr-cal__day:focus-visible .gr-cal__tip { display: block; }
+.gr-cal__tip-title { display: block; margin-bottom: 0.2rem; }
+.gr-cal__tip-line { display: block; }
+.gr-cal__tip-hint { display: block; margin-top: 0.35rem; font-size: 0.75rem; opacity: 0.75; }
+
+.gr-cal__note { margin: 0 0 0.75rem; font-size: 0.875rem; color: var(--w-color-text-meta); }
+.gr-cal__summary { margin: 0; padding: 0; list-style: none; display: grid; gap: 0.5rem; }
+.gr-cal__summary li { display: flex; align-items: center; gap: 0.6rem; }
+.gr-cal__count { min-width: 1.5rem; text-align: end; }
+.gr-cal__swatch {
+    flex: none;
+    display: inline-block;
+    width: 1rem;
+    height: 1rem;
+    padding: 0;
+    border-radius: 3px;
+}
+.gr-cal__swatch.gr-cal__day--missed { box-sizing: border-box; }
+.gr-cal__ramp { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem; font-size: 0.875rem; color: var(--w-color-text-meta); }
+
+/* The day an Activity list is narrowed to, as a chip that clears it. */
+.gr-filter--day { gap: 0.4rem; }

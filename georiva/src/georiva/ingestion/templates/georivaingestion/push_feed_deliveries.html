@@ -2,10 +2,17 @@
 {% load i18n %}
 {% comment %}
     A push feed's Deliveries tab, its page's own address (ADR 0060): every delivery, newest
-    first, in the Activity list every kind shares. A rejected one can be retried.
+    first, in the Activity list every kind shares, or as a month of days in its Calendar view. A
+    rejected one can be retried.
 {% endcomment %}
 
 {% block tab_content %}
-    {% trans "Nothing has been delivered to this feed yet." as no_deliveries %}
-    {% include "core/feeds/page/_activity_list.html" with activity=activity empty_text=no_deliveries %}
+    {% include "core/feeds/page/_activity_views.html" %}
+    {% if views.calendar %}
+        {% trans "deliveries" as unit %}
+        {% include "core/calendar/_month.html" with month=month unit=unit %}
+    {% else %}
+        {% trans "Nothing has been delivered to this feed yet." as no_deliveries %}
+        {% include "core/feeds/page/_activity_list.html" with activity=activity empty_text=no_deliveries %}
+    {% endif %}
 {% endblock %}

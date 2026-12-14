@@ -2,8 +2,9 @@
 {% load i18n %}
 {% comment %}
     A pull or Harvest feed's Runs tab, its page's own address (ADR 0060): every run, newest
-    first, in the Activity list every kind shares. "Run now" is in the header; a feed that
-    fetches files can also ask its source what is new without fetching it.
+    first, in the Activity list every kind shares, or as a month of days in its Calendar view.
+    "Run now" is in the header; a feed that fetches files can also ask its source what is new
+    without fetching it.
 {% endcomment %}
 
 {% block extra_css %}
@@ -68,5 +69,11 @@
         </div>
     {% endif %}
 
-    {% include "core/feeds/page/_activity_list.html" with activity=activity empty_text=run_words.no_runs %}
+    {% include "core/feeds/page/_activity_views.html" %}
+    {% if views.calendar %}
+        {% trans "runs" as unit %}
+        {% include "core/calendar/_month.html" with month=month unit=unit %}
+    {% else %}
+        {% include "core/feeds/page/_activity_list.html" with activity=activity empty_text=run_words.no_runs %}
+    {% endif %}
 {% endblock %}

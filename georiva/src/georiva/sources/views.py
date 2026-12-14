@@ -132,7 +132,8 @@ def _run_row(feed, real_feed):
 def data_feed_detail(request, pk):
     """A pull or Harvest feed's page: its Runs tab (ADR 0060). It is where "Run now"
     and "Check for new files" post to."""
-    from georiva.core.views.feed_page import RUNS, activity, shell_context
+    from georiva.core.views.feed_calendar import pull_month
+    from georiva.core.views.feed_page import RUNS, activity, activity_views, shell_context
     from georiva.sources.acquisition_tracking import feed_fetch_runs
     from georiva.sources.models import FetchRun
 
@@ -164,21 +165,27 @@ def data_feed_detail(request, pk):
             for entry in real_feed.check_new_files()
         ]
 
+    views = activity_views(request, reverse("data_feed_detail", kwargs={"pk": feed.pk}))
     context = {
         **shell_context(request, feed, RUNS),
         "feed": feed,
         "real_feed": real_feed,
         "run_words": run_words,
         "check_results": check_results,
-        "activity": activity(
+        "views": views,
+    }
+    if views.calendar:
+        context["month"] = pull_month(request, feed, real_feed, views.list_url)
+    else:
+        context["activity"] = activity(
             request,
             feed_fetch_runs(feed),
             outcome_field="status",
             outcomes=FetchRun.Status.choices,
             row=_run_row(feed, real_feed),
             number_heading=_("Took"),
-        ),
-    }
+            date_field="started_at",
+        )
     return render(request, "georivasources/feed_runs.html", context)
 
 

@@ -86,10 +86,16 @@ def push_feed_page(request, pk):
     from django.db.models import OuterRef, Subquery
 
     from georiva.core.storage import BucketType
-    from georiva.core.views.feed_page import DELIVERIES, activity
+    from georiva.core.views.feed_calendar import push_month
+    from georiva.core.views.feed_page import DELIVERIES, activity, activity_views
     from georiva.ingestion.models import Delivery, FileIngestion
 
     feed = get_feed(request, pk)
+    views = activity_views(request, reverse("push_feed_page", args=[feed.pk]))
+    context = {**tab_context(request, feed, DELIVERIES), "views": views}
+    if views.calendar:
+        context["month"] = push_month(request, feed, views.list_url)
+        return render(request, "georivaingestion/push_feed_deliveries.html", context)
     ingestion = FileIngestion.objects.filter(bucket=BucketType.INCOMING, file_path=OuterRef("file_path"))
     deliveries = (
         Delivery.objects.filter(push_feed=feed)
@@ -99,22 +105,17 @@ def push_feed_page(request, pk):
         .order_by("-received_at", "-id")
     )
     query = request.GET.urlencode()
-    return render(
+    context["activity"] = activity(
         request,
-        "georivaingestion/push_feed_deliveries.html",
-        {
-            **tab_context(request, feed, DELIVERIES),
-            "activity": activity(
-                request,
-                deliveries,
-                outcome_field="outcome",
-                outcomes=Delivery.Outcome.choices,
-                # The query the Retry buttons send back, so the redirect lands on the same chip and page.
-                row=_delivery_row(feed, f"?{query}" if query else ""),
-                number_heading=_("Size"),
-            ),
-        },
+        deliveries,
+        outcome_field="outcome",
+        outcomes=Delivery.Outcome.choices,
+        # The query the Retry buttons send back, so the redirect lands on the same chip and page.
+        row=_delivery_row(feed, f"?{query}" if query else ""),
+        number_heading=_("Size"),
+        date_field="received_at",
     )
+    return render(request, "georivaingestion/push_feed_deliveries.html", context)
 
 
 def push_feed_collections(request, pk):
