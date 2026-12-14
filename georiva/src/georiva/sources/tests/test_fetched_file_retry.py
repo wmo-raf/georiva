@@ -63,6 +63,11 @@ def _feed_and_collection(name="CHIRPS", slug="chirps"):
     return feed, collection
 
 
+def _key(collection, filename):
+    """The key the Loader records for a file: ``{org}/{catalog}/{collection}/{filename}``."""
+    return f"{collection.catalog.storage_prefix}/{collection.slug}/{filename}"
+
+
 class LoaderPersistsRequestPayloadTests(TestCase):
     """Every FetchedFile the Loader records carries the request that produced
     it — stored, skipped, and failed alike — so it can be re-fetched later."""
@@ -124,7 +129,7 @@ class RetryFetchTests(TestCase):
         )
         self.ff = FetchedFile.objects.create(
             fetch_run=self.run,
-            file_path="chirps/rainfall/failed.tif",
+            file_path=_key(self.collection, "failed.tif"),
             status=FetchedFile.Status.FAILED,
             error="timeout",
             request_payload=FileRequest(identifier="x", filename="failed.tif").to_dict(),
@@ -192,7 +197,7 @@ class RetryFetchTests(TestCase):
 
         legacy = FetchedFile.objects.create(
             fetch_run=self.run,
-            file_path="chirps/rainfall/legacy.tif",
+            file_path=_key(self.collection, "legacy.tif"),
             status=FetchedFile.Status.FAILED,
             error="old failure",
         )
@@ -203,6 +208,37 @@ class RetryFetchTests(TestCase):
         legacy.refresh_from_db()
         self.assertEqual(legacy.status, FetchedFile.Status.FAILED)
         self.assertEqual(legacy.error, "old failure")
+
+    def test_the_runs_own_collection_wins_over_the_path(self):
+        other = Collection.objects.create(name="Anomaly", slug="anomaly", catalog=self.feed.catalog)
+        self.run.collection = other
+        self.run.save(update_fields=["collection"])
+        request = FileRequest(identifier="x", filename="failed.tif")
+
+        _, get_loader = self._retry(FetchResult(request=request, success=True, status="success"))
+
+        get_loader.assert_called_once_with(other)
+
+    def test_a_file_whose_collection_is_gone_refuses_retry_untouched(self):
+        from georiva.sources.acquisition_retry import RetryNotPossible, retry_fetch
+
+        self.collection.delete()
+
+        with self.assertRaises(RetryNotPossible):
+            retry_fetch(self.ff)
+
+        self.ff.refresh_from_db()
+        self.assertEqual(self.ff.status, FetchedFile.Status.FAILED)
+        self.assertEqual(self.ff.error, "timeout")
+
+    def test_a_path_with_no_collection_segment_refuses_retry(self):
+        from georiva.sources.acquisition_retry import RetryNotPossible, retry_fetch
+
+        self.ff.file_path = f"{self.feed.catalog.storage_prefix}/failed.tif"
+        self.ff.save(update_fields=["file_path"])
+
+        with self.assertRaises(RetryNotPossible):
+            retry_fetch(self.ff)
 
 
 class RetryFetchedFileTaskTests(TestCase):
@@ -218,7 +254,7 @@ class RetryFetchedFileTaskTests(TestCase):
         )
         self.ff = FetchedFile.objects.create(
             fetch_run=self.run,
-            file_path="chirps/rainfall/failed.tif",
+            file_path=_key(self.collection, "failed.tif"),
             status=FetchedFile.Status.FAILED,
             request_payload=FileRequest(identifier="x", filename="failed.tif").to_dict(),
         )
@@ -247,7 +283,7 @@ class RetryFetchedFileTaskTests(TestCase):
 
         legacy = FetchedFile.objects.create(
             fetch_run=self.run,
-            file_path="chirps/rainfall/legacy.tif",
+            file_path=_key(self.collection, "legacy.tif"),
             status=FetchedFile.Status.FAILED,
         )
 
@@ -276,7 +312,7 @@ class RunDetailRetryUITests(TestCase):
         payload = FileRequest(identifier=filename, filename=filename).to_dict() if with_payload else None
         return FetchedFile.objects.create(
             fetch_run=self.run,
-            file_path=f"chirps/rainfall/{filename}",
+            file_path=_key(self.collection, filename),
             status=status,
             request_payload=payload,
         )

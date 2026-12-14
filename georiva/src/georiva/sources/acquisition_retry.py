@@ -5,7 +5,7 @@ A failed FetchedFile is retried in place: the stored request is rebuilt,
 the file re-fetched with no skip-existing shortcut, the SAME record walks
 pending → fetching → stored/failed again, and the parent FetchRun's
 counters are recomputed from its children so the run reflects current
-truth. Per-file collection context comes from file_path (ADR-0003).
+truth. The collection is the run's own, else the one the file's key names.
 """
 
 from __future__ import annotations
@@ -20,14 +20,22 @@ class RetryNotPossible(Exception):
 
 
 def _collection_for(fetched_file, feed):
-    """Resolve the collection from the storage path's
-    {catalog}/{collection}/... shape (ADR-0003)."""
+    """The collection a file was fetched for: its run's own, else the one its
+    key names — ``{org}/{catalog}/{collection}/{filename}`` — for a run that
+    predates the FK or whose collection has since been deleted."""
     from georiva.core.models import Collection
 
+    run = fetched_file.fetch_run
+    if run.collection_id is not None:
+        return run.collection
+
     parts = fetched_file.file_path.split("/")
-    if len(parts) < 3:
+    if len(parts) < 4:
         raise RetryNotPossible(f"file path '{fetched_file.file_path}' has no collection segment")
-    return Collection.objects.get(catalog=feed.catalog, slug=parts[1])
+    try:
+        return Collection.objects.get(catalog=feed.catalog, slug=parts[2])
+    except Collection.DoesNotExist:
+        raise RetryNotPossible(f"collection '{parts[2]}' of '{fetched_file.file_path}' no longer exists") from None
 
 
 def retry_fetch(fetched_file):
