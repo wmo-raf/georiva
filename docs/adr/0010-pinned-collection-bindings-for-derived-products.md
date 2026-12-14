@@ -81,7 +81,7 @@ declarations already coincide with this scheme (`chirps-monthly` *is* the
 definition key; `chirps-monthly-climatology` *is* the climatology product's
 output key), so plugin churn is minimal.
 
-`core.product_chain.validate_chain` is extended: every `InputRef` key must
+`core.derived_products.chain.validate_chain` is extended: every `InputRef` key must
 resolve within the feed namespace (a definition key, or a sibling product's
 output key), and no two distinct products may declare the same output key
 (ambiguous provenance). An output key that *equals* a raw definition key is

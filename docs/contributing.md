@@ -183,7 +183,7 @@ examples.
 We use a simple branching model:
 
 - `main` — stable, deployable state, and the base for all work
-- Feature branches — branched from `main`, named descriptively, squash-merged back via pull request
+- Feature branches — branched from `main`, named `type/short-description`, merged back via pull request (a merge commit; the branch's commits are kept)
 
 ```
 main
@@ -214,13 +214,18 @@ main
 
 ### Commit Messages
 
-Write clear, descriptive commit messages. Use the imperative mood ("Add GFS source plugin" not "Added GFS source
-plugin").
+Subjects follow `type(scope): summary` — `feat`, `fix`, `docs`, `chore`, `refactor` or `test`, then the app or area
+touched, then what the change does in the imperative mood:
+
+```
+fix(harvest): refuse a statistic as a Fixed field, and say why its runs stick
+feat(admin): a feed's runs or deliveries as a month calendar
+```
 
 For non-trivial changes, include a brief body explaining the reasoning:
 
 ```
-Add a primary key and real foreign keys to Item
+refactor(core): add a primary key and real foreign keys to Item
 
 Item was a hypertable, so it had no primary key and nothing could
 reference it with a constraint; orphaned assets accumulated. Its reads

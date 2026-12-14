@@ -18,7 +18,7 @@ channel layer for a problem SSE solves with a plain async Django view.
 
 ## Consequences
 
-- The web service must run under `gunicorn-asgi` (not `gunicorn-wsgi`). The `gunicorn-asgi` entrypoint already
+- The web service must run under the ASGI entrypoint, `gunicorn` (not `gunicorn-wsgi`). The `gunicorn` entrypoint already
   exists in `docker-entrypoint.sh`; this is a config switch, not new infrastructure.
 - The ingestion pipeline must publish typed events to a Redis pub/sub channel (`ingestion:events`) at key
   transitions. Model-level events use Django signals on `DataArrival` and `FileIngestion`. Job-level progress
