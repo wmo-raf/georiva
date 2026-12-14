@@ -105,7 +105,9 @@
                             </td>
                             <td>{% if row.expected %}{{ row.held }} / {{ row.expected }}{% else %}{% trans "None" %}{% endif %}</td>
                             <td>
-                                {% if row.missing %}
+                                {% if row.fixed_statistic %}
+                                    {% trans "Every step: it is mapped as a fixed field, held at each run's first step only, but as a statistic it has no value there. Untick Fixed field." %}
+                                {% elif row.missing %}
                                     <span class="gr-run__steps">{{ row.missing|join:", " }}</span>
                                     {% if row.more %}{% blocktrans with n=row.more %}and {{ n }} more{% endblocktrans %}{% endif %}
                                 {% else %}

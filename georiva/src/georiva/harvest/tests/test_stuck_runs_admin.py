@@ -100,3 +100,44 @@ class StuckRunsAdminTests(StoreRunsMixin, TestCase):
 
         Variable.objects.filter(pk=self.cloud.pk).update(time_statistic="mean", statistic_window="preceding_interval")
         self.assertNotContains(self.client.get(url), "The store declares this array")
+
+
+class FixedStatisticRunsAdminTests(StoreRunsMixin, TestCase):
+    """A statistic mapped as a Fixed field is expected at its run's first step only,
+    which it has none of: its runs never close, and the run page says why, sending
+    the operator to its mapping, not its Time statistic."""
+
+    arrays = {**StoreFeedMixin.arrays, CLOUD: (RUN_STEP_GRID, WHOLE_FIELD)}
+
+    def setUp(self):
+        from georiva.sources.tests.support import ensure_base_datafeed_viewset
+
+        super().setUp()
+        ensure_base_datafeed_viewset()
+        self.cloud = self.map_variable(CLOUD, "total-cloud-cover", fixed_field=True)
+        Variable.objects.filter(pk=self.cloud.pk).update(time_statistic="mean", statistic_window="preceding_interval")
+        self.upstream.declare(CLOUD, Declared("mean", "preceding_interval"))
+        for run in (self.run, self.run + hours(6)):
+            self.hold_run("temperature_2m", run=run)
+            self.hold(CLOUD, 3, 6, run=run)
+        self.harvest()
+        self.client.force_login(User.objects.create_superuser("op", "op@test.com", "pw"))
+        dial_org(self.client, self.organisation.slug)
+
+    def test_the_run_is_stuck(self):
+        self.assertTrue(self.record().is_stuck)
+
+    def test_the_run_page_says_it_is_mapped_fixed_and_links_to_its_mapping(self):
+        response = self.client.get(reverse("run_ingestion_detail", args=[self.record().pk]))
+
+        row = BeautifulSoup(response.content, "html.parser").select_one(".gr-run__why tbody tr")
+        self.assertEqual(row.select_one("a")["href"], feed_settings.variable_url(self.feed, self.cloud, "mapping"))
+        self.assertIn("mapped as a fixed field", " ".join(row.get_text().split()))
+        self.assertNotIn("holds none of this array whole", row.get_text())
+
+    def test_unticking_fixed_field_closes_it_at_the_next_harvest(self):
+        self.feed.variable_mappings.filter(asset_key=CLOUD).update(fixed_field=False)
+
+        self.harvest()
+
+        self.assertTrue(self.record().is_complete)

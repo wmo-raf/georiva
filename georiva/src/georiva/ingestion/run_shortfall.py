@@ -3,7 +3,8 @@
 Read from the run's recorded Shortfall and its expected steps, never worked out
 again here: one row per Variable that is short, with how many steps it is
 expected at and holds, the ones it lacks, and — for a harvested store — where
-the store declares its array otherwise than the Variable does. A harvest feed's
+the store declares its array otherwise than the Variable does, or that its
+array is mapped as a Fixed field though it is a statistic. A harvest feed's
 run links each Variable to its Time statistic through the feed (ADR 0061), and
 offers the feed's Run now: a fix takes effect when the store is asked again.
 """
@@ -17,6 +18,8 @@ from django.urls import reverse
 NAMED_STEPS = 12
 
 TIME_STATISTIC_TAB = "time-statistic"
+
+MAPPING_TAB = "mapping"
 
 
 @dataclass
@@ -32,6 +35,8 @@ class ShortRow:
     #: What the store declares of its array and what the Variable does, in words, when they differ; else "".
     store_says: str = ""
     variable_says: str = ""
+    #: Mapped as a Fixed field though a statistic, which has no first step: no run of it is ever complete.
+    fixed_statistic: bool = False
 
 
 @dataclass
@@ -83,6 +88,7 @@ def explain(run) -> Shortfall | None:
         if mapping is not None:
             mapping.variable = variable
         disagrees = mapping is not None and mapping.store_disagrees
+        fixed_statistic = mapping is not None and mapping.fixed_field and not variable.is_instant
         rows.append(
             ShortRow(
                 variable=variable,
@@ -91,12 +97,13 @@ def explain(run) -> Shortfall | None:
                 missing=[lead_label(lead) for lead in missing[:NAMED_STEPS]],
                 more=max(0, len(missing) - NAMED_STEPS),
                 url=(
-                    feed_settings.variable_url(feed, variable, TIME_STATISTIC_TAB)
+                    feed_settings.variable_url(feed, variable, MAPPING_TAB if fixed_statistic else TIME_STATISTIC_TAB)
                     if feed
                     else variable_settings.tab_url(variable, TIME_STATISTIC_TAB)
                 ),
                 store_says=declared_label(mapping.declared_by_store) if disagrees else "",
                 variable_says=declared_label(variable.declared) if disagrees else "",
+                fixed_statistic=fixed_statistic,
             )
         )
     return Shortfall(

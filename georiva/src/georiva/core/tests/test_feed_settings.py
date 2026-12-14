@@ -302,6 +302,23 @@ class HarvestStepsTests(_FeedSettings):
         response = self.client.post(url, {"asset_key": ""})
         self.assertFalse(VariableMapping.objects.filter(feed=feed, variable=variable).exists())
 
+    def test_a_statistic_is_not_mapped_as_a_fixed_field(self):
+        feed, collection, variable = self.harvest(
+            upstream_shape=UpstreamShape.STORE,
+            store_href="s3://bucket/store.icechunk",
+            surveyed_assets=[{"key": "rain"}],
+        )
+        Variable.objects.filter(pk=variable.pk).update(time_statistic="sum", statistic_window="run_start")
+        url = self.url(
+            "feed_settings_variable_tab", feed, collection_pk=collection.pk, variable_pk=variable.pk, tab="mapping"
+        )
+
+        response = self.client.post(url, {"asset_key": "rain", "fixed_field": "on"})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Only an instantaneous field can be fixed")
+        self.assertFalse(VariableMapping.objects.filter(feed=feed, variable=variable).exists())
+
     def test_a_mapping_with_no_selection_shows_an_empty_box(self):
         from georiva.harvest.settings_forms import OptionalJSONField
 

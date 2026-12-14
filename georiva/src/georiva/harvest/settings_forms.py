@@ -9,7 +9,7 @@ import json
 from django import forms
 from django.utils.translation import gettext_lazy as _
 
-from .forms import lost_vector_parts, selection_problem
+from .forms import fixed_field_problem, lost_vector_parts, selection_problem
 from .models import HarvestFeed, VariableMapping
 
 
@@ -139,6 +139,8 @@ class VariableMappingForm(forms.Form):
                     self.add_error("asset_key", _("This is not an array the upstream store offers for mapping."))
                 elif problem := selection_problem(self.feed, key, selection):
                     self.add_error("selection", problem)
+                if cleaned.get("fixed_field") and (problem := fixed_field_problem(self.variable.time_statistic)):
+                    self.add_error("fixed_field", problem)
             mapped = json.dumps(selection, sort_keys=True)
             same = (row for row in others if row.asset_key == key)
             if any(json.dumps(row.selection or {}, sort_keys=True) == mapped for row in same):
