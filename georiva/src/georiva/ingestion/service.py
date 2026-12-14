@@ -39,7 +39,7 @@ class IngestionService:
     Operates across GeoRiva's multi-bucket storage architecture:
 
         georiva-incoming  ──┐
-                            ├──► process ──► georiva-assets  (COG + PNG + JSON)
+                            ├──► process ──► georiva-assets  (COG)
         georiva-sources   ──┘
                             │
                             └──► georiva-archive             (raw copy, optional)

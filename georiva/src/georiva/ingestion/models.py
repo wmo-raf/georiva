@@ -101,7 +101,7 @@ class FileIngestion(models.Model):
     )
     file_path = models.CharField(
         max_length=500,
-        help_text="Path relative to bucket root: {catalog}/{collection}/{filename}",
+        help_text="Path relative to bucket root: {org}/{catalog}/{collection}/{filename}",
     )
 
     # =========================================================================

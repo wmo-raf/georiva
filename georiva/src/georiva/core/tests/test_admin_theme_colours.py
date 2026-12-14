@@ -18,8 +18,8 @@ quietly — the page renders, just as a near-white block under light text:
 
 Shadows (``box-shadow``) are not scanned: a shadow is black in either theme.
 
-Scanned: admin templates, the apps' own stylesheets and the Vue sources of the
-admin dashboard. Not scanned: the public site (``pages/``,
+Scanned: admin templates, the apps' own stylesheets and any Vue sources an app
+ships (core has none today). Not scanned: the public site (``pages/``,
 ``config/templates/georiva/``, ``config/static/css/``, the datetime selector
 the dataset pages use) — a separate design system, whose ``--gr-*`` tokens
 follow the visitor's system theme instead (``test_public_theme_tokens``) —
@@ -41,10 +41,7 @@ PUBLIC_ROOTS = (
     PACKAGE_ROOT / "config" / "datetime-selector",
 )
 
-NOT_SOURCE = (
-    PACKAGE_ROOT / "static",  # collectstatic's output
-    PACKAGE_ROOT / "ingestion" / "static" / "vue",  # the dashboard's build
-)
+NOT_SOURCE = (PACKAGE_ROOT / "static",)  # collectstatic's output
 NOT_SOURCE_PARTS = {"node_modules", "vendor", "dist"}
 
 # The token, and the utility classes built on it (``w-text-grey-400``).

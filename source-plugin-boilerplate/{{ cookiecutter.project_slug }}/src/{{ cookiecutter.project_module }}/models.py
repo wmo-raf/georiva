@@ -24,7 +24,6 @@ collections by a registered recipe (anomaly, climatology, promotion, …):
 from django.db import models
 from django_extensions.db.models import TimeStampedModel
 from wagtail.admin.panels import FieldPanel, MultiFieldPanel
-from wagtail.snippets.models import register_snippet
 
 from georiva.sources.collection_definitions import CollectionDefinition, parse_collection_defs
 from georiva.sources.models import DataFeed
@@ -71,7 +70,6 @@ COLLECTIONS = {
 }
 
 
-@register_snippet
 class {{ cookiecutter.project_module|replace('_', ' ')|title|replace(' ', '') }}DataFeed(DataFeed, TimeStampedModel):
     """Operator configuration for a {{ cookiecutter.project_name }} acquisition."""
 

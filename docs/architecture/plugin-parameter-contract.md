@@ -321,8 +321,8 @@ class CollectionVariable:
 
 `time_statistic` and `statistic_window` declare the Variable's time statistic (ADR 0051). Like the
 styling seed they are create-only: after that the operator's value wins. `None` declares nothing,
-and the Variable is created `instant`. `water` (ADR 0046) is set by constructing the dataclass;
-the dict shorthand of §3.3 does not read it.
+and the Variable is created `instant`. `water` (ADR 0046) says the values are water, and the
+dict shorthand of §3.3 reads it as `"water": True`.
 
 `value_range`, `palette`, `palette_stops` and `style_template` are the **styling seed**
 (ADR 0022): create-only, precedence `palette_stops` > `style_template` > `palette` > grayscale.

@@ -38,6 +38,13 @@ services:
       - "host.docker.internal:host-gateway"
     volumes: *dev-plugin-volumes
 
+  georiva-celery-bookkeeping-worker:
+    environment:
+      <<: [ *backend-variables, *dev-plugin-env ]
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes: *dev-plugin-volumes
+
   georiva-celery-beat:
     environment:
       <<: [ *backend-variables, *dev-plugin-env ]

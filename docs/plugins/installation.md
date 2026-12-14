@@ -157,10 +157,9 @@ every plugin inside it is installed as an editable package at container startup.
 cp docker-compose.override.sample.yml docker-compose.override.yml
 ```
 
-The template bind-mounts `./dev-plugins:/georiva/dev-plugins` into the app, the default, ingestion and
-processing workers, and beat — there are no per-plugin mount lines to add. It does **not** cover the
-bookkeeping worker or the two consumers (`georiva-minio-consumer`, `georiva-staging-consumer`); if your
-plugin has to be loaded in one of those, add the same mount for that service in your override file.
+The template bind-mounts `./dev-plugins:/georiva/dev-plugins` into the app, every Celery worker and beat —
+there are no per-plugin mount lines to add. It does **not** cover the two consumers (`georiva-minio-consumer`,
+`georiva-staging-consumer`): they only queue tasks, and their entry points do not install dev plugins.
 
 **Step 2** — clone the plugin repos you want to work on into `dev-plugins/`:
 

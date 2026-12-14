@@ -35,7 +35,7 @@ def resolve_org_catalog(org_slug, catalog_slug, *, require_active=True):
 
     Returns ``(catalog, None)`` on success and ``(None, message)`` on failure,
     where the message names precisely which half of the pair did not resolve so
-    an operator reading an ``IngestionLog`` can act on it.
+    an operator reading a ``FileIngestion`` can act on it.
     """
     if not org_slug:
         return None, "Cannot determine the organisation from the file path."

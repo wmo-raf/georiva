@@ -769,6 +769,15 @@ class UpsertVariableStyleTemplateSeedTests(TestCase):
 
         self.assertEqual(defs[0].variables[0].style_template, "precipitation-0-5-to-200mm")
 
+    def test_water_survives_parsing_and_defaults_to_false(self):
+        def parse(**extra):
+            variable = {"name": "Precipitation", "source_units": "kg m-2", "source_variable": "tp", **extra}
+            spec = {"rain": {"name": "Rain", "time_resolution": "daily", "variables": [variable]}}
+            return parse_collection_defs(spec)[0].variables[0]
+
+        self.assertTrue(parse(water=True).water)
+        self.assertFalse(parse().water)
+
 
 class ParseCollectionDefsPaletteTests(TestCase):
     """The dict shorthand carries the styling seed fields through."""
