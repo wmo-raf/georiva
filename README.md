@@ -50,9 +50,10 @@ apps people use day to day are built on top.
 
 ## Architecture at a Glance
 
-![GeoRiva at a glance](docs/images/georiva-architecture.svg)
+[![GeoRiva at a glance](docs/images/georiva-architecture.svg)](docs/images/georiva-architecture.svg?raw=true)
 
 Data comes in three ways, is described in one catalog, and goes out through one entry point.
+[Open the diagram at full size](docs/images/georiva-architecture.svg?raw=true).
 
 For the detailed architecture with diagrams, data model, and design decisions,
 see [docs/architecture/README.md](docs/architecture/README.md).

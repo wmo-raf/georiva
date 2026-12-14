@@ -1,8 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1912 898" width="1912" height="898" role="img" aria-labelledby="t d" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1912 930" width="1912" height="930" role="img" aria-labelledby="t d" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif">
 <title id="t">GeoRiva at a glance</title>
 <desc id="d">GeoRiva architecture overview. Data comes from data providers, senders and operators, and upstream catalogs and stores. It enters three ways: a pull feed, a push feed, or a harvest. Pull and push feeds go through one ingestion pipeline that writes files and catalog rows; a harvest writes catalog rows only and its data stays upstream, read in place at request time. The core holds object storage, the STAC-aligned catalog and the derivation engine. Data goes out as maps, discovery APIs, values, downloads, and the admin and apps, through one web proxy, to web maps and apps, GIS clients, and scripts and notebooks.</desc>
 <defs><marker id="ah0" orient="auto" markerWidth="5" markerHeight="5" refX="2" refY="2" overflow="visible"><path d="M0 0 L4 2 L0 4 Z" fill="#475569"/></marker><marker id="ah1" orient="auto" markerWidth="5" markerHeight="5" refX="2" refY="2" overflow="visible"><path d="M0 0 L4 2 L0 4 Z" fill="#00a896"/></marker></defs>
-<rect width="1912" height="898" fill="#ffffff"/>
+<rect width="1912" height="930" fill="#ffffff"/>
 <rect x="297" y="37" width="1302" height="824" rx="27" fill="none" stroke="#080d18" stroke-width="2"/>
 <rect x="48.5" y="90.5" width="231" height="371" rx="19.5" fill="none" stroke="#b6c2d2" stroke-width="1" stroke-dasharray="5 4"/>
 <rect x="312.5" y="90.5" width="455" height="371" rx="19.5" fill="none" stroke="#b6c2d2" stroke-width="1" stroke-dasharray="5 4"/>
@@ -153,4 +153,5 @@
 <text x="720" y="674.7" font-size="13" font-weight="600" fill="#00695c" text-anchor="middle">Harvested data is read in place, at request time</text>
 <text x="948" y="767" font-size="14" font-weight="600" fill="#ffffff" text-anchor="middle">Tenancy, everywhere: every row belongs to an organisation · every storage key starts with it · every request is authorised before it reaches data</text>
 <text x="948" y="828.7" font-size="13" font-weight="500" fill="#475569" text-anchor="middle">Runs on Docker Compose: Django + Wagtail · Celery + Redis · PostgreSQL / PostGIS / TimescaleDB · MinIO · Titiler · Martin · nginx</text>
+<text x="948" y="890.7" font-size="13" font-weight="500" fill="#475569" text-anchor="middle"><tspan font-weight="700" fill="#1f2328">GeoRiva at a glance:</tspan> data comes in three ways, is described in one catalog, and goes out through one entry point.</text>
 </svg>

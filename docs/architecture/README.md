@@ -146,10 +146,11 @@ an upstream catalog or store as rows whose assets point upstream (§3.4). Config
 anything further must be computed, and the serving layer reads the core without knowing or caring how any of it got
 there.
 
-![GeoRiva at a glance](../images/georiva-architecture.svg)
+[![GeoRiva at a glance](../images/georiva-architecture.svg)](../images/georiva-architecture.svg?raw=true)
 
 *Figure 1: GeoRiva at a glance. Data comes in three ways, is described in one catalog, and goes out through one entry
 point. The frame is what GeoRiva runs; the dashed box is planned rather than built.*
+[Open the diagram at full size](../images/georiva-architecture.svg?raw=true).
 
 The layers are deliberately loosely coupled. Ingestion knows nothing about visualization. The Derivation Engine knows
 nothing about climate semantics. The tile servers know nothing about who is asking. Two properties cut across all of
