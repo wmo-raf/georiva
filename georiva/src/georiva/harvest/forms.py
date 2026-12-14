@@ -218,11 +218,12 @@ def fixed_field_problem(time_statistic) -> str | None:
     """Why an array of `time_statistic` may not be a Fixed field, or None. A Fixed
     field is expected at its run's first step only (#782), and a statistic has no
     value there (ADR 0051): its runs would be expected at no step, and never close."""
-    from georiva.core.models import Variable
+    from georiva.core.time_statistic import Declared
+    from georiva.ingestion.run_shortfall import declared_label
 
-    if not time_statistic or time_statistic == Variable.TimeStatistic.INSTANT:
+    if not time_statistic or Declared(time_statistic).is_instant:
         return None
-    statistic = Variable.TimeStatistic(time_statistic).label.split(" (")[0].lower()
+    statistic = declared_label(Declared(time_statistic))
     return str(
         _(
             "Only an instantaneous field can be fixed. A fixed field is held at each run's first step only, "

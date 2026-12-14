@@ -23,7 +23,7 @@ from wagtail.admin.panels import FieldPanel, InlinePanel, MultiFieldPanel
 
 from georiva.sources.models import DataFeed, DataFeedCollectionLink
 
-from .forms import HarvestFeedForm
+from .forms import HarvestFeedForm, fixed_field_problem
 
 #: How many days of runs a forecast store's feed keeps unless told otherwise (ADR 0044 §7).
 DEFAULT_ROLLING_WINDOW_DAYS = 3
@@ -511,6 +511,12 @@ class VariableMapping(models.Model):
         """Whether the store declares the array otherwise than its Variable does."""
         declared = self.declared_by_store
         return declared is not None and declared != self.variable.declared
+
+    @property
+    def fixed_statistic(self) -> bool:
+        """Whether it is mapped as a Fixed field though its Variable is a statistic,
+        which `fixed_field_problem` refuses: no run of it is ever complete (#969)."""
+        return self.fixed_field and fixed_field_problem(self.variable.time_statistic) is not None
 
     @property
     def field_key(self) -> str:

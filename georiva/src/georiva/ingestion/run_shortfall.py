@@ -88,7 +88,7 @@ def explain(run) -> Shortfall | None:
         if mapping is not None:
             mapping.variable = variable
         disagrees = mapping is not None and mapping.store_disagrees
-        fixed_statistic = mapping is not None and mapping.fixed_field and not variable.is_instant
+        fixed_statistic = mapping is not None and mapping.fixed_statistic
         rows.append(
             ShortRow(
                 variable=variable,

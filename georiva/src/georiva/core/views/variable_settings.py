@@ -14,7 +14,7 @@ from django.utils.translation import gettext_lazy as _
 from georiva.core.models import Collection, Variable
 from georiva.organisations.access import get_org_object_or_404
 
-from .settings_tabs import SETTINGS_OF_LOG_KEY, SettingsArea, SettingsTab
+from .settings_tabs import SETTINGS_OF_LOG_KEY, OwnFieldsForm, SettingsArea, SettingsTab
 
 
 class VariableTab(SettingsTab):
@@ -67,6 +67,23 @@ class UnitsTab(VariableTab):
         }
 
 
+class _TimeStatisticForm(OwnFieldsForm):
+    def clean(self):
+        """A Variable its harvest feed maps as a Fixed field stays instantaneous (#969)."""
+        from georiva.harvest.forms import fixed_field_problem
+        from georiva.harvest.models import VariableMapping
+
+        cleaned = super().clean()
+        problem = fixed_field_problem(cleaned.get("time_statistic"))
+        if problem and VariableMapping.objects.filter(variable=self.instance, fixed_field=True).exists():
+            self.add_error(
+                "time_statistic",
+                _("Its harvest feed has it mapped as a fixed field. %(problem)s Untick Fixed field there first.")
+                % {"problem": problem},
+            )
+        return cleaned
+
+
 class TimeStatisticTab(VariableTab):
     slug = "time-statistic"
     label = _("Time statistic")
@@ -77,6 +94,7 @@ class TimeStatisticTab(VariableTab):
     )
     labels = {"time_statistic": _("Statistic"), "statistic_window": _("Window")}
     template_name = "core/settings/variable_time_statistic.html"
+    form_class = _TimeStatisticForm
 
     def get_context(self, request, form):
         """What the store harvesting it last declared of its array, where that differs (ADR 0062)."""
