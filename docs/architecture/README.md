@@ -148,7 +148,8 @@ there.
 
 ![GeoRiva at a glance](../images/georiva-architecture.svg)
 
-*Figure 1: GeoRiva at a glance. The frame is what GeoRiva runs; the dashed box is planned rather than built.*
+*Figure 1: GeoRiva at a glance. Data comes in three ways, is described in one catalog, and goes out through one entry
+point. The frame is what GeoRiva runs; the dashed box is planned rather than built.*
 
 The layers are deliberately loosely coupled. Ingestion knows nothing about visualization. The Derivation Engine knows
 nothing about climate semantics. The tile servers know nothing about who is asking. Two properties cut across all of
