@@ -146,9 +146,9 @@ an upstream catalog or store as rows whose assets point upstream (§3.4). Config
 anything further must be computed, and the serving layer reads the core without knowing or caring how any of it got
 there.
 
-![system_architecture_overview](../images/georiva-architecture.png)
+![GeoRiva at a glance](../images/georiva-architecture.svg)
 
-*Figure 1: GeoRiva System Architecture Overview. Dashed elements are planned rather than built.*
+*Figure 1: GeoRiva at a glance. The frame is what GeoRiva runs; the dashed box is planned rather than built.*
 
 The layers are deliberately loosely coupled. Ingestion knows nothing about visualization. The Derivation Engine knows
 nothing about climate semantics. The tile servers know nothing about who is asking. Two properties cut across all of
@@ -177,11 +177,36 @@ them and cannot be opted out of:
 
 GeoRiva has three ways in. Two of them — a pull feed (§3.1) and a push feed (§3.2) — bring a file into object storage
 and converge on a single processing pipeline (§3.3). The third, a harvest (§3.4), brings no file: it indexes data that
-stays upstream. Figure 2 shows the two file paths.
+stays upstream. Figure 2 shows all three.
 
-![ingestion_flow](../images/data-ingestion-flow.png)
+```mermaid
+flowchart LR
+    subgraph PULL["Pull feed"]
+        direction LR
+        pullSchedule(["Schedule"]) --> plugin["Source plugin<br/>says what to fetch"] --> loader["Loader<br/>fetches and stores the file"]
+    end
+    subgraph PUSH["Push feed"]
+        direction LR
+        sender(["Sender or operator"]) --> incoming[("incoming bucket")]
+    end
+    subgraph HARVEST["Harvest"]
+        direction LR
+        harvestSchedule(["Schedule"]) --> harvester["Harvester<br/>lists the upstream catalog or store"]
+    end
 
-*Figure 2: Data Ingestion Flow*
+    loader --> sources[("sources bucket")]
+    loader -. "an input to a derived product" .-> staging[("staging bucket<br/>held for derivation")]
+    sources -- "bucket event" --> consumer["Consumer<br/>admits the file or rejects it"]
+    incoming -- "bucket event" --> consumer
+    consumer -. "rejected" .-> quarantine[("quarantine bucket")]
+    consumer -- "accepted" --> pipeline["Ingestion pipeline<br/>validate, extract, clip, write a COG"]
+    pipeline --> assets[("assets bucket<br/>COGs")]
+    pipeline --> catalog[("Catalog<br/>Items and Assets")]
+    harvester -- "rows only: assets point upstream" --> catalog
+```
+
+*Figure 2: Data ingestion flow. Dotted lines are the two side exits: a rejected file is quarantined (§3.2), and a
+file some derived product needs is held in the staging tier instead of being ingested (§6.1).*
 
 ### 3.1 Path A: Source Plugins
 
@@ -306,9 +331,22 @@ client should draw. A run that does not close says why
 The core data model is loosely aligned with the STAC specification. This ensures that thinking in STAC terms is natural
 from the start, and that exposing a STAC API requires minimal translation.
 
-![stac_aligned_data_model](../images/stac-aligned-data-model.png)
+```mermaid
+erDiagram
+    Organisation ||--o{ Catalog : owns
+    Topic }o--o{ Catalog : groups
+    Catalog ||--o{ Collection : contains
+    Collection ||--o{ Variable : defines
+    Collection ||--o{ Item : contains
+    Item ||--o{ Asset : has
+    Variable ||--o{ Asset : "is held by"
+    Catalog ||--o| PullFeed : "is filled by"
+    Catalog ||--o| PushFeed : "is filled by"
+    Catalog ||--o| HarvestFeed : "is filled by"
+```
 
-*Figure 3: STAC-Aligned Data Model*
+*Figure 3: STAC-aligned data model. A Catalog has at most one feed, of one of the three kinds; a pull feed is a
+source plugin's `DataFeed`.*
 
 The implemented hierarchy is:
 
@@ -834,11 +872,70 @@ Key layouts are in [Storage](../plugins/storage.md).
 
 ## 9. Infrastructure & Deployment
 
-![docker_compose_stack](../images/docker-compose-stack.png)
+```mermaid
+flowchart TB
+    client(["Browsers, GIS clients, scripts"])
+    sender(["Push feed senders"])
 
-*Figure 4: Docker Compose Stack. This figure predates the `georiva-processing` and `georiva-bookkeeping`
-workers, the `staging-consumer` and the `georiva-plugins` installer; the inventory below is authoritative
-until it is regenerated.*
+    subgraph EDGE["Edge"]
+        proxy["georiva-web-proxy<br/>nginx"]
+    end
+    subgraph SERVE["Serving"]
+        app["georiva<br/>Django + Wagtail"]
+        titiler["georiva-titiler-app"]
+        martin["georiva-martin"]
+        browser["georiva-stac-browser"]
+    end
+    subgraph WORK["Background work"]
+        beat["georiva-celery-beat"]
+        wDefault["georiva-celery-default-worker"]
+        wIngestion["georiva-celery-ingestion-worker"]
+        wProcessing["georiva-celery-processing-worker"]
+        wBookkeeping["georiva-celery-bookkeeping-worker"]
+        cMinio["georiva-minio-consumer"]
+        cStaging["georiva-staging-consumer"]
+    end
+    subgraph STATE["State"]
+        redis[("georiva-redis")]
+        minio[("georiva-minio")]
+        pgbouncer["georiva-pgbouncer"]
+        db[("georiva-db<br/>PostgreSQL + TimescaleDB + PostGIS")]
+    end
+    subgraph SETUP["One-shot"]
+        plugins["georiva-plugins<br/>installs source plugins, then exits"]
+    end
+
+    client -- "requests" --> proxy
+    sender -- "S3 uploads" --> proxy
+    proxy --> app
+    proxy --> titiler
+    proxy --> martin
+    proxy --> browser
+    proxy -- "S3 uploads" --> minio
+    proxy -. "tile auth" .-> app
+
+    app -- "tasks" --> redis
+    beat -- "scheduled tasks" --> redis
+    redis -- "tasks" --> wDefault
+    redis -- "tasks" --> wIngestion
+    redis -- "tasks" --> wProcessing
+    redis -- "tasks" --> wBookkeeping
+    minio -- "bucket events" --> redis
+    redis -- "bucket events" --> cMinio
+    redis -- "bucket events" --> cStaging
+    cMinio -- "tasks" --> redis
+    cStaging -- "tasks" --> redis
+
+    titiler -- "reads COGs" --> minio
+    wIngestion -- "writes COGs" --> minio
+    app --> pgbouncer
+    martin --> pgbouncer
+    pgbouncer --> db
+    plugins -. "shared plugin volume" .-> app
+```
+
+*Figure 4: The Docker Compose stack: all 17 services, grouped by role. Only the request, bucket-event and task flows
+are drawn; every worker and consumer also reads and writes the database and object storage.*
 
 ### 9.1 Service Inventory
 

@@ -50,7 +50,7 @@ apps people use day to day are built on top.
 
 ## Architecture at a Glance
 
-![High-Level Architecture Diagram](docs/images/georiva-architecture.png)
+![GeoRiva at a glance](docs/images/georiva-architecture.svg)
 
 For the detailed architecture with diagrams, data model, and design decisions,
 see [docs/architecture/README.md](docs/architecture/README.md).

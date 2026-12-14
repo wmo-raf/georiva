@@ -1,0 +1,159 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1912 1010" width="1912" height="1010" role="img" aria-labelledby="t d" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif">
+<title id="t">GeoRiva at a glance</title>
+<desc id="d">GeoRiva architecture overview. Data comes from data providers, senders and operators, and upstream catalogs and stores. It enters three ways: a pull feed, a push feed, or a harvest. Pull and push feeds go through one ingestion pipeline that writes files and catalog rows; a harvest writes catalog rows only and its data stays upstream, read in place at request time. The core holds object storage, the STAC-aligned catalog and the derivation engine. Data goes out as maps, discovery APIs, values, downloads, and the admin and apps, through one web proxy, to web maps and apps, GIS clients, and scripts and notebooks.</desc>
+<defs><marker id="ah0" orient="auto" markerWidth="5" markerHeight="5" refX="2" refY="2" overflow="visible"><path d="M0 0 L4 2 L0 4 Z" fill="#475569"/></marker><marker id="ah1" orient="auto" markerWidth="5" markerHeight="5" refX="2" refY="2" overflow="visible"><path d="M0 0 L4 2 L0 4 Z" fill="#00a896"/></marker></defs>
+<rect width="1912" height="1010" fill="#ffffff"/>
+<rect x="0" y="0" width="1912" height="118" rx="0" fill="#080d18"/>
+<rect x="297" y="137" width="1302" height="824" rx="27" fill="none" stroke="#080d18" stroke-width="2"/>
+<rect x="48.5" y="190.5" width="231" height="371" rx="19.5" fill="none" stroke="#b6c2d2" stroke-width="1" stroke-dasharray="5 4"/>
+<rect x="312.5" y="190.5" width="455" height="371" rx="19.5" fill="none" stroke="#b6c2d2" stroke-width="1" stroke-dasharray="5 4"/>
+<rect x="817" y="191" width="298" height="522" rx="23" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="2"/>
+<rect x="1180.5" y="190.5" width="219" height="523" rx="19.5" fill="none" stroke="#b6c2d2" stroke-width="1" stroke-dasharray="5 4"/>
+<rect x="1624.5" y="190.5" width="239" height="523" rx="19.5" fill="none" stroke="#b6c2d2" stroke-width="1" stroke-dasharray="5 4"/>
+<rect x="312" y="838" width="1272" height="48" rx="12" fill="#080d18"/>
+<rect x="312.5" y="902.5" width="1271" height="43" rx="11.5" fill="#ffffff" stroke="#cbd5e1" stroke-width="1"/>
+<line x1="264" y1="250" x2="323" y2="250" stroke="#475569" stroke-width="2" stroke-linecap="round" marker-end="url(#ah0)"/>
+<line x1="264" y1="370" x2="323" y2="370" stroke="#475569" stroke-width="2" stroke-linecap="round" marker-end="url(#ah0)"/>
+<line x1="264" y1="490" x2="323" y2="490" stroke="#475569" stroke-width="2" stroke-linecap="round" marker-end="url(#ah0)"/>
+<line x1="528" y1="250" x2="587" y2="250" stroke="#475569" stroke-width="2" stroke-linecap="round" marker-end="url(#ah0)"/>
+<line x1="528" y1="370" x2="587" y2="370" stroke="#475569" stroke-width="2" stroke-linecap="round" marker-end="url(#ah0)"/>
+<line x1="752" y1="310" x2="811" y2="310" stroke="#475569" stroke-width="2" stroke-linecap="round" marker-end="url(#ah0)"/>
+<line x1="528" y1="490" x2="827" y2="490" stroke="#475569" stroke-width="2" stroke-linecap="round" marker-end="url(#ah0)"/>
+<line x1="921" y1="538" x2="921" y2="613" stroke="#475569" stroke-width="2" stroke-linecap="round" marker-end="url(#ah0)"/>
+<line x1="1011" y1="618" x2="1011" y2="543" stroke="#475569" stroke-width="2" stroke-linecap="round" marker-end="url(#ah0)"/>
+<line x1="1116" y1="452" x2="1175" y2="452" stroke="#475569" stroke-width="2" stroke-linecap="round" marker-end="url(#ah0)"/>
+<line x1="1400" y1="452" x2="1435" y2="452" stroke="#475569" stroke-width="2" stroke-linecap="round" marker-end="url(#ah0)"/>
+<line x1="1584" y1="452" x2="1619" y2="452" stroke="#475569" stroke-width="2" stroke-linecap="round" marker-end="url(#ah0)"/>
+<line x1="1290" y1="714" x2="1290" y2="790" stroke="#00a896" stroke-width="2" stroke-linecap="round" stroke-dasharray="6 6"/>
+<line x1="164" y1="790" x2="1290" y2="790" stroke="#00a896" stroke-width="2" stroke-linecap="round" stroke-dasharray="6 6"/>
+<line x1="164" y1="790" x2="164" y2="539" stroke="#00a896" stroke-width="2" stroke-linecap="round" stroke-dasharray="6 6" marker-end="url(#ah1)"/>
+<text x="64" y="63.1" font-size="28" font-weight="700" fill="#ffffff" text-anchor="start">GeoRiva at a glance</text>
+<rect x="1457" y="125" width="126" height="22" rx="11" fill="#ffffff" stroke="#080d18" stroke-width="2"/>
+<text x="1520" y="140.7" font-size="13" font-weight="700" fill="#080d18" text-anchor="middle" letter-spacing="0.06em">GEORIVA</text>
+<text x="64" y="91.8" font-size="16" font-weight="400" fill="#b6c2d2" text-anchor="start">Data comes in three ways, is described in one catalog, and goes out through one entry point.</text>
+<circle cx="58.8" cy="167" r="11" fill="#080d18"/>
+<text x="58.8" y="171.2" font-size="12" font-weight="700" fill="#ffffff" text-anchor="middle">1</text>
+<text x="77.8" y="171.7" font-size="13" font-weight="700" fill="#00695c" text-anchor="start" letter-spacing="0.06em">WHERE DATA COMES FROM</text>
+<circle cx="421.7" cy="167" r="11" fill="#080d18"/>
+<text x="421.7" y="171.2" font-size="12" font-weight="700" fill="#ffffff" text-anchor="middle">2</text>
+<text x="440.7" y="171.7" font-size="13" font-weight="700" fill="#00695c" text-anchor="start" letter-spacing="0.06em">THREE WAYS IN, ONE PIPELINE</text>
+<circle cx="924" cy="167" r="11" fill="#080d18"/>
+<text x="924" y="171.2" font-size="12" font-weight="700" fill="#ffffff" text-anchor="middle">3</text>
+<text x="943" y="171.7" font-size="13" font-weight="700" fill="#00695c" text-anchor="start" letter-spacing="0.06em">THE CORE</text>
+<circle cx="1247.4" cy="167" r="11" fill="#080d18"/>
+<text x="1247.4" y="171.2" font-size="12" font-weight="700" fill="#ffffff" text-anchor="middle">4</text>
+<text x="1266.4" y="171.7" font-size="13" font-weight="700" fill="#00695c" text-anchor="start" letter-spacing="0.06em">WAYS OUT</text>
+<circle cx="1691" cy="167" r="11" fill="#080d18"/>
+<text x="1691" y="171.2" font-size="12" font-weight="700" fill="#ffffff" text-anchor="middle">5</text>
+<text x="1710" y="171.7" font-size="13" font-weight="700" fill="#00695c" text-anchor="start" letter-spacing="0.06em">WHO USES IT</text>
+<rect x="64.5" y="206.5" width="199" height="87" rx="9.5" fill="#ffffff" stroke="#94a3b8" stroke-width="1"/>
+<svg x="74" y="232" width="36" height="36" viewBox="0 0 36 36"><rect width="36" height="36" rx="9" fill="#e6faf7"/><g transform="translate(7 7) scale(0.917)" fill="none" stroke="#00695c" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18a14 14 0 0 1 0-18"/></g></svg>
+<text x="120" y="228.5" font-size="15" font-weight="700" fill="#1f2328" text-anchor="start">Data providers</text>
+<text x="120" y="245.5" font-size="13" font-weight="400" fill="#1f2328" text-anchor="start">Global and regional</text>
+<text x="120" y="262.5" font-size="13" font-weight="400" fill="#1f2328" text-anchor="start">models, satellite,</text>
+<text x="120" y="279.5" font-size="13" font-weight="400" fill="#1f2328" text-anchor="start">reanalysis</text>
+<rect x="64.5" y="326.5" width="199" height="87" rx="9.5" fill="#ffffff" stroke="#94a3b8" stroke-width="1"/>
+<svg x="74" y="352" width="36" height="36" viewBox="0 0 36 36"><rect width="36" height="36" rx="9" fill="#e6faf7"/><g transform="translate(7 7) scale(0.917)" fill="none" stroke="#00695c" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></g></svg>
+<text x="120" y="348.5" font-size="15" font-weight="700" fill="#1f2328" text-anchor="start">Senders &amp;</text>
+<text x="120" y="365.5" font-size="15" font-weight="700" fill="#1f2328" text-anchor="start">operators</text>
+<text x="120" y="382.5" font-size="13" font-weight="400" fill="#1f2328" text-anchor="start">Your own systems</text>
+<text x="120" y="399.5" font-size="13" font-weight="400" fill="#1f2328" text-anchor="start">and people</text>
+<rect x="64.5" y="446.5" width="199" height="87" rx="9.5" fill="#ffffff" stroke="#94a3b8" stroke-width="1"/>
+<svg x="74" y="472" width="36" height="36" viewBox="0 0 36 36"><rect width="36" height="36" rx="9" fill="#e6faf7"/><g transform="translate(7 7) scale(0.917)" fill="none" stroke="#00695c" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M7 18a4 4 0 0 1 0-8 5 5 0 0 1 9.6-1.5A4 4 0 0 1 17 18z"/></g></svg>
+<text x="120" y="468.5" font-size="15" font-weight="700" fill="#1f2328" text-anchor="start">Upstream</text>
+<text x="120" y="485.5" font-size="15" font-weight="700" fill="#1f2328" text-anchor="start">catalogs &amp; stores</text>
+<text x="120" y="502.5" font-size="13" font-weight="400" fill="#1f2328" text-anchor="start">STAC APIs, Zarr</text>
+<text x="120" y="519.5" font-size="13" font-weight="400" fill="#1f2328" text-anchor="start">stores</text>
+<rect x="328.5" y="206.5" width="199" height="87" rx="9.5" fill="#e6faf7" stroke="#00a896" stroke-width="1"/>
+<svg x="338" y="232" width="36" height="36" viewBox="0 0 36 36"><rect width="36" height="36" rx="9" fill="#e6faf7"/><g transform="translate(7 7) scale(0.917)" fill="none" stroke="#00695c" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></g></svg>
+<text x="384" y="237" font-size="15" font-weight="700" fill="#1f2328" text-anchor="start">Pull feed</text>
+<text x="384" y="254" font-size="13" font-weight="400" fill="#1f2328" text-anchor="start">A source plugin</text>
+<text x="384" y="271" font-size="13" font-weight="400" fill="#1f2328" text-anchor="start">fetches on a schedule</text>
+<rect x="328.5" y="326.5" width="199" height="87" rx="9.5" fill="#e6faf7" stroke="#00a896" stroke-width="1"/>
+<svg x="338" y="352" width="36" height="36" viewBox="0 0 36 36"><rect width="36" height="36" rx="9" fill="#e6faf7"/><g transform="translate(7 7) scale(0.917)" fill="none" stroke="#00695c" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 13l2-8h12l2 8v6H4zM4 13h5l1 2h4l1-2h5"/></g></svg>
+<text x="384" y="357" font-size="15" font-weight="700" fill="#1f2328" text-anchor="start">Push feed</text>
+<text x="384" y="374" font-size="13" font-weight="400" fill="#1f2328" text-anchor="start">Files are delivered</text>
+<text x="384" y="391" font-size="13" font-weight="400" fill="#1f2328" text-anchor="start">and checked</text>
+<rect x="328.5" y="446.5" width="199" height="87" rx="9.5" fill="#e6faf7" stroke="#00a896" stroke-width="1"/>
+<svg x="338" y="472" width="36" height="36" viewBox="0 0 36 36"><rect width="36" height="36" rx="9" fill="#e6faf7"/><g transform="translate(7 7) scale(0.917)" fill="none" stroke="#00695c" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></g></svg>
+<text x="384" y="477" font-size="15" font-weight="700" fill="#1f2328" text-anchor="start">Harvest</text>
+<text x="384" y="494" font-size="13" font-weight="400" fill="#1f2328" text-anchor="start">Indexes what stays</text>
+<text x="384" y="511" font-size="13" font-weight="400" fill="#1f2328" text-anchor="start">upstream</text>
+<rect x="592.5" y="214.5" width="159" height="191" rx="9.5" fill="#e6faf7" stroke="#00a896" stroke-width="1"/>
+<svg x="659" y="261" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#00695c" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/></svg>
+<text x="672" y="303.5" font-size="15" font-weight="700" fill="#1f2328" text-anchor="middle">Ingestion pipeline</text>
+<text x="672" y="320.5" font-size="13" font-weight="400" fill="#1f2328" text-anchor="middle">Event-driven: extract,</text>
+<text x="672" y="337.5" font-size="13" font-weight="400" fill="#1f2328" text-anchor="middle">clip, write a COG,</text>
+<text x="672" y="354.5" font-size="13" font-weight="400" fill="#1f2328" text-anchor="middle">register it</text>
+<rect x="592.5" y="602.5" width="159" height="95" rx="9.5" fill="#ffffff" stroke="#64748b" stroke-width="1" stroke-dasharray="5 4"/>
+<text x="672" y="628.5" font-size="15" font-weight="700" fill="#1f2328" text-anchor="middle">Planned</text>
+<text x="672" y="645.5" font-size="13" font-weight="400" fill="#1f2328" text-anchor="middle">Indices, ML</text>
+<text x="672" y="662.5" font-size="13" font-weight="400" fill="#1f2328" text-anchor="middle">post-processing, impact</text>
+<text x="672" y="679.5" font-size="13" font-weight="400" fill="#1f2328" text-anchor="middle">analysis, alerting</text>
+<rect x="832.5" y="214.5" width="267" height="191" rx="9.5" fill="#ffffff" stroke="#94a3b8" stroke-width="1"/>
+<svg x="953" y="278" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#00695c" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8l8-4 8 4v8l-8 4-8-4zM4 8l8 4 8-4M12 12v8"/></svg>
+<text x="966" y="320.5" font-size="15" font-weight="700" fill="#1f2328" text-anchor="middle">Object storage</text>
+<text x="966" y="337.5" font-size="13" font-weight="400" fill="#1f2328" text-anchor="middle">COGs, source files, the timeseries store</text>
+<rect x="832.5" y="442.5" width="267" height="95" rx="9.5" fill="#ffffff" stroke="#94a3b8" stroke-width="1"/>
+<svg x="842" y="472" width="36" height="36" viewBox="0 0 36 36"><rect width="36" height="36" rx="9" fill="#e6faf7"/><g transform="translate(7 7) scale(0.917)" fill="none" stroke="#00695c" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3zM5 17a3 3 0 0 1 3-3h11"/></g></svg>
+<text x="888" y="477" font-size="15" font-weight="700" fill="#1f2328" text-anchor="start">Catalog (STAC-aligned)</text>
+<text x="888" y="494" font-size="13" font-weight="400" fill="#1f2328" text-anchor="start">Collection → Item → Asset.</text>
+<text x="888" y="511" font-size="13" font-weight="400" fill="#1f2328" text-anchor="start">Each asset holds one variable.</text>
+<rect x="832.5" y="618.5" width="267" height="79" rx="9.5" fill="#ffffff" stroke="#94a3b8" stroke-width="1"/>
+<svg x="842" y="640" width="36" height="36" viewBox="0 0 36 36"><rect width="36" height="36" rx="9" fill="#e6faf7"/><g transform="translate(7 7) scale(0.917)" fill="none" stroke="#00695c" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6M10 3v6l-5 9a2 2 0 0 0 2 3h10a2 2 0 0 0 2-3l-5-9V3"/></g></svg>
+<text x="888" y="645" font-size="15" font-weight="700" fill="#1f2328" text-anchor="start">Derivation engine</text>
+<text x="888" y="662" font-size="13" font-weight="400" fill="#1f2328" text-anchor="start">Recipes derive published</text>
+<text x="888" y="679" font-size="13" font-weight="400" fill="#1f2328" text-anchor="start">products</text>
+<rect x="1196.5" y="250.5" width="187" height="67" rx="9.5" fill="#ffffff" stroke="#94a3b8" stroke-width="1"/>
+<svg x="1206" y="266" width="36" height="36" viewBox="0 0 36 36"><rect width="36" height="36" rx="9" fill="#e6faf7"/><g transform="translate(7 7) scale(0.917)" fill="none" stroke="#00695c" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6l6-2 6 2 6-2v14l-6 2-6-2-6 2zM9 4v14M15 6v14"/></g></svg>
+<text x="1252" y="279.5" font-size="15" font-weight="700" fill="#1f2328" text-anchor="start">Maps</text>
+<text x="1252" y="296.5" font-size="13" font-weight="400" fill="#1f2328" text-anchor="start">Tiles and WMTS</text>
+<rect x="1196.5" y="334.5" width="187" height="67" rx="9.5" fill="#ffffff" stroke="#94a3b8" stroke-width="1"/>
+<svg x="1206" y="350" width="36" height="36" viewBox="0 0 36 36"><rect width="36" height="36" rx="9" fill="#e6faf7"/><g transform="translate(7 7) scale(0.917)" fill="none" stroke="#00695c" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="6"/><path d="M15 15l5 5"/></g></svg>
+<text x="1252" y="355" font-size="15" font-weight="700" fill="#1f2328" text-anchor="start">Discovery</text>
+<text x="1252" y="372" font-size="13" font-weight="400" fill="#1f2328" text-anchor="start">STAC and EDR</text>
+<text x="1252" y="389" font-size="13" font-weight="400" fill="#1f2328" text-anchor="start">APIs</text>
+<rect x="1196.5" y="418.5" width="187" height="67" rx="9.5" fill="#ffffff" stroke="#94a3b8" stroke-width="1"/>
+<svg x="1206" y="434" width="36" height="36" viewBox="0 0 36 36"><rect width="36" height="36" rx="9" fill="#e6faf7"/><g transform="translate(7 7) scale(0.917)" fill="none" stroke="#00695c" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20V4M4 20h16M8 16v-4M12 16V8M16 16v-6"/></g></svg>
+<text x="1252" y="439" font-size="15" font-weight="700" fill="#1f2328" text-anchor="start">Values</text>
+<text x="1252" y="456" font-size="13" font-weight="400" fill="#1f2328" text-anchor="start">Timeseries, zonal</text>
+<text x="1252" y="473" font-size="13" font-weight="400" fill="#1f2328" text-anchor="start">stats</text>
+<rect x="1196.5" y="502.5" width="187" height="67" rx="9.5" fill="#ffffff" stroke="#94a3b8" stroke-width="1"/>
+<svg x="1206" y="518" width="36" height="36" viewBox="0 0 36 36"><rect width="36" height="36" rx="9" fill="#e6faf7"/><g transform="translate(7 7) scale(0.917)" fill="none" stroke="#00695c" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v12M6 11l6 6 6-6M4 20h16"/></g></svg>
+<text x="1252" y="531.5" font-size="15" font-weight="700" fill="#1f2328" text-anchor="start">Downloads</text>
+<text x="1252" y="548.5" font-size="13" font-weight="400" fill="#1f2328" text-anchor="start">Open, or by grant</text>
+<rect x="1196.5" y="586.5" width="187" height="67" rx="9.5" fill="#ffffff" stroke="#94a3b8" stroke-width="1"/>
+<svg x="1206" y="602" width="36" height="36" viewBox="0 0 36 36"><rect width="36" height="36" rx="9" fill="#e6faf7"/><g transform="translate(7 7) scale(0.917)" fill="none" stroke="#00695c" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"/></g></svg>
+<text x="1252" y="607" font-size="15" font-weight="700" fill="#1f2328" text-anchor="start">Admin &amp; apps</text>
+<text x="1252" y="624" font-size="13" font-weight="400" fill="#1f2328" text-anchor="start">Feeds, catalogs,</text>
+<text x="1252" y="641" font-size="13" font-weight="400" fill="#1f2328" text-anchor="start">apps</text>
+<rect x="1440.5" y="372.5" width="143" height="159" rx="9.5" fill="#080d18" stroke="#080d18" stroke-width="1"/>
+<svg x="1499" y="403" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#5eead4" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></svg>
+<text x="1512" y="445.5" font-size="15" font-weight="700" fill="#ffffff" text-anchor="middle">Web proxy</text>
+<text x="1512" y="462.5" font-size="13" font-weight="400" fill="#ffffff" text-anchor="middle">One entry point.</text>
+<text x="1512" y="479.5" font-size="13" font-weight="400" fill="#ffffff" text-anchor="middle">Access is checked</text>
+<text x="1512" y="496.5" font-size="13" font-weight="400" fill="#ffffff" text-anchor="middle">on every request.</text>
+<rect x="1640.5" y="288.5" width="207" height="87" rx="9.5" fill="#ffffff" stroke="#94a3b8" stroke-width="1"/>
+<svg x="1650" y="314" width="36" height="36" viewBox="0 0 36 36"><rect width="36" height="36" rx="9" fill="#e6faf7"/><g transform="translate(7 7) scale(0.917)" fill="none" stroke="#00695c" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h18v11H3zM8 20h8M12 16v4"/></g></svg>
+<text x="1696" y="319" font-size="15" font-weight="700" fill="#1f2328" text-anchor="start">Web maps &amp; apps</text>
+<text x="1696" y="336" font-size="13" font-weight="400" fill="#1f2328" text-anchor="start">Institution websites,</text>
+<text x="1696" y="353" font-size="13" font-weight="400" fill="#1f2328" text-anchor="start">Thematic Apps</text>
+<rect x="1640.5" y="408.5" width="207" height="87" rx="9.5" fill="#ffffff" stroke="#94a3b8" stroke-width="1"/>
+<svg x="1650" y="434" width="36" height="36" viewBox="0 0 36 36"><rect width="36" height="36" rx="9" fill="#e6faf7"/><g transform="translate(7 7) scale(0.917)" fill="none" stroke="#00695c" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l9 5-9 5-9-5zM3 13l9 5 9-5"/></g></svg>
+<text x="1696" y="439" font-size="15" font-weight="700" fill="#1f2328" text-anchor="start">GIS clients</text>
+<text x="1696" y="456" font-size="13" font-weight="400" fill="#1f2328" text-anchor="start">QGIS, other OGC</text>
+<text x="1696" y="473" font-size="13" font-weight="400" fill="#1f2328" text-anchor="start">clients</text>
+<rect x="1640.5" y="528.5" width="207" height="87" rx="9.5" fill="#ffffff" stroke="#94a3b8" stroke-width="1"/>
+<svg x="1650" y="554" width="36" height="36" viewBox="0 0 36 36"><rect width="36" height="36" rx="9" fill="#e6faf7"/><g transform="translate(7 7) scale(0.917)" fill="none" stroke="#00695c" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5"/></g></svg>
+<text x="1696" y="559" font-size="15" font-weight="700" fill="#1f2328" text-anchor="start">Scripts &amp;</text>
+<text x="1696" y="576" font-size="15" font-weight="700" fill="#1f2328" text-anchor="start">notebooks</text>
+<text x="1696" y="593" font-size="13" font-weight="400" fill="#1f2328" text-anchor="start">Research, integrations</text>
+<text x="791" y="294.7" font-size="13" font-weight="500" fill="#475569" text-anchor="middle">writes</text>
+<text x="672" y="474.7" font-size="13" font-weight="500" fill="#475569" text-anchor="middle">rows only</text>
+<text x="881" y="582.7" font-size="13" font-weight="500" fill="#475569" text-anchor="middle">staged</text>
+<text x="1058" y="582.7" font-size="13" font-weight="500" fill="#475569" text-anchor="middle">published</text>
+<text x="1148" y="436.7" font-size="13" font-weight="500" fill="#475569" text-anchor="middle">reads</text>
+<text x="720" y="774.7" font-size="13" font-weight="600" fill="#00695c" text-anchor="middle">Harvested data is read in place, at request time</text>
+<text x="948" y="867" font-size="14" font-weight="600" fill="#ffffff" text-anchor="middle">Tenancy, everywhere: every row belongs to an organisation · every storage key starts with it · every request is authorised before it reaches data</text>
+<text x="948" y="928.7" font-size="13" font-weight="500" fill="#475569" text-anchor="middle">Runs on Docker Compose: Django + Wagtail · Celery + Redis · PostgreSQL / PostGIS / TimescaleDB · MinIO · Titiler · Martin · nginx</text>
+</svg>
