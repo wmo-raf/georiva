@@ -4,6 +4,9 @@
 
 accepted
 
+Amends [ADR 0036](0036-apps-live-beside-georiva-not-in-it.md): the `web/` half of an app gets an address. Amended by [ADR 0063](0063-an-app-says-which-variables-it-shows-and-where.md): a `WebApp` may declare
+`links_for`.
+
 ## Context
 
 ADR 0036 puts a whole application in a plugin's repository: a `plugin/` half that

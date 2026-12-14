@@ -28,7 +28,7 @@ Additionally, CHIRPS slices are **single-timestep GeoTIFFs** carrying no interna
 time axis (the date lives only in the filename → `StagingItem.datetime`), so the
 generic `.nc`-based, file-axis-authoritative series reader does not apply.
 
-This is the same situation ADR-0006 faced for the Atlas: a source whose product
+This is the same situation the Atlas plugin faced (its recipe ADR was never recorded here): a source whose product
 space doesn't fit the generic recipe.
 
 ## Decision
@@ -65,7 +65,7 @@ arriving slice (most acute at pentadal — 72 slots).
 (the WMO standard normal), surfaced via plugin settings, is the single source of
 truth for both stages, so they can never join a slug that was never built.
 
-Dimension placement (ADR-0006 encoding pattern — one unit → one Item, sub-period
+Dimension placement (the Atlas encoding pattern — one unit → one Item, sub-period
 in `Item.time`):
 
 | Dimension | Lives at | Mechanism |

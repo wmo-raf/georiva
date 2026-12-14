@@ -1,24 +1,26 @@
 # GeoRiva
 
 Geospatial Raster Ingestion, Visualization & Analysis platform. Ingests gridded raster data (GRIB, NetCDF, GeoTIFF) from
-plugins or MinIO drop zones, processes into cloud-optimized COGs, indexes as STAC-compliant catalogs, and serves via
-STAC API, EDR API, WMTS, and the Titiler/Martin tile servers.
+source plugins and push feeds, harvests upstream STAC catalogs and stores in place, processes into cloud-optimized
+COGs, indexes as STAC-compliant catalogs, and serves via STAC API, EDR API, WMTS, and the Titiler/Martin tile servers.
 
 Target domain: spatio-temporal environmental data, such as weather, climate, and ocean models, for African National
 Meteorological Services.
 
 ## Tech Stack
 
-- **Framework**: Django 5.x + Wagtail 7.x (CMS/admin)
+- **Framework**: Django 6.x + Wagtail 7.x (CMS/admin)
 - **Database**: PostgreSQL 18 + TimescaleDB + PostGIS (TimescaleDB HA image), fronted by PgBouncer
-- **Object Storage**: MinIO (S3-compatible), multi-bucket (incoming, sources, archive, assets, zarr)
+- **Object Storage**: MinIO (S3-compatible), multi-bucket (incoming, sources, staging, archive, assets, zarr,
+  publications, quarantine)
 - **Task Queue**: Celery + Redis (four queues: `georiva-default`, `georiva-ingestion`, `georiva-processing`, `georiva-bookkeeping`)
 - **Event Bus**: MinIO bucket notifications → Redis list → `minio-consumer` / `staging-consumer` (no MQTT/Mosquitto)
 - **Tile Servers**: Titiler (raster, FastAPI, `titiler-app/`); Martin (vector/MVT from PostGIS)
 - **Data Libraries**: xarray, rasterio, cfgrib, dask, geopandas; icechunk + zarr
 - **API**: Django REST Framework + drf-spectacular (OpenAPI)
-- **Frontend**: STAC Browser (Radiant Earth), Vue.js for dashboards
-- **Container**: Docker Compose (16 services), Nginx reverse proxy + tile auth gateway (`georiva-web-proxy`)
+- **Frontend**: STAC Browser (Radiant Earth); core ships no Vue — a plugin's web app brings its own bundle
+- **Container**: Docker Compose (17 services: 16 long-running + the one-shot `georiva-plugins` installer), Nginx
+  reverse proxy + tile auth gateway (`georiva-web-proxy`)
 - **Package Manager**: uv — core is a standalone project (`georiva/pyproject.toml` + `georiva/uv.lock`), and so is
   the tile server (`titiler-app/pyproject.toml` + `titiler-app/uv.lock`); repo-root `pyproject.toml` is a dev
   workspace overlay that ties in plugins
@@ -45,7 +47,8 @@ georiva/src/georiva/          # Main Django application
 │   ├── values/               # What values an asset holds (ADR 0046 §10): `values.session()` reads a field,
 │   │                         #   window, point or series of a local or Remote COG, north-up float32 / NaN;
 │   │                         #   `values.readable(assets)` narrows a queryset to the assets it can read (COG
-│   │                         #   or Store asset) — callers ask it, never filter on `format` themselves;
+│   │                         #   or Store asset) — callers ask it, never filter on `format` themselves (the one exception:
+│   │                         #   zonal statistics reads COGs only and selects `format=COG`);
 │   │                         #   store.py reads a Store asset: its store opened once per session at one
 │   │                         #   snapshot, with its feed's Pinned locations only (ADR 0044 §11, ADR 0046 §12);
 │   │                         #   a vector Store asset (`asset.store_vector`) is computed from its u and v (ADR 0048).
@@ -53,6 +56,10 @@ georiva/src/georiva/          # Main Django application
 │   │                         #   any other rasterio.open / xarray.open_* / read_bytes outside its allow-list
 │   ├── derived_products/     # The derived-product contract (ADR 0008/0009)
 │   │                         #   definitions.py, chain.py
+│   ├── build_discipline/     # Shared build discipline (ADR 0027/0054/0055): states, dispatch, heartbeat, sweep
+│   ├── publishing/           # `PublicationSink` (sink.py) and completion markers — how a plugin writes objects (ADR 0027)
+│   ├── style_catalogue/      # Bundled style-template catalogues (earthkit-plots, Magics; ADR 0050)
+│   ├── web_apps.py           # Plugin page routes: `WebApp`, mounts, app links (ADR 0039/0063)
 │   ├── views/                # Wagtail admin surface. A Catalog, Collection or Variable is created by a wizard
 │   │                         #   and changed one Settings tab at a time; none has an add or edit form (ADR 0059).
 │   │                         #   admin.py — the Catalogs index and the Collection page (read-only panels, one
@@ -93,7 +100,7 @@ georiva/src/georiva/          # Main Django application
 ├── ingestion/                # Data ingestion pipeline
 │   ├── service.py            # Main IngestionService (orchestrates full pipeline)
 │   ├── tasks.py              # Celery tasks (process_incoming_file, sweep_unprocessed)
-│   ├── models.py             # IngestionLog (distributed locking, state machine)
+│   ├── models.py             # FileIngestion (distributed locking, state machine), RunIngestion, PushFeed, Delivery
 │   ├── extractor.py          # Data extraction
 │   ├── asset_writer.py       # COG asset writer (encoded textures on-demand, ADR 0021)
 │   └── clipper.py            # Boundary clipping (clip_mode none/bbox/mask; `display` crops only the map, ADR 0038)
@@ -107,7 +114,7 @@ georiva/src/georiva/          # Main Django application
 │   ├── run_heartbeat.py      # A running FetchRun's heartbeat thread; the recovery sweep interrupts one gone quiet (ADR 0031 §9)
 │   │                         #   A run's loop names its stages on `result.progress` (core/phases.py, the tracker
 │   │                         #   builds use too), saved to `FetchRun.phases` and shown on its run page (ADR 0031 §10)
-│   ├── registry.py           # LoaderProfileViewSetRegistry
+│   ├── registry.py           # DataFeedViewSetRegistry
 │   ├── product_service.py    # Provision DerivedProducts, pin bindings (ADR 0010)
 │   └── derivation_invocation.py  # Product-driven dispatch: arriving input → recipe run
 ├── harvest/                  # Harvest — indexes an Upstream STAC catalog as rows whose assets point upstream (ADR 0042)
@@ -159,12 +166,16 @@ georiva/src/georiva/          # Main Django application
 │                             #   switching to Full Zarr backfills it one run per task, back to Direct blocks it until an
 │                             #   admin confirms deleting it (views.py)
 ├── wmts/                     # WMTS capabilities (per-org); GetTile lives in titiler-app/app/wmts.py
-├── visualization/            # Wagtail admin hooks (views are a stub; viz via tile-config/Titiler/Martin)
+├── visualization/            # The admin's item preview page; viz itself is tile-config/Titiler/Martin
 ├── accounts/                 # Per-user identity: API keys (grv_…) + DRF auth + account panel
 ├── downloads/                # Download access (ADR 0057): access.py is the one resolver (`effective_download_access`,
 │                             #   `is_restricted`, `may_download`, `asset_public_url`, `download_gate_path`); views.py is
-│                             #   the Download gate; models.py the DownloadLog. Never read `download_access` fields directly
+│                             #   the Download gate; models.py the DownloadLog. Never decide access from a `download_access` field — it is one
+│                             #   object's own setting, and the answer is inherited; reading it to show that setting is fine
 ├── pages/                    # Wagtail CMS pages (home, datasets)
+├── api/                      # The `/api/` URL conf (urls.py): core's routes, then each plugin's `api_urls`
+├── events/                   # Domain events beside run rows (ADR 0030): recording, context, the Failures page
+├── site_plugins/             # The `install-plugins` installer: source plugins into the shared volume (ADR 0035)
 └── utils/                    # Shared utilities
 ```
 
@@ -224,8 +235,10 @@ only.
 **Docker entry points** (see `docker-entrypoint.sh`):
 
 - `django-dev` — Dev server with auto-setup
-- `celery-ingestion-worker-dev` / `celery-default-worker-dev` — Workers with auto-reload
-- `gunicorn-wsgi` / `gunicorn-asgi` — Production servers
+- `celery-{default,ingestion,processing,bookkeeping}-worker-dev` — Workers with auto-reload (drop `-dev` for production)
+- `celery-beat`, `minio-consumer`, `staging-consumer` — Scheduler and the two bucket-event consumers
+- `gunicorn` (ASGI) / `gunicorn-wsgi` — Production servers
+- `install-plugins` — The one-shot plugin installer (`georiva-plugins` service)
 
 ## Configuration
 
@@ -257,11 +270,13 @@ Defined in `api/urls.py`:
 - `/api/datasets/` — Dataset pages API
 - `/api/downloads/<catalog>/<collection>/<stac item id>/<stac asset key>/` — the Download gate (ADR 0057): a
   restricted asset's href; logs and redirects to a short-lived presigned URL. Build it with `download_gate_path`
-- `/admin/` — Wagtail CMS admin (mounted in `config/urls.py`)
+- `/api/upload-sessions/<id>/status/` — an upload session's status, polled by the Upload page
+- `/admin/` — Wagtail CMS admin (mounted in `config/urls.py`; the prefix is `GEORIVA_ADMIN_PATH_PREFIX`)
+- `/internal/tile-auth/` — the nginx `auth_request` target (ADR 0015); `/health/`; `/account/` (data-user sign-in)
 
 > Bucket notifications arrive via a Redis list consumed by `minio-consumer`, **not** an HTTP webhook
 > endpoint. Vector tiles for zonal stats are served by Martin at `/martin/boundary_stats/{z}/{x}/{y}`,
-> which requires `org`, `catalog`, `collection` and `variable` query params. Titiler raster tiles live
+> which requires `org`, `catalog`, `collection`, `variable` and `time` query params. Titiler raster tiles live
 > under `/titiler/<org>/<catalog>/<collection>/<variable>/…`. Build every such URL through
 > `core/machine_plane/addresses.py` — never by hand (ADR 0013).
 
@@ -284,7 +299,7 @@ Defined in `api/urls.py`:
   follow the wizard — a new wizard question gets a place on its step, and a Catalog, Collection or Variable reached
   from a feed is linked with `feed_settings.collection_url(feed, obj)` (likewise `catalog_url`, `variable_url`), not
   its own settings page
-- **Singletons**: `storage`, `format_registry`, `loader_profile_viewset_registry` — import from their modules
+- **Singletons**: `storage`, `format_registry`, `data_feed_viewset_registry` — import from their modules
 - **Celery tasks**: Late imports inside task body to avoid circular imports; `bind=True` + `acks_late=True`
 - **Celery queues**: split by what waits on the task, not by weight (ADR 0025). `georiva-ingestion` carries fetch
   and extraction *and nothing else* — it runs one pool process, so anything on it delays every file behind it;
@@ -337,8 +352,8 @@ Defined in `api/urls.py`:
 Check these when working on related areas:
 
 - `.claude/docs/architectural_patterns.md` — Registry pattern, plugin base classes, service layer, distributed locking,
-  Celery conventions, storage architecture, partial failure handling, and other cross-cutting patterns with file:line
-  references
+  Celery conventions, storage architecture, partial failure handling, and other cross-cutting patterns, by file and
+  symbol
 - `.claude/docs/template_conventions.md` — **Read before writing or editing any HTML template.** Admin pages extend
   `wagtailadmin/generic/base.html` (slim header + breadcrumbs rendered from `breadcrumbs_items`; content in
   `{% block main_content %}` — never include `wagtailadmin/shared/header.html`), CSS/JS placement rules, and the

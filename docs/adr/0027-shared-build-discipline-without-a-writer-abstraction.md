@@ -7,6 +7,9 @@ accepted
 Refines ADR 0025 (the ingestion queue admits only fetch and extraction), whose
 claim-at-dispatch rule is one of the things extracted here.
 
+Superseded in part by [ADR 0058](0058-timeseries-are-read-directly-by-default-a-collection-may-keep-a-time-chunked-store.md): virtual Zarr, named here as the first builder, is removed. The discipline itself
+stands, and the Timeseries store record uses it.
+
 > **Amended 2026-09-10: the root is not always the tenancy boundary.** This ADR
 > says a publication is rooted at `{org}/{publication-slug}/` and that the root
 > *is* the boundary, a foreign reader being unable to resolve outside one

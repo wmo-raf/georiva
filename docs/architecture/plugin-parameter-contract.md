@@ -5,8 +5,8 @@
 |             |                          |
 |-------------|--------------------------|
 | **Status**  | Implemented              |
-| **Version** | 1.0                      |
-| **Date**    | 2026-06-04               |  
+| **Version** | 1.1                      |
+| **Date**    | 2026-12-14               |
 | **Author**  | Erick Otenyo, WMO Africa |
 
 > **Note:** This document supersedes the v0.1 RFC (2026-05-29) which proposed a `ParameterManifest` /
@@ -14,6 +14,9 @@
 > `get_collection_definitions()` instead — a more concrete design that maps directly onto the data
 > model. `SourceKey` and `Level` from `sources/parameters.py` are still used as building blocks inside
 > `CollectionVariable`, but `ParameterManifest` is not the primary contract surface.
+>
+> v1.1 (2026-12-14) brought the wizard, scheduling and `CollectionVariable` sections back in line
+> with the code.
 
 ---
 
@@ -54,6 +57,11 @@ A source plugin wires a remote data source into GeoRiva by implementing four com
 The **Setup Wizard** (Wagtail admin, `sources/wagtail_hooks.py`) and **`SourceSetupService`**
 (`sources/setup_service.py`) consume `get_collection_definitions()` to provision the full
 `Catalog → Collection → Variable + DataFeedCollectionLink` tree in one atomic transaction.
+
+A feed may also declare **derived products** — `get_derived_products()`, returning
+`DerivedProductDefinition`s. The wizard's fourth step configures them and
+`SourceSetupService.provision_derived_products()` saves them. That half of the contract is
+documented in [Derived Products](../plugins/derived-products.md).
 
 ---
 
@@ -197,13 +205,14 @@ class CHIRPSDataFeed(DataFeed):
         return {}
 ```
 
-`DataFeed.base_panels` provides the standard `name`, `is_active`, and `interval_minutes` panels.
-Extend it in `panels` to expose plugin-specific fields.
+`DataFeed.base_panels` provides the standard `name`, `catalog`, `is_active`, and `interval_minutes`
+panels. Extend it in `panels` to expose plugin-specific fields.
 
 **`has_wizard` behaviour** — a `DataFeed` subclass enters the setup wizard only if
 `get_collection_definitions()` returns a **non-empty list**. Feeds that return `[]` display a
-"Manual" badge in the plugin-selection screen and open the standard edit form instead. Feeds with
-wizard support display a "Wizard" badge.
+"Manual" badge in the plugin-selection screen and open the feed's add form instead. Feeds with
+wizard support display a "Wizard" badge. A feed species with a wizard of its own names it in
+`setup_url_name` (the Harvest feed does) and goes there.
 
 ---
 
@@ -297,6 +306,7 @@ class CollectionVariable:
     name: str  # Variable.name
     source_units: str  # raw unit of the source data (Unit.symbol, created if absent)
     output_units: str | None = None  # exposed unit; converted from source_units (defaults to source_units)
+    water: bool = False  # the values are water, so kg m-2 and mm convert into each other
     source_variable: SourceKey | None = None  # passthrough: which variable/band to read
     transform: str = 'passthrough'  # 'passthrough' | 'vector_magnitude' | 'vector_direction'
     components: dict[str, SourceKey] | None = None  # derived: {'u': SourceKey, 'v': SourceKey}
@@ -305,7 +315,14 @@ class CollectionVariable:
     palette: str | None = None  # ColorRamp catalog name, e.g. "viridis"
     palette_stops: tuple[tuple[float, str], ...] | None = None  # exact (value, hex) stops
     style_template: str | None = None  # Style template slug, e.g. "precipitation-0-5-to-200mm"
+    time_statistic: str | None = None  # 'instant', or 'sum' / 'mean' / 'max' / 'min' over statistic_window
+    statistic_window: str = ''  # 'run_start' | 'preceding_interval'
 ```
+
+`time_statistic` and `statistic_window` declare the Variable's time statistic (ADR 0051). Like the
+styling seed they are create-only: after that the operator's value wins. `None` declares nothing,
+and the Variable is created `instant`. `water` (ADR 0046) is set by constructing the dataclass;
+the dict shorthand of §3.3 does not read it.
 
 `value_range`, `palette`, `palette_stops` and `style_template` are the **styling seed**
 (ADR 0022): create-only, precedence `palette_stops` > `style_template` > `palette` > grayscale.
@@ -437,8 +454,9 @@ multi-collection (surface + pressure levels), variable groups, no custom `Collec
 The wizard is registered via `sources/wagtail_hooks.py`. The flow is:
 
 **Plugin selection page** (`data_feed_add_select.html`) — lists every `DataFeed` subclass. Plugins
-with a non-empty `get_collection_definitions()` show a **Wizard** badge and enter the 3-step wizard;
-others show a **Manual** badge and open the standard edit form.
+with a non-empty `get_collection_definitions()` show a **Wizard** badge and enter the wizard — three
+steps, or four when the feed declares derived products; others show a **Manual** badge and open the
+feed's add form.
 
 **Step 1 — Catalog** (`wizard_step1_catalog.html`) — create a new `Catalog` or select an existing
 unclaimed one. Fields are pre-filled from `get_catalog_defaults()`. The catalog slug is set here and
@@ -451,8 +469,14 @@ and any plugin-specific fields declared in `DataFeed.panels` beyond `base_panels
 **Step 3 — Collections** (`wizard_step3_collections.html`) — checklist rendered from
 `get_collection_definitions()`. Each checked definition expands to show the variable selection (for
 multi-variable collections) and the `DataFeedCollectionLink` config form from `get_form_class()`.
-Submitting this step immediately calls `SourceSetupService.provision()` — there is no separate
-confirm screen.
+
+**Step 4 — Derived products** (`wizard_step4_products.html`) — lists the products the feed declares
+in `get_derived_products()`, each with its options and an enable tick (ADR-0008). A feed that
+declares none skips this step.
+
+There is no separate confirm screen: after the last step the wizard provisions
+(`wizard_provision`), calling `SourceSetupService.provision()` and then
+`provision_derived_products()`, and lands on the new feed's page.
 
 All step data is carried between steps via Django sessions (key: `georiva_setup_wizard_{model_name}`).
 
@@ -506,8 +530,9 @@ touching existing ones.
 
 ## 5. Scheduling
 
-GeoRiva creates **one Celery Beat `PeriodicTask` per `DataFeed`** (not per collection). The task name
-is `georiva.sources.tasks.run_data_feed_loader:{feed.pk}`.
+GeoRiva creates **one Celery Beat `PeriodicTask` per `DataFeed`** (not per collection). The
+`PeriodicTask` is named `georiva.sources.tasks.run_data_feed_loader:{feed.pk}`, and it fires the feed
+species' `run_task_name` — `run_data_feed_loader` for a source plugin's feed.
 
 **How the interval is chosen** (`sources/tasks.py → create_or_update_data_feed_periodic_task`):
 the task fires at the minimum of `DataFeed.interval_minutes` and all `DataFeedCollectionLink.interval_minutes`
@@ -515,7 +540,8 @@ overrides. This ensures no collection is starved even if it has a shorter cadenc
 
 **Per-collection gating** (`DataFeedCollectionLink.is_due()`): inside each task execution, only
 collections whose `last_run_at + effective_interval ≤ now()` are processed. Others are skipped.
-`record_run()` stamps `last_run_at` on the individual link after each successful run.
+`DataFeed._update_run_stats()` stamps `last_run_at` on the individual link after every run, whatever
+its outcome, with the run's start time — so a slow failing run does not push back its own next run.
 
 **PeriodicTask recalculation** is triggered by:
 
@@ -563,18 +589,21 @@ Collections run **sequentially within one task** to keep cross-collection file d
     - [ ] Subclass `DataFeedCollectionLink`; add fields, implement `config` property and `get_panels()`
     - [ ] Override `get_collection_link_model()` and `get_link_config_for_definition()` on the DataFeed
     - [ ] Create a Django migration for the new link model
-- [ ] Decorate `DataFeed` subclass with `@register_snippet`
 
-**`wagtail_hooks.py`**
+**Admin**
 
-- [ ] Register a `SnippetViewSet` (or `ModelAdmin`) for the `DataFeed` subclass so it appears in the admin
+- Nothing to register. Core builds and registers an admin viewset for every `DataFeed` subclass
+  (`get_data_feed_viewsets`, `sources/wagtail_hooks.py`), scoped to the active organisation. A source
+  plugin needs no `wagtail_hooks.py` and no `@register_snippet` for its feed.
+
+**Derived products** *(optional)*
+
+- [ ] Override `get_derived_products()` to declare them — see
+  [Derived Products](../plugins/derived-products.md)
 
 **App registration**
 
-- [ ] Register the plugin — choose one:
-    - **In-tree / built-in**: add the app label to `INSTALLED_APPS` in `settings/base.py`
-    - **External (production)**: declare in `plugins.toml` and rebuild the image; settings auto-discovers it from
-      `GEORIVA_PLUGIN_DIRS`
-    - **Local dev**: bind-mount source into the container and declare in `plugins.toml` with `dev = true`; see [
-      `docs/plugins/installation.md`](../plugins/installation.md#local-development)
+- [ ] Install the plugin so its app is discovered from `GEORIVA_PLUGIN_DIRS` — on a server, in your
+  own image, or from `dev-plugins/` for local development. See
+  [Installing plugins](../plugins/installation.md).
 - [ ] Run `makemigrations` and `migrate`

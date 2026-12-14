@@ -17,7 +17,10 @@ database, Redis, MinIO, Titiler, and the workers.
 | `src/{{ cookiecutter.project_module }}/events.py` | A working example of recording your own Domain events (optional — delete it if unused); see `docs/plugins/domain-events.md` |
 | `src/{{ cookiecutter.project_module }}/apps.py` | Plain `AppConfig` — **no registration code needed** |
 | `src/{{ cookiecutter.project_module }}/wagtail_hooks.py` | Optional Wagtail admin customisation |
+| `src/{{ cookiecutter.project_module }}/views.py` | Optional views of your own |
 | `georiva_plugin_info.json` | Plugin metadata (name, version, declared `requires_env`) |
+| `build.sh`, `runtime_setup.sh`, `uninstall.sh` | Install hooks, run only when the plugin is baked into an image; servers on the published images do not run them, so leave them empty of commands |
+| `Makefile` | Local lint and format shortcuts |
 
 GeoRiva **auto-discovers** your `DataFeed` subclass and builds its admin form and
 setup wizard. You do not register anything by hand — just define the `DataFeed`
@@ -32,7 +35,8 @@ and `BaseDataSource`.
    - `get_catalog_defaults()` → pre-fills the wizard's catalog step
    - `data_source_cls` → returns your `BaseDataSource` class
    - `get_loader_config()` → feed-wide settings passed to the data source
-2. **`BaseDataSource` subclass** (`source.py`) — set `type` and `label`, accept a
+2. **`BaseDataSource` subclass** (`source.py`) — set `type` and `label`, implement
+   the `name` and `source_type` properties, accept a
    `fetch_strategy` (e.g. the built-in `HTTPFetchStrategy`), and implement
    `generate_requests(start_time, end_time, variables=None)` to yield one
    `FileRequest` per file. Optionally override `get_latest_available()` and
@@ -83,8 +87,8 @@ There is no plugin-only Docker image to build.
    just migrate
    ```
 
-4. In the GeoRiva admin, open **Automated Sources → Set up wizard** and choose
-   your feed.
+4. In the GeoRiva admin, open **Data → Add Data** (or **Feeds → Add feed**), pick
+   the pull-feed card and choose your feed.
 
 ## Configuration
 
@@ -109,8 +113,7 @@ needs none.
 
 ## Installing in production
 
-Operators install this plugin by declaring it in their GeoRiva `plugins.toml`
-(baked into the image at build time):
+Operators install this plugin by declaring it in a `plugins.toml`:
 
 ```toml
 [[plugins]]
@@ -119,5 +122,13 @@ git  = "https://github.com/wmo-raf/{{ cookiecutter.project_slug }}.git"
 tag  = "1.0.0"
 ```
 
-Then they set any `requires_env` values in their stack `.env`, rebuild, and run
-this plugin's migrations.
+Where that file lives depends on how the server runs GeoRiva:
+
+- **On the published images** it is `deploy/plugins.toml`; `./deploy.sh <version>`
+  (or `./deploy.sh plugins`) installs the plugin into a volume every service
+  shares. Nothing is rebuilt, and migrations run on startup.
+- **On an image they build themselves** it is the repo-root `plugins.toml`, baked
+  in at build time, so they rebuild.
+
+Either way they set any `requires_env` values for the stack's services. See the
+[Plugin Installation Guide](https://github.com/wmo-raf/georiva/blob/main/docs/plugins/installation.md).

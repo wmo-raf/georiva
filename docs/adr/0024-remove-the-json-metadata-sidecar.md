@@ -66,7 +66,7 @@ tags, and the STAC API.
   also `.json` objects on a bucket).
 - Any hypothetical unknown reader degrades gracefully per-timestep: old
   files keep working; only new timesteps lack the file.
-- `docs/plugins/georiva-storage-architecture.md` and
+- `docs/plugins/georiva-storage-architecture.md` (since merged into `docs/plugins/storage.md`) and
   `docs/architecture/README.md` still describe the pre-0021 trio and are
   wrong about more than the sidecar; their rewrite is tracked as a separate
   issue rather than patched piecemeal here.

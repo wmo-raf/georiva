@@ -20,8 +20,8 @@ storage, ingestion, STAC.
 
 ### 1. Packaging and discovery
 
-Files: `pyproject.toml`, `georiva_plugin_info.json`,
-`src/<module>/config/settings/settings.py`, `src/<module>/apps.py`
+Files: `pyproject.toml`, `georiva_plugin_info.json`, `src/<module>/__init__.py`,
+`src/<module>/apps.py`
 
 Flat PEP 621 package: repo root is the package, code lives under `src/<module>/`.
 No `setup.py`, no `requirements/`.
@@ -33,18 +33,19 @@ Two non-obvious rules:
   sibling member in the same virtualenv). Libraries core already ships
   (`rasterio`, `requests`, `xarray`, …) don't need declaring either. CHIRPS
   declares `dependencies = []`.
-- **`config/settings/settings.py` must define `setup(settings)`** which appends
-  your module to `INSTALLED_APPS`. Core calls this after building Django
-  settings but before Django starts. That is the entire discovery hook:
+- **Discovery is a folder scan; there is no hook to write.** At startup core
+  looks in every directory named by `GEORIVA_PLUGIN_DIRS` (and `dev-plugins/`
+  when it is mounted), and for each plugin folder there adds every package
+  under `src/` that has an `__init__.py` to `INSTALLED_APPS`
+  (`config/settings/base.py`). A package that is not found this way is not
+  loaded, however it was installed.
 
-  ```python
-  def setup(settings):
-      if "georiva_source_chirps" not in settings.INSTALLED_APPS:
-          settings.INSTALLED_APPS += ["georiva_source_chirps"]
-  ```
-
-The Django app label is derived from the package under `src/`, **not** from the
+The Django app name is derived from the package under `src/`, **not** from the
 checkout folder name — so a plugin can be cloned into any directory.
+
+> The cookiecutter boilerplate still ships a
+> `config/settings/settings.py` with a `setup(settings)` function. Nothing in
+> core calls it; you can delete it.
 
 `georiva_plugin_info.json` is installer metadata (name, version, author, and
 `requires_env` listing environment variables the plugin needs, by name only).
@@ -56,12 +57,11 @@ to make a missing required variable an error.
 
 ### 2. The `DataFeed` subclass — `models.py`
 
-`DataFeed` (`georiva/src/georiva/sources/models.py:24`) is a polymorphic Wagtail
-snippet. You subclass it, add your operator-configurable fields, and override a
+`DataFeed` (`georiva/src/georiva/sources/models.py`) is a polymorphic model. You subclass it, add your operator-configurable fields, and override a
 handful of hooks.
 
-CHIRPS ships **no `wagtail_hooks.py` and no `views.py`** — core auto-builds the
-admin viewset for every `DataFeed` subclass. The cookiecutter boilerplate still
+CHIRPS ships **no `wagtail_hooks.py` and no `views.py`** — core builds and
+registers the admin viewset for every `DataFeed` subclass. The cookiecutter boilerplate still
 includes those files; you most likely do not need them.
 
 The hooks, in the order the setup wizard calls them:
@@ -85,7 +85,7 @@ the collection rather than a choice.
 ### 3. `CollectionDefinition` — the data-model declaration
 
 `parse_collection_defs(COLLECTIONS)`
-(`georiva/src/georiva/sources/collection_definitions.py:133`) lets you write a
+(`georiva/src/georiva/sources/collection_definitions.py`) lets you write a
 plain dict instead of constructing dataclasses. This dict is the canonical spec
 of your plugin — edit it to add or remove collections:
 
@@ -112,14 +112,27 @@ COLLECTIONS = {
 Each selected entry provisions one `Collection`, one `Variable` per declared
 variable, and one `DataFeedCollectionLink`.
 
+Per-collection fields, besides `name`, `time_resolution` and `variables`:
+`description`, `default_interval_minutes` (pre-fills the link's interval),
+`groups`, and `is_forecast` — set it for a collection whose items belong to
+model runs, so each run is kept apart.
+
 Key per-variable fields:
 
+- `key` — optional; slugified from `name` when absent. `description` is
+  optional too.
 - `source_variable` — how the format plugin finds it in the file (`band_1` for
   GeoTIFF, a short name for GRIB). Accepts a string shorthand or a dict with
   `name` and `level`.
 - `source_units` vs `output_units` — the raw unit as it leaves the file vs the
   unit you expose. Data is stored as the file carries it and converted when
-  read (ADR 0046).
+  read (ADR 0046). `output_units` defaults to `source_units`: no conversion.
+- `time_statistic` / `statistic_window` — the variable's time statistic
+  (ADR 0051): `instant`, or a `sum` / `mean` / `max` / `min` over
+  `run_start` or `preceding_interval`. Declare it for anything that is not
+  instantaneous — an accumulation has no step 0, and GeoRiva needs to know.
+  A create-only seed, like the styling fields. The dict form reads it for
+  passthrough variables only; a vector-derived one is created `instant`.
 - `value_range` — seeds the variable's min/max at creation, **in the exposed
   unit** (`output_units`); it is stored converted to `source_units`. Defaults to
   `(0.0, 1.0)` when omitted.
@@ -140,8 +153,8 @@ Key per-variable fields:
   `"temperature-4c-bands"`, or one of your organisation's own templates, which
   win a slug collision). Its bands become the variable's **stepped** default
   style, converted into `source_units` (a °C template applies to a variable
-  stored in K; an mm template to a `kg m-2` one only with `water=True`), with
-  the template's under/over. The template also **sets the variable's range**
+  stored in K; an mm template to a `kg m-2` one only when the variable is
+  declared as water — see below), with the template's under/over. The template also **sets the variable's range**
   (its first and last levels) **and `scale_type`** (its recommended curve) —
   declaring a disagreeing `value_range` merely warns. An unknown slug or a
   template whose unit does not convert falls back to `palette` (or grayscale)
@@ -157,20 +170,46 @@ operator's tuning always survives.
   (`vector_magnitude`, `vector_direction`).
 - `groups` — pure UX grouping in the wizard; no effect on the data model.
 
+**Declaring water.** `CollectionVariable.water` says the values are water
+(precipitation, snowfall or runoff water equivalent, column water), which is
+what lets `kg m-2` and `mm` convert into each other (ADR 0046 §6). The dict
+form does **not** read a `"water"` key — `parse_collection_defs` ignores it.
+To declare it, build that variable's `CollectionVariable(..., water=True)`
+yourself and return `CollectionDefinition` objects from
+`get_collection_definitions()`; otherwise the operator sets the Water flag on
+the Variable after the feed is created.
+
 ### 4. The `BaseDataSource` subclass — `source.py`
 
 This is the only genuinely source-specific code. The contract
-(`georiva/src/georiva/sources/source.py:68`) is narrow:
+(`BaseDataSource` in `georiva/src/georiva/sources/source.py`) is narrow:
 
-- **`generate_requests(start_time, end_time, variables) -> Iterator[FileRequest]`**
+- **`type` and `label`** — class attributes (`"chirps"`, `"CHIRPS"`). Both are
+  required: the constructor raises `ValueError` without them.
+- **`__init__(self, config)`** — core builds the source as
+  `source_class(config)`, with nothing else, so your own `__init__` must hand
+  the fetch strategy to the base class, which raises without one:
+
+  ```python
+  class CHIRPSDataSource(BaseDataSource):
+      type = "chirps"
+      label = "CHIRPS"
+
+      def __init__(self, config):
+          super().__init__(config, fetch_strategy=HTTPFetchStrategy)
+  ```
+
+- **`generate_requests(start_time, end_time, variables=None, **kwargs) -> Iterator[FileRequest]`**
   — the core method. It does *not* fetch; it yields descriptors. A `FileRequest`
   carries `identifier`, `filename`, `valid_time`, `reference_time` (`None` for
   non-forecasts), `params` (including `url`), `expected_format`, `variables`.
+  Keep `**kwargs` in the signature: core calls it with `collection=<Collection>`,
+  which is how a source serving several collections tells which one it is for.
 - **`name`, `source_type`** — abstract properties. `source_type` is a
   `DataSourceType`: `FORECAST`, `REANALYSIS`, `SATELLITE`, `OBSERVATION`,
   `DERIVED`.
 - **`config`** arrives as `get_loader_config()` merged with the per-collection
-  link's `config` property (`sources/models.py:203-209`). That is how one CHIRPS
+  link's `config` property (`DataFeed.get_data_source`). That is how one CHIRPS
   feed gives each collection its own `period`.
 - **`advance_start_from_latest(latest, collection=)`** — override so incremental
   runs don't refetch the last period. CHIRPS jumps to the next
@@ -179,8 +218,7 @@ This is the only genuinely source-specific code. The contract
 - **`get_latest_available()`** — optional remote probing for the newest file.
 - **`post_process_fetched_file(request, local_path) -> (path, filename)`** — the
   escape hatch, called after fetch and before storage. CHIRPS uses it to gunzip
-  `.tif.gz` → `.tif`, validate with rasterio, and stamp nodata
-  (`source.py:407`).
+  `.tif.gz` → `.tif`, validate with rasterio, and stamp nodata.
 
 Two subtleties that will bite you:
 
@@ -191,7 +229,7 @@ choose a naming scheme.
 
 **Fetch strategy is a separate concern.** `HTTPFetchStrategy` / `FTPFetchStrategy`
 know *how* to retrieve; your source knows *what*. Pass the strategy **class**
-(not an instance) — `Loader` instantiates it (`sources/loader.py:138`). For
+(not an instance) — `Loader` instantiates it with no arguments. For
 queued APIs there is `FetchMode.ASYNC` with `check_status(job_id)`; look at
 `georiva-source-cds` rather than CHIRPS for that pattern.
 
@@ -223,10 +261,28 @@ product declarations and the recipes can never disagree about a name.
    collections, so a shared file isn't downloaded twice).
 2. Fetch to a temp path via the fetch strategy.
 3. Call your `post_process_fetched_file()`.
-4. Store at the tier bucket path.
+4. Store at the tier bucket path: the sources bucket, or the staging bucket
+   when a derived product consumes the collection at the staging tier.
 5. The MinIO-event → ingestion pipeline takes over from there.
 
 You never write storage paths, STAC items, or Celery tasks.
+
+Four things the Loader does that shape what you yield:
+
+- **The plan is recorded before anything is fetched.** Every request becomes a
+  pending `FetchedFile` row on the run, so a run shows what it meant to fetch
+  as well as what it got.
+- **One request per storage path.** Two requests that would be stored under
+  the same key are a slip in the source: the second is dropped with a warning.
+- **A failure's scope decides whether the run goes on.** A fetch strategy
+  marks a failed `FetchResult` with a `FailureScope`: `FILE` (this file only —
+  a 404) lets the run continue; `SOURCE` (the source cannot serve us now)
+  stops it at once; `TRANSIENT`, the default, stops it after several in a row.
+  A stopped run retries its own plan later (ADR 0031).
+- **A retry rebuilds your requests from storage.** Each request is saved with
+  `FileRequest.to_dict()` and brought back with `from_dict()`, so everything
+  you put in `params` must be JSON-safe. A request that cannot be serialised
+  is still fetched, but cannot be retried on its own.
 
 For the full picture — scheduling, tier routing, the MinIO/Redis handoff, the
 staging vs. published split, and recovery sweeps — see
@@ -245,8 +301,7 @@ base classes, is [domain-events.md](domain-events.md).
 
 ## Suggested order of work
 
-1. `cookiecutter source-plugin-boilerplate`; fix `pyproject.toml` and
-   `config/settings/settings.py`.
+1. `cookiecutter source-plugin-boilerplate`; fix `pyproject.toml`.
 2. Write the `COLLECTIONS` dict — it forces the data-model decisions up front.
 3. Write `source.py` `generate_requests()` and test it standalone (just print
    the URLs it yields).

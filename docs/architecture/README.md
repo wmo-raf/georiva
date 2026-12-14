@@ -5,13 +5,15 @@
 |             |                                         |
 |-------------|-----------------------------------------|
 | **Status**  | Living document — partially implemented |
-| **Version** | 0.3                                     |
-| **Date**    | 2026-06-05                              |
+| **Version** | 0.4                                     |
+| **Date**    | 2026-12-14                              |
 | **Author**  | Erick Otenyo, WMO Africa                |
 
-> **Note (v0.2):** This document began life as a pre-implementation RFC (v0.1, 2025-02-09). Much of
-> the system is now built. Sections have been updated to reflect the as-built architecture; remaining
-> aspirational items are called out inline. Related design: see
+> **Note:** This document began life as a pre-implementation RFC (v0.1, 2025-02-09). Most of the
+> system is now built, and the sections describe the architecture as built; what is still aspirational
+> is called out inline. v0.4 (2026-12-14) brought it back in line with the code: push feeds, harvest,
+> model runs, downloads, the value-reading seam and the bucket list. Decisions live in
+> [`docs/adr/`](../adr/). Related: [`runtime-flow.md`](./runtime-flow.md),
 > [`plugin-parameter-contract.md`](./plugin-parameter-contract.md) and
 > [`download-dedup.md`](./download-dedup.md).
 
@@ -27,8 +29,10 @@
     - [2.1 Layer Responsibilities](#21-layer-responsibilities)
 - [3. Data Ingestion](#3-data-ingestion)
     - [3.1 Path A: Source Plugins](#31-path-a-source-plugins)
-    - [3.2 Path B: MinIO Drop Zone](#32-path-b-minio-drop-zone)
+    - [3.2 Path B: Push Feeds](#32-path-b-push-feeds)
     - [3.3 Common Ingestion Pipeline](#33-common-ingestion-pipeline)
+    - [3.4 Path C: Harvest](#34-path-c-harvest)
+    - [3.5 Model Runs](#35-model-runs)
 - [4. Data Model](#4-data-model)
     - [4.1 Entity Descriptions](#41-entity-descriptions)
     - [4.2 Key Design Decisions](#42-key-design-decisions)
@@ -40,6 +44,7 @@
     - [5.4 STAC Browser](#54-stac-browser)
     - [5.5 WMTS for OGC Clients](#55-wmts-for-ogc-clients)
     - [5.6 Vector Tiles with Martin](#56-vector-tiles-with-martin)
+    - [5.7 Downloads](#57-downloads)
 - [6. Staging & Derivation](#6-staging--derivation)
     - [6.1 The Two Tiers](#61-the-two-tiers)
     - [6.2 The Derivation Engine](#62-the-derivation-engine)
@@ -51,7 +56,7 @@
     - [7.1 Core Analysis Capabilities](#71-core-analysis-capabilities)
     - [7.2 Pluggable Analysis Modules](#72-pluggable-analysis-modules)
     - [7.3 Integration with Existing Analysis Libraries](#73-integration-with-existing-analysis-libraries)
-    - [7.4 Zarr for Analysis-Ready Data](#74-zarr-for-analysis-ready-data)
+    - [7.4 Reading Values, and the Timeseries Store](#74-reading-values-and-the-timeseries-store)
     - [7.5 Mini-Dashboards](#75-mini-dashboards)
 - [8. Multi-Tenancy & Access Control](#8-multi-tenancy--access-control)
     - [8.1 The Organisation](#81-the-organisation)
@@ -80,9 +85,8 @@
 This Architecture Design Document (ADD) lays out the technical vision, design principles, and system architecture for
 GeoRiva — a geospatial backend platform for automated ingestion, visualization, and analysis of gridded raster data.
 
-The document is structured as a Request for Comments (RFC). It captures the author's current thinking on how the system
-should be built, and invites contributors to review, challenge, and refine the architecture before and during
-implementation.
+It is a living description of the system as built. What is still open is listed in §11, and decisions that have been
+made are recorded in [`docs/adr/`](../adr/); contributors are invited to review and challenge both.
 
 ### 1.1 Purpose & Scope
 
@@ -113,8 +117,8 @@ monitoring, etc.) should be able to build on GeoRiva.
   animation, interactive value picking, client-side color ramps, and interpolation — over legacy server-styled WMS.
   Dynamically served tiles (Titiler for raster COGs, Martin for vector) remain available where server-side rendering is
   the better fit.
-- **Cloud-optimized storage:** Cloud Optimized GeoTIFF (COG) as the canonical storage format, with MinIO (S3-compatible)
-  as the object store.
+- **Cloud-optimized storage:** Cloud Optimized GeoTIFF (COG) as the format GeoRiva writes, with MinIO (S3-compatible)
+  as the object store. Data that stays upstream is indexed where it is, not copied (§3.4).
 - **Async-first processing:** All long-running operations (ingestion, derivation, analysis) run as Celery tasks on
   dedicated queues, keeping the web layer responsive and preventing any one workload from starving another.
 - **Tenancy as an invariant, not a filter:** Several institutions share one deployment. Every model declares its
@@ -135,10 +139,12 @@ where they first appear.
 
 ## 2. System Architecture Overview
 
-Data enters GeoRiva two ways — a source plugin fetches it, or a person drops it in — and lands in object storage. From
-there, everything is driven by what arrives: an event bus wakes the ingestion pipeline, which writes a STAC-aligned
-core; configured derived products decide whether anything further must be computed; and the serving layer reads that
-core without knowing or caring how any of it got there.
+Data enters GeoRiva three ways. A source plugin fetches it (a pull feed), or a sender or a person delivers it (a push
+feed); either way a file lands in object storage, and from there everything is driven by what arrives: an event bus
+wakes the ingestion pipeline, which writes a STAC-aligned core. The third way, a harvest, copies nothing: it indexes
+an upstream catalog or store as rows whose assets point upstream (§3.4). Configured derived products decide whether
+anything further must be computed, and the serving layer reads the core without knowing or caring how any of it got
+there.
 
 ![system_architecture_overview](../images/georiva-architecture.png)
 
@@ -157,20 +163,21 @@ them and cannot be opted out of:
 
 | Layer                    | Responsibility                                                                                                                                            | Where                          |
 |--------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------|--------------------------------|
-| **Data Ingestion**       | Source plugins fetch on a schedule; the MinIO drop zone and admin upload accept files from people. Both land in object storage and raise the same event. | `sources/`, `ingestion/`       |
-| **Ingestion Pipeline**   | Celery workers validate, extract, convert units, clip to boundaries, write COGs, and index STAC Items. Runs on `georiva-ingestion`.                      | `ingestion/`                   |
+| **Data Ingestion**       | Source plugins fetch on a schedule; push feeds accept files from machine senders and from people uploading in the admin. Both land in object storage and raise the same event. A harvest indexes upstream data in place. | `sources/`, `ingestion/`, `harvest/` |
+| **Ingestion Pipeline**   | Celery workers validate, extract, clip to boundaries, write COGs, and index STAC Items. Values are stored in the source unit; nothing is converted on the way in. Runs on `georiva-ingestion`. | `ingestion/`                   |
 | **Storage & Data Core**  | The STAC-aligned models across two tiers, plus lineage and feed/product configuration. PostgreSQL + TimescaleDB + PostGIS; MinIO for binary assets.      | `core/`, `staging/`            |
 | **Derivation**           | The generic engine that turns Staging (and Published) inputs into new Published products via declarative recipes. Runs on `georiva-processing`.          | `processing/`, `geoprocessing/`|
-| **Data Serving**         | STAC API and EDR for discovery, Titiler for raster tiles and on-demand textures, Martin for vector tiles, WMTS for OGC clients, and the Wagtail frontend. | `stac/`, `edr/`, `wmts/`       |
-| **Analysis**             | Compute-on-read: point and area time-series, zonal statistics. Results are returned, not persisted.                                                       | `analysis/`                    |
-| **Tenancy & Access**     | Cuts across all of the above: org-scoped rows, org-first storage paths, visibility tiers, and proxy-level authorization for the machine plane.           | `organisations/`, `accounts/`  |
+| **Data Serving**         | STAC API and EDR for discovery, Titiler for raster tiles and on-demand textures, Martin for vector tiles, WMTS for OGC clients, the Download gate, and the Wagtail frontend. | `stac/`, `edr/`, `wmts/`, `downloads/` |
+| **Analysis**             | Compute-on-read: point and area time-series, read through `core/values`. Zonal statistics are precomputed per asset.                                      | `analysis/`, `core/values/`, `timeseries_store/` |
+| **Tenancy & Access**     | Cuts across all of the above: org-scoped rows, org-first storage paths, visibility tiers, download access, and proxy-level authorization for the machine plane. | `organisations/`, `accounts/`, `downloads/` |
 
 ---
 
 ## 3. Data Ingestion
 
-GeoRiva supports two complementary ingestion paths that converge into a single processing pipeline. This dual-path
-design accommodates both fully automated source integrations and manual or scripted data drops.
+GeoRiva has three ways in. Two of them — a pull feed (§3.1) and a push feed (§3.2) — bring a file into object storage
+and converge on a single processing pipeline (§3.3). The third, a harvest (§3.4), brings no file: it indexes data that
+stays upstream. Figure 2 shows the two file paths.
 
 ![ingestion_flow](../images/data-ingestion-flow.png)
 
@@ -181,40 +188,58 @@ design accommodates both fully automated source integrations and manual or scrip
 Source plugins are Wagtail apps that implement a defined base class (contract). Each plugin encapsulates the complete
 logic for a specific data source:
 
-- **Scheduling** — when to check for new data (cron or interval)
-- **Downloading** — fetching from the remote source, returning a local file path
-- **Pre-processing** — optional source-specific transformations (format conversion, subsetting, reprojection)
-- **Triggering ingestion** — handing off to the common pipeline once a file is ready
+- **What to fetch** — the file requests for a time window
+- **How to fetch** — a fetch strategy (HTTP, FTP, or the plugin's own)
+- **Pre-processing** — an optional per-file hook (decompression, format conversion, renaming)
 
-The plugin architecture means new data sources can be developed and distributed independently of the core engine. A
-plugin registers itself with the system and provides its admin UI through Wagtail's admin framework.
+The plugin declares; core's `Loader` owns the loop: scheduling, the temp directory, storage keys, deduplication, the
+run record and the write to object storage. A plugin never triggers ingestion — the object landing in a bucket does
+([`runtime-flow.md`](./runtime-flow.md)). New data sources can therefore be developed and distributed independently
+of the core engine, and core generates each feed's admin pages from its model.
 
 > **Plugin Contract (As-built):** A source plugin implements a `BaseDataSource`
 > (`sources/source.py`) subclass — setting `type`/`label` and implementing `generate_requests()` —
 > paired with a polymorphic **`DataFeed`** model (`sources/models.py`) that holds operator
-> configuration and scheduling. A pluggable `FetchStrategy` performs the actual download. The
+> configuration and scheduling. A pluggable `FetchStrategy` performs the actual download. Each
+> execution is a **`FetchRun`** per collection with one **`FetchedFile`** per planned request; a run
+> stops when the source cannot serve it and retries its own plan
+> ([ADR-0003](../adr/0003-acquisition-model-fetchrun-uploadsession.md),
+> [ADR-0031](../adr/0031-fetch-runs-stop-on-source-failures-and-retry-their-own-plan.md)). The
 > **collection definition contract** (`get_collection_definitions()`) lets a plugin declaratively
 > describe every collection and variable (including derived products such as wind U/V components) so
 > the `Catalog → Collection → Variable` hierarchy can be provisioned by the setup wizard. See
 > [`plugin-parameter-contract.md`](./plugin-parameter-contract.md) for the full as-built contract.
 
-### 3.2 Path B: MinIO Drop Zone
+### 3.2 Path B: Push Feeds
 
-For cases where a full plugin is unnecessary, data can be ingested by simply placing files in a structured MinIO
-directory. The directory hierarchy encodes the target metadata:
+Where no plugin fetches the data, it is sent to GeoRiva. A **push feed** (`PushFeed`, `ingestion/models.py`) is a
+catalog's way in for files that arrive from outside ([ADR-0034](../adr/0034-push-feeds-replace-manual-upload.md)). It
+has two kinds of sender:
+
+- **Machine senders** (`PushSender`) — each a MinIO user whose credentials may only `PutObject` under its own feed's
+  prefix, uploading over the S3 API (§9.1.1, [Sending to a Push Feed](../push-feed-senders.md)).
+- **People** — the feed's Upload page in the admin, tracked by an `UploadSession`.
+
+Every file that arrives is a **`Delivery`**, accepted or rejected. Keys are org-first:
 
 ```
-incoming/{catalog_slug}/{collection_slug}/{variable_slug}/filename.tif
+incoming/{org}/{catalog}/[{collection}/]filename
 ```
 
-When a file is uploaded to this path, MinIO publishes an `s3:ObjectCreated:*` event to a **Redis
-list** using its built-in Redis notification target (`arn:minio:sqs::primary:redis`, list key
-`georiva:minio:events`). Notifications are configured per-bucket on `incoming` and `sources` by the
-`setup_minio` management command. A dedicated consumer process (`georiva-minio-consumer`, the
-`minio_event_consumer` command) blocks on that list (`BLPOP`), validates the object key, registers an
-`IngestionLog`, and enqueues the `process_incoming_file` Celery task on the `georiva-ingestion` queue.
-File naming conventions are defined per-variable to encode temporal information (e.g., timestamps,
-forecast hours).
+`incoming` is **not** an open drop zone. The consumer admits a file only if a known sender of that catalog's push feed
+wrote it, or GeoRiva wrote it on a person's behalf (`_admit_incoming`, `ingestion/consumer.py`). Anything else — a key
+naming no organisation or catalog, a catalog with no push feed, a writer that is not a sender, a GeoTIFF whose
+filename carries no time — is moved to the **quarantine** bucket and, where the key names a push feed, shown as a
+rejected Delivery that can be retried (`ingestion/quarantine.py`). A forecast feed's file must also state its model
+run, or it is refused ([ADR-0056](../adr/0056-a-forecast-push-states-its-run-or-is-refused.md)).
+
+**The event path** is shared with source plugins. MinIO publishes an `s3:ObjectCreated:*` event to a **Redis list**
+using its built-in Redis notification target (`arn:minio:sqs::primary:redis`, list key `georiva:minio:events`).
+Notifications are configured by the `setup_minio` management command on three buckets: `incoming` and `sources` feed
+that list, and `staging` feeds a list of its own, drained by `georiva-staging-consumer` (§6.1). A dedicated consumer
+process (`georiva-minio-consumer`, the `minio_event_consumer` command) blocks on the list (`BLPOP`), validates the
+object key, registers a `FileIngestion`, and enqueues the `process_incoming_file` Celery task on the
+`georiva-ingestion` queue.
 
 > **As-built note:** The original design called for an MQTT broker (Mosquitto) to carry MinIO
 > notifications. This was replaced by MinIO's native **Redis** event target consumed by
@@ -223,18 +248,56 @@ forecast hours).
 
 ### 3.3 Common Ingestion Pipeline
 
-Regardless of the ingestion path, all data passes through the same Celery-powered pipeline:
+Whichever of the two file paths it took, a file passes through the same Celery-powered pipeline:
 
 1. **Queue:** A Celery task is created and queued for async execution.
 2. **Validate:** The incoming file is parsed and validated against expected formats and metadata.
-3. **Generate COG:** The data is converted to a Cloud Optimized GeoTIFF, the canonical (and only) stored asset format.
-4. **Index as STAC Item:** A STAC Item record is created in PostgreSQL with the appropriate Catalog/Collection/Variable
-   linkage.
-5. **Store Assets:** The COG is stored in MinIO and an Asset record is linked to the Item.
+3. **Generate COG:** Each variable is extracted, clipped, and written as a Cloud Optimized GeoTIFF — the only format
+   ingestion writes. Values stay in the variable's source unit; readers convert to the served unit
+   ([ADR-0046](../adr/0046-values-are-stored-as-produced-and-converted-when-read.md)).
+4. **Index as STAC Item:** One Item per collection and timestep is created in PostgreSQL.
+5. **Store Assets:** Each COG is stored in MinIO and an Asset record links it to the Item and its Variable.
 
 Visualization textures are *not* produced here. Encoded PNGs used to be baked at ingestion time, which made every
 existing PNG numerically wrong the moment an operator edited a variable's render range; Titiler now derives them on
 demand instead (see [ADR-0021](../adr/0021-on-demand-encoded-textures.md) and §5.3).
+
+A file routed to the staging tier (§6.1) skips this pipeline: it is registered as a `StagingItem` and held as a
+derivation input.
+
+### 3.4 Path C: Harvest
+
+A **harvest** (`harvest/`) indexes data that already lives somewhere else, without copying it
+([ADR-0042](../adr/0042-remote-collections-are-harvested-and-the-mirror-governs-only-what-it-created.md)). A
+`HarvestFeed` is a `DataFeed` species set up by its own wizard; its schedule fires `run_harvest` on `georiva-default`,
+which runs on the same `FetchRun` spine as a pull feed but creates no `FetchedFile` or `FileIngestion` rows. It reads
+two shapes of upstream:
+
+- **An upstream STAC catalog** — each upstream item becomes an Item whose **Remote assets** keep the upstream `href`.
+  The read plane reads an asset's bytes wherever its href points
+  ([ADR-0043](../adr/0043-the-read-plane-reads-an-assets-bytes-wherever-its-href-points.md)), behind an asset host
+  allowlist. A feed may set a materialization window: Remote COGs inside it are fetched and rewritten as local assets
+  on `georiva-ingestion`.
+- **An upstream store** (Icechunk/Zarr) — each step the store holds becomes an Item with one **Store asset**
+  (`format=ZARR`, `store_array`) per array, and Titiler reads the field from the store itself, following only the
+  places the feed confirmed
+  ([ADR-0044](../adr/0044-an-upstream-store-is-harvested-step-by-step-and-titiler-reads-the-store.md),
+  [ADR-0052](../adr/0052-stac-says-what-exists-a-store-says-how-it-is-laid-out.md)). A vector Variable is computed
+  from its u and v when read
+  ([ADR-0048](../adr/0048-a-store-collections-vector-variable-is-computed-from-its-u-and-v-when-read.md)).
+
+So not every Asset is a COG in MinIO: an Asset is local, Remote, or a Store asset, and every reader asks `core/values`
+(§7.4) or the machine plane where its bytes are.
+
+### 3.5 Model Runs
+
+A forecast's files belong to a **model run**. `RunIngestion` (`ingestion/models.py`) is the record of one run of one
+collection: it opens when the run's first file arrives and closes when the run is complete — its declared
+set has ingested (a pull feed's plan, or a push feed's `files_per_run` deliveries), a person's upload session
+finished, a quiet period passed, a harvested store holds every expected step, or an operator closed it ([ADR-0026](../adr/0026-a-model-run-is-a-first-class-ingestion-record.md)). Closed means
+complete: `/api/runs/{catalog}/{collection}/` lists a collection's runs and its `latest_complete`, which is what a
+client should draw. A run that does not close says why
+([ADR-0062](../adr/0062-a-run-that-does-not-close-says-why.md)).
 
 ---
 
@@ -250,8 +313,11 @@ from the start, and that exposing a STAC API requires minimal translation.
 The implemented hierarchy is:
 
 ```
-Topic ──M2M──→ Catalog ──1:N──→ Collection ──1:N──→ Variable ──1:N──→ Item ──1:N──→ Asset
+Topic ──M2M──→ Catalog ──1:N──→ Collection ──1:N──→ Variable
+                                     └──────1:N──→ Item ──1:N──→ Asset ──N:1──→ Variable
 ```
+
+An Item belongs to a Collection, not to a Variable. Each of its Assets names the Variable it holds.
 
 ### 4.1 Entity Descriptions
 
@@ -272,25 +338,29 @@ supports both **passthrough** variables (one source band, read directly) and **d
 products computed from U/V components (`VECTOR_MAGNITUDE` for wind speed, `VECTOR_DIRECTION` for wind direction) via the
 `sources` StreamField and `transform_type`.
 
-**Item** represents a single spatiotemporal data granule — one snapshot of one variable at one point in time. The Item
-model is a plain table keyed on `id`, with `time` (the valid time) and, for forecast data, `reference_time` (the model
-run time). Its reads name a collection, so `(collection, time)` is its working index
+**Item** represents a single spatiotemporal data granule — one snapshot of a collection at one point in time, holding
+every variable of that timestep. The Item model is a plain table keyed on `id`, with `time` (the valid time) and, for
+forecast data, `reference_time` (the model run time); it is unique on `(collection, time)`, or on
+`(collection, time, reference_time)` for a forecast. Its reads name a collection, so `(collection, time)` is its working index
 ([ADR-0047](../adr/0047-item-is-a-plain-table-only-zonal-stats-is-a-hypertable.md)). The foreign keys to it are real
 constraints.
 
-**Asset** represents a physical data object associated with an Item (following STAC conventions). Ingestion writes one
-COG per variable per timestep. Encoded textures are derived on demand rather than stored
+**Asset** represents a physical data object associated with an Item (following STAC conventions). It has a foreign key
+to its Item and to its Variable, and is unique on `(item, variable, format)`. Ingestion writes one COG per variable per
+timestep. Encoded textures are derived on demand rather than stored
 ([ADR-0021](../adr/0021-on-demand-encoded-textures.md)), and the JSON metadata sidecar was removed
-([ADR-0024](../adr/0024-remove-the-json-metadata-sidecar.md)), so a freshly ingested Item typically carries exactly one
-Asset.
+([ADR-0024](../adr/0024-remove-the-json-metadata-sidecar.md)), so a freshly ingested Item carries one Asset per
+variable. A harvested Item's assets are Remote or Store assets (§3.4).
 
 **DataFeed** (a polymorphic model, `sources/models.py`) tracks a configured data source: its global
 scheduling interval (`interval_minutes`), source-specific operator configuration, and aggregate run
 statistics. A DataFeed owns one `Catalog` (OneToOne) and links to one or more Collections through
 **DataFeedCollectionLink** — the M2M through-model that carries per-collection configuration (e.g.
 period, start date) and a per-collection `interval_minutes` override that allows different collections
-in the same feed to run at different cadences. Individual executions are recorded as **DataFeedRun**
-(aggregate stats) and surfaced live as **DataFeedJob** records via the async job system.
+in the same feed to run at different cadences. Each execution is recorded as a **`FetchRun`** per
+collection, with a **`FetchedFile`** per planned request; an operator's "Run now" is a **`LoaderJob`**
+(`ingestion/models.py`) in the async job system, with live progress. `HarvestFeed` (§3.4) is a
+`DataFeed` species; a **`PushFeed`** (§3.2) is a separate model with its own senders and deliveries.
 
 ### 4.2 Key Design Decisions
 
@@ -298,7 +368,9 @@ in the same feed to run at different cadences. Individual executions are recorde
   hypertable bought it nothing but planning cost and the loss of a primary key. `BoundaryZonalStats`, written per
   boundary per timestep, is the one TimescaleDB hypertable
   ([ADR-0047](../adr/0047-item-is-a-plain-table-only-zonal-stats-is-a-hypertable.md)).
-- **PostGIS for spatial:** The `bbox` field on Item uses PostGIS geometry types for spatial indexing and querying.
+- **Footprints are plain columns:** An Item's extent is `bounds` (a four-float array, west/south/east/north) and, for
+  a non-rectangular footprint, `geometry` (GeoJSON in a JSON column). Neither is a PostGIS column; PostGIS serves the
+  administrative boundaries used for clipping and zonal statistics.
 - **JSONB for extensibility:** `extra_fields` and `properties` columns use PostgreSQL JSONB to accommodate STAC
   extensions and custom metadata without schema migrations.
 - **Variable as a first-class entity:** Standard STAC does not have a Variable concept. GeoRiva introduces it to hold
@@ -324,7 +396,7 @@ purpose-built for spatio-temporal environmental data and provides query patterns
 point/time-series extraction from gridded fields far better than STAC item search. An async **Jobs API** (`/api/jobs/`)
 exposes the status of long-running loader and processing jobs.
 
-> **As-built status (v0.2):** The EDR **metadata plane** is implemented: landing page, conformance
+> **As-built status:** The EDR **metadata plane** is implemented: landing page, conformance
 > (core, collections, oas30, html, geojson), collection list, and collection detail. The detail
 > document is the GetCapabilities equivalent — it advertises spatial/temporal extents, the explicit
 > timestep list, `parameter_names` with units and WeatherLayers palette hints (under an `x-georiva`
@@ -347,9 +419,10 @@ exposes the status of long-running loader and processing jobs.
 
 ### 5.2 Tile Serving with Titiler
 
-Titiler serves map tiles directly from Cloud Optimized GeoTIFFs stored in MinIO. It holds no database connection of its
-own: render configuration reaches it through a Redis cache, falling back to a Django callback
-(`/api/tile-config/{org}/{catalog}/{collection}/{variable}/`) on a miss.
+Titiler serves map tiles from wherever an asset's bytes are: a COG in MinIO (`titiler-app/app/assets.py`), a Remote
+COG at its upstream href, or a field of an upstream store (`titiler-app/app/store.py`; §3.4). It holds no database
+connection of its own: render configuration, and where a Remote or Store asset lives, reach it through a Redis cache,
+falling back to a Django callback (`/api/tile-config/{org}/{catalog}/{collection}/{variable}/`) on a miss.
 
 Both tile strategies originally under discussion are now served, and the choice belongs to the caller:
 
@@ -406,6 +479,18 @@ them would answer precisely the question the `private` tier exists to keep quiet
 For vector overlays — primarily administrative boundaries used in clipping and zonal statistics — the stack includes a
 **Martin** vector tile server (`georiva-martin`) reading directly from PostGIS. This serves boundary geometries as
 MVT/PBF tiles to the frontend, complementing Titiler's raster tiles.
+
+### 5.7 Downloads
+
+Seeing data and downloading it are separate questions. **Download access** (`downloads/`) is `open` or `restricted`,
+set on a Catalog and inherited by its Collections and Variables unless one overrides it
+([ADR-0057](../adr/0057-downloads-can-be-restricted-to-grantees-without-hiding-the-data.md)). A restricted asset still
+draws on a map and still appears in STAC, but its href is the **Download gate**
+(`/api/downloads/{catalog}/{collection}/{item}/{asset}/`), which checks the caller holds a live **Download grant**
+(`DownloadGrant`, to a person or an access group), writes a `DownloadLog` row, and redirects to a short-lived
+presigned URL. The assets bucket's anonymous-read policy is generated from the database and excludes restricted
+prefixes, and Titiler reads those COGs with the service's own keys, so restricting a download does not stop the layer
+drawing. `downloads/access.py` is the one resolver; nothing else reads the `download_access` fields.
 
 ---
 
@@ -542,18 +627,19 @@ At its foundation, the system will support:
 
 These are the building blocks that all higher-level analysis modules can rely on.
 
-> **As-built status (v0.2):** The analysis layer is implemented as two concrete, purpose-built modules
+> **As-built status:** The analysis layer is implemented as two concrete, purpose-built modules
 > under `analysis/` rather than the generic operator framework originally envisioned in §7.2.
 >
 > **Time-series (`analysis/timeseries/`)** — reads each asset in the window through `core.values` (Direct read,
 > §7.4). Two endpoints:
 > - `GET /api/analysis/timeseries/point/` — nearest-grid-cell series for a lat/lon (synchronous).
-> - `POST /api/analysis/timeseries/area/` — zonal series over an arbitrary GeoJSON polygon: bbox
-    > subset → `regionmask` polygon mask → `mean`/`sum`/`min`/`max`/`std` aggregation (synchronous;
-    > designed to move to Celery for large areas).
+> - `POST /api/analysis/timeseries/area/` — zonal series over an arbitrary GeoJSON polygon: `core.values`
+    > reads the window under the polygon and masks it with `rasterio.features.rasterize`, then
+    > `mean`/`sum`/`min`/`max`/`std` aggregation (synchronous).
 >
 > **Zonal statistics (`analysis/zonal_stats/`)** — *precomputed* admin-boundary statistics. A Celery
-> task (`compute_boundary_zonal_stats`, `georiva-processing` queue — deferrable derived work, ADR 0025)
+> task (`compute_boundary_zonal_stats`, `georiva-bookkeeping` queue — per-asset bookkeeping nothing
+> waits on, [ADR-0037](../adr/0037-bookkeeping-has-its-own-queue-and-worker.md))
 > runs per COG asset using
 > `rasterio.mask`, writing `mean/min/max/sum/std/count` per (Item × Variable × AdminBoundary) into the
 > `BoundaryZonalStats` TimescaleDB hypertable. Levels come from `Collection.boundary_stats_levels` and
@@ -589,8 +675,8 @@ A module that needs to *persist* its output should be a recipe (§6.3), not an a
 > **As-built gaps:** This read-side plugin framework is **not yet implemented**. There is no analysis
 > operator registry or plugin contract today (an earlier `analysis/registry.py` / `OperatorRegistry`
 > no longer exists); the two shipped modules (§7.1) are wired directly. Integration with external
-> libraries (Xclim, Verde, scikit-learn, §7.3) is also not yet present; current analysis uses xarray,
-> `regionmask`, and rasterio only. Formalizing the contract — ideally sharing the parameter-manifest
+> libraries (Xclim, Verde, scikit-learn, §7.3) is also not yet present; current analysis reads through
+> `core.values` (rasterio and xarray) only. Formalizing the contract — ideally sharing the parameter-manifest
 > vocabulary from [`plugin-parameter-contract.md`](./plugin-parameter-contract.md) — remains future
 > work. Note that the *write-side* equivalent is done: recipes register against the Derivation Engine
 > today (§6.3).
@@ -611,25 +697,32 @@ of the kinds of libraries that fit naturally:
 | Rioxarray     | Raster I/O                | Reading/writing COGs within analysis pipelines                |
 | Verde         | Spatial processing        | Gridding, trend estimation, cross-validation                  |
 | scikit-learn  | Machine learning          | Anomaly detection, classification, regression on gridded data |
-| Regionmask    | Regional analysis         | Masking and aggregation by geographic regions                 |
+| Regionmask    | Regional analysis         | Masking and aggregation by geographic regions (not a dependency today) |
 
 The key consideration is Xarray compatibility — if a library works with Xarray datasets, it should slot into GeoRiva's
 analysis framework with minimal friction. The system is not tied to any single analysis domain; the plugin contract
 simply needs a module that can read Items in and produce Items out.
 
-### 7.4 Zarr for Analysis-Ready Data
+### 7.4 Reading Values, and the Timeseries Store
 
-While COG is the canonical storage format for individual Items, Zarr is planned as an additional format for
-analysis-ready data cubes. Zarr archives can be generated at the Catalog, Collection, or Variable level, aggregating
-many Items into a single chunked, cloud-optimized array suitable for large-scale computation with tools like Xarray and
-Dask.
+**One seam reads values.** `core/values` is the only place that opens an asset to read numbers
+([ADR-0046](../adr/0046-values-are-stored-as-produced-and-converted-when-read.md)). `values.session()` reads a field, a
+window, a point or a series of a local COG, a Remote COG or a Store asset, north-up as float32 with NaN for no data,
+and `values.readable(assets)` narrows a queryset to the assets it can read. Values are stored as produced, in the
+Variable's source unit, and converted to the served unit when they leave — so changing a unit rewrites no file. A
+guard test (`core/tests/test_values_guard.py`) fails any other `rasterio.open` / `xarray.open_*` outside its
+allow-list.
 
-> **As-built status:** Timeseries are read directly from each asset's COG (Direct read), with no index and no
-> build, so a series is always current. COGs stay the source of truth. [ADR-0058](../adr/0058-timeseries-are-read-directly-by-default-a-collection-may-keep-a-time-chunked-store.md)
-> also lets an admin switch a Collection's **Timeseries route** to *Full Zarr*, for which GeoRiva keeps a
-> **Timeseries store**: a time-chunked Icechunk copy on the `georiva-zarr` bucket, written only in complete chunks
-> (one forecast run, or one calendar period), with Direct read filling whatever it has not committed. That route is
-> the second phase of the decision and is not built yet.
+**Timeseries are read directly by default.** A series reads each asset in the window (Direct read), with no index and
+no build, so it is always current and COGs stay the source of truth
+([ADR-0058](../adr/0058-timeseries-are-read-directly-by-default-a-collection-may-keep-a-time-chunked-store.md)).
+
+**A Collection may keep a Timeseries store.** An admin can switch a Collection's **Timeseries route** to *Full Zarr*.
+GeoRiva then keeps a time-chunked Icechunk copy on the `georiva-zarr` bucket (`timeseries_store/`), written only in
+complete chunks — one forecast run, or one calendar period. A closing run updates it on `georiva-bookkeeping`
+(`update_timeseries_store`), a beat sweep backs that up, and switching the route on backfills it one run per task. A
+read never waits on the store: Direct read fills whatever it has not committed. This is built; Zarr at catalog level,
+or laid out for external sharing, is not (§11.5).
 
 ### 7.5 Mini-Dashboards
 
@@ -637,11 +730,11 @@ Analysis results and key data summaries will be presentable as mini-dashboards e
 lightweight, auto-updating views that surface insights from the analysis layer without requiring users to build custom
 visualizations.
 
-> **As-built status (v0.2):** Not yet a general capability. Feed health is a summary item on the
-> admin home page, counting feeds by health and linking to the Feeds listing, and the `visualization/`
-> app currently provides Wagtail admin hooks only (its DRF views are a stub). Map visualization is delivered via the
-> `tile-config` endpoint, encoded PNGs + WeatherLayers GL, Titiler raster tiles, and Martin vector
-> tiles rather than embedded analysis mini-dashboards.
+> **As-built status:** Not yet a general capability. The admin home page carries a Feed health panel
+> ([ADR-0064](../adr/0064-the-home-page-says-how-feeds-are-doing-now.md)), and the `visualization/`
+> app provides an item preview page in the admin. Map visualization is delivered via the
+> `tile-config` endpoint, on-demand encoded textures + WeatherLayers GL, Titiler raster tiles, and
+> Martin vector tiles rather than embedded analysis mini-dashboards.
 
 ---
 
@@ -683,7 +776,7 @@ A Published Collection carries one of three visibilities:
 | Visibility | Who may see it                                    |
 |------------|---------------------------------------------------|
 | `public`   | anyone                                            |
-| `private`  | members of the organisation owning the host       |
+| `private`  | members of the organisation owning the host, and holders of a live Download grant reaching into the collection ([ADR-0057](../adr/0057-downloads-can-be-restricted-to-grantees-without-hiding-the-data.md) §3) |
 | `internal` | nobody — never served, on any plane, to anyone    |
 
 Serving code never filters `visibility` by hand; it goes through `Collection.objects.visible_to(request)`.
@@ -722,28 +815,44 @@ slug:
 This makes ownership legible from a path alone, and makes per-org bucket policies or exports possible without a
 database lookup.
 
+There are eight buckets (`BucketType`, `core/storage/manager.py`), each named `georiva-<type>`:
+
+| Bucket         | Holds                                                                                     |
+|----------------|-------------------------------------------------------------------------------------------|
+| `incoming`     | Files delivered to a push feed (§3.2). Notifies; versioned.                                |
+| `sources`      | Files a source plugin fetched for the Published path. Notifies.                            |
+| `staging`      | Fetched files held as derivation inputs (§6.1). Notifies, on its own list.                 |
+| `archive`      | Raw files kept after ingestion, where a catalog asks for that.                             |
+| `assets`       | The COGs ingestion and derivation write. Anonymous read, except restricted prefixes (§5.7). |
+| `zarr`         | Timeseries stores (§7.4).                                                                  |
+| `publications` | What publisher plugins write through `PublicationSink` ([ADR-0027](../adr/0027-shared-build-discipline-without-a-writer-abstraction.md)). |
+| `quarantine`   | Files refused out of `incoming` (§3.2).                                                    |
+
+Key layouts are in [Storage](../plugins/storage.md).
+
 ---
 
 ## 9. Infrastructure & Deployment
 
 ![docker_compose_stack](../images/docker-compose-stack.png)
 
-*Figure 4: Docker Compose Stack. This figure predates the `georiva-processing` worker and the
-`staging-consumer`; the inventory below is authoritative until it is regenerated.*
+*Figure 4: Docker Compose Stack. This figure predates the `georiva-processing` and `georiva-bookkeeping`
+workers, the `staging-consumer` and the `georiva-plugins` installer; the inventory below is authoritative
+until it is regenerated.*
 
 ### 9.1 Service Inventory
 
 | Service (compose name)                    | Technology                            | Purpose                                                                   |
 |-------------------------------------------|---------------------------------------|---------------------------------------------------------------------------|
 | Web Application (`georiva`)               | Django / Wagtail                      | Core engine, admin, STAC API, EDR API, Jobs API, plugin host              |
-| Default Worker (`...-default-worker`)     | Celery                                | Lightweight tasks (sweeps, cleanup, scheduling) — `georiva-default` queue |
+| Default Worker (`...-default-worker`)     | Celery                                | Sweeps, cleanup, scheduling, and harvests — `georiva-default` queue        |
 | Ingestion Worker (`...-ingestion-worker`) | Celery                                | Fetch and extraction only — `georiva-ingestion` queue (1 process by default) |
 | Processing Worker (`...-processing-worker`) | Celery                              | Derived work something waits on: derivation units and publishes — `georiva-processing` queue |
-| Bookkeeping Worker (`...-bookkeeping-worker`) | Celery                            | Per-asset bookkeeping nothing waits on: zonal stats — `georiva-bookkeeping` queue |
+| Bookkeeping Worker (`...-bookkeeping-worker`) | Celery                            | Bookkeeping nothing waits on: zonal stats and Timeseries store updates — `georiva-bookkeeping` queue |
 | Scheduler (`...-celery-beat`)             | Celery Beat                           | Schedules periodic tasks (source polling, sweeps, maintenance)            |
-| MinIO Consumer (`...-minio-consumer`)     | App process (BLPOP)                   | Consumes Bucket notifications from a Redis list and enqueues drop-zone ingestion  |
+| MinIO Consumer (`...-minio-consumer`)     | App process (BLPOP)                   | Consumes Bucket notifications for `incoming` and `sources` from a Redis list and enqueues ingestion |
 | Staging Consumer (`...-staging-consumer`) | App process (BLPOP)                   | Same, for files landing in the staging bucket ahead of derivation         |
-| Tile Server (`...-titiler-app`)           | Titiler (FastAPI)                     | Serves raster map tiles from COGs in MinIO                                |
+| Tile Server (`...-titiler-app`)           | Titiler (FastAPI)                     | Serves raster map tiles from COGs in MinIO, Remote COGs and upstream stores |
 | Vector Tiles (`...-martin`)               | Martin                                | Serves boundary/vector MVT tiles from PostGIS                             |
 | STAC Browser (`...-stac-browser`)         | stac-browser                          | Standalone STAC catalog browsing UI                                       |
 | Web Proxy (`...-web-proxy`)               | Nginx                                 | Reverse proxy, static & media, **and the `auth_request` tile auth gateway**|
@@ -751,6 +860,7 @@ database lookup.
 | Connection Pooler (`...-pgbouncer`)       | PgBouncer                             | Pools DB connections for the app and Martin                               |
 | Cache / Broker (`...-redis`)              | Redis                                 | Celery broker, application cache, and Bucket-notification bus                     |
 | Object Storage (`...-minio`)              | MinIO                                 | S3-compatible storage for all binary assets                               |
+| Plugin Installer (`...-plugins`)          | App image, one-shot                   | Installs the source plugins listed in `plugins.toml` into a shared volume, then exits ([ADR-0035](../adr/0035-source-plugins-install-once-into-a-shared-volume.md)) |
 
 ### 9.1.1 Sender endpoint for push feeds
 
@@ -786,14 +896,17 @@ proxy and `provider = Minio`.
   TimescaleDB hypertable. Item is not; it is read by collection
   ([ADR-0047](../adr/0047-item-is-a-plain-table-only-zonal-stats-is-a-hypertable.md)).
 - **Redis-based event ingestion:** MinIO publishes bucket notifications to a Redis list via its native Redis target; a
-  dedicated consumer (`georiva-minio-consumer`) drains the list and enqueues Celery tasks for the drop-zone path. This
-  replaced the originally-planned MQTT/Mosquitto broker, removing an infrastructure component and reusing Redis.
-- **Split Celery workers:** Three queues and three worker services, split by *what waits on the task* rather than by
-  how heavy it is ([ADR-0025](../adr/0025-the-ingestion-queue-admits-only-fetch-and-extraction.md)): lightweight
-  orchestration (`georiva-default`), fetch and extraction (`georiva-ingestion` — the critical path for data
-  availability, and nothing else), and deferrable derived work (`georiva-processing` — derivation units plus
-  per-asset bookkeeping). So neither large ingests nor long derivation runs can starve routine tasks — or each
-  other — and no amount of derived bookkeeping delays the next file becoming available.
+  dedicated consumer (`georiva-minio-consumer`) drains the list and enqueues Celery tasks for arriving files (a second
+  consumer does the same for the staging bucket). This replaced the originally-planned MQTT/Mosquitto broker, removing
+  an infrastructure component and reusing Redis.
+- **Split Celery workers:** Four queues and four worker services, split by *what waits on the task* rather than by
+  how heavy it is ([ADR-0025](../adr/0025-the-ingestion-queue-admits-only-fetch-and-extraction.md),
+  [ADR-0037](../adr/0037-bookkeeping-has-its-own-queue-and-worker.md)): sweeps, cleanup, scheduling and harvests
+  (`georiva-default`), fetch and extraction (`georiva-ingestion` — the critical path for data availability, and
+  nothing else), derived work something waits on (`georiva-processing` — derivation units and publishes), and
+  bookkeeping nothing waits on (`georiva-bookkeeping` — zonal stats and Timeseries store updates). So neither large
+  ingests nor long derivation runs can starve routine tasks — or each other — and no fan-out of bookkeeping sits in
+  front of a publish or delays the next file becoming available.
 - **Tile authorization at the proxy:** Titiler and Martin hold no tenancy logic. Nginx issues an `auth_request`
   subrequest into `core/machine_plane/auth_view.py` before proxying any tile, so both tile servers stay
   general-purpose and there is exactly one place that decides who may see what
@@ -809,19 +922,19 @@ proxy and `provider = Minio`.
 
 | Category         | Technology                            | Notes                                       |
 |------------------|---------------------------------------|---------------------------------------------|
-| Web Framework    | Django 5.x + Wagtail 7.x              | Core engine, admin, plugin host             |
+| Web Framework    | Django 6.x + Wagtail 7.x              | Core engine, admin, plugin host             |
 | Database         | PostgreSQL 18 + TimescaleDB + PostGIS | Primary data store (TimescaleDB HA image)   |
 | Connection Pool  | PgBouncer                             | DB connection pooling                       |
 | Object Storage   | MinIO                                 | S3-compatible, self-hosted                  |
-| Task Queue       | Celery + Redis                        | Async processing, three queues              |
+| Task Queue       | Celery + Redis                        | Async processing, four queues               |
 | Raster Tiles     | Titiler                               | COG-native tile serving                     |
 | Vector Tiles     | Martin                                | MVT tiles from PostGIS (boundaries)         |
 | Discovery APIs   | STAC API + OGC API – EDR              | Catalog search + environmental retrieval    |
 | STAC Browser     | Radiant Earth stac-browser            | Data discovery UI                           |
 | Analysis         | Xarray-compatible ecosystem           | Pluggable, domain-agnostic                  |
-| Data Formats     | COG                                   | Stored formats; textures derived on demand  |
+| Data Formats     | COG; Icechunk/Zarr                    | COG is what ingestion writes; Zarr for Timeseries stores and upstream stores; textures derived on demand |
 | Frontend Viz     | WeatherLayers GL                      | Browser-side rendering                      |
-| Event Ingestion  | MinIO → Redis list → consumer         | Drop-zone notifications (Mosquitto dropped) |
+| Event Ingestion  | MinIO → Redis list → consumer         | Bucket notifications (Mosquitto dropped)    |
 | Reverse Proxy    | Nginx                                 | Routing, static/media, tile auth gateway    |
 | Multi-tenancy    | Org-scoped rows + org-first paths     | Row-level choke point, visibility tiers     |
 | Containerization | Docker + Docker Compose               | Full stack orchestration                    |
@@ -889,7 +1002,9 @@ Questions this document used to carry, and where their answers now live:
 | Where does raw-but-unserved data live? | A **Staging** tier, source-grained, mirroring STAC, one item per raw file.   | [0004](../adr/0004-staging-tier-and-abstract-stac-models.md) |
 | Who orchestrates derivation?      | A generic engine owns the run loop; recipes only declare.                        | [0005](../adr/0005-generic-derivation-engine.md) |
 | How is a derived product configured and triggered? | Declared blueprints, saved per feed, bound to collections by FK at enable time. | [0008](../adr/0008-configurable-derivation-products.md), [0009](../adr/0009-derived-product-chain-and-lifecycle.md), [0010](../adr/0010-pinned-collection-bindings-for-derived-products.md) |
-| Should the STAC API be public? Are catalogs access-controlled? | Three visibility tiers per collection; org membership decides `private`. | [0014](../adr/0014-private-tier-and-per-user-api-keys.md) |
+| Should the STAC API be public? Are catalogs access-controlled? | Three visibility tiers per collection; org membership, or a download grant, decides `private`. | [0014](../adr/0014-private-tier-and-per-user-api-keys.md), [0057](../adr/0057-downloads-can-be-restricted-to-grantees-without-hiding-the-data.md) |
+| How does data that stays upstream get in? | A harvest indexes it as rows whose assets point upstream; a store is read in place. | [0042](../adr/0042-remote-collections-are-harvested-and-the-mirror-governs-only-what-it-created.md), [0044](../adr/0044-an-upstream-store-is-harvested-step-by-step-and-titiler-reads-the-store.md) |
+| How do people send files without a plugin? | Push feeds: named senders, deliveries, quarantine for the rest.                  | [0034](../adr/0034-push-feeds-replace-manual-upload.md) |
 | How is multi-tenancy enforced?    | One row-level choke point; every model declares its owning organisation.          | [0011](../adr/0011-row-level-tenancy-choke-point.md) |
 | How do tile servers learn who is asking? | They don't — nginx authorizes via `auth_request` before proxying.           | [0015](../adr/0015-nginx-auth-request-gateway-for-tiles.md) |
 | Should encoded PNGs be stored?    | No — derived per request against the variable's current range.                    | [0021](../adr/0021-on-demand-encoded-textures.md) |

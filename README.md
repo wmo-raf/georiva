@@ -19,14 +19,16 @@ data, built on Django/Wagtail with a plugin-driven architecture.
 
 ## What It Does
 
-- **Ingest** gridded data from multiple sources via plugin apps or by dropping files into a MinIO directory
+- **Ingest** gridded data three ways: source plugins that fetch it, push feeds whose senders upload it, and harvest
+  feeds that index an upstream STAC catalog or Zarr/Icechunk store in place
 - **Process** data into cloud-optimized COGs through an async Celery pipeline
 - **Index** everything as STAC-compliant Catalogs, Collections, and Items with time-series optimized storage
 - **Serve** tiles and data through a STAC API, Titiler and Martin tile servers, and on-demand encoded textures for
   browser-side rendering
 - **Derive** new products from ingested data — climatologies, anomalies, promotions — with declarative recipes run by
   a generic derivation engine
-- **Analyze** data using pluggable modules that integrate with the Xarray-compatible scientific Python ecosystem
+- **Analyze** data with the built-in time-series and zonal-statistics modules, on the Xarray-compatible scientific
+  Python ecosystem
 - **Visualize** data in a built-in explorer with a detail page for each item, powered by the tiles and encoded textures
   that any client can use
 
@@ -59,10 +61,10 @@ see [docs/architecture/README.md](docs/architecture/README.md).
 
 | Component        | Technology                                            |
 |------------------|-------------------------------------------------------|
-| Core Framework   | Django 5.x + Wagtail 7.x                              |
+| Core Framework   | Django 6.x + Wagtail 7.x                              |
 | Database         | PostgreSQL 18 + TimescaleDB + PostGIS (via PgBouncer) |
 | Object Storage   | MinIO (S3-compatible), multi-bucket                   |
-| Task Queue       | Celery + Redis (three queues)                         |
+| Task Queue       | Celery + Redis (four queues)                          |
 | Tile Servers     | Titiler (raster COGs) + Martin (vector/MVT)           |
 | Discovery APIs   | STAC API + OGC API – EDR                              |
 | Data Formats     | COG; Upstream Zarr / Icechunk stores read in place    |
@@ -88,7 +90,7 @@ version. See **[deploy/README.md](deploy/README.md)** for install, upgrade and r
 ### Quick Start (from source)
 
 Builds the images locally, from a full clone — the way to run GeoRiva with plugins baked in (see
-[Installing Plugins](#installing-plugins)) until servers can install them.
+[Installing Plugins](#installing-plugins)).
 
 1. **Clone the repository**
 
@@ -108,8 +110,12 @@ Builds the images locally, from a full clone — the way to run GeoRiva with plu
     - `SECRET_KEY` — Django secret key
     - `GEORIVA_DB_USER`, `GEORIVA_DB_NAME`, `GEORIVA_DB_PASSWORD` — database credentials
     - `MINIO_ROOT_USER`, `MINIO_ROOT_PASSWORD` — MinIO credentials
-    - `ALLOWED_HOSTS` — comma-separated list of allowed hostnames
-    - `CSRF_TRUSTED_ORIGINS` — comma-separated list of trusted origins
+    - `GEORIVA_BASE_DOMAIN`, `MINIO_PUBLIC_ENDPOINT` — your domain and where senders upload; leave both blank
+      for localhost
+    - `GEORIVA_NETWORK_NAME` — the Docker network the stack joins. It is external, so create it once:
+      `docker network create <name>`
+
+   `ALLOWED_HOSTS` and `CSRF_TRUSTED_ORIGINS` are only needed if you serve other hostnames besides your domain.
 
    See `.env.sample` for the full list of options. (MinIO events are delivered to a Redis list and drained by the
    `minio-consumer` service — there is no webhook endpoint or token to configure.)
@@ -117,22 +123,24 @@ Builds the images locally, from a full clone — the way to run GeoRiva with plu
 3. **Start the stack**
 
    ```bash
+   touch deploy/plugins.toml   # bind-mounted by the plugin installer; Docker would create a directory if absent
    docker compose up -d
    ```
 
    On first run, the entrypoint automatically handles database migrations and static file collection.
 
-4. **Bootstrap the central organisation**
+4. **The central organisation**
 
-   GeoRiva is multi-tenant: every row, and the first segment of every storage key, belongs to an organisation. A fresh
-   install has none, so create one before ingesting anything.
+   GeoRiva is multi-tenant: every row, and the first segment of every storage key, belongs to an organisation. The
+   first `migrate` creates a central organisation on your base domain, claiming Wagtail's default Site, so there is
+   nothing to do here. Only if you set `GEORIVA_BOOTSTRAP_CENTRAL_ORG=false` do you create it yourself:
 
    ```bash
    docker compose exec georiva python manage.py bootstrap_central_org
    ```
 
-   This is idempotent, and claims Wagtail's default Site at your base domain. Additional institutions get their own
-   org (and their own hostname) via the `create_organisation` command.
+   The command is idempotent. Additional institutions get their own org (and their own hostname) via the
+   `create_organisation` command.
 
 5. **Access GeoRiva**
 
@@ -184,7 +192,7 @@ The dev setup uses a compose override that mounts your source code for hot reloa
    docker compose build georiva
 
    # Restart a single service
-   docker compose restart georiva-celery-worker
+   docker compose restart georiva-celery-ingestion-worker
    ```
 
 **Managing dependencies:** GeoRiva uses [uv](https://docs.astral.sh/uv/). Core dependencies live in
@@ -217,21 +225,27 @@ georiva/src/georiva/      # Main Django/Wagtail application
 ├── staging/              # Staging tier — source-grained STAC models + DerivationLink lineage
 ├── organisations/        # Multi-tenancy: row-level scoping, membership, per-org page trees
 ├── accounts/             # Per-user API keys (grv_…) + DRF authentication
-├── ingestion/            # Async ingestion pipeline, IngestionLog, MinIO event consumer
+├── ingestion/            # Async ingestion pipeline, FileIngestion, push feeds, MinIO event consumer
 ├── formats/              # Format handler plugins (GRIB, NetCDF, GeoTIFF) + registry
-├── sources/              # Source-plugin framework (DataSource, LoaderProfile, fetch strategies)
+├── sources/              # Source-plugin framework (DataSource, DataFeed, Loader, fetch strategies)
+├── harvest/              # Harvest feeds — index an upstream STAC catalog or store in place
 ├── processing/           # Derivation engine, recipe registry, derivation tasks
 ├── geoprocessing/        # Pure compute library (algebra, regrid, temporal, zonal) — no Django
 ├── stac/                 # STAC API
 ├── edr/                  # OGC API – EDR (metadata plane)
 ├── wmts/                 # WMTS capabilities (GetTile is served by titiler-app)
 ├── analysis/             # Time-series + zonal-statistics modules
-├── visualization/        # Wagtail admin hooks for map/tile config
+├── timeseries_store/     # A collection's optional time-chunked Zarr store for time series
+├── downloads/            # Download access: restricted downloads, grants, the Download gate
+├── events/               # Domain events and the Failures page
+├── api/                  # The /api/ URL conf, core's routes then each plugin's
+├── site_plugins/         # The server-side plugin installer
+├── visualization/        # The admin's item preview page
 └── pages/                # Wagtail CMS pages
 
 titiler-app/              # Custom Titiler tile server (FastAPI)
 source-plugin-boilerplate/# Cookiecutter template for new source plugins
-deploy/                   # Nginx, Martin, plugin install scripts
+deploy/                   # deploy.sh, the server compose file, Nginx, Martin, STAC Browser, plugin install scripts
 docs/                     # Architecture, data model, plugin, and storage docs
 ```
 
@@ -270,7 +284,7 @@ Start at the [documentation index](docs/README.md), which ties everything togeth
 | [Architecture Design Document](docs/architecture/README.md)                      | Full system architecture, data model, and design decisions |
 | [Data Model Guide](docs/georiva-data-model-guide.md)                             | How to organize data into Catalogs, Collections, Variables |
 | [Format Plugin System](docs/format-plugins.md)                                   | Reading GRIB/NetCDF/GeoTIFF; writing a new format plugin   |
-| [Storage & Ingestion Architecture](docs/plugins/georiva-storage-architecture.md) | Buckets, event-driven ingestion, IngestionLog              |
+| [Storage](docs/plugins/storage.md)                                               | Buckets, key layout, event-driven ingestion, FileIngestion |
 | [Download Deduplication](docs/architecture/download-dedup.md)                    | Multi-collection feeds and download dedup                  |
 | [Source Plugin Contract](docs/architecture/plugin-parameter-contract.md)         | CollectionDefinition contract and the setup wizard         |
 | [Sending to a Push Feed](docs/push-feed-senders.md)                              | `georiva_push.py` setup, cron folder mode, push scenarios  |
@@ -281,4 +295,4 @@ Start at the [documentation index](docs/README.md), which ties everything togeth
 
 ## License
 
-[TBD]
+MIT — see [LICENSE](LICENSE). Third-party notices are in [NOTICE](NOTICE) and [LICENSES/](LICENSES/).

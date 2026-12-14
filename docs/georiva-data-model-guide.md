@@ -9,14 +9,16 @@
 
 ## The Hierarchy
 
-GeoRiva organizes geospatial data in a four-level hierarchy, rooted at the institution that owns it:
+GeoRiva organizes geospatial data in a hierarchy rooted at the institution that owns it. You configure the first four
+levels; GeoRiva writes the last two as data arrives:
 
 ```
 Organisation
 └── Catalog
     └── Collection
-        └── Variable
-            └── VariableSource(s)
+        ├── Variable          (what to show; its Source blocks say what to read)
+        └── Item              (one per valid time — written by ingestion)
+            └── Asset         (one per Variable held at that time)
 ```
 
 **Organisation** is the institution the data belongs to. GeoRiva is multi-tenant: one deployment can host a regional
@@ -28,12 +30,17 @@ first segment of every storage key GeoRiva writes:
 {org}/{catalog}/{collection}/{variable}/{YYYY}/{MM}/{DD}/
 ```
 
-A fresh install has no organisation. Run `bootstrap_central_org` before configuring anything, and
+The first `migrate` of a fresh install creates a central organisation on the base domain (run
+`bootstrap_central_org` yourself only if `GEORIVA_BOOTSTRAP_CENTRAL_ORG` is off). Use
 `create_organisation <slug> --name "…"` for each additional institution. See
 [Architecture §8](architecture/README.md#8-multi-tenancy--access-control).
 
-**Catalog** represents a data provider or product family. It defines how data is ingested: the file format, the loader
-plugin, the boundary for clipping, and whether to archive source files. Think of it as "where does this data come from?"
+**Catalog** represents a data provider or product family. It defines how data is ingested: the file format, the
+boundary and clip mode (`none`, `bbox`, `mask`, or `display`, which crops only the map), and whether to archive source
+files. Think of it as "where does this data come from?" A catalog is fed by one **feed** — a pull feed (a source
+plugin's `DataFeed`, which carries the loader), a push feed (files sent to GeoRiva), or a harvest feed (an upstream
+catalog indexed in place); the feed, not the catalog, says how data arrives. A catalog's slug is unique within its
+organisation, a collection's within its catalog, and a variable's within its collection.
 
 **Collection** represents a specific dataset within a catalog. It groups variables that share the same spatial grid,
 temporal resolution, and source file. Think of it as "what file am I processing?"
@@ -47,6 +54,20 @@ want to show on the map?"
 `u_component`, or `v_component`. A passthrough variable has exactly one `primary` source; a derived vector variable has
 one `u_component` and one `v_component`. Each Source block carries a `source_name` (the exact name in the file) plus
 optional `vertical_dimension` / `vertical_value` for level selection.
+
+Sources apply only to a Variable that is **read out of ingested files**. Two kinds of collection are fed otherwise, and
+their Variables name no sources: a **harvested** collection, whose Variables are reached through the harvest feed's
+Variable mapping (their assets point at the upstream's files, or at an array of an upstream store), and a **recipe's
+output** collection, whose Variables the recipe writes. See [ADR 0042](adr/0042-remote-collections-are-harvested-and-the-mirror-governs-only-what-it-created.md)
+and [Derived Products](plugins/derived-products.md).
+
+**Item** is one valid time of a Collection — and, for a forecast, one valid time of one run: an Item is unique on
+`(collection, time)`, or on `(collection, time, reference_time)` when it has a reference time. You never create Items;
+ingestion, derivation and harvests do.
+
+**Asset** is what an Item holds for one Variable: an Item carries one Asset per Variable that has data at that time
+(unique on item, variable and format). An ingested asset is a COG in GeoRiva's storage; a harvested one may point at
+the upstream's file or store instead.
 
 ### Two tiers: Staging and Published
 
@@ -64,8 +85,9 @@ Published. The rule is *no derivation, no staging* — see
 [Derived Products](plugins/derived-products.md) and [Architecture §6](architecture/README.md#6-staging--derivation).
 
 The practical consequence for this guide: **everything below is about Published collections.** If you are structuring
-raw inputs that exist only to feed a derivation, the same file-alignment principle applies, but the collection will
-carry `StagingItem`s rather than the per-timestep `Item`s described here.
+raw inputs that exist only to feed a derivation, the same file-alignment principle applies, but its files are
+registered as `StagingItem`s under a parallel `StagingCollection` rather than as the per-timestep `Item`s described
+here.
 
 ### Visibility
 
@@ -74,11 +96,29 @@ Every Published Collection carries a `visibility`:
 | Visibility | Who may see it                                              |
 |------------|--------------------------------------------------------------|
 | `public`   | anyone                                                       |
-| `private`  | members of the organisation owning the host                  |
+| `private`  | members of the organisation owning the host, and holders of a live Download grant reaching into the collection |
 | `internal` | nobody — read by the derivation engine, never served         |
 
 `internal` is how intermediate products are held: a climatological baseline that exists only to feed an anomaly is
 product-shaped (so it belongs in Published) but should never appear in a catalog listing or on a tile.
+
+### Download access
+
+Who may *see* data and who may *take its files* are separate questions. **Download access** is `open` (anyone who can
+see the data may download it) or `restricted` (members of the owning organisation and holders of a Download grant). It
+is set on a Catalog, Collection or Variable and inherited downwards: a level that says nothing takes the setting of the
+level above, and a catalog that says nothing is Open. Restricted data still draws on the map. It is set on the
+**Download access** page in the admin, or on a feed's Download access step — see
+[ADR 0057](adr/0057-downloads-can-be-restricted-to-grantees-without-hiding-the-data.md).
+
+### How these objects are created and changed
+
+There is no add or edit form for a Catalog, Collection or Variable. They are **created by a wizard** — a feed's
+wizard, reached from **Data ▸ Add Data**, sets up the catalog, its collections and their variables together — and
+**changed one Settings tab at a time**, from the feed's Settings or the object's own Settings tabs
+([ADR 0059](adr/0059-catalog-objects-are-created-by-a-wizard-and-changed-one-settings-tab-at-a-time.md),
+[ADR 0061](adr/0061-a-feed-is-where-you-change-what-you-set-up-through-it.md)). The examples in this guide describe
+what to choose in those screens, not a form to fill in.
 
 ---
 
@@ -96,9 +136,11 @@ product-shaped (so it belongs in Published) but should never appear in a catalog
 > **Arbitrary band math is not implemented yet.** There is no `band_math` transform and no
 > `transform_expression` field, so the NDVI/EVI and other band-arithmetic examples below are included to
 > illustrate *how you would structure* such data — they describe a planned capability, not current behavior.
-> Likewise, unit handling is done with two `Unit` foreign keys, **`source_unit`** (units in the file) and
-> **`unit`** (output units); there is no `unit_conversion` string field. Wherever an example shows
-> `transform: band_math` or `unit_conversion: …`, read it as illustrative.
+> Likewise, unit handling is done with two `Unit` foreign keys, **`source_unit`** (the unit the data is stored in)
+> and **`unit`** (the unit it is served in); there is no `unit_conversion` string field. Values are **stored as
+> produced**, in `source_unit`, and converted to `unit` when they are read — tiles, timeseries, statistics — so changing
+> `unit` rewrites no data ([ADR 0046](adr/0046-values-are-stored-as-produced-and-converted-when-read.md)). Wherever an
+> example shows `transform: band_math` or `unit_conversion: …`, read it as illustrative.
 
 ---
 
@@ -136,23 +178,26 @@ the same forecast steps.
 Catalog: ECMWF AIFS
 └── Collection: ecmwf-aifs
     ├── Variable: temperature
-    │   └── Source: TMP_2maboveground (passthrough, K→°C)
+    │   └── Source: 2t (passthrough; stored in K, served in °C)
     ├── Variable: precipitation
-    │   └── Source: APCP_surface (passthrough, kg/m²/s→mm)
+    │   └── Source: tp (passthrough; time statistic: sum since the run started)
     ├── Variable: relative_humidity
-    │   └── Source: RH_2maboveground (passthrough)
+    │   └── Source: 2r (passthrough)
     ├── Variable: wind_speed
-    │   ├── Source: UGRD_10maboveground (role: u_component)
-    │   └── Source: VGRD_10maboveground (role: v_component)
+    │   ├── Source: 10u (role: u_component)
+    │   └── Source: 10v (role: v_component)
     │   (transform: vector_magnitude → √(u² + v²))
     └── Variable: wind_direction
-        ├── Source: UGRD_10maboveground (role: u_component)
-        └── Source: VGRD_10maboveground (role: v_component)
+        ├── Source: 10u (role: u_component)
+        └── Source: 10v (role: v_component)
         (transform: vector_direction → atan2)
 ```
 
-Wind speed and wind direction share the same two sources but use different transforms. This is exactly what the
-Variable/VariableSource model is designed for.
+For GRIB the source name is the message's `shortName` as cfgrib reads it (`2t`, `tp`, `10u`), not a wgrib2-style name
+such as `TMP_2maboveground`; add `vertical_dimension` / `vertical_value` where one short name exists at several levels.
+
+Wind speed and wind direction share the same two sources but use different transforms. This is exactly what a
+Variable's Source blocks are designed for.
 
 **Example: CHIRPS Rainfall**
 
@@ -209,8 +254,8 @@ Catalog: GFS
     └── Variable: wind_speed
 ```
 
-The same variables appear in both collections, but the temporal resolution differs. A plugin fetching GFS data would
-save hourly files to `gfs/gfs-hourly/` and 3-hourly files to `gfs/gfs-3hourly/`.
+The same variables appear in both collections, but the temporal resolution differs. The Loader stores a GFS plugin's
+hourly files under `{org}/gfs/gfs-hourly/` and its 3-hourly files under `{org}/gfs/gfs-3hourly/`.
 
 **Example: ERA5 (different grids)**
 
@@ -363,7 +408,7 @@ Catalog: ERA5
         └── Source: Z (vertical_value: 500)
 ```
 
-Each Variable specifies which pressure level to extract via `VariableSource.vertical_value`. The pipeline reads the 3D
+Each Variable specifies which pressure level to extract via its Source block's `vertical_value`. The pipeline reads the 3D
 file once and extracts the correct slice for each Variable.
 
 ### Satellite imagery with indices
@@ -389,24 +434,25 @@ Catalog: MODIS
 
 ### Simple variable (passthrough)
 
-One source parameter, read directly. Optionally with unit conversion.
+One source parameter, read directly. Optionally served in a different unit from the one it is stored in.
 
 ```python
 Variable:
 slug: temperature
 transform_type: passthrough
-source_unit: K  # units in the source file (Unit FK)
-unit: °C  # output units (Unit FK)
+source_unit: K  # the unit the data is stored in (Unit FK)
+unit: °C  # the unit it is served in (Unit FK)
 value_min: -40
 value_max: 50
 
 sources:  # StreamField
 - primary:
-source_name: TMP_2maboveground
+source_name: 2t
 ```
 
-The pipeline reads `TMP_2maboveground` from the file, converts Kelvin to Celsius (derived from `source_unit` → `unit`),
-and encodes it.
+The pipeline reads `2t` from the file and writes it, still in Kelvin, as a COG. Nothing is converted on the way in:
+readers convert Kelvin to Celsius (from `source_unit` → `unit`) when values leave — on a tile, in a timeseries, in a
+statistic.
 
 ### Derived variable (vector magnitude)
 
@@ -423,12 +469,34 @@ value_max: 150
 
 sources:  # StreamField
 - u_component:
-source_name: UGRD_10maboveground
+source_name: 10u
 - v_component:
-source_name: VGRD_10maboveground
+source_name: 10v
 ```
 
-The pipeline reads both U and V components, computes √(u² + v²), converts m/s to km/h, and encodes.
+The pipeline reads both U and V components, computes √(u² + v²) and writes the result in m/s; it is served in km/h.
+
+### Time statistic
+
+A Variable says what one value is over time: `time_statistic` is `instant` (the field at its time — the default),
+`sum`, `mean`, `max` or `min`. Anything but `instant` must also say its `statistic_window`: `run_start` (a running
+total since the forecast run started) or `preceding_interval` (over the interval before each step).
+
+```python
+Variable:
+slug: precipitation
+transform_type: passthrough
+time_statistic: sum
+statistic_window: run_start
+
+sources:
+- primary:
+source_name: tp
+```
+
+The consequence to remember: a statistic has **no value at a forecast's first step** — its window is empty there, so
+step 0 is never written, and the layer's timeline starts one step later than an instantaneous variable's
+([ADR 0051](adr/0051-a-variable-declares-its-time-statistic-a-non-instant-field-has-no-step-0.md)).
 
 ### Derived variable (band math) — *planned, not yet implemented*
 
@@ -485,24 +553,26 @@ Source block tell the format plugin exactly which slice to extract.
 
 How you structure your data model directly affects how files are processed:
 
-**Plugin saves a file:**
+**The Loader stores a fetched file** (a plugin only says what to fetch; it never writes the key itself):
 
 ```
-georiva-sources/ecmwf-aifs/ecmwf-aifs/GR--20250115T0600--aifs.grib2
-                ↑ catalog   ↑ collection
+georiva-sources/kmd/ecmwf-aifs/ecmwf-aifs/GR--20250115T0600--aifs.grib2
+                ↑ org ↑ catalog  ↑ collection
 ```
 
 Or without a collection in the path (the pipeline processes all collections under the catalog):
 
 ```
-georiva-sources/ecmwf-aifs/GR--20250115T0600--aifs.grib2
-                ↑ catalog
+georiva-sources/kmd/ecmwf-aifs/GR--20250115T0600--aifs.grib2
+                ↑ org ↑ catalog
 ```
+
+The organisation is always the first segment; a key without one is refused.
 
 **Pipeline processes the file:**
 
 ```
-1. Resolve catalog: ecmwf-aifs
+1. Resolve organisation and catalog: kmd / ecmwf-aifs
 2. Resolve collection(s):
    - Path has collection → [ecmwf-aifs]
    - Path has no collection → all active collections under ecmwf-aifs
@@ -511,15 +581,14 @@ georiva-sources/ecmwf-aifs/GR--20250115T0600--aifs.grib2
    5. Extract timestamps from file
    6. For each timestamp:
       7. For each variable:
-         8. Read source(s) from file using VariableSource config
+         8. Read source(s) from file using the Variable's Source blocks
          9. Apply transform (passthrough, vector_magnitude, or vector_direction)
-         10. Apply unit conversion
-         11. Clip to boundary
-         12. Encode PNG + COG + JSON
-         13. Save to georiva-assets
+         10. Clip to boundary (values stay in the source unit)
+         11. Write a COG to georiva-assets
+      12. Register one Item for the timestamp, with one Asset per variable
 ```
 
-With one Collection containing all variables, steps 3–13 happen in a single pass over the file. With multiple
+With one Collection containing all variables, steps 3–12 happen in a single pass over the file. With multiple
 Collections for the same file, the file gets re-read for each Collection.
 
 ---

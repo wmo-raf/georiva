@@ -4,6 +4,9 @@
 
 accepted
 
+Amended by [ADR 0057](0057-downloads-can-be-restricted-to-grantees-without-hiding-the-data.md): a `private` collection is served to members *and* to holders of a live Download grant
+reaching into it.
+
 ## Context
 
 ADR 0011 closed the admin, ADR 0012 made each host one organisation's whole

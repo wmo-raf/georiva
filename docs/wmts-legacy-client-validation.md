@@ -1,5 +1,10 @@
 # WMTS legacy-client validation runbook
 
+> **A dated runbook, not a living guide.** Written on 2026-08-12 for one validation session
+> ([#364](https://github.com/wmo-raf/georiva/issues/364)). It describes the service as it stood then; statements
+> such as "slices #356–#363 are built" are true of that date. For whether the session has been run and what it found,
+> see the issue. The URL shapes and admin paths below were re-checked against the code on 2026-12-14.
+
 **For:** [#364](https://github.com/wmo-raf/georiva/issues/364) — the human-in-the-loop
 sign-off on the org-wide WMTS service ([#354](https://github.com/wmo-raf/georiva/issues/354)).
 
@@ -49,7 +54,7 @@ KEY=<a personal API key, see below>
 ### Get an API key
 
 Sign in to the admin as a **member of the organisation** whose private collection you want
-to see, then **Settings ▸ API keys** (`/admin/api-keys/`) and create one. The secret starts
+to see, then **Account ▸ API keys** (`/admin/api-keys/`) and create one. The secret starts
 with `grv_` and is shown **once** — copy it immediately.
 
 Membership is what widens the view, not the key itself: a key belonging to someone outside
@@ -184,9 +189,10 @@ placeholders but cannot append parameters to a URL it was handed.
 > Criterion: *"Dimension defaults give a dimension-ignorant client coherent latest-forecast
 > tiles."*
 
-The rule the service implements: `Reftime` lists every run newest-first and defaults to the
-**newest**; `Time` lists **that run's** valid times and defaults to its **first** (the
-analysis). So a client that ignores dimensions entirely gets one coherent latest forecast,
+The rule the service implements: `Reftime` lists every run oldest-first (both axes ascend, so
+the newest run is the *last* value) and its `Default` names the **newest**; `Time` lists
+**that run's** valid times for that variable and defaults to its **first** (the analysis, or
+the first step the variable holds — an accumulation has no analysis step). So a client that ignores dimensions entirely gets one coherent latest forecast,
 never a valid time from one run against another run's reference.
 
 1. **Read the defaults** out of `/tmp/caps.xml` for a forecast layer and confirm they follow

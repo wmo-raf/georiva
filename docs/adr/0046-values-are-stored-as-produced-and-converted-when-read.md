@@ -10,6 +10,9 @@ counterpart. Restates [ADR-0022](0022-two-layer-styling-ramps-and-variable-style
 values in the source unit. Leaves [ADR-0021](0021-on-demand-encoded-textures.md)'s encoding untouched, and
 #725 (a materialized copy is byte-identical to its upstream) true.
 
+Superseded in part by [ADR 0058](0058-timeseries-are-read-directly-by-default-a-collection-may-keep-a-time-chunked-store.md): virtual Zarr is removed, so §18's mention of a virtual-Zarr consumer no longer
+applies.
+
 ## Context
 
 A Variable has a `source_unit` (what the producer sends) and a `unit` (what we show). Today ingestion converts one to

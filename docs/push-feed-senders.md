@@ -42,16 +42,38 @@ needs nothing beyond the standard library (it uses boto3 when that is installed)
 - **Retention.** `--keep N` removes sent files after the pass, oldest first, and keeps the newest N. A file without a
   matching marker is never removed, so a file that failed to send stays until a later pass sends it. Leave `--keep`
   off to keep everything.
-- **Retries.** A send is tried five times over about a quarter of an hour on network errors and server errors. A 403
-  is not retried: the credentials are wrong, the sender was revoked, or `georiva_dest` is not this sender's feed.
+- **Retries.** A send is tried five times over about a quarter of an hour on network errors, server errors, and a 408
+  or 429 answer. A 403 is not retried: the credentials are wrong, the sender was revoked, or `georiva_dest` is not this sender's feed.
 - **Overlapping runs.** A file is locked while it is sent, so two passes, or a pass and a single-file send, never send
   the same file at once. The lock uses `flock`; on Windows, or a filesystem that refuses `flock`, sends go unlocked.
   Keep the folder on a local disk where you can.
 - **Exit status.** `0` when everything was sent or already sent, `1` when a file could not be sent, `2` for a usage or
   configuration error.
+- **Limits.** A file goes in one PUT, so a file larger than 5 GB is not sent. Plain HTTP is refused unless the block
+  GeoRiva issued allows it (`georiva_allow_http`, set only while the endpoint itself is HTTP). `-v` and `-vv` log more
+  of each request.
 
 Run from cron, folder mode recovers from outages without anyone stepping in: whatever a pass could not send, the next
 one sends.
+
+## When GeoRiva refuses a file
+
+A send that succeeds only means the file arrived. GeoRiva can still refuse it, and then the file is moved to
+quarantine (kept 30 days) and shows on the feed's page as a **rejected** Delivery with the reason. The script is not
+told: check the feed's page after setting a sender up, and whenever the feed is reported overdue. The causes a sender
+controls:
+
+- **No valid time in the filename.** For a format with no time inside the file (GeoTIFF), the filename must match the
+  feed's valid-time format, for example `rainfall_20261027.tif` for a daily feed.
+- **A forecast file that states no model run time.** A file sent to a forecast feed must say which run it belongs to
+  ([ADR-0056](adr/0056-a-forecast-push-states-its-run-or-is-refused.md)). GeoRiva looks, in order, at a
+  `GR--YYYYMMDDTHHMM--` prefix on the filename, then at the place the feed's settings name (an attribute, a variable,
+  or a filename pattern such as `*_YYYYMMDDTHHZ.nc`), then, when the feed is set to `auto`, at what the file format
+  itself records. A file that states none is refused, with everything that was tried named in the reason.
+- **Not from a sender of this feed.** Only the feed's own senders, and a person's upload from the feed's Upload tab,
+  may write under the feed's prefix.
+
+Fix the cause and send the file again; a refused file is never picked up later by itself.
 
 ## Scenario 1: the HPC can reach GeoRiva
 

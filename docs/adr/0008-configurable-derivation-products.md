@@ -2,7 +2,7 @@
 
 ## Status
 
-proposed
+accepted — implemented, and amended by ADR-0010 as the note below says.
 
 > **Amended by [ADR-0010](0010-pinned-collection-bindings-for-derived-products.md).**
 > The declared-inputs-by-slug design here (an `InputRef`/`OutputRef` `collection`
@@ -15,7 +15,7 @@ proposed
 ## Context
 
 The generic Derivation Engine (ADR-0005) runs recipes over a *selector*, and
-plugins own recipe families (ADR-0006 Atlas, ADR-0007 CHIRPS). But everything
+plugins own recipe families (the Atlas plugin's recipe ADR, never recorded here; ADR-0007 CHIRPS). But everything
 that configures and operates a derivation is currently **code or ad-hoc CLI**:
 
 - A recipe's config lives in the recipe (CHIRPS bakes `CHIRPS_BASELINE`, the
@@ -118,7 +118,7 @@ button overlays all modes.
   generic recipe can't know which of a feed's collections it binds or sensible
   defaults; the operator would hand-wire every selector.
 - **Two-layer recipe-schema + feed-binding.** Rejected: recipes are already
-  plugin-specific (ADR-0006/0007), so the schema and binding live in the same
+  plugin-specific (the Atlas plugin's recipes, ADR-0007), so the schema and binding live in the same
   plugin — the split is indirection with no cross-plugin reuse to harvest.
 - **Keep inputs imperative in `resolve_inputs` + a separate `describe_inputs()`.**
   Rejected: two methods that drift; one declaration is the source of truth.
@@ -148,6 +148,6 @@ button overlays all modes.
   declarations + `DerivedProduct`s) removes the `target_tier`-vs-products drift
   class entirely.
 
-See ADR-0005 (engine), ADR-0006/0007 (plugin recipe families), and **ADR-0009**
+See ADR-0005 (engine), ADR-0007 (a plugin recipe family; the Atlas plugin's own ADR was never recorded here), and **ADR-0009**
 (the chain computation, enablement/readiness gates, always-provision +
 materialise-on-enable, and the orphan/upgrade lifecycle built on this contract).

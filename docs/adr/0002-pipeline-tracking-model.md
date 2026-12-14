@@ -19,7 +19,7 @@ Still in force, and still how the code works:
 - The wizard's no-duplicate-`source_name`-per-catalog validation.
 
 The join from a `FileIngestion` back to how its file *arrived* is by `file_path` against `FetchedFile` /
-`UploadedFile`, with no FK (ADR 0003).
+`UploadedFile`, with no FK (ADR 0003). `UploadedFile` has since given way to `Delivery` ([ADR 0034](0034-push-feeds-replace-manual-upload.md)).
 
 ## Context
 

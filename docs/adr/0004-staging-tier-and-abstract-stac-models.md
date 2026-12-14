@@ -10,6 +10,12 @@
 > `StagingItem`'s derivation trigger can carry a `collection_id` and dispatch can
 > match pinned binding rows by FK rather than by slug.
 
+## Status
+
+accepted. Superseded in part by ADR-0047 and amended by ADR-0010, as the notes above say. Also since:
+[ADR 0014](0014-private-tier-and-per-user-api-keys.md) adds a `private` visibility tier beside `public` and `internal`, and [ADR 0041](0041-derived-items-follow-their-inputs-out.md) extends this ADR (a
+derived item follows its inputs out).
+
 ## Context
 
 GeoRiva's current data flow couples acquisition to materialization: a `DataFeed` fetch lands a file in the

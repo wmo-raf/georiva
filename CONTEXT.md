@@ -89,27 +89,30 @@ config
 **DerivedProduct**:
 The operator's **persisted config** for one derived product (ADR-0008) — the saved counterpart of a Derived Product
 Definition. A `DataFeed` child (mirrors `DataFeedCollectionLink`) holding `definition_key`, `recipe_type`, a `config`
-JSON validated against the definition's `config_schema`, `is_enabled` (pause without deleting), and a scheduled-trigger
-`interval_minutes`. Written by the wizard's "Derived Products" step via `SourceSetupService.provision_derived_products`
-(upsert on `(data_feed, definition_key)`, so a revisit edits in place). Not a `Collection`: one product may emit several
-output `Collection`s.
+JSON validated against the definition's `config_schema`, `is_enabled` (pause without deleting), a scheduled-trigger
+`interval_minutes`, and optional `title` / `description` overrides (blank falls back to what the definition declares).
+Written by the wizard's "Derived Products" step via `SourceSetupService.provision_derived_products` (upsert on
+`(data_feed, definition_key)`, so a revisit edits in place). Not a `Collection`: one product may emit several output
+`Collection`s.
 _Avoid_: DerivedCollection; treating it as the blueprint (that is the Derived Product Definition)
 
 **Feed-local collection key**:
 The namespace a Derived Product Definition's `InputRef`/`OutputRef` `collection` names live in (ADR-0010): a raw
 `CollectionDefinition.key` of the feed **or** an output key of one of the feed's own products — *not* a global catalog
-slug. `core.product_chain.validate_chain` rejects an input key outside this namespace, and two distinct products may not
-declare the same output key (a promotion serving the raw collection 1:1 may reuse the raw key as its output). Products are
-feed-local: every input a product declares resolves within its own feed. The provisioned `Collection.slug` is
-`slugify(definition.key)` (no catalog prefix), so the key and the slug coincide for a raw collection.
+slug. `core.derived_products.chain.validate_chain` rejects an input key outside this namespace, and two distinct
+products may not declare the same output key (a promotion serving the raw collection 1:1 may reuse the raw key as its
+output). Products are feed-local: every input a product declares resolves within its own feed. The provisioned
+`Collection.slug` is `slugify(definition.key)` (no catalog prefix), so the key and the slug coincide for a raw
+collection.
 _Avoid_: catalog slug (as the reference); cross-feed inputs (deferred)
 
 **Pinned binding** (`DerivedProductInput` / `DerivedProductOutput`):
 The resolved, persisted link from a `DerivedProduct` to the catalog `Collection`s it consumes and produces (ADR-0010) —
-each a row with a `collection` FK, the declared `source_key`/`output_key`, `role`, and (inputs) `tier`. Written by
-`product_service.pin_bindings` inside the enable transaction, once, so every runtime joint (auto-derived tier, dispatch,
-input resolution, readiness) matches by **FK** rather than re-matching a slug on each event — catalog-scoped and
-rename-safe. Deleting a bound `Collection` cascades the row away. Replaces the per-event slug reconstruction of ADR-0008.
+each a row with a `collection` FK, the declared `source_key`/`output_key`, `role`, and (inputs) `tier` and `required`.
+Written by `product_service.pin_bindings` inside the enable transaction, once, so every runtime joint (auto-derived
+tier, dispatch, input resolution, readiness) matches by **FK** rather than re-matching a slug on each event —
+catalog-scoped and rename-safe. Deleting a bound `Collection` cascades the row away. Replaces the per-event slug
+reconstruction of ADR-0008.
 _Avoid_: re-resolving the declared slug at dispatch time; treating the slug as identity
 
 **Product-driven invocation**:
@@ -187,12 +190,13 @@ onto the Published schema (Collection slug + Item key); the engine treats it onl
 _Avoid_: target slice, slice, tile (as the model name)
 
 **DerivationRun**:
-The per-Production-Unit tracking record for one engine execution — the write-side analogue of `FileIngestion`.
-Serves three roles: distributed **lock** (prevents two workers computing the same unit), **state machine**
-(`pending → running → completed / failed`, the only record of a failed/in-progress unit since those produce no
-Published item), and **monitoring** surface. Carries `recipe_type`, `recipe_version`, serialized `unit_key`,
-`input_hash`, timing, error, and FK(s) to produced item(s). Lives in the `processing` (engine) app, **not** the data
-layer — it is engine bookkeeping and is removed with the engine, while `DerivationLink` and Items survive.
+The per-Production-Unit tracking record for one engine execution — the write-side analogue of `FileIngestion`. Serves
+three roles: distributed **lock** (prevents two workers computing the same unit), **state machine** (`pending → running
+→ completed / failed / skipped / not_ready`, the only record of a failed/in-progress unit since those produce no
+Published item; `skipped` is an idempotent no-op, `not_ready` a unit whose inputs are not there yet), and **monitoring**
+surface. Carries `recipe_type`, `recipe_version`, serialized `unit_key`, `input_hash`, timing, error, and an FK to the
+produced item. Lives in the `processing` (engine) app, **not** the data layer — it is engine bookkeeping and is removed
+with the engine, while `DerivationLink` and Items survive.
 _Avoid_: DerivationLog, RecipeRun, ProcessingRun
 
 **Promotion**:
@@ -240,10 +244,10 @@ _Avoid_: step type, accumulation flag, cell method (for the Variable's own decla
 The record of one collection's share of an automated DataFeed execution. Created at the start of the run — before any
 files are fetched — to enable real-time monitoring. One `FetchRun` per `(feed execution, collection)`: `LoaderJobType`
 loops the feed's collections and `Loader.run()` runs each inside its own `FetchRun`. The run's lifecycle (begin, stop,
-finish, retry, events) belongs to the run-tracking spine, not to the loop that runs inside it: the Loader's file loop
-today, a Harvest's later (ADR 0042). It carries a `collection` FK, which scopes its retry; the FK is null on runs that
-predate it or whose collection was since deleted, and the collection is then recovered from `FetchedFile.file_path`'s
-third segment.
+finish, retry, events) belongs to the run-tracking spine, not to the loop that runs inside it: the Loader's file loop,
+or a Harvest's (ADR 0042). It carries a `collection` FK, which scopes its retry; the FK is null on runs that
+predate it or whose collection was since deleted. A per-file re-fetch — the only thing that needs it — then recovers
+the collection from `FetchedFile.file_path`'s third segment; a run's own retry does no such recovery.
 Status: `running → completed / failed / cancelled / interrupted` (`interrupted`: crash recovery found the worker gone
 mid-run). `completed` means the run walked its whole plan, however many files failed; `failed` means it **stopped
 early** — on a `source` failure, on `GEORIVA_FETCH_CIRCUIT_BREAKER_THRESHOLD` consecutive `transient` ones, or on an
@@ -276,18 +280,21 @@ _Avoid_: error type, failure kind, severity
 The chain of `FetchRun`s that carry one run on, each linked to the one it retries by `resumed_from`; a run's depth is
 how many links it is from the first. Any run that ended with failures (`failed`, `completed` with a `failed` row, or
 `interrupted` by crash recovery; never a clean or `cancelled` one) is given `retry_due_at`: 5, 15, 45 and 120 minutes
-after it finished by its depth, with a source's `retry_after` as a floor. One recovery sweep dispatches each due run as a
-system job for that run's collection. The retry is a new run whose plan is the earlier run's `failed` rows, the same
-reference time and not whatever the source now calls latest; with no plan, or a row lacking its `request_payload`, it asks
-the source again. Capped at `GEORIVA_FETCH_RUN_MAX_RETRIES` (4), shared with crash recovery. Independent of the regular
-schedule: neither holds back the other, and `skip_existing` settles any overlap.
-Storage names predate the term: the link is the `resumed_from` field (reverse `resumes`) and a retry job carries
+after it finished by its depth, with a source's `retry_after` as a floor. One recovery sweep dispatches each due run the
+way its feed retries: for a file feed, a system job for that run's collection; for a harvest, its own `run_harvest`
+task. The retry is a new run whose plan is the earlier run's `failed` rows, the same reference time and not whatever the
+source now calls latest; with no plan, or a row lacking its `request_payload`, it asks the source again. Capped at
+`GEORIVA_FETCH_RUN_MAX_RETRIES` (4), shared with crash recovery. A file feed's retry is independent of the regular
+schedule: neither holds back the other, and `skip_existing` settles any overlap. A harvest's retry repeats its whole
+window, so one that a later completed harvest of the feed has superseded is dropped: no retry is due, and it is not
+parked. Storage names predate the term: the link is the `resumed_from` field (reverse `resumes`) and a retry job carries
 `resume_of_run`. They mean retry; renaming them would be a migration for no behaviour.
 _Avoid_: auto-resume, resume
 
 **Parked run**:
-A run that ended with failures at the end of its **Retry lineage**: nothing retries it, and its `retry_due_at` is empty.
-Its feed shows the **Gaps** health chip for 48 hours, or until its failed files are re-fetched by hand.
+A run that ended with failures at the end of its **Retry lineage**: nothing retries it. Marked by `FetchRun.parked`; its
+`retry_due_at` is empty, as a clean run's is, and that of a harvest whose retry was dropped. Its feed shows the **Gaps**
+health chip for 48 hours, or until its failed files are re-fetched by hand.
 _Avoid_: abandoned run, dead run
 
 **Delivery**:
@@ -316,21 +323,22 @@ _Avoid_: IngestionLog
 
 **RunIngestion**:
 The per-run record of one model run arriving into one collection — one row per `(collection, reference_time)`, forecast
-collections only (ADR 0026). Where `FileIngestion` is one *file* arriving, this is one *model run* arriving. Opens on the
-first `FileIngestion` reaching `completed` for that key, from inside `mark_completed` (the sole writer of `completed`,
-and a bulk `update()` that emits no `post_save`). Status: `open → closed`, and **back to `open`** on any later file for
-the same key, bumping `revision`. Closed by whichever signal its arrival route has, recorded in `closed_by`:
-`declared_set` (a pull feed: every key the Loader declared has arrived; a push feed: `files_per_run` accepted
-deliveries for the reference time have ingested — ADR 0034), `upload_session` (every feeding `UploadSession` is closed
-and all its accepted deliveries have ingested), `quiet_period` (the safety net for whatever does not add up, and
-sweeps), `store_held` (a harvest of an **Upstream store**, which writes no `FileIngestion` and so opens the run itself
-on its first **Held step**: every mapped Variable holds every step of the run's expected steps it has — all of them
-for an `instant` one, all but the first for one whose **Time statistic** is a statistic (ADR 0051); a **Fixed field**
-at its first Held step only. Which steps, not how
-many: a step held past the run's expected length gets a row but cannot stand in for a missing one; a closed run is
-not asked about again until an operator's "Run now" re-checks the window, and reopens if a step has gone — ADR 0044
-§6). A store's run has no `last_file_at`, so quiet never closes one with holes. Exposes `version` = `ref_epoch_seconds × 100 + revision`. Emits `run_ingestion_closed` /
-`run_ingestion_reopened` from `ingestion/domain_signals.py`.
+collections only (ADR 0026). Where `FileIngestion` is one *file* arriving, this is one *model run* arriving. Opens on
+the first `FileIngestion` reaching `completed` for that key, from inside `mark_completed` (the sole writer of
+`completed`, and a bulk `update()` that emits no `post_save`). Status: `open → closed`, and **back to `open`** on any
+later file for the same key, bumping `revision`. Closed by whichever signal its arrival route has, recorded in
+`closed_by`: `declared_set` (a pull feed: every key the Loader declared has arrived; a push feed: `files_per_run`
+accepted deliveries from its machine **Senders** for the reference time have ingested; a person's upload never counts —
+ADR 0034), `upload_session` (every feeding `UploadSession` is closed and all its accepted deliveries have ingested),
+`quiet_period` (the safety net for whatever does not add up, and sweeps), `manual` (an operator closed it from the run's
+page), `store_held` (a harvest of an **Upstream store**, which writes no `FileIngestion` and so opens the run itself on
+its first **Held step**: every mapped Variable holds every step of the run's expected steps it has — all of them for an
+`instant` one, all but the first for one whose **Time statistic** is a statistic (ADR 0051); a **Fixed field** at its
+first Held step only. Which steps, not how many: a step held past the run's expected length gets a row but cannot stand
+in for a missing one; a closed run is not asked about again until an operator's "Run now" re-checks the window, and
+reopens if a step has gone — ADR 0044 §6). A store's run has no `last_file_at`, so quiet never closes one with holes.
+Exposes `version` = `ref_epoch_seconds × 100 + revision`. Emits `run_ingestion_closed` / `run_ingestion_reopened` from
+`ingestion/domain_signals.py`.
 _Avoid_: cycle, ModelRun, RunArrival, DataArrival
 
 ### Traceability
@@ -398,8 +406,9 @@ _Avoid_: source, channel, route (for the record)
 **Feed page**:
 A feed's own page in the admin, one shell whatever its kind (ADR 0060). It has a header that says what the feed's
 card on the Feeds listing says, and why its health is what it is. Below that is a strip of tabs, each with its own
-address. Three tabs are common: Activity (Runs, or Deliveries for a push feed), Collections and Settings. Between them
-sit the tabs only one kind has: Ingestions and Products, or Upload and Senders. The page opens on its Activity tab.
+address. Two tabs are common: Activity (Runs, or Deliveries for a push feed) and Settings. Between them
+sit the tabs only one kind has: Ingestions and Products, or Upload and Senders; a Harvest feed, which fetches no files,
+has no Ingestions tab. A feed's Collections are a step of its Settings (ADR 0061). The page opens on its Activity tab.
 _Avoid_: feed dashboard, feed detail (for the whole page)
 
 **DataFeed** (pull feed):
@@ -409,9 +418,17 @@ _Avoid_: data source, loader config, plugin (when referring to the configured in
 
 **PushFeed** (push feed):
 A catalog's "files are sent to us" route (ADR 0034). Describes one file shape — `is_forecast`, `valid_time_format`,
-`files_per_run` (default 1) — and an optional `expected_interval`. Its files arrive as **Deliveries** from its
-**Senders**. **Overdue** once its last accepted delivery is older than `expected_interval`.
+`files_per_run` (default 1), and for a forecast its **Run time source** — and an optional `expected_interval`. Its files
+arrive as **Deliveries** from its **Senders**. **Overdue** once its last accepted delivery is older than
+`expected_interval` — or, with no delivery yet, once that long has passed since the interval was set.
 _Avoid_: drop zone, manual upload, upload config, inbox
+
+**Run time source** (`PushFeed.reference_time_source`):
+Where a forecast push feed's files state their model run time when a file's name carries no `GR--` prefix: `auto`
+(the format plugin's own checks), `attribute:<name>`, `variable:<name>` or `filename:<pattern>`. The first that
+says one wins — the prefix, then the feed's source — and a source the feed names is never followed by `auto`. A
+forecast file that states no run time is **refused**, naming everything that was tried (ADR 0056).
+_Avoid_: reference time format, run time guess
 
 **Sender**:
 Who may deliver to a push feed. A **machine sender** is a MinIO user GeoRiva creates for the feed, allowed only
@@ -454,7 +471,9 @@ _Avoid_: cloud-native (names a format, not what a request costs), cheap, fast
 How an Upstream store's chunking divides its data, which decides the read planes it is **Streamable** for.
 **Map-shaped**: a chunk is one whole field at one step.
 **Series-shaped**: a chunk is a small area over many steps. The shape decides which read planes the collection
-offers; only map-shaped stores are harvested. Read from the store's own metadata; the collection's datacube
+offers; only map-shaped stores are harvested. The survey also names what is neither: **tiled** (each field cut
+into tiles within one step), **not a grid** (cells that are no rows and columns, such as an icosahedral mesh) and
+**unknown** (nothing in the store or its collection says). Read from the store's own metadata; the collection's datacube
 description is a fallback for a store that cannot be opened (ADR 0052).
 _Avoid_: time-optimised / map-optimised (the Upstream's words), store type, layout
 
@@ -468,6 +487,13 @@ _Avoid_: layout, structure, flavour
 The kind of store an Upstream store is: **Icechunk** or **plain Zarr**. A NetCDF, HDF or GRIB file is a file, not a
 store. Only Icechunk is read; a plain Zarr store's metadata is read by the survey to judge it (ADR 0052).
 _Avoid_: container, engine, backend
+
+**Store access**:
+Whether an Upstream store, and every place its data is declared to live, can be read anonymously: **anonymous**,
+**not read** (its place is refused, or it would not open) or **kept elsewhere** (it opened, but declares its data
+in a kind of place we do not read from). The fourth thing the Upstream survey judges, after placement, shape and
+format.
+_Avoid_: permissions, auth (for a store)
 
 **Held step**:
 A step of a run for which an Upstream store actually holds data for a given array. A store allocates its
@@ -483,7 +509,8 @@ _Avoid_: available step, present timestep, filled chunk
 An array of an Upstream store that is held at its run's first step only — a time-invariant field such as orography
 or a land–sea mask — though it sits on the run's whole step axis. A run expects it at that step alone. The store does
 not say which arrays are fixed, so the operator declares it on the Variable mapping row; the Harvest Feed Wizard
-proposes it from the run it samples (ADR 0044 §6).
+proposes it from the run it samples (ADR 0044 §6). Only an instantaneous field can be one: a statistic has no value
+at a run's first step (ADR 0051), so its runs would be expected at no step and never close, and it is refused.
 _Avoid_: static field, constant, invariant (alone)
 
 **Harvest**:
@@ -511,9 +538,15 @@ _Avoid_: STAC wizard, remote wizard, import wizard
 What the Harvest Feed Wizard learns about an Upstream collection before a feed exists: how its items are organised
 (the **shape**), which raster asset keys they carry, and where the files live. Two shapes can be harvested: "one COG
 per time step per asset key", and a map-shaped Upstream store whose codecs we can decode. For a store, it says
-which Store placement, Store format and Store shape it found, read from the store itself, and names the one that
-stops any other (ADR 0052). Re-run from the feed's page by "Re-check upstream".
+which Store placement, Store shape, Store format and Store access it found, read from the store itself, and names
+the one that stops any other (ADR 0052). Re-run from the feed's page by "Re-check upstream".
 _Avoid_: probe, discovery, crawl, validation
+
+**Upstream refusal** (`HarvestFeed.upstream_refusal`):
+Why a Harvest feed's Upstream store can no longer be used, set by a re-check that found it so. While it is set,
+every harvest of the feed stops with that reason and leaves its rows as they are; the Feed page says "Harvests
+stopped: …". A later re-check that finds the store usable, and is saved, clears it.
+_Avoid_: broken feed, disabled feed (the feed stays active)
 
 **Sample item**:
 An upstream item the Upstream survey reads to prefill Variables — title, unit, nodata, and a value range lifted from
@@ -616,7 +649,8 @@ _Avoid_: hydrate (in code), cache, download, mirror (for copying bytes)
 
 **Asset host allowlist**:
 The hosts a Harvest feed's asset hrefs may name: the Upstream catalog's own and the feed's Pinned locations. An
-asset elsewhere, not on `https` after translation, or resolving to a private address is **rejected**: skipped and
+asset elsewhere, not on `https` after translation (plain `http` passes only where the feed's `allow_http` is set), or
+resolving to a private address is **rejected**: skipped and
 counted on the run.
 _Avoid_: trusted hosts, CORS list
 
@@ -630,8 +664,9 @@ _Avoid_: STAC client (generic), harvester client
 
 **Data Menu**:
 The single Wagtail admin sidebar group holding every data surface, in order: "Add Data" (the Add Data Front Door),
-"Catalogs", "Pull feeds", "Push feeds" and "Download access" (the Download access page). None of these exist as
-separate top-level sidebar items. Derived Products are not in the menu: they are reached from a pull feed's dashboard.
+"Catalogs", "Feeds" (the Feeds listing, every kind on one page) and "Download access" (the Download access page). None
+of these exist as separate top-level sidebar items. Derived Products are not in the menu: they are reached from a pull
+feed's Products tab.
 _Avoid_: data submenu, sources menu
 
 **Settings Menu**:
@@ -649,6 +684,12 @@ Wagtail's "Collections" — folders that sort uploaded images and documents — 
 they are never taken for a GeoRiva Collection.
 _Avoid_: collections (for these)
 
+**Publications Menu**:
+The top-level admin group for what goes *out*, after the Data Menu, which is what comes in. Core owns it and knows
+none of its children: each publisher plugin registers its own entry (`core/menus.py`). Absent when no publisher is
+installed.
+_Avoid_: outputs menu, exports menu
+
 **Apps Menu**:
 The top-level admin group for the apps this instance serves beside its catalog — the same word the public portal's
 navbar uses. Core owns it and knows none of its children: each app's plugin registers its own submenu (for the
@@ -658,21 +699,22 @@ _Avoid_: plugins menu, tools menu
 
 **Add Data Front Door**:
 The single entry point for defining new data, at the top of the Data Menu. One screen asking "How does this data
-arrive?" with three cards — "Fetched automatically from a provider" (routes to the DataFeed setup wizard), "Sent to
-GeoRiva" (routes to the New Push Feed Wizard) and "Already published in an online catalog", shown without being
-copied (routes to the Harvest Feed Wizard). Copy uses the data manager's language; "plugin", "config", "STAC" and
-"S3" never appear on it.
+arrive?" with three cards — "Pull feed: fetched automatically from a provider" (routes to the DataFeed setup wizard),
+"Push feed: sent to GeoRiva" (routes to the New Push Feed Wizard) and "Already published in an online catalog", shown
+without being copied (routes to the Harvest Feed Wizard). Copy uses the data manager's language; "plugin", "config",
+"STAC" and "S3" never appear on it.
 _Avoid_: add data wizard, data entry screen
 
 **New Push Feed Wizard**:
-A multi-step Wagtail admin flow that creates a `PushFeed`. Steps: (1) select/create Catalog, (2) the feed's
-settings — name, `is_forecast`, `valid_time_format`, `files_per_run`, `expected_interval`, (3) upload a Sample File
-and select variables, (4) define Collections and per-variable display name, unit, and value range, (5) review and
-save. Provisioning is atomic and creates, alongside the feed: any new Catalog/Collections, a core `Variable` per
-assignment (passthrough transform, primary source = the file's variable name, unit, value range — via
-`get_or_create` so existing hand-tuned Variables are never clobbered), and any `Unit` chosen via the "Create unit"
-dropdown option. Machine senders are added afterwards on the feed's page, never mid-wizard. Parallel to the DataFeed
-setup wizard.
+A multi-step Wagtail admin flow that creates a `PushFeed`. Steps: (1) select/create Catalog, (2) the feed's settings —
+name, `files_per_run`, `expected_interval`, (3) upload a Sample File, select variables and say how its files are timed —
+`valid_time_format`, `is_forecast` and whether past forecasts are kept, (4) define Collections and per-variable display
+name, unit, and value range, (5) review and save. Provisioning is atomic and creates, alongside the feed: any new
+Catalog/Collections, a core `Variable` per assignment (passthrough transform with primary source = the file's variable
+name, or wind speed or direction computed from two of the file's variables; source unit, served unit, water flag, value
+range and declared Time statistic — via `get_or_create` so existing hand-tuned Variables are never clobbered), and any
+`Unit` chosen via the "Create unit" dropdown option. Machine senders are added afterwards on the feed's page, never
+mid-wizard. Parallel to the DataFeed setup wizard.
 _Avoid_: upload wizard, config wizard, Manual Upload Setup Wizard
 
 **Sample File**:
@@ -692,12 +734,14 @@ credentials.
 _Avoid_: upload form, upload interface
 
 **Time Extraction**:
-The process of determining `reference_time` and `valid_time` from an incoming file before it is processed. Attempted
-in order: (1) parse the filename using universal conventions + the push feed's `valid_time_format`, (2) read file
-content (GRIB/NetCDF only). Universal filename conventions: `GR--{reftime}--` prefix extracts `reference_time`; the
-last segment of the filename before the extension is parsed as `valid_time` using the push feed's format. On the
-Upload Page, success pre-fills the time fields and failure shows manual entry fields; a machine delivery whose time
-cannot be extracted is rejected.
+The process of determining `reference_time` and `valid_time` from an incoming file before it is processed. Attempted in
+order: (1) parse the filename using universal conventions + the push feed's `valid_time_format`, (2) read file content
+(GRIB/NetCDF only). Universal filename conventions: `GR--{reftime}--` prefix extracts `reference_time`; the whole
+filename stem (what follows the prefix, without the extension) is parsed as `valid_time` using the push feed's format,
+whose `CONTENT` choice says to read it from the file instead. A forecast's run time that the name does not state is read
+during ingestion from the feed's **Run time source**, and the file refused if none is found (ADR 0056). On the Upload
+Page, success pre-fills the time fields and failure shows manual entry fields; a machine delivery whose time cannot be
+extracted is rejected.
 _Avoid_: time parsing, date detection
 
 ### Looking at and changing catalog objects
@@ -729,46 +773,51 @@ _Avoid_: edit form, settings form, settings page (for one tab), tabbed form
 
 ### Operator-facing monitoring surfaces
 
-**Collection Health Panel**:
-The Wagtail admin home panel showing a per-collection health summary — sparklines, OK/Warning/Failed counts, and
-last-run time. A fleet-level view across all active Collections. Entry point to the Ingestion Feed via a "View all"
-link. Sparkline data (30-day binary per-day status: success / failed / empty) is derived entirely from
-`FileIngestion.collections` M2M — completed runs for success days, failed runs for failure days.
-_Avoid_: ingestion dashboard, activity panel
+**Feed health panel**:
+The Wagtail admin home panel saying how the active organisation's feeds are doing *now* (ADR 0064). Five groups,
+each a count and a square per feed — Needs attention, Healthy, Running, New, Inactive — then the feeds needing
+attention, worst first, each with why. Read from the Feeds listing's own rows; a group links to the listing
+filtered to it. "All feeds" leads to the Feeds listing and "Failure history" to the Failures page. The home page
+itself lists no events.
+_Avoid_: Collection Health Panel, Failures panel, Recent failures (all retired), ingestion dashboard
+
+**Feed health**:
+The one state a feed's card, page header and Feed health panel square show. A pull feed's, in the order they are
+tested: Inactive, Running, Retrying, Failed, Ingestion failing (a file its run brought did not make it in), Gaps (a
+**Parked run** in the last 48 hours), Stuck (a **Stuck run**), Partial, Derivation failing (a product's latest
+attempt failed), Never run, Overdue, OK. A push feed's: Rejections, Ingestion failing, Overdue, No deliveries,
+OK. Every state worse than Running — Retrying included — counts as Needs attention.
+_Avoid_: feed status (that is a run's), collection health
 
 **Ingestion Feed**:
-A dedicated admin page showing a live, chronologically-ordered feed of `FileIngestion` records with inline
-per-job step-by-step progress and summary fields (variables discovered, valid time range, timestep count). Updated
-in real time via SSE. Covers files from any route — a pull feed's fetch, a push feed's delivery, or a sweep. Reached from the
-Collection Health Panel's "View all" link — there is no sidebar menu entry (ADR-0019).
+A dedicated admin page showing a live, chronologically-ordered feed of `FileIngestion` records with inline per-job
+step-by-step progress and summary fields (variables discovered, valid time range, timestep count). Updated in real time
+via SSE. Covers files from any route — a pull feed's fetch, a push feed's delivery, or a sweep. Titled "Ingestion
+Activity" and reached from the Feeds listing's "Ingestion activity" button — there is no sidebar menu entry (ADR-0019).
 _Avoid_: live feed, ingestion log, activity dashboard, Ingestion Activity Feed
 
-**Failures panel**:
-The Wagtail admin home panel, above the Collection Health Panel, listing the active organisation's failed and refused
-Domain events of the last `GEORIVA_FAILURES_PANEL_DAYS` — one line per **Failure group**, newest first, at most ten
-(ADR 0030, ADR 0033). The one deliberate org-wide listing; its "View all failures" link leads to the Failures page.
-_Avoid_: recent failures list, error feed
-
 **Failure group**:
-What a failed or refused Domain event rolls up under on the Failures panel: its event type plus the thing an operator
-would fix — a Data Feed (`feed:<id>`), a Collection (`collection:<catalog>/<collection>`), a Derived Product
+What a failed or refused Domain event is filed under: its event type plus the thing an operator would fix — a Data Feed
+(`feed:<id>`), a push feed (`push-feed:<id>`), a Collection (`collection:<catalog>/<collection>`), a Derived Product
 (`derived_product:<id>`), or, by default, the event type alone. Declared per event type by `failure_group_key()` and
-stored as `EventIndex.failure_group_key` when the event is recorded. A group stays on the panel for the whole window:
-a later success does not clear it. Not to be confused with **Failure scope**, which classifies one failed fetch.
+stored as `EventIndex.failure_group_key` when the event is recorded. It no longer rolls anything up on the home page
+(ADR 0064): it is the key the Failures page's `?type=&group=` narrows by. Not to be confused with **Failure scope**,
+which classifies one failed fetch.
 _Avoid_: incident, failure category, error group
 
 **Failures page**:
-The admin page behind the Failures panel listing the failed and refused events themselves, paginated, optionally
-narrowed to one Failure group. Reached from the panel only — no sidebar entry.
+The admin page listing the active organisation's failed and refused Domain events of the last
+`GEORIVA_FAILURES_PANEL_DAYS`, paginated, optionally narrowed to one Failure group. History, not current state: what
+failed in the window, whether or not it has since recovered (ADR 0064 §4). The one deliberate org-wide listing
+(ADR 0030); reached from the Feed health panel's "Failure history" link only — no sidebar entry.
 _Avoid_: failure log, monitoring page
 
-Acquisition monitoring (`FetchRun` / `FetchedFile`) is per-feed: each Data Feed's dashboard carries summary stat
-cards with linked fetch-run and ingestion listing pages. The former org-wide live "Acquisition Feed" page was
-retired (ADR-0019); "is anything failing to fetch" is answered by the health chips on the Data Feeds list.
-Push feed monitoring is per-feed too: each push feed's page lists its deliveries, accepted and rejected, and the push
-feeds list carries the **Overdue** chip. An overdue spell records one `PushFeedOverdue` event, and each rejection a
-`DeliveryRejected` event, so both reach the Failures panel (ADR 0034). The Upload Page streams its own in-flight
-progress.
+Acquisition monitoring (`FetchRun` / `FetchedFile`) is per-feed: each pull feed's **Feed page** lists its runs and
+ingestions on its Runs and Ingestions tabs. The former org-wide live "Acquisition Feed" page was retired (ADR-0019); "is
+anything failing to fetch" is answered by the **Feed health** chips on the Feeds listing and the Feed health panel. Push
+feed monitoring is per-feed too: each push feed's page lists its deliveries, accepted and rejected, and its card carries
+the **Overdue** chip. An overdue spell records one `PushFeedOverdue` event, and each rejection a `DeliveryRejected`
+event, so both reach the Failures page (ADR 0034). The Upload Page streams its own in-flight progress.
 
 ### Jobs
 
@@ -777,6 +826,11 @@ A task-ferry job providing real-time status of a single `FileIngestion` run. One
 `process_incoming_file` invocation, so retries and re-ingests produce multiple jobs pointing at the same
 `FileIngestion` (FK, not one-to-one).
 _Avoid_: IngestionJob
+
+**LoaderJob**:
+A task-ferry job carrying one execution of a pull feed's Loader, optionally scoped to one collection. A retry's job
+carries `resume_of_run`, the `FetchRun` it retries (see **Retry lineage**).
+_Avoid_: DataFeedJob, FetchJob
 
 ### Tenancy
 
@@ -839,12 +893,18 @@ _Avoid_: system data, common data
 
 **Global tier**:
 The ownerless rows of a model that *is* org-owned — a nullable organisation FK where null means "the instance's,
-readable by every Organisation and writable only by the instance admin". Colour palettes are the case: an
-institution draws on the shipped library and adds its own beside it, and a chooser offers both tiers together.
-Declared by `ORGANISATION_GLOBAL_TIER` alongside the usual `ORGANISATION_LOOKUP`, which is what makes reads widen to
-include the ownerless rows while writes stay narrow. Distinct from **Shared reference data**, which no organisation
-can own at all.
+readable by every Organisation and writable only by the instance admin". Color ramps, Style templates and **Towns** are
+the cases: an institution draws on the shipped library and adds its own beside it, and a chooser offers both tiers
+together. Declared by `ORGANISATION_GLOBAL_TIER` alongside the usual `ORGANISATION_LOOKUP`, which is what makes reads
+widen to include the ownerless rows while writes stay narrow. Distinct from **Shared reference data**, which no
+organisation can own at all.
 _Avoid_: default palette, system palette, public row
+
+**Town**:
+A named place a forecast is told for: a point and a label, nothing more. A gazetteer imported per country into the
+**Global tier** (`import_towns`) and extended by each Organisation with the places it misses. Listed under the
+Settings Menu's "Maps & styling".
+_Avoid_: city, place (as the model name), location
 
 **Org page tree**:
 The portal an Organisation authors, being everything under the root page of its Wagtail Site. Pages are org-owned
@@ -896,7 +956,8 @@ _Avoid_: permission manager chain, scoping middleware, tenancy filter
 
 **Per-org API root**:
 One Organisation's whole public service, served at its own host: `<org-host>/api/stac/`, `/api/edr/`,
-`/api/analysis/`, `/api/datasets/`. Self-contained — conformance, search, queryables and every self/root/child link
+`/api/analysis/`, `/api/datasets/`, `/api/runs/`, `/api/downloads/`, and whatever a plugin contributes under `/api/`
+(ADR 0028). Self-contained — conformance, search, queryables and every self/root/child link
 resolve on the host they were requested from, and no root ever names or reaches another Organisation's rows. Ids
 stay bare (`Catalog.slug`, `Collection.slug`) and may collide across Organisations; the Organisation lives in the
 hostname, never in a path segment or query parameter. One qualification: an **EDR collection id** is
@@ -906,15 +967,15 @@ has no hostname to read and so carries the Organisation in the path instead.
 _Avoid_: org path prefix, namespaced STAC id, tenant-qualified id
 
 **Machine plane**:
-The services that answer without a resolvable Host — Titiler and Martin — plus the one Django endpoint they call
-back on (`/api/tile-config/{org}/…`). They read object storage and the database directly, so nothing resolves an
-Organisation from a hostname there and nothing tries: the Organisation travels in the address instead
-(`/titiler/{org}/{catalog}/{collection}/{variable}/…`, Martin's required `org`/`catalog`/`collection` params,
-`georiva:palette:{org}:…`). This is the *only* place a path names the tenant, and for the one reason that justifies
-it — there is no Host to disagree with. Django decides which Organisation and writes every such URL through
-`core/machine_plane/addresses.py`, from a row it already resolved from the Host; Titiler and Martin concatenate and join.
-Guarded by the **Tile gateway** below, which is what makes the Visibility tier mean anything here.
-See ADR 0013.
+The services that answer without a resolvable Host — Titiler and Martin — plus the two Django endpoints Titiler calls
+back on (`/api/tile-config/{org}/…` and `/api/wmts/{org}/WMTSCapabilities.xml`). They read object storage and the
+database directly, so nothing resolves an Organisation from a hostname there and nothing tries: the Organisation travels
+in the address instead (`/titiler/{org}/{catalog}/{collection}/{variable}/…`, `/titiler/{org}/wmts`, Martin's required
+`org`/`catalog`/`collection` params, `georiva:palette:{org}:…`). This is the *only* place a path names the tenant, and
+for the one reason that justifies it — there is no Host to disagree with. Django decides which Organisation and writes
+every such URL through `core/machine_plane/addresses.py`, from a row it already resolved from the Host; Titiler and
+Martin concatenate and join. Guarded by the **Tile gateway** below, which is what makes the Visibility tier mean
+anything here. See ADR 0013.
 _Avoid_: tile plane, internal API, server-to-server tenancy
 
 **Tile gateway**:

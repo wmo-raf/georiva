@@ -3,6 +3,18 @@
 > **Amended by [ADR 0034](0034-push-feeds-replace-manual-upload.md)** — Manual Upload becomes a push feed;
 > `UploadedFile` gives way to `Delivery`, and `UploadSession` stays as a person's batch of deliveries.
 
+## Status
+
+accepted. Partly supersedes [ADR 0002](0002-pipeline-tracking-model.md) (`DataArrival` is removed). Amended since:
+
+- [ADR 0034](0034-push-feeds-replace-manual-upload.md) — Manual Upload becomes a push feed, as the note above says.
+- [ADR 0019](0019-retire-the-monitoring-menu-and-acquisition-feed.md) — the Acquisition Feed, one of the "two monitoring feeds" below, is removed with its events.
+- **A `FetchRun` is one per (feed execution, collection)**, not one per feed execution: the option rejected below
+  as "One `FetchRun` per collection per execution" is what was built. A run carries a `collection` FK, which scopes
+  its retry (the retry itself is [ADR 0031](0031-fetch-runs-stop-on-source-failures-and-retry-their-own-plan.md)'s), and
+  [ADR 0026](0026-a-model-run-is-a-first-class-ingestion-record.md) records the grain. The decision text below is
+  left as written.
+
 ## Context
 
 `DataArrival` was introduced to anchor pipeline visibility — it represented "data arrived for this catalog" and

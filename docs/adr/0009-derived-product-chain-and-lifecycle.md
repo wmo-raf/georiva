@@ -2,7 +2,7 @@
 
 ## Status
 
-proposed
+accepted — implemented, and extended by ADR-0010 as the note below says.
 
 > **Extended by [ADR-0010](0010-pinned-collection-bindings-for-derived-products.md).**
 > This ADR's orphan/upgrade lifecycle gains a sibling drift state — **unbound** (a

@@ -4,6 +4,9 @@
 
 accepted
 
+Amended by [ADR 0039](0039-plugins-contribute-page-routes-under-a-reserved-prefix.md): a bundle in a plugin's `static/` folder gets a page route, so `web/` is no longer addressless
+(see Consequences).
+
 ## Context
 
 GeoRiva serves gridded data. Making sense of that data takes an application: a forecast viewer, a drought monitor, a
