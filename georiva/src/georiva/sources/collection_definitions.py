@@ -245,6 +245,7 @@ def _parse_variable(v: dict) -> CollectionVariable:
             palette=v.get("palette"),
             palette_stops=_freeze_palette_stops(v.get("palette_stops")),
             style_template=v.get("style_template"),
+            water=v.get("water", False),
             time_statistic=v.get("time_statistic"),
             statistic_window=v.get("statistic_window", ""),
         )

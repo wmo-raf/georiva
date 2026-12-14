@@ -110,7 +110,7 @@ def process_staging_file(self, bucket: str, key: str):
 )
 def sweep_unprocessed(sync: bool = False):
     """
-    Safety net — finds files that the webhook missed and retries failures.
+    Safety net — finds files whose bucket notification was missed and retries failures.
 
     Three phases:
     1. Reset stale locks (workers that crashed mid-processing), and fail files with no retries left
@@ -404,6 +404,12 @@ def setup_periodic_tasks(sender, **kwargs):
             PeriodicSpec(
                 "georiva.ingestion.sweep_unprocessed",
                 "georiva.ingestion.tasks.sweep_unprocessed",
+                5,
+                IntervalSchedule.MINUTES,
+            ),
+            PeriodicSpec(
+                "georiva.ingestion.sweep_staging",
+                "georiva.ingestion.tasks.sweep_staging",
                 5,
                 IntervalSchedule.MINUTES,
             ),

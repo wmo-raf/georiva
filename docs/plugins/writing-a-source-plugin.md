@@ -43,7 +43,7 @@ Two non-obvious rules:
 The Django app name is derived from the package under `src/`, **not** from the
 checkout folder name — so a plugin can be cloned into any directory.
 
-> The cookiecutter boilerplate still ships a
+> A plugin generated from an older boilerplate may carry a
 > `config/settings/settings.py` with a `setup(settings)` function. Nothing in
 > core calls it; you can delete it.
 
@@ -172,12 +172,9 @@ operator's tuning always survives.
 
 **Declaring water.** `CollectionVariable.water` says the values are water
 (precipitation, snowfall or runoff water equivalent, column water), which is
-what lets `kg m-2` and `mm` convert into each other (ADR 0046 §6). The dict
-form does **not** read a `"water"` key — `parse_collection_defs` ignores it.
-To declare it, build that variable's `CollectionVariable(..., water=True)`
-yourself and return `CollectionDefinition` objects from
-`get_collection_definitions()`; otherwise the operator sets the Water flag on
-the Variable after the feed is created.
+what lets `kg m-2` and `mm` convert into each other (ADR 0046 §6). Declare
+it with `"water": True` on the variable (default `False`); the operator can
+also set the Water flag on the Variable after the feed is created.
 
 ### 4. The `BaseDataSource` subclass — `source.py`
 

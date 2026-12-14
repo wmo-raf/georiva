@@ -234,8 +234,8 @@ rather than Celery retry:
 | `cleanup_archives` | `georiva-default` | Age out archived files |
 | `prune_ingestion_logs` | `georiva-default` | Trim ingestion history |
 
-`sweep_staging`, the staging tier's counterpart of `sweep_unprocessed`, is a
-task and a management command but is not on the beat schedule.
+`sweep_staging` is the staging tier's counterpart of `sweep_unprocessed`, on the same five-minute schedule: it
+registers a staged object whose bucket notification was missed.
 
 This also explains why the loader's time window is derived from **ingested items**
 (`Collection.get_latest_item_date()`) rather than from fetched files: a file that
