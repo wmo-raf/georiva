@@ -9,6 +9,10 @@ x-dev-env: &dev-env
   MINIO_PUBLIC_ENDPOINT: ${MINIO_PUBLIC_ENDPOINT:-localhost:9000}
 
 services:
+  # The one service that builds the `georiva` image; the workers, beat and the
+  # consumers run what it built. A `build:` on any of them would write the same
+  # tag without the UID/GID args, and could leave an image that cannot write to
+  # the source mounts (#979).
   georiva:
     build:
       target: dev
@@ -23,8 +27,6 @@ services:
       - "8000:8000"
 
   georiva-celery-default-worker:
-    build:
-      target: dev
     command: celery-default-worker-dev
     environment:
       <<: *dev-env
@@ -34,8 +36,6 @@ services:
       - ./georiva:/georiva/app
 
   georiva-celery-ingestion-worker:
-    build:
-      target: dev
     command: celery-ingestion-worker-dev
     environment:
       <<: *dev-env
@@ -43,8 +43,6 @@ services:
       - ./georiva:/georiva/app
 
   georiva-celery-processing-worker:
-    build:
-      target: dev
     command: celery-processing-worker-dev
     environment:
       <<: *dev-env
@@ -54,8 +52,6 @@ services:
       - ./georiva:/georiva/app
 
   georiva-celery-bookkeeping-worker:
-    build:
-      target: dev
     command: celery-bookkeeping-worker-dev
     environment:
       <<: *dev-env
@@ -65,8 +61,6 @@ services:
       - ./georiva:/georiva/app
 
   georiva-celery-beat:
-    build:
-      target: dev
     environment:
       <<: *dev-env
     volumes:
@@ -85,16 +79,12 @@ services:
       - "9001:9001"   # Web Console
 
   georiva-minio-consumer:
-    build:
-      target: dev
     environment:
       <<: *dev-env
     volumes:
       - ./georiva:/georiva/app
 
   georiva-staging-consumer:
-    build:
-      target: dev
     environment:
       <<: *dev-env
     volumes:
