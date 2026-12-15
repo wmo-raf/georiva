@@ -229,6 +229,17 @@ class ItemDetailBoundaryAvailabilityTests(TestCase):
 
     # -- assertions --------------------------------------------------------
 
+    def test_the_map_has_a_button_to_zoom_to_its_data_with_or_without_areas(self):
+        button = (
+            '<button type="button" class="gr-map-toolbar-btn" id="grZoomToData" title="Zoom to data"'
+            ' aria-label="Zoom to data"><i class="bi bi-fullscreen" aria-hidden="true"></i></button>'
+        )
+        self.assertContains(self._response(), button, count=1, html=True)
+
+        Collection.objects.filter(pk=self.collection.pk).update(boundary_stats_timing="off")
+
+        self.assertContains(self._response(), button, count=1, html=True)
+
     def test_the_levels_are_offered_before_anything_is_computed(self):
         from georiva.analysis.zonal_stats.models import BoundaryZonalStats
 

@@ -27,8 +27,8 @@ from .service import (
     STORE_READ_SECONDS,
     UpstreamNotAnswering,
     compute_asset_stats,
+    extent_with_values,
     has_current_stats,
-    level_has_values,
     tiles_version,
 )
 
@@ -99,9 +99,12 @@ def area_map_answer(asset, level: int, statistic: str, own) -> dict:
     statistics computed first if need be: ``statistic`` in the colours of the
     area style ``own``, or of the default style without one. Raises
     :class:`Unavailable`."""
+    computed = have_stats(asset, [level])
+    bounds = extent_with_values(asset, level)
     return {
-        "computed": have_stats(asset, [level]),
-        "has_values": level_has_values(asset, level),
+        "computed": computed,
+        "has_values": bounds is not None,
+        "bounds": bounds,
         "version": tiles_version(asset, level),
         **area_map(asset, level, statistic, own),
     }

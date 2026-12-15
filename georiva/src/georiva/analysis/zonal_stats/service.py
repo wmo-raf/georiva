@@ -356,19 +356,6 @@ def offered_levels_of(variable: Variable) -> list[int]:
     return offered_levels(variable.collection) if variable.has_area_map else []
 
 
-def level_has_values(asset: Asset, level: int) -> bool:
-    """Whether any boundary of ``level`` has a value for ``asset``: without one its area map is blank."""
-    from .models import BoundaryZonalStats
-
-    return BoundaryZonalStats.objects.filter(
-        time=asset.item.time,
-        item=asset.item,
-        variable=asset.variable,
-        boundary__level=level,
-        mean__isnull=False,
-    ).exists()
-
-
 def extent_with_values(asset: Asset, level: int) -> list[float] | None:
     """``[west, south, east, north]`` of the boundaries of ``level`` that have a
     value for ``asset``, ``None`` when none has."""

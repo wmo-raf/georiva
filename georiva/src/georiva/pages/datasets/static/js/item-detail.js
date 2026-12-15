@@ -39,6 +39,12 @@ class ItemDetailMap {
         this.areaLayer = null;
         this.lastPickInfo = null;
 
+        // The view is the viewer's once they have moved the map, and once the
+        // first areas have been drawn: only "Zoom to data" moves it then (#1011).
+        this.viewerMovedMap = false;
+        this.openedOnData = false;
+        this.openedOnAreas = false;
+
         // Timeseries
         this.tsMarker = null;
         this.tsChart = null;
@@ -79,6 +85,11 @@ class ItemDetailMap {
         this.map.on('mousemove', e => {
             const el = document.getElementById('grMapCoords');
             if (el) el.textContent = `${e.lngLat.lat.toFixed(4)}, ${e.lngLat.lng.toFixed(4)}`;
+        });
+
+        // A gesture or a key carries its event; a move this page makes has none.
+        this.map.on('movestart', e => {
+            if (e.originalEvent) this.viewerMovedMap = true;
         });
 
         this.map.on('zoom', () => this._updateZoomReadout());
@@ -140,12 +151,63 @@ class ItemDetailMap {
 
         this.parameterNames = this.edrData?.parameter_names || {};
 
-        const bbox = this.edrData?.extent?.spatial?.bbox?.[0] || this.config.itemBounds;
-        if (bbox?.length === 4) {
-            this.map.fitBounds([[bbox[0], bbox[1]], [bbox[2], bbox[3]]], {padding: 60, duration: 500});
-        }
+        const extent = this._collectionExtent();
+        if (extent) this._zoomTo(extent);
+        this.openedOnData = true;
 
         await this._applyLayerMode();
+    }
+
+    // ── View ───────────────────────────────────────────────────────────────
+
+    /** The collection's extent, else the item's; null when neither is known. */
+    _collectionExtent() {
+        const bbox = this.edrData?.extent?.spatial?.bbox?.[0] || this.config.itemBounds;
+        return bbox?.length === 4 ? bbox : null;
+    }
+
+    _zoomTo([west, south, east, north]) {
+        this.map.fitBounds([[west, south], [east, north]], {padding: 60, duration: 500});
+    }
+
+    /**
+     * Zoom to what is drawn, not what was asked for: the areas, or else the
+     * raster's opening view, which is the collection's extent.
+     */
+    _zoomToData() {
+        this._zoomTo(this.areaLayer.areaMap?.bounds || this._collectionExtent() || this._rasterBounds());
+    }
+
+    /**
+     * Zoom to the areas the first time any are drawn, where they would be a
+     * small patch of a view the viewer has not chosen.
+     */
+    _openOnAreas() {
+        const bounds = this.areaLayer.areaMap?.bounds;
+        // Before the page has opened on its data, that view would replace this one.
+        if (this.openedOnAreas || !this.openedOnData || !bounds) return;
+        if (this.map.isMoving()) {
+            // Still on its way to the opening view: measured once there.
+            this.map.once('moveend', () => this._openOnAreas());
+            return;
+        }
+        this.openedOnAreas = true;
+        if (!this.viewerMovedMap && this._shareOfView(bounds) < 0.5) this._zoomTo(bounds);
+    }
+
+    /**
+     * How much of the map's width or height `bounds` spans, whichever is more, 0 to 1.
+     * Not its surface: a tall country fitted to a wide map covers little of that.
+     */
+    _shareOfView([west, south, east, north]) {
+        const {clientWidth: width, clientHeight: height} = this.map.getContainer();
+        const topLeft = this.map.project([west, north]);
+        const bottomRight = this.map.project([east, south]);
+        const across = Math.min(bottomRight.x, width) - Math.max(topLeft.x, 0);
+        const down = Math.min(bottomRight.y, height) - Math.max(topLeft.y, 0);
+        // Out of view one way is out of view.
+        if (across <= 0 || down <= 0) return 0;
+        return Math.max(across / width, down / height);
     }
 
     // ── Layer mode orchestration ────────────────────────────────────────────
@@ -317,6 +379,7 @@ class ItemDetailMap {
             version: areaMap.version,
         }));
         this._drawLegend(areaMap.legend.title, areaMap.unit, areaMap.legend, areaMap.legend.note);
+        this._openOnAreas();
     }
 
     // As for the raster, whose legend stays when no areas were drawn.
@@ -524,8 +587,16 @@ class ItemDetailMap {
             settingsBtn.classList.toggle('is-active', open);
         };
 
-        document.getElementById('grZoomIn').addEventListener('click', () => this.map.zoomIn());
-        document.getElementById('grZoomOut').addEventListener('click', () => this.map.zoomOut());
+        [
+            ['grZoomIn', () => this.map.zoomIn()],
+            ['grZoomOut', () => this.map.zoomOut()],
+            ['grZoomToData', () => this._zoomToData()],
+        ].forEach(([id, move]) => {
+            document.getElementById(id).addEventListener('click', () => {
+                this.viewerMovedMap = true;
+                move();
+            });
+        });
 
         settingsBtn.addEventListener('click', e => {
             e.stopPropagation();

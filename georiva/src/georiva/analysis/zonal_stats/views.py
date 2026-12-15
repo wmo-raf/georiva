@@ -23,6 +23,15 @@ class AreaStatisticsRequestSerializer(serializers.Serializer):
 class AreaStatisticsResponseSerializer(serializers.Serializer):
     computed = serializers.BooleanField(help_text="Whether this request computed them, rather than finding them there.")
     has_values = serializers.BooleanField(help_text="False when no area of the level has a value: its map is blank.")
+    bounds = serializers.ListField(
+        child=serializers.FloatField(),
+        min_length=4,
+        max_length=4,
+        allow_null=True,
+        help_text=(
+            "`[west, south, east, north]`, in degrees, of the level's areas that have a value; `null` when none has."
+        ),
+    )
     version = serializers.CharField(
         help_text="Add it to the tile address as `v`, so an outdated cached tile is not shown."
     )

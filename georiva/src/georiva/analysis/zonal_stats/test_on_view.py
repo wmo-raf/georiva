@@ -10,13 +10,15 @@ from django.contrib.gis.geos import MultiPolygon, Polygon
 from django.core.cache import cache
 from django.db import connection
 from django.test import Client, SimpleTestCase, TestCase, TransactionTestCase, override_settings
-from django.urls import reverse
+from django.urls import path, reverse
 from django.utils import timezone
 from django.utils.crypto import get_random_string
+from drf_spectacular.generators import SchemaGenerator
 from rasterio.transform import from_bounds
 
 from georiva.analysis.zonal_stats import on_view, service
 from georiva.analysis.zonal_stats.models import BoundaryZonalStats
+from georiva.analysis.zonal_stats.views import AreaStatisticsView
 from georiva.core.models import Asset, Collection, Item, Unit, Variable
 from georiva.core.testing import sign_in_member
 from georiva.organisations.models import Organisation
@@ -125,6 +127,28 @@ class AreaStatisticsRequestTests(TestCase):
         self.value = np.nan
 
         self.assertFalse(self.ask().json()["has_values"])
+
+    def test_it_says_where_the_areas_with_a_value_are(self):
+        """For the map to zoom to (#1011): a level's own, and only those with a value."""
+        AdminBoundary.objects.create(  # off the raster, so without a value
+            name_0="Farland", gid_0="FAR", level=1, geom=MultiPolygon(Polygon.from_bbox((100, 40, 110, 50)))
+        )
+
+        self.assertEqual(self.ask().json()["bounds"], [-10, -10, 10, 10])
+
+    def test_with_no_value_anywhere_the_areas_are_nowhere(self):
+        self.value = np.nan
+
+        self.assertIsNone(self.ask().json()["bounds"])
+
+    def test_the_schema_has_the_bounds_four_numbers_or_null(self):
+        route = path("area-statistics/", AreaStatisticsView.as_view())
+        schema = SchemaGenerator(patterns=[route]).get_schema(public=True)
+
+        bounds = schema["components"]["schemas"]["AreaStatisticsResponse"]["properties"]["bounds"]
+        self.assertEqual((bounds["minItems"], bounds["maxItems"]), (4, 4))
+        self.assertEqual(bounds["items"]["type"], "number")
+        self.assertTrue(bounds["nullable"])
 
     # -- limits --------------------------------------------------------------
 
