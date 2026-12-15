@@ -9,7 +9,7 @@ name = "georiva-titiler-app"
 version = "0.0.0"
 requires-python = ">=3.12"
 dependencies = [
-    "fastapi==0.165.2",
+    "fastapi==0.168.0",
     "uvicorn[standard]==0.56.0",
     "gunicorn==26.2.0",
     "titiler.core==2.5.0",
@@ -17,17 +17,17 @@ dependencies = [
     # them directly — the tile grid it reads an identify pixel off, and the
     # out-of-footprint error it answers that click with (#363).
     "morecantile==7.1.0",
-    "rio-tiler==9.6.0",
+    "rio-tiler==9.6.1",
     "redis==8.2.0",
     "httpx==0.29.0",
     # The store reader (ADR 0044 §9): opening an Upstream store, reading its
     # arrays, decoding its time coordinates, and the codec a virtual store's
     # GRIB chunks name. Pinned as core pins them; tests on each side keep the
     # two readers in agreement.
-    "icechunk==2.4.1",
+    "icechunk==2.4.2",
     "zarr==3.4.2",
     "xarray==2026.12.0",
-    "gribberish[zarr]==1.11.1",
+    "gribberish[zarr]==1.12.2",
 ]
 
 [dependency-groups]
