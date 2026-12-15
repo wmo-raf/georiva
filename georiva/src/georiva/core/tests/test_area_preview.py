@@ -233,13 +233,14 @@ class FitTests(AreaPreviewCase):
 
     def test_it_fits_the_item_on_screen_and_the_latest_without_one(self):
         earlier, latest = self.add_item(2), self.add_item(3)
+        self.offer(time_resolution="dekadal")
 
         for posted, fitted in (({"item": earlier.pk}, earlier), ({}, latest)):
             with self.subTest(**posted):
                 BoundaryZonalStats.objects.all().delete()
                 response = self.fit(**posted)
                 self.assertEqual(response.status_code, 200, response.content)
-                self.assertIn(f"March {fitted.time.day}, 2026", response.json()["item_label"])
+                self.assertEqual(response.json()["item_label"], f"0{fitted.time.day} Mar 2026")
                 self.assertEqual(set(BoundaryZonalStats.objects.values_list("item", flat=True)), {fitted.pk})
 
     def test_the_range_is_rounded_outwards_to_a_few_digits(self):
@@ -346,7 +347,7 @@ class PageTests(AreaPreviewCase):
 
         self.assertEqual(steps["data-item"], str(latest.pk))
         self.assertEqual(steps["data-url"], self.url("variable_preview_step"))
-        self.assertIn("March 3, 2026", self.text(steps))
+        self.assertIn("03 Mar 2026 06:00 UTC", self.text(steps))
         self.assertFalse(steps.find(id="vs-step-prev").has_attr("disabled"))
         self.assertTrue(steps.find(id="vs-step-next").has_attr("disabled"))
 

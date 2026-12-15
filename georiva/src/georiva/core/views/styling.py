@@ -26,8 +26,6 @@ from django.core.exceptions import ValidationError
 from django.http import JsonResponse
 from django.shortcuts import redirect, render
 from django.urls import reverse
-from django.utils import timezone
-from django.utils.formats import localize
 from django.utils.translation import gettext_lazy as _
 from wagtail.admin import messages
 from wagtail.admin.utils import get_valid_next_url_from_request
@@ -377,15 +375,16 @@ def _preview_frame(item, variable):
     """One item as the map draws it — what the first paint and every step share.
 
     ``time`` and ``referenceTime`` are pre-formatted the way the template shows
-    them, so the page never reformats a timestamp in another locale or zone.
+    them, so the page never reformats a timestamp in another locale or zone. They
+    are the public pages' dates, for the Collection's time resolution and in UTC.
     """
     return {
         "itemPk": item.pk,
         "textureUrl": titiler_encoded_preview_url(item, variable),
         "bounds": list(item.bounds) if item.bounds else None,
         "itemUrl": reverse("item_preview", args=[item.pk]),
-        "time": localize(timezone.localtime(item.time)),
-        "referenceTime": (localize(timezone.localtime(item.reference_time)) if item.reference_time else None),
+        "time": item.display_time_utc(variable.collection.time_resolution),
+        "referenceTime": item.display_reference_time_utc,
         "hasPrev": Item.objects.neighbour_for_variable(variable, item, "prev") is not None,
         "hasNext": Item.objects.neighbour_for_variable(variable, item, "next") is not None,
     }

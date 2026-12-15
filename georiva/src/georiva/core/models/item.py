@@ -307,27 +307,34 @@ class Item(AbstractSpatialItem, HarvestProvenance, TimeStampedModel, Clusterable
             return iso_utc_z(self.reference_time)
         return None
 
+    # The resolutions whose valid time is a date; any other, or none, has a time of day.
+    _DATE_FORMATS = {
+        "daily": "%d %b %Y",
+        "pentadal": "%d %b %Y",
+        "dekadal": "%d %b %Y",
+        "monthly": "%b %Y",
+        "sub_seasonal": "%d %b %Y",
+        "seasonal": "%b %Y",
+        "annual": "%Y",
+        "climatology": "%b %Y",
+    }
+    _TIME_FORMAT = "%d %b %Y %H:%M"
+
     def display_time(self, time_resolution: str = "") -> str:
         """
         Format valid_time according to the collection's time resolution.
         """
-        formats = {
-            "sub_hourly": "%d %b %Y %H:%M",
-            "hourly": "%d %b %Y %H:%M",
-            "3hourly": "%d %b %Y %H:%M",
-            "6hourly": "%d %b %Y %H:%M",
-            "12hourly": "%d %b %Y %H:%M",
-            "daily": "%d %b %Y",
-            "pentadal": "%d %b %Y",
-            "dekadal": "%d %b %Y",
-            "monthly": "%b %Y",
-            "sub_seasonal": "%d %b %Y",
-            "seasonal": "%b %Y",
-            "annual": "%Y",
-            "climatology": "%b %Y",
-        }
-        fmt = formats.get(time_resolution, "%d %b %Y %H:%M")
-        return self.time.strftime(fmt)
+        return self.time.strftime(self._DATE_FORMATS.get(time_resolution, self._TIME_FORMAT))
+
+    def display_time_utc(self, time_resolution: str = "") -> str:
+        """:meth:`display_time`, saying its time of day, where it has one, is UTC's."""
+        label = self.display_time(time_resolution)
+        return label if time_resolution in self._DATE_FORMATS else f"{label} UTC"
+
+    @property
+    def display_reference_time_utc(self) -> str | None:
+        """The model run, or ``None``. With its hour whatever the resolution: a model runs several times a day."""
+        return self.reference_time and f"{self.reference_time.strftime(self._TIME_FORMAT)} UTC"
 
 
 class Asset(AbstractAsset, HarvestProvenance, TimeStampedModel, Orderable):

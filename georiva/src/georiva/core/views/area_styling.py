@@ -26,8 +26,6 @@ from django.http import JsonResponse
 from django.shortcuts import redirect
 from django.template.loader import render_to_string
 from django.urls import reverse
-from django.utils import timezone
-from django.utils.formats import localize
 from django.utils.translation import gettext_lazy as _
 from django.views.decorators.http import require_POST
 from wagtail.admin import messages
@@ -686,5 +684,5 @@ def variable_area_fit(request, collection_pk, variable_pk):
             _("Every area has the same value in this item, %(value)s. Type a range around it.") % {"value": low}
         )
     low, high = rounded_range(low, high)
-    label = localize(timezone.localtime(asset.item.time))
+    label = asset.item.display_time_utc(variable.collection.time_resolution)
     return JsonResponse({"min": low, "max": high, "item_label": label})
