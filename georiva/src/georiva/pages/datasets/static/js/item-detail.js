@@ -30,10 +30,9 @@ class ItemDetailMap {
         // The levels offered for the current variable — the server rendered the
         // control to match, so this agrees with the initial markup.
         this.activeLevel = this._availableLevels()[0] ?? null;
-        this.currentPalette = null;
-        // The variable `currentPalette` belongs to, and the layer last asked
+        // The variable whose raster was last loaded, and the layer last asked
         // for: an answer to an earlier request is dropped.
-        this.paletteVarSlug = null;
+        this.rasterVarSlug = null;
         this.layerRequest = 0;
 
         // EDR / parameters
@@ -42,7 +41,9 @@ class ItemDetailMap {
 
         // Boundary hover
         this.hoveredBoundaryId = null;
-        this.boundaryTooltipEl = null;
+        this.boundaryTooltipEl = document.getElementById('grBoundaryTooltip');
+        // The statistic, unit, stops and legend of the areas drawn, as the server answered them.
+        this.areaMap = null;
         this.lastPickInfo = null;
 
         // Timeseries
@@ -176,8 +177,8 @@ class ItemDetailMap {
      * stays and the viewer is told why.
      */
     async _showAreaMap(request) {
-        // Another variable's raster, palette or areas say nothing about this one.
-        if (this.paletteVarSlug !== this.currentVarSlug) {
+        // Another variable's raster or areas say nothing about this one.
+        if (this.rasterVarSlug !== this.currentVarSlug) {
             this._removeBoundaryLayer();
             await this._loadRasterLayer();
             if (request !== this.layerRequest) return;
@@ -187,9 +188,9 @@ class ItemDetailMap {
         const answer = await this._requestAreaStatistics(this.currentVarSlug, this.activeLevel);
         if (request !== this.layerRequest) return;
 
-        if (answer.version) {
+        if (answer.areaMap) {
             this._clearRasterLayer();
-            this._loadBoundaryLayer(answer.version);
+            this._loadBoundaryLayer(answer.areaMap);
             return;
         }
         this._setLayerMode('raster');
@@ -200,8 +201,9 @@ class ItemDetailMap {
 
     /**
      * Have the statistics of a variable's asset at a level computed, if they
-     * are not there yet. Answers with the tiles' `version`, or with the
-     * `message` to show and whether it is worth a `retry`.
+     * are not there yet. Answers with the `areaMap` to draw — the tiles'
+     * version, the statistic, its stops and its legend — or with the `message`
+     * to show and whether it is worth a `retry`.
      */
     async _requestAreaStatistics(variableSlug, level) {
         const notice = document.getElementById('grMapAreaNotice');
@@ -220,7 +222,7 @@ class ItemDetailMap {
             }
             const data = await res.json();
             if (!data.has_values) return {message: notice.dataset.noValues, retry: false};
-            return {version: data.version};
+            return {areaMap: data};
         } catch (err) {
             console.error('Area statistics failed:', err);
             return {message: detail || notice.dataset.failed, retry: true};
@@ -258,19 +260,15 @@ class ItemDetailMap {
 
         const param = this.parameterNames[this.currentVarSlug];
         const xg = param?.['x-georiva'] || {};
-        const palette = xg.palette || [[0, [0, 0, 0]], [1, [255, 255, 255]]];
-        const paletteMin = xg.palette_min ?? xg.value_min ?? 0;
-        const paletteMax = xg.palette_max ?? xg.value_max ?? 1;
         // The map is coloured code by code from the style's colour table, the
-        // one Titiler colours tiles with (#785); `palette` stays the stops, for
-        // the choropleth; the legend draws `legend` (#790). A code decodes back into a value over
-        // the variable's own range (ADR 0022 §4), never the stops' span.
+        // one Titiler colours tiles with (#785); the legend draws `legend`
+        // (#790). A code decodes back into a value over the variable's own
+        // range (ADR 0022 §4), never the stops' span.
         const imageUnscale = xg.image_unscale;
         const layerPalette = GeoRivaColourTable.layerPalette(xg.colour_table);
         const units = param?.unit?.symbol || '';
 
-        this.currentPalette = {palette, paletteMin, paletteMax};
-        this.paletteVarSlug = this.currentVarSlug;
+        this.rasterVarSlug = this.currentVarSlug;
         this.currentImageUnscale = imageUnscale;
         // The curve a code decodes through (#787).
         this.currentEncoding = xg.encoding;
@@ -282,6 +280,7 @@ class ItemDetailMap {
         // server-side — never rebuilt from the URL grammar here.
         const url = this.config.textureUrls?.[this.currentVarSlug];
         if (!url) {
+            this._hideLegend();
             this._showNoVisual(true);
             return;
         }
@@ -315,6 +314,7 @@ class ItemDetailMap {
             if (request !== this.layerRequest) return;
             console.error('WeatherLayers load failed:', url, err);
             this._clearRasterLayer();
+            this._hideLegend();
             this._showNoVisual(true);
         }
     }
@@ -342,29 +342,35 @@ class ItemDetailMap {
         return `${this.config.martinBoundaryStatsUrl}&${params.toString()}`;
     }
 
-    _buildChoroplethColorExpression(palette, paletteMin, paletteMax) {
-        if (!palette?.length) {
-            return ['interpolate', ['linear'], ['get', 'mean'], paletteMin, '#000000', paletteMax, '#ffffff'];
+    // The area map's colours as a MapLibre expression over the statistic shown.
+    // The stops are the server's (#991); two may share a value, a class's edge,
+    // where MapLibre wants them strictly ascending: the second then starts just
+    // above it, so the value itself keeps the first one's colour.
+    _buildAreaColorExpression(statistic, stops) {
+        const expression = ['interpolate', ['linear'], ['get', statistic]];
+        let previous = -Infinity;
+        for (const [value, [r, g, b, a]] of stops) {
+            const at = value > previous
+                ? value
+                : previous + Math.max(Math.abs(previous) * Number.EPSILON, Number.MIN_VALUE);
+            expression.push(at, `rgba(${r},${g},${b},${a / 255})`);
+            previous = at;
         }
-        const stops = [];
-        for (const [val, color] of palette) {
-            const rgba = color.length === 4
-                ? `rgba(${color[0]},${color[1]},${color[2]},${color[3] / 255})`
-                : `rgb(${color[0]},${color[1]},${color[2]})`;
-            stops.push(val, rgba);
-        }
-        return ['interpolate', ['linear'], ['coalesce', ['get', 'mean'], paletteMin], ...stops];
+        return expression;
     }
 
-    _loadBoundaryLayer(version) {
+    _loadBoundaryLayer(areaMap) {
         if (!this.activeLevel) return;
 
         this._removeBoundaryLayer();
+        this._showNoVisual(false);
+        this.areaMap = areaMap;
 
         const {BOUNDARY_SOURCE, BOUNDARY_FILL, BOUNDARY_LINE, BOUNDARY_HOVER} = ItemDetailMap;
-        const tileUrl = this._buildMartinTileUrl(this.activeLevel, version);
-        const {palette, paletteMin, paletteMax} = this.currentPalette || {palette: null, paletteMin: 0, paletteMax: 1};
-        const colorExpr = this._buildChoroplethColorExpression(palette, paletteMin, paletteMax);
+        const tileUrl = this._buildMartinTileUrl(this.activeLevel, areaMap.version);
+        // A tile carries no property for a value an area does not have, so an
+        // area without one is in no layer: not drawn, outlined or hovered.
+        const filter = ['has', areaMap.statistic];
 
         this.map.addSource(BOUNDARY_SOURCE, {
             type: 'vector',
@@ -381,8 +387,9 @@ class ItemDetailMap {
             type: 'fill',
             source: BOUNDARY_SOURCE,
             'source-layer': 'boundary_stats',
+            filter,
             paint: {
-                'fill-color': colorExpr,
+                'fill-color': this._buildAreaColorExpression(areaMap.statistic, areaMap.stops),
                 'fill-opacity': ['case', ['boolean', ['feature-state', 'hovered'], false], 0.85, 0.65],
             },
         }, beforeId);
@@ -392,6 +399,7 @@ class ItemDetailMap {
             type: 'line',
             source: BOUNDARY_SOURCE,
             'source-layer': 'boundary_stats',
+            filter,
             paint: {'line-color': 'rgba(255,255,255,0.4)', 'line-width': 0.75},
         }, beforeId);
 
@@ -400,6 +408,7 @@ class ItemDetailMap {
             type: 'line',
             source: BOUNDARY_SOURCE,
             'source-layer': 'boundary_stats',
+            filter,
             paint: {
                 'line-color': 'rgba(255,255,255,0.9)',
                 'line-width': ['case', ['boolean', ['feature-state', 'hovered'], false], 2, 0],
@@ -407,6 +416,7 @@ class ItemDetailMap {
         }, beforeId);
 
         this._setupBoundaryTooltip();
+        this._drawLegend(areaMap.legend.title, areaMap.unit, areaMap.legend, areaMap.legend.note);
     }
 
     _removeBoundaryLayer() {
@@ -421,12 +431,6 @@ class ItemDetailMap {
     // ── Boundary hover tooltip ─────────────────────────────────────────────
 
     _setupBoundaryTooltip() {
-        if (!this.boundaryTooltipEl) {
-            this.boundaryTooltipEl = document.createElement('div');
-            this.boundaryTooltipEl.className = 'gr-boundary-tooltip';
-            this.boundaryTooltipEl.style.display = 'none';
-            document.getElementById('grMapCanvas').appendChild(this.boundaryTooltipEl);
-        }
         this.map.on('mousemove', ItemDetailMap.BOUNDARY_FILL, this._onBoundaryHover);
         this.map.on('mouseleave', ItemDetailMap.BOUNDARY_FILL, this._onBoundaryLeave);
     }
@@ -434,7 +438,7 @@ class ItemDetailMap {
     _removeBoundaryTooltip() {
         this.map.off('mousemove', ItemDetailMap.BOUNDARY_FILL, this._onBoundaryHover);
         this.map.off('mouseleave', ItemDetailMap.BOUNDARY_FILL, this._onBoundaryLeave);
-        if (this.boundaryTooltipEl) this.boundaryTooltipEl.style.display = 'none';
+        if (this.boundaryTooltipEl) this.boundaryTooltipEl.hidden = true;
         if (this.hoveredBoundaryId !== null && this.map.getSource(ItemDetailMap.BOUNDARY_SOURCE)) {
             this.map.setFeatureState(
                 {source: ItemDetailMap.BOUNDARY_SOURCE, sourceLayer: 'boundary_stats', id: this.hoveredBoundaryId},
@@ -468,23 +472,26 @@ class ItemDetailMap {
             );
         }
 
-        const name = props.name_3 || props.name_2 || props.name_1 || props.name_0 || 'Unknown';
-        const param = this.parameterNames[this.currentVarSlug];
-        const units = param?.unit?.symbol || '';
-        const mean = props.mean != null ? Number(props.mean).toFixed(2) : '—';
-
-        if (this.boundaryTooltipEl) {
-            this.boundaryTooltipEl.innerHTML = `
-                <div class="gr-boundary-tooltip-name">${name}</div>
-                <div class="gr-boundary-tooltip-stat">
-                    <span class="gr-boundary-tooltip-label">Mean</span>
-                    <span class="gr-boundary-tooltip-value">${mean} ${units}</span>
-                </div>
-            `;
-            this.boundaryTooltipEl.style.display = 'block';
+        if (this.boundaryTooltipEl && this.areaMap) {
+            this._fillBoundaryTooltip(props);
+            this.boundaryTooltipEl.hidden = false;
             this.boundaryTooltipEl.style.left = `${e.point.x + 12}px`;
             this.boundaryTooltipEl.style.top = `${e.point.y - 10}px`;
         }
+    }
+
+    /** The area's name, the statistic the map shows, then mean, min and max, all in the served unit. */
+    _fillBoundaryTooltip(props) {
+        const {statistic, statistic_label: label, unit} = this.areaMap;
+        const set = (part, text) => {
+            this.boundaryTooltipEl.querySelector(`[data-part="${part}"]`).textContent = text;
+        };
+        const value = key => (props[key] != null ? `${Number(props[key]).toFixed(2)} ${unit}`.trim() : '—');
+
+        set('name', props.name_3 || props.name_2 || props.name_1 || props.name_0 || '—');
+        set('label', label);
+        set('shown', value(statistic));
+        ['mean', 'min', 'max'].forEach(key => set(key, value(key)));
     }
 
     _handleBoundaryLeave() {
@@ -499,7 +506,7 @@ class ItemDetailMap {
             }
         }
         this.hoveredBoundaryId = null;
-        if (this.boundaryTooltipEl) this.boundaryTooltipEl.style.display = 'none';
+        if (this.boundaryTooltipEl) this.boundaryTooltipEl.hidden = true;
     }
 
     // ── WeatherLayers raster tooltip ───────────────────────────────────────
@@ -540,10 +547,22 @@ class ItemDetailMap {
     // Laid out on the server like the map (#790): a continuous style along the
     // encoding curve, a stepped one as equal blocks, arrows on clamped ends.
     _updateLegend(param, xg) {
+        this._drawLegend(param?.label || this.currentVarSlug, param?.unit?.symbol || '', xg.legend);
+    }
+
+    // The one legend on the map: the raster's or the areas', whichever is drawn.
+    _drawLegend(title, units, legend, note = '') {
         document.getElementById('grLegend').style.display = 'block';
-        document.getElementById('grLegendTitle').textContent = param?.label || this.currentVarSlug;
-        document.getElementById('grLegendUnits').textContent = param?.unit?.symbol || '';
-        GeoRivaLegend.render(document.getElementById('grLegendScale'), xg.legend);
+        document.getElementById('grLegendTitle').textContent = title;
+        document.getElementById('grLegendUnits').textContent = units;
+        const noteEl = document.getElementById('grLegendNote');
+        noteEl.textContent = note;
+        noteEl.hidden = !note;
+        GeoRivaLegend.render(document.getElementById('grLegendScale'), legend);
+    }
+
+    _hideLegend() {
+        document.getElementById('grLegend').style.display = 'none';
     }
 
     _setupLegendToggle() {
