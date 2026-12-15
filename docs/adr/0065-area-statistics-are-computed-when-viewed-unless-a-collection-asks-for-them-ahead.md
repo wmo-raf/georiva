@@ -74,7 +74,9 @@ the same arrangement for timeseries. (C) remains as the `compute_boundary_stats`
    When the cap is reached or the computation fails, the raster stays on the map and the viewer can retry.
 
 6. **Whoever may see the Collection may trigger it**, anonymous visitors to a public one included. The request names
-   an asset and a level, never a geometry, so the work available is finite and each piece is done once.
+   an asset and a level, never a geometry, so the work available is finite and each piece is done once. So may whoever
+   styles the Variable, for its latest Item, whatever the Collection's visibility: the Styling surface previews and fits
+   the area style on real areas, under the same limits and keeping the same rows (#993).
 
 7. **Rows older than their asset do not count.** An asset rewritten since its rows were computed is computed again when
    next viewed, as a harvest's recovery already judges them (#717).

@@ -1130,8 +1130,9 @@ The style a Variable's area map has of its own, at most one, used in place of th
 follow a Variable style's rules (**style origin**, **stops snapshot**, under/over) but over a range of its own, so it
 never touches the Variable's range or encoding curve, and it colours the mean, minimum and maximum. Beside them, and
 kept apart, the ramp and direction chosen for a sum, which is stretched to each map. Not a Variable style, and never
-published: tiles, WMTS, STAC and tile-config do not know of it. Set in the Styling surface's Area map section. See
-ADR 0022 (#992).
+published: tiles, WMTS, STAC and tile-config do not know of it. Set in the Styling surface's Area map section, where
+its range can be fitted to the latest Item's areas and unsaved changes are previewed on them (#993). See ADR 0022
+(#992).
 _Avoid_: choropleth style, boundary style, area palette
 
 **Style origin** (`VariableStyle.origin`, `AreaStyle.origin`):
