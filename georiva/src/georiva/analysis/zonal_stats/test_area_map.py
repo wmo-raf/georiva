@@ -12,7 +12,16 @@ from rasterio.transform import from_bounds
 
 from georiva.analysis.zonal_stats import service
 from georiva.core import style_application
-from georiva.core.models import Asset, Collection, ColorRamp, ColorRampStop, Unit, Variable, VariableStyle
+from georiva.core.models import (
+    AreaStyle,
+    Asset,
+    Collection,
+    ColorRamp,
+    ColorRampStop,
+    Unit,
+    Variable,
+    VariableStyle,
+)
 from georiva.organisations.testing import dial_org, make_org_tree, make_organisation
 
 BLACK, WHITE = [0, 0, 0, 255], [255, 255, 255, 255]
@@ -77,12 +86,21 @@ class AreaMapTests(TestCase):
             **fields,
         )
 
-    def ramp_style(self, *hexes, positions=None, **fields):
-        ramp = ColorRamp.objects.create(name="Test ramp")
+    def area_style(self, *stops, **fields):
+        return AreaStyle.objects.create(
+            variable=self.variable, stops=[{"value": value, "color": color} for value, color in stops], **fields
+        )
+
+    def ramp(self, *hexes, positions=None, name="Test ramp"):
+        ramp = ColorRamp.objects.create(name=name)
         for order, color in enumerate(hexes):
             ColorRampStop.objects.create(
                 ramp=ramp, hex_value=color, sort_order=order, position=positions[order] if positions else None
             )
+        return ramp
+
+    def ramp_style(self, *hexes, positions=None, **fields):
+        ramp = self.ramp(*hexes, positions=positions)
         style = style_application.start_from_ramp(ramp, self.variable, mode="continuous", steps=None)
         VariableStyle.objects.filter(pk=style.pk).update(**fields)
 
@@ -255,3 +273,68 @@ class AreaMapTests(TestCase):
         self.assertFalse(answer["has_values"])
         self.assertEqual(answer["stops"], [])
         self.assertIsNone(answer["legend"])
+
+    # -- a style of the area map's own (#992) ----------------------------------
+
+    def test_an_area_style_colours_mean_min_and_max_in_place_of_the_default_style(self):
+        self.style((0, "#000000"), (50, "#ffffff"))
+        self.area_style((10, "#0000ff"), (20, "#00ff00"), (210, "#ff0000"))
+        # Its own range, reaching past the Variable's 0–50, and laid evenly whatever the curve.
+        self.change(scale_type="sqrt")
+        for statistic in ("mean", "min", "max"):
+            with self.subTest(statistic):
+                self.change(area_statistic=statistic)
+                answer = self.ask()
+
+                self.assertEqual(answer["stops"], [[10, BLUE], [20, GREEN], [210, RED]])
+                self.assertEqual(answer["legend"]["gradient"], [[0.0, BLUE], [0.05, GREEN], [1.0, RED]])
+                self.assertEqual(answer["legend"]["ticks"], [[0.0, 10.0], [0.05, 20.0], [1.0, 210.0]])
+
+    def test_an_area_styles_classes_and_what_lies_beyond_them_are_kept(self):
+        self.area_style(
+            (5, "#0000ff"), (10, "#0000ff"), (10, "#ff0000"), (90, "#ff0000"), under="transparent", over="clamp"
+        )
+
+        answer = self.ask()
+
+        self.assertEqual(answer["stops"], [[5, CLEAR], [5, BLUE], [10, BLUE], [10, RED], [90, RED]])
+        self.assertTrue(answer["legend"]["stepped"])
+        self.assertEqual(answer["legend"]["ticks"], [[0.0, 5.0], [0.5, 10.0], [1.0, 90.0]])
+        self.assertEqual((answer["legend"]["under"], answer["legend"]["over"]), ("transparent", "clamp"))
+
+    def test_an_area_style_keeps_its_physical_meaning_when_the_served_unit_changes(self):
+        self.units("K", "K")
+        self.area_style((273.15, "#0000ff"), (303.15, "#ff0000"))
+        self.assertEqual(self.ask()["stops"], [[273.15, BLUE], [303.15, RED]])
+
+        self.units("K", "degC")
+
+        answer = self.ask()
+        self.assertEqual(answer["stops"], [[0.0, BLUE], [30.0, RED]])
+        self.assertEqual(answer["legend"]["ticks"], [[0.0, 0.0], [1.0, 30.0]])
+
+    def test_a_sum_sets_the_fixed_style_aside_and_leaving_it_brings_it_back(self):
+        self.ramp_style("#00ff00", "#0000ff")
+        self.area_style((0, "#ff0000"), (100, "#ffffff"))
+
+        self.change(area_statistic="sum")
+        self.assertEqual(self.ask()["stops"], [[200.0, GREEN], [600.0, BLUE]])
+
+        self.change(area_statistic="max")
+        self.assertEqual(self.ask()["stops"], [[0, RED], [100, WHITE]])
+
+    def test_a_sum_takes_the_ramp_and_direction_chosen_for_it(self):
+        self.ramp_style("#00ff00", "#00ff00")
+        self.area_style(sum_ramp=self.ramp("#ff0000", "#0000ff", name="Sum ramp"))
+        self.change(area_statistic="sum")
+        self.assertEqual(self.ask()["stops"], [[200.0, RED], [600.0, BLUE]])
+
+        AreaStyle.objects.update(sum_reverse=True)
+
+        self.assertEqual(self.ask()["stops"], [[200.0, BLUE], [600.0, RED]])
+
+    def test_a_ramp_chosen_for_sum_leaves_the_mean_in_the_default_style(self):
+        self.style((0, "#0000ff"), (50, "#ff0000"))
+        self.area_style(sum_ramp=self.ramp("#00ff00", "#00ff00"))
+
+        self.assertEqual(self.ask()["stops"], [[0, BLUE], [50, RED]])

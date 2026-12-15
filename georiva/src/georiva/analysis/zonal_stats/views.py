@@ -104,7 +104,8 @@ class AreaStatisticsView(APIView):
                 item__collection__in=Collection.objects.visible_to(request),
             ),
         )
-        asset = assets.select_related("item__collection__catalog", "variable__unit").filter(pk=pk).first()
+        assets = assets.select_related("item__collection__catalog", "variable__unit", "variable__area_style__sum_ramp")
+        asset = assets.filter(pk=pk).first()
         if asset is None:
             raise Http404
         return asset

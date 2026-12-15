@@ -971,3 +971,60 @@ class VariableStyle(AppliedStyle):
     def laid_over(self) -> tuple:
         """The Variable's range, spaced by its ``scale_type``."""
         return (*self.variable.served_range, self.variable.scale_type)
+
+
+class AreaStyle(AppliedStyle):
+    """The style a Variable's area map has of its own (#992); at most one.
+
+    Not a Variable style: whatever lists those (tiles, WMTS, STAC, tile-config,
+    the palette cache) colours a raster, and this never may. Being another model
+    keeps it out of all of them.
+
+    It holds two choices, apart, so that neither overwrites the other:
+
+    - the **fixed** style, for the mean, minimum and maximum: ``stops`` and how
+      they were made, over a range of its own. No stops is no fixed style, and
+      the area map takes the Variable's default one.
+    - **sum**'s color ramp and direction, stretched to each map. No ramp, and it
+      takes the default style's.
+
+    Reach it through :attr:`Variable.own_area_style`, which is ``None`` without one.
+    """
+
+    ORGANISATION_LOOKUP = "variable__collection__catalog__organisation"
+
+    variable = models.OneToOneField("georivacore.Variable", on_delete=models.CASCADE, related_name="area_style")
+    #: The fixed style's own range, in the source unit: what its ramp is laid
+    #: over; for a template's bands or custom stops, where they start and end.
+    value_min = models.FloatField(null=True, blank=True)
+    value_max = models.FloatField(null=True, blank=True)
+    sum_ramp = models.ForeignKey(
+        ColorRamp,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="+",
+        help_text="The ramp a sum is drawn with, stretched from each map's lowest to its highest sum.",
+    )
+    sum_reverse = models.BooleanField(default=False, help_text="Whether the sum's ramp runs the other way.")
+
+    class Meta:
+        verbose_name = "Area Style"
+        verbose_name_plural = "Area Styles"
+
+    def __str__(self):
+        return f"{self.variable}:area"
+
+    @property
+    def is_fixed(self) -> bool:
+        """Whether it has a fixed style, rather than a sum's ramp alone."""
+        return bool(self.stops)
+
+    @property
+    def served_range(self) -> tuple:
+        return self.variable.served(self.value_min), self.variable.served(self.value_max)
+
+    def laid_over(self) -> tuple:
+        """Its own range, evenly: ``scale_type`` is how the Variable's tiles are
+        encoded, and an area map has no tiles to encode."""
+        return (*self.served_range, Variable.ScaleType.LINEAR)

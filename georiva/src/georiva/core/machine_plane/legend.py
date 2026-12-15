@@ -151,7 +151,7 @@ def even_legend(stops: list, *, ends: str = OutOfRange.CLAMP) -> dict:
     return {**layout, "labels": _capped(len(layout["ticks"])), "stepped": False, "under": ends, "over": ends}
 
 
-def legend(variable, style=None) -> dict:
+def legend(variable, style=None, *, evenly=False) -> dict:
     """``style``'s legend for ``variable``, or the default style's when none is named.
 
     ``{"gradient": [[position, [r, g, b, a]], ...], "ticks": [[position, value], ...],
@@ -159,11 +159,16 @@ def legend(variable, style=None) -> dict:
     "over": ...}``, every position 0–1 along the bar, every tick value served,
     ``labels`` the ticks that carry their value as text, in order, both ends
     always, and ``stepped`` whether the style is drawn as equal-width bands.
+
+    ``evenly`` lays a continuous style out straight between its own ends, not
+    along the Variable's curve and range: what an area map's own style has (#992).
     """
     style = style if style is not None else variable.default_style
     vmin, vmax = variable.value_min, variable.value_max
     curve = encoding_curve(variable)
     stops = sorted(style_stops(style), key=lambda stop: stop[0])
+    if evenly and stops:
+        vmin, vmax, curve = stops[0][0], stops[-1][0], LINEAR
     bands = _bands(stops) if stops else None
     if not stops:
         layout = _styleless(vmin, vmax, curve, variable.served)
@@ -174,6 +179,8 @@ def legend(variable, style=None) -> dict:
     else:
         layout = _continuous(stops, vmin, vmax, curve, variable.served)
         under, over = style.under, style.over
+        if evenly and len(stops) == 1:
+            layout["gradient"].append([1.0, rgba(stops[0][1])])
     count = len(layout["ticks"])
     labels = _stepped_labels(count) if bands else _capped(count)
     return {**layout, "labels": labels, "stepped": bool(bands), "under": under, "over": over}

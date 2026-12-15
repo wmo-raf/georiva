@@ -4,12 +4,13 @@ What an area map shows and in which colours (#991).
 Decided here, once, for every page that draws one: the page is given the
 statistic, its stops in the served unit and its legend, and draws them.
 
-- **Mean, min and max** take the Variable's default style, so a colour means
-  the same amount on every date; grey over the Variable's range without one.
+- **Mean, min and max** take the area map's own fixed style (#992), or else the
+  Variable's default style, so a colour means the same amount on every date;
+  grey over the Variable's range without either.
 - **Sum** grows with the number of cells in an area, so no fixed range suits
   every level. Its colours are stretched from the lowest to the highest sum of
-  the map being drawn: the default style's ramp, the way that style runs it, if
-  it was made from one, else grey.
+  the map being drawn: the ramp and direction chosen for it, or else the default
+  style's if it was made from one, else grey.
 
 An area without a value is the page's to leave out: the tiles carry no
 property for it.
@@ -28,7 +29,7 @@ from georiva.core.models import OutOfRange, Variable, VariableStyle
 from georiva.core.models.visualization import hex_to_rgba_list, ramp_stops_over
 
 if TYPE_CHECKING:
-    from georiva.core.models import Asset
+    from georiva.core.models import AreaStyle, Asset, ColorRamp
 
 Statistic = Variable.AreaStatistic
 
@@ -39,12 +40,21 @@ def area_map(asset: Asset, level: int) -> dict:
     value to be stretched over."""
     variable = asset.variable
     statistic = variable.shown_area_statistic
+    sums = sum_range(asset, level) if statistic == Statistic.SUM else (None, None)
+    return coloured(variable, statistic, variable.own_area_style, sums)
+
+
+def coloured(variable, statistic: str, own: AreaStyle | None, sums: tuple = (None, None)) -> dict:
+    """What ``statistic`` of ``variable`` is drawn with when ``own`` is the area
+    map's own style, saved or not; ``None`` is no style of its own. ``sums`` are
+    the lowest and highest of the map being drawn (:func:`sum_range`), which only
+    a sum needs."""
     if statistic == Statistic.SUM:
-        stops = _stretched_stops(variable.default_style, *_sum_range(asset, level))
+        stops = _stretched_stops(*_sum_ramp(variable, own), *sums)
         drawn = even_legend(stops, ends=OutOfRange.TRANSPARENT) if stops else None
         note = _("This scale is for this map only.")
     else:
-        stops, drawn = _default_style(variable)
+        stops, drawn = _fixed(variable, own)
         note = ""
     return {
         "statistic": statistic,
@@ -68,14 +78,16 @@ def _title(statistic: str, name: str) -> str:
     return titles[statistic] % {"variable": name}
 
 
-def _default_style(variable) -> tuple[list, dict]:
-    """The default style's stops, served, and its legend; grey, even over the range, without one."""
-    style = variable.default_style
-    own = style_stops(style)
-    if not own:
+def _fixed(variable, own: AreaStyle | None) -> tuple[list, dict]:
+    """The fixed stops, served, and their legend: ``own``'s, else the default
+    style's, else grey, even over the Variable's range."""
+    is_own = own is not None and own.is_fixed
+    style = own if is_own else variable.default_style
+    source = style_stops(style)
+    if not source:
         stops = _grey(*variable.served_range)
         return stops, even_legend(stops)
-    stops = [[value, rgba(colour)] for value, colour in variable.served_palette(own)]
+    stops = [[value, rgba(colour)] for value, colour in variable.served_palette(source)]
     # What the style leaves undrawn beyond its stops is undrawn here too (#788).
     # A value on the first stop itself goes with those below it, as on the raster
     # over a range starting there: 0 mm is undrawn under a style starting at 0.
@@ -83,10 +95,10 @@ def _default_style(variable) -> tuple[list, dict]:
         stops.insert(0, [stops[0][0], list(TRANSPARENT)])
     if style.over == OutOfRange.TRANSPARENT:
         stops.append([stops[-1][0], list(TRANSPARENT)])
-    return stops, legend(variable, style)
+    return stops, legend(variable, style, evenly=is_own)
 
 
-def _sum_range(asset: Asset, level: int) -> tuple[float | None, float | None]:
+def sum_range(asset: Asset, level: int) -> tuple[float | None, float | None]:
     """The lowest and highest sum of the map, in the served unit."""
     from .models import BoundaryZonalStats
 
@@ -98,16 +110,27 @@ def _sum_range(asset: Asset, level: int) -> tuple[float | None, float | None]:
     return asset.variable.served(sums["lowest"]), asset.variable.served(sums["highest"])
 
 
-def _stretched_stops(style: VariableStyle | None, lowest: float | None, highest: float | None) -> list:
-    """``style``'s ramp, if it was made from one, or grey, laid evenly from
-    ``lowest`` to ``highest``; one stop when they are the same."""
+def _sum_ramp(variable, own: AreaStyle | None) -> tuple[ColorRamp | None, bool]:
+    """The ramp a sum is drawn with and whether it runs the other way: the one
+    chosen for it, else the default style's if it was made from one."""
+    if own is not None and own.sum_ramp is not None:
+        return own.sum_ramp, own.sum_reverse
+    style = variable.default_style
+    if style is not None and style.origin == VariableStyle.Origin.RAMP:
+        return style.ramp, style.reverse
+    return None, False
+
+
+def _stretched_stops(ramp: ColorRamp | None, reverse: bool, lowest: float | None, highest: float | None) -> list:
+    """``ramp``, or grey, laid evenly from ``lowest`` to ``highest``; one stop
+    when they are the same."""
     if lowest is None:
         return []
     stops = []
-    if style is not None and style.origin == VariableStyle.Origin.RAMP and style.ramp is not None:
+    if ramp is not None:
         stops = [
             [stop["value"], rgba(hex_to_rgba_list(stop["color"]))]
-            for stop in ramp_stops_over(style.ramp, lowest, highest, reverse=style.reverse)
+            for stop in ramp_stops_over(ramp, lowest, highest, reverse=reverse)
         ]
     if not stops:
         stops = _grey(lowest, highest)

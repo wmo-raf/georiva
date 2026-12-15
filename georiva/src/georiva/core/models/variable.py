@@ -383,6 +383,11 @@ class Variable(TimeStampedModel, ClusterableModel, Orderable):
             return self.AreaStatistic.MEAN
         return self.area_statistic
 
+    @property
+    def own_area_style(self):
+        """The style its area map has of its own (#992), or ``None``."""
+        return getattr(self, "area_style", None)
+
     # ── Time statistic (ADR 0051) ───────────────────────────────────────────
 
     @property
