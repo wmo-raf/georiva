@@ -148,6 +148,12 @@ class Variable(TimeStampedModel, ClusterableModel, Orderable):
         RUN_START = "run_start", "Since the run started"
         PRECEDING_INTERVAL = "preceding_interval", "Over the interval before each step"
 
+    class AreaStatistic(models.TextChoices):
+        MEAN = "mean", _("Mean")
+        MIN = "min", _("Minimum")
+        MAX = "max", _("Maximum")
+        SUM = "sum", _("Sum of grid cells")
+
     ORGANISATION_LOOKUP = "collection__catalog__organisation"
 
     collection = ParentalKey("georivacore.Collection", on_delete=models.CASCADE, related_name="variables")
@@ -281,6 +287,15 @@ class Variable(TimeStampedModel, ClusterableModel, Orderable):
         ),
     )
 
+    # The area map (#991): set on the Styling surface only. Read it through
+    # ``shown_area_statistic``: a unit change can rule a chosen sum out.
+    area_statistic = models.CharField(
+        max_length=10,
+        choices=AreaStatistic.choices,
+        default=AreaStatistic.MEAN,
+        help_text="Which statistic of each area this variable's area map shows.",
+    )
+
     # Status
     is_active = models.BooleanField(
         default=True,
@@ -351,6 +366,22 @@ class Variable(TimeStampedModel, ClusterableModel, Orderable):
     @property
     def units(self):
         return self.unit.symbol
+
+    # ── Area statistic (#991) ───────────────────────────────────────────────
+
+    @property
+    def offers_area_sum(self) -> bool:
+        """Whether an area's sum means anything in the served unit: only when the
+        conversion into it has no offset, which a sum would gain once per cell."""
+        return self.offset == 0
+
+    @property
+    def shown_area_statistic(self) -> str:
+        """The statistic the area map shows: the one chosen, or the mean while
+        the served unit rules a chosen sum out. The choice itself is kept."""
+        if self.area_statistic == self.AreaStatistic.SUM and not self.offers_area_sum:
+            return self.AreaStatistic.MEAN
+        return self.area_statistic
 
     # ── Time statistic (ADR 0051) ───────────────────────────────────────────
 
@@ -663,10 +694,10 @@ class Variable(TimeStampedModel, ClusterableModel, Orderable):
             return style.as_weatherlayers_palette()
 
         # Fallback: grayscale
-        return self._generate_grayscale_palette(self.value_min, self.value_max)
+        return self.grayscale_palette(self.value_min, self.value_max)
 
     @staticmethod
-    def _generate_grayscale_palette(min_val: float, max_val: float, steps: int = 11, inverted: bool = False) -> list:
+    def grayscale_palette(min_val: float, max_val: float, steps: int = 11, inverted: bool = False) -> list:
         """
         Generate grayscale palette with positions matching data value range.
 

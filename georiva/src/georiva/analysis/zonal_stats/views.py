@@ -9,9 +9,10 @@ from rest_framework import serializers, status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from georiva.core.models import Asset, Collection
+from georiva.core.models import Asset, Collection, Variable
 from georiva.organisations.access import scoped_queryset
 
+from .area_map import area_map
 from .on_view import Busy, ensure_level_stats
 from .service import level_has_values, offered_levels, tiles_version
 
@@ -28,6 +29,23 @@ class AreaStatisticsResponseSerializer(serializers.Serializer):
     has_values = serializers.BooleanField(help_text="False when no area of the level has a value: its map is blank.")
     version = serializers.CharField(
         help_text="Add it to the tile address as `v`, so an outdated cached tile is not shown."
+    )
+    statistic = serializers.ChoiceField(
+        choices=Variable.AreaStatistic.choices, help_text="The statistic to show: the tiles' property of that name."
+    )
+    statistic_label = serializers.CharField(help_text="What the statistic is called.")
+    unit = serializers.CharField(help_text="The unit of the stops, the legend and the tiles: the served one.")
+    stops = serializers.ListField(
+        child=serializers.ListField(),
+        help_text=(
+            "`[[value, [r, g, b, a]], ...]`, ascending, each channel 0–255. Colours blend between stops and the end "
+            "ones reach beyond. Where two stops share a value the first colour is the value's own and the second "
+            "starts just above it. Empty when there is nothing to draw."
+        ),
+    )
+    legend = serializers.DictField(
+        allow_null=True,
+        help_text="The bar to draw beside the map, its `title` naming the statistic, with a `note` or an empty one.",
     )
 
 
@@ -72,6 +90,7 @@ class AreaStatisticsView(APIView):
                 "computed": computed,
                 "has_values": level_has_values(asset, level),
                 "version": tiles_version(asset, level),
+                **area_map(asset, level),
             }
         )
 
@@ -85,7 +104,7 @@ class AreaStatisticsView(APIView):
                 item__collection__in=Collection.objects.visible_to(request),
             ),
         )
-        asset = assets.select_related("item__collection__catalog", "variable").filter(pk=pk).first()
+        asset = assets.select_related("item__collection__catalog", "variable__unit").filter(pk=pk).first()
         if asset is None:
             raise Http404
         return asset

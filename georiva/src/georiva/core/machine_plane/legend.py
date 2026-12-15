@@ -136,6 +136,21 @@ def _styleless(vmin: float, vmax: float, curve: str, served) -> dict:
     return {"gradient": [[0.0, [0, 0, 0, 255]], [1.0, [255, 255, 255, 255]]], "ticks": ticks}
 
 
+def even_legend(stops: list, *, ends: str = OutOfRange.CLAMP) -> dict:
+    """A legend of ``[[value, colour], ...]`` stops already in the served unit,
+    laid evenly from the first to the last whatever any Variable's curve, in
+    :func:`legend`'s shape.
+
+    What an area map's stretched sum is drawn with (#991). ``ends`` is both its
+    under and its over: ``transparent`` where no value lies beyond the stops, so
+    neither end gets an arrow. A single stop is one colour and one tick.
+    """
+    layout = _continuous(stops, stops[0][0], stops[-1][0], LINEAR, lambda value: value)
+    if len(stops) == 1:
+        layout["gradient"].append([1.0, rgba(stops[0][1])])
+    return {**layout, "labels": _capped(len(layout["ticks"])), "stepped": False, "under": ends, "over": ends}
+
+
 def legend(variable, style=None) -> dict:
     """``style``'s legend for ``variable``, or the default style's when none is named.
 
