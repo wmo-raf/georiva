@@ -11,7 +11,7 @@ goes through, against the organisation the request's Host resolved to
 (``organisations.access.may_see_private``). A key that named its own scope would
 be a second source of truth for tenancy — the thing ADR 0012 spent a whole
 decision avoiding — and would go stale the moment a membership changed. One
-identity path, two transports.
+identity path, three transports.
 
 The secret exists in plaintext exactly once, in the response to the request that
 minted it. What is stored is a SHA-256 digest, so a dump of this table hands an

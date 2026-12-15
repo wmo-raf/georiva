@@ -471,7 +471,8 @@ REST_FRAMEWORK = {
 }
 
 # A web page on another origin may send a key in ``X-API-Key``, as it already may
-# in ``Authorization``, which is one of the defaults.
+# in ``Authorization``, which is one of the defaults. The name is
+# ``accounts.authentication.HEADER``, which cannot be imported here.
 CORS_ALLOW_HEADERS = (*default_headers, "x-api-key")
 
 # Tests run against a host that must belong to an organisation, so the runner

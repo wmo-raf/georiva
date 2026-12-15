@@ -45,11 +45,11 @@ AUTHENTICATION_EXTENSION_SCHEMA = "https://stac-extensions.github.io/authenticat
 
 #: The names a restricted asset's ``auth:refs`` point at in ``auth:schemes``.
 API_KEY_HEADER_SCHEME = "georiva_api_key_header"
-API_KEY_SCHEME = "georiva_api_key"
+BEARER_SCHEME = "georiva_api_key"
 SESSION_SCHEME = "georiva_session"
 
 #: In the order a client should try them: the header every tool can use first (#1005).
-DOWNLOAD_AUTH_REFS = (API_KEY_HEADER_SCHEME, API_KEY_SCHEME, SESSION_SCHEME)
+DOWNLOAD_AUTH_REFS = (API_KEY_HEADER_SCHEME, BEARER_SCHEME, SESSION_SCHEME)
 
 
 def download_auth_schemes() -> dict:
@@ -66,7 +66,7 @@ def download_auth_schemes() -> dict:
             "description": f"A GeoRiva API key (grv_...), as `{HEADER}: <key>`. Works in every tool, "
             "QGIS, rasterio and others built on GDAL included.",
         },
-        API_KEY_SCHEME: {
+        BEARER_SCHEME: {
             "type": "http",
             "scheme": "bearer",
             "description": "A GeoRiva API key (grv_...), as `Authorization: Bearer <key>`. Fails in tools built "

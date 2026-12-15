@@ -580,6 +580,12 @@ class CollectionListingItemLinkTests(TestCase):
         for about_keys in ("X-API-Key", "api_key", "YOUR_KEY", "API Header"):
             self.assertNotIn(about_keys, section)
 
+    def _make_private(self):
+        Collection.objects.filter(pk=self.collection.pk).update(visibility=Collection.Visibility.PRIVATE)
+        member = make_user("stac-guide-member")
+        add_member(member, self.organisation)
+        self.client.force_login(member)
+
     def assertTeachesBothWaysToSendAKey(self, section):
         self.assertIn("X-API-Key", section)
         self.assertIn("API Header", section)
@@ -592,16 +598,35 @@ class CollectionListingItemLinkTests(TestCase):
     def test_the_stac_guide_gives_both_ways_to_send_a_key_for_a_restricted_dataset(self):
         Variable.objects.filter(pk=self.variable.pk).update(download_access="restricted")
 
-        self.assertTeachesBothWaysToSendAKey(self._other_tools(variable=self.variable.slug))
+        section = self._other_tools(variable=self.variable.slug)
+        self.assertTeachesBothWaysToSendAKey(section)
+        self.assertIn("FILE_ADDRESS?api_key=YOUR_KEY", section)
         self.assertNotIn("X-API-Key", self._other_tools(variable=self.other_variable.slug))
 
-    def test_the_stac_guide_gives_both_ways_to_send_a_key_for_a_private_dataset(self):
-        Collection.objects.filter(pk=self.collection.pk).update(visibility=Collection.Visibility.PRIVATE)
-        member = make_user("stac-guide-member")
-        add_member(member, self.organisation)
-        self.client.force_login(member)
+    def test_an_open_variable_of_a_restricted_collection_needs_no_key(self):
+        # Its files go through the gate, which lets anyone take them (ADR 0057).
+        Collection.objects.filter(pk=self.collection.pk).update(download_access="restricted")
+        Variable.objects.filter(pk=self.variable.pk).update(download_access="open")
 
-        self.assertTeachesBothWaysToSendAKey(self._other_tools())
+        self.assertNotIn("YOUR_KEY", self._other_tools(variable=self.variable.slug))
+        self.assertTeachesBothWaysToSendAKey(self._other_tools(variable=self.other_variable.slug))
+
+    def test_a_private_dataset_with_open_files_sends_the_key_to_the_catalogue_only(self):
+        self._make_private()
+
+        section = self._other_tools(variable=self.variable.slug)
+        self.assertTeachesBothWaysToSendAKey(section)
+        collection_id = f"{self.catalog.slug}/{self.collection.slug}/{self.variable.slug}"
+        self.assertIn(f"/api/stac/collections/{collection_id}/?api_key=YOUR_KEY", section)
+        self.assertNotIn("FILE_ADDRESS?api_key", section)
+
+    def test_a_private_dataset_with_gated_files_sends_the_key_for_a_file_too(self):
+        # The gate answers 404 to a caller who cannot see the collection, Open variable or not.
+        self._make_private()
+        Collection.objects.filter(pk=self.collection.pk).update(download_access="restricted")
+        Variable.objects.filter(pk=self.variable.pk).update(download_access="open")
+
+        self.assertIn("FILE_ADDRESS?api_key=YOUR_KEY", self._other_tools(variable=self.variable.slug))
 
     def test_the_edr_guide_says_data_queries_are_not_there_yet(self):
         guide = self._guide("edr")

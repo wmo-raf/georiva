@@ -105,7 +105,7 @@ and it is accepted anyway, because the alternative is that the tools people
 actually use cannot reach private data at all.
 
 _A third transport, the `X-API-Key: grv_…` header, was added in
-[#1005](https://github.com/wmo-raf/georiva/issues/1005), and is what a desktop tool should use. The Download
+[#1005](https://github.com/wmo-raf/georiva/issues/1005), and is what a desktop tool should use. A script may use either header. The Download
 gate (ADR 0057) redirects to a presigned storage URL. GDAL, and so QGIS and rasterio, sends `Authorization` on
 to storage, which refuses a signed request that carries it (400). Storage ignores `X-API-Key`. It works
 everywhere a key does. One credential is judged, in this order: `Authorization: Bearer`, `X-API-Key`,

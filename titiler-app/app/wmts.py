@@ -726,7 +726,7 @@ async def _proxy_get_capabilities(request: Request, org_slug: str, params: dict[
     key-propagated document (#360); which credentials are worth anything, and
     which transport wins when several are presented, stays Django's decision.
 
-    Not a session cookie, which is the third transport Django's own planes
+    Not a session cookie, which is the other credential Django's own planes
     accept. Nothing on this endpoint is reached by a browser holding one — its
     clients are desktop GIS carrying a key — and forwarding a cookie would
     mean forwarding a ``Set-Cookie`` back through a proxy that has no session

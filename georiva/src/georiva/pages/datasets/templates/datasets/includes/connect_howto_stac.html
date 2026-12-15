@@ -44,61 +44,46 @@ for item in items:
     {% blocktrans %}A tool that speaks STAC takes the catalogue's address and lists every dataset you can see. Any other tool takes the address of one file: copy it from an item's page here, or from the <code>href</code> of an item's asset.{% endblocktrans %}
 </p>
 <code class="gr-sidepanel-code">{{ origin }}{{ root_url }}</code>
-{% if needs_key %}
+{% if private or file_needs_key %}
     <p>
-        {% if private %}{% trans "This dataset is private, so a tool must send an API key." %}{% else %}{% trans "The files of this dataset are restricted, so a tool must send an API key to open one." %}{% endif %}
+        {% if not file_needs_key %}{% trans "This dataset is private, so a tool must send an API key to read its catalogue. Its files open at their own address without one." %}{% elif private %}{% trans "This dataset is private, so a tool must send an API key to read its catalogue and to open a file." %}{% else %}{% trans "The files of this dataset are restricted, so a tool must send an API key to open one." %}{% endif %}
         {% trans "There are two ways. In both, replace YOUR_KEY with a key from" %}
         <a href="{% url 'account:home' %}#gr-account-keys">{% trans "your account" %}</a>.
-        {% blocktrans %}Send it only to addresses that start with <code>{{ origin }}</code>: a file kept by another provider needs no key from here.{% endblocktrans %}
+        {% blocktrans %}Send it only to addresses that start with <code>{{ origin }}</code>: a file kept elsewhere needs no key from here.{% endblocktrans %}
     </p>
 
     <h4>{% trans "Send the key as a header (recommended)" %}</h4>
     <p>{% blocktrans %}The header is <code>X-API-Key</code>. For QGIS 4.2 or later with GDAL 3.11 or later, rasterio, other GDAL tools and <code>curl</code>. An <code>Authorization: Bearer</code> header does not open a restricted file in QGIS or GDAL.{% endblocktrans %}</p>
-    <p><strong>{% trans "QGIS, as a STAC connection" %}</strong></p>
-    <ol class="gr-sidepanel-steps">
-        <li>{% trans "Open Layer ▸ Add Layer ▸ Add Layer from STAC Catalog… and choose New." %}</li>
-        <li>{% trans "Give the connection a name and paste the catalogue address above as its URL." %}</li>
+{% endif %}
+<p><strong>{% trans "QGIS, as a STAC connection" %}</strong></p>
+<ol class="gr-sidepanel-steps">
+    <li>{% trans "Open Layer ▸ Add Layer ▸ Add Layer from STAC Catalog… and choose New." %}</li>
+    <li>{% trans "Give the connection a name and paste the catalogue address above as its URL." %}</li>
+    {% if private or file_needs_key %}
         <li>{% blocktrans %}Under Authentication ▸ Configurations, add a configuration of the type API Header, with <code>X-API-Key</code> as the header key and <code>YOUR_KEY</code> as its value.{% endblocktrans %}</li>
-        <li>{% trans "Save, choose Connect, then pick an item and add its layer." %}</li>
-    </ol>
-    <p><strong>Python, rasterio</strong></p>
-    <pre class="gr-sidepanel-pre"><code>import rasterio
+    {% endif %}
+    <li>{% trans "Save, choose Connect, then pick an item and add its layer." %}</li>
+</ol>
+<p><strong>Python, rasterio</strong></p>
+<pre class="gr-sidepanel-pre"><code>import rasterio
 
-with rasterio.Env(GDAL_HTTP_HEADERS="X-API-Key: YOUR_KEY"):
-    with rasterio.open("FILE_ADDRESS") as src:
-        field = src.read(1, masked=True)</code></pre>
+{% if file_needs_key %}with rasterio.Env(GDAL_HTTP_HEADERS="X-API-Key: YOUR_KEY"), rasterio.open("FILE_ADDRESS") as src:{% else %}with rasterio.open("FILE_ADDRESS") as src:{% endif %}
+    field = src.read(1, masked=True)</code></pre>
+{% if private or file_needs_key %}
     <p><strong>curl</strong></p>
-    <pre class="gr-sidepanel-pre"><code>curl -L -H "X-API-Key: YOUR_KEY" -o file.tif "FILE_ADDRESS"</code></pre>
+    <pre class="gr-sidepanel-pre"><code>{% if file_needs_key %}curl -L -H "X-API-Key: YOUR_KEY" -o file.tif "FILE_ADDRESS"{% else %}curl -H "X-API-Key: YOUR_KEY" "{{ origin }}{{ url }}"{% endif %}</code></pre>
 
     <h4>{% trans "Put the key in the address" %}</h4>
     <p>{% trans "For a tool that only takes an address, and for QGIS before 4.2." %}</p>
-    <code class="gr-sidepanel-code">FILE_ADDRESS?api_key=YOUR_KEY</code>
-    <p><strong>{% trans "QGIS, as a raster layer" %}</strong></p>
-    <ol class="gr-sidepanel-steps">
-        <li>{% trans "Open Layer ▸ Add Layer ▸ Add Raster Layer…" %}</li>
-        <li>{% trans "As the source type choose Protocol: HTTP(S), cloud, etc., then HTTP/HTTPS/FTP." %}</li>
-        <li>{% trans "Paste the file's address, with the key at its end, as the URI and choose Add." %}</li>
-    </ol>
+    <code class="gr-sidepanel-code">{% if file_needs_key %}FILE_ADDRESS{% else %}{{ origin }}{{ url }}{% endif %}?api_key=YOUR_KEY</code>
     <p>{% trans "The key can end up in saved projects, logs and shared links. Use a separate key for this, so you can revoke it without breaking anything else." %}</p>
-{% else %}
-    <p><strong>{% trans "QGIS, as a STAC connection" %}</strong></p>
-    <ol class="gr-sidepanel-steps">
-        <li>{% trans "Open Layer ▸ Add Layer ▸ Add Layer from STAC Catalog… and choose New." %}</li>
-        <li>{% trans "Give the connection a name and paste the catalogue address above as its URL." %}</li>
-        <li>{% trans "Save, choose Connect, then pick an item and add its layer." %}</li>
-    </ol>
-    <p><strong>{% trans "QGIS, as a raster layer" %}</strong></p>
-    <ol class="gr-sidepanel-steps">
-        <li>{% trans "Open Layer ▸ Add Layer ▸ Add Raster Layer…" %}</li>
-        <li>{% trans "As the source type choose Protocol: HTTP(S), cloud, etc., then HTTP/HTTPS/FTP." %}</li>
-        <li>{% trans "Paste the file's address as the URI and choose Add." %}</li>
-    </ol>
-    <p><strong>Python, rasterio</strong></p>
-    <pre class="gr-sidepanel-pre"><code>import rasterio
-
-with rasterio.open("FILE_ADDRESS") as src:
-    field = src.read(1, masked=True)</code></pre>
 {% endif %}
+<p><strong>{% trans "QGIS, as a raster layer" %}</strong></p>
+<ol class="gr-sidepanel-steps">
+    <li>{% trans "Open Layer ▸ Add Layer ▸ Add Raster Layer…" %}</li>
+    <li>{% trans "As the source type choose Protocol: HTTP(S), cloud, etc., then HTTP/HTTPS/FTP." %}</li>
+    <li>{% if file_needs_key %}{% trans "Paste the file's address, with the key at its end, as the URI and choose Add." %}{% else %}{% trans "Paste the file's address as the URI and choose Add." %}{% endif %}</li>
+</ol>
 
 <h4>{% trans "Good to know" %}</h4>
 <ul class="gr-sidepanel-steps">

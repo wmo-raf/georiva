@@ -3,7 +3,7 @@
 A key is a credential for a *person*, not for an organisation. It carries no
 tenancy of its own: presenting one says who you are, and what that buys is then
 decided by the same membership check a browser session goes through
-(``organisations.access``). One identity path, two transports.
+(``organisations.access``). One identity path, three transports.
 
 The storage contract is the other half. The secret exists in plaintext exactly
 once — in the response to the request that created it — and what the database
@@ -137,8 +137,8 @@ PRIVATE_SLUG = "private-forecast"
 class ApiKeyAuthenticationTests(TestCase):
     """A key over the wire, on the plane it exists for.
 
-    Both transports have to work and mean the same thing. The header is what a
-    script sends; the query parameter is for the clients that cannot set one —
+    Every transport has to work and mean the same thing. The headers are what a
+    script or a GDAL tool sends; the query parameter is for the clients that cannot set one —
     QGIS and a web map take a tile URL and nothing else.
     """
 
