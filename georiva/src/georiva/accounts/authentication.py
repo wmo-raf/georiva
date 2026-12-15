@@ -13,7 +13,7 @@ wrong direction.
 """
 
 from rest_framework import exceptions
-from rest_framework.authentication import BaseAuthentication, get_authorization_header
+from rest_framework.authentication import BaseAuthentication, SessionAuthentication, get_authorization_header
 
 from .models import KEY_PREFIX, ApiKey
 
@@ -87,3 +87,15 @@ class ApiKeyAuthentication(BaseAuthentication):
     def authenticate_header(self, request):
         """Makes DRF answer 401 rather than 403 when this authenticator fails."""
         return SCHEME
+
+
+class ReadOnlySessionAuthentication(SessionAuthentication):
+    """Session auth without the CSRF check, for a POST that only reads.
+
+    CSRF protects against another site making a signed-in browser change
+    something. A search changes nothing, and STAC Browser posts one without a
+    token (#998). Never use it on a view whose POST writes or starts work.
+    """
+
+    def enforce_csrf(self, request):
+        return None
