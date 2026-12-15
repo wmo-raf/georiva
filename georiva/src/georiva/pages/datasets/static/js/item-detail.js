@@ -170,7 +170,10 @@ class ItemDetailMap {
         this.map.fitBounds([[west, south], [east, north]], {padding: 60, duration: 500});
     }
 
-    /** Zoom to what is drawn, not what was asked for: the areas, or else the raster. */
+    /**
+     * Zoom to what is drawn, not what was asked for: the areas, or else the
+     * raster's opening view, which is the collection's extent.
+     */
     _zoomToData() {
         this._zoomTo(this.areaLayer.areaMap?.bounds || this._collectionExtent() || this._rasterBounds());
     }
