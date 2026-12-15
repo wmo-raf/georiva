@@ -38,8 +38,9 @@ from georiva.stac.ids import stac_item_id
 RENDER_EXTENSION_SCHEMA = "https://stac-extensions.github.io/render/v2.0.0/schema.json"
 
 #: The standard Authentication extension (ADR 0057 §5): a restricted asset's
-#: ``href`` is the Download gate, and this is how STAC Browser and pystac learn
-#: to send credentials there. Declared only where an asset is restricted.
+#: ``href`` is the Download gate, and this is how a STAC client learns to
+#: send credentials there. Our STAC Browser supports neither scheme, so its config
+#: links straight to the gate (#999). Declared only where an asset is restricted.
 AUTHENTICATION_EXTENSION_SCHEMA = "https://stac-extensions.github.io/authentication/v1.1.0/schema.json"
 
 #: The names a restricted asset's ``auth:refs`` point at in ``auth:schemes``.

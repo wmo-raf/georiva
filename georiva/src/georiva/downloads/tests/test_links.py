@@ -44,6 +44,14 @@ class StacLinksTests(GateTestCase):
         self.assertTrue(set(refs) <= set(schemes))
         self.assertIn("bearer", {scheme.get("scheme") for scheme in schemes.values()})
 
+    def test_our_stac_browser_config_recognises_a_restricted_asset(self):
+        # deploy/stac-browser/config.custom.mjs holds copies of both values. Change
+        # them there too, or STAC Browser's download button goes dead again (#999).
+        stac_asset = self.stac_item(self.restricted_asset)["assets"]["rainfall_cog"]
+
+        self.assertIn("georiva_session", stac_asset["auth:refs"])
+        self.assertTrue(stac_asset["href"].startswith("http://kenya.georiva.test/api/downloads/"))
+
     def test_an_open_assets_href_is_unchanged(self):
         body = self.stac_item(self.open_asset)
         stac_asset = body["assets"]["temperature_cog"]

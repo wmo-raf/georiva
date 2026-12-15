@@ -48,11 +48,14 @@
 
 // SESSION_SCHEME in georiva/src/georiva/stac/serializers.py.
 const SESSION_SCHEME = "georiva_session";
+// Where download_gate_path in georiva/src/georiva/downloads/access.py points.
 const DOWNLOAD_GATE = "/api/downloads/";
+// "May": an open variable in a restricted collection goes through the gate too,
+// which lets anyone take it.
 const RESTRICTED_NOTE =
-  "**Restricted file.** You may be asked to sign in, and your account needs access to download it.";
+  "**Restricted download.** You may be asked to sign in, and your account may need access to this file.";
 
-function linkRestrictedAssetsToTheGate(stac) {
+function offerRestrictedAssetsAsDownloads(stac) {
   for (const asset of Object.values(stac.assets ?? {})) {
     if (asset["auth:refs"]?.includes(SESSION_SCHEME)) {
       delete asset["auth:refs"];
@@ -95,5 +98,5 @@ export default {
   // Upstream's "auto" would offer editing as soon as a catalog advertised it.
   transactions: "off",
 
-  preprocessSTAC: linkRestrictedAssetsToTheGate,
+  preprocessSTAC: offerRestrictedAssetsAsDownloads,
 };

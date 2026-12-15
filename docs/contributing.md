@@ -114,8 +114,8 @@ just format    # sorts imports, applies ruff's safe fixes, formats
 just lint      # what CI runs: the same checks, reporting only
 ```
 
-CI runs `just lint` and fails the pull request on any difference. It also runs the Django and Titiler tests and
-checks for missing migrations. Rules live in `ruff.toml` at the repo root.
+CI runs `just lint` and fails the pull request on any difference. It also runs the Django, Titiler and
+STAC Browser config tests and checks for missing migrations. Rules live in `ruff.toml` at the repo root.
 
 ---
 
