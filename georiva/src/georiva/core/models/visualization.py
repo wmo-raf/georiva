@@ -676,30 +676,14 @@ class StyleTemplate(TimeStampedModel):
     levels_label.short_description = "Levels"
 
 
-class VariableStyle(TimeStampedModel):
-    """An applied style: one variable's value→color contract, snapshotted.
+class AppliedStyle(TimeStampedModel):
+    """The rules every style of a Variable follows, whatever it colours.
 
-    The semantic half of the two-layer styling model (ADR 0022). Where a
-    :class:`ColorRamp` is value-free aesthetics, a style is that ramp *applied*
-    over one variable's range into absolute value→color stops — and then owned
-    by the operator, who may fine-tune any stop, including pinning physical
-    thresholds like 0 °C. The snapshot never live-links back to the ramp or the
-    range: editing either leaves the stops untouched until the style is saved.
-
-    Each style records its :class:`Origin` (#806): a ``ramp`` style's stops are
-    regenerated from its ramp on every save, a ``template`` style's are its
-    template's bands until another is picked in place (#807), and a
-    ``custom`` style's — the only ones that can be fine-tuned — are what the
-    operator saved. A ramp or
-    template style becomes custom only through "Customise stops".
-
-    A variable may carry several named styles — an official public palette
-    beside an analyst's — with exactly one default, enforced by a partial
-    unique constraint so a second default is impossible to write, not merely
-    impolite.
+    Value→color stops in the Variable's source unit, how they were made
+    (:class:`Origin`) and so what drives them, what lies beyond them, and the
+    checks on all of it. A subclass gives ``variable`` and says what its ramp
+    is laid over (:meth:`laid_over`).
     """
-
-    ORGANISATION_LOOKUP = "variable__collection__catalog__organisation"
 
     class Mode(models.TextChoices):
         CONTINUOUS = "continuous", "Continuous gradient"
@@ -710,8 +694,8 @@ class VariableStyle(TimeStampedModel):
 
         A ``template`` style's stops are its template's bands, never changed by
         a save unless another template was picked in its editor (#807); a
-        ``ramp`` style's are always its ramp, mode, steps and reverse over the
-        Variable's range, regenerated on every save; a ``custom``
+        ``ramp`` style's are always its ramp, mode, steps and reverse over the range
+        it is laid over, regenerated on every save; a ``custom``
         style's are whatever the operator saved. Set when the style is made,
         and changed only by :meth:`customise` or :meth:`start_over`."""
 
@@ -719,22 +703,6 @@ class VariableStyle(TimeStampedModel):
         RAMP = "ramp", "From a ramp"
         CUSTOM = "custom", "Custom"
 
-    variable = models.ForeignKey(
-        "georivacore.Variable",
-        on_delete=models.CASCADE,
-        related_name="styles",
-    )
-    name = models.CharField(max_length=255)
-    slug = models.SlugField(
-        max_length=255,
-        help_text=(
-            "URL-safe identifier for this style, used to select it on tile and config URLs. Unique within the variable."
-        ),
-    )
-    is_default = models.BooleanField(
-        default=False,
-        help_text="The style served when no style is asked for by name.",
-    )
     ramp = models.ForeignKey(
         ColorRamp,
         null=True,
@@ -801,23 +769,7 @@ class VariableStyle(TimeStampedModel):
     )
 
     class Meta:
-        ordering = ["-is_default", "name"]
-        verbose_name = "Variable Style"
-        verbose_name_plural = "Variable Styles"
-        constraints = [
-            models.UniqueConstraint(
-                fields=["variable"],
-                condition=models.Q(is_default=True),
-                name="unique_default_style_per_variable",
-            ),
-            models.UniqueConstraint(
-                fields=["variable", "slug"],
-                name="unique_style_slug_per_variable",
-            ),
-        ]
-
-    def __str__(self):
-        return f"{self.variable}:{self.slug}"
+        abstract = True
 
     def clean(self):
         super().clean()
@@ -848,34 +800,25 @@ class VariableStyle(TimeStampedModel):
         if errors:
             raise ValidationError(errors)
 
-    # -------- default management --------
-
-    def promote_to_default(self):
-        """Make this style the variable's default, demoting the current one.
-
-        The partial unique constraint makes a second default impossible to
-        write, so the demote and the promote have to land together — anything
-        else either raises or leaves the variable defaultless mid-flight.
-        """
-        with transaction.atomic():
-            type(self).objects.filter(variable=self.variable, is_default=True).exclude(pk=self.pk).update(
-                is_default=False
-            )
-            if not self.is_default:
-                self.is_default = True
-                self.save(update_fields=["is_default", "modified"])
-
     # -------- snapshot generation --------
 
+    def laid_over(self) -> tuple:
+        """What a ramp is laid over: ``(low, high, scale_type)``, the bounds in
+        the Variable's served unit. Each kind of style has its own answer."""
+        raise NotImplementedError
+
     def ramp_stops(self) -> list:
-        """The stops the ramp, mode, steps and reverse give over the
-        variable's current range — laid out in the served unit, stored in the
-        source unit (ADR 0046 §3). Computed only; nothing is set."""
+        """The stops the ramp, mode, steps and reverse give over the range this
+        style is laid over now (:meth:`laid_over`) — laid out in the served
+        unit, stored in the source unit (ADR 0046 §3). Computed only; nothing
+        is set."""
         if self.ramp is None:
             raise ValueError("This style has no ramp to apply.")
-        variable = self.variable
-        return variable.stored_stops(
-            served_ramp_stops(self.ramp, variable, mode=self.mode, steps=self.steps, reverse=self.reverse)
+        low, high, scale_type = self.laid_over()
+        return self.variable.stored_stops(
+            ramp_stops_over(
+                self.ramp, low, high, mode=self.mode, steps=self.steps, scale_type=scale_type, reverse=self.reverse
+            )
         )
 
     def apply_ramp(self):
@@ -945,3 +888,86 @@ class VariableStyle(TimeStampedModel):
         return _swatch_html(self.css_gradient())
 
     preview.short_description = "Preview"
+
+
+class VariableStyle(AppliedStyle):
+    """An applied style: one variable's value→color contract, snapshotted.
+
+    The semantic half of the two-layer styling model (ADR 0022). Where a
+    :class:`ColorRamp` is value-free aesthetics, a style is that ramp *applied*
+    over one variable's range into absolute value→color stops — and then owned
+    by the operator, who may fine-tune any stop, including pinning physical
+    thresholds like 0 °C. The snapshot never live-links back to the ramp or the
+    range: editing either leaves the stops untouched until the style is saved.
+
+    Each style records its :class:`Origin` (#806): a ``ramp`` style's stops are
+    regenerated from its ramp on every save, a ``template`` style's are its
+    template's bands until another is picked in place (#807), and a
+    ``custom`` style's — the only ones that can be fine-tuned — are what the
+    operator saved. A ramp or
+    template style becomes custom only through "Customise stops".
+
+    A variable may carry several named styles — an official public palette
+    beside an analyst's — with exactly one default, enforced by a partial
+    unique constraint so a second default is impossible to write, not merely
+    impolite.
+    """
+
+    ORGANISATION_LOOKUP = "variable__collection__catalog__organisation"
+
+    variable = models.ForeignKey(
+        "georivacore.Variable",
+        on_delete=models.CASCADE,
+        related_name="styles",
+    )
+    name = models.CharField(max_length=255)
+    slug = models.SlugField(
+        max_length=255,
+        help_text=(
+            "URL-safe identifier for this style, used to select it on tile and config URLs. Unique within the variable."
+        ),
+    )
+    is_default = models.BooleanField(
+        default=False,
+        help_text="The style served when no style is asked for by name.",
+    )
+
+    class Meta:
+        ordering = ["-is_default", "name"]
+        verbose_name = "Variable Style"
+        verbose_name_plural = "Variable Styles"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["variable"],
+                condition=models.Q(is_default=True),
+                name="unique_default_style_per_variable",
+            ),
+            models.UniqueConstraint(
+                fields=["variable", "slug"],
+                name="unique_style_slug_per_variable",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.variable}:{self.slug}"
+
+    # -------- default management --------
+
+    def promote_to_default(self):
+        """Make this style the variable's default, demoting the current one.
+
+        The partial unique constraint makes a second default impossible to
+        write, so the demote and the promote have to land together — anything
+        else either raises or leaves the variable defaultless mid-flight.
+        """
+        with transaction.atomic():
+            type(self).objects.filter(variable=self.variable, is_default=True).exclude(pk=self.pk).update(
+                is_default=False
+            )
+            if not self.is_default:
+                self.is_default = True
+                self.save(update_fields=["is_default", "modified"])
+
+    def laid_over(self) -> tuple:
+        """The Variable's range, spaced by its ``scale_type``."""
+        return (*self.variable.served_range, self.variable.scale_type)
