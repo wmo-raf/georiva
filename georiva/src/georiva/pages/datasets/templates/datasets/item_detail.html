@@ -160,9 +160,11 @@
                 <div class="gr-map-canvas gr-map-canvas--light" id="grMapCanvas">
                     <div id="grMap"></div>
 
-                    {# Layer mode switcher — floats inside map, where the collection offers an area map
-                       (ADR 0065). Picking a level computes what is missing; hidden for a variable
-                       whose statistics cannot be computed. #}
+                    {% comment %}
+                        Layer mode switcher — floats inside map, where the collection offers an area map
+                        (ADR 0065). Picking a level computes what is missing; hidden for a variable
+                        whose statistics cannot be computed.
+                    {% endcomment %}
                     {% if boundary_stats_levels %}
                         <div class="gr-map-layer-controls">
                             <div class="gr-map-layer-switcher"
