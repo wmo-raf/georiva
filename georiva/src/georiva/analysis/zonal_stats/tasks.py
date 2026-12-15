@@ -24,33 +24,23 @@ logger = logging.getLogger(__name__)
     # age, by the next harvest of its feed (#716).
     queue="georiva-bookkeeping",
 )
-def compute_boundary_zonal_stats(self, asset_id: int) -> None:
+def compute_boundary_zonal_stats(self, asset_id: int, overwrite: bool = False) -> None:
     """
     Compute and persist zonal statistics for one COG Asset.
 
-    Steps
-    -----
-    1. Load the Asset, Item, Variable, and Collection.
-    2. Check collection.boundary_stats_level — exit early if not set.
-    3. Resolve AdminBoundary queryset for the configured level.
-    4. Read band 1, opening the COG by range where it lives — our bucket or
-       upstream (ADR 0043 §7).
-    5. Compute stats via compute_stats_from_band(), once per level.
-    6. Persist via persist_stats().
+    The work is ``service.compute_asset_stats``: the COG is opened by range
+    where it lives, our bucket or upstream (ADR 0043 §7), and an asset whose
+    rows are up to date is left alone unless ``overwrite``, so a duplicate run
+    costs two counts.
 
     Retries up to 3 times on transient failures (network, MinIO or upstream timeout).
     """
-    from django.db import IntegrityError, InterfaceError, OperationalError, transaction
+    from django.db import IntegrityError, InterfaceError, OperationalError
     from rasterio.errors import RasterioError
 
     from georiva.core.models import Asset, Item
 
-    from .service import (
-        compute_stats_from_band,
-        get_boundaries_for_collection,
-        persist_stats,
-        read_band,
-    )
+    from .service import compute_asset_stats
 
     try:
         asset = Asset.objects.select_related(
@@ -66,35 +56,13 @@ def compute_boundary_zonal_stats(self, asset_id: int) -> None:
         )
         return
 
-    collection = asset.item.collection
-    boundaries_by_level = get_boundaries_for_collection(collection)
-
-    if not boundaries_by_level:
-        logger.debug(
-            "compute_boundary_zonal_stats: no boundary level configured for collection %s — skipping",
-            collection.slug,
-        )
-        return
-
     try:
         # Opening is reading now (by range, ADR 0043 §7), so an unopenable COG
         # surfaces here as a RasterioError and takes the not-computable path
         # below — unless it is Remote and the error is I/O, which is retried
-        # like any I/O failure on the way.
-        band = read_band(asset.location)
-        # One transaction for every level, so an Item deleted since dispatch
-        # leaves no level's rows behind. Its FK is checked at commit (Django's
-        # are DEFERRABLE INITIALLY DEFERRED), which is why the IntegrityError
-        # is caught out here and not around a single write.
-        counts = {}
-        with transaction.atomic():
-            for level, boundaries in boundaries_by_level.items():
-                stats_rows = compute_stats_from_band(band, boundaries)
-                counts[level] = persist_stats(
-                    item=asset.item,
-                    variable=asset.variable,
-                    stats_rows=stats_rows,
-                )
+        # like any I/O failure on the way. The Item's FK is checked at commit
+        # (Django's are DEFERRABLE INITIALLY DEFERRED), inside this call.
+        counts = compute_asset_stats(asset, overwrite=overwrite)
     except IntegrityError:
         if Item.objects.filter(pk=asset.item_id).exists():
             raise
@@ -126,6 +94,14 @@ def compute_boundary_zonal_stats(self, asset_id: int) -> None:
         # sweep_missing_boundary_stats picks the asset up.
         logger.warning("compute_boundary_zonal_stats: asset %d failed (will retry): %s", asset_id, exc)
         raise self.retry(exc=exc) from exc
+
+    if not counts:
+        logger.debug(
+            "compute_boundary_zonal_stats: asset %d — %s",
+            asset_id,
+            "up to date" if counts is None else "no boundaries at its collection's levels",
+        )
+        return
 
     for level, count in counts.items():
         logger.info(
@@ -266,9 +242,9 @@ def _missing_a_level(assets, levels, *, since=None, until=None, newer_than_asset
 
     "Last written" is ``Asset.modified``: a harvest's re-sync, and any other
     save of the row — an admin saving its item re-saves it — which costs one
-    needless recompute, under the caller's claim. A run that read the asset
-    before a re-sync and wrote its rows after leaves rows that look fresh; it
-    takes the re-sync's own run being lost as well for them to stand.
+    needless recompute, under the caller's claim. A row carries the
+    ``modified`` of the asset it was computed from (``persist_stats``), so a
+    run overtaken by a re-sync leaves rows that are older than the asset.
     """
     from django.db.models import Exists, OuterRef, Q
 
@@ -351,6 +327,16 @@ MISSING_STATS_CLAIM = timedelta(minutes=30)
 MISSING_STATS_BATCH = 500
 
 
+def bookkeeping_backlog() -> int | None:
+    """How many messages wait on ``georiva-bookkeeping``; None when the broker does not say."""
+    try:
+        with app.connection_for_read() as connection:
+            return connection.default_channel.client.llen(compute_boundary_zonal_stats.queue)
+    except Exception as exc:
+        logger.warning("bookkeeping_backlog: could not read the queue's length: %s", exc)
+        return None
+
+
 @app.task(
     name="georiva.analysis.zonal_stats.tasks.sweep_missing_boundary_stats",
     base=EntryTask,
@@ -370,6 +356,11 @@ def sweep_missing_boundary_stats() -> None:
 
     Retention comes from ``retained_items_q``, the rule the pruner deletes by.
 
+    A pass does nothing while more than ``GEORIVA_ZONAL_STATS_SWEEP_MAX_BACKLOG``
+    messages wait on ``georiva-bookkeeping``: what looks missing is most likely
+    in there already, and a backlog that outlives the claims would be handed the
+    same assets again. A length that cannot be read does not stop it.
+
     Only the last ``MISSING_STATS_WINDOW`` of items is looked at. A harvested
     asset older than that is recovered by its feed's next harvest
     (``enqueue_lost_boundary_stats``, #716), under a claim of its own, so
@@ -377,11 +368,17 @@ def sweep_missing_boundary_stats() -> None:
 
     Runs every 5 minutes via django-celery-beat.
     """
+    from django.conf import settings
     from django.utils import timezone
 
     from georiva.core.models import Asset, Collection
 
     from .service import retained_items_q
+
+    backlog = bookkeeping_backlog()
+    if backlog is not None and backlog > settings.GEORIVA_ZONAL_STATS_SWEEP_MAX_BACKLOG:
+        logger.info("sweep_missing_boundary_stats: %d message(s) waiting already — nothing dispatched", backlog)
+        return
 
     now = timezone.now()
     since = now - MISSING_STATS_WINDOW

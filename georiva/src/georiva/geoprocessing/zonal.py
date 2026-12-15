@@ -2,7 +2,7 @@
 Zonal statistics over an in-memory raster array.
 
 Pure compute: takes a numpy array + affine transform + CRS and a set of
-geometries (GeoJSON, in EPSG:4326), and returns per-geometry stats. No Django
+geometries (GeoJSON or shapely, in EPSG:4326), and returns per-geometry stats. No Django
 models — callers build the geometries (e.g. from AdminBoundary) and own that
 adapter layer.
 """
@@ -11,12 +11,14 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 
 import numpy as np
-import rasterio.mask
+import shapely
 from rasterio.crs import CRS as RasterioCRS
-from rasterio.io import MemoryFile
 from rasterio.warp import transform_geom
+from shapely.geometry import mapping, shape
+from shapely.geometry.base import BaseGeometry
 
 logger = logging.getLogger(__name__)
 
@@ -43,27 +45,70 @@ def reproject_geometry(geom: dict, dst_crs, src_crs=_CRS_4326) -> dict:
     return out
 
 
-def mask_and_aggregate(dataset, geom: dict | None, *, label=None) -> dict:
+def _covering_window(transform, shape, bounds) -> tuple[slice, slice] | None:
     """
-    Mask an open rasterio dataset by a GeoJSON geometry and aggregate to stats.
+    The rows and columns of a ``shape`` grid that can hold a cell inside
+    ``bounds`` (in the grid's CRS), or None when it lies off the grid. A cell
+    wider on each side than it need be, so rounding cannot lose an edge cell.
+    """
+    left, bottom, right, top = bounds
+    corners = [~transform * corner for corner in ((left, bottom), (left, top), (right, bottom), (right, top))]
+    cols = [col for col, _ in corners]
+    rows = [row for _, row in corners]
 
-    Returns all-None stats if the geometry is None/empty or does not intersect
-    the raster extent.
+    height, width = shape
+    row_from, row_to = max(math.floor(min(rows)) - 1, 0), min(math.ceil(max(rows)) + 1, height)
+    col_from, col_to = max(math.floor(min(cols)) - 1, 0), min(math.ceil(max(cols)) + 1, width)
+    if row_from >= row_to or col_from >= col_to:
+        return None
+    return slice(row_from, row_to), slice(col_from, col_to)
+
+
+#: The most cells tested against a geometry at once. Their coordinates take 16
+#: bytes each, so a fine grid under a large country is worked through in blocks.
+_CELLS_PER_BLOCK = 1_000_000
+
+
+def _cells_inside(data: np.ndarray, transform, geom, rows: slice, cols: slice) -> np.ndarray:
     """
-    if geom is None:
+    The values of ``data`` in the window ``rows`` × ``cols`` whose cell centre
+    lies inside ``geom``, row by row.
+
+    The centres are tested with shapely rather than the geometry burned with
+    ``rasterio.features``: that sets up a GDAL environment for every geometry,
+    AWS session included, at several milliseconds each whatever its size.
+    """
+    col_centres = np.arange(cols.start, cols.stop) + 0.5
+    block = max(_CELLS_PER_BLOCK // len(col_centres), 1)
+    found = []
+    for start in range(rows.start, rows.stop, block):
+        stop = min(start + block, rows.stop)
+        col, row = np.meshgrid(col_centres, np.arange(start, stop) + 0.5)
+        x = transform.a * col + transform.b * row + transform.c
+        y = transform.d * col + transform.e * row + transform.f
+        found.append(data[start:stop, cols][shapely.contains_xy(geom, x, y)])
+    return np.concatenate(found)
+
+
+def mask_and_aggregate(data: np.ndarray, transform, geom, *, label=None) -> dict:
+    """
+    Aggregate the cells of ``data`` whose centre lies inside ``geom``, NaN left
+    out. ``geom`` is a shapely geometry in the grid's CRS.
+
+    Only the window the geometry covers is looked at, so the cost follows the
+    geometry's size and not the grid's. Returns all-None stats if the geometry
+    is None or empty, or holds no cell centre.
+    """
+    if geom is None or geom.is_empty:
         return dict(EMPTY_STATS)
 
     try:
-        masked, _ = rasterio.mask.mask(
-            dataset,
-            [geom],
-            crop=False,
-            nodata=np.nan,
-            all_touched=False,
-        )
-        arr = masked[0].astype(np.float32)
-        arr[~np.isfinite(arr)] = np.nan
-        valid = arr[~np.isnan(arr)]
+        window = _covering_window(transform, data.shape, geom.bounds)
+        if window is None:
+            return dict(EMPTY_STATS)
+        shapely.prepare(geom)  # kept on the geometry, so done once for one that is reused
+        cells = _cells_inside(data, transform, geom, *window)
+        valid = cells[np.isfinite(cells)]
 
         if len(valid) == 0:
             return dict(EMPTY_STATS)
@@ -85,9 +130,6 @@ def zonal_stats_from_array(data, transform, crs, geometries) -> list[dict]:
     """
     Compute zonal statistics for many geometries against one 2-D array.
 
-    Opens a single in-memory rasterio dataset and masks every geometry against
-    it (one MemoryFile for all geometries, not one per geometry).
-
     Parameters
     ----------
     data : np.ndarray
@@ -98,7 +140,7 @@ def zonal_stats_from_array(data, transform, crs, geometries) -> list[dict]:
         Raster CRS (WKT or EPSG string).
     geometries : iterable of (key, geom)
         ``key`` is any identifier echoed back on the result; ``geom`` is a
-        GeoJSON geometry dict in EPSG:4326 (or None).
+        GeoJSON geometry dict or a shapely geometry, in EPSG:4326 (or None).
 
     Returns
     -------
@@ -109,40 +151,21 @@ def zonal_stats_from_array(data, transform, crs, geometries) -> list[dict]:
     if not geometries:
         return []
 
-    height, width = data.shape
     raster_crs = RasterioCRS.from_user_input(crs)
-
-    # Pre-reproject all geometries before opening the MemoryFile so a bad
-    # geometry is caught early without holding the file open.
-    prepared = []
-    for key, geom in geometries:
-        if geom is None:
-            prepared.append((key, None))
-            continue
-        try:
-            prepared.append((key, reproject_geometry(geom, raster_crs)))
-        except Exception as exc:
-            logger.warning("Failed to reproject geometry %s: %s", key, exc)
-            prepared.append((key, None))
+    data = np.asarray(data, dtype=np.float32)
 
     results = []
-    with MemoryFile() as memfile:
-        with memfile.open(
-            driver="GTiff",
-            height=height,
-            width=width,
-            count=1,
-            dtype=np.float32,
-            crs=raster_crs,
-            transform=transform,
-            nodata=np.nan,
-        ) as dst:
-            dst.write(np.asarray(data, dtype=np.float32), 1)
-
-        with memfile.open() as dataset:
-            for key, geom in prepared:
-                stats = mask_and_aggregate(dataset, geom, label=key)
-                stats["key"] = key
-                results.append(stats)
+    for key, geom in geometries:
+        try:
+            if geom is not None and not isinstance(geom, BaseGeometry):
+                geom = shape(geom)
+            if geom is not None and raster_crs != _CRS_4326:
+                geom = shape(reproject_geometry(mapping(geom), raster_crs))
+        except Exception as exc:
+            logger.warning("Failed to prepare geometry %s: %s", key, exc)
+            geom = None
+        stats = mask_and_aggregate(data, transform, geom, label=key)
+        stats["key"] = key
+        results.append(stats)
 
     return results

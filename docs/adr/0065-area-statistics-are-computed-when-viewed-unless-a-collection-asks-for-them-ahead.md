@@ -97,8 +97,8 @@ the same arrangement for timeseries. (C) remains as the `compute_boundary_stats`
 
 - A fetch queues no area statistics unless an admin asked for them, so `georiva-bookkeeping` is mostly left to
   Timeseries store updates.
-- The first viewer of a map and level waits: an estimated 2 seconds or less for Kenya's levels 1 and 2 and 7 to 8 for
-  level 3, plus the read of the COG, and more the first time a process loads a level's shapes.
+- The first viewer of a map and level waits for the read of the COG and little else: with §11 built (#981), computing
+  any of Kenya's levels takes 0.2 s or less, and a process loading a level's shapes for the first time 0.3 s more.
 - A reader outside GeoRiva that asks Martin for a map nobody has viewed gets an empty tile. One that needs complete
   rows needs *on arrival*.
 - A `BoundaryZonalStats` row missing no longer means something went wrong, except in an *on arrival* Collection.

@@ -680,8 +680,8 @@ These are the building blocks that all higher-level analysis modules can rely on
 > **Zonal statistics (`analysis/zonal_stats/`)** — *precomputed* admin-boundary statistics. A Celery
 > task (`compute_boundary_zonal_stats`, `georiva-bookkeeping` queue — per-asset bookkeeping nothing
 > waits on, [ADR-0037](../adr/0037-bookkeeping-has-its-own-queue-and-worker.md))
-> runs per COG asset using
-> `rasterio.mask`, writing `mean/min/max/sum/std/count` per (Item × Variable × AdminBoundary) into the
+> runs per COG asset, taking the cells whose centre lies inside each boundary
+> (`geoprocessing.zonal`) and skipping an asset whose rows are up to date, writing `mean/min/max/sum/std/count` per (Item × Variable × AdminBoundary) into the
 > `BoundaryZonalStats` TimescaleDB hypertable. Levels come from `Collection.boundary_stats_levels` and
 > the `adminboundarymanager` package; a `compute_boundary_stats` command backfills history. These
 > stats are served to the frontend as **vector tiles via Martin** (a generated PostgreSQL function,
