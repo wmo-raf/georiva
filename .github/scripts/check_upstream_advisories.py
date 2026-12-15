@@ -21,6 +21,7 @@ import re
 import subprocess
 import sys
 import tomllib
+import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -300,11 +301,15 @@ class GitHub:
         return [item for page in json.loads(self._gh("api", "--paginate", "--slurp", path)) for item in page]
 
     def dependabot_knows(self, advisory_id):
-        """Dependabot alerts on GitHub's reviewed advisories and no others."""
+        """Dependabot alerts on the advisories GitHub has reviewed, and OSV republishes exactly those.
+
+        Asked of OSV because GitHub refuses its own `/advisories/<id>` to a workflow's token.
+        """
         try:
-            return json.loads(self._gh("api", f"advisories/{advisory_id}"))["type"] == "reviewed"
-        except RuntimeError as error:
-            if "HTTP 404" in str(error):
+            with urllib.request.urlopen(f"https://api.osv.dev/v1/vulns/{advisory_id}", timeout=30) as response:
+                return bool(json.load(response).get("database_specific", {}).get("github_reviewed"))
+        except urllib.error.HTTPError as error:
+            if error.code == 404:
                 return False
             raise
 
