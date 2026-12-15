@@ -52,6 +52,13 @@ class DispatchRecorder:
         self.addCleanup(self.forget_claims)
         return zonal_tasks.compute_boundary_zonal_stats.delay
 
+    def compute_on_arrival(self):
+        """The feed's Collection asks for its statistics as data arrives: a new one is Off (ADR 0065)."""
+        self.set_timing(Collection.BoundaryStatsTiming.ON_ARRIVAL)
+
+    def set_timing(self, timing):
+        Collection.objects.filter(pk=self.feed.ensure_collection().pk).update(boundary_stats_timing=timing)
+
     def forget_claims(self):
         """As if every claim period had passed."""
         keys = [zonal_tasks.harvest_claim_key(pk) for pk in Asset.objects.values_list("pk", flat=True)]
@@ -79,6 +86,7 @@ class AHarvestEnqueuesZonalStatisticsTests(DispatchRecorder, HarvestFeedMixin, T
     def setUp(self):
         super().setUp()
         load_boundary()
+        self.compute_on_arrival()
         self.record_dispatches()
         self.map_variable("rainfall")
         for n in range(1, 4):
@@ -106,6 +114,11 @@ class AHarvestEnqueuesZonalStatisticsTests(DispatchRecorder, HarvestFeedMixin, T
         self.resync_upstream(2)
 
         self.assertEqual(self.harvest_and_dispatch(), self.asset_pks_at(2))
+
+    def test_a_collection_switched_off_enqueues_nothing(self):
+        self.set_timing(Collection.BoundaryStatsTiming.OFF)
+
+        self.assertEqual(self.harvest_and_dispatch(), [])
 
     def test_a_collection_computing_no_boundary_levels_enqueues_nothing(self):
         Collection.objects.filter(pk=self.feed.ensure_collection().pk).update(boundary_stats_levels=[])
@@ -140,6 +153,7 @@ class TheBackfillIsBoundedByTheFeedsWindowTests(DispatchRecorder, HarvestFeedMix
     def setUp(self):
         super().setUp()
         load_boundary()
+        self.compute_on_arrival()
         self.record_dispatches()
         self.feed.window_start, self.feed.window_end = day(2), day(4)
         self.feed.save()
@@ -166,6 +180,7 @@ class AHarvestRecoversLostStatisticsTests(DispatchRecorder, HarvestFeedMixin, Te
     def setUp(self):
         super().setUp()
         self.boundary = load_boundary()
+        self.compute_on_arrival()
         self.record_dispatches()
         self.map_variable("rainfall")
         for n in range(1, 4):
@@ -255,6 +270,11 @@ class AHarvestRecoversLostStatisticsTests(DispatchRecorder, HarvestFeedMixin, Te
 
         self.assertEqual(self.harvest_and_dispatch(), [])
 
+    def test_a_collection_switched_off_recovers_nothing(self):
+        self.set_timing(Collection.BoundaryStatsTiming.OFF)
+
+        self.assertEqual(self.harvest_and_dispatch(), [])
+
     def test_a_collection_computing_no_levels_recovers_nothing(self):
         Collection.objects.filter(pk=self.feed.ensure_collection().pk).update(boundary_stats_levels=[])
 
@@ -272,6 +292,7 @@ class RecoveryAndTheSweepTests(DispatchRecorder, HarvestFeedMixin, TestCase):
     def setUp(self):
         super().setUp()
         load_boundary()
+        self.compute_on_arrival()
         self.record_dispatches()
         self.map_variable("rainfall")
         self.yesterday = (timezone.now() - timedelta(days=1)).replace(minute=0, second=0, microsecond=0)

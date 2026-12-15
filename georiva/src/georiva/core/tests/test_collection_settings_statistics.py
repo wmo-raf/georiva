@@ -1,4 +1,4 @@
-"""A Collection's Area statistics tab (ADR 0059): the boundary levels zonal statistics are computed at."""
+"""A Collection's Area statistics tab (ADR 0059, ADR 0065): when they are computed, and at which boundary levels."""
 
 from django.urls import reverse
 
@@ -7,6 +7,9 @@ from georiva.core.testing import sign_in_member
 from georiva.organisations.testing import dial_org, make_org_tree, make_organisation
 
 from .test_collection_settings import _Settings
+
+ARRIVAL = {"boundary_stats_timing": "on_arrival"}
+OFF = {"boundary_stats_timing": "off"}
 
 
 class AreaStatisticsTabTests(_Settings):
@@ -26,31 +29,63 @@ class AreaStatisticsTabTests(_Settings):
         self.assertEqual(response.context["form"]["boundary_stats_levels"].value(), [1, 2])
 
     def test_it_saves_the_levels(self):
-        response = self.client.post(self.url, {"boundary_stats_levels": ["2", "3"]})
+        response = self.client.post(self.url, {**ARRIVAL, "boundary_stats_levels": ["2", "3"]})
 
         self.assertRedirects(response, self.page_url)
         self.assertEqual(self.saved().boundary_stats_levels, [2, 3])
 
-    def test_no_level_chosen_switches_the_statistics_off(self):
-        self.client.post(self.url, {})
+    def test_a_new_collection_is_off(self):
+        response = self.client.get(self.url)
 
+        self.assertEqual(response.context["form"]["boundary_stats_timing"].value(), "off")
+
+    def test_it_saves_when_they_are_computed(self):
+        self.client.post(self.url, {**ARRIVAL, "boundary_stats_levels": ["1"]})
+        self.assertEqual(self.saved().boundary_stats_timing, "on_arrival")
+
+        self.client.post(self.url, {**OFF, "boundary_stats_levels": ["1"]})
+        self.assertEqual(self.saved().boundary_stats_timing, "off")
+
+    def test_as_data_arrives_with_no_level_is_refused_with_a_message(self):
+        response = self.client.post(self.url, ARRIVAL)
+
+        self.assertContains(response, "Tick at least one boundary level")
+        self.assertEqual(self.saved().boundary_stats_timing, "off")
+        self.assertEqual(self.saved().boundary_stats_levels, [1, 2])
+
+    def test_off_needs_no_level(self):
+        response = self.client.post(self.url, OFF)
+
+        self.assertRedirects(response, self.page_url)
         self.assertEqual(self.saved().boundary_stats_levels, [])
 
+    def test_a_post_that_does_not_say_when_is_refused(self):
+        response = self.client.post(self.url, {"boundary_stats_levels": ["3"]})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.saved().boundary_stats_levels, [1, 2])
+
+    def test_each_choice_is_explained(self):
+        response = self.client.get(self.url)
+
+        self.assertContains(response, "<dt>Off</dt>", html=True)
+        self.assertContains(response, "<dt>As data arrives</dt>", html=True)
+
     def test_a_level_that_does_not_exist_is_refused(self):
-        response = self.client.post(self.url, {"boundary_stats_levels": ["1", "9"]})
+        response = self.client.post(self.url, {**ARRIVAL, "boundary_stats_levels": ["1", "9"]})
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(self.saved().boundary_stats_levels, [1, 2])
 
     def test_it_says_what_was_saved(self):
-        response = self.client.post(self.url, {"boundary_stats_levels": ["1"]}, follow=True)
+        response = self.client.post(self.url, {**ARRIVAL, "boundary_stats_levels": ["1"]}, follow=True)
 
         self.assertContains(response, f"Area statistics settings of {self.collection.name} saved.")
 
     def test_it_returns_to_where_it_was_launched_from(self):
         launched_from = reverse("catalog:index")
 
-        response = self.client.post(self.url + f"?next={launched_from}", {"boundary_stats_levels": ["1"]})
+        response = self.client.post(self.url + f"?next={launched_from}", {**ARRIVAL, "boundary_stats_levels": ["1"]})
 
         self.assertRedirects(response, launched_from)
 
@@ -60,6 +95,7 @@ class AreaStatisticsTabTests(_Settings):
         self.client.post(
             self.url,
             {
+                **ARRIVAL,
                 "boundary_stats_levels": ["3"],
                 # Other tabs' fields, and fields with no form at all.
                 "name": "Renamed",
@@ -90,14 +126,17 @@ class AreaStatisticsTabTests(_Settings):
     def test_a_member_who_may_not_change_collections_is_refused(self):
         sign_in_member(self.client, "view_collection")
 
-        for response in (self.client.get(self.url), self.client.post(self.url, {"boundary_stats_levels": ["3"]})):
+        for response in (
+            self.client.get(self.url),
+            self.client.post(self.url, {**ARRIVAL, "boundary_stats_levels": ["3"]}),
+        ):
             self.assertRedirects(response, reverse("wagtailadmin_home"), fetch_redirect_response=False)
         self.assertEqual(self.saved().boundary_stats_levels, [1, 2])
 
     def test_a_member_who_may_change_collections_saves(self):
         sign_in_member(self.client, "change_collection")
 
-        self.client.post(self.url, {"boundary_stats_levels": ["3"]})
+        self.client.post(self.url, {**ARRIVAL, "boundary_stats_levels": ["3"]})
 
         self.assertEqual(self.saved().boundary_stats_levels, [3])
 
@@ -106,7 +145,7 @@ class AreaStatisticsTabTests(_Settings):
         sign_in_member(self.client, "change_collection", slug="other-org")
 
         self.assertEqual(self.client.get(self.url).status_code, 404)
-        self.assertEqual(self.client.post(self.url, {"boundary_stats_levels": ["3"]}).status_code, 404)
+        self.assertEqual(self.client.post(self.url, {**ARRIVAL, "boundary_stats_levels": ["3"]}).status_code, 404)
         self.assertEqual(self.saved().boundary_stats_levels, [1, 2])
 
     def test_the_instance_admin_does_not_find_another_organisations_collection_here(self):
@@ -116,7 +155,7 @@ class AreaStatisticsTabTests(_Settings):
 
     def test_a_save_appears_in_the_collection_pages_history_with_who_made_it(self):
         sign_in_member(self.client, "change_collection", username="amina")
-        self.client.post(self.url, {"boundary_stats_levels": ["3"]})
+        self.client.post(self.url, {**ARRIVAL, "boundary_stats_levels": ["3"]})
 
         rows = self.client.get(self.page_url).context["history"].rows
 

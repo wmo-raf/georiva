@@ -15,7 +15,7 @@ from rasterio.transform import from_bounds
 
 from georiva.analysis.zonal_stats import service, tasks
 from georiva.analysis.zonal_stats.models import BoundaryZonalStats
-from georiva.core.models import Asset
+from georiva.core.models import Asset, Collection
 from georiva.organisations.testing import make_org_tree, make_organisation
 
 
@@ -151,3 +151,25 @@ class ComputeOnceTests(TestCase):
         with mock.patch.object(tasks.compute_boundary_zonal_stats, "delay") as delay:
             self.command("--overwrite")
         delay.assert_called_once_with(self.asset.pk, overwrite=True)
+
+    def switch(self, **fields):
+        Collection.objects.filter(pk=self.tree["collection"].pk).update(**fields)
+
+    def command_over_all(self):
+        call_command("compute_boundary_stats", "--all", "--sync", stdout=mock.Mock())
+
+    def test_the_command_computes_a_collection_named_though_it_is_off(self):
+        self.switch(boundary_stats_timing=Collection.BoundaryStatsTiming.OFF)
+
+        self.command("--sync")
+
+        self.assertEqual(self.means(), {self.boundary.pk: 1.0})
+
+    def test_the_command_over_all_leaves_out_a_collection_that_is_off(self):
+        self.switch(boundary_stats_timing=Collection.BoundaryStatsTiming.OFF)
+        self.command_over_all()
+        self.assertEqual(self.means(), {})
+
+        self.switch(boundary_stats_timing=Collection.BoundaryStatsTiming.ON_ARRIVAL)
+        self.command_over_all()
+        self.assertEqual(self.means(), {self.boundary.pk: 1.0})

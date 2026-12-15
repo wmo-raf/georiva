@@ -24,7 +24,7 @@ python manage.py compute_boundary_stats \\
 # Recompute rows that are already up to date
 python manage.py compute_boundary_stats --collection kenya/chirps/chirps-monthly --overwrite
 
-# All collections with boundary_stats_level configured
+# Every collection whose area statistics are not Off (one named with --collection is computed even if it is)
 python manage.py compute_boundary_stats --all --sync
 """
 
@@ -50,7 +50,7 @@ class Command(BaseCommand):
         parser.add_argument(
             "--all",
             action="store_true",
-            help="Process all collections with boundary_stats_levels configured.",
+            help="Process every active collection whose area statistics are not Off.",
         )
         parser.add_argument(
             "--time-start",
@@ -158,13 +158,8 @@ class Command(BaseCommand):
 
         if options["all"]:
             return list(
-                Collection.objects.filter(
-                    is_active=True,
-                    boundary_stats_levels__isnull=False,
-                )
-                .exclude(
-                    boundary_stats_levels=[],
-                )
+                Collection.objects.filter(is_active=True)
+                .exclude(boundary_stats_timing=Collection.BoundaryStatsTiming.OFF)
                 .select_related("catalog")
             )
 
