@@ -1,0 +1,46 @@
+name: Upstream advisories
+
+# Opens an issue when a locked Python package has a security advisory, on its own project's
+# repository, that Dependabot does not know of (#978).
+on:
+  schedule:
+    - cron: "37 6 * * 1" # Mondays, 06:37 UTC
+  workflow_dispatch:
+  # A change to the check is tested and run for real, but opens nothing.
+  pull_request:
+    paths:
+      - .github/scripts/*check_upstream_advisories.py
+      - .github/upstream-advisories.toml
+      - .github/workflows/upstream-advisories.yml
+
+permissions:
+  contents: read
+  issues: write
+
+# Two runs at once could each open the same issue.
+concurrency: upstream-advisories-${{ github.event_name == 'pull_request' && github.ref || 'report' }}
+
+jobs:
+  check:
+    name: Check upstream advisories
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.12"
+
+      - uses: extractions/setup-just@v4
+        with:
+          just-version: "1.58.0"
+
+      - name: Test the check
+        run: just advisories-test
+
+      - name: Look for advisories that apply to our lockfiles
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ github.event_name == 'pull_request' && '1' || '' }}
+        run: uv run --script .github/scripts/check_upstream_advisories.py

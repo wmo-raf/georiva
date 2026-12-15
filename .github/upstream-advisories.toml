@@ -1,0 +1,21 @@
+# Read by .github/scripts/check_upstream_advisories.py, the weekly check for security
+# advisories that Dependabot does not know of (#978).
+
+# Where to look for a package whose PyPI page does not link its GitHub repository.
+# Not listed because they are not on GitHub: beautifulsoup4, et-xmlfile, openpyxl,
+# python-crontab.
+[repositories]
+cftime = "Unidata/cftime"
+eccodeslib = "ecmwf/eccodes"
+eckitlib = "ecmwf/eckit"
+gribberish = "mpiannucci/gribberish"
+httpx2-jsfetch = "pydantic/httpx2"
+icechunk = "earth-mover/icechunk"
+sortedcontainers = "grantjenks/python-sortedcontainers"
+zict = "dask/zict"
+
+# Advisories that do not apply to us, or that we accept. The reason is required:
+#
+# [[ignore]]
+# id = "GHSA-xxxx-xxxx-xxxx"
+# reason = "We never call the affected function."

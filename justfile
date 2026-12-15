@@ -211,6 +211,23 @@ uv-sync:
     uv sync --all-packages
 
 # ======================
+# Upstream security advisories (on the host, not in Docker)
+# ======================
+# Advisories that our locked packages' own projects list and Dependabot does not
+# know of (#978). CI runs the check weekly and opens issues. Both recipes take
+# their dependencies from the script's own header.
+
+advisories_check := ".github/scripts/check_upstream_advisories.py"
+
+# Print the upstream advisories that apply to our lockfiles; needs `gh` signed in
+advisories:
+    DRY_RUN=1 uv run --script {{ advisories_check }}
+
+# Test the upstream advisory check
+advisories-test:
+    uv run --no-project --with-requirements {{ advisories_check }} python .github/scripts/test_check_upstream_advisories.py
+
+# ======================
 # Lint & format (ruff, on the host, not in Docker)
 # ======================
 # Rules live in ./ruff.toml and cover core and the Titiler app together. The
