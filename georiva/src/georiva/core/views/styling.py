@@ -13,6 +13,10 @@ and the texture to draw it from; :func:`variable_style_stops`, which generates a
 ramp's stops without saving them so the map can show a ramp before the operator
 commits to it; and :func:`variable_style_colours`, the colour table unsaved
 stops would get, so the map colours them as Titiler will (#785).
+
+Its Area map section chooses which statistic of each area the item page's area
+map shows (#991); what that map is coloured with is
+``analysis/zonal_stats/area_map.py``'s.
 """
 
 import json
@@ -87,6 +91,34 @@ class VariableRangeForm(forms.Form):
         stored_min = None if value_min is None else self.variable.stored(value_min)
         Variable.validate_scale_type(cleaned.get("scale_type"), stored_min)
         return cleaned
+
+
+def _why_no_area_sum(variable) -> str:
+    return _(
+        "Sum is not offered: converting %(source)s to %(served)s shifts every value, so a total of the "
+        "converted values means nothing."
+    ) % {"source": variable.source_unit.symbol, "served": variable.units}
+
+
+class AreaStatisticForm(forms.Form):
+    """Which statistic the variable's area map shows (#991). Sum is offered, and
+    taken, only where the conversion into the served unit has no offset."""
+
+    area_statistic = forms.ChoiceField(label=_("Statistic"), choices=Variable.AreaStatistic.choices)
+
+    def __init__(self, *args, variable, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.variable = variable
+        if not variable.offers_area_sum:
+            self.fields["area_statistic"].widget.choices = [
+                choice for choice in Variable.AreaStatistic.choices if choice[0] != Variable.AreaStatistic.SUM
+            ]
+
+    def clean_area_statistic(self):
+        statistic = self.cleaned_data["area_statistic"]
+        if statistic == Variable.AreaStatistic.SUM and not self.variable.offers_area_sum:
+            raise ValidationError(_why_no_area_sum(self.variable))
+        return statistic
 
 
 def require_steps_when_stepped(form, cleaned):
@@ -542,6 +574,50 @@ def _template_encoding(template, variable):
     }
 
 
+#: Why a Variable has no area map to set up (#991).
+AREA_MAP_STORE = "store"
+AREA_MAP_OFF = "off"
+AREA_MAP_NO_BOUNDARIES = "no-boundaries"
+
+
+def _area_map_context(request, variable, form, *, page_url, return_url) -> dict:
+    """The Area map section: its form, or why there is no area map to set up."""
+    from georiva.analysis.zonal_stats.service import offered_levels
+
+    collection = variable.collection
+    if collection.store_mapping() is not None:
+        # Whatever the Collection chose: nothing is computed over a store (ADR 0065 §12).
+        return {"unavailable": AREA_MAP_STORE}
+    if not collection.offers_area_statistics:
+        return {
+            "unavailable": AREA_MAP_OFF,
+            "settings_url": _area_statistics_tab_url(request, variable, page_url, return_url),
+        }
+    if not offered_levels(collection):
+        return {"unavailable": AREA_MAP_NO_BOUNDARIES}
+    return {
+        "unavailable": None,
+        "form": form,
+        "why_no_sum": "" if variable.offers_area_sum else _why_no_area_sum(variable),
+        # A unit change since has ruled the chosen sum out: the mean is shown, the choice kept.
+        "sum_set_aside": variable.shown_area_statistic != variable.area_statistic,
+    }
+
+
+def _area_statistics_tab_url(request, variable, page_url, return_url) -> str | None:
+    """The Collection's Area statistics tab, or ``None`` for whoever may not open
+    it; the feed's own when the page was opened from a feed's Settings (ADR 0061)."""
+    from . import feed_settings
+    from .collection_settings import collection_settings
+
+    if not collection_settings.may_change(request.user):
+        return None
+    frame = feed_settings.variable_frame_for(request, variable, return_url)
+    if frame is not None:
+        return feed_settings.collection_url(frame.feed, variable.collection, "area-statistics")
+    return collection_settings.tab_url(variable.collection, "area-statistics", next_url=page_url)
+
+
 def _get_style_or_none(variable, slug):
     if not slug:
         return None
@@ -620,6 +696,7 @@ def variable_styling(request, collection_pk, variable_pk):
             "scale_type": variable.scale_type,
         },
     )
+    area_form = AreaStatisticForm(variable=variable, initial={"area_statistic": variable.shown_area_statistic})
     style_form = VariableStyleForm(
         ramp_queryset=ramp_queryset,
         initial={
@@ -656,6 +733,15 @@ def variable_styling(request, collection_pk, variable_pk):
                 # next saved, and its editor shows that before then (#806).
                 variable.save(update_fields=["value_min", "value_max", "scale_type", "modified"])
                 messages.success(request, _("Range saved."))
+                return redirect(style_url(selected))
+
+        elif action == "save-area-statistic":
+            area_form = AreaStatisticForm(request.POST, variable=variable)
+            if area_form.is_valid():
+                variable.area_statistic = area_form.cleaned_data["area_statistic"]
+                # Every statistic is computed and in the tiles already: nothing else follows.
+                variable.save(update_fields=["area_statistic", "modified"])
+                messages.success(request, _("Area map saved."))
                 return redirect(style_url(selected))
 
         elif action == "save-style":
@@ -850,6 +936,7 @@ def variable_styling(request, collection_pk, variable_pk):
         "range_form": range_form,
         "range_open": bool(range_form.errors) or _range_needs_attention(variable, selected),
         "style_form": style_form,
+        "area_map": _area_map_context(request, variable, area_form, page_url=form_url, return_url=return_url),
         "stop_rows": stop_rows,
         "origin": origin,
         "starting_over": starting_over,
