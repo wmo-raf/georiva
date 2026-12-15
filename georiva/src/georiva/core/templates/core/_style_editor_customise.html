@@ -1,7 +1,8 @@
 {% load i18n %}
 {% comment %}
     "Customise stops" on a ramp or template style (#806). The button submits
-    #vs-customise-form, which sits outside the style form and asks first.
+    the "customise" form of _style_form.html, which sits outside the style form
+    and asks first.
 {% endcomment %}
 <div class="vs-customise">
     <p class="help-text">
@@ -11,7 +12,7 @@
             {% trans "These stops are the template's bands, and a save never changes them. To change a band, edit them by hand." %}
         {% endif %}
     </p>
-    <button type="submit" form="vs-customise-form" class="button button-small button-secondary" id="vs-customise">
+    <button type="submit" form="{{ ids }}-customise-form" class="button button-small button-secondary" id="{{ ids }}-customise">
         {% trans "Customise stops" %}
     </button>
 </div>

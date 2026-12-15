@@ -311,6 +311,23 @@ def level_has_values(asset: Asset, level: int) -> bool:
     ).exists()
 
 
+def extent_with_values(asset: Asset, level: int) -> list[float] | None:
+    """``[west, south, east, north]`` of the boundaries of ``level`` that have a
+    value for ``asset``, ``None`` when none has."""
+    from django.contrib.gis.db.models import Extent
+
+    from .models import BoundaryZonalStats
+
+    extent = BoundaryZonalStats.objects.filter(
+        time=asset.item.time,
+        item=asset.item,
+        variable=asset.variable,
+        boundary__level=level,
+        mean__isnull=False,
+    ).aggregate(extent=Extent("boundary__geom"))["extent"]
+    return list(extent) if extent else None
+
+
 def tiles_version(asset: Asset, level: int) -> str:
     """
     What an area map's tiles are drawn from, for their address: the bytes the

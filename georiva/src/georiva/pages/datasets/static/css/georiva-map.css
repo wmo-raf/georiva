@@ -586,6 +586,13 @@
     margin-top: 0.2rem;
 }
 
+.gr-map-legend-note {
+    margin-top: 0.35rem;
+    text-align: center;
+    font-size: 0.62rem;
+    color: rgba(255, 255, 255, 0.6);
+}
+
 .gr-map-legend-opacity {
     display: flex;
     justify-content: space-between;
@@ -868,6 +875,10 @@
     color: var(--gr-text-3);
 }
 
+.gr-map-canvas--light .gr-map-legend-note {
+    color: var(--gr-text-2);
+}
+
 .gr-map-canvas--light .gr-map-legend-opacity {
     color: var(--gr-text-3);
     border-top-color: rgba(0, 0, 0, 0.06);
@@ -1033,6 +1044,22 @@
     gap: 0.75rem;
 }
 
+.gr-boundary-tooltip-stat[hidden] {
+    display: none;
+}
+
+/* The statistic the map is coloured by, set off from the three under it. */
+.gr-boundary-tooltip-stat--shown {
+    margin-bottom: 0.35rem;
+    padding-bottom: 0.35rem;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.gr-boundary-tooltip-stat--shown .gr-boundary-tooltip-label,
+.gr-boundary-tooltip-stat--shown .gr-boundary-tooltip-value {
+    font-weight: 700;
+}
+
 .gr-boundary-tooltip-label {
     font-size: 0.68rem;
     color: rgba(255, 255, 255, 0.45);
@@ -1057,6 +1084,10 @@
 
 .gr-map-canvas--light .gr-boundary-tooltip-name {
     color: var(--gr-text-1);
+}
+
+.gr-map-canvas--light .gr-boundary-tooltip-stat--shown {
+    border-bottom-color: rgba(0, 0, 0, 0.1);
 }
 
 .gr-map-canvas--light .gr-boundary-tooltip-label {

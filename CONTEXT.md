@@ -1095,9 +1095,10 @@ _Avoid_: boundary aggregates, district stats
 
 **On view** / **On arrival**:
 A Collection's choice of when its area statistics are computed, the third being *Off*. *On view*, the admin's "When
-someone views it", computes one asset at one level the first time a viewer picks that level, and saves it. *On
-arrival*, "As data arrives", computes every COG as it is saved; what it is missing is still filled on view. See
-ADR 0065.
+someone views it", computes one asset at one level the first time it is asked for, and saves it: a viewer picks that
+level, or whoever styles the Variable previews the area map there or fits its range, which asks for every level offered
+(#993). *On arrival*, "As data arrives", computes every COG as it is saved; what it is missing is still filled on view.
+See ADR 0065.
 _Avoid_: lazy, on demand, precomputed
 
 ### Styling
@@ -1125,7 +1126,17 @@ over the variable's range generates stops; the operator fine-tunes them, includi
 Each records its **style origin**. See ADR 0022.
 _Avoid_: ColorPalette (retired model), style preset
 
-**Style origin** (`VariableStyle.origin`):
+**Area style** (`AreaStyle`):
+The style a Variable's area map has of its own, at most one, used in place of the default Variable style. Its stops
+follow a Variable style's rules (**style origin**, **stops snapshot**, under/over) but over a range of its own, so it
+never touches the Variable's range or encoding curve, and it colours the mean, minimum and maximum. Beside them, and
+kept apart, the ramp and direction chosen for a sum, which is stretched to each map. Not a Variable style, and never
+published: tiles, WMTS, STAC and tile-config do not know of it. Set in the Styling surface's Area map view, where
+its range can be fitted to the previewed Item's areas and unsaved changes are previewed on them (#993). See ADR 0022
+(#992).
+_Avoid_: choropleth style, boundary style, area palette
+
+**Style origin** (`VariableStyle.origin`, `AreaStyle.origin`):
 How a Variable style was made, and so what drives its stops: `template` (its template's bands; only a template picked
 in place in its editor changes them), `ramp` (always its ramp, mode, steps and reverse over the range; every save regenerates them) or `custom`
 (the operator's own stops — the only ones fine-tuned by hand). Set when the style is made; "Customise stops" turns a
@@ -1177,7 +1188,9 @@ _Avoid_: sync, refresh (for re-provision behavior on styling)
 **Styling surface**:
 The one editing UI for ranges and styles: a collection-level Styling page (swatch + range per variable) drilling
 into the single canonical per-variable form (range, scale type, ramp picker, steps, stop fine-tuning, legend
-preview, style-set management). All other admin surfaces show styling read-only with a link. See ADR 0022.
+preview, style-set management). That form has two views, each with its own address and preview and nothing of the
+other's: **Raster**, the styles and range, and **Area map**, the statistic and area style. All other admin surfaces
+show styling read-only with a link. See ADR 0022.
 _Avoid_: visualization settings, palette editor (for the per-variable act)
 
 **Style selector**:

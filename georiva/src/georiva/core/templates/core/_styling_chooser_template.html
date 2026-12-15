@@ -1,0 +1,58 @@
+{% load i18n wagtailadmin_tags %}
+{% comment %}
+    The Style template picker (#791). Applying one writes a new stepped
+    style: the template's bands converted into this variable's source unit,
+    a snapshot it never follows again. Only templates whose unit converts
+    are offered; "Show all" lists the rest, disabled, with the reason.
+    The chosen template's range, curve and warnings show beside it, before
+    anything is applied.
+{% endcomment %}
+<details class="vs-chooser-option" name="{{ ids }}-start"{% if recommended %} open{% endif %}>
+    <summary>
+        <span class="vs-chooser-title">{% trans "From a template" %}</span>
+        {% if recommended %}<span class="w-status w-status--primary">{% trans "Recommended" %}</span>{% endif %}
+        <span class="vs-chooser-blurb">{% trans "An operational look, laid out for a quantity like rainfall or temperature." %}</span>
+        <span class="vs-disclosure-toggle" aria-hidden="true">{% icon name="arrow-down" classname="vs-disclosure-icon" %}</span>
+    </summary>
+    <form method="post" action="{{ form_url }}"{% if starting_over %} data-confirm="{% trans 'Start this style over from this template? Its stops are replaced, and its ramp or template with them.' %}"{% endif %}>
+        {% csrf_token %}
+        <input type="hidden" name="action" value="{{ template_action }}">
+        {% include "core/_styling_start_over_fields.html" %}
+        {% if template_picker.offered %}
+            <div class="vs-template-catalogue">
+                {% for group in template_picker.offered %}
+                    {% include "core/_styling_template_group.html" with group=group %}
+                {% endfor %}
+            </div>
+        {% else %}
+            <p class="help-text">
+                {% blocktrans with unit=variable.source_unit.symbol %}No Style template is in a unit that converts into {{ unit }}.{% endblocktrans %}
+            </p>
+        {% endif %}
+        {% if template_picker.excluded %}
+            <details class="vs-template-excluded">
+                <summary>
+                    {% blocktrans count counter=template_picker.excluded_count %}Show all templates ({{ counter }} more, not offered for this unit){% plural %}Show all templates ({{ counter }} more, not offered for this unit){% endblocktrans %}
+                </summary>
+                <div class="vs-template-catalogue">
+                    {% for group in template_picker.excluded %}
+                        {% include "core/_styling_template_group.html" with group=group excluded=True %}
+                    {% endfor %}
+                </div>
+            </details>
+        {% endif %}
+        {% if template_picker.offered %}
+            {% if offer_template_encoding %}
+                <div class="vs-field">
+                    <label class="vs-template-encoding-choice">
+                        <input type="checkbox" name="accept_encoding" checked>
+                        {% trans "Also use its range and curve (applies to every style of this variable)" %}
+                    </label>
+                </div>
+            {% endif %}
+            <div class="vs-actions">
+                <button type="submit" class="button">{% trans "Apply template" %}</button>
+            </div>
+        {% endif %}
+    </form>
+</details>

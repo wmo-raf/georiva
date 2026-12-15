@@ -13,6 +13,9 @@ and the texture to draw it from; :func:`variable_style_stops`, which generates a
 ramp's stops without saving them so the map can show a ramp before the operator
 commits to it; and :func:`variable_style_colours`, the colour table unsaved
 stops would get, so the map colours them as Titiler will (#785).
+
+Its Area map view, the statistic and colours of the item page's area map
+(#991, #992), is ``area_styling.py``'s, which shares this editor.
 """
 
 import json
@@ -23,8 +26,6 @@ from django.core.exceptions import ValidationError
 from django.http import JsonResponse
 from django.shortcuts import redirect, render
 from django.urls import reverse
-from django.utils import timezone
-from django.utils.formats import localize
 from django.utils.translation import gettext_lazy as _
 from wagtail.admin import messages
 from wagtail.admin.utils import get_valid_next_url_from_request
@@ -96,15 +97,14 @@ def require_steps_when_stepped(form, cleaned):
         form.add_error("steps", _("Stepped mode needs a number of classes."))
 
 
-class VariableStyleForm(forms.Form):
-    """The style's own fields; the stops travel beside it as row inputs.
+class StyleFieldsForm(forms.Form):
+    """Any style's own fields; the stops travel beside it as row inputs.
 
     Which fields a save reads depends on the style's origin (#806): a ramp
     style's ramp, mode, steps and reverse; a custom style's stop rows; a
-    template style's name, out-of-range settings and picked template (#807). The rest of the form
+    template style's out-of-range settings and picked template (#807). The rest of the form
     is optional so each editor posts only what it shows."""
 
-    name = forms.CharField(max_length=255)
     ramp = forms.ModelChoiceField(queryset=ColorRamp.objects.none(), required=False)
     mode = forms.ChoiceField(choices=VariableStyle.Mode.choices, required=False)
     steps = forms.IntegerField(required=False, min_value=2)
@@ -123,6 +123,12 @@ class VariableStyleForm(forms.Form):
         cleaned = super().clean()
         require_steps_when_stepped(self, cleaned)
         return cleaned
+
+
+class VariableStyleForm(StyleFieldsForm):
+    """A Variable style's: the same, and its name."""
+
+    name = forms.CharField(max_length=255)
 
 
 class RampStartForm(forms.Form):
@@ -151,7 +157,12 @@ class RampStopsForm(RampStartForm):
     reverse = forms.BooleanField(required=False)
 
 
-def _stop_rows(post):
+def ramp_start_steps(data):
+    """The classes a cleaned ramp form asks for: none unless it is stepped."""
+    return data["steps"] if data["mode"] == VariableStyle.Mode.STEPPED else None
+
+
+def submitted_stop_rows(post):
     """The submitted stop rows verbatim, fully-empty rows skipped — the one
     reading of the row inputs, shared by parsing and failed-form re-renders."""
     return [
@@ -161,14 +172,14 @@ def _stop_rows(post):
     ]
 
 
-def _parse_stops(post):
+def parse_stops(post):
     """The submitted stop rows as snapshot entries.
 
     Only numeric parsing happens here; color shape and value ordering are the
     model's rules and stay there (``VariableStyle.clean()``).
     """
     entries = []
-    for row in _stop_rows(post):
+    for row in submitted_stop_rows(post):
         try:
             value = float(row["value"])
         except ValueError:
@@ -177,16 +188,25 @@ def _parse_stops(post):
     return entries
 
 
-def _switched_template(request, style):
+def picked_template(request):
+    """The Style template the request posts, or ``None``: only one the organisation may see counts."""
+    return (
+        scoped_queryset(request, StyleTemplate.objects.select_related("unit"))
+        .filter(pk=int_or_none(request.POST.get("template")))
+        .first()
+    )
+
+
+def switched_template(request, style):
     """The template a template style's editor picked in place of its own
     (#807), or None when it kept its own, picked nothing, or is not a template
     style. Only a template the organisation may see counts."""
     if style.origin != VariableStyle.Origin.TEMPLATE or style.pk is None:
         return None
-    picked = _int_or_none(request.POST.get("template"))
+    picked = int_or_none(request.POST.get("template"))
     if picked is None or picked == style.template_id:
         return None
-    template = scoped_queryset(request, StyleTemplate.objects.select_related("unit")).filter(pk=picked).first()
+    template = picked_template(request)
     if template is None:
         raise ValidationError({"template": _("Pick a Style template.")})
     return template
@@ -224,14 +244,14 @@ def _report_saved(request, message, variable, *, template=None, took_encoding=Fa
             messages.warning(request, warning)
 
 
-def _int_or_none(raw):
+def int_or_none(raw):
     try:
         return int(raw)
     except (TypeError, ValueError):
         return None
 
 
-def _add_model_errors(form, error):
+def add_model_errors(form, error):
     """Surface a model ValidationError on the plain form driving it."""
     for field, messages_ in error.message_dict.items():
         target = field if field in form.fields else None
@@ -250,7 +270,7 @@ RAMP_TYPE_ORDER = (
 )
 
 
-def _ramp_groups(ramp_queryset, selected_ramp_id):
+def ramp_groups(ramp_queryset, selected_ramp_id):
     """The ramp catalog as headed groups for the picker (#383).
 
     Grouping is by ``ramp_type`` rather than left flat, because the distinction
@@ -355,15 +375,16 @@ def _preview_frame(item, variable):
     """One item as the map draws it — what the first paint and every step share.
 
     ``time`` and ``referenceTime`` are pre-formatted the way the template shows
-    them, so the page never reformats a timestamp in another locale or zone.
+    them, so the page never reformats a timestamp in another locale or zone. They
+    are the public pages' dates, for the Collection's time resolution and in UTC.
     """
     return {
         "itemPk": item.pk,
         "textureUrl": titiler_encoded_preview_url(item, variable),
         "bounds": list(item.bounds) if item.bounds else None,
         "itemUrl": reverse("item_preview", args=[item.pk]),
-        "time": localize(timezone.localtime(item.time)),
-        "referenceTime": (localize(timezone.localtime(item.reference_time)) if item.reference_time else None),
+        "time": item.display_time_utc(variable.collection.time_resolution),
+        "referenceTime": item.display_reference_time_utc,
         "hasPrev": Item.objects.neighbour_for_variable(variable, item, "prev") is not None,
         "hasNext": Item.objects.neighbour_for_variable(variable, item, "next") is not None,
     }
@@ -413,26 +434,36 @@ def variable_style_colours(request, collection_pk, variable_pk):
     collection = get_org_object_or_404(request, Collection, pk=collection_pk)
     variable = get_org_object_or_404(request, Variable, pk=variable_pk, collection=collection)
 
+    style, refusal = asked_style(request.GET, variable, VariableStyle)
+    if refusal is not None:
+        return refusal
+    return JsonResponse({"colourTable": colour_table(variable, style), "legend": legend(variable, style)})
+
+
+def asked_style(params, variable, model) -> tuple:
+    """``(style, None)``, the unsaved ``model`` the query or form ``params`` describes, or ``(None,
+    refusal)``. ``stops`` is JSON in the served unit, ``under`` and ``over``
+    the out-of-range settings."""
     refused = JsonResponse({"error": _("Each stop needs a number and a hex color, in ascending order.")}, status=400)
     try:
-        stops = json.loads(request.GET.get("stops", "[]"))
+        stops = json.loads(params.get("stops", "[]"))
     except ValueError:
-        return refused
+        return None, refused
     if not isinstance(stops, list) or not all(
         isinstance(stop, dict) and isinstance(stop.get("value"), (int, float)) and not isinstance(stop["value"], bool)
         for stop in stops
     ):
-        return refused
-    under = request.GET.get("under") or OutOfRange.CLAMP
-    over = request.GET.get("over") or OutOfRange.CLAMP
+        return None, refused
+    under = params.get("under") or OutOfRange.CLAMP
+    over = params.get("over") or OutOfRange.CLAMP
     if under not in OutOfRange.values or over not in OutOfRange.values:
-        return JsonResponse({"error": _("Under and over are each clamp or transparent.")}, status=400)
-    style = VariableStyle(variable=variable, stops=variable.stored_stops(stops), under=under, over=over)
+        return None, JsonResponse({"error": _("Under and over are each clamp or transparent.")}, status=400)
+    style = model(variable=variable, stops=variable.stored_stops(stops), under=under, over=over)
     try:
         style.clean()
     except ValidationError:
-        return refused
-    return JsonResponse({"colourTable": colour_table(variable, style), "legend": legend(variable, style)})
+        return None, refused
+    return style, None
 
 
 def collection_styling(request, collection_pk):
@@ -477,11 +508,12 @@ def collection_styling(request, collection_pk):
     return render(request, "core/collection_styling.html", context)
 
 
-def _template_picker(templates, variable):
+def template_picker(templates, variable, *, with_encoding=True):
     """The Style template catalogue as the picker shows it (#791): grouped by
     quantity, in catalogue order, split into the templates whose unit converts
     into the Variable's source unit and the rest, each with the reason it is
-    not offered — what "show all" reveals."""
+    not offered — what "show all" reveals. ``with_encoding`` adds what each
+    would do to the Variable's range and curve."""
     labels = dict(StyleTemplate.Quantity.choices)
     offered, excluded = {}, {}
     # The catalogue shares a handful of units: each is judged once.
@@ -506,7 +538,8 @@ def _template_picker(templates, variable):
             "reason": reason,
         }
         if reason is None:
-            row["encoding"] = _template_encoding(template, variable)
+            if with_encoding:
+                row["encoding"] = _template_encoding(template, variable)
             # What picking it shows at once, unsaved (#807): its stops as the
             # form speaks them, in the served unit, and its out-of-range settings.
             row["stops_json"] = json.dumps(variable.served_stops(style_application.template_stops(template, variable)))
@@ -549,7 +582,10 @@ def _get_style_or_none(variable, slug):
 
 
 def variable_styling(request, collection_pk, variable_pk):
-    """The canonical per-variable form (ADR 0022): range, ramp, stops, styles."""
+    """The canonical per-variable form (ADR 0022), in two views: the raster's styles
+    and range, and the area map's statistic and colours (``area_styling.py``)."""
+    from .area_styling import VIEW, AreaMapView
+
     collection = get_org_object_or_404(
         request,
         Collection.objects.select_related("catalog"),
@@ -578,6 +614,45 @@ def variable_styling(request, collection_pk, variable_pk):
 
     form_url = addressed()
 
+    frame = {
+        "breadcrumbs_items": [
+            {"url": reverse("wagtailadmin_home"), "label": _("Home")},
+            {"url": reverse("catalog:index"), "label": _("Catalogs")},
+            {
+                "url": reverse("collection_items_list", args=[collection.pk]),
+                "label": collection.name,
+            },
+            {
+                "url": reverse("collection_styling", args=[collection.pk]),
+                "label": _("Styling"),
+            },
+            {"url": None, "label": variable.name},
+        ],
+        "header_title": _("Styling — %(variable)s") % {"variable": variable.name},
+        # Styling is a tab of the Variable's settings (ADR 0059). Whoever may not open the others is shown no
+        # strip. Opened from a feed's Settings, the strip is the feed's, so its tabs lead back there (ADR 0061 §2).
+        "settings_tabs": _settings_strip(request, variable, return_url),
+        "header_icon": "palette",
+        "collection": collection,
+        "variable": variable,
+        "return_url": return_url,
+        "raster_url": form_url,
+        "areas_url": addressed(view=VIEW),
+        # What style_editor.js compares an origin with, in either view.
+        "origin_values": {origin.name: origin.value for origin in VariableStyle.Origin},
+    }
+
+    if AreaMapView.asked_for(request):
+        view = AreaMapView(request, variable, ramp_queryset=ramp_queryset, addressed=addressed, return_url=return_url)
+        done = view.handle(request.POST["action"]) if request.method == "POST" else None
+        if done is not None:
+            return done
+        return render(
+            request,
+            "core/variable_styling.html",
+            {**frame, "form_url": view.url(), "area_map": view.context()},
+        )
+
     def style_url(style=None, start=None):
         query = {"style": NEW_STYLE if style is None else style.slug}
         if start:
@@ -604,8 +679,9 @@ def variable_styling(request, collection_pk, variable_pk):
     # new style re-renders the editor, never the chooser. "Start over" (#807)
     # reopens the chooser on a saved style, to remake that same style; its
     # scratch is the same empty editor, and a rejected save of it stays there.
+    visiting = request.method == "GET"
     starting_over, scratch = _start_flags(request, selected, creating)
-    show_chooser = request.method == "GET" and (creating or starting_over) and not scratch
+    show_chooser = visiting and (creating or starting_over) and not scratch
     # The range and curve every style shares are set only with the default
     # style (#791, #800): a new style when it will be the first, a saved one
     # when it is the default.
@@ -637,7 +713,7 @@ def variable_styling(request, collection_pk, variable_pk):
     # A ramp style saved over a range since changed (#806): its next save lays
     # the ramp over the current range, so the editor shows those stops now,
     # unsaved, rather than the ones a save would silently replace.
-    laid_over_old_range = request.method == "GET" and bool(selected) and not scratch and selected.laid_over_old_range()
+    laid_over_old_range = visiting and bool(selected) and not scratch and selected.laid_over_old_range()
     if laid_over_old_range:
         stop_rows = variable.served_stops(selected.ramp_stops())
     # Where a refused start goes back to: the chooser it came from.
@@ -645,7 +721,6 @@ def variable_styling(request, collection_pk, variable_pk):
 
     if request.method == "POST":
         action = request.POST.get("action")
-
         if action == "save-range":
             range_form = VariableRangeForm(request.POST, variable=variable)
             if range_form.is_valid():
@@ -672,14 +747,14 @@ def variable_styling(request, collection_pk, variable_pk):
                         # custom now, its ramp or template link dropped.
                         style.start_over(VariableStyle.Origin.CUSTOM)
                 try:
-                    switched = _switched_template(request, style)
+                    switched = switched_template(request, style)
                     take_encoding = bool(request.POST.get("accept_encoding"))
                     style_application.save_edit(
                         style,
                         name=data["name"],
                         under=data["under"],
                         over=data["over"],
-                        stops=variable.stored_stops(_parse_stops(request.POST)),
+                        stops=variable.stored_stops(parse_stops(request.POST)),
                         ramp=data["ramp"],
                         mode=data["mode"],
                         steps=data["steps"],
@@ -690,7 +765,7 @@ def variable_styling(request, collection_pk, variable_pk):
                 except style_application.ConversionRefused as refused:
                     style_form.add_error(None, str(refused))
                 except ValidationError as error:
-                    _add_model_errors(style_form, error)
+                    add_model_errors(style_form, error)
                 else:
                     _report_saved(
                         request,
@@ -700,14 +775,10 @@ def variable_styling(request, collection_pk, variable_pk):
                         took_encoding=switched is not None and take_encoding and style.is_default,
                     )
                     return redirect(style_url(style))
-            stop_rows = _stop_rows(request.POST)
+            stop_rows = submitted_stop_rows(request.POST)
 
         elif action == "apply-template":
-            template = (
-                scoped_queryset(request, StyleTemplate.objects.select_related("unit"))
-                .filter(pk=_int_or_none(request.POST.get("template")))
-                .first()
-            )
+            template = picked_template(request)
             if template is None:
                 messages.error(request, _("Pick a Style template to apply."))
                 return redirect(chooser_url)
@@ -806,13 +877,13 @@ def variable_styling(request, collection_pk, variable_pk):
         selected_ramp_id = int(style_form["ramp"].value())
     except (TypeError, ValueError):
         selected_ramp_id = None
-    ramp_groups = _ramp_groups(ramp_queryset, selected_ramp_id)
+    grouped_ramps = ramp_groups(ramp_queryset, selected_ramp_id)
     # Which editor the style gets (#806): only its own path's controls. A new
     # style here is one started from scratch, and so is a style started over
     # from scratch (#807).
     origin = selected.origin if selected and not scratch else VariableStyle.Origin.CUSTOM
     selected_ramp = next(
-        (ramp for group in ramp_groups for ramp in group["ramps"] if ramp["selected"]),
+        (ramp for group in grouped_ramps for ramp in group["ramps"] if ramp["selected"]),
         None,
     )
     # A template style's picker (#807, #810): its own template checked, unless
@@ -820,29 +891,17 @@ def variable_styling(request, collection_pk, variable_pk):
     # template" open.
     picked_template_id = selected.template_id if selected else None
     if origin == VariableStyle.Origin.TEMPLATE and request.method == "POST":
-        picked_template_id = _int_or_none(request.POST.get("template")) or picked_template_id
+        picked_template_id = int_or_none(request.POST.get("template")) or picked_template_id
 
     context = {
-        "breadcrumbs_items": [
-            {"url": reverse("wagtailadmin_home"), "label": _("Home")},
-            {"url": reverse("catalog:index"), "label": _("Catalogs")},
-            {
-                "url": reverse("collection_items_list", args=[collection.pk]),
-                "label": collection.name,
-            },
-            {
-                "url": reverse("collection_styling", args=[collection.pk]),
-                "label": _("Styling"),
-            },
-            {"url": None, "label": variable.name},
-        ],
-        "header_title": _("Styling — %(variable)s") % {"variable": variable.name},
-        # Styling is a tab of the Variable's settings (ADR 0059). Whoever may not open the others is shown no
-        # strip. Opened from a feed's Settings, the strip is the feed's, so its tabs lead back there (ADR 0061 §2).
-        "settings_tabs": _settings_strip(request, variable, return_url),
-        "header_icon": "palette",
-        "collection": collection,
-        "variable": variable,
+        **frame,
+        # What every element id of this editor starts with: `_style_form.html`.
+        "ids": "vs",
+        "style_slug": "" if creating else selected.slug,
+        "save_action": "save-style",
+        "customise_action": "customise-stops",
+        "template_action": "apply-template",
+        "ramp_action": "start-from-ramp",
         "styles": styles,
         "style_spans": _style_spans(variable, styles),
         "selected": selected,
@@ -854,17 +913,16 @@ def variable_styling(request, collection_pk, variable_pk):
         "origin": origin,
         "starting_over": starting_over,
         "laid_over_old_range": laid_over_old_range,
+        "unsaved": laid_over_old_range,
         # The values templates compare and post, never spelled there (#806, #807).
         "Origin": VariableStyle.Origin,
-        "origin_values": {origin.name: origin.value for origin in VariableStyle.Origin},
         "start_values": {"over": START_OVER, "scratch": START_SCRATCH},
         "new_scratch_url": style_url(None, START_SCRATCH),
         "start_over_url": style_url(selected, START_OVER) if selected else None,
-        "ramp_groups": ramp_groups,
+        "ramp_groups": grouped_ramps,
         "selected_ramp": selected_ramp,
         "ramp_catalog_url": reverse("colorramp:index"),
         "form_url": form_url,
-        "return_url": return_url,
         "stops_url": reverse("variable_style_stops", args=[collection.pk, variable.pk]),
         # The preview bar's legend comes from here too, data or none (#812).
         "colours_url": reverse("variable_style_colours", args=[collection.pk, variable.pk]),
@@ -876,7 +934,7 @@ def variable_styling(request, collection_pk, variable_pk):
         "show_chooser": show_chooser,
         "scratch": scratch,
         "template_picker": (
-            _template_picker(
+            template_picker(
                 scoped_queryset(
                     request, StyleTemplate.objects.select_related("unit", "organisation")
                 ).in_catalogue_order(),
@@ -923,7 +981,7 @@ def variable_style_stops(request, collection_pk, variable_pk):
         first_error = next(iter(stops_form.errors.values()))[0]
         return JsonResponse({"error": first_error}, status=400)
     data = stops_form.cleaned_data
-    steps = data["steps"] if data["mode"] == VariableStyle.Mode.STEPPED else None
+    steps = ramp_start_steps(data)
     return JsonResponse(
         {
             "stops": served_ramp_stops(data["ramp"], variable, mode=data["mode"], steps=steps, reverse=data["reverse"]),

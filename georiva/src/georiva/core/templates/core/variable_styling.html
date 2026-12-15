@@ -71,7 +71,7 @@
             max-inline-size: 100%;
         }
 
-        #vs-steps-field input[type="number"] {
+        .vs-steps-field input[type="number"] {
             inline-size: 6rem;
         }
 
@@ -678,6 +678,32 @@
             align-self: flex-start;
         }
 
+        /* The area map's colours, set off from its statistic above (#992). */
+        .vs-area-colours {
+            margin-block-start: 1.25rem;
+            padding-block-start: 1.25rem;
+            border-block-start: 1px solid var(--w-color-border-furniture);
+        }
+
+        /* Its notes stand clear of the buttons and boxes above them. */
+        #vs-area-map .vs-field-row ~ .help-text,
+        #vs-area-map form ~ .help-text,
+        #vs-area-map form > .vs-unsaved {
+            margin-block-start: 1rem;
+        }
+
+        .vs-style-header h3 {
+            margin: 0;
+        }
+
+        .vs-area-range {
+            margin-block-start: 0.75rem;
+        }
+
+        .vs-area-range > .vs-field {
+            inline-size: 12rem;
+        }
+
         .vs-style-actions form {
             margin: 0;
         }
@@ -695,7 +721,7 @@
          * `display`, and .button sets one — so both toggled controls need this
          * spelled out.
          */
-        #vs-add-stop[hidden],
+        .vs-add-stop[hidden],
         .vs-range-hint[hidden],
         .vs-unsaved[hidden] {
             display: none;
@@ -1134,6 +1160,103 @@
         .vs-map-note[hidden] {
             display: none;
         }
+
+        /* One of a few: the page's view, raster or areas, and which boundary level (#993). */
+        .vs-switch {
+            display: inline-flex;
+            margin-block-end: 0.75rem;
+            border: 1px solid var(--w-color-border-furniture);
+            border-radius: 5px;
+            overflow: hidden;
+        }
+
+        .vs-views {
+            margin-block-end: 1.25rem;
+        }
+
+        .vs-switch :is(button, a) {
+            padding: 0.35rem 0.9rem;
+            border: 0;
+            background: transparent;
+            color: var(--w-color-text-label);
+            font-size: 0.875rem;
+            text-decoration: none;
+            cursor: pointer;
+        }
+
+        .vs-switch :is(button, a) + :is(button, a) {
+            border-inline-start: 1px solid var(--w-color-border-furniture);
+        }
+
+        .vs-switch :is([aria-pressed="true"], [aria-current="page"]) {
+            background: var(--w-color-surface-button-default);
+            color: var(--w-color-text-button);
+            font-weight: 600;
+        }
+
+        .vs-area-computing {
+            margin-inline-start: 0.6rem;
+            padding: 0.2rem 0.6rem;
+            border-radius: 3px;
+            background: var(--w-color-surface-page);
+            color: var(--w-color-text-label);
+            font-size: 0.85em;
+        }
+
+        .vs-area-legend {
+            margin-block-start: 0.75rem;
+            color: var(--w-color-text-label);
+            font-size: 0.85em;
+        }
+
+        .vs-area-legend[hidden],
+        .vs-area-range > .button[hidden],
+        .vs-area-fit-status:empty {
+            display: none;
+        }
+
+        .vs-area-legend [data-area="scale"] {
+            margin-block: 0.4rem;
+        }
+
+        .vs-area-units {
+            color: var(--w-color-text-meta);
+        }
+
+        /* js/area_map.js's box beside the pointer, in the admin's own colours. */
+        .gr-boundary-tooltip {
+            position: absolute;
+            z-index: 2;
+            min-inline-size: 8rem;
+            padding: 0.4rem 0.6rem;
+            border: 1px solid var(--w-color-border-furniture);
+            border-radius: 4px;
+            background: var(--w-color-surface-page);
+            color: var(--w-color-text-label);
+            font-size: 0.8em;
+            pointer-events: none;
+        }
+
+        .gr-boundary-tooltip[hidden],
+        .gr-boundary-tooltip-stat[hidden] {
+            display: none;
+        }
+
+        .gr-boundary-tooltip-name {
+            font-weight: 600;
+        }
+
+        .gr-boundary-tooltip-stat {
+            display: flex;
+            gap: 0.75rem;
+            justify-content: space-between;
+        }
+
+        .gr-boundary-tooltip-stat--shown {
+            margin-block-end: 0.25rem;
+            border-block-end: 1px solid var(--w-color-border-furniture);
+            font-weight: 600;
+        }
     </style>
 {% endblock %}
 
@@ -1143,6 +1266,15 @@
         <p class="vs-back-row"><a class="vs-back button button-small button-secondary" href="{{ return_url }}">{% icon name="arrow-left" %}{% trans "Back" %}</a></p>
     {% endif %}
 
+    {# One page, two views, each at its own address: the settings and the preview are one view's or the other's. #}
+    <nav class="vs-switch vs-views" aria-label="{% trans 'Styling of' %}" data-unsaved-guard>
+        <a href="{{ raster_url }}"{% if not area_map %} aria-current="page"{% endif %}>{% trans "Raster" %}</a>
+        <a href="{{ areas_url }}"{% if area_map %} aria-current="page"{% endif %}>{% trans "Area map" %}</a>
+    </nav>
+
+    {% if area_map %}
+        {% include "core/_styling_area_view.html" %}
+    {% else %}
     <div class="vs-layout">
         <div>
 
@@ -1236,101 +1368,7 @@
                     {% endif %}
                 </header>
 
-                {% comment %}
-                    One editor per origin (#806): each include holds only its
-                    own path's controls. What every path shares — "Outside the
-                    stops", the preview and the save bar — follows it here.
-                {% endcomment %}
-                {% comment %}
-                    A start over from scratch asks before its save replaces the
-                    style (#807), as the chooser's template and ramp starts do.
-                {% endcomment %}
-                <form method="post" action="{{ form_url }}" id="vs-style-form"
-                      data-origin="{{ origin }}"{% if starting_over and scratch %}
-                      data-confirm="{% trans 'Replace this style with these stops? Its ramp or template is dropped; its name, tab and default status stay.' %}"{% endif %}
-                      data-unsaved-note="vs-unsaved"
-                      data-unsaved-message="{% trans 'This style has unsaved changes.' %}">
-                    {% csrf_token %}
-                    <input type="hidden" name="style_slug"
-                           value="{% if creating %}{% else %}{{ selected.slug }}{% endif %}">
-
-                    {% include "core/_styling_form_errors.html" with form=style_form %}
-
-                    {% if origin == Origin.RAMP %}
-                        {% include "core/_style_editor_ramp.html" %}
-                    {% elif origin == Origin.TEMPLATE %}
-                        {% include "core/_style_editor_template.html" %}
-                    {% else %}
-                        {% include "core/_style_editor_custom.html" %}
-                    {% endif %}
-
-                    {% comment %}
-                        A ramp or template style has no stops table: its rows
-                        ride here unseen, for the preview and the map to read.
-                        A save never takes them (#806) — a ramp style's stops
-                        are regenerated from its ramp, a template style's are
-                        left as they are.
-                    {% endcomment %}
-                    {% if origin != Origin.CUSTOM %}
-                        <table class="vs-stops-carrier" hidden>
-                            <tbody id="vs-stops-body">
-                            {% for stop in stop_rows %}
-                                {% include "core/_styling_stop_row.html" with value=stop.value color=stop.color %}
-                            {% endfor %}
-                            </tbody>
-                        </table>
-                    {% endif %}
-                    <template id="vs-stop-row-template">
-                        {% include "core/_styling_stop_row.html" with value="" color="" %}
-                    </template>
-
-                    {# "Outside the stops" (#788): what values beyond the stops are drawn as, on every path. #}
-                    <div class="vs-field-row vs-out-of-range">
-                        <div class="vs-field">
-                            <label for="{{ style_form.under.id_for_label }}">{% trans "Below the first stop" %}</label>
-                            {{ style_form.under }}
-                        </div>
-                        <div class="vs-field">
-                            <label for="{{ style_form.over.id_for_label }}">{% trans "Above the last stop" %}</label>
-                            {{ style_form.over }}
-                        </div>
-                    </div>
-
-                    <h3 class="w-label-2">{% trans "Preview" %}</h3>
-                    <div class="vs-preview" id="vs-preview" data-legend-url="{{ colours_url }}"></div>
-
-                    {% comment %}
-                        The one "Save style" (#802), pinned to the foot of the
-                        viewport while the form runs past it, so saving is in
-                        reach however tall the stops table grows. Keep it last
-                        in the form.
-                    {% endcomment %}
-                    <div class="vs-save-bar" id="vs-save-bar">
-                        {# Shown from the start when the stops are not the saved ones (#806). #}
-                        <p class="vs-unsaved" id="vs-unsaved"{% if not laid_over_old_range %} hidden{% endif %}>
-                            {% trans "Unsaved — the map shows these stops, the served style still has the old ones." %}
-                        </p>
-                        <button type="submit" name="action" value="save-style" class="button">
-                            {% trans "Save style" %}
-                        </button>
-                    </div>
-                </form>
-
-                {% comment %}
-                    "Customise stops" (#806), submitted by the button in the
-                    ramp or template editor. It keeps the saved stops, so the
-                    style's unsaved edits are thrown away: the guard leaves the
-                    question to this form's own confirm.
-                {% endcomment %}
-                {% if selected and origin != Origin.CUSTOM %}
-                    <form method="post" action="{{ form_url }}" id="vs-customise-form"
-                          data-confirm="{% trans 'Edit these stops by hand? The style keeps its saved stops and becomes custom: its ramp or template will never change them again. Unsaved changes are lost.' %}"
-                          data-unsaved-discards="vs-style-form">
-                        {% csrf_token %}
-                        <input type="hidden" name="action" value="customise-stops">
-                        <input type="hidden" name="style_slug" value="{{ selected.slug }}">
-                    </form>
-                {% endif %}
+                {% include "core/_style_form.html" %}
             </section>
 
             {% comment %}
@@ -1418,6 +1456,7 @@
             {% endcomment %}
             <section class="vs-panel vs-map-panel">
                 <h2 class="w-label-1">{% trans "Preview" %}</h2>
+                <div id="vs-raster-preview">
                 {% if preview.unavailable == "no-data" %}
                     <p class="vs-map-note">
                         {% trans "Nothing to preview yet — no data has been ingested for this variable as a COG. The style can still be tuned; the map appears once the first file lands." %}
@@ -1429,17 +1468,7 @@
                 {% else %}
                     <div class="vs-map-wrap">
                         <div class="vs-map" id="vs-map"></div>
-                        {# Prev / next through time, floating on the map (#570). Valid is the headline, run the small print under it. #}
-                        <div class="vs-step-overlay" role="group" aria-label="{% trans 'Preview time' %}">
-                            <button type="button" id="vs-step-prev" aria-label="{% trans 'Previous time' %}" disabled>&lsaquo;</button>
-                            <div class="vs-step-label" aria-live="polite">
-                                <strong id="vs-step-time">{{ preview.item.time }}</strong>
-                                <small id="vs-step-run"
-                                       data-failed="{% trans 'Could not load that time.' %}"
-                                       data-run-label="{% trans 'Run' %}">{% if preview.item.reference_time %}{% trans "Run" %} {{ preview.item.reference_time }}{% endif %}</small>
-                            </div>
-                            <button type="button" id="vs-step-next" aria-label="{% trans 'Next time' %}" disabled>&rsaquo;</button>
-                        </div>
+                        {% include "core/_preview_steps.html" with frame=preview.config step_url=preview.config.stepUrl %}
                         <div class="vs-step-veil" id="vs-step-veil" hidden aria-hidden="true">
                             <span class="vs-step-spinner"></span>
                         </div>
@@ -1464,171 +1493,92 @@
                         <a href="{{ preview.item_url }}" id="vs-step-link">{% trans "Open the full item preview" %}</a>
                     </div>
                 {% endif %}
+                </div>
             </section>
         </aside>
     </div>
 
     {{ preview.config|json_script:"vs-preview-config" }}
     {{ style_spans|json_script:"vs-style-spans" }}
+    {% endif %}
     {{ origin_values|json_script:"vs-origin-values" }}
 {% endblock %}
 
 {% block extra_js %}
     {{ block.super }}
     <script src="{% static 'js/vendor/maplibre-gl.js' %}"></script>
-    <script src="{% static 'js/vendor/deck.gl@9.2.6-dist.min.js' %}"></script>
-    <script src="{% static 'js/vendor/weatherlayers-deck.umd.min.js' %}"></script>
+    {% if not area_map %}
+        <script src="{% static 'js/vendor/deck.gl@9.2.6-dist.min.js' %}"></script>
+        <script src="{% static 'js/vendor/weatherlayers-deck.umd.min.js' %}"></script>
+        <script src="{% static 'js/colour_table.js' %}"></script>
+    {% endif %}
     <script src="{% static 'js/georiva-basemap.js' %}"></script>
-    <script src="{% static 'js/colour_table.js' %}"></script>
     <script src="{% static 'js/raster_preview.js' %}"></script>
     <script src="{% static 'js/legend.js' %}"></script>
     <script src="{% static 'core/js/stepped_classes.js' %}"></script>
+    <script src="{% static 'core/js/style_editor.js' %}"></script>
+    <script src="{% static 'core/js/preview_stepper.js' %}"></script>
+    {% if area_map %}
+        <script src="{% static 'js/area_map.js' %}"></script>
+        <script src="{% static 'core/js/area_styling.js' %}"></script>
+    {% endif %}
     <script src="{% static 'core/js/unsaved_guard.js' %}"
             data-confirm-suffix="{% trans 'Discard them and continue?' %}"></script>
     <script>
         document.addEventListener('DOMContentLoaded', function () {
+            document.querySelectorAll('form[data-confirm]').forEach(function (confirmForm) {
+                confirmForm.addEventListener('submit', function (event) {
+                    if (!window.confirm(confirmForm.dataset.confirm)) {
+                        event.preventDefault();
+                    }
+                });
+            });
+            {% if area_map %}
+                GeoRivaAreaStyling.start({basemapStyleUrl: '{% static "basemap/georiva-basemap.json" %}'});
+            {% endif %}
+        });
+    </script>
+    {% if not area_map %}
+    <script>
+        document.addEventListener('DOMContentLoaded', function () {
             /**
-             The unsaved guard's markers, called through a no-op when
-             unsaved_guard.js did not load (#798): regenerating and fitting the
-             range must keep working without it.
+             Fitting the range fills its inputs without firing an event, so the
+             unsaved guard is told by hand, if unsaved_guard.js loaded (#798).
              **/
-            function markDirty(marker) {
-                if (typeof window[marker] === 'function') {
-                    window[marker]();
+            function markRangeEdited() {
+                if (typeof window.markRangeDirty === 'function') {
+                    window.markRangeDirty();
                 }
             }
 
-            const form = document.getElementById('vs-style-form');
-            /**
-             Which editor is on the page (#806): `ramp` (ramp picker, mode,
-             classes and Reverse; stops regenerated on every change, no stops
-             table), `template` (nothing that changes the stops) or `custom`
-             (the stops or classes table, JSON and Reverse in place). Every
-             control below that belongs to one editor is null on the others.
-             **/
-            const origin = form.dataset.origin;
-            const ORIGIN = JSON.parse(document.getElementById('vs-origin-values').textContent);
-            const rampInput = document.getElementById('vs-ramp-input');
-            const rampToggleBar = document.getElementById('vs-ramp-toggle-bar');
-            const rampToggleName = document.getElementById('vs-ramp-toggle-name');
-            const modeSelect = form.querySelector('[name="mode"]');
-            const stepsField = document.getElementById('vs-steps-field');
-            const stepsInput = form.querySelector('[name="steps"]');
-            const underSelect = form.querySelector('[name="under"]');
-            const overSelect = form.querySelector('[name="over"]');
-            const body = document.getElementById('vs-stops-body');
-            const preview = document.getElementById('vs-preview');
             const previewConfigEl = document.getElementById('vs-preview-config');
             const previewConfig = previewConfigEl
                 ? JSON.parse(previewConfigEl.textContent)
                 : null;
             const clipWarning = document.getElementById('vs-clip-warning');
             const mapStatus = document.getElementById('vs-map-status');
-            const reverseInput = form.querySelector('[name="reverse"]');
-            const reverseButton = document.getElementById('vs-reverse');
-            const applyError = document.getElementById('vs-apply-error');
-
-            /**
-             `styleDirty`: anything on this form that the database has not been
-             told about. Regenerating writes nothing, and the swatch in the
-             style tabs keeps showing the saved style — so without saying so,
-             the page would show two different palettes and claim both.
-             **/
-
-            let styleDirty = false;
-
-            function refreshState() {
-                // Shown only, never hidden here: the guard (#802) may have
-                // marked the form dirty from an edit this script does not track.
-                if (styleDirty) {
-                    markDirty('markStyleDirty');
-                }
-            }
-
-            function markStopsEdited() {
-                styleDirty = true;
-                refreshState();
-            }
-
-            /**
-             A ramp style's ramp, mode, classes or reverse changed: its stops
-             are always what the ramp produces (#806), so they follow at once.
-             **/
-            function rampInputsChanged() {
-                styleDirty = true;
-                refreshState();
-                regenerate();
-            }
-            const stopsUrl = '{{ stops_url }}';
             let mapPreview = null;
 
             /**
-             Picking a ramp regenerates the stops. Each option carries its own
-             gradient, so the toggle repaints from the row that was clicked and
-             the page needs no lookup table beside the markup.
+             The editor of the style on screen: style_editor.js. Its rows drive
+             the range hint and the map. The map colours each texture code from
+             a colour table, and the server builds that table for every renderer
+             (#785), in the same answer as the legend: what the operator sees is
+             what Titiler will serve once this is saved. No rows is a styleless
+             variable's table, grayscale, shown honestly rather than as an
+             empty map.
              **/
-
-            function selectRamp(option) {
-                rampInput.value = option.dataset.rampPk;
-                rampToggleName.textContent = option.dataset.rampName;
-                rampToggleBar.style.background = option.dataset.rampGradient;
-                // Scoped to the menu the option lives in, not the document:
-                // Tippy owns that subtree and it is not always where the
-                // markup put it.
-                option.parentElement.querySelectorAll('.vs-ramp-option').forEach(
-                    function (other) {
-                        other.removeAttribute('aria-current');
+            const editor = GeoRivaStyleEditor.create(document.getElementById('vs-style-form'), {
+                onStops: function (stops) {
+                    updateRangeHint(stops);
+                    updateClipWarning(stops);
+                },
+                onAnswer: function (answer) {
+                    if (mapPreview) {
+                        mapPreview.setColourTable(answer.colourTable);
                     }
-                );
-                if (option.dataset.rampPk) {
-                    option.setAttribute('aria-current', 'true');
-                }
-                rampInputsChanged();
-            }
-
-            /**
-             Delegated from the document because the dropdown's content is not
-             in the DOM at load: the w-dropdown controller hands the subtree to
-             Tippy, which detaches it while the menu is closed and re-parents it
-             on open. Listeners bound per option at startup would bind to
-             nothing, or to nodes that are about to be replaced.
-             **/
-
-            document.addEventListener('click', function (event) {
-                const option = event.target.closest('.vs-ramp-option');
-                if (option) {
-                    selectRamp(option);
                 }
             });
-
-            function toggleSteps() {
-                if (!modeSelect) {
-                    return;
-                }
-                const stepped = modeSelect.value === 'stepped';
-                stepsField.style.display = stepped ? '' : 'none';
-                if (stepped && !stepsInput.value) {
-                    stepsInput.value = '{{ default_stepped_classes }}';
-                }
-            }
-
-            function readStops() {
-                const stops = [];
-                body.querySelectorAll('.vs-stop-row').forEach(function (row) {
-                    const value = parseFloat(row.querySelector('[name="stop_value"]').value);
-                    let color = row.querySelector('[name="stop_color"]').value.trim();
-                    if (color && !color.startsWith('#')) {
-                        color = '#' + color;
-                    }
-                    if (!Number.isNaN(value) && color) {
-                        stops.push({value: value, color: color});
-                    }
-                });
-                stops.sort(function (a, b) {
-                    return a.value - b.value;
-                });
-                return stops;
-            }
 
             /**
              The range hint: the stops cover less than half of the saved-or-
@@ -1642,8 +1592,8 @@
 
             const rangeHint = document.getElementById('vs-range-hint');
             const rangeHintText = document.getElementById('vs-range-hint-text');
-            const rangeMinInput = document.querySelector('input[name="value_min"]');
-            const rangeMaxInput = document.querySelector('input[name="value_max"]');
+            const rangeMinInput = document.querySelector('#vs-range input[name="value_min"]');
+            const rangeMaxInput = document.querySelector('#vs-range input[name="value_max"]');
             const styleSpansEl = document.getElementById('vs-style-spans');
             const styleSpans = styleSpansEl ? JSON.parse(styleSpansEl.textContent) : [];
             const rangeSection = document.getElementById('vs-range');
@@ -1709,71 +1659,15 @@
                     }
                     rangeMinInput.value = fitted[0];
                     rangeMaxInput.value = fitted[1];
-                    markDirty('markRangeDirty');
-                    updateRangeHint(readStops());
+                    markRangeEdited();
+                    updateRangeHint(editor.readStops());
                 });
                 [rangeMinInput, rangeMaxInput].forEach(function (input) {
                     input.addEventListener('input', function () {
-                        markDirty('markRangeDirty');
-                        updateRangeHint(readStops());
+                        markRangeEdited();
+                        updateRangeHint(editor.readStops());
                     });
                 });
-            }
-
-            function renderPreview() {
-                const stops = readStops();
-                updateRangeHint(stops);
-                paintPreview(stops);
-            }
-
-            /**
-             The preview bar and the map's colours, from the same rows. The
-             map colours each texture code from a colour table, and the server
-             builds that table for every renderer (#785); it lays the legend
-             out for every page too (#790, #812), so the rows are sent to it
-             rather than turned into colours here: the bar is drawn by the same
-             legend.js as the item page's, and what the operator sees is what
-             Titiler will serve once this is saved. Asked once the typing
-             settles; an answer overtaken by a later edit, or refused for a
-             half-typed row, leaves both as they were. No rows is a styleless
-             variable's table, grayscale, shown honestly rather than as an
-             empty map.
-             **/
-
-            const LEGEND_AND_COLOURS_DELAY_MS = 150;
-            let legendAndColoursTimer = null;
-            let legendAndColoursAsked = 0;
-
-            async function fetchLegendAndColours(stops) {
-                const url = new URL(preview.dataset.legendUrl, window.location.origin);
-                url.searchParams.set('stops', JSON.stringify(stops));
-                url.searchParams.set('under', underSelect.value);
-                url.searchParams.set('over', overSelect.value);
-                const response = await fetch(url, {credentials: 'same-origin'});
-                if (!response.ok) {
-                    return null;
-                }
-                return response.json();
-            }
-
-            function requestLegendAndColours(stops) {
-                clearTimeout(legendAndColoursTimer);
-                legendAndColoursTimer = setTimeout(async function () {
-                    const asked = ++legendAndColoursAsked;
-                    let answer = null;
-                    try {
-                        answer = await fetchLegendAndColours(stops);
-                    } catch (error) {
-                        console.error('Styling preview: legend and colour table failed', error);
-                    }
-                    if (!answer || asked !== legendAndColoursAsked) {
-                        return;
-                    }
-                    GeoRivaLegend.render(preview, answer.legend);
-                    if (mapPreview) {
-                        mapPreview.setColourTable(answer.colourTable);
-                    }
-                }, LEGEND_AND_COLOURS_DELAY_MS);
             }
 
             /**
@@ -1784,7 +1678,7 @@
              **/
 
             function updateClipWarning(stops) {
-                if (!clipWarning) {
+                if (!clipWarning || !previewConfig) {
                     return;
                 }
                 const low = previewConfig.imageUnscale[0];
@@ -1796,543 +1690,6 @@
                     openRangeSection();
                 }
             }
-
-            function paintPreview(stops) {
-                if (previewConfig) {
-                    updateClipWarning(stops);
-                }
-                requestLegendAndColours(stops);
-            }
-
-            function syncPicker(row) {
-                const text = row.querySelector('[name="stop_color"]');
-                const picker = row.querySelector('.vs-stop-picker');
-                if (!picker) {
-                    return;
-                }
-                const hex = text.value.trim();
-                if (/^#?[0-9a-fA-F]{6}$/.test(hex)) {
-                    picker.value = hex.startsWith('#') ? hex : '#' + hex;
-                }
-            }
-
-            function wireRow(row) {
-                row.querySelectorAll('input[type="text"]').forEach(function (input) {
-                    input.addEventListener('input', function () {
-                        syncPicker(row);
-                        renderPreview();
-                        markStopsEdited();
-                    });
-                });
-                const picker = row.querySelector('.vs-stop-picker');
-                if (picker) {
-                    picker.addEventListener('input', function () {
-                        row.querySelector('[name="stop_color"]').value = picker.value;
-                        renderPreview();
-                        markStopsEdited();
-                    });
-                }
-                const remove = row.querySelector('.vs-remove-stop');
-                if (remove) {
-                    remove.addEventListener('click', function () {
-                        row.remove();
-                        renderPreview();
-                        markStopsEdited();
-                    });
-                }
-                syncPicker(row);
-            }
-
-            const rowTemplate = document.getElementById('vs-stop-row-template');
-
-            function addRow(value, color) {
-                const row = rowTemplate.content.firstElementChild.cloneNode(true);
-                row.querySelector('[name="stop_value"]').value = value;
-                row.querySelector('[name="stop_color"]').value = color;
-                body.appendChild(row);
-                wireRow(row);
-            }
-
-
-            /**
-             Stepped styles as classes (#566). The stop rows stay the one thing
-             Save reads; the class table is another way to fill them. Which
-             editor shows follows the shape of the stops, not the Rendering
-             dropdown, and is re-decided only when stops arrive wholesale (load,
-             a regenerate from the ramp, Apply JSON) — never mid-edit, so typing a boundary
-             cannot swap the table out from under the cursor.
-             **/
-
-            const Classes = GeoRivaSteppedClasses;
-            const rawTable = document.getElementById('vs-stops-table');
-            const addStopButton = document.getElementById('vs-add-stop');
-            const classPanel = document.getElementById('vs-classes');
-            const classBody = document.getElementById('vs-classes-body');
-            const classRowTemplate = document.getElementById('vs-class-row-template');
-            const rawNote = document.getElementById('vs-raw-note');
-            let classModel = null;
-
-            function chooseEditor() {
-                // Only a custom style has a stops table to choose for.
-                if (!rawTable) {
-                    return;
-                }
-                const stops = readStops();
-                // A row readStops skips (blank or half typed) would vanish
-                // from a class table, so it keeps the raw one.
-                const whole = stops.length === body.querySelectorAll('.vs-stop-row').length;
-                classModel = whole ? Classes.fromStops(stops) : null;
-                const classMode = classModel !== null;
-                classPanel.hidden = !classMode;
-                rawTable.hidden = classMode;
-                addStopButton.hidden = classMode;
-                rawNote.hidden = classMode || !stops.length || rawNote.dataset.stepped !== 'true';
-                if (classMode) {
-                    renderClasses();
-                }
-            }
-
-            function classRows() {
-                return [...classBody.querySelectorAll('.vs-class-row')];
-            }
-
-            function renderClasses() {
-                classBody.replaceChildren();
-                classModel.colors.forEach(function (color, i) {
-                    const row = classRowTemplate.content.firstElementChild.cloneNode(true);
-                    const from = row.querySelector('.vs-class-from');
-                    const to = row.querySelector('.vs-class-to');
-                    const text = row.querySelector('.vs-class-color');
-                    const picker = row.querySelector('.vs-stop-picker');
-                    from.value = classModel.bounds[i];
-                    to.value = classModel.bounds[i + 1];
-                    text.value = color;
-                    syncClassPicker(text, picker);
-
-                    to.addEventListener('input', function () {
-                        const next = Classes.setBound(classModel, classRows().indexOf(row) + 1,
-                            to.value.trim() === '' ? NaN : Number(to.value));
-                        to.setAttribute('aria-invalid', next ? 'false' : 'true');
-                        if (next) {
-                            classModel = next;
-                            const rows = classRows();
-                            const k = rows.indexOf(row);
-                            if (rows[k + 1]) {
-                                rows[k + 1].querySelector('.vs-class-from').value = to.value.trim();
-                            }
-                            writeClassStops();
-                        }
-                    });
-                    to.addEventListener('blur', function () {
-                        // An unusable boundary snaps back to the last good one.
-                        if (to.getAttribute('aria-invalid') === 'true') {
-                            to.value = classModel.bounds[classRows().indexOf(row) + 1];
-                            to.setAttribute('aria-invalid', 'false');
-                        }
-                    });
-                    if (i === 0) {
-                        // The lowest boundary has no class above to join it.
-                        from.readOnly = false;
-                        from.removeAttribute('tabindex');
-                        from.addEventListener('input', function () {
-                            const next = Classes.setBound(classModel, 0,
-                                from.value.trim() === '' ? NaN : Number(from.value));
-                            from.setAttribute('aria-invalid', next ? 'false' : 'true');
-                            if (next) {
-                                classModel = next;
-                                writeClassStops();
-                            }
-                        });
-                        from.addEventListener('blur', function () {
-                            if (from.getAttribute('aria-invalid') === 'true') {
-                                from.value = classModel.bounds[0];
-                                from.setAttribute('aria-invalid', 'false');
-                            }
-                        });
-                    }
-                    text.addEventListener('input', function () {
-                        let value = text.value.trim();
-                        if (value && !value.startsWith('#')) {
-                            value = '#' + value;
-                        }
-                        const ok = hexColor.test(value);
-                        text.setAttribute('aria-invalid', ok ? 'false' : 'true');
-                        if (ok) {
-                            setClassColor(row, value, false);
-                        }
-                    });
-                    picker.addEventListener('input', function () {
-                        // The picker has no alpha channel: keep the class's own.
-                        const current = classModel.colors[classRows().indexOf(row)];
-                        setClassColor(row, picker.value + (current.length === 9 ? current.slice(7) : ''), true);
-                    });
-                    row.querySelector('.vs-class-transparent').addEventListener('click', function () {
-                        setClassColor(row, Classes.transparent(classModel.colors[classRows().indexOf(row)]), true);
-                    });
-                    row.querySelector('.vs-class-add').addEventListener('click', function () {
-                        classModel = Classes.split(classModel, classRows().indexOf(row));
-                        writeClassStops();
-                        renderClasses();
-                    });
-                    const removeButton = row.querySelector('.vs-class-remove');
-                    removeButton.disabled = classModel.colors.length < 2;
-                    removeButton.addEventListener('click', function () {
-                        classModel = Classes.remove(classModel, classRows().indexOf(row));
-                        writeClassStops();
-                        renderClasses();
-                    });
-                    classBody.appendChild(row);
-                });
-            }
-
-            function syncClassPicker(text, picker) {
-                const hex = text.value.trim();
-                if (/^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$/.test(hex)) {
-                    picker.value = hex.slice(0, 7);
-                }
-            }
-
-            function setClassColor(row, color, refreshText) {
-                const colors = classModel.colors.slice();
-                colors[classRows().indexOf(row)] = color;
-                classModel = {bounds: classModel.bounds, colors: colors};
-                const text = row.querySelector('.vs-class-color');
-                if (refreshText) {
-                    text.value = color;
-                    text.setAttribute('aria-invalid', 'false');
-                }
-                syncClassPicker(text, row.querySelector('.vs-stop-picker'));
-                writeClassStops();
-            }
-
-            /** The model back into the stop rows — the paired stops generate_stops writes. */
-            function writeClassStops() {
-                body.replaceChildren();
-                Classes.toStops(classModel).forEach(function (stop) {
-                    addRow(stop.value, stop.color);
-                });
-                renderPreview();
-                markStopsEdited();
-            }
-
-            if (addStopButton) {
-                addStopButton.addEventListener('click', function () {
-                    addRow('', '');
-                    markStopsEdited();
-                });
-            }
-
-            /**
-             Reverse the colors against fixed values, which is what "reverse a
-             ramp" means once the ramp has been applied — what Reverse does to
-             a custom style's stops. Stepped snapshots survive it because they are
-             a list of doubled class colors, and reversing a doubled list is
-             still a doubled list — the class boundaries stay paired and the
-             values stay ascending.
-             **/
-
-            function reverseStopsInPlace() {
-                const rows = [...body.querySelectorAll('.vs-stop-row')];
-                const colors = rows.map(function (row) {
-                    return row.querySelector('[name="stop_color"]').value;
-                }).reverse();
-                rows.forEach(function (row, i) {
-                    row.querySelector('[name="stop_color"]').value = colors[i];
-                    syncPicker(row);
-                });
-                renderPreview();
-                markStopsEdited();
-                if (classModel) {
-                    chooseEditor();
-                }
-            }
-
-            /**
-             The same rows as JSON, for pasting a scale in or copying one out.
-             The textarea is only another way to fill the table: Apply rewrites
-             the rows exactly as regenerating from the ramp does, and Save still reads the rows.
-             Colors are held to what VariableStyle.clean() accepts, so a scale
-             that applies here cannot be refused on save.
-             **/
-
-            const jsonToggle = document.getElementById('vs-json-toggle');
-            const jsonPanel = document.getElementById('vs-json-panel');
-            const jsonText = document.getElementById('vs-json-text');
-            const jsonGutter = document.getElementById('vs-json-gutter');
-            const jsonFlag = document.getElementById('vs-json-flag');
-            const jsonError = document.getElementById('vs-json-error');
-            const jsonErrorBox = document.getElementById('vs-json-error-box');
-            const jsonStatus = document.getElementById('vs-json-status');
-            const hexColor = /^#([0-9a-f]{6}|[0-9a-f]{8})$/i;
-            let copiedTimer = null;
-
-            function rowsAsJson() {
-                const stops = [];
-                body.querySelectorAll('.vs-stop-row').forEach(function (row) {
-                    const value = parseFloat(row.querySelector('[name="stop_value"]').value);
-                    let color = row.querySelector('[name="stop_color"]').value.trim();
-                    if (color && !color.startsWith('#')) {
-                        color = '#' + color;
-                    }
-                    if (!Number.isNaN(value) && color) {
-                        stops.push({value: value, color: color});
-                    }
-                });
-                // One stop per line, so stop N is line N + 1 and the gutter
-                // lines up with the table.
-                return stops.length
-                    ? '[\n' + stops.map(function (stop) {
-                        return '  ' + JSON.stringify(stop);
-                    }).join(',\n') + '\n]'
-                    : '[]';
-            }
-
-            function renderGutter() {
-                const count = jsonText.value.split('\n').length;
-                let numbers = '';
-                for (let i = 1; i <= count; i++) {
-                    numbers += (i > 1 ? '\n' : '') + i;
-                }
-                jsonGutter.textContent = numbers;
-                jsonGutter.scrollTop = jsonText.scrollTop;
-            }
-
-            function setJsonText(text) {
-                jsonText.value = text;
-                renderGutter();
-            }
-
-            /**
-             Lay the band over `line` (1-based), or hide it. The textarea is
-             scrolled to the line first if it is out of view; the band follows
-             the textarea's own scroll, so it stays on the line.
-             **/
-
-            function flagJsonLine(line) {
-                if (!line) {
-                    jsonFlag.hidden = true;
-                    jsonFlag.dataset.line = '';
-                    return;
-                }
-                const style = getComputedStyle(jsonText);
-                const lineHeight = parseFloat(style.lineHeight);
-                const top = (line - 1) * lineHeight;
-                if (top < jsonText.scrollTop ||
-                    top + lineHeight > jsonText.scrollTop + jsonText.clientHeight) {
-                    jsonText.scrollTop = Math.max(0, top - jsonText.clientHeight / 2);
-                }
-                jsonFlag.dataset.line = String(line);
-                jsonFlag.style.height = lineHeight + 'px';
-                placeJsonFlag();
-                jsonFlag.hidden = false;
-            }
-
-            function placeJsonFlag() {
-                if (!jsonFlag.dataset.line) {
-                    return;
-                }
-                const style = getComputedStyle(jsonText);
-                const lineHeight = parseFloat(style.lineHeight);
-                jsonFlag.style.top = (jsonText.offsetTop + parseFloat(style.paddingTop) +
-                    (Number(jsonFlag.dataset.line) - 1) * lineHeight - jsonText.scrollTop) + 'px';
-            }
-
-            function showJsonError(message) {
-                jsonError.textContent = message;
-                jsonErrorBox.hidden = !message;
-            }
-
-            function setJsonStatus(message) {
-                jsonStatus.textContent = message;
-                clearTimeout(copiedTimer);
-                if (message) {
-                    copiedTimer = setTimeout(function () {
-                        jsonStatus.textContent = '';
-                    }, 2000);
-                }
-            }
-
-            function parseStopsJson(text) {
-                const messages = jsonError.dataset;
-                let oneStopPerLine = false;
-                const fail = function (template, n) {
-                    const at = oneStopPerLine
-                        ? messages.line.replace('{line}', n + 1)
-                        : '';
-                    return {
-                        error: template.replace('{n}', n).replace('{at}', at),
-                        line: oneStopPerLine ? n + 1 : null
-                    };
-                };
-                let data;
-                try {
-                    data = JSON.parse(text);
-                } catch (error) {
-                    // V8 names the line ("line 3 column 5"); other engines may not.
-                    const found = /line (\d+)/.exec(error.message);
-                    return {error: error.message, line: found ? Number(found[1]) : null};
-                }
-                if (!Array.isArray(data) || !data.length) {
-                    return fail(messages.notArray);
-                }
-                // A line is only named when the text is laid out one stop per
-                // line, as the export is; otherwise "line 8" could be wrong.
-                const lines = text.split('\n');
-                oneStopPerLine = lines.length === data.length + 2 &&
-                    lines[0].trim() === '[';
-                const stops = [];
-                for (let i = 0; i < data.length; i++) {
-                    const item = data[i];
-                    const n = i + 1;
-                    if (item === null || typeof item !== 'object' || Array.isArray(item)) {
-                        return fail(messages.notObject, n);
-                    }
-                    if (typeof item.value !== 'number' || !Number.isFinite(item.value)) {
-                        return fail(messages.badValue, n);
-                    }
-                    if (typeof item.color !== 'string' || !hexColor.test(item.color)) {
-                        return fail(messages.badColor, n);
-                    }
-                    if (stops.length && item.value < stops[stops.length - 1].value) {
-                        return fail(messages.decreasing, n);
-                    }
-                    stops.push({value: item.value, color: item.color});
-                }
-                return {stops: stops};
-            }
-
-            if (jsonToggle) {
-                jsonToggle.addEventListener('click', function () {
-                    const open = jsonPanel.hidden;
-                    jsonPanel.hidden = !open;
-                    jsonToggle.setAttribute('aria-expanded', String(open));
-                    if (open) {
-                        setJsonText(rowsAsJson());
-                        showJsonError('');
-                        flagJsonLine(null);
-                        setJsonStatus('');
-                        jsonText.focus();
-                    }
-                });
-
-                jsonText.addEventListener('input', function () {
-                    renderGutter();
-                    // The text moved under the band, so it no longer marks anything.
-                    flagJsonLine(null);
-                });
-                jsonText.addEventListener('scroll', function () {
-                    jsonGutter.scrollTop = jsonText.scrollTop;
-                    placeJsonFlag();
-                });
-
-                document.getElementById('vs-json-apply').addEventListener('click', function () {
-                    const result = parseStopsJson(jsonText.value);
-                    if (result.error) {
-                        showJsonError(result.error);
-                        flagJsonLine(result.line);
-                        return;
-                    }
-                    showJsonError('');
-                    flagJsonLine(null);
-                    body.replaceChildren();
-                    result.stops.forEach(function (stop) {
-                        addRow(stop.value, stop.color);
-                    });
-                    body.querySelectorAll('.vs-stop-row').forEach(syncPicker);
-                    renderPreview();
-                    markStopsEdited();
-                    chooseEditor();
-                    setJsonText(rowsAsJson());
-                });
-
-                document.getElementById('vs-json-copy').addEventListener('click', async function () {
-                    try {
-                        await navigator.clipboard.writeText(jsonText.value);
-                        setJsonStatus(jsonStatus.dataset.copied);
-                        return;
-                    } catch (error) {
-                        // Falls through: clipboard access needs a secure context.
-                    }
-                    jsonText.select();
-                    setJsonStatus(document.execCommand('copy')
-                        ? jsonStatus.dataset.copied
-                        : jsonStatus.dataset.copyFailed);
-                });
-            }
-
-            /**
-             Regenerating asks the server for the stops the ramp would produce
-             and fills the form with them — the same generate_stops() the
-             model's apply_ramp() runs, so there is one implementation of the
-             sampling and it lives in Python. Nothing is written; the map
-             repaints and Save is still the only thing that persists.
-
-             Live regeneration can fire several times while an operator types
-             a class count, so only the newest request fills the table.
-             **/
-
-            let regenerateRequest = 0;
-
-            async function regenerate() {
-                if (!rampInput.value) {
-                    return;
-                }
-                const params = new URLSearchParams({
-                    ramp: rampInput.value,
-                    mode: modeSelect.value
-                });
-                if (modeSelect.value === 'stepped') {
-                    params.set('steps', stepsInput.value);
-                }
-                if (reverseInput.checked) {
-                    params.set('reverse', '1');
-                }
-                const request = ++regenerateRequest;
-                try {
-                    const response = await fetch(stopsUrl + '?' + params.toString(), {
-                        headers: {'Accept': 'application/json'}
-                    });
-                    const payload = await response.json();
-                    if (request !== regenerateRequest) {
-                        return;
-                    }
-                    if (!response.ok) {
-                        showApplyError(payload.error || response.statusText);
-                        return;
-                    }
-                    showApplyError('');
-                    body.replaceChildren();
-                    payload.stops.forEach(function (stop) {
-                        addRow(stop.value, stop.color);
-                    });
-                    renderPreview();
-                    // The database still holds the old snapshot.
-                    styleDirty = true;
-                    refreshState();
-                } catch (error) {
-                    console.error('Regenerating the stops failed', error);
-                    showApplyError(applyError.dataset.unreachable);
-                }
-            }
-
-            function showApplyError(message) {
-                applyError.replaceChildren();
-                applyError.hidden = !message;
-                if (message) {
-                    const item = document.createElement('li');
-                    item.textContent = message;
-                    applyError.appendChild(item);
-                }
-            }
-
-
-            document.querySelectorAll('form[data-confirm]').forEach(function (confirmForm) {
-                confirmForm.addEventListener('submit', function (event) {
-                    if (!window.confirm(confirmForm.dataset.confirm)) {
-                        event.preventDefault();
-                    }
-                });
-            });
 
             function initMap() {
                 if (!previewConfig) {
@@ -2359,8 +1716,6 @@
                         }[code] || mapStatus.dataset.textureFailed;
                     }
                 });
-                // The first legend and colours, asked while the basemap and texture load.
-                requestLegendAndColours(readStops());
                 document.getElementById('vs-basemap').addEventListener('change', function (event) {
                     if (mapPreview) {
                         mapPreview.setBasemap(event.target.value);
@@ -2373,178 +1728,23 @@
                 });
             }
 
-
-            /**
-             Stepping the map through time (#570). Each press asks the server for
-             the neighbouring item of the same run and swaps its texture in
-             place; the palette, opacity and stops are untouched, so edits keep
-             repainting whichever item is on screen. Nothing is remembered: a
-             reload goes back to the latest item.
-             **/
-
-            const stepPrev = document.getElementById('vs-step-prev');
-            const stepNext = document.getElementById('vs-step-next');
-            const stepRun = document.getElementById('vs-step-run');
-            const stepVeil = document.getElementById('vs-step-veil');
-            let stepItemPk = previewConfig ? previewConfig.itemPk : null;
-            let stepBusy = false;
-            let stepRunText = stepRun ? stepRun.textContent : '';
-
-            function setStepButtons(hasPrev, hasNext) {
-                stepPrev.disabled = stepBusy || !hasPrev;
-                stepNext.disabled = stepBusy || !hasNext;
-            }
-
-            /** The failure takes the run line's place until the next step. */
-            function showStepFailure() {
-                stepRun.textContent = stepRun.dataset.failed;
-                stepRun.classList.add('vs-step-failed');
-            }
-
-            async function step(direction) {
-                if (stepBusy || !previewConfig) {
-                    return;
-                }
-                stepBusy = true;
-                stepVeil.hidden = false;
-                setStepButtons(false, false);
-                stepRun.textContent = stepRunText;
-                stepRun.classList.remove('vs-step-failed');
-                let hasPrev = !stepPrev.dataset.end;
-                let hasNext = !stepNext.dataset.end;
-                try {
-                    const params = new URLSearchParams({item: stepItemPk, direction: direction});
-                    const response = await fetch(previewConfig.stepUrl + '?' + params.toString(), {
-                        headers: {'Accept': 'application/json'}
-                    });
-                    const frame = await response.json();
-                    if (!response.ok) {
-                        showStepFailure();
-                        return;
-                    }
-                    if (frame.item === null) {
-                        // An end of the run: nothing moved, and that direction
-                        // has nothing left to offer.
-                        if (direction === 'prev') {
-                            hasPrev = false;
-                        } else {
-                            hasNext = false;
-                        }
-                        return;
-                    }
-                    const drawn = mapPreview ? await mapPreview.setTexture(frame.textureUrl, frame.bounds) : false;
-                    if (!drawn) {
-                        showStepFailure();
-                        return;
-                    }
-                    stepItemPk = frame.itemPk;
-                    document.getElementById('vs-step-time').textContent = frame.time;
-                    stepRunText = frame.referenceTime ? stepRun.dataset.runLabel + ' ' + frame.referenceTime : '';
-                    stepRun.textContent = stepRunText;
-                    document.getElementById('vs-step-link').href = frame.itemUrl;
-                    hasPrev = frame.hasPrev;
-                    hasNext = frame.hasNext;
-                } catch (error) {
-                    console.error('Stepping the preview failed', error);
-                    showStepFailure();
-                } finally {
-                    stepBusy = false;
-                    stepVeil.hidden = true;
-                    stepPrev.dataset.end = hasPrev ? '' : '1';
-                    stepNext.dataset.end = hasNext ? '' : '1';
-                    setStepButtons(hasPrev, hasNext);
-                }
-            }
-
-            if (previewConfig) {
-                setStepButtons(previewConfig.hasPrev, previewConfig.hasNext);
-                stepPrev.dataset.end = previewConfig.hasPrev ? '' : '1';
-                stepNext.dataset.end = previewConfig.hasNext ? '' : '1';
-                stepPrev.addEventListener('click', function () {
-                    step('prev');
-                });
-                stepNext.addEventListener('click', function () {
-                    step('next');
-                });
-            }
-
-            body.querySelectorAll('.vs-stop-row').forEach(wireRow);
-            if (origin === ORIGIN.RAMP) {
-                modeSelect.addEventListener('change', function () {
-                    toggleSteps();
-                    rampInputsChanged();
-                });
-                // A class count is typed a digit at a time; regenerate once it
-                // settles, and never for one the generator would refuse.
-                let stepsTimer = null;
-                stepsInput.addEventListener('input', function () {
-                    styleDirty = true;
-                    refreshState();
-                    clearTimeout(stepsTimer);
-                    if (parseInt(stepsInput.value, 10) >= 2) {
-                        stepsTimer = setTimeout(rampInputsChanged, 300);
-                    }
-                });
-                reverseInput.addEventListener('change', rampInputsChanged);
-            }
-            /**
-             "Change template"'s closed line (#810) names the template the
-             form will save: the picked one, copied from its row.
-             **/
-            const showPickedTemplate = function (radio) {
-                const row = radio.closest('.vs-template');
-                const swatch = document.getElementById('vs-template-current-swatch');
-                document.getElementById('vs-template-current-name').textContent =
-                    row.querySelector('.vs-template-name').textContent;
-                document.getElementById('vs-template-current-levels').textContent =
-                    row.querySelector('.vs-template-levels').textContent.split(' · ')[0];
-                swatch.style.background = row.querySelector('.vs-template-swatch').style.background;
-                swatch.hidden = false;
-            };
-            /**
-             A template style's picker (#807): picking another template shows
-             its bands, and its out-of-range settings, at once. Each radio
-             carries them, so nothing is fetched; Save writes them. The guard
-             sees the change itself, as it does any input in this form.
-             **/
-            if (origin === ORIGIN.TEMPLATE) {
-                form.querySelectorAll('input[name="template"][data-stops]').forEach(function (radio) {
-                    radio.addEventListener('change', function () {
-                        if (!radio.checked) {
-                            return;
-                        }
-                        body.replaceChildren();
-                        JSON.parse(radio.dataset.stops).forEach(function (stop) {
-                            addRow(stop.value, stop.color);
-                        });
-                        underSelect.value = radio.dataset.under;
-                        overSelect.value = radio.dataset.over;
-                        showPickedTemplate(radio);
-                        markStopsEdited();
-                        renderPreview();
-                    });
-                });
-            }
-            if (reverseButton) {
-                reverseButton.addEventListener('click', reverseStopsInPlace);
-            }
-            [underSelect, overSelect].forEach(function (select) {
-                select.addEventListener('change', function () {
-                    styleDirty = true;
-                    refreshState();
-                    paintPreview(readStops());
-                });
-            });
-            form.querySelector('[name="name"]').addEventListener('input', function () {
-                styleDirty = true;
-                refreshState();
-            });
-
-            toggleSteps();
             initMap();
-            renderPreview();
-            chooseEditor();
-            refreshState();
+            if (previewConfig) {
+                // The palette, opacity and stops are untouched, so edits keep
+                // repainting whichever item is on screen.
+                const stepVeil = document.getElementById('vs-step-veil');
+                GeoRivaPreviewStepper.create(async function (frame) {
+                    const drawn = mapPreview ? await mapPreview.setTexture(frame.textureUrl, frame.bounds) : false;
+                    if (drawn) {
+                        document.getElementById('vs-step-link').href = frame.itemUrl;
+                    }
+                    return drawn;
+                }, function (busy) {
+                    stepVeil.hidden = !busy;
+                });
+            }
+            // Last: it draws what the editor opened with, hint, legend and map colours.
+            editor.start();
         });
     </script>
     <script>
@@ -2563,4 +1763,5 @@
             {% endif %}
         });
     </script>
+    {% endif %}
 {% endblock %}

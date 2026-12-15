@@ -73,8 +73,18 @@ the same arrangement for timeseries. (C) remains as the `compute_boundary_stats`
 
    When the cap is reached or the computation fails, the raster stays on the map and the viewer can retry.
 
+   One request asks for more than one level: fitting an area style's range to an Item (#993) needs every level
+   the Collection offers. They are computed one after another, each under both limits, and the fit gives no range
+   unless all of them could be.
+
 6. **Whoever may see the Collection may trigger it**, anonymous visitors to a public one included. The request names
-   an asset and a level, never a geometry, so the work available is finite and each piece is done once.
+   an asset and a level, never a geometry, so the work available is finite and each piece is done once. So may whoever
+   styles the Variable, for one Item at a time: the Styling surface previews and fits the area style on real areas,
+   under the same limits and keeping the same rows (#993). Choosing the surface's Area map view is the trigger there,
+   for the latest Item, as picking a level is on the item page; so is each press of its arrows to another time, which
+   wait until that time is drawn. Its Raster view computes nothing. A fit works whatever the Collection's visibility.
+   The preview map needs the area map's tiles, which an internal or inactive Collection has served to nobody, so it is
+   offered none.
 
 7. **Rows older than their asset do not count.** An asset rewritten since its rows were computed is computed again when
    next viewed, as a harvest's recovery already judges them (#717).

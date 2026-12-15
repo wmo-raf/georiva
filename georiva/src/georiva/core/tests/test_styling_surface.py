@@ -25,6 +25,7 @@ from georiva.core import style_application
 from georiva.core.machine_plane import titiler_encoded_preview_url
 from georiva.core.models import (
     Asset,
+    Collection,
     ColorRamp,
     ColorRampStop,
     Item,
@@ -1017,6 +1018,27 @@ class PreviewStepEndpointTests(StylingSurfaceTestCase):
         self.assertEqual(data["itemPk"], self.second.pk)
         self.assertTrue(data["hasPrev"])
         self.assertFalse(data["hasNext"])
+
+    def test_dates_are_the_public_pages_for_the_collections_resolution(self):
+        from wagtail.users.models import UserProfile
+
+        # A day behind at these hours: the dates are UTC's whoever asks.
+        UserProfile.objects.update_or_create(user=self.user, defaults={"current_time_zone": "Pacific/Honolulu"})
+        for resolution, expected in (
+            ("annual", "2026"),
+            ("monthly", "Mar 2026"),
+            ("dekadal", "01 Mar 2026"),
+            ("daily", "01 Mar 2026"),
+            ("hourly", "01 Mar 2026 03:00 UTC"),
+            ("", "01 Mar 2026 03:00 UTC"),
+        ):
+            with self.subTest(resolution):
+                Collection.objects.filter(pk=self.collection.pk).update(time_resolution=resolution)
+
+                frame = self.client.get(self.step_url, {"item": self.first.pk, "direction": "next"}).json()
+
+                self.assertEqual(frame["time"], expected)
+                self.assertEqual(frame["referenceTime"], "01 Mar 2026 00:00 UTC")
 
     def test_an_end_of_the_run_returns_nothing(self):
         response = self.client.get(self.step_url, {"item": self.second.pk, "direction": "next"})

@@ -55,6 +55,39 @@
         }
     }
 
+    /**
+     * A preview map on the GeoRiva basemap. Resolves to it as soon as it exists,
+     * rejects when the basemap style cannot be had, and calls `onLoad(map)` once
+     * things can be drawn on it. `bounds` may be left out: the whole world.
+     */
+    function createMap(options, onLoad) {
+        return GeoRivaBasemap.load(options.basemapStyleUrl, {basemap: options.basemap}).then(function (style) {
+            const map = new maplibregl.Map({
+                container: options.container,
+                style: style,
+                bounds: options.bounds,
+                fitBoundsOptions: {padding: 20},
+                attributionControl: options.compactAttribution ? {compact: true} : true
+            });
+            map.addControl(
+                new maplibregl.NavigationControl({showCompass: false}), 'top-right'
+            );
+            map.once('load', function () {
+                if (options.compactAttribution) {
+                    // MapLibre's compact attribution starts open until the map
+                    // is first moved; start it as the small (i) button instead.
+                    const attribution = map.getContainer().querySelector('.maplibregl-ctrl-attrib');
+                    if (attribution) {
+                        attribution.classList.remove('maplibregl-compact-show');
+                        attribution.removeAttribute('open');
+                    }
+                }
+                onLoad(map);
+            });
+            return map;
+        });
+    }
+
     function create(options) {
         const noop = function () {
         };
@@ -142,29 +175,14 @@
 
         // The map needs the style in hand, so it exists a moment after create()
         // returns. Calls made before then are remembered and applied on load.
-        GeoRivaBasemap.load(options.basemapStyleUrl, {basemap: basemap}).then(function (style) {
-            map = new maplibregl.Map({
-                container: options.container,
-                style: style,
-                bounds: fitBounds,
-                fitBoundsOptions: {padding: 20},
-                attributionControl: options.compactAttribution ? {compact: true} : true
-            });
-            map.addControl(
-                new maplibregl.NavigationControl({showCompass: false}), 'top-right'
-            );
-            map.once('load', function () {
-                if (options.compactAttribution) {
-                    // MapLibre's compact attribution starts open until the map
-                    // is first moved; start it as the small (i) button instead.
-                    const attribution = map.getContainer().querySelector('.maplibregl-ctrl-attrib');
-                    if (attribution) {
-                        attribution.classList.remove('maplibregl-compact-show');
-                        attribution.removeAttribute('open');
-                    }
-                }
-                onLoad();
-            });
+        createMap({
+            container: options.container,
+            basemapStyleUrl: options.basemapStyleUrl,
+            basemap: basemap,
+            bounds: fitBounds,
+            compactAttribution: options.compactAttribution
+        }, onLoad).then(function (created) {
+            map = created;
         }).catch(function (error) {
             console.error('GeoRiva raster preview: basemap style failed', error);
             onStatus('error', 'style-failed');
@@ -229,5 +247,5 @@
         };
     }
 
-    global.GeoRivaRasterPreview = {create: create};
+    global.GeoRivaRasterPreview = {create: create, createMap: createMap, hasWebGL: hasWebGL};
 }(window));

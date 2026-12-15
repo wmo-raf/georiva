@@ -58,6 +58,8 @@ def reinterpreted(variable) -> dict:
     from georiva.analysis.zonal_stats.models import BoundaryZonalStats
 
     styles = list(variable.styles.all())
+    if variable.own_area_style is not None and variable.own_area_style.is_fixed:
+        styles.append(variable.own_area_style)
     return {
         "assets": variable.assets.count(),
         "value_min": variable.value_min,

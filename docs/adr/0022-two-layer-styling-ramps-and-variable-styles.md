@@ -22,6 +22,20 @@
 > in the browser's decode alike. The #382 consequence below, that a log-declared variable renders linearly, no
 > longer holds. A curve change never rewrites stops.
 
+> **Amended by #991 — an area map's sum is stretched to each map.**
+> An area map ([ADR-0065](0065-area-statistics-are-computed-when-viewed-unless-a-collection-asks-for-them-ahead.md))
+> showing the mean, minimum or maximum of each area takes the Variable's default style. A sum grows with the number of
+> cells in an area, so no fixed range suits every level: the default style's ramp and direction (grey if it is not a
+> ramp style) are laid evenly from the lowest to the highest sum of the map being drawn. Unlike every other style, its
+> colours therefore mean different amounts on different maps, and its legend says so. Nothing of it is stored.
+
+> **Amended by #992 — an area map can have a style of its own, stored apart and not published.**
+> An operator may give a Variable's area map its own style, for its mean, minimum and maximum, and choose the ramp and
+> direction its sum is stretched with. It follows the rules of a Variable style (origin, stops snapshot in the source
+> unit, under/over), which both take from one base, over a range of its own: it never sets the Variable's range or
+> encoding curve. It is another model (`AreaStyle`, at most one per Variable), not another Variable style, because
+> everything that lists those colours a raster: tiles, WMTS, STAC, tile-config and the palette cache never meet it.
+
 ## Status
 
 accepted

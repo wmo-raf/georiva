@@ -1,0 +1,8 @@
+{% load i18n %}
+{# A Variable style has a name; an area map's own style, the only one it has, does not (#992). #}
+{% if not area %}
+    <div class="vs-field">
+        <label for="{{ style_form.name.id_for_label }}">{% trans "Name" %}</label>
+        {{ style_form.name }}
+    </div>
+{% endif %}

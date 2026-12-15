@@ -1,0 +1,58 @@
+{% load i18n wagtailadmin_tags %}
+{% comment %}
+    The settings of the Styling page's Area map view: which statistic of each
+    area the item page's area map shows (#991), and its colours (#992), each with
+    its own form. With no area map to set up, one line says why in place of the controls.
+{% endcomment %}
+<section class="vs-panel" id="vs-area-map">
+    <h2 class="w-label-1">{% trans "Area map" %}</h2>
+    {% if area_map.unavailable == "store" %}
+        <p class="help-text">{% trans "This variable has no area map: its data is read from an Upstream store, which has none yet." %}</p>
+    {% elif area_map.unavailable == "off" %}
+        <p class="help-text">
+            {% trans "This variable has no area map: its collection's area statistics are off." %}
+            {% if area_map.settings_url %}
+                <a href="{{ area_map.settings_url }}">{% trans "Turn them on" %}</a>
+            {% endif %}
+        </p>
+    {% elif area_map.unavailable == "no-boundaries" %}
+        <p class="help-text">{% trans "This variable has no area map: no boundaries are loaded at the levels its collection lists." %}</p>
+    {% else %}
+        <form method="post" action="{{ form_url }}" data-sum="{{ area_map.sum }}"
+              data-unsaved-note="vs-area-statistic-unsaved"
+              data-unsaved-message="{% trans "The area map's statistic has unsaved changes." %}">
+            {% csrf_token %}
+            <input type="hidden" name="action" value="save-area-statistic">
+            {% include "core/_styling_form_errors.html" with form=area_map.form %}
+            {% if area_map.sum_set_aside %}
+                <div class="help-block help-warning">
+                    {% icon name="warning" classname="default" %}
+                    <p>{% trans "This area map shows the mean, not the sum chosen for it. The choice is kept, and is used again once the served unit allows a sum." %}</p>
+                </div>
+            {% endif %}
+            <p class="help-text">
+                {% trans "What an item's map shows for each area." %}
+            </p>
+            <div class="vs-field-row vs-range-fields">
+                <div class="vs-field">
+                    <label for="{{ area_map.form.area_statistic.id_for_label }}">{{ area_map.form.area_statistic.label }}</label>
+                    {{ area_map.form.area_statistic }}
+                </div>
+                <button type="submit" class="button">{% trans "Save statistic" %}</button>
+            </div>
+            <p class="vs-unsaved" id="vs-area-statistic-unsaved" hidden>
+                {% trans "Unsaved — the area map still shows the statistic saved before." %}
+            </p>
+            {% if area_map.why_no_sum %}
+                <p class="help-text">{{ area_map.why_no_sum }}</p>
+            {% endif %}
+            <p class="help-text">
+                {% trans "A sum adds up grid cells, so it grows with the size of an area and with how fine the grid is. It is not a volume. Its colours are stretched from the lowest to the highest sum on each map, so they cannot be compared between dates." %}
+            </p>
+        </form>
+        <div class="vs-area-colours">
+            <h3 class="w-label-2">{% trans "Colours" %}</h3>
+            {{ area_map.colours }}
+        </div>
+    {% endif %}
+</section>

@@ -25,8 +25,8 @@ from django.utils.text import slugify
 from django.utils.translation import gettext as _
 
 from georiva.core.machine_plane.colour_table import CODES, encode, encoding_curve
-from georiva.core.models import Variable, VariableStyle
-from georiva.core.models.visualization import band_stops
+from georiva.core.models import AreaStyle, Variable, VariableStyle
+from georiva.core.models.visualization import AppliedStyle, band_stops
 from georiva.core.unit_utils import Conversion, ConversionRefused, same_quantity_conversion
 from georiva.utils.slugs import free_slug
 
@@ -39,11 +39,18 @@ __all__ = [
     "Encoding",
     "accept_encoding",
     "apply_template",
+    "area_style_of",
+    "choose_sum_ramp",
     "conversion",
     "current_encoding",
+    "drop_area_style",
     "new_style",
     "proposed_encoding",
+    "save_area_edit",
     "save_edit",
+    "start_area_from_ramp",
+    "start_area_from_template",
+    "take_edit",
     "template_stops",
     "unique_style_slug",
     "warnings",
@@ -161,6 +168,15 @@ def new_style(variable, name, **fields) -> VariableStyle:
     )
 
 
+def _use_ramp(style, ramp, *, mode, steps):
+    """Remake ``style`` from ``ramp``, unsaved: a ramp style whose stops are the
+    ramp's. ``steps`` counts only when ``mode`` is stepped."""
+    style.start_over(AppliedStyle.Origin.RAMP, ramp=ramp)
+    style.mode = mode
+    style.steps = steps if mode == AppliedStyle.Mode.STEPPED else None
+    style.apply_ramp()
+
+
 def start_from_ramp(ramp, variable, *, mode=VariableStyle.Mode.CONTINUOUS, steps=None, style=None) -> VariableStyle:
     """A new style on ``variable`` from ``ramp`` (#800): named after the ramp,
     its stops generated over the Variable's current range, the default when it
@@ -172,10 +188,7 @@ def start_from_ramp(ramp, variable, *, mode=VariableStyle.Mode.CONTINUOUS, steps
     with transaction.atomic():
         if style is None:
             style = new_style(variable, ramp.name)
-        style.start_over(VariableStyle.Origin.RAMP, ramp=ramp)
-        style.mode = mode
-        style.steps = steps if mode == VariableStyle.Mode.STEPPED else None
-        style.apply_ramp()
+        _use_ramp(style, ramp, mode=mode, steps=steps)
         style.full_clean()
         style.save()
     return style
@@ -189,7 +202,7 @@ def _use_template(style, template):
     the Variable's source unit."""
     style.stops = template_stops(template, style.variable)
     style.template = template
-    style.mode = VariableStyle.Mode.STEPPED
+    style.mode = AppliedStyle.Mode.STEPPED
     style.steps = len(template.colors)
     style.under = template.under
     style.over = template.over
@@ -204,44 +217,31 @@ def _save_with_template(style, template, take_encoding):
             accept_encoding(style.variable, proposed_encoding(template, style.variable))
 
 
-def save_edit(
-    style,
-    *,
-    name,
-    under,
-    over,
-    stops=(),
-    ramp=None,
-    mode=None,
-    steps=None,
-    reverse=False,
-    template=None,
-    take_encoding=False,
-) -> VariableStyle:
-    """Save what ``style``'s editor posted, as its origin says (#806) — the one
-    place that decides what a save does to each kind of style:
+def take_edit(
+    style, *, under, over, stops=(), ramp=None, mode=None, steps=None, reverse=False, template=None
+) -> AppliedStyle:
+    """Give ``style`` what its editor posted, as its origin says (#806),
+    unsaved — the one place that decides what an edit does to each kind of
+    style:
 
     * ``template``: the stops stay the template's bands. ``template`` names
-      another template picked in place (#807): its bands and link replace
-      them, and the default style takes its range and curve when
-      ``take_encoding``.
+      another template picked in place (#807): its bands and link replace them.
     * ``ramp``: the stops are what ``ramp``, ``mode``, ``steps`` and
-      ``reverse`` give over the Variable's current range; ``stops`` is ignored.
+      ``reverse`` give over the range it is laid over now; ``stops`` is ignored.
     * ``custom``: the stops are ``stops`` (source unit), and there must be
       some — "from scratch" opens on an empty table but never stores one.
 
-    Every origin takes ``name``, ``under`` and ``over``. Raises
-    :class:`ValidationError` or :class:`ConversionRefused`, saving nothing.
+    Every origin takes ``under`` and ``over``. Raises :class:`ValidationError`
+    or :class:`ConversionRefused`; the caller then saves nothing.
     """
-    style.name = name
-    if style.origin == VariableStyle.Origin.TEMPLATE:
+    if style.origin == AppliedStyle.Origin.TEMPLATE:
         if template is not None:
             _use_template(style, template)
-    elif style.origin == VariableStyle.Origin.RAMP:
+    elif style.origin == AppliedStyle.Origin.RAMP:
         if ramp is None:
             raise ValidationError({"ramp": _("Pick a ramp.")})
         style.ramp = ramp
-        style.mode = mode or VariableStyle.Mode.CONTINUOUS
+        style.mode = mode or AppliedStyle.Mode.CONTINUOUS
         style.steps = steps
         style.reverse = reverse
         style.apply_ramp()
@@ -252,6 +252,16 @@ def save_edit(
     style.under = under
     style.over = over
     style.full_clean()
+    return style
+
+
+def save_edit(style, *, name, template=None, take_encoding=False, **edit) -> VariableStyle:
+    """Save what ``style``'s editor posted: its ``name`` and the rest by
+    :func:`take_edit`. The default style takes the range and curve of a template
+    picked in place when ``take_encoding``. Raises as :func:`take_edit` does,
+    saving nothing."""
+    style.name = name
+    take_edit(style, template=template, **edit)
     # Only the default style may set the range and curve every style shares
     # (#791), and only on a switch of template.
     _save_with_template(style, template, template is not None and take_encoding and style.is_default)
@@ -287,3 +297,79 @@ def accept_encoding(variable, encoding: Encoding):
     variable.value_min, variable.value_max = encoding.value_min, encoding.value_max
     variable.scale_type = encoding.scale_type
     variable.save(update_fields=["value_min", "value_max", "scale_type", "modified"])
+
+
+# -------- the area map's own style (#992) --------
+#
+# The same rules on an AreaStyle. Nothing here writes to the Variable: the range
+# is the area style's own, and a template proposes no encoding for it.
+
+
+def area_style_of(variable) -> AreaStyle:
+    """``variable``'s area style, or an unsaved one to fill."""
+    style = AreaStyle.objects.filter(variable=variable).select_related("ramp", "template__unit", "sum_ramp").first()
+    style = style or AreaStyle()
+    style.variable = variable
+    return style
+
+
+def start_area_from_ramp(
+    style, ramp, *, value_min, value_max, mode=AppliedStyle.Mode.CONTINUOUS, steps=None
+) -> AreaStyle:
+    """Make ``style``'s fixed half from ``ramp``, laid evenly over ``value_min``–
+    ``value_max`` (source unit), in place of whatever it was. Sum's ramp stays."""
+    style.value_min, style.value_max = value_min, value_max
+    _use_ramp(style, ramp, mode=mode, steps=steps)
+    style.full_clean()
+    style.save()
+    return style
+
+
+def start_area_from_template(style, template) -> AreaStyle:
+    """Make ``style``'s fixed half from ``template``, in place of whatever it was;
+    its range is from the first to the last level. Raises
+    :class:`ConversionRefused` as :func:`apply_template` does."""
+    style.start_over(AppliedStyle.Origin.TEMPLATE, template=template)
+    _use_template(style, template)
+    return _save_over_its_stops(style)
+
+
+def save_area_edit(style, *, value_min=None, value_max=None, **edit) -> AreaStyle:
+    """Save what the area style's editor posted, by :func:`take_edit`. A ramp is
+    laid over ``value_min``–``value_max`` (source unit); a template's bands and
+    custom stops are their own range. Raises as :func:`take_edit` does, saving nothing."""
+    if style.origin == AppliedStyle.Origin.RAMP:
+        style.value_min, style.value_max = value_min, value_max
+        take_edit(style, **edit)
+        style.save()
+        return style
+    take_edit(style, **edit)
+    return _save_over_its_stops(style)
+
+
+def _save_over_its_stops(style) -> AreaStyle:
+    style.value_min, style.value_max = style.min_max_from_stops()
+    style.full_clean()
+    style.save()
+    return style
+
+
+def drop_area_style(style):
+    """Forget ``style``'s fixed half: the area map takes the default style again."""
+    style.forget_fixed()
+    _keep_if_anything_left(style)
+
+
+def choose_sum_ramp(style, ramp, *, reverse=False):
+    """Draw a sum with ``ramp``, or with the default style's again for ``None``.
+    The fixed half stays as it is."""
+    style.sum_ramp = ramp
+    style.sum_reverse = reverse
+    _keep_if_anything_left(style)
+
+
+def _keep_if_anything_left(style):
+    if style.is_fixed or style.sum_ramp is not None:
+        style.save()
+    elif style.pk is not None:
+        style.delete()

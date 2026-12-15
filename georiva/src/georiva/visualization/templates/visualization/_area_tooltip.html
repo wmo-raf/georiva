@@ -1,0 +1,25 @@
+{% load i18n %}
+{% comment %}
+    The box beside the pointer on an area map: the area's name, the statistic the
+    map shows, then mean, min and max. Filled and placed by js/area_map.js; each
+    page brings its own styles. Takes `id`.
+{% endcomment %}
+<div class="gr-boundary-tooltip" id="{{ id }}" hidden>
+    <div class="gr-boundary-tooltip-name" data-part="name"></div>
+    <div class="gr-boundary-tooltip-stat gr-boundary-tooltip-stat--shown">
+        <span class="gr-boundary-tooltip-label" data-part="label"></span>
+        <strong class="gr-boundary-tooltip-value" data-part="shown"></strong>
+    </div>
+    <div class="gr-boundary-tooltip-stat">
+        <span class="gr-boundary-tooltip-label">{% trans "Mean" %}</span>
+        <span class="gr-boundary-tooltip-value" data-part="mean"></span>
+    </div>
+    <div class="gr-boundary-tooltip-stat">
+        <span class="gr-boundary-tooltip-label">{% trans "Minimum" %}</span>
+        <span class="gr-boundary-tooltip-value" data-part="min"></span>
+    </div>
+    <div class="gr-boundary-tooltip-stat">
+        <span class="gr-boundary-tooltip-label">{% trans "Maximum" %}</span>
+        <span class="gr-boundary-tooltip-value" data-part="max"></span>
+    </div>
+</div>

@@ -8,7 +8,7 @@
 
  A form turns dirty on any `input` or `change` inside it. Code that changes a
  form without firing either (regenerating stops, fitting the range) says so
- with `window.markStyleDirty()` / `window.markRangeDirty()`.
+ with `window.markFormDirty(form)` / `window.markRangeDirty()`.
 
  Before unsaved work is lost the page asks:
  * leaving the page — the browser's own `beforeunload` prompt;
@@ -34,8 +34,8 @@ function showUnsavedNote(noteId) {
     }
 }
 
-window.markStyleDirty = function () {
-    showUnsavedNote('vs-unsaved');
+window.markFormDirty = function (form) {
+    showUnsavedNote(form.dataset.unsavedNote);
 };
 
 window.markRangeDirty = function () {
