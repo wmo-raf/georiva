@@ -63,13 +63,37 @@
         return el;
     }
 
-    function label(value) {
+    function plain(value) {
         const magnitude = Math.abs(value);
-        if (magnitude !== 0 && (magnitude < 0.01 || magnitude >= 1e5)) {
+        if (magnitude !== 0 && (magnitude < 0.01 || magnitude >= 1e9)) {
             return value.toExponential(1);
         }
         // Up to two decimals, trailing zeros dropped: 0.5, 1, 200, 26.85.
         return String(Number(value.toFixed(magnitude < 10 ? 2 : 1)));
+    }
+
+    /** A value beside large ones, short enough to sit next to them: 960, 40.1k, 157k, 1.25M. */
+    function short(value) {
+        const magnitude = Math.abs(value);
+        if (magnitude < 1e4 || magnitude >= 1e9) {
+            return plain(magnitude >= 100 ? Math.round(value) : value);
+        }
+        const [unit, suffix] = magnitude < 1e6 ? [1e3, 'k'] : [1e6, 'M'];
+        return `${Number((value / unit).toPrecision(3))}${suffix}`;
+    }
+
+    /**
+     * The text of each of a legend's labels. Short where one reaches 10,000,
+     * unless that makes two different values read the same.
+     */
+    function texts(values) {
+        if (values.some(value => Math.abs(value) >= 1e4)) {
+            const shortened = values.map(short);
+            if (new Set(shortened).size === new Set(values).size) {
+                return shortened;
+            }
+        }
+        return values.map(plain);
     }
 
     /** Every `every`-th of `count` indices and the last, in order. */
@@ -164,9 +188,11 @@
         scale.style.fontSize = '0.625rem';
         scale.style.fontVariantNumeric = 'tabular-nums';
 
-        const withLabel = new Set(legend.labels || capped(ticks.length));
+        const labelled = legend.labels || capped(ticks.length);
+        const written = texts(labelled.map(index => ticks[index][1]));
+        const textOf = new Map(labelled.map((index, at) => [index, written[at]]));
         const labels = [];
-        ticks.forEach(([position, value], index) => {
+        ticks.forEach(([position], index) => {
             const left = `${position * 100}%`;
             const mark = document.createElement('span');
             mark.style.position = 'absolute';
@@ -178,11 +204,11 @@
             mark.style.opacity = '0.6';
             scale.appendChild(mark);
 
-            if (!withLabel.has(index)) {
+            if (!textOf.has(index)) {
                 return;
             }
             const text = document.createElement('span');
-            text.textContent = label(value);
+            text.textContent = textOf.get(index);
             text.style.position = 'absolute';
             text.style.left = left;
             text.style.top = '3px';

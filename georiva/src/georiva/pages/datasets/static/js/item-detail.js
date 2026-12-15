@@ -480,7 +480,7 @@ class ItemDetailMap {
         }
     }
 
-    /** The area's name, the statistic the map shows, then mean, min and max, all in the served unit. */
+    /** The area's name, the statistic the map shows, then the others of mean, min and max, in the served unit. */
     _fillBoundaryTooltip(props) {
         const {statistic, statistic_label: label, unit} = this.areaMap;
         const set = (part, text) => {
@@ -491,7 +491,10 @@ class ItemDetailMap {
         set('name', props.name_3 || props.name_2 || props.name_1 || props.name_0 || '—');
         set('label', label);
         set('shown', value(statistic));
-        ['mean', 'min', 'max'].forEach(key => set(key, value(key)));
+        ['mean', 'min', 'max'].forEach(key => {
+            set(key, value(key));
+            this.boundaryTooltipEl.querySelector(`[data-part="${key}"]`).parentElement.hidden = key === statistic;
+        });
     }
 
     _handleBoundaryLeave() {
