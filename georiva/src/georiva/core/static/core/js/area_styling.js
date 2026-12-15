@@ -4,7 +4,7 @@
  *
  *     GeoRivaAreaStyling.start({basemapStyleUrl});
  *
- * The map shows the page's settings as they are, saved or not: every change is
+ * The map shows the section's settings as they are, saved or not: every change is
  * sent to the server, which answers what a viewer would be given with them
  * saved. No colour is decided here, and nothing is saved. The server is asked
  * for nothing until the operator opens the map or asks for a fit: either may
@@ -84,6 +84,7 @@
         const levels = [...root.querySelectorAll('[data-level]')];
         const computing = part('computing');
         let layer = null;
+        let zoomed = false;
         let mapReady = null;
         let asking = false;
         let again = false;
@@ -132,6 +133,16 @@
             GeoRivaLegend.render(part('scale'), legend);
         }
 
+        /** Zoom to the areas the first time any are drawn; from then on the view is the operator's. */
+        function zoomOnce(bounds) {
+            if (zoomed || !bounds) {
+                return;
+            }
+            zoomed = true;
+            const [west, south, east, north] = bounds;
+            layer.map.fitBounds([[west, south], [east, north]], {padding: 20, duration: 0});
+        }
+
         function draw(answer, level) {
             const {areaMap} = answer;
             drawLegend(areaMap);
@@ -149,6 +160,7 @@
                 level: level,
                 version: areaMap.version
             }));
+            zoomOnce(areaMap.bounds);
         }
 
         async function ask() {
@@ -209,16 +221,24 @@
         };
     }
 
-    /** "Fit to latest item": fills the range beside the button in, as if typed. */
+    /**
+     * "Fit to latest item": fills the range beside the button in, as if typed.
+     * What the operator types there while it is computing is kept instead.
+     */
     function wireFit(button, statistic, csrfToken) {
         const form = button.form;
         const bounds = [form.querySelector('[name="area_min"]'), form.querySelector('[name="area_max"]')];
         const status = form.querySelector('[data-area-fit-status]');
+        let typed = false;
+        bounds.forEach(input => input.addEventListener('input', function () {
+            typed = true;
+        }));
 
         button.addEventListener('click', async function () {
             const asked = statistic.value;
             const body = new FormData();
             body.set('area_statistic', asked);
+            typed = false;
             button.disabled = true;
             status.textContent = status.dataset.computing;
             const {data, detail} = await GeoRivaAreaMap.post(button.dataset.url, body, csrfToken);
@@ -231,6 +251,10 @@
                 status.textContent = detail || status.dataset.failed;
                 return;
             }
+            if (typed) {
+                status.textContent = status.dataset.kept;
+                return;
+            }
             bounds[0].value = data.min;
             bounds[1].value = data.max;
             // The editor lays its ramp again, and the form is unsaved, as when they are typed.
@@ -239,7 +263,7 @@
         });
         statistic.addEventListener('change', function () {
             status.textContent = '';
-            button.hidden = statistic.value === 'sum';
+            button.hidden = statistic.value === statistic.form.dataset.sum;
         });
     }
 
@@ -261,7 +285,7 @@
         function settings() {
             const body = new FormData();
             body.set('area_statistic', statistic.value);
-            if (statistic.value === 'sum') {
+            if (statistic.value === statistic.form.dataset.sum) {
                 if (sumForm) {
                     body.set('ramp', sumForm.querySelector('[name="ramp"]').value);
                     if (sumForm.querySelector('[name="reverse"]').checked) {

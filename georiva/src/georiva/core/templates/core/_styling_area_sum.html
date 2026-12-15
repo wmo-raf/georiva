@@ -18,12 +18,13 @@
     {% endif %}
     <div class="vs-field-row">
         {% include "core/_ramp_picker.html" %}
-        <div class="vs-field vs-reverse-field">
-            <label class="vs-reverse-label">
-                {{ style_form.reverse }}
-                {% trans "Reverse" %}
-            </label>
-        </div>
+    </div>
+    {# Under the picker, which is too tall for a checkbox beside it to line up with. #}
+    <div class="vs-field vs-reverse-field">
+        <label class="vs-reverse-label">
+            {{ style_form.reverse }}
+            {% trans "Reverse" %}
+        </label>
     </div>
     <div class="vs-actions">
         <button type="submit" class="button">{% trans "Save the sum's ramp" %}</button>

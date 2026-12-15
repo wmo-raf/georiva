@@ -346,6 +346,7 @@ class AreaMapSection:
             # A unit change since has ruled the chosen sum out: the mean is shown, the choice kept.
             "sum_set_aside": variable.shown_area_statistic != variable.area_statistic,
             "shows_sum": shows_sum,
+            "sum": Statistic.SUM,
             "colours": self._sum_html() if shows_sum else self._colours_html(),
             "preview": self._preview(levels),
         }
@@ -606,12 +607,14 @@ def _to_compute(variable) -> tuple:
 def variable_area_preview(request, collection_pk, variable_pk):
     """The latest Item's area map at ``level`` under the settings on the page, saved or not.
 
-    Answers as a viewer's request does (``analysis/zonal_stats/views.py``), and
-    names the Item drawn. Posted: ``area_statistic``; for a sum, ``ramp`` and
+    Answers as a viewer's request does (``analysis/zonal_stats/views.py``), names
+    the Item drawn and says where its areas are: ``bounds``, for the map to open
+    on, of those with a value at ``level``. Posted: ``area_statistic``; for a sum, ``ramp`` and
     ``reverse``; for the rest, ``stops``, ``under`` and ``over`` as
     :func:`variable_area_style_colours` takes them. Saves no setting.
     """
     from georiva.analysis.zonal_stats.on_view import Unavailable, area_map_answer
+    from georiva.analysis.zonal_stats.service import extent_with_values
 
     variable = _variable(request, collection_pk, variable_pk)
     asset, levels, refusal = _to_compute(variable)
@@ -633,6 +636,7 @@ def variable_area_preview(request, collection_pk, variable_pk):
     return JsonResponse(
         {
             **answer,
+            "bounds": extent_with_values(asset, level),
             "time": item.time_iso,
             "reference_time": item.reference_time_iso,
             "item_label": _item_label(item),
@@ -643,9 +647,9 @@ def variable_area_preview(request, collection_pk, variable_pk):
 @require_POST
 def variable_area_fit(request, collection_pk, variable_pk):
     """The lowest and highest ``area_statistic`` of the latest Item over every level
-    offered, served: a range for the operator to start from.
+    offered, served and rounded outwards: a range for the operator to start from.
     Saves no setting, and gives no range unless every level could be computed."""
-    from georiva.analysis.zonal_stats.area_map import value_range
+    from georiva.analysis.zonal_stats.area_map import rounded_range, value_range
     from georiva.analysis.zonal_stats.on_view import Unavailable, have_stats
 
     variable = _variable(request, collection_pk, variable_pk)
@@ -669,6 +673,7 @@ def variable_area_fit(request, collection_pk, variable_pk):
         return _refused(
             _("Every area has the same value in the latest item, %(value)s. Type a range around it.") % {"value": low}
         )
+    low, high = rounded_range(low, high)
     return JsonResponse({"min": low, "max": high, "item_label": _item_label(asset.item)})
 
 

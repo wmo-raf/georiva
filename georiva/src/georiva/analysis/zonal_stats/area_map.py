@@ -18,6 +18,7 @@ property for it.
 
 from __future__ import annotations
 
+from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from typing import TYPE_CHECKING
 
 from django.db.models import Max, Min
@@ -112,6 +113,25 @@ def value_range(asset: Asset, statistic: str, levels: list[int]) -> tuple[float 
     # A sum is only offered where the conversion is a scale alone, so it converts
     # as a value does; the rounding also keeps float dust from being stretched.
     return asset.variable.served(found["lowest"]), asset.variable.served(found["highest"])
+
+
+def rounded_range(low: float, high: float) -> tuple[float, float]:
+    """``low`` and ``high`` as numbers to read and edit: three significant digits,
+    or as many more as a range narrow beside its values needs. Rounded outwards,
+    so nothing between them falls outside."""
+    tail = _last_digit(high - low)
+    return _rounded(low, tail, ROUND_FLOOR), _rounded(high, tail, ROUND_CEILING)
+
+
+def _last_digit(value: float) -> int:
+    """The power of ten of ``value``'s third significant digit."""
+    return Decimal(str(value)).adjusted() - 2
+
+
+def _rounded(value: float, tail: int, rounding: str) -> float:
+    if value:
+        tail = min(tail, _last_digit(value))
+    return float(Decimal(str(value)).quantize(Decimal(1).scaleb(tail), rounding=rounding))
 
 
 def _sum_ramp(variable, own: AreaStyle | None) -> tuple[ColorRamp | None, bool]:

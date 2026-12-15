@@ -120,6 +120,20 @@ class PreviewTests(AreaPreviewCase):
         self.assertIn("2026", answer["item_label"])
         self.assertEqual(set(BoundaryZonalStats.objects.values_list("item", flat=True)), {later.pk})
 
+    def test_it_says_where_the_areas_with_a_value_are(self):
+        self.assertEqual(self.preview(level=1).json()["bounds"], [-10, -10, 10, 10])
+
+        BoundaryZonalStats.objects.all().delete()
+        self.west = np.nan
+
+        self.assertEqual(self.preview(level=1).json()["bounds"], [0, -10, 10, 10])
+        self.assertNotIn("bounds", self.drawn())  # the item page keeps its own view
+
+    def test_with_no_value_anywhere_the_areas_are_nowhere(self):
+        self.west = self.east = np.nan
+
+        self.assertIsNone(self.preview().json()["bounds"])
+
 
 class RefusalTests(AreaPreviewCase):
     def assert_told(self, response, status, words):
@@ -188,6 +202,21 @@ class FitTests(AreaPreviewCase):
 
         self.assertEqual(self.fitted("mean"), (2.0, 3.0))
         self.assertEqual(self.fitted("min"), (1.0, 3.0))
+
+    def test_the_range_is_rounded_outwards_to_a_few_digits(self):
+        for west, east, expected in (
+            (0.0608937963843, 5.23712, (0.0608, 5.24)),
+            (-12.3456, -0.0123456, (-12.4, -0.0123)),
+            (1234.5, 56789.0, (1230.0, 56800.0)),
+            # Three digits would put all of these in one colour.
+            (101300.26, 101320.71, (101300.2, 101320.8)),
+            (2.0, 3.5, (2.0, 3.5)),
+        ):
+            with self.subTest(west=west, east=east):
+                BoundaryZonalStats.objects.all().delete()
+                self.west, self.east = west, east
+
+                self.assertEqual(self.fitted("min"), expected)
 
     def test_one_value_everywhere_is_no_range(self):
         self.west = self.east = 4.0
@@ -269,6 +298,15 @@ class PageTests(AreaPreviewCase):
         self.assertEqual(panel["data-url"], self.url("variable_area_preview"))
         self.assertEqual([button["data-level"] for button in panel.select("[data-level]")], ["1", "2"])
         self.assertIn(f"org={self.org.slug}", panel["data-tiles-url"])
+
+    def test_the_caption_says_the_default_style_is_drawn_as_saved(self):
+        caption = self.text(self.panel())
+
+        self.assertIn("Drawn with the Area map section's settings, saved or not", caption)
+        self.assertIn("this variable's default style are drawn as last saved", caption)
+
+    def test_the_page_names_the_statistic_that_has_no_range(self):
+        self.assertEqual(self.section().select_one("[data-sum]")["data-sum"], "sum")
 
     def test_with_no_item_it_says_so(self):
         Item.objects.all().delete()

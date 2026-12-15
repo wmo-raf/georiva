@@ -1,7 +1,7 @@
 {% load i18n %}
 {% comment %}
     The latest item's areas in the Preview panel (#993), drawn by
-    area_styling.js with the settings on the page, saved or not. Closed until
+    area_styling.js with the Area map section's settings, saved or not. Closed until
     the operator opens it: opening it, not the page, may have areas computed.
     ``data-url`` is there only when there is something to draw.
 {% endcomment %}
@@ -46,7 +46,7 @@
         </div>
         <div class="vs-map-meta">
             <p>{% trans "Latest item:" %} <span data-area="item">{{ preview.item_label }}</span></p>
-            <p>{% trans "Drawn with the settings on this page, saved or not." %}</p>
+            <p>{% trans "Drawn with the Area map section's settings, saved or not. Colours taken from this variable's default style are drawn as last saved." %}</p>
         </div>
     {% endif %}
 </div>

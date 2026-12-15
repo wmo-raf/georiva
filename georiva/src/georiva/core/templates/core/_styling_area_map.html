@@ -18,7 +18,7 @@
     {% elif area_map.unavailable == "no-boundaries" %}
         <p class="help-text">{% trans "This variable has no area map: no boundaries are loaded at the levels its collection lists." %}</p>
     {% else %}
-        <form method="post" action="{{ form_url }}"
+        <form method="post" action="{{ form_url }}" data-sum="{{ area_map.sum }}"
               data-unsaved-note="vs-area-statistic-unsaved"
               data-unsaved-message="{% trans "The area map's statistic has unsaved changes." %}">
             {% csrf_token %}
@@ -54,7 +54,7 @@
         <div class="vs-area-colours">
             <h3 class="w-label-2">{% trans "Colours" %}</h3>
             {{ area_map.colours }}
-            <p>
+            <p class="vs-area-show">
                 <button type="button" class="button button-small button-secondary" id="vs-area-show">{% trans "Preview the area map" %}</button>
             </p>
         </div>

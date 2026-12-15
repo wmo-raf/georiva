@@ -685,6 +685,18 @@
             border-block-start: 1px solid var(--w-color-border-furniture);
         }
 
+        /* Its notes and its preview button stand clear of the buttons and boxes above them. */
+        #vs-area-map .vs-field-row ~ .help-text,
+        #vs-area-map form ~ .help-text,
+        #vs-area-map form > .vs-unsaved,
+        .vs-area-show {
+            margin-block-start: 1rem;
+        }
+
+        .vs-area-show {
+            margin-block-end: 0;
+        }
+
         /* Clear of Wagtail's sticky slim header when a link or save lands here. */
         #vs-area-map {
             scroll-margin-block-start: 5.5rem;
