@@ -210,6 +210,16 @@ uv-lock:
 uv-sync:
     uv sync --all-packages
 
+# Security advisories our locked packages' own projects list and Dependabot does
+# not know of (#978). CI runs it weekly and opens issues; this only prints them.
+# Needs `gh` signed in.
+advisories:
+    DRY_RUN=1 uv run --script .github/scripts/check_upstream_advisories.py
+
+# The tests of that check
+advisories-test:
+    uv run --no-project --with packaging==26.0 python .github/scripts/test_check_upstream_advisories.py
+
 # ======================
 # Lint & format (ruff, on the host, not in Docker)
 # ======================

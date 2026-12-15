@@ -78,6 +78,17 @@ The tile server (`titiler-app/`) is a second, separate uv project with its own `
 `titiler-app/uv.lock`; its image installs exactly that lock. Change its dependencies from inside that directory
 (`cd titiler-app && uv add "some-package==1.2"`), commit both files, and check tiles with `just titiler-test`.
 
+#### Security advisories
+
+Dependabot alerts on advisories GitHub has reviewed. Projects publish on their own repository first, and some of those
+advisories never get that far, so a weekly workflow (`.github/workflows/upstream-advisories.yml`) reads each locked
+package's repository and opens one issue per package for anything of medium severity or above that applies to a version
+we lock. `just advisories` prints what it would report.
+
+To close such an issue, upgrade the package, or add the advisory to `.github/upstream-advisories.toml` with the reason
+it does not apply to us. Closing it without either only brings a new issue the next week. The same file says where to
+look for a package whose PyPI page does not link its GitHub repository.
+
 ### Common management commands
 
 `georiva` inside the container is an alias for `python manage.py`. Useful commands:
