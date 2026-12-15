@@ -118,6 +118,7 @@ number order within each:
 | [0050](adr/0050-magics-is-an-additional-style-template-source.md) | Magics is an additional Style template source |
 | [0051](adr/0051-a-variable-declares-its-time-statistic-a-non-instant-field-has-no-step-0.md) | A Variable declares its time statistic; a non-instant field has no step 0 |
 | [0058](adr/0058-timeseries-are-read-directly-by-default-a-collection-may-keep-a-time-chunked-store.md) | Timeseries are read directly by default; a Collection may keep a time-chunked store |
+| [0065](adr/0065-area-statistics-are-computed-when-viewed-unless-a-collection-asks-for-them-ahead.md) | Area statistics are computed when viewed, unless a Collection asks for them ahead |
 
 **Harvest & upstream stores**
 

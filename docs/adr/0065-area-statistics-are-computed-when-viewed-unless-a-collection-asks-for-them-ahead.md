@@ -1,0 +1,117 @@
+# Area statistics are computed when viewed, unless a Collection asks for them ahead
+
+> Refines ADR 0037: `compute_boundary_zonal_stats` stays on `georiva-bookkeeping`, but only for Collections that ask
+> for it.
+
+## Status
+
+accepted
+
+## Context
+
+Area statistics (the zonal statistics of `analysis/zonal_stats`) summarise one field over every administrative
+boundary of a level. A new Collection computes levels 1 and 2 by default (`Collection.boundary_stats_levels`), no
+wizard asks about it, and every COG saved then queues a task, wherever boundaries are loaded.
+
+One forecast fetch makes a COG per variable per step. ADR 0025 recorded about 1,300 such tasks from the first fetch
+of an ECMWF feed, and ADR 0037 measured about eleven completed a minute. ADR 0037 gave them their own queue and
+worker, which stopped them delaying publishes but did not make them fewer: they still take CPU, database and storage
+from everything else, and delay the Timeseries store updates that share the queue.
+
+Two things add to the load:
+
+- **The recovery sweep.** It dispatches up to 500 assets without rows per pass and claims each for 30 minutes, so a
+  backlog that takes longer than that to drain is given the same assets again, and each duplicate is computed in full.
+- **The computation.** Each boundary masks the whole grid, and each task loads every shape from the database.
+  Measured with Kenya's boundaries (47 at level 1, 300 at level 2) on synthetic fields, excluding the read of the COG
+  and the writing of rows:
+
+  | Grid | Masking, as built | Masking, cropped to each boundary | Loading shapes, per task |
+  |---|---|---|---|
+  | 1500 × 1500 at 0.05° | 7.0 s | 1.9 s | 2.4 s |
+  | 1440 × 721 at 0.25° | 5.0 s | 2.1 s | 2.4 s |
+
+  Cropping gave the same counts and means for every boundary.
+
+Only one surface in GeoRiva reads the rows: the area map on the public item page, through Martin. It shows one
+Variable at one time and one level. Tiles, STAC, EDR, downloads and timeseries, area timeseries included, do not use
+them. So most of what is computed is never looked at.
+
+## Options considered
+
+- **(A) Opt-in, computed as data arrives.** Stops the flood where nobody opts in. A Collection without it has no area
+  map at all, and opting in late leaves the archive without one until it is backfilled.
+- **(B) Computed when viewed.** Costs nothing until someone looks, and works for any age of data. The first viewer
+  waits, and the rows have gaps, so nothing that reads them in bulk can rely on them.
+- **(C) Computed by hand, for a period an admin names.** Predictable, but somebody has to remember.
+
+We take (B) and (A) together, chosen per Collection, with (B) filling whatever (A) has not computed. ADR 0058 makes
+the same arrangement for timeseries. (C) remains as the `compute_boundary_stats` command.
+
+## Decision
+
+1. **The choice is made per Collection**, beside the levels on its Area statistics tab. It applies to every Variable.
+   - **Off**: no area map is offered and nothing is computed.
+   - **When someone views it** (*on view*): computed on first view, saved, and reused by every later viewer.
+   - **As data arrives** (*on arrival*): computed for every COG saved, on `georiva-bookkeeping`.
+
+2. **A new Collection starts Off.** An existing Collection with levels moves to *on view*, whoever chose the levels:
+   the default cannot be told from a choice, and *on view* keeps its area map. One without levels becomes Off. An
+   admin who needs the rows ahead of time switches to *on arrival*. The wizards do not ask.
+
+3. **Picking a level is the trigger**, not opening the page or a Variable: many viewers only want the raster. The item
+   page offers the levels the Collection lists that have boundaries loaded, rather than the levels that have rows.
+
+4. **On view also fills the gaps of an *on arrival* Collection**: a lost task, or data older than the choice. Switching
+   to *on arrival* therefore starts no backfill.
+
+5. **It is computed in the web request**, for the one asset and level asked for, as area timeseries are, while the map
+   says it is computing. On a worker the viewer would queue behind work nobody is waiting for. Two limits protect the
+   web server:
+   - one computation per asset and level at a time; a second viewer waits for the first one's rows;
+   - a cap on computations running at once across the instance, 2 by default and configurable.
+
+   When the cap is reached or the computation fails, the raster stays on the map and the viewer can retry.
+
+6. **Whoever may see the Collection may trigger it**, anonymous visitors to a public one included. The request names
+   an asset and a level, never a geometry, so the work available is finite and each piece is done once.
+
+7. **Rows older than their asset do not count.** An asset rewritten since its rows were computed is computed again when
+   next viewed, as a harvest's recovery already judges them (#717).
+
+8. **Both ways write the same rows** in `BoundaryZonalStats`, through the same computation. Martin is unchanged.
+
+9. **The sweep for missing statistics and a harvest's recovery act only on *on arrival* Collections.**
+
+10. **Switching Off hides the area map and keeps the rows**, so switching back is immediate. Rows still go with their
+    Items, and forecast retention still prunes them.
+
+11. **The computation is made cheaper first.** It crops to each boundary, keeps a level's shapes in memory between
+    computations, skips an asset whose rows are up to date, and the sweep adds nothing to a queue already deep. *On
+    view* relies on this to feel quick.
+
+12. **Virtual forecasts come later, *on view* only.** Store assets (ADR 0044) have no area statistics today, and
+    computing every one is out of the question. Computing the one being viewed is not. *On arrival* stays COG-only.
+
+## Consequences
+
+- A fetch queues no area statistics unless an admin asked for them, so `georiva-bookkeeping` is mostly left to
+  Timeseries store updates.
+- The first viewer of a map and level waits: an estimated 2 seconds or less for Kenya's levels 1 and 2 and 7 to 8 for
+  level 3, plus the read of the COG, and more the first time a process loads a level's shapes.
+- A reader outside GeoRiva that asks Martin for a map nobody has viewed gets an empty tile. One that needs complete
+  rows needs *on arrival*.
+- A `BoundaryZonalStats` row missing no longer means something went wrong, except in an *on arrival* Collection.
+- A web request now writes rows. It is a POST, and what it may write is bounded by §6.
+- A pruned forecast row may be computed again if its Item is still there and is viewed. The next sweep prunes it again.
+- Boundaries too small to hold a grid cell's centre have no value: 124 of Kenya's 300 level 2 boundaries on a 0.25°
+  grid. This decision does not change that.
+
+## Alternatives considered
+
+- **Switch off every existing Collection**: rejected because it takes area maps away from people using them.
+- **Compute on a worker while the page polls**: rejected for §5's reason. A queue for viewers alone would need another
+  worker.
+- **Choose per Variable**: rejected for now. *On view* already spends nothing on Variables nobody looks at.
+- **Backfill when switched to *on arrival***: rejected because it brings the flood back in one go; the command does it
+  deliberately.

@@ -10,6 +10,9 @@ the way out if they ever got in the way.
 Superseded in part by [ADR 0058](0058-timeseries-are-read-directly-by-default-a-collection-may-keep-a-time-chunked-store.md): `build_virtual_zarr_manifest` is removed, and the Timeseries store's update takes
 its place among the tasks `georiva-bookkeeping` carries.
 
+Refined by [ADR 0065](0065-area-statistics-are-computed-when-viewed-unless-a-collection-asks-for-them-ahead.md): zonal statistics are
+queued only for Collections that ask for them as data arrives.
+
 ## Context
 
 ADR 0025 let derived bookkeeping share `georiva-processing` with derivation units, on one premise: neither delays data
