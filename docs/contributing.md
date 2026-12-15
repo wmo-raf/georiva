@@ -114,6 +114,7 @@ just test --parallel 1 georiva.ingestion.tests   # serially, e.g. for pdb
 just test-worktree 1 georiva.stac.tests          # from a git worktree (slot 1–9, one per worktree)
 just titiler-test                                # the tile server's tests, on the host
 just stac-browser-test                           # our STAC Browser config's tests, in a Node container
+just advisories-test                             # the upstream advisory check, on the host
 ```
 
 `GEORIVA_TEST_WORKERS` in `.env` sets how many workers run (unset = half the cores).

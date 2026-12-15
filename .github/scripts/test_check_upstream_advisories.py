@@ -120,6 +120,13 @@ class UpstreamAdvisoriesTests(unittest.TestCase):
             ("3.0", ">= 1.0", None, True),
             ("2.5", "< 1.9 || >= 2.0, < 2.6", "1.9, 2.6", True),
             ("1.9.5", "< 1.9 || >= 2.0, < 2.6", "1.9, 2.6", False),
+            # A range that starts or ends past the last fix is still open there.
+            ("8.1", "<7.4.5, >=8.0", "7.4.5", True),
+            ("2.9", ">=1.0, <=3.0", "2.8", True),
+            ("7.4.4", ">=7.4.3, <7.4.5", "7.4.1, 7.4.5", True),
+            # A range that never ends does, at the fix.
+            ("2026.11.20", ">=2019.03.09", "2026.10.18", False),
+            ("3.14.5", ">=2,<=3.14.4", "3.14.4", False),
             # The fixes settle what this range, read literally, gets wrong.
             ("7.4.4", "<7.0.10, <7.4.4, <8.0.1", "7.0.10, 7.4.4, 8.0.1", False),
             ("7.4.3", "<7.0.10, <7.4.4, <8.0.1", "7.0.10, 7.4.4, 8.0.1", True),
@@ -131,7 +138,8 @@ class UpstreamAdvisoriesTests(unittest.TestCase):
                 self.assertNotIn("could not read", said)
 
     def test_a_range_that_cannot_be_read_is_reported_as_such(self):
-        for range in ("all versions before the fix", "5.x", "1.2 and below", "", None):
+        # The last three may mean the whole 7.4 series, or 7.4 alone.
+        for range in ("all versions before the fix", "5.x", "1.2 and below", "", None, "7.4", "5.2-7.4", "<=7.4"):
             with self.subTest(range=range):
                 self.assertIn("could not read this range", self.reported("7.4.4", range, "7.4.5"))
 
@@ -190,6 +198,63 @@ class UpstreamAdvisoriesTests(unittest.TestCase):
         self.assertIn("GHSA-sdk", sdk)
         self.assertIn("1.0 in `titiler-app/uv.lock`", sdk)
         self.assertNotIn("GHSA-unlocked", api + sdk)
+
+    def test_an_advisory_that_does_not_name_a_package_is_not_lost(self):
+        blank = advisory("GHSA-blank", "<9", "9", package="")
+        prose = advisory("GHSA-prose", "<9", "9", package="Wagtail (the CMS)")
+        empty = advisory("GHSA-empty", "<9", "9") | {"vulnerabilities": []}
+        self.github.by_repository["wagtail/wagtail"] = [blank, prose, empty]
+        self.run_check()
+        for id in ("GHSA-blank", "GHSA-prose", "GHSA-empty"):
+            self.assertIn(id, "".join(self.github.issues.values()))
+
+    def test_a_package_name_counts_only_in_the_repository_that_publishes_it(self):
+        """eccodeslib's repository is ecmwf/eccodes; the package eccodes comes from another."""
+        self.locked["georiva"] = [("eccodes", "2.0"), ("eccodeslib", "2.0")]
+        self.repositories = {"eccodes": "ecmwf/eccodes-python", "eccodeslib": "ecmwf/eccodes"}
+        self.github.by_repository["ecmwf/eccodes"] = [advisory("GHSA-1", "<9", "9", package="eccodes")]
+        self.run_check()
+        self.assertEqual(list(self.github.issues), ["Upstream security advisories for eccodeslib"])
+
+    def test_an_issue_that_cannot_be_opened_does_not_stop_the_others(self):
+        self.locked["georiva"].append(("another", "1.0"))
+        self.repositories["another"] = "another/another"
+        self.github.by_repository["another/another"] = [advisory("GHSA-1", "<9", "9", package="another")]
+        self.github.by_repository["wagtail/wagtail"] = [advisory("GHSA-2", "<9", "9")]
+        create = self.github.create_issue
+
+        def create_issue(title, body):
+            if "another" in title:
+                raise RuntimeError("HTTP 502")
+            create(title, body)
+
+        self.github.create_issue = create_issue
+        code, printed = self.run_check()
+
+        self.assertEqual(code, 1)
+        self.assertIn("another: HTTP 502", printed)
+        self.assertEqual(list(self.github.issues), ["Upstream security advisories for wagtail"])
+
+    def test_the_repository_is_the_packages_own_among_its_pypi_links(self):
+        cases = [
+            (
+                "django-polymorphic",
+                {
+                    "Code_of_Conduct": "https://github.com/django-commons/membership/blob/main/CODE_OF_CONDUCT.md",
+                    "Repository": "https://github.com/django-commons/django-polymorphic",
+                },
+                "django-commons/django-polymorphic",
+            ),
+            (
+                "httpcore2",
+                {"Docs": "https://github.com/x/docs", "Source Code": "https://github.com/pydantic/httpx2.git"},
+                "pydantic/httpx2",
+            ),
+            ("funded", {"Funding": "https://github.com/sponsors/someone"}, None),
+        ]
+        for package, links, repository in cases:
+            with self.subTest(package=package):
+                self.assertEqual(check.repository_among(package, links, home_page=None), repository)
 
     def test_each_lock_is_checked_at_its_own_version(self):
         self.locked = {"georiva": [("wagtail", "7.4.5")], "titiler-app": [("wagtail", "7.4.4")]}

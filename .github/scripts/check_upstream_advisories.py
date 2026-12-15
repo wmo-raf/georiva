@@ -24,12 +24,15 @@ import tomllib
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import NamedTuple
 
 from packaging.version import InvalidVersion, Version
 
 PROJECTS = ("georiva", "titiler-app")
 CONFIG = ".github/upstream-advisories.toml"
 TITLE = "Upstream security advisories for {}"
+# Stands in for the entry of an advisory that lists none.
+UNSPECIFIED = {"package": None, "vulnerable_version_range": None, "patched_versions": None}
 
 
 # ---- What we have locked, and what we chose to ignore ----
@@ -70,8 +73,28 @@ _VERSION = r"v?\d[\w.+!]*"
 _TERM = re.compile(rf"(?P<op><=|>=|==|=|<|>)?\s*(?P<version>{_VERSION})(?:\s*[-–]\s*(?P<to>{_VERSION}))?")
 
 
+class Interval(NamedTuple):
+    lower: Version | None = None
+    lower_included: bool = False
+    upper: Version | None = None
+    upper_included: bool = False
+
+    def contains(self, version):
+        above = self.lower is None or version > self.lower or (self.lower_included and version == self.lower)
+        below = self.upper is None or version < self.upper or (self.upper_included and version == self.upper)
+        return above and below
+
+    def may_mean_the_series_of(self, version):
+        """Whether it ends at `7.4` and we have 7.4.4: that may be 7.4 alone, or all of 7.4."""
+        end = self.upper.release if self.upper and self.upper_included else ()
+        return 0 < len(end) < len(version.release) and version.release[: len(end)] == end
+
+    def goes_past(self, version):
+        return any(bound is not None and bound > version for bound in (self.lower, self.upper))
+
+
 def parse_range(text):
-    """The range as intervals `(lower, lower included, upper, upper included)`, or None if unreadable.
+    """The range as a list of intervals, or None if unreadable.
 
     A comma means "and" in `>=1.0, <1.5` but "or" in `<=7.4.4, 8.0-8.0.1, 8.1`: a lower bound
     joins the upper bound after it, and everything else stands alone.
@@ -94,18 +117,18 @@ def parse_range(text):
                 return None
             op = match["op"]
             if op in ("<", "<="):
-                intervals.append((*(lower or (None, False)), version, op == "<="))
+                intervals.append(Interval(*(lower or (None, False)), version, op == "<="))
                 lower = None
                 continue
             if lower:
-                intervals.append((*lower, None, False))
+                intervals.append(Interval(*lower))
                 lower = None
             if op in (">", ">="):
                 lower = (version, op == ">=")
             else:
-                intervals.append((version, True, to, True))
+                intervals.append(Interval(version, True, to, True))
         if lower:
-            intervals.append((*lower, None, False))
+            intervals.append(Interval(*lower))
     return intervals or None
 
 
@@ -120,27 +143,37 @@ def parse_fixes(text):
 def applies(version, vulnerability):
     """True, False, or None when the range cannot be read."""
     fixes = parse_fixes(vulnerability["patched_versions"])
-    # Asked first: `<7.0.10, <7.4.4, <8.0.1` takes in 7.4.4, which is one of the fixes.
-    if fixes and (
-        version >= max(fixes) or any(version >= fix and version.release[:2] == fix.release[:2] for fix in fixes)
-    ):
-        return False
     intervals = parse_range(vulnerability["vulnerable_version_range"])
+
+    # The fixes come first: `<7.0.10, <7.4.4, <8.0.1` takes in 7.4.4, which is one of them,
+    # and `>=2019.3` never ends.
+    in_our_series = [fix for fix in fixes if fix.release[:2] == version.release[:2]]
+    if in_our_series:
+        if version >= max(in_our_series):
+            return False
+    elif fixes and version >= max(fixes):
+        # Unless the range itself says that later versions are affected too.
+        if not any(i.contains(version) and i.goes_past(max(fixes)) for i in intervals or []):
+            return False
+
     if intervals is None:
         return None
-    return any(
-        (lower is None or version > lower or (lower_included and version == lower))
-        and (upper is None or version < upper or (upper_included and version == upper))
-        for lower, lower_included, upper, upper_included in intervals
-    )
+    if any(interval.contains(version) for interval in intervals):
+        return True
+    return None if any(interval.may_mean_the_series_of(version) for interval in intervals) else False
 
 
-def concerns(vulnerability, package, repository, locked):
-    """Whether this entry is about `package`: a repository may publish several, or name none."""
-    name = normalise((vulnerability.get("package") or {}).get("name") or "")
-    if name in locked:
-        return name == package
-    return name in ("", normalise(repository.split("/")[1]))
+def concerns(vulnerability, package, repository, neighbours):
+    """Whether this entry is about `package`, one of the `neighbours` we lock from `repository`.
+
+    The name is free text. One that is blank, the repository's own, or no package name at all
+    counts for every neighbour; another package's name counts for none.
+    """
+    name = (vulnerability.get("package") or {}).get("name") or ""
+    if normalise(name) in neighbours:
+        return normalise(name) == package
+    is_package_name = re.fullmatch(r"[\w.-]+", name)
+    return not is_package_name or normalise(name) == normalise(repository.split("/")[1])
 
 
 # ---- What an issue says ----
@@ -194,15 +227,19 @@ def run(root, github, repository_of):
             repository = configured.get(package) or repository_of(package)
             return package, repository, github.advisories(repository) if repository else []
         except Exception as error:  # one unreadable package must not hide the others
-            failures.append(f"{package}: {error}")
+            failures.append((package, error))
             return package, None, []
 
     with ThreadPoolExecutor(8) as pool:
         found = list(pool.map(look_up, sorted(locked)))
 
-    failed = {failure.split(":")[0] for failure in failures}
+    failed = {package for package, _ in failures}
     uncovered = [package for package, repository, _ in found if not repository and package not in failed]
     print(f"Checked {len(locked)} packages. No GitHub repository known for: {', '.join(uncovered) or 'none'}.")
+
+    neighbours = {}
+    for package, repository, _ in found:
+        neighbours.setdefault(repository, set()).add(package)
 
     issues = github.open_issues()
     for package, repository, advisories in found:
@@ -211,8 +248,8 @@ def run(root, github, repository_of):
             if advisory["severity"] == "low" or advisory["ghsa_id"] in ignored:
                 continue
             hits = []
-            for vulnerability in advisory["vulnerabilities"] or []:
-                if concerns(vulnerability, package, repository, locked):
+            for vulnerability in advisory["vulnerabilities"] or [UNSPECIFIED]:
+                if concerns(vulnerability, package, repository, neighbours[repository]):
                     answers = [applies(Version(version), vulnerability) for version in locked[package]]
                     if True in answers or None in answers:
                         hits.append((vulnerability, True in answers))
@@ -222,7 +259,7 @@ def run(root, github, repository_of):
                 if github.dependabot_knows(advisory["ghsa_id"]):
                     continue
             except Exception as error:  # unsure is no reason to stay quiet
-                failures.append(f"{package}: {error}")
+                failures.append((package, error))
             reports[advisory["ghsa_id"]] = describe(advisory, hits)
 
         title = TITLE.format(package)
@@ -231,13 +268,17 @@ def run(root, github, repository_of):
         if not new:
             if reports:
                 print(f"{package}: already reported.")
-        elif issue is None:
-            github.create_issue(title, issue_body(package, locked[package].items(), repository, "\n".join(new)))
-        else:
-            github.comment(issue, "More advisories that apply to us:\n\n" + "\n".join(new))
+            continue
+        try:
+            if issue is None:
+                github.create_issue(title, issue_body(package, locked[package].items(), repository, "\n".join(new)))
+            else:
+                github.comment(issue, "More advisories that apply to us:\n\n" + "\n".join(new))
+        except Exception as error:  # nor must one unwritten issue
+            failures.append((package, error))
 
     if failures:
-        print("Could not check:\n" + "\n".join(f"- {failure}" for failure in failures))
+        print("Could not check or report:\n" + "\n".join(f"- {package}: {error}" for package, error in failures))
     return 1 if failures else 0
 
 
@@ -286,19 +327,24 @@ class GitHub:
             self._gh("issue", "comment", str(issue), "--body-file", "-", stdin=body)
 
 
-def repository_on_pypi(package):
-    """`owner/name` from the package's PyPI links, the ones that say they are the source first."""
-    with urllib.request.urlopen(f"https://pypi.org/pypi/{package}/json", timeout=30) as response:
-        info = json.load(response)["info"]
-    links = sorted(
-        (info.get("project_urls") or {}).items(),
-        key=lambda link: not re.search("source|repo|code|github", link[0], re.IGNORECASE),
-    )
-    for url in [url for _, url in links] + [info.get("home_page") or ""]:
+def repository_among(package, links, home_page):
+    """`owner/name` from a package's PyPI links: the one named like it, else the one labelled as the source."""
+    candidates = []
+    for label, url in [*links.items(), ("", home_page or "")]:
         match = re.match(r"https?://(?:www\.)?github\.com/(?!sponsors/|orgs/)([\w.-]+/[\w.-]+)", url)
         if match:
-            return match[1].removesuffix(".git")
-    return None
+            repository = match[1].removesuffix(".git")
+            named_like_it = normalise(repository.split("/")[1]) == normalise(package)
+            labelled = re.search(r"source|repo|github|^code$", label, re.IGNORECASE) is not None
+            candidates.append((named_like_it, labelled, repository))
+    # max keeps the first of equals, so PyPI's own order settles the rest.
+    return max(candidates, key=lambda candidate: candidate[:2])[2] if candidates else None
+
+
+def repository_on_pypi(package):
+    with urllib.request.urlopen(f"https://pypi.org/pypi/{package}/json", timeout=30) as response:
+        info = json.load(response)["info"]
+    return repository_among(package, info.get("project_urls") or {}, info.get("home_page"))
 
 
 if __name__ == "__main__":
