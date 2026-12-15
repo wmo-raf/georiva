@@ -66,6 +66,11 @@ humanitarian agency under an agreement. GeoRiva had no way to say this:
    goes stale within minutes. Restricted assets carry the STAC Authentication extension (`auth:schemes`), so STAC
    Browser and pystac know to send credentials. `open` assets keep their direct URLs.
 
+   _STAC Browser supports neither scheme and cannot tell that its visitor is signed in, so our build of it
+   (`deploy/stac-browser/config.custom.mjs`) drops an asset's `auth:refs` and links straight to the gate, with a note
+   that the file is restricted in place of the lock ([#999](https://github.com/wmo-raf/georiva/issues/999)). The STAC
+   API still publishes both schemes, for every other client._
+
 6. **Files stay where they are; the bucket policy changes.** The `georiva-assets` anonymous-read policy denies
    the key prefix of every restricted collection and variable (`{org}/{catalog}/{collection}/` and
    `…/{variable}/`). Switching a node's setting is a policy rewrite: instant, no copying, and Titiler's storage

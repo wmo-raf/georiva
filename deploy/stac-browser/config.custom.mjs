@@ -32,6 +32,51 @@
 // The last two are written by the container entrypoint from SB_* variables, so
 // setting SB_catalogUrl anywhere would silently win over this file. Nothing in
 // docker-compose.yml sets it, and nothing should.
+
+// Restricted files (ADR 0057, #999).
+//
+// A restricted asset names two schemes in `auth:refs`, an API key and the session
+// cookie, and both are true for any STAC client. STAC Browser supports neither
+// and cannot tell that its visitor is already signed in, so it replaces the
+// download button with an "Authentication required" that leads nowhere.
+//
+// Here the asset's href already does everything a visitor needs. It is the
+// Download gate, on this same host, so the session cookie goes with the click:
+// the gate hands over the file, sends the visitor to sign in and back, or names
+// whom to ask. So the button becomes a plain link to it. This is done here and
+// not in the STAC API, whose other clients need the schemes.
+
+// SESSION_SCHEME in georiva/src/georiva/stac/serializers.py.
+const SESSION_SCHEME = "georiva_session";
+const DOWNLOAD_GATE = "/api/downloads/";
+const RESTRICTED_NOTE =
+  "**Restricted file.** You may be asked to sign in, and your account needs access to download it.";
+
+function linkRestrictedAssetsToTheGate(stac) {
+  for (const asset of Object.values(stac.assets ?? {})) {
+    if (asset["auth:refs"]?.includes(SESSION_SCHEME)) {
+      delete asset["auth:refs"];
+      asset.description = [asset.description, RESTRICTED_NOTE].filter(Boolean).join("\n\n");
+    }
+  }
+  return stac;
+}
+
+// STAC Browser gives its download links a `download` attribute, which saves
+// whatever answers: the sign-in page would land on disk named as the GeoTIFF.
+// Without it the link is followed, so a page is shown and a file still downloads.
+function followGateLinks(event) {
+  const link = event.target.closest?.("a[download]");
+  if (link?.href.startsWith(`${window.origin}${DOWNLOAD_GATE}`)) {
+    link.removeAttribute("download");
+  }
+}
+
+// The build reads this module in Node too, where there is no document.
+if (typeof document !== "undefined") {
+  document.addEventListener("click", followGateLinks, true);
+}
+
 export default {
   catalogUrl: () => `${window.origin.toString().replace(/\/?$/, "")}/api/stac/`,
 
@@ -49,4 +94,6 @@ export default {
   // Read-only here: data arrives through feeds and is managed in the admin.
   // Upstream's "auto" would offer editing as soon as a catalog advertised it.
   transactions: "off",
+
+  preprocessSTAC: linkRestrictedAssetsToTheGate,
 };

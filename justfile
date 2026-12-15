@@ -168,6 +168,10 @@ test-worktree slot *args:
 titiler-test *args:
     cd titiler-app && uv run --frozen pytest {{ args }}
 
+# Run the tests of our STAC Browser config, in the Node version CI uses
+stac-browser-test:
+    docker run --rm -v "{{ justfile_directory() }}/deploy/stac-browser":/t:ro -w /t node:22 node --test
+
 # ======================
 # Core dependencies (uv, on the host, not in Docker)
 # ======================
