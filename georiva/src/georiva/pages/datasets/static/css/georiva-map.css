@@ -640,10 +640,22 @@
     flex-direction: column;
     align-items: center;
     gap: 0.6rem;
-    color: rgba(255, 255, 255, 0.6);
-    font-size: 0.78rem;
+    /* A card of its own: the raster stays under it, and may be any colour. */
+    padding: 0.9rem 1.2rem;
+    background: rgba(8, 13, 24, 0.82);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 12px;
+    box-shadow: 0 4px 20px rgba(0, 0, 0, 0.35);
+    color: rgba(255, 255, 255, 0.85);
+    font-size: 0.8rem;
     pointer-events: none;
     z-index: 30;
+    /* Held back a moment, so a layer that is there at once does not flash it. */
+    animation: gr-appear 0.15s ease-out 0.2s both;
+}
+
+@keyframes gr-appear {
+    from { opacity: 0; }
 }
 
 .gr-map-spinner {
@@ -851,7 +863,10 @@
 }
 
 .gr-map-canvas--light .gr-map-loading {
-    color: var(--gr-text-2);
+    background: rgba(255, 255, 255, 0.95);
+    border-color: rgba(0, 0, 0, 0.08);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.1);
+    color: var(--gr-text-1);
 }
 
 .gr-map-canvas--light .gr-map-notice {
