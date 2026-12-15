@@ -1085,6 +1085,21 @@ array per Variable that has not opted out, each chunk one forecast run or one ca
 run has closed or that period has ended. A derived copy: the COGs stay the source of truth. See ADR 0058.
 _Avoid_: time-series Zarr, Zarr archive, Upstream store (another thing: an Upstream's own store)
 
+### Area statistics
+
+**Area statistics** (`BoundaryZonalStats`):
+A field summarised over every administrative boundary of a level: mean, min, max, sum, spread and cell count, stored
+in the source unit. One row per Item, Variable and boundary. The admin's name for zonal statistics over boundaries;
+an area drawn by a user is an area timeseries instead.
+_Avoid_: boundary aggregates, district stats
+
+**On view** / **On arrival**:
+A Collection's choice of when its area statistics are computed, the third being *Off*. *On view*, the admin's "When
+someone views it", computes one asset at one level the first time a viewer picks that level, and saves it. *On
+arrival*, "As data arrives", computes every COG as it is saved; what it is missing is still filled on view. See
+ADR 0065.
+_Avoid_: lazy, on demand, precomputed
+
 ### Styling
 
 **Color ramp** (`ColorRamp`):
