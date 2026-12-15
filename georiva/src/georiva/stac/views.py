@@ -42,6 +42,7 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from georiva.accounts.authentication import ApiKeyAuthentication, ReadOnlySessionAuthentication
 from georiva.core import retention
 from georiva.core.models import Catalog, Collection, Item, Variable
 from georiva.core.utils import get_full_url_by_request
@@ -532,6 +533,9 @@ class STACSearchView(STACGeoAPIView):
         - limit: Max results (default 100)
         - intersects: GeoJSON geometry
     """
+
+    # The POST only reads, and a signed-in STAC Browser sends it without a CSRF token (#998).
+    authentication_classes = [ApiKeyAuthentication, ReadOnlySessionAuthentication]
 
     DEFAULT_LIMIT = 100
     MAX_LIMIT = 1000

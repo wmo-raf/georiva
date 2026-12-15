@@ -5,12 +5,13 @@ intermediates are read by the engine but never served.
 
 from datetime import UTC, datetime
 
-from django.test import TestCase
+from django.contrib.auth import get_user_model
+from django.test import Client, TestCase
 from django.urls import reverse
 
 from georiva.core.models import Asset, Catalog, Collection, Item, Unit, Variable
 from georiva.core.testing import ANALYST_STOPS, make_style
-from georiva.organisations.testing import dial_org, make_org_tree, make_organisation
+from georiva.organisations.testing import dial_org, join_org, make_org_tree, make_organisation
 from georiva.stac.ids import stac_item_path
 
 
@@ -296,6 +297,39 @@ class STACSearchItemIdTests(TestCase):
 
     def test_an_unreadable_id_is_skipped(self):
         self.assertEqual(self._found("garbage", "20260302T060000Z"), ["20260302T060000Z"])
+
+
+class STACSearchSignedInTests(TestCase):
+    """A signed-in browser searches by POST without a CSRF token, as STAC Browser does (#998)."""
+
+    def setUp(self):
+        # The test client skips CSRF checks unless told otherwise.
+        self.client = Client(enforce_csrf_checks=True)
+        dial_org(self.client)
+        self.member = get_user_model().objects.create_user("member", "member@example.com", "pw")
+        join_org(self.member)
+        self.collection = make_org_tree(make_organisation())["collection"]
+        Collection.objects.filter(pk=self.collection.pk).update(visibility=Collection.Visibility.PRIVATE)
+
+    def _search(self):
+        return self.client.post(reverse("stac:search"), {"limit": 10}, content_type="application/json")
+
+    def test_a_member_finds_private_items_without_a_csrf_token(self):
+        self.client.force_login(self.member)
+        response = self._search()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["numberMatched"], 1)
+
+    def test_an_anonymous_search_finds_no_private_item(self):
+        response = self._search()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["numberMatched"], 0)
+
+    def test_another_session_post_still_needs_a_csrf_token(self):
+        self.client.force_login(self.member)
+        response = self.client.post("/api/analysis/area-statistics/", {}, content_type="application/json")
+        self.assertEqual(response.status_code, 403)
+        self.assertIn("CSRF", response.json()["detail"])
 
 
 class STACRawBytesDescribedTests(TestCase):
