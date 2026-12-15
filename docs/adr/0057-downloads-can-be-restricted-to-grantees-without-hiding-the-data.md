@@ -72,6 +72,14 @@ humanitarian agency under an agreement. GeoRiva had no way to say this:
    API still publishes both schemes, for every other client. Its map still reads a restricted COG through the gate, as it did before: a visitor without
    access gets no layer, and one view writes several download log rows._
 
+   _GDAL sends `Authorization` on to MinIO after the redirect, and MinIO answers 400 because the link is already
+   signed, so a Bearer key opens nothing in QGIS or rasterio. The gate also takes the key as `X-API-Key`, which
+   MinIO ignores, and as `?api_key=`, which stays on the gate's URL
+   ([#1005](https://github.com/wmo-raf/georiva/issues/1005)). A restricted asset's `auth:refs` names `X-API-Key`
+   first, then Bearer, then the session cookie. A tool told to send the header sends it to every address it opens
+   with that setting, so a harvested file's upstream host receives it too; the dataset page says to send a key only
+   to this site. Opening one file in GDAL writes several download log rows._
+
 6. **Files stay where they are; the bucket policy changes.** The `georiva-assets` anonymous-read policy denies
    the key prefix of every restricted collection and variable (`{org}/{catalog}/{collection}/` and
    `…/{variable}/`). Switching a node's setting is a policy rewrite: instant, no copying, and Titiler's storage

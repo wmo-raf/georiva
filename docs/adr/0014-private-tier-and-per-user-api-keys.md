@@ -104,6 +104,15 @@ parameter is the weaker of the two — URLs reach proxy logs and browser history
 and it is accepted anyway, because the alternative is that the tools people
 actually use cannot reach private data at all.
 
+_A third transport, the `X-API-Key: grv_…` header, was added in
+[#1005](https://github.com/wmo-raf/georiva/issues/1005), and is what a desktop tool should use. A script may use either header. The Download
+gate (ADR 0057) redirects to a presigned storage URL. GDAL, and so QGIS and rasterio, sends `Authorization` on
+to storage, which refuses a signed request that carries it (400). Storage ignores `X-API-Key`. It works
+everywhere a key does. One credential is judged, in this order: `Authorization: Bearer`, `X-API-Key`,
+`?api_key=`. Every shared cache in front of Django must know the header too: nginx keeps a response to one out of
+the `/api/` cache and has it in the tile permission cache's key, which
+`titiler-app/tests/test_gateway_credential_caches.py` checks against the shipped config._
+
 **A presented-but-broken key is 401, not 404.** The 404 elsewhere hides whether
 a collection exists; this answer does not touch that question — it is the same
 whether the collection is there or not — and telling a scripting user their key

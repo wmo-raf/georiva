@@ -58,6 +58,8 @@ reading order. If you're new, start at the top and work down.
     session, not a description of the service: checking the org-wide WMTS service against QGIS and a real legacy KVP
     client (the two paste-able URLs, API-key setup for private layers, dimension defaults, exception rendering, and the
     two known risks). Run when the WMTS surface changes or before an NMHS rollout.
+    Beside it, **[Opening a restricted file in QGIS](restricted-files-qgis-validation.md)** — the check a person does
+    in real QGIS that an API key opens a restricted file, as a header and in the address.
 
 ## Contributing
 

@@ -19,6 +19,7 @@ from georiva.core.machine_plane.addresses import (
 )
 from georiva.core.models import Collection
 from georiva.core.utils import get_full_url_by_request
+from georiva.downloads.access import download_asks_who, is_gated
 from georiva.edr.ids import edr_collection_path
 
 #: What a non-public collection's URLs carry where the caller's own key goes.
@@ -94,6 +95,7 @@ def connect_context(request, catalog, collection, variable):
     # The same question EDR and WMTS answer: do the items carry runs? Not the
     # ``is_forecast`` flag, which a hindcast or reanalysis collection leaves off.
     has_runs = collection.has_runs()
+    private = collection.visibility != Collection.Visibility.PUBLIC
     return {
         "origin": get_full_url_by_request(request, ""),
         "rows": connect_rows(catalog, collection, variable, has_runs),
@@ -102,7 +104,10 @@ def connect_context(request, catalog, collection, variable):
         "stac_root_url": "/api/stac/",
         "stac_browser_url": "/stac-browser/",
         "stac_collection_id": f"{catalog.slug}/{collection.slug}/{variable.slug}",
-        "private": collection.visibility != Collection.Visibility.PUBLIC,
+        "private": private,
+        # A private dataset's catalogue needs a key. Its files need one only where the
+        # Download gate serves them; other files are opened at their storage address.
+        "file_needs_key": download_asks_who(variable) or (private and is_gated(variable)),
         "api_keys_url": reverse("api_keys"),
         "api_key_placeholder": API_KEY_PLACEHOLDER,
     }

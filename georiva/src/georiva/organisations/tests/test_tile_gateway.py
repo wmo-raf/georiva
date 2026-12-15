@@ -462,6 +462,10 @@ class ApiKeysReachPrivateTilesTests(TileGatewayTestCase):
             ALLOW,
         )
 
+    def test_an_x_api_key_header_reaches_a_private_tile_too(self):
+        self.assertEqual(self.ask(titiler_uri(PRIVATE_SLUG), HTTP_X_API_KEY=self.member_key), ALLOW)
+        self.assertEqual(self.ask(titiler_uri(PRIVATE_SLUG), HTTP_X_API_KEY=self.outsider_key), DENY)
+
     def test_a_broken_key_is_unauthorised_rather_than_absent(self):
         """The one denial nginx passes through unchanged.
 

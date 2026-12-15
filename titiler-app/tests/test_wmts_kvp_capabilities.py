@@ -151,6 +151,11 @@ class TestCredentialForwarding:
 
         assert django.fetch.headers["authorization"] == "Bearer grv_secret"
 
+    def test_an_x_api_key_credential_is_forwarded_too(self, client, django):
+        client.get(f"/{ORG}/wmts", params=capabilities_kvp(), headers={"X-API-Key": "grv_secret"})
+
+        assert django.fetch.headers["x-api-key"] == "grv_secret"
+
     def test_djangos_cache_directive_for_a_keyed_document_survives(self, client, django):
         # A keyed document lists private layers and carries the caller's own
         # key in its URLs; Django marks it private, and dropping that here

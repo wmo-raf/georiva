@@ -3,7 +3,7 @@
 A key is a credential for a *person*, not for an organisation. It carries no
 tenancy of its own: presenting one says who you are, and what that buys is then
 decided by the same membership check a browser session goes through
-(``organisations.access``). One identity path, two transports.
+(``organisations.access``). One identity path, three transports.
 
 The storage contract is the other half. The secret exists in plaintext exactly
 once — in the response to the request that created it — and what the database
@@ -137,8 +137,8 @@ PRIVATE_SLUG = "private-forecast"
 class ApiKeyAuthenticationTests(TestCase):
     """A key over the wire, on the plane it exists for.
 
-    Both transports have to work and mean the same thing. The header is what a
-    script sends; the query parameter is for the clients that cannot set one —
+    Every transport has to work and mean the same thing. The headers are what a
+    script or a GDAL tool sends; the query parameter is for the clients that cannot set one —
     QGIS and a web map take a tile URL and nothing else.
     """
 
@@ -200,6 +200,48 @@ class ApiKeyAuthenticationTests(TestCase):
     def test_a_members_key_as_a_query_parameter_is_served(self):
         response = self.client.get(self.url, {"api_key": self.member_key})
         self.assertEqual(response.status_code, 200)
+
+    def test_a_members_key_in_the_x_api_key_header_is_served(self):
+        response = self.client.get(self.url, HTTP_X_API_KEY=self.member_key)
+        self.assertEqual(response.status_code, 200)
+
+    def test_a_broken_key_in_the_x_api_key_header_is_401(self):
+        for broken in (f"{KEY_PREFIX}nonsense", "YOUR_KEY"):
+            with self.subTest(key=broken):
+                response = self.client.get(self.url, HTTP_X_API_KEY=broken)
+                self.assertEqual(response.status_code, 401)
+
+    def test_an_empty_x_api_key_header_is_no_key(self):
+        self.assertEqual(self.client.get(self.url, HTTP_X_API_KEY="").status_code, 404)
+        response = self.client.get(self.url, {"api_key": self.member_key}, HTTP_X_API_KEY="")
+        self.assertEqual(response.status_code, 200)
+
+    def test_bearer_wins_over_the_x_api_key_header(self):
+        """Both are sent: only the Bearer key is judged, whichever of the two is good."""
+        member_by_bearer = self.client.get(
+            self.url, HTTP_AUTHORIZATION=f"Bearer {self.member_key}", HTTP_X_API_KEY=self.outsider_key
+        )
+        outsider_by_bearer = self.client.get(
+            self.url, HTTP_AUTHORIZATION=f"Bearer {self.outsider_key}", HTTP_X_API_KEY=self.member_key
+        )
+        self.assertEqual(member_by_bearer.status_code, 200)
+        self.assertEqual(outsider_by_bearer.status_code, 404)
+
+    def test_the_x_api_key_header_wins_over_the_query_parameter(self):
+        response = self.client.get(self.url, {"api_key": self.outsider_key}, HTTP_X_API_KEY=self.member_key)
+        self.assertEqual(response.status_code, 200)
+
+    @override_settings(CORS_ALLOW_ALL_ORIGINS=True)
+    def test_a_web_page_on_another_origin_may_send_either_header(self):
+        response = self.client.options(
+            self.url,
+            HTTP_ORIGIN="https://maps.example.org",
+            HTTP_ACCESS_CONTROL_REQUEST_METHOD="GET",
+            HTTP_ACCESS_CONTROL_REQUEST_HEADERS="x-api-key",
+        )
+        allowed = response["Access-Control-Allow-Headers"].replace(" ", "").split(",")
+        self.assertIn("x-api-key", allowed)
+        self.assertIn("authorization", allowed)
 
     def test_a_key_belonging_to_another_organisations_member_is_not_found(self):
         """The key authenticates; the membership check is what turns it away."""

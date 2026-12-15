@@ -57,7 +57,7 @@
     <strong>{% trans "Copy this key now. It is shown once and cannot be recovered." %}</strong>
     <code class="gr-keys-secret">{{ new_secret }}</code>
     {% blocktrans %}
-        Send it as an <code>Authorization: Bearer</code> header, or — for tools that only
+        Send it as an <code>X-API-Key</code> header, or — for tools that only
         take a URL — as an <code>api_key</code> query parameter.
     {% endblocktrans %}
 </div>

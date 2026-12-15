@@ -93,6 +93,15 @@ def is_gated(variable, parts=None) -> bool:
     return any(effective_download_access(node).is_restricted for node in (variable, *parts))
 
 
+def download_asks_who(variable) -> bool:
+    """Whether taking ``variable``'s files depends on who asks, given they can see it.
+
+    Narrower than :func:`is_gated`: an Open variable under a Restricted
+    collection goes through the gate, which lets anyone take it.
+    """
+    return any(effective_download_access(node).is_restricted for node in (variable, *vector_parts(variable)))
+
+
 def owning_organisation(asset):
     return asset.variable.collection.catalog.organisation
 

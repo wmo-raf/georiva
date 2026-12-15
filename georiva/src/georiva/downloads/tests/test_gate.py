@@ -126,6 +126,14 @@ class MembersDownloadRestrictedFilesTests(GateTestCase):
     def test_a_members_api_key_gets_the_file(self):
         self.assertServesFile(self.download(self.restricted_asset, key=self.key_for(self.member)), b"licensed rainfall")
 
+    def test_a_members_key_in_the_x_api_key_header_gets_the_file_and_is_recorded(self):
+        # What GDAL and QGIS send: the header storage ignores after the redirect (#1005).
+        secret = self.key_for(self.member)
+        response = self.client.get(download_gate_path(self.restricted_asset), HTTP_X_API_KEY=secret)
+
+        self.assertServesFile(response, b"licensed rainfall")
+        self.assertEqual(DownloadLog.objects.get().api_key, ApiKey.objects.resolve(secret))
+
     def test_an_allowed_download_writes_one_log_row(self):
         self.login(self.member)
         self.download(self.restricted_asset)

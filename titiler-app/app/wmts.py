@@ -721,12 +721,12 @@ async def _proxy_get_capabilities(request: Request, org_slug: str, params: dict[
     it and makes every URL in the document absolute against that
     organisation's own site — fetched on a bare internal container name, the
     document would come back addressed to whichever site Django falls back to.
-    And the caller's credential — the ``api_key`` parameter or an
-    ``Authorization`` header — so a keyed request gets the private-inclusive,
+    And the caller's credential — the ``api_key`` parameter, or an
+    ``Authorization`` or ``X-API-Key`` header — so a keyed request gets the private-inclusive,
     key-propagated document (#360); which credentials are worth anything, and
-    which transport wins when both are presented, stays Django's decision.
+    which transport wins when several are presented, stays Django's decision.
 
-    Not a session cookie, which is the third transport Django's own planes
+    Not a session cookie, which is the other credential Django's own planes
     accept. Nothing on this endpoint is reached by a browser holding one — its
     clients are desktop GIS carrying a key — and forwarding a cookie would
     mean forwarding a ``Set-Cookie`` back through a proxy that has no session
@@ -747,6 +747,7 @@ async def _proxy_get_capabilities(request: Request, org_slug: str, params: dict[
         for name, value in (
             ("host", request.headers.get("host")),
             ("authorization", request.headers.get("authorization")),
+            ("x-api-key", request.headers.get("x-api-key")),
         )
         if value
     }

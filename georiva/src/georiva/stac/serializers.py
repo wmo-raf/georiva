@@ -39,24 +39,39 @@ RENDER_EXTENSION_SCHEMA = "https://stac-extensions.github.io/render/v2.0.0/schem
 
 #: The standard Authentication extension (ADR 0057 §5): a restricted asset's
 #: ``href`` is the Download gate, and this is how a STAC client learns to
-#: send credentials there. Our STAC Browser supports neither scheme, so its config
+#: send credentials there. Our STAC Browser supports none of them, so its config
 #: links straight to the gate (#999). Declared only where an asset is restricted.
 AUTHENTICATION_EXTENSION_SCHEMA = "https://stac-extensions.github.io/authentication/v1.1.0/schema.json"
 
 #: The names a restricted asset's ``auth:refs`` point at in ``auth:schemes``.
-API_KEY_SCHEME = "georiva_api_key"
+API_KEY_HEADER_SCHEME = "georiva_api_key_header"
+BEARER_SCHEME = "georiva_api_key"
 SESSION_SCHEME = "georiva_session"
+
+#: In the order a client should try them: the header every tool can use first (#1005).
+DOWNLOAD_AUTH_REFS = (API_KEY_HEADER_SCHEME, BEARER_SCHEME, SESSION_SCHEME)
 
 
 def download_auth_schemes() -> dict:
     """The ``auth:schemes`` the Download gate accepts: an API key, or a browser session."""
     from django.conf import settings
 
+    from georiva.accounts.authentication import HEADER
+
     return {
-        API_KEY_SCHEME: {
+        API_KEY_HEADER_SCHEME: {
+            "type": "apiKey",
+            "in": "header",
+            "name": HEADER,
+            "description": f"A GeoRiva API key (grv_...), as `{HEADER}: <key>`. Works in every tool, "
+            "QGIS, rasterio and others built on GDAL included.",
+        },
+        BEARER_SCHEME: {
             "type": "http",
             "scheme": "bearer",
-            "description": "A GeoRiva API key (grv_...), as `Authorization: Bearer <key>` or `?api_key=<key>`.",
+            "description": "A GeoRiva API key (grv_...), as `Authorization: Bearer <key>`. Fails in tools built "
+            f"on GDAL (QGIS, rasterio), which send it on to storage after the redirect: use `{HEADER}` there. "
+            "A tool that only takes an address can use `?api_key=<key>`.",
         },
         SESSION_SCHEME: {
             "type": "apiKey",
@@ -199,7 +214,7 @@ class STACAssetSerializer(serializers.Serializer):
 
         # A restricted asset's href is the Download gate; say what opens it (ADR 0057 §5).
         if is_restricted(instance):
-            data["auth:refs"] = [API_KEY_SCHEME, SESSION_SCHEME]
+            data["auth:refs"] = list(DOWNLOAD_AUTH_REFS)
 
         # A Store asset's href is a whole store. The array is named beside it,
         # and the slice is the Item's own datetime and forecast reference time,

@@ -10,7 +10,7 @@ for rasters at all.
 This closes it, and the shape is chosen so that neither tile server learns
 anything. Nginx issues an ``auth_request`` subrequest here before proxying,
 carrying the original request line in ``X-Original-URI`` and the caller's own
-credentials — session cookie, ``Authorization`` header, ``?api_key=`` — because
+credentials — session cookie, ``Authorization`` or ``X-API-Key`` header, ``?api_key=`` — because
 a subrequest inherits them. Django answers 204 or it does not, nginx proxies or
 it does not, and Titiler and Martin still hold no tenancy logic. That is the
 property ADR 0013 set out to protect and this had to preserve: a gate copied

@@ -464,7 +464,8 @@
                 if (event.key === 'Escape') closeSide();
             }
 
-            panel.addEventListener('click', function (event) {
+            // The rows are in the panel's body, which is beside the <details>, not in it.
+            document.getElementById('grConnectBody').addEventListener('click', function (event) {
                 const btn = event.target.closest('[data-howto]');
                 if (!btn) return;
                 const tpl = document.getElementById('grHowto-' + btn.dataset.howto);
