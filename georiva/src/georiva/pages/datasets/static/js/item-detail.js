@@ -254,7 +254,6 @@ class ItemDetailMap {
         // server-side — never rebuilt from the URL grammar here.
         const url = this.config.textureUrls?.[this.currentVarSlug];
         if (!url) {
-            this._hideLegend();
             this._showNoVisual(true);
             return;
         }
@@ -267,7 +266,7 @@ class ItemDetailMap {
             const opacity = parseInt(document.getElementById('grOpacitySlider').value, 10) / 100;
             const bbox = this._rasterBounds();
 
-            this.currentRasterLayer = new WeatherLayers.RasterLayer({
+            this.rasterProps = {
                 id: 'georiva-raster',
                 image,
                 bounds: [bbox[0], bbox[1], bbox[2], bbox[3]],
@@ -279,21 +278,26 @@ class ItemDetailMap {
                 visible: true,
                 pickable: true,
                 beforeId: this._labelAnchorId(),
-            });
-
-            this.deckOverlay.setProps({layers: [this.currentRasterLayer]});
+            };
+            this._drawRaster();
             this._initTooltip(units);
             this._updateLegend(param, xg);
         } catch (err) {
             if (request !== this.layerRequest) return;
             console.error('WeatherLayers load failed:', url, err);
             this._clearRasterLayer();
-            this._hideLegend();
             this._showNoVisual(true);
         }
     }
 
+    _drawRaster() {
+        this.currentRasterLayer = new WeatherLayers.RasterLayer(this.rasterProps);
+        this.deckOverlay.setProps({layers: [this.currentRasterLayer]});
+    }
+
+    // Its legend goes with it: the legend never describes what is not drawn.
     _clearRasterLayer() {
+        if (this.currentRasterLayer) this._hideLegend();
         this.currentRasterLayer = null;
         if (this.deckOverlay) this.deckOverlay.setProps({layers: []});
     }
@@ -315,7 +319,9 @@ class ItemDetailMap {
         this._drawLegend(areaMap.legend.title, areaMap.unit, areaMap.legend, areaMap.legend.note);
     }
 
+    // As for the raster, whose legend stays when no areas were drawn.
     _removeBoundaryLayer() {
+        if (this.areaLayer.areaMap) this._hideLegend();
         this.areaLayer.remove();
     }
 
@@ -496,9 +502,13 @@ class ItemDetailMap {
 
     _setupOpacitySlider() {
         const slider = document.getElementById('grOpacitySlider');
-        slider.addEventListener('input', async () => {
+        slider.addEventListener('input', () => {
             document.getElementById('grOpacityVal').textContent = `${slider.value}%`;
-            if (this.layerMode !== 'boundaries') await this._loadRasterLayer();
+            // Only drawn again, not loaded again: the slider is in the legend, which
+            // goes while there is no raster. One still loading reads the slider itself.
+            if (!this.currentRasterLayer) return;
+            this.rasterProps.opacity = parseInt(slider.value, 10) / 100;
+            this._drawRaster();
         });
     }
 

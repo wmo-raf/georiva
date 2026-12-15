@@ -23,6 +23,7 @@
  * the end colour. A transparent end has none, since those values are not drawn.
  *
  *   GeoRivaLegend.render(container, legend);
+ *   GeoRivaLegend.readout(value);  // one value's text, for a hover box beside it
  *
  * Layout is styled inline; text takes the container's colour and font. The
  * bar is a `.legend-bar`, its gradient `var(--legend-gradient)`, drawn over a
@@ -63,9 +64,27 @@
         return el;
     }
 
+    /** Too small or too large to write out: 1.2e-3, 4.0e+9. */
+    function needsExponent(value) {
+        const magnitude = Math.abs(value);
+        return magnitude !== 0 && (magnitude < 0.01 || magnitude >= 1e9);
+    }
+
+    /**
+     * One value read by itself, as a hover box shows it: written as a label is,
+     * but with three significant digits where two decimals would hold fewer, so
+     * small values can be told apart. 26.85, 3.00, 0.0609, 6.09e-3.
+     */
+    function readout(value) {
+        if (needsExponent(value)) {
+            return value.toExponential(2);
+        }
+        return value !== 0 && Math.abs(value) < 1 ? value.toPrecision(3) : value.toFixed(2);
+    }
+
     function plain(value) {
         const magnitude = Math.abs(value);
-        if (magnitude !== 0 && (magnitude < 0.01 || magnitude >= 1e9)) {
+        if (needsExponent(value)) {
             return value.toExponential(1);
         }
         // Up to two decimals, trailing zeros dropped: 0.5, 1, 200, 26.85.
@@ -230,5 +249,5 @@
         }
     }
 
-    global.GeoRivaLegend = {render};
+    global.GeoRivaLegend = {render, readout};
 })(window);

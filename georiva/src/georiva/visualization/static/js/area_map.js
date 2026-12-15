@@ -12,7 +12,8 @@
  *         layer.draw(answer.areaMap, GeoRivaAreaMap.tileUrl(base, {...}));
  *     }
  *
- * The legend is the page's to place: `areaMap.legend`, for legend.js.
+ * The legend is the page's to place: `areaMap.legend`, for legend.js, which must
+ * be loaded: the hover box writes its values with it.
  */
 (function (global) {
     'use strict';
@@ -200,7 +201,7 @@
         _fillTooltip(props) {
             const {statistic, statistic_label: label, unit} = this.areaMap;
             const part = name => this.tooltip.querySelector(`[data-part="${name}"]`);
-            const value = key => (props[key] != null ? `${Number(props[key]).toFixed(2)} ${unit}`.trim() : '—');
+            const value = key => (props[key] != null ? `${GeoRivaLegend.readout(Number(props[key]))} ${unit}`.trim() : '—');
 
             part('name').textContent = props.name_3 || props.name_2 || props.name_1 || props.name_0 || '—';
             part('label').textContent = label;
