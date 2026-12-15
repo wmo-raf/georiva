@@ -1125,7 +1125,16 @@ over the variable's range generates stops; the operator fine-tunes them, includi
 Each records its **style origin**. See ADR 0022.
 _Avoid_: ColorPalette (retired model), style preset
 
-**Style origin** (`VariableStyle.origin`):
+**Area style** (`AreaStyle`):
+The style a Variable's area map has of its own, at most one, used in place of the default Variable style. Its stops
+follow a Variable style's rules (**style origin**, **stops snapshot**, under/over) but over a range of its own, so it
+never touches the Variable's range or encoding curve, and it colours the mean, minimum and maximum. Beside them, and
+kept apart, the ramp and direction chosen for a sum, which is stretched to each map. Not a Variable style, and never
+published: tiles, WMTS, STAC and tile-config do not know of it. Set in the Styling surface's Area map section. See
+ADR 0022 (#992).
+_Avoid_: choropleth style, boundary style, area palette
+
+**Style origin** (`VariableStyle.origin`, `AreaStyle.origin`):
 How a Variable style was made, and so what drives its stops: `template` (its template's bands; only a template picked
 in place in its editor changes them), `ramp` (always its ramp, mode, steps and reverse over the range; every save regenerates them) or `custom`
 (the operator's own stops — the only ones fine-tuned by hand). Set when the style is made; "Customise stops" turns a
