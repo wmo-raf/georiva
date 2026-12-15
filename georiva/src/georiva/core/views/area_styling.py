@@ -619,15 +619,13 @@ def _to_compute(request, variable) -> tuple:
 def variable_area_preview(request, collection_pk, variable_pk):
     """An Item's area map at ``level`` under the settings on the page, saved or not.
 
-    Answers as a viewer's request does (``analysis/zonal_stats/views.py``), gives
-    the times its tiles are asked with and says where its areas are: ``bounds``, for
-    the map to open on, of those with a value at ``level``. Posted: ``item``, the
-    latest without it; ``area_statistic``; for a sum, ``ramp`` and
-    ``reverse``; for the rest, ``stops``, ``under`` and ``over`` as
-    :func:`variable_area_style_colours` takes them. Saves no setting.
+    Answers as a viewer's request does (``analysis/zonal_stats/views.py``) and gives
+    the times its tiles are asked with. Posted: ``item``, the latest without it;
+    ``area_statistic``; for a sum, ``ramp`` and ``reverse``; for the rest, ``stops``,
+    ``under`` and ``over`` as :func:`variable_area_style_colours` takes them. Saves
+    no setting.
     """
     from georiva.analysis.zonal_stats.on_view import Unavailable, area_map_answer
-    from georiva.analysis.zonal_stats.service import extent_with_values
 
     variable = _variable(request, collection_pk, variable_pk)
     asset, levels, refusal = _to_compute(request, variable)
@@ -649,7 +647,6 @@ def variable_area_preview(request, collection_pk, variable_pk):
     return JsonResponse(
         {
             **answer,
-            "bounds": extent_with_values(asset, level),
             "time": item.time_iso,
             "reference_time": item.reference_time_iso,
         }

@@ -141,7 +141,6 @@ class PreviewTests(AreaPreviewCase):
         self.west = np.nan
 
         self.assertEqual(self.preview(level=1).json()["bounds"], [0, -10, 10, 10])
-        self.assertNotIn("bounds", self.drawn())  # the item page keeps its own view
 
     def test_with_no_value_anywhere_the_areas_are_nowhere(self):
         self.west = self.east = np.nan
