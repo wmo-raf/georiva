@@ -298,6 +298,12 @@ def offered_levels(collection) -> list[int]:
     return loaded_levels(collection) if collection.offers_area_statistics else []
 
 
+def offered_levels_of(variable: Variable) -> list[int]:
+    """The boundary levels ``variable``'s area map is offered at: its collection's
+    (:func:`offered_levels`), none where its own area map is off."""
+    return offered_levels(variable.collection) if variable.has_area_map else []
+
+
 def level_has_values(asset: Asset, level: int) -> bool:
     """Whether any boundary of ``level`` has a value for ``asset``: without one its area map is blank."""
     from .models import BoundaryZonalStats

@@ -235,7 +235,8 @@ def _index_window(feed, collection, upstream, result: HarvestResult, *, recheck:
     # written and not enqueued again; and a run that stops part-way has still
     # enqueued what it wrote, which a retry would find current. Each enqueue
     # claims its asset, so the recovery below does not take a run still queued
-    # for a lost one. A Store asset has no file to compute them from (ADR 0044).
+    # for a lost one. A Store asset has no file to compute them from (ADR 0044),
+    # and a Variable whose area map is off has none computed (ADR 0065).
     # Nothing renders from them.
     backfill = not reach.is_store and computes_on_arrival(collection)
     # What the Upstream still has: the times of its items — each a run, where it
@@ -285,7 +286,7 @@ def _index_window(feed, collection, upstream, result: HarvestResult, *, recheck:
                     continue
                 rewritten = jurisdiction.resync(mine, asset, item)
                 result.updated += rewritten
-                if rewritten and backfill:
+                if rewritten and backfill and variable.has_area_map:
                     enqueue_harvested_boundary_stats(mine.pk)
             elif not indexed.has_asset(at, variable) and not refused(key, asset, item):
                 admitted.append((variable, asset))
@@ -300,7 +301,7 @@ def _index_window(feed, collection, upstream, result: HarvestResult, *, recheck:
                 created_pk = _create_asset(row, variable, asset, item, feed, reach.format)
                 if created_pk is not None:
                     result.indexed += 1
-                    if backfill:
+                    if backfill and variable.has_area_map:
                         enqueue_harvested_boundary_stats(created_pk)
                 indexed.note_asset(at, variable)
         if created:

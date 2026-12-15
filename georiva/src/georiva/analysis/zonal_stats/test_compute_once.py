@@ -4,6 +4,7 @@ A level's shapes are parsed once per process until its boundaries are loaded
 again, and an asset whose rows are up to date is neither read nor written.
 """
 
+from datetime import timedelta
 from unittest import mock
 
 import numpy as np
@@ -11,11 +12,13 @@ from adminboundarymanager.models import AdminBoundary
 from django.contrib.gis.geos import MultiPolygon, Polygon
 from django.core.management import call_command
 from django.test import TestCase
+from django.utils import timezone
 from rasterio.transform import from_bounds
 
 from georiva.analysis.zonal_stats import service, tasks
 from georiva.analysis.zonal_stats.models import BoundaryZonalStats
-from georiva.core.models import Asset, Collection
+from georiva.analysis.zonal_stats.wagtail_hooks import enqueue_zonal_stats_on_cog_save
+from georiva.core.models import Asset, Collection, Variable
 from georiva.organisations.testing import make_org_tree, make_organisation
 
 
@@ -172,6 +175,64 @@ class ComputeOnceTests(TestCase):
             self.compute()
             self.assertEqual(self.means(), {}, timing)
         self.read.assert_not_called()
+
+    # -- a Variable's own switch (#995) ---------------------------------------
+
+    def switch_variable(self, on):
+        Variable.objects.filter(pk=self.tree["variable"].pk).update(has_area_map=on)
+
+    def saved_cog(self):
+        """The asset pks enqueued when the COG is saved as the pipeline saves it."""
+        asset = Asset.objects.get(pk=self.asset.pk)
+        with (
+            mock.patch.object(tasks.compute_boundary_zonal_stats, "delay") as delay,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            enqueue_zonal_stats_on_cog_save(asset)
+        return [call.args[0] for call in delay.call_args_list]
+
+    def test_an_arriving_cog_of_a_variable_that_is_off_is_not_enqueued(self):
+        self.assertEqual(self.saved_cog(), [self.asset.pk])
+
+        self.switch_variable(on=False)
+        self.assertEqual(self.saved_cog(), [])
+
+    def test_a_run_queued_before_its_variable_was_turned_off_computes_nothing(self):
+        self.switch_variable(on=False)
+
+        self.compute()
+        self.compute(asked=True, overwrite=True)
+
+        self.read.assert_not_called()
+
+    def test_the_command_leaves_out_a_variable_that_is_off_even_when_named(self):
+        self.switch_variable(on=False)
+
+        self.command("--sync")
+        self.command("--sync", "--variable", self.tree["variable"].slug)
+        self.command_over_all()
+        with mock.patch.object(tasks.compute_boundary_zonal_stats, "delay") as delay:
+            self.command()
+
+        self.read.assert_not_called()
+        delay.assert_not_called()
+
+    def test_turning_it_off_and_on_again_keeps_rows_that_are_not_computed_again(self):
+        self.compute()
+        self.switch_variable(on=False)
+        self.compute()
+        self.assertEqual(self.means(), {self.boundary.pk: 1.0})
+
+        self.switch_variable(on=True)
+        self.compute()
+        self.assertEqual(self.read.call_count, 1)
+
+    def test_the_command_computes_what_was_written_before_it_was_turned_on(self):
+        Variable.objects.filter(pk=self.tree["variable"].pk).update(area_map_since=timezone.now() + timedelta(days=1))
+
+        self.command("--sync")
+
+        self.assertEqual(self.means(), {self.boundary.pk: 1.0})
 
     def test_a_run_the_command_queued_computes_a_collection_that_is_off(self):
         self.switch(boundary_stats_timing=Collection.BoundaryStatsTiming.OFF)

@@ -259,6 +259,22 @@ class ItemDetailBoundaryAvailabilityTests(TestCase):
             collection.update(boundary_stats_timing=timing)
             self.assertEqual(self._levels(), [1, 2])
 
+    def test_a_variable_that_is_off_is_offered_no_level_and_the_others_are(self):
+        from georiva.core.models import Variable
+
+        self.variable.sort_order = 1
+        self.variable.save()  # first, so the one on the map
+        Variable.objects.filter(pk=self.variable.pk).update(has_area_map=False)
+
+        response = self._response()
+
+        self.assertEqual(response.context["active_var_slug"], self.variable.slug)
+        self.assertEqual(response.context["boundary_levels_active"], [])
+        self.assertEqual(list(self._config()["boundaryAssetsByVariable"]), [self.other_variable.slug])
+
+        Variable.objects.filter(collection=self.collection).update(has_area_map=False)
+        self.assertNotIn('data-mode="boundaries"', self._response().content.decode())
+
     def test_a_variable_drawn_from_a_store_has_no_area_map(self):
         """Area statistics are computed from COGs only (ADR 0065 §12)."""
         Asset.objects.filter(variable=self.other_variable).update(format=Asset.Format.ZARR, store_array="rain")

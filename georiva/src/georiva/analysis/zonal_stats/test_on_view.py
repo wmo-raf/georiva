@@ -11,12 +11,13 @@ from django.core.cache import cache
 from django.db import connection
 from django.test import Client, SimpleTestCase, TestCase, TransactionTestCase, override_settings
 from django.urls import reverse
+from django.utils import timezone
 from django.utils.crypto import get_random_string
 from rasterio.transform import from_bounds
 
 from georiva.analysis.zonal_stats import on_view, service
 from georiva.analysis.zonal_stats.models import BoundaryZonalStats
-from georiva.core.models import Asset, Collection, Item
+from georiva.core.models import Asset, Collection, Item, Variable
 from georiva.core.testing import sign_in_member
 from georiva.organisations.models import Organisation
 from georiva.organisations.testing import dial_org, make_org_tree, make_organisation
@@ -210,6 +211,24 @@ class AreaStatisticsRequestTests(TestCase):
 
         self.assertEqual(self.ask().status_code, 400)
         self.assertEqual(self.rows(), {})
+
+    def test_a_variable_that_is_off_is_refused_and_on_again_shows_what_it_had(self):
+        variable = Variable.objects.filter(pk=self.asset.variable_id)
+        variable.update(area_statistic="max")
+        first = self.ask().json()
+
+        variable.update(has_area_map=False)
+        self.assertEqual(self.ask().status_code, 400)
+
+        variable.update(has_area_map=True)
+        self.assertEqual(self.ask().json(), {**first, "computed": False})
+        self.assertEqual(self.read.call_count, 1)
+
+    def test_what_was_written_before_its_variable_was_turned_on_is_computed(self):
+        self.set(boundary_stats_timing="on_arrival")
+        Variable.objects.filter(pk=self.asset.variable_id).update(area_map_since=timezone.now())
+
+        self.assertTrue(self.ask().json()["computed"])
 
     def test_it_is_not_a_get(self):
         self.assertEqual(self.client.get(reverse("area-statistics")).status_code, 405)

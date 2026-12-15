@@ -11,7 +11,8 @@ def enqueue_zonal_stats_on_cog_save(asset) -> None:
     worker that ran first would not find the row.
 
     Only for a COG, and only where the collection computes its statistics as
-    data arrives, at a level with boundaries loaded (``computes_on_arrival``).
+    data arrives, at a level with boundaries loaded (``computes_on_arrival``),
+    of a variable that has an area map.
     Enqueue failure never propagates — the ingestion pipeline must not fail
     because of a downstream analytics hook.
     """
@@ -19,7 +20,7 @@ def enqueue_zonal_stats_on_cog_save(asset) -> None:
 
     from .tasks import computes_on_arrival, enqueue_boundary_stats
 
-    if asset.format != Asset.Format.COG:
+    if asset.format != Asset.Format.COG or not asset.variable.has_area_map:
         return
     if not computes_on_arrival(asset.item.collection):
         return

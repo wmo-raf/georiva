@@ -50,10 +50,16 @@ the same arrangement for timeseries. (C) remains as the `compute_boundary_stats`
 
 ## Decision
 
-1. **The choice is made per Collection**, beside the levels on its Area statistics tab. It applies to every Variable.
+1. **The choice is made per Collection, with a switch per Variable**, beside the levels on its Area statistics tab. When
+   statistics are computed, and for which levels, is the Collection's alone:
    - **Off**: no area map is offered and nothing is computed.
    - **When someone views it** (*on view*): computed on first view, saved, and reused by every later viewer.
    - **As data arrives** (*on arrival*): computed for every COG saved, on `georiva-bookkeeping`.
+
+   Each Variable has an area map or not (#995). Every Variable starts with one. One turned off is offered no area map,
+   and nothing computes its statistics: not a viewer, arriving data, the recoveries of §9 nor the command. GeoRiva
+   turns none off by itself, though averages of directions are misleading: 350° and 10° average to 180°. Unless the
+   Collection is Off, at least one of its Variables keeps its area map.
 
 2. **A new Collection starts Off.** An existing Collection with levels moves to *on view*, whoever chose the levels:
    the default cannot be told from a choice, and *on view* keeps its area map. One without levels becomes Off. An
@@ -64,6 +70,7 @@ the same arrangement for timeseries. (C) remains as the `compute_boundary_stats`
 
 4. **On view also fills the gaps of an *on arrival* Collection**: a lost task, or data older than the choice. Switching
    to *on arrival* therefore starts no backfill: the recoveries of §9 leave out what was written before the switch.
+   Nor does turning a Variable on: they leave out what was written of it before that, and of no other Variable.
 
 5. **It is computed in the web request**, for the one asset and level asked for, as area timeseries are, while the map
    says it is computing. On a worker the viewer would queue behind work nobody is waiting for. Two limits protect the
@@ -95,7 +102,8 @@ the same arrangement for timeseries. (C) remains as the `compute_boundary_stats`
 
 10. **Switching Off hides the area map and keeps the rows**, so switching back is immediate. Rows still go with their
     Items, and forecast retention still prunes them. Work already queued for a Collection that has left *on arrival*
-   computes nothing when its turn comes.
+   computes nothing when its turn comes. Turning a Variable off does the same for it, and keeps its statistic and area
+   style too.
 
 11. **The computation is made cheaper first.** It crops to each boundary, keeps a level's shapes in memory between
     computations, skips an asset whose rows are up to date, and the sweep adds nothing to a queue already deep. *On
@@ -123,6 +131,7 @@ the same arrangement for timeseries. (C) remains as the `compute_boundary_stats`
 - **Switch off every existing Collection**: rejected because it takes area maps away from people using them.
 - **Compute on a worker while the page polls**: rejected for §5's reason. A queue for viewers alone would need another
   worker.
-- **Choose per Variable**: rejected for now. *On view* already spends nothing on Variables nobody looks at.
+- **A timing or levels per Variable**: rejected. A switch meets both needs a choice per Variable had: hiding an area
+  map that makes no sense, and leaving out of *on arrival* what nobody needs ahead of time (#995).
 - **Backfill when switched to *on arrival***: rejected because it brings the flood back in one go; the command does it
   deliberately.

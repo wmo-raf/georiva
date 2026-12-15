@@ -26,6 +26,8 @@ python manage.py compute_boundary_stats --collection kenya/chirps/chirps-monthly
 
 # Every collection whose area statistics are not Off (one named with --collection is computed even if it is)
 python manage.py compute_boundary_stats --all --sync
+
+A variable whose area map is off is left out, however it was named.
 """
 
 import time
@@ -45,7 +47,7 @@ class Command(BaseCommand):
         )
         parser.add_argument(
             "--variable",
-            help="Variable slug. If omitted, all active variables are processed.",
+            help="Variable slug. If omitted, every variable is processed. One whose area map is off is left out.",
         )
         parser.add_argument(
             "--all",
@@ -99,6 +101,7 @@ class Command(BaseCommand):
                 Asset.objects.filter(
                     item__collection=collection,
                     format=Asset.Format.COG,
+                    variable__has_area_map=True,
                 )
                 .select_related("item__collection", "variable")
                 .order_by("item__time")
@@ -111,6 +114,12 @@ class Command(BaseCommand):
                 assets_qs = assets_qs.filter(item__time__gte=time_start)
             if time_end:
                 assets_qs = assets_qs.filter(item__time__lte=time_end)
+
+            left_out = collection.variables.filter(has_area_map=False)
+            if options.get("variable"):
+                left_out = left_out.filter(slug=options["variable"])
+            if names := sorted(left_out.values_list("slug", flat=True)):
+                self.stdout.write(self.style.WARNING(f"  Left out, their area map is off: {', '.join(names)}"))
 
             total = assets_qs.count()
             self.stdout.write(f"  {total} COG asset(s) to process")

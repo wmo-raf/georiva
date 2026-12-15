@@ -81,7 +81,7 @@ address. The tabs of one object are joined by a tab strip, which is navigation o
 | Collection | Describe           | name, description, sort order                                               |
 | Collection | Publishing         | active, visibility                                                          |
 | Collection | Forecast retention | forecast horizon hours, retain past forecasts, retain latest run only       |
-| Collection | Area statistics    | when area statistics are computed, boundary stats levels                    |
+| Collection | Area statistics    | when area statistics are computed, boundary stats levels, the area map of each variable |
 | Collection | Timeseries         | timeseries route; tile height, tile width and chunk period under "advanced" |
 | Variable   | Describe           | name, description, active, in timeseries store                              |
 | Variable   | Units              | unit, water                                                                 |

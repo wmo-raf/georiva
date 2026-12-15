@@ -58,9 +58,11 @@ from .styling import (
 
 Statistic = Variable.AreaStatistic
 
-#: Why a Variable has no area map to set up (#991).
+#: Why a Variable has no area map to set up (#991): ``OFF`` is its Collection's
+#: choice, ``VARIABLE_OFF`` its own switch's (#995).
 STORE = "store"
 OFF = "off"
+VARIABLE_OFF = "variable-off"
 NO_BOUNDARIES = "no-boundaries"
 
 #: Why no Item's areas can be drawn here (#993): there is none, or
@@ -333,6 +335,8 @@ class AreaMapView:
             return {"unavailable": STORE}
         if not collection.offers_area_statistics:
             return {"unavailable": OFF, "settings_url": self._statistics_tab_url()}
+        if not variable.has_area_map:
+            return {"unavailable": VARIABLE_OFF, "settings_url": self._statistics_tab_url()}
         levels = offered_levels(collection)
         if not levels:
             return {"unavailable": NO_BOUNDARIES}
@@ -596,11 +600,11 @@ def _to_compute(request, variable) -> tuple:
     """``(asset, levels, None)``, the COG of the Item posted as ``item``, or of the
     latest without one, and the levels its area map is offered at, or
     ``(None, [], refusal)``."""
-    from georiva.analysis.zonal_stats.service import offered_levels
+    from georiva.analysis.zonal_stats.service import offered_levels_of
 
-    levels = offered_levels(variable.collection)
+    levels = offered_levels_of(variable)
     if not levels:
-        return None, [], _refused(_("This dataset has no area map."))
+        return None, [], _refused(_("This variable has no area map."))
     if "item" in request.POST:
         pk = int_or_none(request.POST["item"])
         item = get_org_object_or_404(request, Item, pk=pk, collection=variable.collection)
@@ -634,7 +638,7 @@ def variable_area_preview(request, collection_pk, variable_pk):
         return refusal
     level = int_or_none(request.POST.get("level"))
     if level not in levels:
-        return _refused(_("This dataset has no area map at that level."))
+        return _refused(_("This variable has no area map at that level."))
     statistic, refusal = _asked_statistic(request, variable)
     if refusal is None:
         own, refusal = _asked_area_style(request, variable, statistic)

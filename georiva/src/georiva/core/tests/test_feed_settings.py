@@ -163,17 +163,42 @@ class CollectionUnderAFeedTests(_FeedSettings):
         self.assertEqual(collection.visibility, "private")
 
     def test_when_area_statistics_are_computed_is_chosen_under_the_feed_too(self):
-        feed, collection, _ = self.pull()
+        feed, collection, variable = self.pull()
         url = self.url("feed_settings_collection_tab", feed, collection_pk=collection.pk, tab="area-statistics")
         self.assertContains(self.client.get(url), "<dt>As data arrives</dt>", html=True)
 
         refused = self.client.post(url, {"boundary_stats_timing": "on_arrival"})
         self.assertContains(refused, "Tick at least one boundary level")
 
-        response = self.client.post(url, {"boundary_stats_timing": "on_arrival", "boundary_stats_levels": ["1"]})
+        chosen = {"boundary_stats_timing": "on_arrival", "boundary_stats_levels": ["1"]}
+        self.assertContains(self.client.post(url, chosen), "Tick at least one variable, or choose Off")
+
+        response = self.client.post(url, {**chosen, "area_map_variables": [variable.pk]})
         self.assertRedirects(response, url)
         collection.refresh_from_db()
         self.assertEqual((collection.boundary_stats_timing, collection.boundary_stats_levels), ("on_arrival", [1]))
+
+    def test_which_variables_have_an_area_map_is_chosen_under_the_feed_too(self):
+        feed, collection, variable = self.pull()
+        url = self.url("feed_settings_collection_tab", feed, collection_pk=collection.pk, tab="area-statistics")
+        self.assertContains(self.client.get(url), "Show an area map")
+
+        self.assertRedirects(self.client.post(url, {"boundary_stats_timing": "off"}), url)
+        variable.refresh_from_db()
+        self.assertFalse(variable.has_area_map)
+
+    def test_a_variable_with_its_area_map_off_is_led_to_the_feeds_own_tab(self):
+        feed, collection, variable = self.pull()
+        Collection.objects.filter(pk=collection.pk).update(boundary_stats_timing="on_view")
+        Variable.objects.filter(pk=variable.pk).update(has_area_map=False)
+        opened_from = self.url("feed_settings_variable", feed, collection_pk=collection.pk, variable_pk=variable.pk)
+        styling = reverse("variable_styling", args=[collection.pk, variable.pk])
+
+        response = self.client.get(styling, {"view": "areas", "next": opened_from})
+
+        self.assertContains(response, "area map is turned off")
+        tab = self.url("feed_settings_collection_tab", feed, collection_pk=collection.pk, tab="area-statistics")
+        self.assertContains(response, f'href="{tab}"')
 
     def test_a_collection_of_another_feed_is_not_found_under_this_one(self):
         feed, _, _ = self.pull()

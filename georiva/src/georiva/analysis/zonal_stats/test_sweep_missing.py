@@ -16,7 +16,7 @@ from django.utils import timezone
 
 from georiva.analysis.zonal_stats import tasks
 from georiva.analysis.zonal_stats.models import BoundaryZonalStats
-from georiva.core.models import Asset, Collection, Item
+from georiva.core.models import Asset, Collection, Item, Variable
 from georiva.organisations.testing import make_org_tree, make_organisation
 
 DELAY = "georiva.analysis.zonal_stats.tasks.compute_boundary_zonal_stats.delay"
@@ -124,6 +124,35 @@ class SweepMissingBoundaryStatsTests(TestCase):
         self.collection.boundary_stats_timing = Collection.BoundaryStatsTiming.OFF
         self.collection.save()
         self.assertEqual(self.sweep(), [])
+
+    # -- a Variable's own switch (#995) ----------------------------------------
+
+    def add_rainfall(self):
+        """A second Variable with a COG of the same Item, missing its statistics too."""
+        unit = self.tree["variable"].unit
+        rainfall = Variable.objects.create(
+            collection=self.collection, name="Rainfall", slug="rainfall", source_unit=unit, unit=unit
+        )
+        asset = Asset.objects.create(item=self.item, variable=rainfall, href="r.tif", format=Asset.Format.COG)
+        self.age(asset, minutes=60)
+        return asset
+
+    def switch_variable(self, **fields):
+        Variable.objects.filter(pk=self.tree["variable"].pk).update(**fields)
+
+    def test_a_variable_that_is_off_is_left_out_and_the_others_are_not(self):
+        rainfall = self.add_rainfall()
+        self.switch_variable(has_area_map=False)
+
+        self.assertEqual(self.sweep(), [rainfall.pk])
+
+    def test_what_was_written_before_a_variable_was_turned_on_is_owed_by_the_others_only(self):
+        rainfall = self.add_rainfall()
+        self.switch_variable(area_map_since=timezone.now() + timedelta(minutes=1))
+        self.assertEqual(self.sweep(), [rainfall.pk])
+
+        self.switch_variable(area_map_since=timezone.now() - timedelta(days=2))
+        self.assertEqual(self.sweep(), [self.asset.pk])  # rainfall's is claimed
 
     def test_levels_with_no_boundaries_loaded_are_skipped(self):
         """Otherwise every pass would re-dispatch a run that can write nothing."""

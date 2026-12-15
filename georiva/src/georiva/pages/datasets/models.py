@@ -472,10 +472,13 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
 
         # The area map (ADR 0065): the levels offered, and for each variable the
         # asset its statistics come from. Nothing is computed until a level is
-        # picked. Only a COG has them, so a variable drawn from a store has none.
+        # picked. Only a COG has them, so a variable drawn from a store has none,
+        # and neither has one whose area map is off.
         boundary_levels = offered_levels(collection)
         boundary_assets_by_variable = (
-            {a.variable.slug: a.pk for a in map_assets if a.format == Asset.Format.COG} if boundary_levels else {}
+            {a.variable.slug: a.pk for a in map_assets if a.format == Asset.Format.COG and a.variable.has_area_map}
+            if boundary_levels
+            else {}
         )
         # Initial state is rendered truthfully for the active variable so the
         # control never flashes in before JS can hide it.

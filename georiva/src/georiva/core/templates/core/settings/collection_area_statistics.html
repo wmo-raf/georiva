@@ -3,7 +3,8 @@
 
 {% comment %}
     The Area statistics tab (ADR 0065): when they are computed, each choice
-    explained beside it, then the boundary levels they are computed at.
+    explained beside it, then the boundary levels they are computed at and the
+    variables that have an area map.
 {% endcomment %}
 
 {% block tab_fields %}
@@ -15,8 +16,15 @@
         <dt>{% trans "When someone views it" %}</dt>
         <dd>{% trans "Computed the first time someone picks a boundary level on an item's map, then kept for everyone after. The first viewer waits a moment; nothing is computed that nobody looks at." %}</dd>
         <dt>{% trans "As data arrives" %}</dt>
-        <dd>{% trans "Computed in the background for every file saved from now on, for every variable. Choose it when the statistics are needed before anyone looks: a forecast with many variables and steps adds a lot of work. Data already here is computed when someone views it." %}</dd>
+        <dd>{% trans "Computed in the background for every file saved from now on, for every variable ticked below. Choose it when the statistics are needed before anyone looks: a forecast with many variables and steps adds a lot of work. Data already here, or here before a variable was ticked again, is computed when someone views it." %}</dd>
     </dl>
 
     {% formattedfield form.boundary_stats_levels %}
+
+    {% if form.area_map_variables %}
+        {% formattedfield form.area_map_variables %}
+        {% for variable in form.area_map_variables.field.queryset %}
+            <input type="hidden" name="listed_variables" value="{{ variable.pk }}">
+        {% endfor %}
+    {% endif %}
 {% endblock %}

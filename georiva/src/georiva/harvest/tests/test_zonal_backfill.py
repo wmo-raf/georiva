@@ -27,7 +27,7 @@ from rasterio.transform import from_bounds
 from georiva.analysis.zonal_stats import tasks as zonal_tasks
 from georiva.analysis.zonal_stats.models import BoundaryZonalStats
 from georiva.analysis.zonal_stats.service import compute_stats_from_array
-from georiva.core.models import Asset, Collection, Item
+from georiva.core.models import Asset, Collection, Item, Variable
 from georiva.sources.models import FetchRun
 
 from .support import HarvestFeedMixin, RemoteCollectionMixin, day, rain_href, stamp
@@ -120,6 +120,13 @@ class AHarvestEnqueuesZonalStatisticsTests(DispatchRecorder, HarvestFeedMixin, T
 
         self.assertEqual(self.harvest_and_dispatch(), [])
 
+    def test_a_variable_that_is_off_enqueues_nothing(self):
+        Variable.objects.filter(collection=self.feed.ensure_collection()).update(has_area_map=False)
+        self.assertEqual(self.harvest_and_dispatch(), [])
+
+        self.resync_upstream(2)
+        self.assertEqual(self.harvest_and_dispatch(), [])
+
     def test_a_collection_computing_no_boundary_levels_enqueues_nothing(self):
         Collection.objects.filter(pk=self.feed.ensure_collection().pk).update(boundary_stats_levels=[])
 
@@ -197,6 +204,19 @@ class AHarvestRecoversLostStatisticsTests(DispatchRecorder, HarvestFeedMixin, Te
     def test_an_asset_with_no_statistics_is_enqueued_again_by_a_later_harvest(self):
         self.give_stats(1, 3)
 
+        self.assertEqual(self.harvest_and_dispatch(), self.asset_pks_at(2))
+
+    def test_what_was_written_before_its_variable_was_turned_on_is_not_recovered(self):
+        variables = Variable.objects.filter(collection=self.feed.ensure_collection())
+        variables.update(has_area_map=False)
+        self.assertEqual(self.harvest_and_dispatch(), [])
+
+        variables.update(has_area_map=True, area_map_since=timezone.now())
+        self.assertEqual(self.harvest_and_dispatch(), [])
+
+        self.resync_upstream(2)
+        self.harvest_and_dispatch()
+        self.forget_claims()
         self.assertEqual(self.harvest_and_dispatch(), self.asset_pks_at(2))
 
     def test_an_asset_with_its_statistics_is_not_enqueued_again(self):
