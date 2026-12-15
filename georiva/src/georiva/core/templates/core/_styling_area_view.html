@@ -1,0 +1,19 @@
+{% load i18n %}
+{% comment %}
+    The Styling page's Area map view: the statistic and colours of the item
+    page's area map (#991, #992) and the live preview of the latest item's areas
+    (#993). With no area map to set up it is the reason alone.
+{% endcomment %}
+<div class="vs-layout">
+    <div>
+        {% include "core/_styling_area_map.html" %}
+    </div>
+    {% if not area_map.unavailable %}
+        <aside>
+            <section class="vs-panel vs-map-panel">
+                <h2 class="w-label-1">{% trans "Preview" %}</h2>
+                {% include "core/_styling_area_preview.html" with preview=area_map.preview %}
+            </section>
+        </aside>
+    {% endif %}
+</div>

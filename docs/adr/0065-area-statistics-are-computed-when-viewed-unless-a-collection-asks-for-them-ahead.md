@@ -80,8 +80,10 @@ the same arrangement for timeseries. (C) remains as the `compute_boundary_stats`
 6. **Whoever may see the Collection may trigger it**, anonymous visitors to a public one included. The request names
    an asset and a level, never a geometry, so the work available is finite and each piece is done once. So may whoever
    styles the Variable, for its latest Item: the Styling surface previews and fits the area style on real areas, under
-   the same limits and keeping the same rows (#993). A fit works whatever the Collection's visibility. The preview map
-   needs the area map's tiles, which an internal or inactive Collection has served to nobody, so it is offered none.
+   the same limits and keeping the same rows (#993). Choosing the surface's Area map view is the trigger there, as
+   picking a level is on the item page: its Raster view computes nothing. A fit works whatever the Collection's
+   visibility. The preview map needs the area map's tiles, which an internal or inactive Collection has served to
+   nobody, so it is offered none.
 
 7. **Rows older than their asset do not count.** An asset rewritten since its rows were computed is computed again when
    next viewed, as a harvest's recovery already judges them (#717).

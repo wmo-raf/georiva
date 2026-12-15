@@ -9,7 +9,6 @@
       data-unsaved-message="{% trans "The sum's color ramp has unsaved changes." %}">
     {% csrf_token %}
     <input type="hidden" name="action" value="save-area-sum">
-    <input type="hidden" name="style_slug" value="{{ style_slug }}">
     {% include "core/_styling_form_errors.html" with form=style_form %}
     {% if not own.sum_ramp %}
         <p class="help-text">
@@ -43,8 +42,7 @@
           data-unsaved-discards="{{ ids }}-form">
         {% csrf_token %}
         <input type="hidden" name="action" value="use-default-ramp">
-        <input type="hidden" name="style_slug" value="{{ style_slug }}">
-    </form>
+        </form>
 {% endif %}
 {% if own.is_fixed %}
     <p class="help-text">

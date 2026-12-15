@@ -14,7 +14,7 @@ ramp's stops without saving them so the map can show a ramp before the operator
 commits to it; and :func:`variable_style_colours`, the colour table unsaved
 stops would get, so the map colours them as Titiler will (#785).
 
-Its Area map section, the statistic and colours of the item page's area map
+Its Area map view, the statistic and colours of the item page's area map
 (#991, #992), is ``area_styling.py``'s, which shares this editor.
 """
 
@@ -583,8 +583,9 @@ def _get_style_or_none(variable, slug):
 
 
 def variable_styling(request, collection_pk, variable_pk):
-    """The canonical per-variable form (ADR 0022): range, ramp, stops, styles."""
-    from .area_styling import AreaMapSection
+    """The canonical per-variable form (ADR 0022), in two views: the raster's styles
+    and range, and the area map's statistic and colours (``area_styling.py``)."""
+    from .area_styling import VIEW, AreaMapView
 
     collection = get_org_object_or_404(
         request,
@@ -614,6 +615,45 @@ def variable_styling(request, collection_pk, variable_pk):
 
     form_url = addressed()
 
+    frame = {
+        "breadcrumbs_items": [
+            {"url": reverse("wagtailadmin_home"), "label": _("Home")},
+            {"url": reverse("catalog:index"), "label": _("Catalogs")},
+            {
+                "url": reverse("collection_items_list", args=[collection.pk]),
+                "label": collection.name,
+            },
+            {
+                "url": reverse("collection_styling", args=[collection.pk]),
+                "label": _("Styling"),
+            },
+            {"url": None, "label": variable.name},
+        ],
+        "header_title": _("Styling — %(variable)s") % {"variable": variable.name},
+        # Styling is a tab of the Variable's settings (ADR 0059). Whoever may not open the others is shown no
+        # strip. Opened from a feed's Settings, the strip is the feed's, so its tabs lead back there (ADR 0061 §2).
+        "settings_tabs": _settings_strip(request, variable, return_url),
+        "header_icon": "palette",
+        "collection": collection,
+        "variable": variable,
+        "return_url": return_url,
+        "raster_url": form_url,
+        "areas_url": addressed(view=VIEW),
+        # What style_editor.js compares an origin with, in either view.
+        "origin_values": {origin.name: origin.value for origin in VariableStyle.Origin},
+    }
+
+    if AreaMapView.asked_for(request):
+        view = AreaMapView(request, variable, ramp_queryset=ramp_queryset, addressed=addressed, return_url=return_url)
+        done = view.handle(request.POST["action"]) if request.method == "POST" else None
+        if done is not None:
+            return done
+        return render(
+            request,
+            "core/variable_styling.html",
+            {**frame, "form_url": view.url(), "area_map": view.context()},
+        )
+
     def style_url(style=None, start=None):
         query = {"style": NEW_STYLE if style is None else style.slug}
         if start:
@@ -640,12 +680,8 @@ def variable_styling(request, collection_pk, variable_pk):
     # new style re-renders the editor, never the chooser. "Start over" (#807)
     # reopens the chooser on a saved style, to remake that same style; its
     # scratch is the same empty editor, and a rejected save of it stays there.
-    # A post of the Area map section says nothing of the style on screen above
-    # it, which comes back as any visit would show it.
-    action = request.POST.get("action") if request.method == "POST" else None
-    posts_area = action in AreaMapSection.ACTIONS
-    visiting = request.method == "GET" or posts_area
-    starting_over, scratch = (False, False) if posts_area else _start_flags(request, selected, creating)
+    visiting = request.method == "GET"
+    starting_over, scratch = _start_flags(request, selected, creating)
     show_chooser = visiting and (creating or starting_over) and not scratch
     # The range and curve every style shares are set only with the default
     # style (#791, #800): a new style when it will be the first, a saved one
@@ -660,15 +696,6 @@ def variable_styling(request, collection_pk, variable_pk):
             "value_max": served_max,
             "scale_type": variable.scale_type,
         },
-    )
-    area_section = AreaMapSection(
-        request,
-        variable,
-        ramp_queryset=ramp_queryset,
-        addressed=addressed,
-        style=selected,
-        style_param=NEW_STYLE if selected is None else selected.slug,
-        return_url=return_url,
     )
     style_form = VariableStyleForm(
         ramp_queryset=ramp_queryset,
@@ -694,12 +721,8 @@ def variable_styling(request, collection_pk, variable_pk):
     chooser_url = style_url(selected, START_OVER) if starting_over else style_url()
 
     if request.method == "POST":
-        if posts_area:
-            done = area_section.handle(action)
-            if done is not None:
-                return done
-
-        elif action == "save-range":
+        action = request.POST.get("action")
+        if action == "save-range":
             range_form = VariableRangeForm(request.POST, variable=variable)
             if range_form.is_valid():
                 variable.set_served_range(range_form.cleaned_data["value_min"], range_form.cleaned_data["value_max"])
@@ -872,6 +895,7 @@ def variable_styling(request, collection_pk, variable_pk):
         picked_template_id = int_or_none(request.POST.get("template")) or picked_template_id
 
     context = {
+        **frame,
         # What every element id of this editor starts with: `_style_form.html`.
         "ids": "vs",
         "style_slug": "" if creating else selected.slug,
@@ -879,26 +903,6 @@ def variable_styling(request, collection_pk, variable_pk):
         "customise_action": "customise-stops",
         "template_action": "apply-template",
         "ramp_action": "start-from-ramp",
-        "breadcrumbs_items": [
-            {"url": reverse("wagtailadmin_home"), "label": _("Home")},
-            {"url": reverse("catalog:index"), "label": _("Catalogs")},
-            {
-                "url": reverse("collection_items_list", args=[collection.pk]),
-                "label": collection.name,
-            },
-            {
-                "url": reverse("collection_styling", args=[collection.pk]),
-                "label": _("Styling"),
-            },
-            {"url": None, "label": variable.name},
-        ],
-        "header_title": _("Styling — %(variable)s") % {"variable": variable.name},
-        # Styling is a tab of the Variable's settings (ADR 0059). Whoever may not open the others is shown no
-        # strip. Opened from a feed's Settings, the strip is the feed's, so its tabs lead back there (ADR 0061 §2).
-        "settings_tabs": _settings_strip(request, variable, return_url),
-        "header_icon": "palette",
-        "collection": collection,
-        "variable": variable,
         "styles": styles,
         "style_spans": _style_spans(variable, styles),
         "selected": selected,
@@ -906,7 +910,6 @@ def variable_styling(request, collection_pk, variable_pk):
         "range_form": range_form,
         "range_open": bool(range_form.errors) or _range_needs_attention(variable, selected),
         "style_form": style_form,
-        "area_map": area_section.context(),
         "stop_rows": stop_rows,
         "origin": origin,
         "starting_over": starting_over,
@@ -914,7 +917,6 @@ def variable_styling(request, collection_pk, variable_pk):
         "unsaved": laid_over_old_range,
         # The values templates compare and post, never spelled there (#806, #807).
         "Origin": VariableStyle.Origin,
-        "origin_values": {origin.name: origin.value for origin in VariableStyle.Origin},
         "start_values": {"over": START_OVER, "scratch": START_SCRATCH},
         "new_scratch_url": style_url(None, START_SCRATCH),
         "start_over_url": style_url(selected, START_OVER) if selected else None,
@@ -922,7 +924,6 @@ def variable_styling(request, collection_pk, variable_pk):
         "selected_ramp": selected_ramp,
         "ramp_catalog_url": reverse("colorramp:index"),
         "form_url": form_url,
-        "return_url": return_url,
         "stops_url": reverse("variable_style_stops", args=[collection.pk, variable.pk]),
         # The preview bar's legend comes from here too, data or none (#812).
         "colours_url": reverse("variable_style_colours", args=[collection.pk, variable.pk]),

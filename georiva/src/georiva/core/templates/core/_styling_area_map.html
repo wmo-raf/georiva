@@ -1,8 +1,8 @@
 {% load i18n wagtailadmin_tags %}
 {% comment %}
-    The Styling page's Area map section: which statistic of each area the item
-    page's area map shows (#991), and its colours (#992), each with its own
-    form, and the way to their preview (#993). With no area map to set up, one line says why in place of the controls.
+    The settings of the Styling page's Area map view: which statistic of each
+    area the item page's area map shows (#991), and its colours (#992), each with
+    its own form. With no area map to set up, one line says why in place of the controls.
 {% endcomment %}
 <section class="vs-panel" id="vs-area-map">
     <h2 class="w-label-1">{% trans "Area map" %}</h2>
@@ -23,7 +23,6 @@
               data-unsaved-message="{% trans "The area map's statistic has unsaved changes." %}">
             {% csrf_token %}
             <input type="hidden" name="action" value="save-area-statistic">
-            <input type="hidden" name="style_slug" value="{{ area_map.style_slug }}">
             {% include "core/_styling_form_errors.html" with form=area_map.form %}
             {% if area_map.sum_set_aside %}
                 <div class="help-block help-warning">
@@ -54,9 +53,6 @@
         <div class="vs-area-colours">
             <h3 class="w-label-2">{% trans "Colours" %}</h3>
             {{ area_map.colours }}
-            <p class="vs-area-show">
-                <button type="button" class="button button-small button-secondary" id="vs-area-show">{% trans "Preview the area map" %}</button>
-            </p>
         </div>
     {% endif %}
 </section>

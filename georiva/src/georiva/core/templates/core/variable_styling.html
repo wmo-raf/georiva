@@ -685,21 +685,11 @@
             border-block-start: 1px solid var(--w-color-border-furniture);
         }
 
-        /* Its notes and its preview button stand clear of the buttons and boxes above them. */
+        /* Its notes stand clear of the buttons and boxes above them. */
         #vs-area-map .vs-field-row ~ .help-text,
         #vs-area-map form ~ .help-text,
-        #vs-area-map form > .vs-unsaved,
-        .vs-area-show {
+        #vs-area-map form > .vs-unsaved {
             margin-block-start: 1rem;
-        }
-
-        .vs-area-show {
-            margin-block-end: 0;
-        }
-
-        /* Clear of Wagtail's sticky slim header when a link or save lands here. */
-        #vs-area-map {
-            scroll-margin-block-start: 5.5rem;
         }
 
         .vs-style-header h3 {
@@ -1171,7 +1161,7 @@
             display: none;
         }
 
-        /* One of a few views: raster or areas, and which boundary level (#993). */
+        /* One of a few: the page's view, raster or areas, and which boundary level (#993). */
         .vs-switch {
             display: inline-flex;
             margin-block-end: 0.75rem;
@@ -1180,20 +1170,25 @@
             overflow: hidden;
         }
 
-        .vs-switch button {
+        .vs-views {
+            margin-block-end: 1.25rem;
+        }
+
+        .vs-switch :is(button, a) {
             padding: 0.35rem 0.9rem;
             border: 0;
             background: transparent;
             color: var(--w-color-text-label);
             font-size: 0.875rem;
+            text-decoration: none;
             cursor: pointer;
         }
 
-        .vs-switch button + button {
+        .vs-switch :is(button, a) + :is(button, a) {
             border-inline-start: 1px solid var(--w-color-border-furniture);
         }
 
-        .vs-switch button[aria-pressed="true"] {
+        .vs-switch :is([aria-pressed="true"], [aria-current="page"]) {
             background: var(--w-color-surface-button-default);
             color: var(--w-color-text-button);
             font-weight: 600;
@@ -1271,6 +1266,15 @@
         <p class="vs-back-row"><a class="vs-back button button-small button-secondary" href="{{ return_url }}">{% icon name="arrow-left" %}{% trans "Back" %}</a></p>
     {% endif %}
 
+    {# One page, two views, each at its own address: the settings and the preview are one view's or the other's. #}
+    <nav class="vs-switch vs-views" aria-label="{% trans 'Styling of' %}" data-unsaved-guard>
+        <a href="{{ raster_url }}"{% if not area_map %} aria-current="page"{% endif %}>{% trans "Raster" %}</a>
+        <a href="{{ areas_url }}"{% if area_map %} aria-current="page"{% endif %}>{% trans "Area map" %}</a>
+    </nav>
+
+    {% if area_map %}
+        {% include "core/_styling_area_view.html" %}
+    {% else %}
     <div class="vs-layout">
         <div>
 
@@ -1440,9 +1444,6 @@
                     </p>
                 </form>
             </details>
-
-            {# The statistic and colours of the item page's area map (#991, #992), or the one line saying why there is none. #}
-            {% include "core/_styling_area_map.html" %}
         </div>
 
         <aside>
@@ -1455,13 +1456,6 @@
             {% endcomment %}
             <section class="vs-panel vs-map-panel">
                 <h2 class="w-label-1">{% trans "Preview" %}</h2>
-                {% if not area_map.unavailable %}
-                    <div class="vs-switch" role="group" aria-label="{% trans 'Preview of' %}">
-                        <button type="button" data-preview-view="raster" aria-pressed="true">{% trans "Raster" %}</button>
-                        <button type="button" data-preview-view="areas" aria-pressed="false">{% trans "Area map" %}</button>
-                    </div>
-                    {% include "core/_styling_area_preview.html" with preview=area_map.preview %}
-                {% endif %}
                 <div id="vs-raster-preview">
                 {% if preview.unavailable == "no-data" %}
                     <p class="vs-map-note">
@@ -1516,24 +1510,44 @@
 
     {{ preview.config|json_script:"vs-preview-config" }}
     {{ style_spans|json_script:"vs-style-spans" }}
+    {% endif %}
     {{ origin_values|json_script:"vs-origin-values" }}
 {% endblock %}
 
 {% block extra_js %}
     {{ block.super }}
     <script src="{% static 'js/vendor/maplibre-gl.js' %}"></script>
-    <script src="{% static 'js/vendor/deck.gl@9.2.6-dist.min.js' %}"></script>
-    <script src="{% static 'js/vendor/weatherlayers-deck.umd.min.js' %}"></script>
+    {% if not area_map %}
+        <script src="{% static 'js/vendor/deck.gl@9.2.6-dist.min.js' %}"></script>
+        <script src="{% static 'js/vendor/weatherlayers-deck.umd.min.js' %}"></script>
+        <script src="{% static 'js/colour_table.js' %}"></script>
+    {% endif %}
     <script src="{% static 'js/georiva-basemap.js' %}"></script>
-    <script src="{% static 'js/colour_table.js' %}"></script>
     <script src="{% static 'js/raster_preview.js' %}"></script>
     <script src="{% static 'js/legend.js' %}"></script>
     <script src="{% static 'core/js/stepped_classes.js' %}"></script>
     <script src="{% static 'core/js/style_editor.js' %}"></script>
-    <script src="{% static 'js/area_map.js' %}"></script>
-    <script src="{% static 'core/js/area_styling.js' %}"></script>
+    {% if area_map %}
+        <script src="{% static 'js/area_map.js' %}"></script>
+        <script src="{% static 'core/js/area_styling.js' %}"></script>
+    {% endif %}
     <script src="{% static 'core/js/unsaved_guard.js' %}"
             data-confirm-suffix="{% trans 'Discard them and continue?' %}"></script>
+    <script>
+        document.addEventListener('DOMContentLoaded', function () {
+            document.querySelectorAll('form[data-confirm]').forEach(function (confirmForm) {
+                confirmForm.addEventListener('submit', function (event) {
+                    if (!window.confirm(confirmForm.dataset.confirm)) {
+                        event.preventDefault();
+                    }
+                });
+            });
+            {% if area_map %}
+                GeoRivaAreaStyling.start({basemapStyleUrl: '{% static "basemap/georiva-basemap.json" %}'});
+            {% endif %}
+        });
+    </script>
+    {% if not area_map %}
     <script>
         document.addEventListener('DOMContentLoaded', function () {
             /**
@@ -1686,14 +1700,6 @@
                 }
             }
 
-            document.querySelectorAll('form[data-confirm]').forEach(function (confirmForm) {
-                confirmForm.addEventListener('submit', function (event) {
-                    if (!window.confirm(confirmForm.dataset.confirm)) {
-                        event.preventDefault();
-                    }
-                });
-            });
-
             function initMap() {
                 if (!previewConfig) {
                     return;
@@ -1829,9 +1835,6 @@
             initMap();
             // Last: it draws what the editor opened with, hint, legend and map colours.
             editor.start();
-
-            // The Area map section: area_styling.js.
-            GeoRivaAreaStyling.start({basemapStyleUrl: '{% static "basemap/georiva-basemap.json" %}'});
         });
     </script>
     <script>
@@ -1850,4 +1853,5 @@
             {% endif %}
         });
     </script>
+    {% endif %}
 {% endblock %}

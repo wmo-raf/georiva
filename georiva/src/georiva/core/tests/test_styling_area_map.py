@@ -1,9 +1,11 @@
-"""The Styling page's Area map section (#991): which statistic a Variable's area map shows.
+"""The Styling page's Area map view (#991): which statistic a Variable's area map shows.
 
 What is offered, refused, saved and kept, and the one line shown where there is
 no area map to set up. What a viewer then gets is
 ``analysis/zonal_stats/test_area_map.py``'s.
 """
+
+from urllib.parse import urlencode
 
 from adminboundarymanager.models import AdminBoundary
 from bs4 import BeautifulSoup
@@ -40,8 +42,18 @@ class AreaMapSectionCase(StylingSurfaceTestCase):
         variable.correct_source_unit(unit(source))
         variable.save()
 
-    def section(self, response=None, **params):
+    @property
+    def area_url(self):
+        """The Styling page's Area map view; ``form_url`` is its Raster view."""
+        return f"{self.form_url}?view=areas"
+
+    def page(self, response=None, **params):
         response = response or self.client.get(self.form_url, params)
+        self.assertEqual(response.status_code, 200)
+        return BeautifulSoup(response.content, "html.parser")
+
+    def section(self, response=None, **params):
+        response = response or self.client.get(self.form_url, {"view": "areas", **params})
         self.assertEqual(response.status_code, 200)
         section = BeautifulSoup(response.content, "html.parser").find(id="vs-area-map")
         self.assertIsNotNone(section, "no Area map section")
@@ -63,6 +75,74 @@ class AreaMapSectionCase(StylingSurfaceTestCase):
         return section.select_one('select[name="area_statistic"] option[selected]')["value"]
 
 
+class ViewTests(AreaMapSectionCase):
+    """Raster and Area map: one page, each view with its own address and nothing of the other's (#990)."""
+
+    raster_only = ("vs-style-form", "vs-range", "vs-raster-preview", "vs-preview-config")
+    areas_only = ("vs-area-map", "vs-areas-panel")
+
+    def switch(self, page):
+        links = page.select('nav[aria-label="Styling of"] a')
+        return {link.get_text(strip=True): (link["href"], link.get("aria-current")) for link in links}
+
+    def assert_shows(self, page, shown, hidden):
+        for element in shown:
+            self.assertIsNotNone(page.find(id=element), element)
+        for element in hidden:
+            self.assertIsNone(page.find(id=element), element)
+
+    def test_the_page_opens_on_the_raster_with_nothing_about_areas(self):
+        make_style(self.variable)
+
+        page = self.page()
+
+        self.assert_shows(page, self.raster_only, self.areas_only)
+        self.assertEqual(self.switch(page), {"Raster": (self.form_url, "page"), "Area map": (self.area_url, None)})
+
+    def test_the_area_map_view_has_nothing_of_the_rasters(self):
+        make_style(self.variable)
+
+        page = self.page(view="areas")
+
+        self.assert_shows(page, self.areas_only, self.raster_only)
+        self.assertEqual(page.select(".vs-style-tabs"), [])
+        self.assertEqual(self.switch(page), {"Raster": (self.form_url, None), "Area map": (self.area_url, "page")})
+
+    def test_switching_asks_about_unsaved_changes(self):
+        for view in ("", "areas"):
+            with self.subTest(view):
+                switch = self.page(view=view).select_one('nav[aria-label="Styling of"]')
+                self.assertTrue(switch.has_attr("data-unsaved-guard"))
+
+    def test_the_switch_and_a_save_keep_where_the_page_was_opened_from(self):
+        back = reverse("catalog:index")
+
+        page = self.page(view="areas", next=back)
+
+        self.assertEqual(
+            [address for address, _ in self.switch(page).values()],
+            [f"{self.form_url}?next={back}", f"{self.area_url}&next={back}"],
+        )
+        action = page.select_one("#vs-area-map form")["action"]
+        self.assertEqual(action, f"{self.area_url}&next={back}")
+        response = self.client.post(action, {"action": "save-area-statistic", "area_statistic": "max"})
+        self.assertRedirects(response, f"{self.area_url}&next={back}")
+
+    def test_a_save_and_a_refused_one_stay_in_the_view(self):
+        self.assertRedirects(self.choose("max"), self.area_url)
+
+        self.assert_shows(self.page(self.choose("std")), self.areas_only, self.raster_only)
+
+    def test_with_no_area_map_the_view_is_the_reason_alone(self):
+        self.offer(boundary_stats_timing="off")
+
+        page = self.page(view="areas")
+
+        self.assertEqual(list(self.switch(page)), ["Raster", "Area map"])
+        self.assertIn("area statistics are off", self.text(page.find(id="vs-area-map")))
+        self.assertIsNone(page.find(id="vs-areas-panel"))
+
+
 class ChoosingTests(AreaMapSectionCase):
     def test_mean_is_chosen_until_told_otherwise(self):
         section = self.section()
@@ -78,17 +158,6 @@ class ChoosingTests(AreaMapSectionCase):
                 self.assertEqual(response.status_code, 302)
                 self.assertEqual(self.saved(), statistic)
                 self.assertEqual(self.chosen(self.section()), statistic)
-
-    def test_a_save_comes_back_to_the_style_on_screen(self):
-        make_style(self.variable)
-        make_style(self.variable, "analyst", is_default=False)
-        form = self.section(style="analyst").find("form")
-        hidden = {field["name"]: field["value"] for field in form.select('input[type="hidden"][value]')}
-
-        response = self.client.post(form["action"], {**hidden, "area_statistic": "max"})
-
-        self.assertRedirects(response, f"{self.form_url}?style=analyst")
-        self.assertEqual(self.saved(), "max")
 
     def test_nothing_else_of_the_variable_changes(self):
         before = Variable.objects.filter(pk=self.variable.pk).values("value_min", "value_max", "scale_type").get()
@@ -163,7 +232,7 @@ class NoAreaMapTests(AreaMapSectionCase):
 
         self.assert_one_line(section, "area statistics are off")
         tab = reverse("collection_settings", kwargs={"collection_pk": self.collection.pk, "tab": "area-statistics"})
-        self.assertEqual(section.find("a")["href"], f"{tab}?next={self.form_url}")
+        self.assertEqual(section.find("a")["href"], f"{tab}?{urlencode({'next': self.area_url}, safe='/')}")
 
     def test_who_may_not_open_that_tab_is_given_no_link_to_it(self):
         self.offer(boundary_stats_timing="off")

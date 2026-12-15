@@ -1131,7 +1131,7 @@ The style a Variable's area map has of its own, at most one, used in place of th
 follow a Variable style's rules (**style origin**, **stops snapshot**, under/over) but over a range of its own, so it
 never touches the Variable's range or encoding curve, and it colours the mean, minimum and maximum. Beside them, and
 kept apart, the ramp and direction chosen for a sum, which is stretched to each map. Not a Variable style, and never
-published: tiles, WMTS, STAC and tile-config do not know of it. Set in the Styling surface's Area map section, where
+published: tiles, WMTS, STAC and tile-config do not know of it. Set in the Styling surface's Area map view, where
 its range can be fitted to the latest Item's areas and unsaved changes are previewed on them (#993). See ADR 0022
 (#992).
 _Avoid_: choropleth style, boundary style, area palette
@@ -1188,7 +1188,9 @@ _Avoid_: sync, refresh (for re-provision behavior on styling)
 **Styling surface**:
 The one editing UI for ranges and styles: a collection-level Styling page (swatch + range per variable) drilling
 into the single canonical per-variable form (range, scale type, ramp picker, steps, stop fine-tuning, legend
-preview, style-set management). All other admin surfaces show styling read-only with a link. See ADR 0022.
+preview, style-set management). That form has two views, each with its own address and preview and nothing of the
+other's: **Raster**, the styles and range, and **Area map**, the statistic and area style. All other admin surfaces
+show styling read-only with a link. See ADR 0022.
 _Avoid_: visualization settings, palette editor (for the per-variable act)
 
 **Style selector**:

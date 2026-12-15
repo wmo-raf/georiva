@@ -22,7 +22,6 @@
                       data-unsaved-discards="{{ ids }}-style-form">
                     {% csrf_token %}
                     <input type="hidden" name="action" value="use-default-style">
-                    <input type="hidden" name="style_slug" value="{{ style_slug }}">
                     <button type="submit" class="button button-small no">{% trans "Use the default style" %}</button>
                 </form>
             {% else %}

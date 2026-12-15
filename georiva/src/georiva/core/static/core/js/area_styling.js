@@ -1,14 +1,13 @@
 /**
- * The Area map section of the Variable Styling page: its editors (#992), the
+ * The Area map view of the Variable Styling page: its editors (#992), the
  * live map of the latest item's areas and "Fit to latest item" (#993).
  *
  *     GeoRivaAreaStyling.start({basemapStyleUrl});
  *
- * The map shows the section's settings as they are, saved or not: every change is
+ * The map shows the view's settings as they are, saved or not: every change is
  * sent to the server, which answers what a viewer would be given with them
- * saved. No colour is decided here, and nothing is saved. The server is asked
- * for nothing until the operator opens the map or asks for a fit: either may
- * have areas computed.
+ * saved. No colour is decided here, and nothing is saved. Opening the view asks
+ * for the map, which may have areas computed, as a fit may.
  */
 (function (global) {
     'use strict';
@@ -211,14 +210,7 @@
         });
         part('retry').addEventListener('click', ask);
 
-        return {
-            /** The settings changed. Nothing is asked while the map is out of sight; opening it asks. */
-            refresh: function () {
-                if (!root.hidden) {
-                    ask();
-                }
-            }
-        };
+        return {refresh: ask};
     }
 
     /**
@@ -313,7 +305,6 @@
 
         statistic.addEventListener('change', changed);
         if (styleForm) {
-            // The same editor on its own form; it draws its own bar and touches nothing of the raster's.
             editor = GeoRivaStyleEditor.create(styleForm, {onAnswer: changed});
             editor.start();
             if ('scratch' in styleForm.dataset) {
@@ -332,23 +323,7 @@
             picked = chooserColours(chooser, changed);
         }
         section.querySelectorAll('[data-area-fit]').forEach(button => wireFit(button, statistic, csrfToken));
-
-        // The Preview panel shows the raster or the areas, never both.
-        const raster = document.getElementById('vs-raster-preview');
-        const views = [...document.querySelectorAll('[data-preview-view]')];
-
-        function show(view) {
-            raster.hidden = view !== 'raster';
-            root.hidden = view !== 'areas';
-            views.forEach(button => button.setAttribute('aria-pressed', String(button.dataset.previewView === view)));
-            changed();
-        }
-
-        views.forEach(button => button.addEventListener('click', () => show(button.dataset.previewView)));
-        document.getElementById('vs-area-show').addEventListener('click', function () {
-            show('areas');
-            root.scrollIntoView({block: 'nearest'});
-        });
+        changed();
     }
 
     global.GeoRivaAreaStyling = {start: start};

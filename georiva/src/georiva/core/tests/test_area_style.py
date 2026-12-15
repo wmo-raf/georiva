@@ -103,7 +103,7 @@ class MakingTests(AreaStyleCase):
 
         self.assertIn("default style", self.text(section))
         self.assertIsNone(section.find(id="vs-area-style-form"))
-        self.assertIsNotNone(section.find("a", href=f"{self.form_url}?style=official&area=start#vs-area-map"))
+        self.assertIsNotNone(section.find("a", href=f"{self.area_url}&area=start"))
 
     def test_it_starts_as_the_rasters_styles_do(self):
         section = self.section(area="start")
@@ -197,18 +197,21 @@ class MakingTests(AreaStyleCase):
 
 
 class EditingTests(AreaStyleCase):
-    def test_the_editor_is_the_rasters_beside_the_rasters_own(self):
-        style = make_style(self.variable)
+    def test_the_editor_is_the_rasters(self):
         self.from_ramp()
 
-        response = self.client.get(self.form_url)
-        section = self.section(response)
+        section = self.section()
 
         form = section.find(id="vs-area-style-form")
         self.assertEqual(form["data-origin"], "ramp")
         self.assertEqual(section.select_one('[name="area_max"]')["value"], "200.0")
-        self.assertEqual(form.select_one('[name="style_slug"]')["value"], style.slug)
-        self.assertContains(response, 'id="vs-style-form"')
+
+    def test_either_view_has_the_origins_its_editors_script_reads(self):
+        self.from_ramp()
+        for params in ({}, {"view": "areas"}):
+            with self.subTest(**params):
+                origins = self.page(**params).find(id="vs-origin-values")
+                self.assertEqual(json.loads(origins.string)["RAMP"], "ramp")
 
     def test_no_element_id_is_on_the_page_twice(self):
         from bs4 import BeautifulSoup
@@ -217,7 +220,7 @@ class EditingTests(AreaStyleCase):
         pages["custom"] = lambda: self.post("customise-area-stops")
         for name, make in pages.items():
             make()
-            for params in ({}, {"style": "__new__"}, {"area": "start"}, {"style": "__new__", "area": "start"}):
+            for params in ({}, {"style": "__new__"}, {"view": "areas"}, {"view": "areas", "area": "start"}):
                 with self.subTest(name, **params):
                     page = BeautifulSoup(self.client.get(self.form_url, params).content, "html.parser")
                     ids = [tag["id"] for tag in page.find_all(id=True) if tag["id"].startswith(("vs-", "id_"))]
@@ -274,7 +277,7 @@ class EditingTests(AreaStyleCase):
     def test_it_can_be_started_over(self):
         self.from_ramp()
         section = self.section()
-        self.assertIsNotNone(section.find("a", href=f"{self.form_url}?style=__new__&area=start#vs-area-map"))
+        self.assertIsNotNone(section.find("a", href=f"{self.area_url}&area=start"))
 
         self.from_template(self.other_template)
 
@@ -369,7 +372,7 @@ class SwitchingStatisticTests(AreaStyleCase):
 
                 form = section.find(id="vs-area-sum-form")
                 names = {field["name"] for field in form.select("input, select") if field.get("name")}
-                self.assertEqual(names - {"csrfmiddlewaretoken"}, {"action", "style_slug", "ramp", "reverse"})
+                self.assertEqual(names - {"csrfmiddlewaretoken"}, {"action", "ramp", "reverse"})
                 self.assertEqual(section.select('[name="template"], [name="stop_value"], [name="area_min"]'), [])
                 self.assertIn("set aside", self.text(section))
 

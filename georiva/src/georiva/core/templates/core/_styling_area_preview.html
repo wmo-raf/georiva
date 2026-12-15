@@ -1,11 +1,11 @@
 {% load i18n %}
 {% comment %}
-    The latest item's areas in the Preview panel (#993), drawn by
-    area_styling.js with the Area map section's settings, saved or not. Closed until
-    the operator opens it: opening it, not the page, may have areas computed.
+    The latest item's areas in the Area map view's Preview panel (#993), drawn by
+    area_styling.js with the settings beside it, saved or not. The script asks for
+    them as the view opens, which may have areas computed.
     ``data-url`` is there only when there is something to draw.
 {% endcomment %}
-<div id="vs-areas-panel" hidden
+<div id="vs-areas-panel"
      {% if not preview.unavailable %}data-url="{{ preview.url }}"
      data-tiles-url="{{ preview.tiles_url }}" data-variable="{{ variable.slug }}" data-bounds="{{ preview.bounds_json }}"
      data-failed="{% trans 'The areas could not be computed.' %}"
@@ -46,7 +46,7 @@
         </div>
         <div class="vs-map-meta">
             <p>{% trans "Latest item:" %} <span data-area="item">{{ preview.item_label }}</span></p>
-            <p>{% trans "Drawn with the Area map section's settings, saved or not. Colours taken from this variable's default style are drawn as last saved." %}</p>
+            <p>{% trans "Drawn with the settings beside it, saved or not. Colours taken from this variable's default style are drawn as last saved." %}</p>
         </div>
     {% endif %}
 </div>

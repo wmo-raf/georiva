@@ -11,7 +11,6 @@ from unittest import mock
 
 import numpy as np
 from adminboundarymanager.models import AdminBoundary
-from bs4 import BeautifulSoup
 from django.contrib.gis.geos import MultiPolygon, Polygon
 from django.core.cache import cache
 from django.test import override_settings
@@ -273,28 +272,28 @@ class FitTests(AreaPreviewCase):
 
 class PageTests(AreaPreviewCase):
     def panel(self, **params):
-        response = self.client.get(self.form_url, params)
-        self.assertEqual(response.status_code, 200)
-        return BeautifulSoup(response.content, "html.parser").find(id="vs-areas-panel")
+        return self.page(view="areas", **params).find(id="vs-areas-panel")
 
     def gate(self):
         """What Martin's gate tells this operator's browser about the tiles."""
         tiles = martin_boundary_stats_url(self.collection, MARTIN_PREFIX).format(z=0, x=0, y=0)
         return self.client.get("/internal/tile-auth/", headers={"X-Original-URI": tiles}).status_code
 
-    def test_opening_the_page_computes_nothing(self):
+    def test_the_page_itself_computes_nothing(self):
+        """The Raster view asks for no areas. The Area map view's script asks, once the page is there."""
         self.from_ramp()
-        for params in ({}, {"area": "start"}, {"area": "scratch"}):
-            with mock.patch.object(service, "read_band", side_effect=AssertionError("computed")):
+        with mock.patch.object(service, "read_band", side_effect=AssertionError("computed")):
+            self.assertIsNone(self.page().find(attrs={"data-url": self.url("variable_area_preview")}))
+            for params in ({}, {"area": "start"}, {"area": "scratch"}):
                 self.assertIsNotNone(self.panel(**params))
         self.assertFalse(BoundaryZonalStats.objects.exists())
 
-    def test_it_is_offered_closed_with_a_switch_for_the_levels_offered(self):
+    def test_it_is_shown_with_a_switch_for_the_levels_offered(self):
         self.offer(boundary_stats_levels=[1, 2, 3], visibility="public")  # nothing is loaded at 3
 
         panel = self.panel()
 
-        self.assertTrue(panel.has_attr("hidden"))
+        self.assertFalse(panel.has_attr("hidden"))
         self.assertEqual(panel["data-url"], self.url("variable_area_preview"))
         self.assertEqual([button["data-level"] for button in panel.select("[data-level]")], ["1", "2"])
         self.assertIn(f"org={self.org.slug}", panel["data-tiles-url"])
@@ -302,7 +301,7 @@ class PageTests(AreaPreviewCase):
     def test_the_caption_says_the_default_style_is_drawn_as_saved(self):
         caption = self.text(self.panel())
 
-        self.assertIn("Drawn with the Area map section's settings, saved or not", caption)
+        self.assertIn("Drawn with the settings beside it, saved or not", caption)
         self.assertIn("this variable's default style are drawn as last saved", caption)
 
     def test_the_page_names_the_statistic_that_has_no_range(self):

@@ -1,12 +1,13 @@
-"""The Styling page's Area map section: the statistic and colours of a Variable's area map.
+"""The Styling page's Area map view: the statistic and colours of a Variable's area map.
 
 The statistic (#991) and, for the mean, minimum and maximum, a style of the area
 map's own (#992), made and edited as the raster's styles are: the same chooser
-and the same editor, rendered a second time with ``vs-area`` before their ids.
-For a sum, a color ramp and its direction only.
+and the same editor, with ``vs-area`` before their ids. For a sum, a color ramp
+and its direction only.
 
-The section has its own forms and addresses: ``?area=start`` opens the chooser,
-``?area=scratch`` the editor with an empty stops table. What any of it is drawn
+The view is the page's ``?view=areas`` and shows nothing of the raster's styles,
+whose view shows nothing of this one. ``area=start`` beside it opens the chooser,
+``area=scratch`` the editor with an empty stops table. What any of it is drawn
 as is ``analysis/zonal_stats/area_map.py``'s; :func:`variable_area_style_colours`
 asks it about settings nobody has saved.
 
@@ -68,12 +69,12 @@ NO_BOUNDARIES = "no-boundaries"
 PREVIEW_NO_ITEM = "no-item"
 PREVIEW_NOT_SERVED = "not-served"
 
-#: The ``?area=`` values: the chooser, and the editor with an empty stops table.
+#: The ``?view=`` value of the Styling page's Area map view; any other is the raster's.
+VIEW = "areas"
+
+#: The ``area=`` values: the chooser, and the editor with an empty stops table.
 CHOOSER = "start"
 SCRATCH = "scratch"
-
-#: Where the section is on the page: its links and saves come back to it.
-ANCHOR = "#vs-area-map"
 
 
 def _why_no_sum(variable) -> str:
@@ -157,21 +158,17 @@ class AreaSumForm(forms.Form):
         self.fields["ramp"].queryset = ramp_queryset
 
 
-class AreaMapSection:
-    """The section for one request: :meth:`handle` takes its posts, :meth:`context` draws it.
+class AreaMapView:
+    """The view for one request: :meth:`handle` takes its posts, :meth:`context` draws it.
 
-    ``addressed`` builds an address of the page, keeping where it was opened
-    from; ``style`` is the Variable style on screen above, which the section's
-    forms and links keep there.
+    ``addressed`` builds an address of the page, keeping where it was opened from.
     """
 
-    def __init__(self, request, variable, *, ramp_queryset, addressed, style, style_param, return_url):
+    def __init__(self, request, variable, *, ramp_queryset, addressed, return_url):
         self.request = request
         self.variable = variable
         self.ramp_queryset = ramp_queryset
         self.addressed = addressed
-        self.style_slug = style.slug if style else ""
-        self.style_param = style_param
         self.return_url = return_url
         self.own = style_application.area_style_of(variable)
         # What the rejected post was of, or None: its form comes back as typed.
@@ -194,16 +191,20 @@ class AreaMapSection:
         "use-default-ramp": "_use_default_ramp",
     }
 
+    @classmethod
+    def asked_for(cls, request) -> bool:
+        """Whether ``request`` is this view's: a post says so by its action."""
+        if request.method == "POST":
+            return request.POST.get("action") in cls.ACTIONS
+        return request.GET.get("view") == VIEW
+
     def handle(self, action):
-        """The redirect a post of this section ends in, or ``None`` when it was
+        """The redirect a post of this view ends in, or ``None`` when it was
         refused and the page comes back with its errors."""
         return getattr(self, self.ACTIONS[action])()
 
     def url(self, area=None) -> str:
-        query = {"style": self.style_param}
-        if area:
-            query["area"] = area
-        return self.addressed(**query) + ANCHOR
+        return self.addressed(view=VIEW, area=area) if area else self.addressed(view=VIEW)
 
     # -------- posts --------
 
@@ -224,7 +225,7 @@ class AreaMapSection:
                 _("The area map keeps its own style. Check that its range still suits the %(statistic)s.")
                 % {"statistic": str(Statistic(statistic).label).lower()},
             )
-        return redirect(self.addressed(style=self.style_param))
+        return redirect(self.url())
 
     def _start_from_template(self):
         template = picked_template(self.request)
@@ -339,7 +340,6 @@ class AreaMapSection:
         shows_sum = variable.shown_area_statistic == Statistic.SUM
         return {
             "unavailable": None,
-            "style_slug": self.style_slug,
             "form": self.statistic_form
             or AreaStatisticForm(variable=variable, initial={"area_statistic": variable.shown_area_statistic}),
             "why_no_sum": "" if variable.offers_area_sum else _why_no_sum(variable),
@@ -378,8 +378,7 @@ class AreaMapSection:
             {
                 "area": True,
                 "variable": self.variable,
-                "form_url": self.addressed(),
-                "style_slug": self.style_slug,
+                "form_url": self.url(),
                 "ramp_catalog_url": reverse("colorramp:index"),
                 "fit_url": reverse("variable_area_fit", args=[self.variable.collection_id, self.variable.pk]),
                 **context,
@@ -499,7 +498,7 @@ class AreaMapSection:
         frame = feed_settings.variable_frame_for(self.request, self.variable, self.return_url)
         if frame is not None:
             return feed_settings.collection_url(frame.feed, self.variable.collection, "area-statistics")
-        return collection_settings.tab_url(self.variable.collection, "area-statistics", next_url=self.addressed())
+        return collection_settings.tab_url(self.variable.collection, "area-statistics", next_url=self.url())
 
 
 def _variable(request, collection_pk, variable_pk) -> Variable:
