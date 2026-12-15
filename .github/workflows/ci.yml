@@ -332,13 +332,12 @@ jobs:
             context: ./titiler-app
             target: ""
             build-args: ""
-          # The same args docker-compose.yml builds it with.
+          # The same arg docker-compose.yml builds it with.
           - name: georiva-stac-browser
             context: ./deploy/stac-browser
             target: ""
             build-args: |
               pathPrefix=/stac-browser/
-              STAC_BROWSER_VERSION=v5.0.0
 
     steps:
       - uses: actions/checkout@v7

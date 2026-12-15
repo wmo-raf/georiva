@@ -45,4 +45,8 @@ export default {
   // organisation's — and there is no reason for a tenant's browser to wander
   // there. Assets are unaffected: they are rendered and downloaded, not browsed.
   allowExternalAccess: false,
+
+  // Read-only here: data arrives through feeds and is managed in the admin.
+  // Upstream's "auto" would offer editing as soon as a catalog advertised it.
+  transactions: "off",
 };
