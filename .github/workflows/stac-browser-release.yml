@@ -1,0 +1,26 @@
+name: STAC Browser release check
+
+# Opens an issue when upstream has a newer release than deploy/stac-browser/Dockerfile (#1002).
+on:
+  schedule:
+    - cron: "17 6 * * 1" # Mondays, 06:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+# Two runs at once could each open the same issue.
+concurrency: stac-browser-release
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Compare our version with the latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/check-stac-browser-release.sh
