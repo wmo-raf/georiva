@@ -77,7 +77,15 @@ from .session import (
     session,
     window,
 )
-from .store import Fetched, StepNotHeld, StoreAddressRefused, StoreDataNotPinned, StoreSlice, StoreUnreadable
+from .store import (
+    Fetched,
+    StepNotHeld,
+    StoreAddressRefused,
+    StoreDataNotPinned,
+    StoreSlice,
+    StoreUnreadable,
+    store_slice,
+)
 from .timeseries_store import TimeseriesStoreStep, TimeseriesStoreUnreadable
 from .units import SOURCE_UNIT, Conversion, conversion_for
 
@@ -106,5 +114,6 @@ __all__ = [
     "point",
     "readable",
     "session",
+    "store_slice",
     "window",
 ]

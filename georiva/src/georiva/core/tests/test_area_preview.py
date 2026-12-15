@@ -167,7 +167,7 @@ class StoreAssetTests(AreaPreviewCase):
     def test_the_page_explains_the_wait(self):
         page = self.client.get(self.url("variable_styling"), {"view": "areas"})
 
-        self.assertContains(page, "read from its source")
+        self.assertContains(page, "read from their source")
 
 
 class RefusalTests(AreaPreviewCase):

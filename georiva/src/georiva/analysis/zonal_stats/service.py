@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import threading
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -28,6 +29,12 @@ logger = logging.getLogger(__name__)
 #: How long reading one field from an Upstream store may take in all, in seconds:
 #: about twice the slowest first read measured (28 s, GFS, #984).
 STORE_READ_SECONDS = 60
+
+
+#: The last read of each store, by its address, given up on in this process. It
+#: runs on until the store's library ends it, holding no slot: while it does, no
+#: other read of that store is started here, so retries cannot pile up behind it.
+_given_up: dict[str, Future] = {}
 
 
 class UpstreamNotAnswering(Exception):
@@ -103,13 +110,15 @@ def _store_field(asset: Asset):
     Raises ``values.StoreUnreadable`` where the store answers but the field
     cannot be read from it, and :class:`UpstreamNotAnswering` for any other failure.
     """
-    from concurrent.futures import ThreadPoolExecutor
-
     from georiva.core import values
-    from georiva.core.values.store import store_slice
 
     # Asked here: the thread below would need a database connection of its own.
-    wanted, written = store_slice(asset), asset.modified
+    wanted, written = values.store_slice(asset), asset.modified
+    stuck = _given_up.get(wanted.store)
+    if stuck is not None:
+        if not stuck.done():
+            raise UpstreamNotAnswering("an earlier read of this store is still waiting")
+        _given_up.pop(wanted.store, None)
 
     def read():
         with values.session(stores_opened_since=written) as session:
@@ -118,13 +127,15 @@ def _store_field(asset: Asset):
     # The store's library bounds each request, not all of them together. A read
     # that overruns is abandoned, and ends when the library's own limits end it.
     pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="area-statistics-store")
+    reading = pool.submit(read)
     try:
-        return pool.submit(read).result(timeout=STORE_READ_SECONDS)
+        return reading.result(timeout=STORE_READ_SECONDS)
     except values.StoreUnreadable:
         raise
-    except TimeoutError as late:
-        raise UpstreamNotAnswering(f"no field within {STORE_READ_SECONDS} s") from late
     except Exception as exc:
+        if not reading.done():
+            _given_up[wanted.store] = reading
+            raise UpstreamNotAnswering(f"no field within {STORE_READ_SECONDS} s") from exc
         raise UpstreamNotAnswering(str(exc)) from exc
     finally:
         pool.shutdown(wait=False)

@@ -276,7 +276,7 @@ class ItemDetailBoundaryAvailabilityTests(TestCase):
         self.assertNotIn('data-mode="boundaries"', self._response().content.decode())
 
     def test_a_variable_drawn_from_a_store_has_an_area_map_and_the_wait_is_explained(self):
-        explained = "read from its source"
+        explained = "read from their source"
         self.assertNotIn(explained, self._response().content.decode())
 
         assets = Asset.objects.filter(variable=self.other_variable)

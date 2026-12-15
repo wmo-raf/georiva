@@ -119,7 +119,9 @@ the same arrangement for timeseries. (C) remains as the `compute_boundary_stats`
     level 0.04 s. So:
     - **The web request waits**, for at most 60 s, and the map says why it may be long. Then the raster stays and the
       viewer is told that the source did not answer, and can retry. A time the source no longer has, and data the
-      feed's pinned locations do not cover, are each said for what they are.
+      feed's pinned locations do not cover, are each said for what they are. A read given up on cannot be stopped, only
+      left to end: until it does, that process starts no other read of that store. A viewer who waited for another's
+      read that failed is told so, rather than made to wait for one of their own.
     - **Each web process keeps the stores it opened** for a while (ADR 0046 §12), so a map after the first takes
       1 to 7 s. Each process pays for its own first read.
     - **One read computes every level the Collection lists.** Switching level then waits for nothing.

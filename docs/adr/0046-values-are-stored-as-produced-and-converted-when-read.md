@@ -111,8 +111,8 @@ for — the Variable's served unit unless the reader names another.**
     open 1 to 5 s, too much to pay again for every area map somebody waits on. A session given `stores_opened_since`
     reads a store its process already has open, if it was opened then or later, and leaves the one it opens for the
     next. The time to name is the asset's `modified`: a harvest writes an asset once the store holds its step, so an
-    older snapshot is never read for it. A process keeps at most 4 stores, for 10 minutes each, and none whose
-    read failed. Measured, one holds 45 to 115 MB, in every web process that reads it, and letting it go does not
+    older snapshot is never read for it. A process keeps at most 4 stores, reads none opened over 10 minutes
+    ago, and keeps none whose read failed; an old one is let go when the next is asked for. Measured, one holds 45 to 115 MB, in every web process that reads it, and letting it go does not
     return all of that to the system. Fields are still kept for one session only, and a session that does not ask,
     as every batch, opens its own stores.
 

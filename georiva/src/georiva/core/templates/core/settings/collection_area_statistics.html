@@ -22,7 +22,7 @@
     {% if form.instance.store_mapping is not None %}
         <div class="help-block help-info">
             {% icon name="help" classname="default" %}
-            <p>{% trans "This collection is a virtual forecast: its values stay in an upstream store, so its area statistics are never computed as data arrives. With either choice but Off, they are computed when someone views them, and the first viewer can wait up to a minute." %}</p>
+            <p>{% trans "This collection's values stay in an upstream store, so its area statistics are never computed as data arrives. With either choice but Off, they are computed when someone views them, and the first viewer can wait up to a minute." %}</p>
         </div>
     {% endif %}
 

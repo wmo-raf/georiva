@@ -88,8 +88,8 @@ every step where both are held, and its values are computed from the two when it
   held, so a map of u, v and speed at one step decodes each part once.
 - The two arithmetic implementations — core's `geoprocessing.wind` and Titiler's `app/store.py` — must agree; each
   side's tests pin the same 3-4-5 values.
-- Boundary statistics, virtual-Zarr manifests and the timeseries API still do not follow a Store asset (ADR 0044),
-  vector or not; the last is wmo-raf/georiva#780.
+- Virtual-Zarr manifests and the timeseries API still do not follow a Store asset (ADR 0044), vector or not; the last
+  is wmo-raf/georiva#780. Area statistics do since #984, when someone views them (ADR 0065 §12).
 
 ## Out of scope
 

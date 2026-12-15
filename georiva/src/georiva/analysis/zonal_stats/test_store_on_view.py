@@ -27,7 +27,7 @@ def filled(value):
 @override_settings(ALLOWED_HOSTS=["*"])
 class StoreAreaStatisticsTests(TestCase):
     def setUp(self):
-        for forget in (service._shapes_held.clear, store_module.KEPT.clear, forget_locks):
+        for forget in (service._shapes_held.clear, service._given_up.clear, store_module.KEPT.clear, forget_locks):
             forget()
             self.addCleanup(forget)
         dial_org(self.client, "kenya")
@@ -134,6 +134,42 @@ class StoreAreaStatisticsTests(TestCase):
             response = self.ask()
 
         self.assert_told(response, 503, "did not answer")
+
+    def test_no_other_read_of_a_store_starts_while_one_given_up_on_still_runs(self):
+        go_on, started = threading.Event(), []
+
+        def stuck(wanted):
+            started.append(wanted)
+            go_on.wait(10)
+
+        self.addCleanup(go_on.set)
+        with (
+            mock.patch.object(service, "STORE_READ_SECONDS", 0.1),
+            mock.patch.object(store_module._OpenStore, "field", side_effect=stuck),
+            self.assertLogs(on_view.logger, "WARNING"),
+        ):
+            self.ask()
+            self.assert_told(self.ask(self.asset(step=1)), 503, "did not answer")
+            self.assertEqual(len(started), 1)
+
+            go_on.set()
+            service._given_up[self.store.href].exception(10)
+
+        self.assertEqual(self.ask().status_code, 200)
+
+    def test_whoever_waited_for_a_read_that_failed_does_not_wait_for_another(self):
+        asset = self.asset()
+        waited = mock.patch.object(on_view, "monotonic", side_effect=[0.0, 30.0])
+        with waited, self.failing(AssertionError("read")) as read, self.assertLogs(on_view.logger, "WARNING"):
+            self.assert_told(self.ask(asset), 503, "did not answer")
+
+        read.assert_not_called()
+
+    def test_an_array_the_upstream_no_longer_has_is_the_feeds_to_put_right(self):
+        Asset.objects.filter(pk=self.asset().pk).update(store_array="renamed_upstream")
+
+        with self.assertLogs(on_view.logger, "WARNING"):
+            self.assert_told(self.ask(), 502, "administrator")
 
     def test_a_step_the_upstream_no_longer_holds_says_so(self):
         with self.failing(store_module.StepNotHeld("no step")), self.assertLogs(on_view.logger, "WARNING"):

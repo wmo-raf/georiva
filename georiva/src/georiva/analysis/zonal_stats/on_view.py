@@ -13,6 +13,7 @@ nobody viewing a file.
 
 import logging
 from contextlib import contextmanager
+from time import monotonic
 
 from django.conf import settings
 from django.core.cache import cache
@@ -74,19 +75,19 @@ def have_stats(asset, levels: list[int]) -> bool:
             headers={"Retry-After": str(RETRY_AFTER_SECONDS)},
         ) from None
     except UpstreamNotAnswering as why:
-        logger.warning("Area statistics: no answer from upstream for asset %d: %s", asset.pk, why)
+        logger.warning("Area statistics: no answer from upstream for asset %d", asset.pk, exc_info=why)
         raise Unavailable(
-            _("The source of this forecast did not answer. Try again in a moment."),
+            _("The source of these values did not answer. Try again in a moment."),
             status=503,
             headers={"Retry-After": str(RETRY_AFTER_SECONDS)},
         ) from None
     except values.StepNotHeld as why:
         logger.warning("Area statistics: upstream no longer holds asset %d: %s", asset.pk, why)
-        raise Unavailable(_("The source of this forecast no longer has this time."), status=502) from None
+        raise Unavailable(_("The source of these values no longer has this time."), status=502) from None
     except values.StoreUnreadable as why:
         logger.warning("Area statistics: asset %d cannot be read from upstream: %s", asset.pk, why)
         raise Unavailable(
-            _("This forecast cannot be read from its source. An administrator needs to re-check its feed."), status=502
+            _("These values cannot be read from their source. An administrator needs to re-check its feed."), status=502
         ) from None
     except Exception:
         logger.exception("Area statistics failed for asset %d at levels %s", asset.pk, levels)
@@ -121,12 +122,16 @@ def ensure_level_stats(asset, level: int) -> bool:
         lock, wait = f"area-statistics:{asset.pk}", STORE_WAIT_SECONDS
     else:
         lock, wait = f"area-statistics:{asset.pk}:{level}", WAIT_SECONDS
+    asked_at = monotonic()
     with _held(lock, wait=wait) as mine:
         if not mine:
             raise Busy
         # Another viewer's computation may be what was waited for.
         if has_current_stats(asset, [level]):
             return False
+        if monotonic() - asked_at > 1 and from_store:
+            # It failed: a read of this viewer's own could take as long again.
+            raise UpstreamNotAnswering("the read another viewer was waiting for did not succeed")
         with _a_slot(upstream=from_store) as free:
             if not free:
                 raise Busy

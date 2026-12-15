@@ -17,7 +17,7 @@ from rasterio.transform import from_bounds
 
 from georiva.analysis.zonal_stats import on_view, service
 from georiva.analysis.zonal_stats.models import BoundaryZonalStats
-from georiva.core.models import Asset, Collection, Item, Variable
+from georiva.core.models import Asset, Collection, Item, Unit, Variable
 from georiva.core.testing import sign_in_member
 from georiva.organisations.models import Organisation
 from georiva.organisations.testing import dial_org, make_org_tree, make_organisation
@@ -250,6 +250,10 @@ class TwoViewersAtOnceTests(TransactionTestCase):
         forget_locks()
         self.addCleanup(forget_locks)
         central = Organisation.objects.get(site__is_default_site=True)
+        # Committed for good, so every later run of this kept database would find it.
+        unit, made = Unit.objects.get_or_create(name="Celsius", defaults={"symbol": "C"})
+        if made:
+            self.addCleanup(Unit.objects.filter(pk=unit.pk).delete)
         tree = make_org_tree(central, slug="race-983")
         self.addCleanup(tree["catalog"].delete)
         self.addCleanup(lambda: Item.objects.filter(pk=tree["item"].pk).delete())

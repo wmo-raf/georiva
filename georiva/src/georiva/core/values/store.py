@@ -78,7 +78,8 @@ HELD_FIELDS = 8
 #: forecast stores, and the memory does not all go back to the system with it.
 KEPT_STORES = 4
 
-#: How long a store is kept after it was opened, however much it is read.
+#: How long after it was opened a kept store may be read, however much it is. An
+#: older one is let go when a session next asks for any kept store.
 KEPT_FOR = timedelta(minutes=10)
 
 #: An address in what the store's library says of a read it would not make.
@@ -373,7 +374,7 @@ class OpenStores:
 
 class KeptStores:
     """The stores this process keeps open between sessions: at most
-    :data:`KEPT_STORES`, none longer than :data:`KEPT_FOR`."""
+    :data:`KEPT_STORES`, none read once older than :data:`KEPT_FOR`."""
 
     def __init__(self):
         self._lock = threading.Lock()
@@ -482,7 +483,10 @@ class _OpenStore:
 
         with self._lock:
             if path not in self._arrays:
-                self._arrays[path] = zarr.open_array(self.store, path=path, mode="r")
+                try:
+                    self._arrays[path] = zarr.open_array(self.store, path=path, mode="r")
+                except (FileNotFoundError, KeyError, zarr.errors.ArrayNotFoundError) as exc:
+                    raise StoreUnreadable(f"The upstream store has no array “{path}”.") from exc
             return self._arrays[path]
 
     def _coordinate(self, path: str, name: str) -> np.ndarray:
