@@ -909,6 +909,9 @@ def variable_styling(request, collection_pk, variable_pk):
         picked_template_id = _int_or_none(request.POST.get("template")) or picked_template_id
 
     context = {
+        # What every element id of this editor starts with: `_style_form.html`.
+        "ids": "vs",
+        "style_slug": "" if creating else selected.slug,
         "breadcrumbs_items": [
             {"url": reverse("wagtailadmin_home"), "label": _("Home")},
             {"url": reverse("catalog:index"), "label": _("Catalogs")},

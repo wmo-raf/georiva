@@ -27,8 +27,8 @@
         where they were.
     {% endcomment %}
     <div class="vs-field vs-ramp-field">
-        <label id="vs-ramp-label">{% trans "Color ramp" %}</label>
-        <input type="hidden" name="ramp" id="vs-ramp-input"
+        <label id="{{ ids }}-ramp-label">{% trans "Color ramp" %}</label>
+        <input type="hidden" name="ramp" id="{{ ids }}-ramp-input"
                value="{{ selected_ramp.pk|default_if_none:'' }}">
         <div class="w-dropdown vs-ramp-dropdown"
              data-controller="w-dropdown"
@@ -36,10 +36,10 @@
             <button type="button"
                     class="w-dropdown__toggle vs-ramp-toggle"
                     data-w-dropdown-target="toggle"
-                    aria-labelledby="vs-ramp-label vs-ramp-toggle-name">
-                <span class="vs-ramp-toggle-bar" id="vs-ramp-toggle-bar"
+                    aria-labelledby="{{ ids }}-ramp-label {{ ids }}-ramp-toggle-name">
+                <span class="vs-ramp-toggle-bar" id="{{ ids }}-ramp-toggle-bar"
                       {% if selected_ramp %}style="background: {{ selected_ramp.gradient }};"{% endif %}></span>
-                <span class="vs-ramp-toggle-name" id="vs-ramp-toggle-name">
+                <span class="vs-ramp-toggle-name" id="{{ ids }}-ramp-toggle-name">
                     {% if selected_ramp %}{{ selected_ramp.name }}{% else %}{% trans "Choose a ramp" %}{% endif %}
                 </span>
                 {% icon name="arrow-down" classname="w-dropdown__toggle-icon" %}
@@ -50,6 +50,7 @@
                     <p class="vs-ramp-group">{{ group.label }}</p>
                     {% for ramp in group.ramps %}
                         <button type="button" class="vs-ramp-option"
+                                data-ramp-picker="{{ ids }}"
                                 data-ramp-pk="{{ ramp.pk }}"
                                 data-ramp-name="{{ ramp.name }}"
                                 data-ramp-gradient="{{ ramp.gradient }}"
@@ -84,7 +85,7 @@
         <label for="{{ style_form.mode.id_for_label }}">{% trans "Rendering" %}</label>
         {{ style_form.mode }}
     </div>
-    <div class="vs-field" id="vs-steps-field">
+    <div class="vs-field vs-steps-field" id="{{ ids }}-steps-field">
         <label for="{{ style_form.steps.id_for_label }}">{% trans "Classes" %}</label>
         {{ style_form.steps }}
     </div>
@@ -97,11 +98,11 @@
 </div>
 {% if laid_over_old_range %}
     {# The range changed since this style was saved (#806): the stops shown are the ones a save stores. #}
-    <p class="help-text vs-laid-over-old-range" id="vs-laid-over-old-range">
+    <p class="help-text vs-laid-over-old-range" id="{{ ids }}-laid-over-old-range">
         {% trans "Laid out over the old range — save to lay it over the current one." %}
     </p>
 {% endif %}
-<ul class="vs-errors" id="vs-apply-error" hidden
+<ul class="vs-errors" id="{{ ids }}-apply-error" hidden
     data-unreachable="{% trans 'Could not reach the server.' %}"></ul>
 {% if selected %}
     {% include "core/_style_editor_customise.html" %}

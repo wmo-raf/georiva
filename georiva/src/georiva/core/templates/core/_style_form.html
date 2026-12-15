@@ -1,0 +1,99 @@
+{% load i18n %}
+{% comment %}
+    One style's editor: its form, and the "Customise stops" form beside it.
+
+    ``ids`` prefixes every element id here and in the partials below, so a page
+    can hold two editors; ``style_editor.js`` finds its elements by it. Each
+    include holds only its own origin's controls (#806). What every origin
+    shares — "Outside the stops", the preview and the save bar — follows it here.
+
+    A start over from scratch asks before its save replaces the style (#807),
+    as the chooser's template and ramp starts do.
+{% endcomment %}
+<form method="post" action="{{ form_url }}" id="{{ ids }}-style-form"
+      data-ids="{{ ids }}" data-origin="{{ origin }}"
+      data-stops-url="{{ stops_url }}" data-default-steps="{{ default_stepped_classes }}"{% if starting_over and scratch %}
+      data-confirm="{% trans 'Replace this style with these stops? Its ramp or template is dropped; its name, tab and default status stay.' %}"{% endif %}
+      data-unsaved-note="{{ ids }}-unsaved"
+      data-unsaved-message="{% trans 'This style has unsaved changes.' %}">
+    {% csrf_token %}
+    <input type="hidden" name="style_slug"
+                           value="{{ style_slug }}">
+
+    {% include "core/_styling_form_errors.html" with form=style_form %}
+
+    {% if origin == Origin.RAMP %}
+        {% include "core/_style_editor_ramp.html" %}
+    {% elif origin == Origin.TEMPLATE %}
+        {% include "core/_style_editor_template.html" %}
+    {% else %}
+        {% include "core/_style_editor_custom.html" %}
+    {% endif %}
+
+    {% comment %}
+        A ramp or template style has no stops table: its rows
+        ride here unseen, for the preview and the map to read.
+        A save never takes them (#806) — a ramp style's stops
+        are regenerated from its ramp, a template style's are
+        left as they are.
+    {% endcomment %}
+    {% if origin != Origin.CUSTOM %}
+        <table class="vs-stops-carrier" hidden>
+            <tbody id="{{ ids }}-stops-body">
+            {% for stop in stop_rows %}
+                {% include "core/_styling_stop_row.html" with value=stop.value color=stop.color %}
+            {% endfor %}
+            </tbody>
+        </table>
+    {% endif %}
+    <template id="{{ ids }}-stop-row-template">
+        {% include "core/_styling_stop_row.html" with value="" color="" %}
+    </template>
+
+    {# "Outside the stops" (#788): what values beyond the stops are drawn as, on every path. #}
+    <div class="vs-field-row vs-out-of-range">
+        <div class="vs-field">
+            <label for="{{ style_form.under.id_for_label }}">{% trans "Below the first stop" %}</label>
+            {{ style_form.under }}
+        </div>
+        <div class="vs-field">
+            <label for="{{ style_form.over.id_for_label }}">{% trans "Above the last stop" %}</label>
+            {{ style_form.over }}
+        </div>
+    </div>
+
+    <h3 class="w-label-2">{% trans "Preview" %}</h3>
+    <div class="vs-preview" id="{{ ids }}-preview" data-legend-url="{{ colours_url }}"></div>
+
+    {% comment %}
+        The one "Save style" (#802), pinned to the foot of the
+        viewport while the form runs past it, so saving is in
+        reach however tall the stops table grows. Keep it last
+        in the form.
+    {% endcomment %}
+    <div class="vs-save-bar" id="{{ ids }}-save-bar">
+        {# Shown from the start when the stops are not the saved ones (#806). #}
+        <p class="vs-unsaved" id="{{ ids }}-unsaved"{% if not laid_over_old_range %} hidden{% endif %}>
+            {% trans "Unsaved — the map shows these stops, the served style still has the old ones." %}
+        </p>
+        <button type="submit" name="action" value="save-style" class="button">
+            {% trans "Save style" %}
+        </button>
+    </div>
+</form>
+
+{% comment %}
+    "Customise stops" (#806), submitted by the button in the
+    ramp or template editor. It keeps the saved stops, so the
+    style's unsaved edits are thrown away: the guard leaves the
+    question to this form's own confirm.
+{% endcomment %}
+{% if selected and origin != Origin.CUSTOM %}
+    <form method="post" action="{{ form_url }}" id="{{ ids }}-customise-form"
+          data-confirm="{% trans 'Edit these stops by hand? The style keeps its saved stops and becomes custom: its ramp or template will never change them again. Unsaved changes are lost.' %}"
+          data-unsaved-discards="{{ ids }}-style-form">
+        {% csrf_token %}
+        <input type="hidden" name="action" value="customise-stops">
+        <input type="hidden" name="style_slug" value="{{ style_slug }}">
+    </form>
+{% endif %}

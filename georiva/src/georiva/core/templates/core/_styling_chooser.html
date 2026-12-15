@@ -13,7 +13,7 @@
     makes a new one. The default style may take a template's range and curve,
     as a first style does.
 {% endcomment %}
-<section class="vs-panel vs-chooser vs-template-picker" id="vs-chooser">
+<section class="vs-panel vs-chooser vs-template-picker" id="{{ ids }}-chooser">
     {% if starting_over %}
         <h2 class="w-label-1">{% blocktrans with name=selected.name %}Start “{{ name }}” over{% endblocktrans %}</h2>
         <p class="help-text">
@@ -37,7 +37,7 @@
             The chosen template's range, curve and warnings show beside it, before
             anything is applied.
         {% endcomment %}
-        <details class="vs-chooser-option" name="vs-start" open>
+        <details class="vs-chooser-option" name="{{ ids }}-start" open>
             <summary>
                 <span class="vs-chooser-title">{% trans "From a template" %}</span>
                 <span class="w-status w-status--primary">{% trans "Recommended" %}</span>
@@ -92,7 +92,7 @@
             the new style; the editor then opens on it. The range is shown, not
             edited, here: "change" opens the shared range section below.
         {% endcomment %}
-        <details class="vs-chooser-option" name="vs-start">
+        <details class="vs-chooser-option" name="{{ ids }}-start">
             <summary>
                 <span class="vs-chooser-title">{% trans "From a color ramp" %}</span>
                 <span class="vs-chooser-blurb">{% trans "Colors spread over the variable's range, smooth or in classes." %}</span>
@@ -135,8 +135,8 @@
                         {% endfor %}
                     </fieldset>
                     <div class="vs-field">
-                        <label for="vs-chooser-steps">{% trans "Classes, when stepped" %}</label>
-                        <input type="number" name="steps" id="vs-chooser-steps" min="2" value="{{ default_stepped_classes }}">
+                        <label for="{{ ids }}-chooser-steps">{% trans "Classes, when stepped" %}</label>
+                        <input type="number" name="steps" id="{{ ids }}-chooser-steps" min="2" value="{{ default_stepped_classes }}">
                     </div>
                 </div>
                 <p class="help-text">
@@ -149,7 +149,7 @@
             </form>
         </details>
 
-        <details class="vs-chooser-option" name="vs-start">
+        <details class="vs-chooser-option" name="{{ ids }}-start">
             <summary>
                 <span class="vs-chooser-title">{% trans "From scratch" %}</span>
                 <span class="w-status">{% trans "Advanced" %}</span>

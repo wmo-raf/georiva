@@ -31,7 +31,7 @@
 <p class="help-text">
     {% trans "Absolute data values mapped to colors, in ascending order. Edit values or colors to fine-tune — for example to pin a threshold like 0 °C to an exact color." %}
 </p>
-<table class="vs-stops-table" id="vs-stops-table">
+<table class="vs-stops-table" id="{{ ids }}-stops-table">
     <thead>
     <tr>
         <th>{% trans "Value" %}{% if variable.units %} ({{ variable.units }}){% endif %}</th>
@@ -40,18 +40,18 @@
         <th></th>
     </tr>
     </thead>
-    <tbody id="vs-stops-body">
+    <tbody id="{{ ids }}-stops-body">
     {% for stop in stop_rows %}
         {% include "core/_styling_stop_row.html" with value=stop.value color=stop.color %}
     {% endfor %}
     </tbody>
 </table>
 {# Stepped styles edit as classes; the rows above/below stay what Save reads (#566). #}
-<p class="help-text" id="vs-raw-note" hidden
+<p class="help-text" id="{{ ids }}-raw-note" hidden
    data-stepped="{% if selected.mode == 'stepped' %}true{% else %}false{% endif %}">
     {% trans "These stops are not clean class pairs (each class two stops of one color, each starting where the last ended), so they are shown as raw stops. Nothing is changed until you edit them." %}
 </p>
-<div id="vs-classes" hidden>
+<div id="{{ ids }}-classes" hidden>
     <table class="vs-stops-table vs-classes-table">
         <thead>
         <tr>
@@ -62,10 +62,10 @@
             <th></th>
         </tr>
         </thead>
-        <tbody id="vs-classes-body"></tbody>
+        <tbody id="{{ ids }}-classes-body"></tbody>
     </table>
 </div>
-<template id="vs-class-row-template">
+<template id="{{ ids }}-class-row-template">
     <tr class="vs-class-row">
         <td><input type="text" class="vs-class-from" readonly tabindex="-1"></td>
         <td><input type="text" class="vs-class-to"></td>
@@ -79,14 +79,14 @@
     </tr>
 </template>
 <div class="vs-stop-tools">
-    <button type="button" class="button button-small button-secondary" id="vs-add-stop">{% trans "Add stop" %}</button>
+    <button type="button" class="button button-small button-secondary vs-add-stop" id="{{ ids }}-add-stop">{% trans "Add stop" %}</button>
     {% comment %}
         Reverse on a custom style reverses the colours in place, against the
         same values: there is no ramp to run the other way.
     {% endcomment %}
-    <button type="button" class="button button-small button-secondary" id="vs-reverse">{% trans "Reverse" %}</button>
-    <button type="button" class="button button-small button-secondary" id="vs-json-toggle"
-            aria-expanded="false" aria-controls="vs-json-panel">
+    <button type="button" class="button button-small button-secondary" id="{{ ids }}-reverse">{% trans "Reverse" %}</button>
+    <button type="button" class="button button-small button-secondary" id="{{ ids }}-json-toggle"
+            aria-expanded="false" aria-controls="{{ ids }}-json-panel">
         {% trans "Edit as JSON" %}
     </button>
 </div>
@@ -95,24 +95,24 @@
     the textarea has no name and is never posted. Applying
     it rewrites the table, and Save reads the table.
 {% endcomment %}
-<div class="vs-json-panel" id="vs-json-panel" hidden>
-    <label for="vs-json-text">{% trans "Stops as JSON" %}</label>
+<div class="vs-json-panel" id="{{ ids }}-json-panel" hidden>
+    <label for="{{ ids }}-json-text">{% trans "Stops as JSON" %}</label>
     <div class="vs-json-editor">
-        <div class="vs-json-gutter" id="vs-json-gutter" aria-hidden="true"></div>
-        <div class="vs-json-flag" id="vs-json-flag" aria-hidden="true" hidden></div>
-        <textarea id="vs-json-text" rows="12" spellcheck="false" wrap="off"
-                  aria-describedby="vs-json-help vs-json-error"></textarea>
+        <div class="vs-json-gutter" id="{{ ids }}-json-gutter" aria-hidden="true"></div>
+        <div class="vs-json-flag" id="{{ ids }}-json-flag" aria-hidden="true" hidden></div>
+        <textarea id="{{ ids }}-json-text" rows="12" spellcheck="false" wrap="off"
+                  aria-describedby="{{ ids }}-json-help {{ ids }}-json-error"></textarea>
     </div>
-    <p class="help-text" id="vs-json-help">
+    <p class="help-text" id="{{ ids }}-json-help">
         {% trans 'An array of {"value": number, "color": "#RRGGBB" or "#RRGGBBAA"}, values not decreasing.' %}
     </p>
     {% comment %}
         Wagtail's own critical help block (tinted, icon at the
         start), as it draws field errors elsewhere in the admin.
     {% endcomment %}
-    <div class="help-block help-critical vs-json-error" id="vs-json-error-box" hidden>
+    <div class="help-block help-critical vs-json-error" id="{{ ids }}-json-error-box" hidden>
         {% icon name="warning" classname="default" %}
-        <p id="vs-json-error" role="alert"
+        <p id="{{ ids }}-json-error" role="alert"
         data-not-array="{% trans 'Expected a non-empty array of stops.' %}"
         data-line="{% trans ' (line {line})' %}"
         data-not-object="{% trans 'Stop {n}{at}: expected an object with value and color.' %}"
@@ -121,13 +121,13 @@
         data-decreasing="{% trans 'Stop {n}{at}: value is lower than the previous stop.' %}"></p>
     </div>
     <div class="vs-stop-tools">
-        <button type="button" class="button button-small button-secondary" id="vs-json-apply">
+        <button type="button" class="button button-small button-secondary" id="{{ ids }}-json-apply">
             {% trans "Apply JSON" %}
         </button>
-        <button type="button" class="button button-small button-secondary" id="vs-json-copy">
+        <button type="button" class="button button-small button-secondary" id="{{ ids }}-json-copy">
             {% trans "Copy" %}
         </button>
-        <span class="vs-json-status" id="vs-json-status" role="status" aria-live="polite"
+        <span class="vs-json-status" id="{{ ids }}-json-status" role="status" aria-live="polite"
               data-copied="{% trans 'Copied' %}"
               data-copy-failed="{% trans 'Could not copy' %}"></span>
     </div>
