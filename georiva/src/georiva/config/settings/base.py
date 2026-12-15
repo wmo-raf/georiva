@@ -567,6 +567,11 @@ GEORIVA_TIMESERIES_STORE_SNAPSHOT_RETENTION_DAYS = env.int(
     "GEORIVA_TIMESERIES_STORE_SNAPSHOT_RETENTION_DAYS", default=7
 )
 
+# The sweep for missing zonal statistics dispatches nothing while more than this
+# many tasks wait on georiva-bookkeeping (ADR 0065 §11, #981): a run it thinks
+# lost is most likely still in that queue.
+GEORIVA_ZONAL_STATS_SWEEP_MAX_BACKLOG = env.int("GEORIVA_ZONAL_STATS_SWEEP_MAX_BACKLOG", default=100)
+
 CELERY_BROKER_URL = REDIS_URL
 CELERY_BROKER_CONNECTION_RETRY_ON_STARTUP = True
 CELERY_BEAT_SCHEDULER = "django_celery_beat.schedulers:DatabaseScheduler"

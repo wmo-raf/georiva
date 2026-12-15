@@ -21,6 +21,9 @@ python manage.py compute_boundary_stats \\
     --time-end 2024-12-31 \\
     --sync
 
+# Recompute rows that are already up to date
+python manage.py compute_boundary_stats --collection kenya/chirps/chirps-monthly --overwrite
+
 # All collections with boundary_stats_level configured
 python manage.py compute_boundary_stats --all --sync
 """
@@ -65,17 +68,14 @@ class Command(BaseCommand):
         parser.add_argument(
             "--overwrite",
             action="store_true",
-            help="Recompute stats even if rows already exist.",
+            help="Recompute stats that are already up to date. Default: skip them.",
         )
 
     def handle(self, *args, **options):
         from georiva.analysis.zonal_stats.service import (
-            compute_stats_from_band,
-            get_boundaries_for_collection,
-            persist_stats,
-            read_band,
+            compute_asset_stats,
         )
-        from georiva.analysis.zonal_stats.tasks import compute_boundary_zonal_stats
+        from georiva.analysis.zonal_stats.tasks import compute_boundary_zonal_stats, loaded_levels
         from georiva.core.models import Asset
 
         collections = self._resolve_collections(options)
@@ -86,22 +86,21 @@ class Command(BaseCommand):
         total_written = 0
 
         for collection in collections:
-            boundaries_by_level = get_boundaries_for_collection(collection)
-            if not boundaries_by_level:
-                self.stdout.write(self.style.WARNING(f"  {collection} — no boundary_stats_levels set, skipping"))
+            levels = loaded_levels(collection)
+            if not levels:
+                self.stdout.write(
+                    self.style.WARNING(f"  {collection} — no level set that has boundaries loaded, skipping")
+                )
                 continue
 
-            total_boundaries = sum(len(b) for b in boundaries_by_level.values())
-            self.stdout.write(
-                f"\n{collection} — {total_boundaries} boundary/ies at level(s) {collection.boundary_stats_levels}"
-            )
+            self.stdout.write(f"\n{collection} — boundaries at level(s) {levels}")
 
             assets_qs = (
                 Asset.objects.filter(
                     item__collection=collection,
                     format=Asset.Format.COG,
                 )
-                .select_related("item", "variable")
+                .select_related("item__collection", "variable")
                 .order_by("item__time")
             )
 
@@ -121,23 +120,16 @@ class Command(BaseCommand):
                     if options["sync"]:
                         t0 = time.perf_counter()
                         try:
+                            # A savepoint, so one asset's failure leaves the rest of the batch.
                             with transaction.atomic():
-                                band = read_band(asset.location)
-                                total_written_asset = 0
-                                for boundaries in boundaries_by_level.values():
-                                    stats_rows = compute_stats_from_band(band, boundaries)
-                                    written = persist_stats(
-                                        item=asset.item,
-                                        variable=asset.variable,
-                                        stats_rows=stats_rows,
-                                    )
-                                    total_written += written
-                                    total_written_asset += written
+                                counts = compute_asset_stats(asset, overwrite=options["overwrite"])
+                            written = sum(counts.values()) if counts else 0
+                            total_written += written
                             elapsed = time.perf_counter() - t0
                             self.stdout.write(
                                 f"  [{i}/{total}] {asset.variable.slug} "
                                 f"@ {asset.item.time.date()} "
-                                f"→ {total_written_asset} row(s) ({elapsed:.2f}s)"
+                                f"→ {'up to date' if counts is None else f'{written} row(s)'} ({elapsed:.2f}s)"
                             )
                         except Exception as exc:
                             self.stdout.write(
@@ -146,7 +138,7 @@ class Command(BaseCommand):
                                 )
                             )
                     else:
-                        compute_boundary_zonal_stats.delay(asset.pk)
+                        compute_boundary_zonal_stats.delay(asset.pk, overwrite=options["overwrite"])
                         total_written += 1
                         if i % 50 == 0:
                             self.stdout.write(f"  Dispatched {i}/{total}…")

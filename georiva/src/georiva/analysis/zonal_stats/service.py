@@ -1,20 +1,27 @@
 from __future__ import annotations
 
-import json
 import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import numpy as np
+import shapely
+from django.db import transaction
 
 from georiva.geoprocessing.zonal import zonal_stats_from_array
 
 if TYPE_CHECKING:
+    from datetime import datetime
+
     from adminboundarymanager.models import AdminBoundary
     from affine import Affine
+    from shapely.geometry.base import BaseGeometry
 
-    from georiva.core.models import Item, Variable
+    from georiva.core.models import Asset, Item, Variable
     from georiva.core.storage.asset_location import AssetLocation
+
+    #: ``(boundary id, geometry)`` pairs in EPSG:4326, the geometry None where it does not parse.
+    Shapes = list[tuple[int, BaseGeometry | None]]
 
 logger = logging.getLogger(__name__)
 
@@ -22,6 +29,23 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 # Core computation — Django adapter over geoprocessing.zonal
 # ---------------------------------------------------------------------------
+
+
+def _shape_of(boundary_id, geom):
+    """``(boundary id, shapely geometry)`` of a GEOS geometry, None where it does not parse."""
+    try:
+        return boundary_id, shapely.from_wkb(bytes(geom.wkb))
+    except Exception as exc:
+        logger.warning("Failed to parse geometry for boundary %s: %s", boundary_id, exc)
+        return boundary_id, None
+
+
+def _stats_of_shapes(data: np.ndarray, transform, crs: str, shapes: Shapes) -> list[dict]:
+    """One dict per boundary: ``boundary_id`` + six stat keys, all None where no cell lies inside it."""
+    rows = zonal_stats_from_array(data, transform, crs, shapes)
+    for row in rows:
+        row["boundary_id"] = row.pop("key")
+    return rows
 
 
 def compute_stats_from_array(
@@ -33,33 +57,13 @@ def compute_stats_from_array(
     """
     Compute zonal statistics for all boundaries against one 2-D numpy array.
 
-    Thin Django adapter: turns each AdminBoundary into a GeoJSON geometry
-    (EPSG:4326) and delegates the actual masking/aggregation to the shared
-    ``geoprocessing.zonal`` library. Reprojection to the raster CRS happens
-    inside the library.
+    Thin Django adapter over the shared ``geoprocessing.zonal`` library, which
+    reprojects to the raster CRS and does the masking and aggregation.
 
     Returns one dict per boundary: ``boundary_id`` + six stat keys.
     Boundaries with no pixel intersection return all-None stats.
     """
-    if not boundaries:
-        return []
-
-    geometries = []
-    for boundary in boundaries:
-        try:
-            geometries.append((boundary.pk, json.loads(boundary.geom.geojson)))
-        except Exception as exc:
-            logger.warning(
-                "Failed to parse geometry for boundary %s: %s",
-                boundary.pk,
-                exc,
-            )
-            geometries.append((boundary.pk, None))
-
-    rows = zonal_stats_from_array(data, transform, crs, geometries)
-    for row in rows:
-        row["boundary_id"] = row.pop("key")
-    return rows
+    return _stats_of_shapes(data, transform, crs, [_shape_of(b.pk, b.geom) for b in boundaries])
 
 
 @dataclass(frozen=True)
@@ -84,9 +88,63 @@ def read_band(location: AssetLocation) -> Band:
     return Band(data=field.data, transform=field.transform, crs=field.crs)
 
 
-def compute_stats_from_band(band: Band, boundaries: list[AdminBoundary]) -> list[dict]:
-    """Zonal statistics of every boundary against one band read by :func:`read_band`."""
-    return compute_stats_from_array(band.data, band.transform, band.crs, boundaries)
+def compute_stats_from_band(band: Band, shapes: Shapes) -> list[dict]:
+    """Zonal statistics of every boundary of one level against one band read by :func:`read_band`."""
+    return _stats_of_shapes(band.data, band.transform, band.crs, shapes)
+
+
+def compute_asset_stats(asset: Asset, *, overwrite: bool = False) -> dict[int, int] | None:
+    """
+    Compute and save one COG's statistics at every level its collection lists
+    that has boundaries loaded. Returns the rows written per level — empty when
+    there is no such level — or None when the rows it has are up to date, in
+    which case neither the COG nor a shape is read. ``overwrite`` computes
+    them all the same.
+
+    ``asset`` must be freshly loaded: its ``modified`` is what its rows are
+    stamped with.
+    """
+    levels = list(asset.item.collection.boundary_stats_levels or [])
+    if not levels:
+        return {}
+    if not overwrite and has_current_stats(asset, levels):
+        return None
+    shapes_by_level = {level: shapes for level in levels if (shapes := shapes_of_level(level))}
+    if not shapes_by_level:
+        return {}
+
+    # Read and computed before the transaction, which then holds only the writes.
+    band = read_band(asset.location)
+    rows_by_level = {level: compute_stats_from_band(band, shapes) for level, shapes in shapes_by_level.items()}
+    # One transaction for every level, so an Item deleted since dispatch leaves
+    # no level's rows behind.
+    with transaction.atomic():
+        return {
+            level: persist_stats(asset.item, asset.variable, rows, as_of=asset.modified)
+            for level, rows in rows_by_level.items()
+        }
+
+
+def has_current_stats(asset: Asset, levels: list[int]) -> bool:
+    """
+    Whether ``asset`` has a row for every boundary loaded at ``levels``, none
+    older than the asset. False when no boundary is loaded there.
+    """
+    from adminboundarymanager.models import AdminBoundary
+
+    from .models import BoundaryZonalStats
+
+    loaded = AdminBoundary.objects.filter(level__in=levels).count()
+    if not loaded:
+        return False
+    current = BoundaryZonalStats.objects.filter(
+        time=asset.item.time,
+        item=asset.item,
+        variable=asset.variable,
+        boundary__level__in=levels,
+        modified__gte=asset.modified,
+    ).count()
+    return current == loaded
 
 
 # ---------------------------------------------------------------------------
@@ -98,18 +156,15 @@ def persist_stats(
     item: Item,
     variable: Variable,
     stats_rows: list[dict],
-    overwrite: bool = False,
+    as_of: datetime | None = None,
 ) -> int:
     """
     Bulk upsert BoundaryZonalStats rows for one (item, variable) pair.
 
-    Parameters
-    ----------
-    overwrite : bool
-        False (default) — bulk_create with update_conflicts=True using the
-        unique constraint (time, item, variable, boundary).
-        True — update_or_create per row (slower but works without the
-        unique constraint if it hasn't been migrated yet).
+    ``as_of`` is the ``modified`` of the asset the rows were computed from, and
+    becomes theirs. An asset rewritten while its statistics were being computed
+    is then newer than the rows, so they count as out of date rather than as
+    describing bytes they never saw. Without it they are stamped with now.
 
     Returns the number of rows written.
     """
@@ -138,33 +193,17 @@ def persist_stats(
     if not objects:
         return 0
 
-    if overwrite:
-        written = 0
+    if as_of is not None:
         for obj in objects:
-            BoundaryZonalStats.objects.update_or_create(
-                time=obj.time,
-                item_id=obj.item_id,
-                variable_id=obj.variable_id,
-                boundary_id=obj.boundary_id,
-                defaults={
-                    "mean": obj.mean,
-                    "min": obj.min,
-                    "max": obj.max,
-                    "sum": obj.sum,
-                    "std": obj.std,
-                    "count": obj.count,
-                },
-            )
-            written += 1
-        return written
+            obj.modified = as_of
+            obj.update_modified = False  # keeps the field from stamping now
 
     BoundaryZonalStats.objects.bulk_create(
         objects,
         update_conflicts=True,
         unique_fields=["time", "item", "variable", "boundary"],
-        # `modified` too: a row's age says whether it is older than its asset's
-        # last re-sync, and so stale (#717). The insert stamps it, and a
-        # conflict takes the stamp of the row that would have been inserted.
+        # `modified` too: a row older than its asset is stale (#717). A conflict
+        # takes the stamp of the row that would have been inserted.
         update_fields=["mean", "min", "max", "sum", "std", "count", "modified"],
     )
     return len(objects)
@@ -175,19 +214,32 @@ def persist_stats(
 # ---------------------------------------------------------------------------
 
 
-def get_boundaries_for_collection(collection) -> dict[int, list[AdminBoundary]]:
-    """
-    Return AdminBoundary objects grouped by level for a collection.
+#: One level's shapes in this process, with the boundary ids they were loaded
+#: from. shapely holds them compactly: as parsed GeoJSON a country's three
+#: levels would take hundreds of MB in every worker process.
+_shapes_held: dict[int, tuple[list[int], Shapes]] = {}
 
-    Returns an empty dict if boundary_stats_levels is not set or empty.
-    """
-    levels = getattr(collection, "boundary_stats_levels", None)
-    if not levels:
-        return {}
 
+def shapes_of_level(level: int) -> Shapes:
+    """
+    The shapes of the boundaries loaded at ``level``, parsed once per process
+    and kept until the level's boundaries change.
+
+    The ids are read every time and tell when that is: a boundary load deletes
+    a country's rows and inserts new ones, so the ids differ in every process
+    at once, with nothing to announce. A geometry edited in place would go
+    unnoticed, and nothing in GeoRiva does that.
+    """
     from adminboundarymanager.models import AdminBoundary
 
-    return {level: list(AdminBoundary.objects.filter(level=level)) for level in levels}
+    boundaries = AdminBoundary.objects.filter(level=level).order_by("pk")
+    held = _shapes_held.get(level)
+    if held is not None and held[0] == list(boundaries.values_list("pk", flat=True)):
+        return held[1]
+
+    shapes = [_shape_of(pk, geom) for pk, geom in boundaries.values_list("pk", "geom")]
+    _shapes_held[level] = ([pk for pk, _ in shapes], shapes)
+    return shapes
 
 
 # ---------------------------------------------------------------------------

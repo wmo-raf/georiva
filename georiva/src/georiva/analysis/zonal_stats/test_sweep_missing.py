@@ -11,7 +11,7 @@ from unittest import mock
 from adminboundarymanager.models import AdminBoundary
 from django.contrib.gis.geos import MultiPolygon, Polygon
 from django.core.cache import cache
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.utils import timezone
 
 from georiva.analysis.zonal_stats import tasks
@@ -50,6 +50,13 @@ class SweepMissingBoundaryStatsTests(TestCase):
         # asset the pk an earlier run claimed (#869). Clear every claim, not just
         # the shared asset's.
         cache.delete_pattern(tasks.redispatch_claim_key("*"))
+        self.waiting(0)
+
+    def waiting(self, messages):
+        """Say how many messages wait on the bookkeeping queue."""
+        patcher = mock.patch.object(tasks, "bookkeeping_backlog", return_value=messages)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     @staticmethod
     def age(asset, *, minutes):
@@ -142,6 +149,17 @@ class SweepMissingBoundaryStatsTests(TestCase):
         self.assertEqual(self.sweep(), [self.asset.pk])
         self.assertEqual(self.sweep(), [])
 
+    @override_settings(GEORIVA_ZONAL_STATS_SWEEP_MAX_BACKLOG=10)
+    def test_a_deep_queue_is_given_nothing_until_it_drains(self):
+        self.waiting(11)
+        self.assertEqual(self.sweep(), [])
+        self.waiting(10)
+        self.assertEqual(self.sweep(), [self.asset.pk])
+
+    def test_a_queue_whose_length_is_unknown_does_not_stop_the_sweep(self):
+        self.waiting(None)
+        self.assertEqual(self.sweep(), [self.asset.pk])
+
     def test_a_run_that_died_between_levels_is_recovered(self):
         AdminBoundary.objects.create(
             name_0="Testland",
@@ -153,6 +171,23 @@ class SweepMissingBoundaryStatsTests(TestCase):
         self.collection.save()
         self.give_stats()  # level 1 written, level 2 never was
         self.assertEqual(self.sweep(), [self.asset.pk])
+
+
+class BookkeepingBacklogTests(TestCase):
+    """The length comes from the broker's own list, under the queue's name."""
+
+    def broker(self, llen):
+        connection = mock.MagicMock()
+        connection.__enter__.return_value.default_channel.client.llen = llen
+        return mock.patch.object(tasks.app, "connection_for_read", return_value=connection)
+
+    def test_it_is_the_length_of_the_bookkeeping_queue(self):
+        with self.broker(lambda name: {"georiva-bookkeeping": 7}[name]):
+            self.assertEqual(tasks.bookkeeping_backlog(), 7)
+
+    def test_a_broker_that_does_not_answer_gives_no_length(self):
+        with self.broker(mock.Mock(side_effect=ConnectionError("down"))):
+            self.assertIsNone(tasks.bookkeeping_backlog())
 
 
 class ComputeRetryTests(TestCase):

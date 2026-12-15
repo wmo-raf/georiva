@@ -5,6 +5,7 @@ from datetime import timedelta
 from adminboundarymanager.models import AdminBoundary
 from django.contrib.gis.geos import MultiPolygon, Polygon
 from django.test import TestCase
+from django.utils import timezone
 
 from georiva.analysis.zonal_stats.models import BoundaryZonalStats
 from georiva.analysis.zonal_stats.service import persist_stats
@@ -26,14 +27,17 @@ class PersistStatsTests(TestCase):
         return BoundaryZonalStats.objects.get(boundary=self.boundary)
 
     def test_a_recompute_over_an_existing_row_advances_its_modified(self):
-        for overwrite in (False, True):
-            with self.subTest(overwrite=overwrite):
-                first = self.persist(1.0)
-                BoundaryZonalStats.objects.filter(pk=first.pk).update(modified=first.modified - timedelta(days=1))
-                before = BoundaryZonalStats.objects.get(pk=first.pk).modified
+        first = self.persist(1.0)
+        BoundaryZonalStats.objects.filter(pk=first.pk).update(modified=first.modified - timedelta(days=1))
+        before = BoundaryZonalStats.objects.get(pk=first.pk).modified
 
-                again = self.persist(2.0, overwrite=overwrite)
+        again = self.persist(2.0)
 
-                self.assertEqual((again.pk, again.mean), (first.pk, 2.0))
-                self.assertGreater(again.modified, before)
-                BoundaryZonalStats.objects.all().delete()
+        self.assertEqual((again.pk, again.mean), (first.pk, 2.0))
+        self.assertGreater(again.modified, before)
+
+    def test_rows_take_the_stamp_of_the_asset_they_describe(self):
+        as_of = timezone.now() - timedelta(hours=3)
+        self.persist(1.0)
+
+        self.assertEqual(self.persist(2.0, as_of=as_of).modified, as_of)
