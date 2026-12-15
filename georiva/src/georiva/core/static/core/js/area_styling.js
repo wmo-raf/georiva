@@ -234,9 +234,13 @@
         const form = button.form;
         const bounds = [form.querySelector('[name="area_min"]'), form.querySelector('[name="area_max"]')];
         const status = form.querySelector('[data-area-fit-status]');
+        const rastersRange = form.querySelector('[data-raster-range]');
         let typed = false;
         bounds.forEach(input => input.addEventListener('input', function () {
             typed = true;
+            if (rastersRange) {
+                rastersRange.hidden = true;
+            }
         }));
 
         button.addEventListener('click', async function () {

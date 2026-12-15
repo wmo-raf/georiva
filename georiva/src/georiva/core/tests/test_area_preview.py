@@ -357,6 +357,7 @@ class PageTests(AreaPreviewCase):
                 self.offer(visibility=visibility)
                 button = self.section(area="start").select_one("[data-area-fit]")
                 self.assertEqual(button.get_text(strip=True), label)
+                self.assertIn(f"use {label}", self.text(self.section(area="start").select_one("[data-raster-range]")))
 
     def test_the_caption_says_the_default_style_is_drawn_as_saved(self):
         caption = self.text(self.panel())

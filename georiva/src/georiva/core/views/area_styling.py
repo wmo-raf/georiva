@@ -450,6 +450,7 @@ class AreaMapView:
             "start_values": {"over": START_OVER, "scratch": START_SCRATCH},
             "style_form": form,
             "start_form": start_form,
+            "rasters_range": choosing and own.value_min is None,
             "stop_rows": stop_rows,
             "ramp_changed": ramp_changed,
             "unsaved": ramp_changed or self.style_form is not None,

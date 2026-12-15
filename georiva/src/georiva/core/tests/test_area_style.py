@@ -105,6 +105,45 @@ class MakingTests(AreaStyleCase):
         self.assertIsNone(section.find(id="vs-area-style-form"))
         self.assertIsNotNone(section.find("a", href=f"{self.area_url}&area=start"))
 
+    def starts(self, chooser):
+        """``(title, label, open)`` of each way to start, in the order shown."""
+        return [
+            (
+                option.select_one(".vs-chooser-title").get_text(strip=True),
+                label.get_text(strip=True) if (label := option.select_one("summary .w-status")) else "",
+                option.has_attr("open"),
+            )
+            for option in chooser.select(".vs-chooser-option")
+        ]
+
+    def test_a_ramp_is_recommended_for_an_area_map_and_a_template_for_the_raster(self):
+        ramp_first = [
+            ("From a color ramp", "Recommended", True),
+            ("From a template", "", False),
+            ("From scratch", "Advanced", False),
+        ]
+        self.assertEqual(self.starts(self.section(area="start").find(id="vs-area-chooser")), ramp_first)
+        self.from_template()
+        self.assertEqual(self.starts(self.section(area="start").find(id="vs-area-chooser")), ramp_first)
+
+        self.assertEqual(
+            self.starts(self.page(style="__new__").find(id="vs-chooser")),
+            [
+                ("From a template", "Recommended", True),
+                ("From a color ramp", "", False),
+                ("From scratch", "Advanced", False),
+            ],
+        )
+
+    def test_a_range_that_is_still_the_rasters_says_so(self):
+        note = self.section(area="start").select_one("[data-raster-range]")
+        self.assertIn("This is the raster's range", self.text(note))
+
+        self.from_ramp()
+
+        self.assertIsNone(self.section(area="start").select_one("[data-raster-range]"))
+        self.assertIsNone(self.section().select_one("[data-raster-range]"))
+
     def test_it_starts_as_the_rasters_styles_do(self):
         section = self.section(area="start")
 

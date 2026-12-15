@@ -6,7 +6,8 @@
 
     "Fit to this item" (#993) fills both in from the areas of the item on the
     preview map, or of the latest without one (``fits_latest``); area_styling.js
-    asks ``fit_url`` for them.
+    asks ``fit_url`` for them. ``rasters_range``: the fields hold the Variable's
+    range, which a note says until they change.
 {% endcomment %}
 <div class="vs-field-row vs-area-range">
     <div class="vs-field">
@@ -19,6 +20,15 @@
     </div>
     <button type="button" class="button button-secondary" data-area-fit data-url="{{ fit_url }}">{% if fits_latest %}{% trans "Fit to latest item" %}{% else %}{% trans "Fit to this item" %}{% endif %}</button>
 </div>
+{% if rasters_range %}
+    <p class="help-text" data-raster-range>
+        {% if fits_latest %}
+            {% trans "This is the raster's range. Area values are usually narrower: use Fit to latest item." %}
+        {% else %}
+            {% trans "This is the raster's range. Area values are usually narrower: use Fit to this item." %}
+        {% endif %}
+    </p>
+{% endif %}
 <p class="help-text vs-area-fit-status" role="status" data-area-fit-status
    data-computing="{% trans 'Computing…' %}"
    data-failed="{% trans 'The areas could not be computed. The range is as it was.' %}"
