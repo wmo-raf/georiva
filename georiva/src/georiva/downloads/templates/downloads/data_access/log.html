@@ -3,6 +3,7 @@
 {% comment %}
     The Download log tab (ADR 0057 §5, §9): every download this organisation's
     gate let through, newest first, filtered by collection, user and date range.
+    A row is one caller's requests for a file within an hour; "When" is the first.
     A row names what was taken by its own slugs and key, so it still reads after
     the asset is deleted.
 {% endcomment %}
@@ -57,10 +58,14 @@
     </form>
 
     {% if rows %}
+        <p class="gr-log-muted">
+            {% trans "Requests for the same file within an hour are shown as one row. Some tools ask several times to read one file." %}
+        </p>
         <table class="listing">
             <thead>
                 <tr>
                     <th>{% trans "When" %}</th>
+                    <th>{% trans "Requests" %}</th>
                     <th>{% trans "User" %}</th>
                     <th>{% trans "API key" %}</th>
                     <th>{% trans "Collection" %}</th>
@@ -72,6 +77,9 @@
                 {% for row in rows %}
                     <tr>
                         <td>{{ row.downloaded_at|date:"Y-m-d H:i" }}</td>
+                        <td>
+                            {% if row.last_requested_at %}{% blocktrans with count=row.request_count time=row.last_requested_at|date:"H:i" %}{{ count }}, last at {{ time }}{% endblocktrans %}{% else %}{{ row.request_count }}{% endif %}
+                        </td>
                         <td>
                             {% if row.user %}{{ row.user.get_username }}{% else %}<span class="gr-log-muted">{% trans "Anonymous" %}</span>{% endif %}
                         </td>

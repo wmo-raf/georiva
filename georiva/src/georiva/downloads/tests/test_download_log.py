@@ -82,6 +82,16 @@ class DownloadLogTabTests(DownloadLogTestCase):
         self.assertContains(response, "rainfall")
         self.assertContains(response, self.rainfall_asset.href)
 
+    def test_a_row_says_how_many_requests_it_stands_for_and_when_the_last_came(self):
+        last = timezone.now()
+        DownloadLog.objects.filter(pk=self.recent.pk).update(request_count=14, last_requested_at=last)
+        self.login(self.member)
+
+        response = self.log()
+
+        self.assertContains(response, f"14, last at {timezone.localtime(last):%H:%M}")
+        self.assertContains(response, "last at", count=1)
+
     def test_another_organisations_admin_cannot_open_it(self):
         self.login(self.uganda_admin)
 
@@ -185,6 +195,11 @@ class DetailPaneRecentDownloadsTests(DownloadLogTestCase):
         self.assertEqual(count, 1)
         since = (timezone.localdate() - timedelta(days=30)).isoformat()
         self.assertEqual(count, len(row_ids(self.log(collection="models/licensed", **{"from": since}))))
+
+    def test_a_row_is_one_download_however_many_requests_it_stands_for(self):
+        DownloadLog.objects.filter(pk=self.recent.pk).update(request_count=14)
+
+        self.assertEqual(self.recent_count("data_access_collection", self.licensed.pk), 1)
 
     def test_a_catalog_counts_every_collection_beneath_it(self):
         self.assertEqual(self.recent_count("data_access_catalog", self.models.pk), 2)

@@ -14,7 +14,10 @@ The order of questions is the point:
    not, the refusal is shaped for who is asking: an API client gets JSON (401 for
    "who are you?", 403 for "not allowed"), a browser is sent to sign in or told
    whom to ask.
-3. Allowed: one download log row, then the bytes.
+3. Allowed: the request is logged, then the bytes. One row stands for a caller's
+   requests for a file within an hour (#1006). ``HEAD`` is logged as ``GET`` is:
+   it is handed the same link, and GDAL may read the file with no ``GET`` here. If
+   the log cannot be written, nothing is handed over.
 
 Open assets answer here too, for anyone who can see them, so a link built while a
 node was restricted keeps working after it is opened again. Nothing is cached:
@@ -89,15 +92,11 @@ class DownloadGateView(APIView):
             return self._refuse(request, asset)
 
         response = self._serve(asset)
-        DownloadLog.objects.create(
+        DownloadLog.objects.record(
+            asset,
             organisation=owning_organisation(asset),
             user=request.user if request.user.is_authenticated else None,
             api_key=request.auth if isinstance(request.auth, ApiKey) else None,
-            asset=asset,
-            catalog_slug=catalog_slug,
-            collection_slug=collection_slug,
-            variable_slug=asset.variable.slug,
-            key=asset.location.key,
         )
         return response
 
