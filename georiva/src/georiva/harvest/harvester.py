@@ -285,7 +285,7 @@ def _index_window(feed, collection, upstream, result: HarvestResult, *, recheck:
                     continue
                 rewritten = jurisdiction.resync(mine, asset, item)
                 result.updated += rewritten
-                if rewritten and backfill:
+                if rewritten and backfill and variable.has_area_map:
                     enqueue_harvested_boundary_stats(mine.pk)
             elif not indexed.has_asset(at, variable) and not refused(key, asset, item):
                 admitted.append((variable, asset))
@@ -300,7 +300,7 @@ def _index_window(feed, collection, upstream, result: HarvestResult, *, recheck:
                 created_pk = _create_asset(row, variable, asset, item, feed, reach.format)
                 if created_pk is not None:
                     result.indexed += 1
-                    if backfill:
+                    if backfill and variable.has_area_map:
                         enqueue_harvested_boundary_stats(created_pk)
                 indexed.note_asset(at, variable)
         if created:

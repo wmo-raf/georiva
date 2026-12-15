@@ -13,7 +13,7 @@ from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
 from wagtail.admin import messages
 
-from georiva.core.models import Collection
+from georiva.core.models import Collection, Variable
 from georiva.core.models.collection import ADM_LEVEL_CHOICES
 from georiva.organisations.access import get_org_object_or_404
 
@@ -77,8 +77,14 @@ class ForecastRetentionTab(SettingsTab):
         return collection.is_forecast
 
 
+class _VariablesField(forms.ModelMultipleChoiceField):
+    def label_from_instance(self, variable):
+        return variable.name
+
+
 class _AreaStatisticsForm(OwnFieldsForm):
-    """The levels as tick boxes; the model's own form field for an array is a line of comma-separated text."""
+    """The levels as tick boxes, the model's own form field for an array being a line of comma-separated
+    text; and the Collection's Variables, those with an area map ticked."""
 
     boundary_stats_levels = forms.TypedMultipleChoiceField(
         choices=ADM_LEVEL_CHOICES,
@@ -91,6 +97,35 @@ class _AreaStatisticsForm(OwnFieldsForm):
             "(a sub-district)."
         ),
     )
+    area_map_variables = _VariablesField(
+        queryset=Variable.objects.none(),
+        widget=forms.CheckboxSelectMultiple,
+        required=False,
+        label=_("Show an area map"),
+        help_text=_(
+            "A variable left unticked has no area map and nothing is computed for it; its statistics and colours are "
+            "kept for when it is ticked again. Averages of directions, such as wind direction, are misleading: "
+            "the average of 350° and 10° comes out as 180°."
+        ),
+    )
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        variables = self.instance.variables.order_by(*Variable.display_order())
+        if not variables.exists():
+            del self.fields["area_map_variables"]
+            return
+        self.fields["area_map_variables"].queryset = variables
+        self.initial["area_map_variables"] = list(variables.filter(has_area_map=True).values_list("pk", flat=True))
+
+    def clean(self):
+        cleaned = super().clean()
+        timing = cleaned.get("boundary_stats_timing")
+        ticked = cleaned.get("area_map_variables")
+        # None where it was refused already, or there is no Variable to tick.
+        if timing and timing != Collection.BoundaryStatsTiming.OFF and ticked is not None and not ticked:
+            self.add_error("area_map_variables", _("Tick at least one variable, or choose Off."))
+        return cleaned
 
 
 class AreaStatisticsTab(SettingsTab):
@@ -109,13 +144,20 @@ class AreaStatisticsTab(SettingsTab):
     help_texts = {"boundary_stats_timing": ""}
 
     def save(self, request, form):
-        if "boundary_stats_timing" not in form.changed_data:
-            return super().save(request, form)
+        now = timezone.now()
         with transaction.atomic():
             collection = super().save(request, form)
-            if collection.computes_area_statistics_on_arrival:
-                # From now on: what is here already is owed nothing (ADR 0065 §4).
-                Collection.objects.filter(pk=collection.pk).update(boundary_stats_on_arrival_since=timezone.now())
+            # From now on, for the Collection and for a Variable alike: what is here already is owed
+            # nothing (ADR 0065 §4).
+            if "boundary_stats_timing" in form.changed_data and collection.computes_area_statistics_on_arrival:
+                Collection.objects.filter(pk=collection.pk).update(boundary_stats_on_arrival_since=now)
+            if "area_map_variables" in form.changed_data:
+                ticked = [variable.pk for variable in form.cleaned_data["area_map_variables"]]
+                variables = Variable.objects.filter(collection=collection)
+                variables.filter(has_area_map=True).exclude(pk__in=ticked).update(has_area_map=False, modified=now)
+                variables.filter(has_area_map=False, pk__in=ticked).update(
+                    has_area_map=True, area_map_since=now, modified=now
+                )
         return collection
 
 

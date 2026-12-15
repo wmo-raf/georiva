@@ -15,6 +15,13 @@
                 <a href="{{ area_map.settings_url }}">{% trans "Turn them on" %}</a>
             {% endif %}
         </p>
+    {% elif area_map.unavailable == "variable-off" %}
+        <p class="help-text">
+            {% trans "This variable's area map is turned off." %}
+            {% if area_map.settings_url %}
+                <a href="{{ area_map.settings_url }}">{% trans "Turn it on" %}</a>
+            {% endif %}
+        </p>
     {% elif area_map.unavailable == "no-boundaries" %}
         <p class="help-text">{% trans "This variable has no area map: no boundaries are loaded at the levels its collection lists." %}</p>
     {% else %}

@@ -201,6 +201,14 @@ class RefusalTests(AreaPreviewCase):
         self.assert_told(self.preview(), 400, "no area map")
         self.assertFalse(BoundaryZonalStats.objects.exists())
 
+    def test_a_variable_that_is_off_is_refused_a_preview_and_a_fit(self):
+        Variable.objects.filter(pk=self.variable.pk).update(has_area_map=False)
+
+        self.assert_told(self.preview(), 400, "This variable has no area map")
+        fit = self.client.post(self.url("variable_area_fit"), {"area_statistic": "mean"})
+        self.assert_told(fit, 400, "This variable has no area map")
+        self.assertFalse(BoundaryZonalStats.objects.exists())
+
     def test_settings_a_save_would_refuse_are_refused_before_anything_is_computed(self):
         self.assertEqual(self.preview(stops='[{"value": "x"}]').status_code, 400)
         self.assert_told(self.preview(statistic="sum", ramp=self.foreign_ramp.pk), 400, "Pick a ramp")

@@ -243,6 +243,34 @@ class NoAreaMapTests(AreaMapSectionCase):
         self.assert_one_line(section, "area statistics are off")
         self.assertIsNone(section.find("a"))
 
+    def turn_off(self):
+        Variable.objects.filter(pk=self.variable.pk).update(has_area_map=False)
+
+    def test_a_variable_that_is_off_says_so_and_links_the_tab(self):
+        self.turn_off()
+
+        page = self.page(view="areas")
+
+        section = page.find(id="vs-area-map")
+        self.assert_one_line(section, "area map is turned off")
+        tab = reverse("collection_settings", kwargs={"collection_pk": self.collection.pk, "tab": "area-statistics"})
+        self.assertEqual(section.find("a")["href"], f"{tab}?{urlencode({'next': self.area_url}, safe='/')}")
+        self.assertIsNone(page.find(id="vs-areas-panel"))
+
+    def test_a_collection_that_is_off_is_said_before_its_variable_is(self):
+        self.turn_off()
+        self.offer(boundary_stats_timing="off")
+
+        self.assert_one_line(self.section(), "area statistics are off")
+
+    def test_turned_on_again_it_has_the_statistic_it_had(self):
+        self.choose("max")
+        self.turn_off()
+        self.section()
+        Variable.objects.filter(pk=self.variable.pk).update(has_area_map=True)
+
+        self.assertEqual(self.chosen(self.section()), "max")
+
     def test_levels_without_boundaries_say_so(self):
         self.offer(boundary_stats_levels=[2])
 

@@ -296,6 +296,18 @@ class Variable(TimeStampedModel, ClusterableModel, Orderable):
         help_text="Which statistic of each area this variable's area map shows.",
     )
 
+    # Whether it has an area map at all (ADR 0065 §1): set on its Collection's
+    # Area statistics tab. Off computes nothing for it and deletes nothing.
+    has_area_map = models.BooleanField(
+        default=True,
+        verbose_name="Show an area map",
+        help_text="Off, this variable has no area map and its area statistics are not computed. Those it has are kept.",
+    )
+    # When its area map was last turned on: what was written before then is owed
+    # no statistics, only computed if viewed (ADR 0065 §4). Null: never turned
+    # off, and nothing is held back beyond what its Collection holds back.
+    area_map_since = models.DateTimeField(null=True, blank=True, editable=False)
+
     # Status
     is_active = models.BooleanField(
         default=True,

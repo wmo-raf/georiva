@@ -161,7 +161,8 @@ class SettingsTab:
         model = type(self.object)
         with transaction.atomic():
             obj = form.save(commit=False)
-            columns = [name for name in form.fields if not model._meta.get_field(name).many_to_many]
+            # The form may hold a field that is not the object's own, which the tab saves itself.
+            columns = [name for name in self.fields if not model._meta.get_field(name).many_to_many]
             obj.save(update_fields=[*columns, *_modified_field(model)])
             form.save_m2m()
             log(

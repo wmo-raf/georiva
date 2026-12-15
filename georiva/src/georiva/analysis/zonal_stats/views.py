@@ -11,7 +11,7 @@ from georiva.core.models import Asset, Collection, Variable
 from georiva.organisations.access import scoped_queryset
 
 from .on_view import Unavailable, area_map_answer
-from .service import offered_levels
+from .service import offered_levels_of
 
 
 class AreaStatisticsRequestSerializer(serializers.Serializer):
@@ -63,11 +63,11 @@ class AreaStatisticsView(APIView):
         level = serializer.validated_data["level"]
         asset = self._asset(request, serializer.validated_data["asset"])
 
-        if level not in offered_levels(asset.item.collection):
-            return Response(
-                {"detail": _("This dataset has no area map at that level.")}, status=status.HTTP_400_BAD_REQUEST
-            )
         variable = asset.variable
+        if level not in offered_levels_of(variable):
+            return Response(
+                {"detail": _("This variable has no area map at that level.")}, status=status.HTTP_400_BAD_REQUEST
+            )
         try:
             return Response(area_map_answer(asset, level, variable.shown_area_statistic, variable.own_area_style))
         except Unavailable as why:
@@ -83,7 +83,9 @@ class AreaStatisticsView(APIView):
                 item__collection__in=Collection.objects.visible_to(request),
             ),
         )
-        assets = assets.select_related("item__collection__catalog", "variable__unit", "variable__area_style__sum_ramp")
+        assets = assets.select_related(
+            "item__collection__catalog", "variable__collection", "variable__unit", "variable__area_style__sum_ramp"
+        )
         asset = assets.filter(pk=pk).first()
         if asset is None:
             raise Http404

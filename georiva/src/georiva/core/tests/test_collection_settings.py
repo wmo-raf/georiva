@@ -225,7 +225,11 @@ class AnotherTabsFaultTests(_Settings):
             "describe": DESCRIBE,
             "publishing": {"is_active": "on", "visibility": "private"},
             "forecast-retention": {"forecast_horizon_hours": "240"},
-            "area-statistics": {"boundary_stats_timing": "on_arrival", "boundary_stats_levels": ["1"]},
+            "area-statistics": {
+                "boundary_stats_timing": "on_arrival",
+                "boundary_stats_levels": ["1"],
+                "area_map_variables": [self.variable.pk],
+            },
         }
         for tab, data in posts.items():
             with self.subTest(tab=tab):

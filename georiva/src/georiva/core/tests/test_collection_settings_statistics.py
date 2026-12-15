@@ -1,8 +1,9 @@
-"""A Collection's Area statistics tab (ADR 0059, ADR 0065): when they are computed, and at which boundary levels."""
+"""A Collection's Area statistics tab (ADR 0059, ADR 0065): when they are computed, at which boundary
+levels, and which Variables have an area map."""
 
 from django.urls import reverse
 
-from georiva.core.models import Collection
+from georiva.core.models import Collection, Variable
 from georiva.core.testing import sign_in_member
 from georiva.organisations.testing import dial_org, make_org_tree, make_organisation
 
@@ -18,6 +19,10 @@ class AreaStatisticsTabTests(_Settings):
         super().setUp()
         self.url = self.tab_url("area-statistics")
 
+    def post(self, data, url=None, **kwargs):
+        """Post the tab as the page does: its one Variable ticked unless ``data`` says otherwise."""
+        return self.client.post(url or self.url, {"area_map_variables": [self.variable.pk], **data}, **kwargs)
+
     def test_the_strip_offers_it(self):
         response = self.client.get(self.tab_url("describe"))
 
@@ -30,7 +35,7 @@ class AreaStatisticsTabTests(_Settings):
         self.assertEqual(response.context["form"]["boundary_stats_levels"].value(), [1, 2])
 
     def test_it_saves_the_levels(self):
-        response = self.client.post(self.url, {**ARRIVAL, "boundary_stats_levels": ["2", "3"]})
+        response = self.post({**ARRIVAL, "boundary_stats_levels": ["2", "3"]})
 
         self.assertRedirects(response, self.page_url)
         self.assertEqual(self.saved().boundary_stats_levels, [2, 3])
@@ -41,48 +46,48 @@ class AreaStatisticsTabTests(_Settings):
         self.assertEqual(response.context["form"]["boundary_stats_timing"].value(), "off")
 
     def test_it_saves_when_they_are_computed(self):
-        self.client.post(self.url, {**ARRIVAL, "boundary_stats_levels": ["1"]})
+        self.post({**ARRIVAL, "boundary_stats_levels": ["1"]})
         self.assertEqual(self.saved().boundary_stats_timing, "on_arrival")
 
-        self.client.post(self.url, {**OFF, "boundary_stats_levels": ["1"]})
+        self.post({**OFF, "boundary_stats_levels": ["1"]})
         self.assertEqual(self.saved().boundary_stats_timing, "off")
 
     def test_on_view_is_offered_and_needs_a_level_too(self):
         self.assertContains(self.client.get(self.url), "<dt>When someone views it</dt>", html=True)
 
-        refused = self.client.post(self.url, ON_VIEW)
+        refused = self.post(ON_VIEW)
         self.assertContains(refused, "Tick at least one boundary level")
 
-        self.client.post(self.url, {**ON_VIEW, "boundary_stats_levels": ["2"]})
+        self.post({**ON_VIEW, "boundary_stats_levels": ["2"]})
         self.assertEqual(self.saved().boundary_stats_timing, "on_view")
 
     def test_switching_to_as_data_arrives_records_when_and_saving_again_does_not_move_it(self):
-        self.client.post(self.url, {**ARRIVAL, "boundary_stats_levels": ["1"]})
+        self.post({**ARRIVAL, "boundary_stats_levels": ["1"]})
         since = self.saved().boundary_stats_on_arrival_since
         self.assertIsNotNone(since)
 
-        self.client.post(self.url, {**ARRIVAL, "boundary_stats_levels": ["1", "2"]})
+        self.post({**ARRIVAL, "boundary_stats_levels": ["1", "2"]})
         self.assertEqual(self.saved().boundary_stats_on_arrival_since, since)
 
-        self.client.post(self.url, {**OFF, "boundary_stats_levels": ["1"]})
-        self.client.post(self.url, {**ARRIVAL, "boundary_stats_levels": ["1"]})
+        self.post({**OFF, "boundary_stats_levels": ["1"]})
+        self.post({**ARRIVAL, "boundary_stats_levels": ["1"]})
         self.assertGreater(self.saved().boundary_stats_on_arrival_since, since)
 
     def test_as_data_arrives_with_no_level_is_refused_with_a_message(self):
-        response = self.client.post(self.url, ARRIVAL)
+        response = self.post(ARRIVAL)
 
         self.assertContains(response, "Tick at least one boundary level")
         self.assertEqual(self.saved().boundary_stats_timing, "off")
         self.assertEqual(self.saved().boundary_stats_levels, [1, 2])
 
     def test_off_needs_no_level(self):
-        response = self.client.post(self.url, OFF)
+        response = self.post(OFF)
 
         self.assertRedirects(response, self.page_url)
         self.assertEqual(self.saved().boundary_stats_levels, [])
 
     def test_a_post_that_does_not_say_when_is_refused(self):
-        response = self.client.post(self.url, {"boundary_stats_levels": ["3"]})
+        response = self.post({"boundary_stats_levels": ["3"]})
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(self.saved().boundary_stats_levels, [1, 2])
@@ -94,28 +99,27 @@ class AreaStatisticsTabTests(_Settings):
         self.assertContains(response, "<dt>As data arrives</dt>", html=True)
 
     def test_a_level_that_does_not_exist_is_refused(self):
-        response = self.client.post(self.url, {**ARRIVAL, "boundary_stats_levels": ["1", "9"]})
+        response = self.post({**ARRIVAL, "boundary_stats_levels": ["1", "9"]})
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(self.saved().boundary_stats_levels, [1, 2])
 
     def test_it_says_what_was_saved(self):
-        response = self.client.post(self.url, {**ARRIVAL, "boundary_stats_levels": ["1"]}, follow=True)
+        response = self.post({**ARRIVAL, "boundary_stats_levels": ["1"]}, follow=True)
 
         self.assertContains(response, f"Area statistics settings of {self.collection.name} saved.")
 
     def test_it_returns_to_where_it_was_launched_from(self):
         launched_from = reverse("catalog:index")
 
-        response = self.client.post(self.url + f"?next={launched_from}", {**ARRIVAL, "boundary_stats_levels": ["1"]})
+        response = self.post({**ARRIVAL, "boundary_stats_levels": ["1"]}, url=self.url + f"?next={launched_from}")
 
         self.assertRedirects(response, launched_from)
 
     def test_it_changes_nothing_but_its_own_field(self):
         before = Collection.objects.get(pk=self.collection.pk)
 
-        self.client.post(
-            self.url,
+        self.post(
             {
                 **ARRIVAL,
                 "boundary_stats_levels": ["3"],
@@ -150,7 +154,7 @@ class AreaStatisticsTabTests(_Settings):
 
         for response in (
             self.client.get(self.url),
-            self.client.post(self.url, {**ARRIVAL, "boundary_stats_levels": ["3"]}),
+            self.post({**ARRIVAL, "boundary_stats_levels": ["3"]}),
         ):
             self.assertRedirects(response, reverse("wagtailadmin_home"), fetch_redirect_response=False)
         self.assertEqual(self.saved().boundary_stats_levels, [1, 2])
@@ -158,7 +162,7 @@ class AreaStatisticsTabTests(_Settings):
     def test_a_member_who_may_change_collections_saves(self):
         sign_in_member(self.client, "change_collection")
 
-        self.client.post(self.url, {**ARRIVAL, "boundary_stats_levels": ["3"]})
+        self.post({**ARRIVAL, "boundary_stats_levels": ["3"]})
 
         self.assertEqual(self.saved().boundary_stats_levels, [3])
 
@@ -167,7 +171,7 @@ class AreaStatisticsTabTests(_Settings):
         sign_in_member(self.client, "change_collection", slug="other-org")
 
         self.assertEqual(self.client.get(self.url).status_code, 404)
-        self.assertEqual(self.client.post(self.url, {**ARRIVAL, "boundary_stats_levels": ["3"]}).status_code, 404)
+        self.assertEqual(self.post({**ARRIVAL, "boundary_stats_levels": ["3"]}).status_code, 404)
         self.assertEqual(self.saved().boundary_stats_levels, [1, 2])
 
     def test_the_instance_admin_does_not_find_another_organisations_collection_here(self):
@@ -177,8 +181,112 @@ class AreaStatisticsTabTests(_Settings):
 
     def test_a_save_appears_in_the_collection_pages_history_with_who_made_it(self):
         sign_in_member(self.client, "change_collection", username="amina")
-        self.client.post(self.url, {**ARRIVAL, "boundary_stats_levels": ["3"]})
+        self.post({**ARRIVAL, "boundary_stats_levels": ["3"]})
 
         rows = self.client.get(self.page_url).context["history"].rows
 
         self.assertEqual([(row.actor, row.summary) for row in rows], [("amina", "Area statistics settings saved")])
+
+
+class AreaMapVariablesTests(_Settings):
+    """The tab's tick list: which of the Collection's Variables have an area map (#995)."""
+
+    def setUp(self):
+        super().setUp()
+        self.url = self.tab_url("area-statistics")
+        self.direction = self.add_variable("Wind direction")
+
+    def add_variable(self, name, collection=None):
+        return Variable.objects.create(
+            collection=collection or self.collection,
+            name=name,
+            slug=name.lower().replace(" ", "-"),
+            source_unit=self.variable.unit,
+            unit=self.variable.unit,
+        )
+
+    def tick(self, *variables, timing=ON_VIEW, levels=("1",), url=None):
+        return self.client.post(
+            url or self.url,
+            {**timing, "boundary_stats_levels": levels, "area_map_variables": [variable.pk for variable in variables]},
+        )
+
+    def on(self):
+        """The names of the Variables with an area map."""
+        return set(self.collection.variables.filter(has_area_map=True).values_list("name", flat=True))
+
+    def since(self, variable):
+        return Variable.objects.get(pk=variable.pk).area_map_since
+
+    def test_every_variable_is_listed_by_name_and_starts_ticked(self):
+        field = self.client.get(self.url).context["form"]["area_map_variables"]
+
+        self.assertCountEqual([box.choice_label for box in field], [self.variable.name, "Wind direction"])
+        self.assertTrue(all(box.data["selected"] for box in field))
+
+    def test_the_ticks_are_saved_with_the_timing_and_levels(self):
+        response = self.tick(self.variable, timing=ARRIVAL, levels=["2"])
+
+        self.assertRedirects(response, self.page_url)
+        self.assertEqual((self.saved().boundary_stats_timing, self.saved().boundary_stats_levels), ("on_arrival", [2]))
+        self.assertEqual(self.on(), {self.variable.name})
+
+        self.tick(self.variable, self.direction)
+        self.assertEqual(self.on(), {self.variable.name, "Wind direction"})
+
+    def test_unticking_every_variable_is_refused_unless_off(self):
+        for timing in (ON_VIEW, ARRIVAL):
+            with self.subTest(timing):
+                self.assertContains(self.tick(timing=timing), "Tick at least one variable, or choose Off")
+                self.assertEqual(self.saved().boundary_stats_timing, "off")
+                self.assertEqual(self.on(), {self.variable.name, "Wind direction"})
+
+        self.assertRedirects(self.tick(timing=OFF), self.page_url)
+        self.assertEqual(self.on(), set())
+
+    def test_a_collection_with_no_variable_yet_can_choose_when(self):
+        self.collection.variables.all().delete()
+
+        self.assertNotContains(self.client.get(self.url), "Show an area map")
+        self.assertRedirects(self.tick(), self.page_url)
+        self.assertEqual(self.saved().boundary_stats_timing, "on_view")
+
+    def test_another_collections_or_organisations_variable_is_refused(self):
+        sibling = Collection.objects.create(catalog=self.collection.catalog, name="Sibling", slug="sibling")
+        others = {
+            "collection": self.add_variable("Rain", sibling),
+            "organisation": make_org_tree(make_organisation("other-org"))["variable"],
+        }
+        for whose, variable in others.items():
+            Variable.objects.filter(pk=variable.pk).update(has_area_map=False)
+            with self.subTest(whose):
+                response = self.tick(self.variable, variable)
+
+                self.assertEqual(response.status_code, 200)
+                self.assertIn("area_map_variables", response.context["form"].errors)
+                self.assertFalse(Variable.objects.get(pk=variable.pk).has_area_map)
+                self.assertEqual(self.on(), {self.variable.name, "Wind direction"})
+
+    def test_a_save_leaves_another_collections_variables_alone(self):
+        theirs = make_org_tree(make_organisation("other-org"))["variable"]
+
+        self.tick(self.variable)
+
+        self.assertTrue(Variable.objects.get(pk=theirs.pk).has_area_map)
+
+    def test_turning_one_on_records_when_for_it_alone_and_saving_again_does_not_move_it(self):
+        self.tick(self.variable, timing=ARRIVAL)
+        self.tick(self.variable, self.direction, timing=ARRIVAL)
+        since = self.since(self.direction)
+        self.assertIsNotNone(since)
+        self.assertIsNone(self.since(self.variable))
+
+        self.tick(self.variable, self.direction, timing=ARRIVAL, levels=["1", "2"])
+        self.assertEqual(self.since(self.direction), since)
+
+        self.tick(self.variable, timing=ARRIVAL)
+        self.tick(self.variable, self.direction, timing=ARRIVAL)
+        self.assertGreater(self.since(self.direction), since)
+
+    def test_the_tab_warns_about_averages_of_directions(self):
+        self.assertContains(self.client.get(self.url), "Averages of directions, such as wind direction, are misleading")

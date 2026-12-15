@@ -1098,8 +1098,15 @@ A Collection's choice of when its area statistics are computed, the third being 
 someone views it", computes one asset at one level the first time it is asked for, and saves it: a viewer picks that
 level, or whoever styles the Variable previews the area map there or fits its range, which asks for every level offered
 (#993). *On arrival*, "As data arrives", computes every COG as it is saved; what it is missing is still filled on view.
-See ADR 0065.
+Both leave out a Variable without an **Area map**. See ADR 0065.
 _Avoid_: lazy, on demand, precomputed
+
+**Area map**:
+A Variable's area statistics drawn over the boundaries of one level, on the public item page. Each Variable has one or
+not (`Variable.has_area_map`, the admin's "Show an area map"), ticked on its Collection's Area statistics tab; every
+Variable starts with one, and the Collection decides when it is computed and for which levels. Turned off, nothing is
+computed for it and what it had is kept. See ADR 0065 (#995).
+_Avoid_: choropleth, boundary map
 
 ### Styling
 
