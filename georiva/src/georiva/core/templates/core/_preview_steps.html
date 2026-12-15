@@ -1,0 +1,19 @@
+{% load i18n %}
+{% comment %}
+    Prev / next through time, floating on the preview map (#570): the Raster
+    view's and the Area map view's, worked by preview_stepper.js. Expects
+    ``frame``, the item drawn first, and ``step_url``. Valid is the headline, run
+    the small print under it.
+{% endcomment %}
+<div class="vs-step-overlay" id="vs-step" role="group" aria-label="{% trans 'Preview time' %}"
+     data-url="{{ step_url }}" data-item="{{ frame.itemPk|stringformat:'d' }}"
+     {% if frame.hasPrev %}data-has-prev{% endif %} {% if frame.hasNext %}data-has-next{% endif %}>
+    <button type="button" id="vs-step-prev" aria-label="{% trans 'Previous time' %}"{% if not frame.hasPrev %} disabled{% endif %}>&lsaquo;</button>
+    <div class="vs-step-label" aria-live="polite">
+        <strong id="vs-step-time">{{ frame.time }}</strong>
+        <small id="vs-step-run"
+               data-failed="{% trans 'Could not load that time.' %}"
+               data-run-label="{% trans 'Run' %}">{% if frame.referenceTime %}{% trans "Run" %} {{ frame.referenceTime }}{% endif %}</small>
+    </div>
+    <button type="button" id="vs-step-next" aria-label="{% trans 'Next time' %}"{% if not frame.hasNext %} disabled{% endif %}>&rsaquo;</button>
+</div>

@@ -1,6 +1,7 @@
 {% load i18n %}
 {% comment %}
-    The latest item's areas in the Area map view's Preview panel (#993), drawn by
+    One item's areas in the Area map view's Preview panel (#993), the latest until
+    the arrows step to another, drawn by
     area_styling.js with the settings beside it, saved or not. The script asks for
     them as the view opens, which may have areas computed.
     ``data-url`` is there only when there is something to draw.
@@ -29,6 +30,7 @@
         <div class="vs-map-wrap">
             <div class="vs-map" data-area="map"></div>
             {% include "visualization/_area_tooltip.html" with id="vs-area-tooltip" %}
+            {% include "core/_preview_steps.html" with frame=preview.frame step_url=preview.step_url %}
             <div class="vs-step-veil" data-area="computing" role="status" hidden>
                 <span class="vs-step-spinner" aria-hidden="true"></span>
                 <span class="vs-area-computing">{% trans "Computing…" %}</span>
@@ -45,7 +47,6 @@
             <span data-area="note" hidden></span>
         </div>
         <div class="vs-map-meta">
-            <p>{% trans "Latest item:" %} <span data-area="item">{{ preview.item_label }}</span></p>
             <p>{% trans "Drawn with the settings beside it, saved or not. Colours taken from this variable's default style are drawn as last saved." %}</p>
         </div>
     {% endif %}

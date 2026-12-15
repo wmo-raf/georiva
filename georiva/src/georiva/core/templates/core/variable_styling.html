@@ -1468,17 +1468,7 @@
                 {% else %}
                     <div class="vs-map-wrap">
                         <div class="vs-map" id="vs-map"></div>
-                        {# Prev / next through time, floating on the map (#570). Valid is the headline, run the small print under it. #}
-                        <div class="vs-step-overlay" role="group" aria-label="{% trans 'Preview time' %}">
-                            <button type="button" id="vs-step-prev" aria-label="{% trans 'Previous time' %}" disabled>&lsaquo;</button>
-                            <div class="vs-step-label" aria-live="polite">
-                                <strong id="vs-step-time">{{ preview.item.time }}</strong>
-                                <small id="vs-step-run"
-                                       data-failed="{% trans 'Could not load that time.' %}"
-                                       data-run-label="{% trans 'Run' %}">{% if preview.item.reference_time %}{% trans "Run" %} {{ preview.item.reference_time }}{% endif %}</small>
-                            </div>
-                            <button type="button" id="vs-step-next" aria-label="{% trans 'Next time' %}" disabled>&rsaquo;</button>
-                        </div>
+                        {% include "core/_preview_steps.html" with frame=preview.config step_url=preview.config.stepUrl %}
                         <div class="vs-step-veil" id="vs-step-veil" hidden aria-hidden="true">
                             <span class="vs-step-spinner"></span>
                         </div>
@@ -1527,6 +1517,7 @@
     <script src="{% static 'js/legend.js' %}"></script>
     <script src="{% static 'core/js/stepped_classes.js' %}"></script>
     <script src="{% static 'core/js/style_editor.js' %}"></script>
+    <script src="{% static 'core/js/preview_stepper.js' %}"></script>
     {% if area_map %}
         <script src="{% static 'js/area_map.js' %}"></script>
         <script src="{% static 'core/js/area_styling.js' %}"></script>
@@ -1737,102 +1728,21 @@
                 });
             }
 
-
-            /**
-             Stepping the map through time (#570). Each press asks the server for
-             the neighbouring item of the same run and swaps its texture in
-             place; the palette, opacity and stops are untouched, so edits keep
-             repainting whichever item is on screen. Nothing is remembered: a
-             reload goes back to the latest item.
-             **/
-
-            const stepPrev = document.getElementById('vs-step-prev');
-            const stepNext = document.getElementById('vs-step-next');
-            const stepRun = document.getElementById('vs-step-run');
-            const stepVeil = document.getElementById('vs-step-veil');
-            let stepItemPk = previewConfig ? previewConfig.itemPk : null;
-            let stepBusy = false;
-            let stepRunText = stepRun ? stepRun.textContent : '';
-
-            function setStepButtons(hasPrev, hasNext) {
-                stepPrev.disabled = stepBusy || !hasPrev;
-                stepNext.disabled = stepBusy || !hasNext;
-            }
-
-            /** The failure takes the run line's place until the next step. */
-            function showStepFailure() {
-                stepRun.textContent = stepRun.dataset.failed;
-                stepRun.classList.add('vs-step-failed');
-            }
-
-            async function step(direction) {
-                if (stepBusy || !previewConfig) {
-                    return;
-                }
-                stepBusy = true;
-                stepVeil.hidden = false;
-                setStepButtons(false, false);
-                stepRun.textContent = stepRunText;
-                stepRun.classList.remove('vs-step-failed');
-                let hasPrev = !stepPrev.dataset.end;
-                let hasNext = !stepNext.dataset.end;
-                try {
-                    const params = new URLSearchParams({item: stepItemPk, direction: direction});
-                    const response = await fetch(previewConfig.stepUrl + '?' + params.toString(), {
-                        headers: {'Accept': 'application/json'}
-                    });
-                    const frame = await response.json();
-                    if (!response.ok) {
-                        showStepFailure();
-                        return;
-                    }
-                    if (frame.item === null) {
-                        // An end of the run: nothing moved, and that direction
-                        // has nothing left to offer.
-                        if (direction === 'prev') {
-                            hasPrev = false;
-                        } else {
-                            hasNext = false;
-                        }
-                        return;
-                    }
-                    const drawn = mapPreview ? await mapPreview.setTexture(frame.textureUrl, frame.bounds) : false;
-                    if (!drawn) {
-                        showStepFailure();
-                        return;
-                    }
-                    stepItemPk = frame.itemPk;
-                    document.getElementById('vs-step-time').textContent = frame.time;
-                    stepRunText = frame.referenceTime ? stepRun.dataset.runLabel + ' ' + frame.referenceTime : '';
-                    stepRun.textContent = stepRunText;
-                    document.getElementById('vs-step-link').href = frame.itemUrl;
-                    hasPrev = frame.hasPrev;
-                    hasNext = frame.hasNext;
-                } catch (error) {
-                    console.error('Stepping the preview failed', error);
-                    showStepFailure();
-                } finally {
-                    stepBusy = false;
-                    stepVeil.hidden = true;
-                    stepPrev.dataset.end = hasPrev ? '' : '1';
-                    stepNext.dataset.end = hasNext ? '' : '1';
-                    setStepButtons(hasPrev, hasNext);
-                }
-            }
-
-            if (previewConfig) {
-                setStepButtons(previewConfig.hasPrev, previewConfig.hasNext);
-                stepPrev.dataset.end = previewConfig.hasPrev ? '' : '1';
-                stepNext.dataset.end = previewConfig.hasNext ? '' : '1';
-                stepPrev.addEventListener('click', function () {
-                    step('prev');
-                });
-                stepNext.addEventListener('click', function () {
-                    step('next');
-                });
-            }
-
             initMap();
+            if (previewConfig) {
+                // The palette, opacity and stops are untouched, so edits keep
+                // repainting whichever item is on screen.
+                const stepVeil = document.getElementById('vs-step-veil');
+                GeoRivaPreviewStepper.create(async function (frame) {
+                    const drawn = mapPreview ? await mapPreview.setTexture(frame.textureUrl, frame.bounds) : false;
+                    if (drawn) {
+                        document.getElementById('vs-step-link').href = frame.itemUrl;
+                    }
+                    return drawn;
+                }, function (busy) {
+                    stepVeil.hidden = !busy;
+                });
+            }
             // Last: it draws what the editor opened with, hint, legend and map colours.
             editor.start();
         });

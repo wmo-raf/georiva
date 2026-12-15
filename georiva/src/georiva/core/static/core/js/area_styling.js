@@ -1,6 +1,7 @@
 /**
  * The Area map view of the Variable Styling page: its editors (#992), the
- * live map of the latest item's areas and "Fit to latest item" (#993).
+ * live map of an item's areas, the latest until the arrows step to another, and
+ * "Fit to this item" (#993).
  *
  *     GeoRivaAreaStyling.start({basemapStyleUrl});
  *
@@ -73,10 +74,11 @@
     }
 
     /**
-     * The map of the latest item's areas in `root`. `settings()` is the form to
+     * The map of an item's areas in `root`. `settings()` is the form to
      * ask with. One request at a time: a change made while the server is still
      * computing is asked about once it has answered, and the overtaken answer
-     * is not drawn.
+     * is not drawn. Stepping to another time changes the item alone: the level,
+     * the colours and the view stay.
      */
     function createPreview(root, settings, options) {
         const part = name => root.querySelector(`[data-area="${name}"]`);
@@ -85,8 +87,13 @@
         let layer = null;
         let zoomed = false;
         let mapReady = null;
-        let asking = false;
+        let running = null;
         let again = false;
+        const steps = GeoRivaPreviewStepper.create(async function () {
+            // Said on the map, with a way to retry, if its areas cannot be had: still the item on screen.
+            await ask();
+            return true;
+        });
 
         function openMap() {
             if (!GeoRivaRasterPreview.hasWebGL()) {
@@ -151,7 +158,6 @@
                 return;
             }
             say(null);
-            part('item').textContent = areaMap.item_label;
             layer.draw(areaMap, GeoRivaAreaMap.tileUrl(window.location.origin + root.dataset.tilesUrl, {
                 variable: root.dataset.variable,
                 time: areaMap.time,
@@ -162,12 +168,17 @@
             zoomOnce(areaMap.bounds);
         }
 
-        async function ask() {
-            if (asking) {
+        /** Resolves once what is on the page now has been drawn, or why not has been said. */
+        function ask() {
+            if (running) {
                 again = true;
-                return;
+            } else {
+                running = run();
             }
-            asking = true;
+            return running;
+        }
+
+        async function run() {
             let slow = null;
             try {
                 // The map first: without one, nothing is worth computing.
@@ -182,6 +193,7 @@
                     const level = levels.find(button => button.getAttribute('aria-pressed') === 'true').dataset.level;
                     const body = settings();
                     body.set('level', level);
+                    body.set('item', steps.item());
                     const answer = await GeoRivaAreaMap.request(root.dataset.url, body, {
                         csrfToken: options.csrfToken,
                         failed: root.dataset.failed,
@@ -198,7 +210,7 @@
             } finally {
                 clearTimeout(slow);
                 computing.hidden = true;
-                asking = false;
+                running = null;
             }
         }
 
@@ -210,14 +222,15 @@
         });
         part('retry').addEventListener('click', ask);
 
-        return {refresh: ask};
+        return {refresh: ask, item: steps.item};
     }
 
     /**
-     * "Fit to latest item": fills the range beside the button in, as if typed.
-     * What the operator types there while it is computing is kept instead.
+     * "Fit to this item": fills the range beside the button in, as if typed, from
+     * the item `preview` shows, or the latest without a preview. What the
+     * operator types there while it is computing is kept instead.
      */
-    function wireFit(button, statistic, csrfToken) {
+    function wireFit(button, statistic, preview, csrfToken) {
         const form = button.form;
         const bounds = [form.querySelector('[name="area_min"]'), form.querySelector('[name="area_max"]')];
         const status = form.querySelector('[data-area-fit-status]');
@@ -230,13 +243,17 @@
             const asked = statistic.value;
             const body = new FormData();
             body.set('area_statistic', asked);
+            const item = preview && preview.item();
+            if (preview) {
+                body.set('item', item);
+            }
             typed = false;
             button.disabled = true;
             status.textContent = status.dataset.computing;
             const {data, detail} = await GeoRivaAreaMap.post(button.dataset.url, body, csrfToken);
             button.disabled = false;
-            if (statistic.value !== asked) {
-                status.textContent = '';  // another statistic's numbers by now
+            if (statistic.value !== asked || (preview && preview.item() !== item)) {
+                status.textContent = '';  // another statistic's or item's numbers by now
                 return;
             }
             if (!data) {
@@ -322,7 +339,7 @@
         if (chooser) {
             picked = chooserColours(chooser, changed);
         }
-        section.querySelectorAll('[data-area-fit]').forEach(button => wireFit(button, statistic, csrfToken));
+        section.querySelectorAll('[data-area-fit]').forEach(button => wireFit(button, statistic, preview, csrfToken));
         changed();
     }
 

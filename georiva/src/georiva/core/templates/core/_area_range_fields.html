@@ -4,8 +4,9 @@
     Variable's. Expects ``form``. The inputs are told apart by name and by
     ``data-ramp-range``: style_editor.js regenerates the stops as they change.
 
-    "Fit to latest item" (#993) fills both in from the latest item's areas;
-    area_styling.js asks ``fit_url`` for them.
+    "Fit to this item" (#993) fills both in from the areas of the item on the
+    preview map, or of the latest without one (``fits_latest``); area_styling.js
+    asks ``fit_url`` for them.
 {% endcomment %}
 <div class="vs-field-row vs-area-range">
     <div class="vs-field">
@@ -16,13 +17,13 @@
         <label for="{{ form.area_max.id_for_label }}">{{ form.area_max.label }}{% if variable.units %} ({{ variable.units }}){% endif %}</label>
         {{ form.area_max }}
     </div>
-    <button type="button" class="button button-secondary" data-area-fit data-url="{{ fit_url }}">{% trans "Fit to latest item" %}</button>
+    <button type="button" class="button button-secondary" data-area-fit data-url="{{ fit_url }}">{% if fits_latest %}{% trans "Fit to latest item" %}{% else %}{% trans "Fit to this item" %}{% endif %}</button>
 </div>
 <p class="help-text vs-area-fit-status" role="status" data-area-fit-status
    data-computing="{% trans 'Computing…' %}"
    data-failed="{% trans 'The areas could not be computed. The range is as it was.' %}"
    data-kept="{% trans 'The fit was not applied: you changed the range while it was being computed.' %}"
-   data-done="{% trans 'Lowest and highest over every level of the latest item, {item}. Change them as you like: nothing is saved yet.' %}"></p>
+   data-done="{% trans 'Lowest and highest over every level, {item}. Change them as you like: nothing is saved yet.' %}"></p>
 <p class="help-text">
     {% trans "The same for every date and boundary level, so choose a range that covers them all. The variable's own range does not change." %}
 </p>

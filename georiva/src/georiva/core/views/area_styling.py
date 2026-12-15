@@ -11,7 +11,7 @@ whose view shows nothing of this one. ``area=start`` beside it opens the chooser
 as is ``analysis/zonal_stats/area_map.py``'s; :func:`variable_area_style_colours`
 asks it about settings nobody has saved.
 
-The area map's preview and "Fit to latest item" (#993) are asked of their own
+The area map's preview and "Fit to this item" (#993) are asked of their own
 addresses, :func:`variable_area_preview` and :func:`variable_area_fit`: the
 viewers' one answers for no Collection it does not serve, an internal one
 included, and knows of no unsaved setting. Areas are computed and answered as for
@@ -45,6 +45,7 @@ from .styling import (
     RampStartForm,
     RampStopsForm,
     StyleFieldsForm,
+    _preview_frame,
     add_model_errors,
     asked_style,
     int_or_none,
@@ -64,7 +65,7 @@ STORE = "store"
 OFF = "off"
 NO_BOUNDARIES = "no-boundaries"
 
-#: Why the latest Item's areas cannot be drawn here (#993): there is none, or
+#: Why no Item's areas can be drawn here (#993): there is none, or
 #: the tile servers serve this Collection to nobody, its operators included.
 PREVIEW_NO_ITEM = "no-item"
 PREVIEW_NOT_SERVED = "not-served"
@@ -338,6 +339,9 @@ class AreaMapView:
         if not levels:
             return {"unavailable": NO_BOUNDARIES}
         shows_sum = variable.shown_area_statistic == Statistic.SUM
+        preview = self._preview(levels)
+        # With no item on screen a fit reads the latest.
+        self.fits_latest = bool(preview["unavailable"])
         return {
             "unavailable": None,
             "form": self.statistic_form
@@ -348,14 +352,14 @@ class AreaMapView:
             "shows_sum": shows_sum,
             "sum": Statistic.SUM,
             "colours": self._sum_html() if shows_sum else self._colours_html(),
-            "preview": self._preview(levels),
+            "preview": preview,
         }
 
     def _preview(self, levels) -> dict:
         """What ``_styling_area_preview.html`` shows: the levels to switch between,
         or why there is nothing to draw. Computes nothing."""
         variable, collection = self.variable, self.variable.collection
-        asset = _latest_asset(variable)
+        asset = _asset_of(Item.objects.latest_for_variable(variable), variable)
         if asset is None:
             return {"unavailable": PREVIEW_NO_ITEM}
         # The rule Martin's gate answers by (``machine_plane/auth_view.py``), which
@@ -369,7 +373,8 @@ class AreaMapView:
             # From the page's own origin, where the operator is signed in.
             "tiles_url": martin_boundary_stats_url(collection, base=MARTIN_PREFIX),
             "bounds_json": json.dumps(list(asset.item.bounds) if asset.item.bounds else None),
-            "item_label": _item_label(asset.item),
+            "frame": _preview_frame(asset.item, variable),
+            "step_url": reverse("variable_preview_step", args=[collection.pk, variable.pk]),
         }
 
     def _render(self, template, context) -> str:
@@ -380,6 +385,7 @@ class AreaMapView:
                 "variable": self.variable,
                 "form_url": self.url(),
                 "ramp_catalog_url": reverse("colorramp:index"),
+                "fits_latest": self.fits_latest,
                 "fit_url": reverse("variable_area_fit", args=[self.variable.collection_id, self.variable.pk]),
                 **context,
             },
@@ -550,9 +556,8 @@ def variable_area_style_colours(request, collection_pk, variable_pk):
     return JsonResponse(coloured(variable, Statistic.MEAN if statistic == Statistic.SUM else statistic, style))
 
 
-def _latest_asset(variable) -> Asset | None:
-    """The COG of the Item the page previews, or ``None`` without one."""
-    item = Item.objects.latest_for_variable(variable)
+def _asset_of(item, variable) -> Asset | None:
+    """The Variable's COG in ``item``, or ``None`` without one."""
     if item is None:
         return None
     assets = item.assets.filter(variable=variable, format=Asset.Format.COG)
@@ -588,27 +593,36 @@ def _asked_area_style(request, variable, statistic) -> tuple:
     return asked_style(request.POST, variable, AreaStyle)
 
 
-def _to_compute(variable) -> tuple:
-    """``(asset, levels, None)``, the latest Item's COG and the levels its area map
-    is offered at, or ``(None, [], refusal)``."""
+def _to_compute(request, variable) -> tuple:
+    """``(asset, levels, None)``, the COG of the Item posted as ``item``, or of the
+    latest without one, and the levels its area map is offered at, or
+    ``(None, [], refusal)``."""
     from georiva.analysis.zonal_stats.service import offered_levels
 
     levels = offered_levels(variable.collection)
     if not levels:
         return None, [], _refused(_("This dataset has no area map."))
-    asset = _latest_asset(variable)
+    if "item" in request.POST:
+        pk = int_or_none(request.POST["item"])
+        item = get_org_object_or_404(request, Item, pk=pk, collection=variable.collection)
+        missing = _("This variable has nothing to draw at that time.")
+    else:
+        item = Item.objects.latest_for_variable(variable)
+        missing = _("This variable has no item to draw yet.")
+    asset = _asset_of(item, variable)
     if asset is None:
-        return None, [], _refused(_("This variable has no item to draw yet."))
+        return None, [], _refused(missing)
     return asset, levels, None
 
 
 @require_POST
 def variable_area_preview(request, collection_pk, variable_pk):
-    """The latest Item's area map at ``level`` under the settings on the page, saved or not.
+    """An Item's area map at ``level`` under the settings on the page, saved or not.
 
-    Answers as a viewer's request does (``analysis/zonal_stats/views.py``), names
-    the Item drawn and says where its areas are: ``bounds``, for the map to open
-    on, of those with a value at ``level``. Posted: ``area_statistic``; for a sum, ``ramp`` and
+    Answers as a viewer's request does (``analysis/zonal_stats/views.py``), gives
+    the times its tiles are asked with and says where its areas are: ``bounds``, for
+    the map to open on, of those with a value at ``level``. Posted: ``item``, the
+    latest without it; ``area_statistic``; for a sum, ``ramp`` and
     ``reverse``; for the rest, ``stops``, ``under`` and ``over`` as
     :func:`variable_area_style_colours` takes them. Saves no setting.
     """
@@ -616,7 +630,7 @@ def variable_area_preview(request, collection_pk, variable_pk):
     from georiva.analysis.zonal_stats.service import extent_with_values
 
     variable = _variable(request, collection_pk, variable_pk)
-    asset, levels, refusal = _to_compute(variable)
+    asset, levels, refusal = _to_compute(request, variable)
     if refusal is not None:
         return refusal
     level = int_or_none(request.POST.get("level"))
@@ -638,15 +652,14 @@ def variable_area_preview(request, collection_pk, variable_pk):
             "bounds": extent_with_values(asset, level),
             "time": item.time_iso,
             "reference_time": item.reference_time_iso,
-            "item_label": _item_label(item),
         }
     )
 
 
 @require_POST
 def variable_area_fit(request, collection_pk, variable_pk):
-    """The lowest and highest ``area_statistic`` of the latest Item over every level
-    offered, served and rounded outwards: a range for the operator to start from.
+    """The lowest and highest ``area_statistic`` of an Item, ``item`` or the latest, over every
+    level offered, served and rounded outwards: a range for the operator to start from.
     Saves no setting, and gives no range unless every level could be computed."""
     from georiva.analysis.zonal_stats.area_map import rounded_range, value_range
     from georiva.analysis.zonal_stats.on_view import Unavailable, have_stats
@@ -657,7 +670,7 @@ def variable_area_fit(request, collection_pk, variable_pk):
         return refusal
     if statistic == Statistic.SUM:
         return _refused(_("A sum has no range to fit: its colours are stretched to each map."))
-    asset, levels, refusal = _to_compute(variable)
+    asset, levels, refusal = _to_compute(request, variable)
     if refusal is not None:
         return refusal
     try:
@@ -666,15 +679,12 @@ def variable_area_fit(request, collection_pk, variable_pk):
         return _refused(why.detail, why.status, why.headers)
     low, high = value_range(asset, statistic, levels)
     if low is None:
-        return _refused(_("No area has a value in the latest item."))
+        return _refused(_("No area has a value in this item."))
     if low == high:
         # No range: the form would refuse it.
         return _refused(
-            _("Every area has the same value in the latest item, %(value)s. Type a range around it.") % {"value": low}
+            _("Every area has the same value in this item, %(value)s. Type a range around it.") % {"value": low}
         )
     low, high = rounded_range(low, high)
-    return JsonResponse({"min": low, "max": high, "item_label": _item_label(asset.item)})
-
-
-def _item_label(item) -> str:
-    return localize(timezone.localtime(item.time))
+    label = localize(timezone.localtime(asset.item.time))
+    return JsonResponse({"min": low, "max": high, "item_label": label})

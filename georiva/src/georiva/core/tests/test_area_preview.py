@@ -1,4 +1,4 @@
-"""The area map's preview and "Fit to latest item" on the Styling page (#993).
+"""The area map's preview, its time arrows and "Fit to this item" on the Styling page (#993).
 
 Both are asked of the page's own addresses, which compute areas as a viewer's
 pick does. What the preview answers is compared with what a viewer is given
@@ -55,6 +55,12 @@ class AreaPreviewCase(AreaStyleCase):
             self.url("variable_area_preview"), {"level": level, "area_statistic": statistic, **settings}
         )
 
+    def add_item(self, day):
+        """An Item of March 2026 with a COG of the Variable."""
+        item = Item.objects.create(collection=self.collection, time=datetime(2026, 3, day, 6, 0, tzinfo=UTC))
+        Asset.objects.create(item=item, variable=self.variable, href=f"{day}.tif", format=Asset.Format.COG)
+        return item
+
     def stops(self, *rows):
         return json.dumps([{"value": value, "color": color} for value, color in rows])
 
@@ -108,16 +114,25 @@ class PreviewTests(AreaPreviewCase):
         self.assertEqual(set(BoundaryZonalStats.objects.values_list("boundary__level", flat=True)), {2})
         self.assertEqual(self.preview(level=2, statistic="sum").json()["stops"][0][0], 800.0)
 
-    def test_it_draws_the_latest_item_and_names_it(self):
-        later = Item.objects.create(collection=self.collection, time=datetime(2026, 3, 2, 6, 0, tzinfo=UTC))
-        Asset.objects.create(item=later, variable=self.variable, href="later.tif", format=Asset.Format.COG)
+    def test_it_draws_the_latest_item(self):
+        later = self.add_item(2)
 
         answer = self.preview().json()
 
         self.assertEqual(answer["time"], "2026-03-02T06:00:00Z")
         self.assertIsNone(answer["reference_time"])
-        self.assertIn("2026", answer["item_label"])
         self.assertEqual(set(BoundaryZonalStats.objects.values_list("item", flat=True)), {later.pk})
+
+    def test_it_draws_the_item_stepped_to_and_computes_no_other(self):
+        self.add_item(3)
+        earlier = self.add_item(2)
+
+        answer = self.preview(item=earlier.pk).json()
+
+        self.assertEqual(answer["time"], "2026-03-02T06:00:00Z")
+        self.assertTrue(answer["computed"])
+        self.assertEqual(set(BoundaryZonalStats.objects.values_list("item", flat=True)), {earlier.pk})
+        self.assertFalse(self.preview(item=earlier.pk).json()["computed"])
 
     def test_it_says_where_the_areas_with_a_value_are(self):
         self.assertEqual(self.preview(level=1).json()["bounds"], [-10, -10, 10, 10])
@@ -164,6 +179,20 @@ class RefusalTests(AreaPreviewCase):
 
         self.assert_told(self.preview(), 400, "no item")
 
+    def test_an_item_that_is_not_this_collections_is_not_found(self):
+        theirs = make_org_tree(self.other_org)["item"]
+        for item in (theirs.pk, "x"):
+            for name in ("variable_area_preview", "variable_area_fit"):
+                with self.subTest(name, item=item):
+                    posted = {"level": 1, "area_statistic": "mean", "item": item}
+                    self.assertEqual(self.client.post(self.url(name), posted).status_code, 404)
+        self.assertFalse(BoundaryZonalStats.objects.exists())
+
+    def test_an_item_without_this_variable_has_nothing_to_draw(self):
+        bare = Item.objects.create(collection=self.collection, time=datetime(2026, 3, 2, 6, 0, tzinfo=UTC))
+
+        self.assert_told(self.preview(item=bare.pk), 400, "nothing to draw at that time")
+
     def test_a_level_the_collection_does_not_offer_is_refused(self):
         for level in (3, "", "x"):
             with self.subTest(level=level):
@@ -182,8 +211,8 @@ class RefusalTests(AreaPreviewCase):
 
 
 class FitTests(AreaPreviewCase):
-    def fit(self, statistic="mean"):
-        return self.client.post(self.url("variable_area_fit"), {"area_statistic": statistic})
+    def fit(self, statistic="mean", **posted):
+        return self.client.post(self.url("variable_area_fit"), {"area_statistic": statistic, **posted})
 
     def fitted(self, statistic="mean"):
         response = self.fit(statistic)
@@ -201,6 +230,17 @@ class FitTests(AreaPreviewCase):
 
         self.assertEqual(self.fitted("mean"), (2.0, 3.0))
         self.assertEqual(self.fitted("min"), (1.0, 3.0))
+
+    def test_it_fits_the_item_on_screen_and_the_latest_without_one(self):
+        earlier, latest = self.add_item(2), self.add_item(3)
+
+        for posted, fitted in (({"item": earlier.pk}, earlier), ({}, latest)):
+            with self.subTest(**posted):
+                BoundaryZonalStats.objects.all().delete()
+                response = self.fit(**posted)
+                self.assertEqual(response.status_code, 200, response.content)
+                self.assertIn(f"March {fitted.time.day}, 2026", response.json()["item_label"])
+                self.assertEqual(set(BoundaryZonalStats.objects.values_list("item", flat=True)), {fitted.pk})
 
     def test_the_range_is_rounded_outwards_to_a_few_digits(self):
         for west, east, expected in (
@@ -220,7 +260,7 @@ class FitTests(AreaPreviewCase):
     def test_one_value_everywhere_is_no_range(self):
         self.west = self.east = 4.0
 
-        self.assert_told(self.fit(), 400, "same value in the latest item, 4.0")
+        self.assert_told(self.fit(), 400, "same value in this item, 4.0")
 
     def test_missing_levels_are_computed_and_kept_and_nothing_is_saved(self):
         self.from_ramp()
@@ -297,6 +337,25 @@ class PageTests(AreaPreviewCase):
         self.assertEqual(panel["data-url"], self.url("variable_area_preview"))
         self.assertEqual([button["data-level"] for button in panel.select("[data-level]")], ["1", "2"])
         self.assertIn(f"org={self.org.slug}", panel["data-tiles-url"])
+
+    def test_its_arrows_start_at_the_latest_item_and_know_their_ends(self):
+        self.add_item(2)
+        latest = self.add_item(3)
+
+        steps = self.panel().find(id="vs-step")
+
+        self.assertEqual(steps["data-item"], str(latest.pk))
+        self.assertEqual(steps["data-url"], self.url("variable_preview_step"))
+        self.assertIn("March 3, 2026", self.text(steps))
+        self.assertFalse(steps.find(id="vs-step-prev").has_attr("disabled"))
+        self.assertTrue(steps.find(id="vs-step-next").has_attr("disabled"))
+
+    def test_the_fit_says_which_item_it_reads(self):
+        for visibility, label in (("public", "Fit to this item"), ("internal", "Fit to latest item")):
+            with self.subTest(visibility):
+                self.offer(visibility=visibility)
+                button = self.section(area="start").select_one("[data-area-fit]")
+                self.assertEqual(button.get_text(strip=True), label)
 
     def test_the_caption_says_the_default_style_is_drawn_as_saved(self):
         caption = self.text(self.panel())
