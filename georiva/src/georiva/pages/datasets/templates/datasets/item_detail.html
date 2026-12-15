@@ -233,25 +233,7 @@
 
                     {# The area under the pointer: the statistic its map shows, then mean, min and max (#991) #}
                     {% if boundary_stats_levels %}
-                        <div class="gr-boundary-tooltip" id="grBoundaryTooltip" hidden>
-                            <div class="gr-boundary-tooltip-name" data-part="name"></div>
-                            <div class="gr-boundary-tooltip-stat gr-boundary-tooltip-stat--shown">
-                                <span class="gr-boundary-tooltip-label" data-part="label"></span>
-                                <strong class="gr-boundary-tooltip-value" data-part="shown"></strong>
-                            </div>
-                            <div class="gr-boundary-tooltip-stat">
-                                <span class="gr-boundary-tooltip-label">{% trans "Mean" %}</span>
-                                <span class="gr-boundary-tooltip-value" data-part="mean"></span>
-                            </div>
-                            <div class="gr-boundary-tooltip-stat">
-                                <span class="gr-boundary-tooltip-label">{% trans "Minimum" %}</span>
-                                <span class="gr-boundary-tooltip-value" data-part="min"></span>
-                            </div>
-                            <div class="gr-boundary-tooltip-stat">
-                                <span class="gr-boundary-tooltip-label">{% trans "Maximum" %}</span>
-                                <span class="gr-boundary-tooltip-value" data-part="max"></span>
-                            </div>
-                        </div>
+                        {% include "visualization/_area_tooltip.html" with id="grBoundaryTooltip" %}
                     {% endif %}
 
                     {# Loading #}
@@ -756,6 +738,7 @@
     <script src="{% static 'js/georiva-basemap.js' %}"></script>
     <script src="{% static 'js/colour_table.js' %}"></script>
     <script src="{% static 'js/legend.js' %}"></script>
+    <script src="{% static 'js/area_map.js' %}"></script>
     <script src="{% static 'js/item-detail.js' %}"></script>
     <script>
         document.addEventListener('DOMContentLoaded', function () {
