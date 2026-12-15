@@ -238,7 +238,7 @@ Multiple apps register Wagtail admin customizations via `wagtail_hooks.py` files
 | events          | `events/wagtail_hooks.py`               | `register_admin_urls`, `insert_global_admin_css`, core's Instance settings-group hook                   |
 | accounts        | `accounts/wagtail_hooks.py`             | `register_admin_urls`, `register_account_menu_item`                                                     |
 | downloads, harvest, processing, timeseries_store, visualization | each app's `wagtail_hooks.py` | `register_admin_urls` only                                              |
-| zonal_stats     | `analysis/zonal_stats/wagtail_hooks.py` | `GEORIVA_AFTER_SAVE_ASSET` — not an admin hook: it enqueues zonal stats when an asset is saved          |
+| zonal_stats     | `analysis/zonal_stats/wagtail_hooks.py` | `GEORIVA_AFTER_SAVE_ASSET` — not an admin hook: it enqueues zonal stats when an asset is saved, for a Collection that computes them as data arrives |
 
 **Convention**: Each app owns its admin integration. ViewSets are registered via hooks, not in `INSTALLED_APPS`. Menu
 items use FontAwesome SVG icons via `wagtailfontawesomesvg`.
@@ -254,7 +254,8 @@ Topic (thematic tag) ──M2M──→ Catalog ──1:N──→ Collection �
 
 - **Catalog** (`core/models/catalog.py`): Top container, maps to STAC Catalog. Owns file_format, boundary, clip_mode.
 - **Collection** (`core/models/collection.py`): Dataset within catalog. Owns temporal config (time_resolution, forecast
-  settings) and `boundary_stats_levels`. It carries no link to what feeds it: a feed (`DataFeed`, `PushFeed`,
+  settings), `boundary_stats_timing` (when area statistics are computed: Off for a new one, ADR 0065) and
+  `boundary_stats_levels`. It carries no link to what feeds it: a feed (`DataFeed`, `PushFeed`,
   `HarvestFeed`) points at its Catalog.
 - **Variable** (`core/models/variable.py`): Measured quantity. Maps raw source bands via a `sources` StreamField
   (`primary` / `u_component` / `v_component` `SourceBlock`s) plus a `transform_type` (`PASSTHROUGH`,

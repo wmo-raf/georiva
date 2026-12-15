@@ -66,17 +66,17 @@ class PanelsLeadToTheirTabTests(_Page):
         self.assertEqual(links["Visibility"], [self.tab("publishing")])
 
     def test_its_area_statistics_are_said_and_lead_to_their_tab(self):
-        self.update(boundary_stats_levels=[1, 2])
+        self.update(boundary_stats_timing="on_arrival", boundary_stats_levels=[1, 2])
 
         response = self.client.get(self.url)
 
-        self.assertEqual(details_rows(response)["Area statistics"], "Boundary levels 1, 2 Change")
+        self.assertEqual(details_rows(response)["Area statistics"], "As data arrives, at boundary levels 1, 2 Change")
         self.assertEqual(details_links(response)["Area statistics"], [self.tab("area-statistics")])
 
-    def test_a_collection_with_no_area_statistics_says_so(self):
-        self.update(boundary_stats_levels=[])
+    def test_a_collection_whose_area_statistics_are_off_says_so(self):
+        self.update(boundary_stats_timing="off", boundary_stats_levels=[1, 2])
 
-        self.assertEqual(details_rows(self.client.get(self.url))["Area statistics"], "None computed Change")
+        self.assertEqual(details_rows(self.client.get(self.url))["Area statistics"], "Off Change")
 
     def test_a_forecasts_retention_is_said_and_leads_to_its_tab(self):
         self.update(is_forecast=True, forecast_horizon_hours=240, retain_past_forecasts=False)
@@ -101,13 +101,18 @@ class PanelsLeadToTheirTabTests(_Page):
         self.assertNotContains(response, self.tab("forecast-retention"))
 
     def test_a_member_who_may_not_change_collections_reads_the_facts_without_the_links(self):
-        self.update(is_forecast=True, retain_past_forecasts=True, boundary_stats_levels=[1, 2])
+        self.update(
+            is_forecast=True,
+            retain_past_forecasts=True,
+            boundary_stats_timing="on_arrival",
+            boundary_stats_levels=[1, 2],
+        )
         sign_in_member(self.client, "view_collection", "view_catalog")
 
         response = self.client.get(self.url)
 
         self.assertEqual(details_rows(response)["Past forecasts"], "Kept")
-        self.assertEqual(details_rows(response)["Area statistics"], "Boundary levels 1, 2")
+        self.assertEqual(details_rows(response)["Area statistics"], "As data arrives, at boundary levels 1, 2")
         self.assertNotContains(response, f"/collection/{self.collection.pk}/settings/")
 
     def test_a_member_who_may_change_collections_is_offered_them(self):

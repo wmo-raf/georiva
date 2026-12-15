@@ -37,7 +37,7 @@ from django.db.models import Exists, F, OuterRef, Q
 from django.utils import timezone
 
 from georiva.analysis.zonal_stats.tasks import (
-    computes_boundary_stats,
+    computes_on_arrival,
     enqueue_harvested_boundary_stats,
     enqueue_lost_boundary_stats,
 )
@@ -237,7 +237,7 @@ def _index_window(feed, collection, upstream, result: HarvestResult, *, recheck:
     # claims its asset, so the recovery below does not take a run still queued
     # for a lost one. A Store asset has no file to compute them from (ADR 0044).
     # Nothing renders from them.
-    backfill = not reach.is_store and computes_boundary_stats(collection)
+    backfill = not reach.is_store and computes_on_arrival(collection)
     # What the Upstream still has: the times of its items — each a run, where it
     # has runs, and a valid time — and the places, a time and a Variable, its
     # mapped assets fill.

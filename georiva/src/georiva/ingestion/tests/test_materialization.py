@@ -318,7 +318,9 @@ class AfterSaveAssetHookTests(MaterializerFixture):
         AdminBoundary.objects.create(
             name_0="Testland", gid_0="TST", level=1, geom=MultiPolygon(Polygon.from_bbox((10, -5, 20, 5)))
         )
-        Collection.objects.filter(pk=self.collection.pk).update(boundary_stats_levels=[1])
+        Collection.objects.filter(pk=self.collection.pk).update(
+            boundary_stats_timing="on_arrival", boundary_stats_levels=[1]
+        )
         self.item.collection.refresh_from_db()
 
         with (
@@ -331,8 +333,23 @@ class AfterSaveAssetHookTests(MaterializerFixture):
 
         delay.assert_called_once_with(asset.pk)
 
+    def test_a_saved_cog_enqueues_nothing_in_a_new_collection(self):
+        AdminBoundary.objects.create(
+            name_0="Testland", gid_0="TST", level=1, geom=MultiPolygon(Polygon.from_bbox((10, -5, 20, 5)))
+        )
+
+        with (
+            mock.patch.object(zonal_tasks.compute_boundary_zonal_stats, "delay") as delay,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            self._materialize()
+
+        delay.assert_not_called()
+
     def test_no_zonal_statistics_are_enqueued_where_no_boundaries_are_loaded(self):
-        Collection.objects.filter(pk=self.collection.pk).update(boundary_stats_levels=[1])
+        Collection.objects.filter(pk=self.collection.pk).update(
+            boundary_stats_timing="on_arrival", boundary_stats_levels=[1]
+        )
         self.item.collection.refresh_from_db()
 
         with (

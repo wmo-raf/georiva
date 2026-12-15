@@ -589,7 +589,9 @@ class StoreReadPlaneTests(StoreFeedMixin, TestCase):
         AdminBoundary.objects.create(
             name_0="Testland", gid_0="TST", level=1, geom=MultiPolygon(Polygon.from_bbox((-10, -10, 10, 10)))
         )
-        Collection.objects.filter(pk=self.collection.pk).update(boundary_stats_levels=[1])
+        Collection.objects.filter(pk=self.collection.pk).update(
+            boundary_stats_timing="on_arrival", boundary_stats_levels=[1]
+        )
         Asset.objects.update(created=timezone.now() - timedelta(hours=1))
 
         with mock.patch("celery.app.task.Task.apply_async") as swept:

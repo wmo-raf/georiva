@@ -284,13 +284,14 @@ def available_levels_by_variable(item, collection) -> dict[str, list[int]]:
     collection's ``boundary_stats_levels`` (de-configuring a level hides it,
     even if stale rows survive) and backed by at least one row with a
     non-null mean (a run that covered nothing would otherwise promise a
-    blank choropleth).
+    blank choropleth). A collection switched Off has none available, though its
+    rows are kept (ADR 0065 §10).
 
     One query. Filtering on ``time`` prunes the hypertable to the item's own
     chunk, which the (boundary, variable, item) index cannot do on its own.
     """
-    wanted = set(getattr(collection, "boundary_stats_levels", None) or [])
-    if not wanted:
+    wanted = set(collection.boundary_stats_levels or [])
+    if not wanted or not collection.offers_area_statistics:
         return {}
 
     from .models import BoundaryZonalStats

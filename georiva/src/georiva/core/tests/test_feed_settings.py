@@ -162,6 +162,19 @@ class CollectionUnderAFeedTests(_FeedSettings):
         collection.refresh_from_db()
         self.assertEqual(collection.visibility, "private")
 
+    def test_when_area_statistics_are_computed_is_chosen_under_the_feed_too(self):
+        feed, collection, _ = self.pull()
+        url = self.url("feed_settings_collection_tab", feed, collection_pk=collection.pk, tab="area-statistics")
+        self.assertContains(self.client.get(url), "<dt>As data arrives</dt>", html=True)
+
+        refused = self.client.post(url, {"boundary_stats_timing": "on_arrival"})
+        self.assertContains(refused, "Tick at least one boundary level")
+
+        response = self.client.post(url, {"boundary_stats_timing": "on_arrival", "boundary_stats_levels": ["1"]})
+        self.assertRedirects(response, url)
+        collection.refresh_from_db()
+        self.assertEqual((collection.boundary_stats_timing, collection.boundary_stats_levels), ("on_arrival", [1]))
+
     def test_a_collection_of_another_feed_is_not_found_under_this_one(self):
         feed, _, _ = self.pull()
         other, other_collection, _ = self.push()

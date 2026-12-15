@@ -75,7 +75,7 @@ class ForecastRetentionTab(SettingsTab):
         return collection.is_forecast
 
 
-class _BoundaryLevelsForm(OwnFieldsForm):
+class _AreaStatisticsForm(OwnFieldsForm):
     """The levels as tick boxes; the model's own form field for an array is a line of comma-separated text."""
 
     boundary_stats_levels = forms.TypedMultipleChoiceField(
@@ -86,7 +86,7 @@ class _BoundaryLevelsForm(OwnFieldsForm):
         label=_("Boundary levels"),
         help_text=_(
             "Level 1 is the largest division (a region), level 2 the next (a district), level 3 the one below "
-            "(a sub-district). Tick none to compute no area statistics for this collection."
+            "(a sub-district)."
         ),
     )
 
@@ -94,11 +94,17 @@ class _BoundaryLevelsForm(OwnFieldsForm):
 class AreaStatisticsTab(SettingsTab):
     slug = "area-statistics"
     label = _("Area statistics")
-    fields = ("boundary_stats_levels",)
+    fields = ("boundary_stats_timing", "boundary_stats_levels")
     intro = _(
-        "As data arrives, its values are summarised over every area of the administrative boundary levels ticked here."
+        "This collection's values summarised over every area of an administrative boundary level, "
+        "for the area map on its public item pages."
     )
-    form_class = _BoundaryLevelsForm
+    template_name = "core/settings/collection_area_statistics.html"
+    form_class = _AreaStatisticsForm
+    widgets = {"boundary_stats_timing": forms.RadioSelect}
+    labels = {"boundary_stats_timing": _("When area statistics are computed")}
+    # Each choice is explained beside the field, in the tab's template.
+    help_texts = {"boundary_stats_timing": ""}
 
 
 class TimeseriesTab(SettingsTab):

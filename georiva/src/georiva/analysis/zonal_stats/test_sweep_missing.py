@@ -16,7 +16,7 @@ from django.utils import timezone
 
 from georiva.analysis.zonal_stats import tasks
 from georiva.analysis.zonal_stats.models import BoundaryZonalStats
-from georiva.core.models import Asset, Item
+from georiva.core.models import Asset, Collection, Item
 from georiva.organisations.testing import make_org_tree, make_organisation
 
 DELAY = "georiva.analysis.zonal_stats.tasks.compute_boundary_zonal_stats.delay"
@@ -34,6 +34,7 @@ class SweepMissingBoundaryStatsTests(TestCase):
         cls.tree = make_org_tree(make_organisation("kenya"))
         cls.collection = cls.tree["collection"]
         cls.collection.boundary_stats_levels = [1]
+        cls.collection.boundary_stats_timing = Collection.BoundaryStatsTiming.ON_ARRIVAL
         cls.collection.save()
         # The tree's own item sits in March; a hypertable cannot move a row
         # across chunks, so replace it rather than re-time it.
@@ -101,6 +102,11 @@ class SweepMissingBoundaryStatsTests(TestCase):
 
     def test_a_collection_without_levels_is_skipped(self):
         self.collection.boundary_stats_levels = []
+        self.collection.save()
+        self.assertEqual(self.sweep(), [])
+
+    def test_a_collection_switched_off_is_skipped(self):
+        self.collection.boundary_stats_timing = Collection.BoundaryStatsTiming.OFF
         self.collection.save()
         self.assertEqual(self.sweep(), [])
 

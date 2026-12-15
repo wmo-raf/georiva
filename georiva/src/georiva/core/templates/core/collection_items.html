@@ -310,10 +310,10 @@
             <tr>
                 <th scope="row">{% trans "Area statistics" %}</th>
                 <td>
-                    {% if collection.boundary_stats_levels %}
-                        {% blocktrans with levels=collection.boundary_stats_levels|join:", " %}Boundary levels {{ levels }}{% endblocktrans %}
+                    {% if collection.offers_area_statistics %}
+                        {% blocktrans with when=collection.get_boundary_stats_timing_display levels=collection.boundary_stats_levels|join:", " %}{{ when }}, at boundary levels {{ levels }}{% endblocktrans %}
                     {% else %}
-                        <span class="ci-muted">{% trans "None computed" %}</span>
+                        <span class="ci-muted">{% trans "Off" %}</span>
                     {% endif %}
                     {% if settings_links.area_statistics %}
                         <a href="{{ settings_links.area_statistics }}">{% trans "Change" %}</a>

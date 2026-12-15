@@ -84,7 +84,9 @@ class ItemDetailMachinePlaneConfigTests(TestCase):
         cls.variable = tree["variable"]
         # The map only offers the choropleth for a collection that has levels,
         # and only lists an item that has a COG for the active variable.
-        Collection.objects.filter(pk=cls.collection.pk).update(boundary_stats_levels=[1])
+        Collection.objects.filter(pk=cls.collection.pk).update(
+            boundary_stats_timing="on_arrival", boundary_stats_levels=[1]
+        )
         cls.collection.refresh_from_db()
         Asset.objects.filter(item=cls.item).update(format=Asset.Format.COG)
         from georiva.core.models import Item
@@ -200,7 +202,9 @@ class ItemDetailBoundaryAvailabilityTests(TestCase):
         Asset.objects.create(item=cls.item, variable=cls.other_variable, href="rain.tif")
         Asset.objects.filter(item=cls.item).update(format=Asset.Format.COG)
 
-        Collection.objects.filter(pk=cls.collection.pk).update(boundary_stats_levels=[1, 2])
+        Collection.objects.filter(pk=cls.collection.pk).update(
+            boundary_stats_timing="on_arrival", boundary_stats_levels=[1, 2]
+        )
         cls.collection.refresh_from_db()
 
         cls.level_1 = _boundary(level=1, gid="TST1")
@@ -264,6 +268,16 @@ class ItemDetailBoundaryAvailabilityTests(TestCase):
         self._stats(self.variable, self.level_2)
         Collection.objects.filter(pk=self.collection.pk).update(boundary_stats_levels=[1])
 
+        self.assertEqual(self._availability(), {self.variable.slug: [1]})
+
+    def test_switching_off_hides_the_map_and_keeps_the_rows(self):
+        self._stats(self.variable, self.level_1)
+        collection = Collection.objects.filter(pk=self.collection.pk)
+
+        collection.update(boundary_stats_timing="off")
+        self.assertNotIn('data-mode="boundaries"', self._response().content.decode())
+
+        collection.update(boundary_stats_timing="on_arrival")
         self.assertEqual(self._availability(), {self.variable.slug: [1]})
 
     def test_rows_with_no_usable_value_do_not_count(self):

@@ -1,7 +1,9 @@
 from datetime import datetime
 
 from django.contrib.postgres.fields import ArrayField
+from django.core.exceptions import ValidationError
 from django.db import models
+from django.utils.translation import gettext_lazy as _
 from django_extensions.db.models import TimeStampedModel
 from modelcluster.models import ClusterableModel
 
@@ -270,6 +272,22 @@ class Collection(AbstractCollection, HarvestProvenance, TimeStampedModel, Cluste
         help_text="The type of the recipe that created this collection to hold its output, if one did.",
     )
 
+    # When area statistics are computed (ADR 0065): for every COG as it is
+    # saved, or never. Off keeps the rows already computed.
+    class BoundaryStatsTiming(models.TextChoices):
+        OFF = "off", "Off"
+        ON_ARRIVAL = "on_arrival", "As data arrives"
+
+    boundary_stats_timing = models.CharField(
+        "When area statistics are computed",
+        max_length=10,
+        choices=BoundaryStatsTiming.choices,
+        default=BoundaryStatsTiming.OFF,
+        help_text=(
+            "Off computes no area statistics and offers no area map. As data arrives computes them for every "
+            "file saved, at the boundary levels chosen."
+        ),
+    )
     boundary_stats_levels = ArrayField(
         models.IntegerField(choices=ADM_LEVEL_CHOICES),
         blank=True,
@@ -278,7 +296,7 @@ class Collection(AbstractCollection, HarvestProvenance, TimeStampedModel, Cluste
         help_text=(
             "Administrative boundary levels for zonal statistics. "
             "1 = region, 2 = district, 3 = sub-district. "
-            "Leave blank to disable. Stats are computed for all selected levels."
+            "Stats are computed for all selected levels."
         ),
     )
 
@@ -299,11 +317,18 @@ class Collection(AbstractCollection, HarvestProvenance, TimeStampedModel, Cluste
         from georiva.timeseries_store.override import check_override
 
         self.timeseries_chunk_warnings = check_override(self)
+        if self.offers_area_statistics and not self.boundary_stats_levels:
+            raise ValidationError({"boundary_stats_levels": _("Tick at least one boundary level, or choose Off.")})
 
     @property
     def keeps_timeseries_store(self) -> bool:
         """Whether this collection keeps a Timeseries store: it is on the Full Zarr route (ADR 0058)."""
         return self.timeseries_route == self.TimeseriesRoute.FULL_ZARR
+
+    @property
+    def offers_area_statistics(self) -> bool:
+        """Whether this collection's area statistics are computed and shown at all: it is not Off (ADR 0065)."""
+        return self.boundary_stats_timing != self.BoundaryStatsTiming.OFF
 
     @property
     def reads_variables_from_files(self) -> bool:

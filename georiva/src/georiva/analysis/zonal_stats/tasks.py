@@ -125,22 +125,25 @@ def loaded_levels(collection) -> list[int]:
     return sorted(set(AdminBoundary.objects.filter(level__in=levels).values_list("level", flat=True)))
 
 
-def computes_boundary_stats(collection) -> bool:
+def computes_on_arrival(collection) -> bool:
     """
-    Whether a run of ``compute_boundary_zonal_stats`` over ``collection`` could
-    write a row: it computes some boundary level, and boundaries of one of
-    those levels are loaded. Asked once by a writer before it enqueues.
+    Whether a COG saved in ``collection`` is to have its statistics computed
+    now: the collection computes them as data arrives (ADR 0065), and
+    boundaries of one of its levels are loaded, without which a run could write
+    no row. Asked once by a writer before it enqueues.
     """
     from adminboundarymanager.models import AdminBoundary
 
-    levels = getattr(collection, "boundary_stats_levels", None)
+    if collection.boundary_stats_timing != collection.BoundaryStatsTiming.ON_ARRIVAL:
+        return False
+    levels = collection.boundary_stats_levels
     return bool(levels) and AdminBoundary.objects.filter(level__in=levels).exists()
 
 
 def enqueue_boundary_stats(asset_id: int) -> None:
     """
     Enqueue ``compute_boundary_zonal_stats`` for one asset once the caller's
-    writes commit, having asked :func:`computes_boundary_stats` first. Used by
+    writes commit, having asked :func:`computes_on_arrival` first. Used by
     the after-save hook of a materialized COG (#715) and, through
     :func:`enqueue_harvested_boundary_stats`, by a harvest of Remote assets
     (#639); a worker that ran before the commit would not find the asset.
@@ -348,7 +351,8 @@ def sweep_missing_boundary_stats() -> None:
 
     The absence of ``BoundaryZonalStats`` rows for a COG asset is the signal:
     any asset in the recency window, past the grace period, with no row at one
-    of its collection's configured levels is re-dispatched.  Every boundary gets
+    of its collection's configured levels is re-dispatched, where the collection
+    computes them as data arrives (ADR 0065).  Every boundary gets
     a row (all-None when nothing intersects), so a finished run never looks
     missing.  ``persist_stats`` upserts, so a redundant run is harmless; a
     per-asset cache claim still keeps a backed-up queue from receiving the same
@@ -385,8 +389,9 @@ def sweep_missing_boundary_stats() -> None:
     settled = now - MISSING_STATS_GRACE
     dispatched = 0
 
-    collections = Collection.objects.filter(is_active=True, boundary_stats_levels__isnull=False).exclude(
-        boundary_stats_levels=[]
+    # Only these are owed rows: elsewhere a missing row means nothing was asked for (ADR 0065 §9).
+    collections = Collection.objects.filter(
+        is_active=True, boundary_stats_timing=Collection.BoundaryStatsTiming.ON_ARRIVAL
     )
 
     for collection in collections:
