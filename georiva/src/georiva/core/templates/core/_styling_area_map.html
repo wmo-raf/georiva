@@ -6,9 +6,7 @@
 {% endcomment %}
 <section class="vs-panel" id="vs-area-map">
     <h2 class="w-label-1">{% trans "Area map" %}</h2>
-    {% if area_map.unavailable == "store" %}
-        <p class="help-text">{% trans "This variable has no area map: its data is read from an Upstream store, which has none yet." %}</p>
-    {% elif area_map.unavailable == "off" %}
+    {% if area_map.unavailable == "off" %}
         <p class="help-text">
             {% trans "This variable has no area map: its collection's area statistics are off." %}
             {% if area_map.settings_url %}

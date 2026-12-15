@@ -6,6 +6,7 @@ from django.urls import reverse
 
 from georiva.core.models import Collection, Variable
 from georiva.core.testing import sign_in_member
+from georiva.harvest.models import HarvestFeed, UpstreamShape
 from georiva.organisations.testing import dial_org, make_org_tree, make_organisation
 
 from .test_collection_settings import _Settings
@@ -40,6 +41,20 @@ class AreaStatisticsTabTests(_Settings):
 
         self.assertRedirects(response, self.page_url)
         self.assertEqual(self.saved().boundary_stats_levels, [2, 3])
+
+    def test_a_virtual_forecast_is_told_what_is_not_computed_as_data_arrives(self):
+        told = "never computed as data arrives"
+        self.assertNotContains(self.client.get(self.url), told)
+
+        feed = HarvestFeed.objects.create(
+            name="Store",
+            catalog=self.collection.catalog,
+            upstream_url="https://data.upstream.example/gfs.icechunk",
+            upstream_shape=UpstreamShape.STORE,
+        )
+        Collection.objects.filter(pk=self.collection.pk).update(harvested_by=feed)
+
+        self.assertContains(self.client.get(self.url), told)
 
     def test_a_new_collection_is_off(self):
         response = self.client.get(self.url)

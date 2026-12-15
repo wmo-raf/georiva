@@ -276,18 +276,18 @@ class NoAreaMapTests(AreaMapSectionCase):
 
         self.assert_one_line(self.section(), "no boundaries are loaded")
 
-    def test_an_upstream_store_says_so_whether_or_not_it_is_off(self):
+    def test_a_collection_read_from_an_upstream_store_is_set_up_as_any_other(self):
         feed = HarvestFeed.objects.create(
             name="Store",
             catalog=self.tree["catalog"],
             upstream_url="https://data.upstream.example/gfs.icechunk",
             upstream_shape=UpstreamShape.STORE,
         )
-        for timing in ("on_view", "off"):
-            with self.subTest(timing):
-                self.offer(harvested_by=feed, boundary_stats_timing=timing)
+        self.offer(harvested_by=feed)
+        self.assertEqual(self.chosen(self.section()), "mean")
 
-                self.assert_one_line(self.section(), "read from an Upstream store")
+        self.offer(boundary_stats_timing="off")
+        self.assert_one_line(self.section(), "area statistics are off")
 
 
 class WhoMayChooseTests(AreaMapSectionCase):

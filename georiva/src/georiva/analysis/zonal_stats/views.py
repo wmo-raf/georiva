@@ -7,6 +7,7 @@ from rest_framework import serializers, status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from georiva.core import values
 from georiva.core.models import Asset, Collection, Variable
 from georiva.organisations.access import scoped_queryset
 
@@ -15,7 +16,7 @@ from .service import offered_levels_of
 
 
 class AreaStatisticsRequestSerializer(serializers.Serializer):
-    asset = serializers.IntegerField(help_text="The asset drawn on the map, a COG.")
+    asset = serializers.IntegerField(help_text="The asset drawn on the map: a COG, or a field of an Upstream store.")
     level = serializers.IntegerField(help_text="A boundary level its collection lists: 1, 2 or 3.")
 
 
@@ -53,7 +54,8 @@ class AreaStatisticsView(APIView):
     one included: the request names an asset and a level, never a geometry, so
     the work there is to ask for is finite and each piece is done once.
 
-    503 when it cannot be computed now and may be asked again.
+    503 when it cannot be computed now and may be asked again, its Upstream not
+    answering included; 502 when the Upstream answers without the field.
     """
 
     @extend_schema(request=AreaStatisticsRequestSerializer, responses={200: AreaStatisticsResponseSerializer})
@@ -74,11 +76,9 @@ class AreaStatisticsView(APIView):
             return Response({"detail": why.detail}, status=why.status, headers=why.headers)
 
     def _asset(self, request, pk):
-        # COGs only: area statistics are not computed over a Store asset (ADR 0065 §12).
         assets = scoped_queryset(
             request,
-            Asset.objects.filter(
-                format=Asset.Format.COG,
+            values.readable(Asset.objects.all()).filter(
                 variable__is_active=True,
                 item__collection__in=Collection.objects.visible_to(request),
             ),

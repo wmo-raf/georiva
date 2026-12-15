@@ -7,6 +7,7 @@ import threading
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import datetime
 
 import numpy as np
 from affine import Affine
@@ -108,9 +109,9 @@ class Session:
     the fields it decoded from them, until it ends (ADR 0046 §12).
     """
 
-    def __init__(self, *, in_unit: str | None = None):
+    def __init__(self, *, in_unit: str | None = None, stores_opened_since: datetime | None = None):
         self._open = True
-        self._stores = OpenStores()
+        self._stores = OpenStores(stores_opened_since)
         self._timeseries_stores = OpenTimeseriesStores()
         self._raster_env = _RasterEnv()
         #: The unit every value is returned in; ``None`` for each Variable's served unit.
@@ -283,14 +284,20 @@ class Session:
 
 
 @contextmanager
-def session(*, in_unit: str | None = None) -> Iterator[Session]:
+def session(*, in_unit: str | None = None, stores_opened_since: datetime | None = None) -> Iterator[Session]:
     """A reading session, ended when the block is left.
 
     Every value is returned in its Variable's served unit, or in ``in_unit``
     when one is named (ADR 0046 §11). A unit the source unit cannot reach is
     refused — :class:`ConversionRefused` — before anything is read.
+
+    ``stores_opened_since`` lets the session read a store this process already
+    has open, if it was opened then or later, and leaves the ones it opens for
+    the next (:class:`~.store.KeptStores`): for a reader somebody waits on. A
+    Store asset's ``modified`` is the time to name: a harvest writes the asset
+    once the store holds its step. Without it, the session opens its own.
     """
-    s = Session(in_unit=in_unit)
+    s = Session(in_unit=in_unit, stores_opened_since=stores_opened_since)
     try:
         yield s
     finally:

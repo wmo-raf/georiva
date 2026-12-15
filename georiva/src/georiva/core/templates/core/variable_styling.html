@@ -1116,8 +1116,11 @@
             position: absolute;
             inset: 0;
             display: flex;
+            flex-direction: column;
             align-items: center;
             justify-content: center;
+            gap: 0.6rem;
+            padding-inline: 1rem;
             border-radius: 4px;
             background: rgb(255 255 255 / 0.45);
             z-index: 1;
@@ -1128,6 +1131,7 @@
         }
 
         .vs-step-spinner {
+            flex-shrink: 0;
             inline-size: 2rem;
             block-size: 2rem;
             border: 3px solid rgb(0 0 0 / 0.2);
@@ -1195,7 +1199,7 @@
         }
 
         .vs-area-computing {
-            margin-inline-start: 0.6rem;
+            text-align: center;
             padding: 0.2rem 0.6rem;
             border-radius: 3px;
             background: var(--w-color-surface-page);

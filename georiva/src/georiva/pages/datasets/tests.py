@@ -275,11 +275,17 @@ class ItemDetailBoundaryAvailabilityTests(TestCase):
         Variable.objects.filter(collection=self.collection).update(has_area_map=False)
         self.assertNotIn('data-mode="boundaries"', self._response().content.decode())
 
-    def test_a_variable_drawn_from_a_store_has_no_area_map(self):
-        """Area statistics are computed from COGs only (ADR 0065 §12)."""
-        Asset.objects.filter(variable=self.other_variable).update(format=Asset.Format.ZARR, store_array="rain")
+    def test_a_variable_drawn_from_a_store_has_an_area_map_and_the_wait_is_explained(self):
+        explained = "read from their source"
+        self.assertNotIn(explained, self._response().content.decode())
 
-        self.assertEqual(list(self._config()["boundaryAssetsByVariable"]), [self.variable.slug])
+        assets = Asset.objects.filter(variable=self.other_variable)
+        assets.update(format=Asset.Format.ZARR, store_array="rain", href="https://data.example.com/gfs.icechunk")
+
+        self.assertEqual(
+            set(self._config()["boundaryAssetsByVariable"]), {self.variable.slug, self.other_variable.slug}
+        )
+        self.assertIn(explained, self._response().content.decode())
 
     def test_the_config_names_the_asset_of_each_variable(self):
         assets = dict(Asset.objects.filter(item=self.item).values_list("variable__slug", "pk"))

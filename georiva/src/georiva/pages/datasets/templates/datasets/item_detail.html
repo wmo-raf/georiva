@@ -241,7 +241,7 @@
                         <div class="gr-map-spinner"></div>
                         <span id="grMapLoadingMsg"
                               data-loading="{% trans 'Loading layer…' %}"
-                              data-computing="{% trans 'Computing…' %}">{% trans "Loading layer…" %}</span>
+                              data-computing="{% if areas_read_from_store %}{% trans "Computing… These values are read from their source, so the first time can take up to a minute." %}{% else %}{% trans 'Computing…' %}{% endif %}">{% trans "Loading layer…" %}</span>
                     </div>
 
                     {# The area map could not be drawn: why, with the raster left in place #}

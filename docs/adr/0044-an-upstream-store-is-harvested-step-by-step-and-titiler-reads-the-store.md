@@ -295,7 +295,8 @@ the store, and Titiler draws maps by reading the store itself.**
 - Arrays with a level, then ensemble members and projected grids. *Since #830:* an array with extra axes whose values
   are listed is read at one value of each (§8); reducing over an axis, and levels whose values are not listed, are
   still out.
-- Time series and zonal statistics over store assets: a time series request says so, and zonal backfill skips them.
+- Time series over store assets: a time series request says so. Zonal statistics were out too: *since #984* they are
+  computed over a store asset when someone views its area map, and never as data arrives (ADR 0065 §12).
 - A cache shared across tile server workers. Measured, it would save the 0.5 s a worker takes to read a new field
   (0.8 s at the median when read directly), at most once
   per worker, and some of the 128 MB each worker spends. It would not touch what a worker pays to open a store

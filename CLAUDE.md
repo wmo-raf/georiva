@@ -48,9 +48,9 @@ georiva/src/georiva/          # Main Django application
 │   │                         #   window, point or series of a local or Remote COG, north-up float32 / NaN;
 │   │                         #   `values.readable(assets)` narrows a queryset to the assets it can read (COG
 │   │                         #   or Store asset) — callers ask it, never filter on `format` themselves (the one exception:
-│   │                         #   zonal statistics reads COGs only and selects `format=COG`);
+│   │                         #   zonal statistics computed as data arrives are COG-only and select `format=COG`);
 │   │                         #   store.py reads a Store asset: its store opened once per session at one
-│   │                         #   snapshot, with its feed's Pinned locations only (ADR 0044 §11, ADR 0046 §12);
+│   │                         #   snapshot (or kept by the process for a session given `stores_opened_since`, #984), with its feed's Pinned locations only (ADR 0044 §11, ADR 0046 §12);
 │   │                         #   a vector Store asset (`asset.store_vector`) is computed from its u and v (ADR 0048).
 │   │                         #   Every value reader goes through it; core/tests/test_values_guard.py fails
 │   │                         #   any other rasterio.open / xarray.open_* / read_bytes outside its allow-list

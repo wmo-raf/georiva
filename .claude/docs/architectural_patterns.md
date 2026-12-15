@@ -104,8 +104,9 @@ Access via import: `from georiva.core.storage import storage`
 - **A Store asset** (ADR 0044 §3) is a Remote asset whose href is a whole Upstream store: `format=ZARR`, the same
   href on every asset of the collection, the array's path in `Asset.store_array`, and the slice in its Item's
   reference time and valid time. Ask `asset.location.is_store` or filter with `store_q()`; `open_raster()` refuses
-  one. Readers that select `format=COG` (zonal statistics) leave Store assets out by that
-  alone, and a time series over one answers 501
+  one. Zonal statistics are computed over one only when someone views its area map
+  (ADR 0065 §12): what computes them as data arrives, recovers them or backfills them selects `format=COG`. A time
+  series over one answers 501
 - **A vector Store asset** (ADR 0048) is a store collection's wind speed or direction: its Variable has a vector
   `transform_type` and `u_component` / `v_component` sources naming two mapped arrays, and its asset has an empty
   `store_array`. Ask `asset.store_vector` (a `VectorComponents`, or `None`) — never test `store_array` yourself. It
