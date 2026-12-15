@@ -1,0 +1,330 @@
+"""The area map's preview and "Fit to latest item" on the Styling page (#993).
+
+Both are asked of the page's own addresses, which compute areas as a viewer's
+pick does. What the preview answers is compared with what a viewer is given
+once the same settings are saved.
+"""
+
+import json
+from datetime import UTC, datetime
+from unittest import mock
+
+import numpy as np
+from adminboundarymanager.models import AdminBoundary
+from bs4 import BeautifulSoup
+from django.contrib.gis.geos import MultiPolygon, Polygon
+from django.core.cache import cache
+from django.test import override_settings
+from django.urls import reverse
+from rasterio.transform import from_bounds
+
+from georiva.analysis.zonal_stats import on_view, service
+from georiva.analysis.zonal_stats.models import BoundaryZonalStats
+from georiva.core.machine_plane import MARTIN_PREFIX, martin_boundary_stats_url
+from georiva.core.models import AreaStyle, Asset, Item, Variable
+from georiva.core.testing import make_style
+from georiva.core.tests.test_area_style import BLACK, BLUE, RED, WHITE, AreaStyleCase
+from georiva.core.tests.test_styling_surface import make_ramp
+from georiva.organisations.testing import make_org_tree
+
+
+class AreaPreviewCase(AreaStyleCase):
+    """Two level 1 areas, one of ``west`` cells and one of ``east``. One level 2 area, half of each."""
+
+    def setUp(self):
+        super().setUp()
+        cache.delete_pattern("area-statistics*")
+        self.addCleanup(cache.delete_pattern, "area-statistics*")
+        self.west, self.east = 1.0, 3.0
+        AdminBoundary.objects.update(level=2)
+        for west, east in ((-10, 0), (0, 10)):
+            AdminBoundary.objects.create(
+                name_0="Testland", gid_0="TST", level=1, geom=MultiPolygon(Polygon.from_bbox((west, -10, east, 10)))
+            )
+        self.offer(boundary_stats_levels=[1, 2])
+
+    def read_band(self, location):
+        data = np.full((40, 40), self.west, dtype="float32")
+        data[:, 20:] = self.east
+        return service.Band(data=data, transform=from_bounds(-20, -20, 20, 20, 40, 40), crs="EPSG:4326")
+
+    def url(self, name):
+        return reverse(name, args=[self.collection.pk, self.variable.pk])
+
+    def preview(self, level=1, statistic="mean", **settings):
+        return self.client.post(
+            self.url("variable_area_preview"), {"level": level, "area_statistic": statistic, **settings}
+        )
+
+    def stops(self, *rows):
+        return json.dumps([{"value": value, "color": color} for value, color in rows])
+
+
+class PreviewTests(AreaPreviewCase):
+    def test_unsaved_stops_and_statistic_are_drawn_as_a_viewer_would_see_them_saved(self):
+        rows = ((0, "#0000ff"), (7, "#ff0000"))
+
+        response = self.preview(statistic="max", stops=self.stops(*rows), under="transparent", over="clamp")
+
+        self.assertEqual(response.status_code, 200, response.content)
+        answer = response.json()
+        self.assertEqual(answer["statistic"], "max")
+        self.assertEqual(answer["stops"], [[0, [0, 0, 0, 0]], [0, BLUE], [7, RED]])
+        self.assertTrue(answer["computed"])
+        self.assertTrue(answer["has_values"])
+        self.assertFalse(AreaStyle.objects.exists())
+        self.assertEqual(Variable.objects.get(pk=self.variable.pk).area_statistic, "mean")
+
+        self.choose("max")
+        self.save_rows(*rows, under="transparent")
+        viewed = self.drawn()
+        self.assertFalse(viewed.pop("computed"))  # the preview's rows were kept
+        self.assertEqual({key: answer[key] for key in viewed}, viewed)
+
+    def test_a_sum_is_stretched_with_the_ramp_picked_and_not_saved(self):
+        red_to_blue = make_ramp("Red to blue", self.org, ("#ff0000", "#0000ff"))
+
+        answer = self.preview(statistic="sum", ramp=red_to_blue.pk, reverse="on").json()
+
+        # 200 cells of 1, 200 cells of 3.
+        self.assertEqual(answer["stops"], [[200.0, BLUE], [600.0, RED]])
+        self.assertEqual(answer["legend"]["note"], "This scale is for this map only.")
+        self.assertFalse(AreaStyle.objects.exists())
+
+    def test_what_the_page_has_no_form_for_is_as_saved(self):
+        self.from_ramp()
+        self.post("save-area-sum", ramp=self.org_ramp.pk, reverse="on")
+
+        self.assertEqual(self.preview().json()["stops"], [[0, BLACK], [200, WHITE]])
+        self.assertEqual(self.preview(statistic="sum").json()["stops"], [[200.0, WHITE], [600.0, BLACK]])
+
+    def test_without_an_area_style_it_is_the_default_styles(self):
+        make_style(self.variable)
+
+        self.assertEqual(self.preview().json()["stops"], self.drawn()["stops"])
+
+    def test_each_level_is_computed_when_it_is_asked_for(self):
+        self.preview(level=2)
+
+        self.assertEqual(set(BoundaryZonalStats.objects.values_list("boundary__level", flat=True)), {2})
+        self.assertEqual(self.preview(level=2, statistic="sum").json()["stops"][0][0], 800.0)
+
+    def test_it_draws_the_latest_item_and_names_it(self):
+        later = Item.objects.create(collection=self.collection, time=datetime(2026, 3, 2, 6, 0, tzinfo=UTC))
+        Asset.objects.create(item=later, variable=self.variable, href="later.tif", format=Asset.Format.COG)
+
+        answer = self.preview().json()
+
+        self.assertEqual(answer["time"], "2026-03-02T06:00:00Z")
+        self.assertIsNone(answer["reference_time"])
+        self.assertIn("2026", answer["item_label"])
+        self.assertEqual(set(BoundaryZonalStats.objects.values_list("item", flat=True)), {later.pk})
+
+
+class RefusalTests(AreaPreviewCase):
+    def assert_told(self, response, status, words):
+        self.assertEqual(response.status_code, status, response.content)
+        self.assertIn(words, response.json()["detail"])
+
+    @override_settings(GEORIVA_AREA_STATISTICS_MAX_CONCURRENT=1)
+    def test_a_busy_server_says_so_and_can_be_asked_again(self):
+        with on_view._a_slot():
+            self.assert_told(self.preview(), 503, "Try again")
+
+        self.assertEqual(self.preview().status_code, 200)
+
+    def test_a_failure_says_so_and_can_be_asked_again(self):
+        with (
+            mock.patch.object(service, "read_band", side_effect=OSError("storage down")),
+            self.assertLogs("georiva.core.views.area_styling", level="ERROR"),
+        ):
+            response = self.preview()
+
+        self.assert_told(response, 500, "could not be computed")
+        self.assertNotIn("storage down", response.json()["detail"])
+        self.assertEqual(self.preview().status_code, 200)
+
+    def test_with_no_item_there_is_nothing_to_draw(self):
+        Item.objects.all().delete()
+
+        self.assert_told(self.preview(), 400, "no item")
+
+    def test_a_level_the_collection_does_not_offer_is_refused(self):
+        for level in (3, "", "x"):
+            with self.subTest(level=level):
+                self.assert_told(self.preview(level=level), 400, "no area map")
+        self.offer(boundary_stats_timing="off")
+        self.assert_told(self.preview(), 400, "no area map")
+        self.assertFalse(BoundaryZonalStats.objects.exists())
+
+    def test_settings_a_save_would_refuse_are_refused_before_anything_is_computed(self):
+        self.assertEqual(self.preview(stops='[{"value": "x"}]').status_code, 400)
+        self.assert_told(self.preview(statistic="sum", ramp=self.foreign_ramp.pk), 400, "Pick a ramp")
+        self.assertEqual(self.preview(statistic="std").status_code, 400)
+        self.units("K", "degC")
+        self.assert_told(self.preview(statistic="sum"), 400, "Sum is not offered")
+        self.assertFalse(BoundaryZonalStats.objects.exists())
+
+
+class FitTests(AreaPreviewCase):
+    def fit(self, statistic="mean"):
+        return self.client.post(self.url("variable_area_fit"), {"area_statistic": statistic})
+
+    def fitted(self, statistic="mean"):
+        response = self.fit(statistic)
+        self.assertEqual(response.status_code, 200, response.content)
+        return response.json()["min"], response.json()["max"]
+
+    def assert_told(self, response, status, words):
+        self.assertEqual(response.status_code, status, response.content)
+        self.assertEqual(set(response.json()), {"detail"})
+        self.assertIn(words, response.json()["detail"])
+
+    def test_the_lowest_and_highest_of_the_statistic_over_every_level(self):
+        # Level 1 keeps only the east, of 3; level 2 is half 1 and half 3.
+        AdminBoundary.objects.filter(level=1).first().delete()
+
+        self.assertEqual(self.fitted("mean"), (2.0, 3.0))
+        self.assertEqual(self.fitted("min"), (1.0, 3.0))
+
+    def test_one_value_everywhere_is_no_range(self):
+        self.west = self.east = 4.0
+
+        self.assert_told(self.fit(), 400, "same value in the latest item, 4.0")
+
+    def test_missing_levels_are_computed_and_kept_and_nothing_is_saved(self):
+        self.from_ramp()
+        before = AreaStyle.objects.values().get()
+
+        self.fitted("max")
+
+        self.assertEqual(set(BoundaryZonalStats.objects.values_list("boundary__level", flat=True)), {1, 2})
+        self.assertEqual(AreaStyle.objects.values().get(), before)
+        self.assertEqual(Variable.objects.get(pk=self.variable.pk).area_statistic, "mean")
+        self.assertFalse(self.preview(level=2).json()["computed"])
+
+    def test_it_is_in_the_served_unit(self):
+        self.units("K", "degC")
+        self.west, self.east = 273.15, 303.15
+
+        low, high = self.fitted()
+
+        self.assertAlmostEqual(low, 0, places=4)
+        self.assertAlmostEqual(high, 30, places=4)
+
+    def test_a_sum_has_no_range_to_fit(self):
+        self.assert_told(self.fit("sum"), 400, "stretched to each map")
+        self.assertFalse(BoundaryZonalStats.objects.exists())
+
+    @override_settings(GEORIVA_AREA_STATISTICS_MAX_CONCURRENT=1)
+    def test_one_level_that_cannot_be_computed_gives_no_range(self):
+        self.preview(level=1)
+
+        with on_view._a_slot():
+            self.assert_told(self.fit(), 503, "Try again")
+        with (
+            mock.patch.object(service, "read_band", side_effect=OSError("storage down")),
+            self.assertLogs("georiva.core.views.area_styling", level="ERROR"),
+        ):
+            self.assert_told(self.fit(), 500, "could not be computed")
+
+        self.assertEqual(self.fitted(), (1.0, 3.0))
+
+    def test_there_must_be_values_to_fit_to(self):
+        self.west = self.east = np.nan
+        self.assert_told(self.fit(), 400, "No area has a value")
+        self.offer(boundary_stats_timing="off")
+        self.assert_told(self.fit(), 400, "no area map")
+        self.offer(boundary_stats_timing="on_view")
+        Item.objects.all().delete()
+        self.assert_told(self.fit(), 400, "no item")
+
+
+class PageTests(AreaPreviewCase):
+    def panel(self, **params):
+        response = self.client.get(self.form_url, params)
+        self.assertEqual(response.status_code, 200)
+        return BeautifulSoup(response.content, "html.parser").find(id="vs-areas-panel")
+
+    def gate(self):
+        """What Martin's gate tells this operator's browser about the tiles."""
+        tiles = martin_boundary_stats_url(self.collection, MARTIN_PREFIX).format(z=0, x=0, y=0)
+        return self.client.get("/internal/tile-auth/", headers={"X-Original-URI": tiles}).status_code
+
+    def test_opening_the_page_computes_nothing(self):
+        self.from_ramp()
+        for params in ({}, {"area": "start"}, {"area": "scratch"}):
+            with mock.patch.object(service, "read_band", side_effect=AssertionError("computed")):
+                self.assertIsNotNone(self.panel(**params))
+        self.assertFalse(BoundaryZonalStats.objects.exists())
+
+    def test_it_is_offered_closed_with_a_switch_for_the_levels_offered(self):
+        self.offer(boundary_stats_levels=[1, 2, 3], visibility="public")  # nothing is loaded at 3
+
+        panel = self.panel()
+
+        self.assertTrue(panel.has_attr("hidden"))
+        self.assertEqual(panel["data-url"], self.url("variable_area_preview"))
+        self.assertEqual([button["data-level"] for button in panel.select("[data-level]")], ["1", "2"])
+        self.assertIn(f"org={self.org.slug}", panel["data-tiles-url"])
+
+    def test_with_no_item_it_says_so(self):
+        Item.objects.all().delete()
+
+        panel = self.panel()
+
+        self.assertIn("Nothing to preview yet", self.text(panel))
+        self.assertEqual(panel.select("[data-level]"), [])
+
+    def test_there_is_none_where_there_is_no_area_map(self):
+        self.offer(boundary_stats_timing="off")
+
+        self.assertIsNone(self.panel())
+
+    def test_it_is_drawn_for_exactly_the_collections_whose_tiles_the_operator_is_served(self):
+        for visibility, served in (("public", True), ("private", True), ("internal", False)):
+            with self.subTest(visibility):
+                self.offer(visibility=visibility)
+                self.assertEqual(self.gate(), 204 if served else 403)
+
+                panel = self.panel()
+
+                self.assertEqual(bool(panel.select("[data-level]")), served)
+                self.assertEqual("internal" in self.text(panel), not served)
+
+    def test_a_fit_is_offered_beside_a_range_and_never_for_a_sum(self):
+        def fits(**params):
+            return [button["data-url"] for button in self.section(**params).select("[data-area-fit]")]
+
+        self.assertEqual(fits(), [])
+        self.assertEqual(fits(area="start"), [self.url("variable_area_fit")])
+        self.from_ramp()
+        self.assertEqual(fits(), [self.url("variable_area_fit")])
+        self.choose("sum")
+        self.assertEqual(fits(), [])
+
+
+class WhoMayAskTests(AreaPreviewCase):
+    addresses = ("variable_area_preview", "variable_area_fit")
+
+    def test_another_organisations_variable_is_not_found(self):
+        theirs = make_org_tree(self.other_org)
+        for name in self.addresses:
+            with self.subTest(name):
+                url = reverse(name, args=[theirs["collection"].pk, theirs["variable"].pk])
+                response = self.client.post(url, {"level": 1, "area_statistic": "mean"})
+                self.assertEqual(response.status_code, 404)
+        self.assertFalse(BoundaryZonalStats.objects.exists())
+
+    def test_only_a_post_from_the_admin_computes(self):
+        for name in self.addresses:
+            with self.subTest(name):
+                self.assertEqual(self.client.get(self.url(name)).status_code, 405)
+        self.client.logout()
+        for name in self.addresses:
+            with self.subTest(name):
+                response = self.client.post(self.url(name), {"level": 1, "area_statistic": "mean"})
+                self.assertRedirects(
+                    response, f"{reverse('wagtailadmin_login')}?next={self.url(name)}", fetch_redirect_response=False
+                )
+        self.assertFalse(BoundaryZonalStats.objects.exists())

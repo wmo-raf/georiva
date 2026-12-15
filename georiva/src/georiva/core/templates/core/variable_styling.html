@@ -1158,6 +1158,98 @@
         .vs-map-note[hidden] {
             display: none;
         }
+
+        /* One of a few views: raster or areas, and which boundary level (#993). */
+        .vs-switch {
+            display: inline-flex;
+            margin-block-end: 0.75rem;
+            border: 1px solid var(--w-color-border-furniture);
+            border-radius: 5px;
+            overflow: hidden;
+        }
+
+        .vs-switch button {
+            padding: 0.35rem 0.9rem;
+            border: 0;
+            background: transparent;
+            color: var(--w-color-text-label);
+            font-size: 0.875rem;
+            cursor: pointer;
+        }
+
+        .vs-switch button + button {
+            border-inline-start: 1px solid var(--w-color-border-furniture);
+        }
+
+        .vs-switch button[aria-pressed="true"] {
+            background: var(--w-color-surface-button-default);
+            color: var(--w-color-text-button);
+            font-weight: 600;
+        }
+
+        .vs-area-computing {
+            margin-inline-start: 0.6rem;
+            padding: 0.2rem 0.6rem;
+            border-radius: 3px;
+            background: var(--w-color-surface-page);
+            color: var(--w-color-text-label);
+            font-size: 0.85em;
+        }
+
+        .vs-area-legend {
+            margin-block-start: 0.75rem;
+            color: var(--w-color-text-label);
+            font-size: 0.85em;
+        }
+
+        .vs-area-legend[hidden],
+        .vs-area-range > .button[hidden],
+        .vs-area-fit-status:empty {
+            display: none;
+        }
+
+        .vs-area-legend [data-area="scale"] {
+            margin-block: 0.4rem;
+        }
+
+        .vs-area-units {
+            color: var(--w-color-text-meta);
+        }
+
+        /* js/area_map.js's box beside the pointer, in the admin's own colours. */
+        .gr-boundary-tooltip {
+            position: absolute;
+            z-index: 2;
+            min-inline-size: 8rem;
+            padding: 0.4rem 0.6rem;
+            border: 1px solid var(--w-color-border-furniture);
+            border-radius: 4px;
+            background: var(--w-color-surface-page);
+            color: var(--w-color-text-label);
+            font-size: 0.8em;
+            pointer-events: none;
+        }
+
+        .gr-boundary-tooltip[hidden],
+        .gr-boundary-tooltip-stat[hidden] {
+            display: none;
+        }
+
+        .gr-boundary-tooltip-name {
+            font-weight: 600;
+        }
+
+        .gr-boundary-tooltip-stat {
+            display: flex;
+            gap: 0.75rem;
+            justify-content: space-between;
+        }
+
+        .gr-boundary-tooltip-stat--shown {
+            margin-block-end: 0.25rem;
+            border-block-end: 1px solid var(--w-color-border-furniture);
+            font-weight: 600;
+        }
     </style>
 {% endblock %}
 
@@ -1351,6 +1443,14 @@
             {% endcomment %}
             <section class="vs-panel vs-map-panel">
                 <h2 class="w-label-1">{% trans "Preview" %}</h2>
+                {% if not area_map.unavailable %}
+                    <div class="vs-switch" role="group" aria-label="{% trans 'Preview of' %}">
+                        <button type="button" data-preview-view="raster" aria-pressed="true">{% trans "Raster" %}</button>
+                        <button type="button" data-preview-view="areas" aria-pressed="false">{% trans "Area map" %}</button>
+                    </div>
+                    {% include "core/_styling_area_preview.html" with preview=area_map.preview %}
+                {% endif %}
+                <div id="vs-raster-preview">
                 {% if preview.unavailable == "no-data" %}
                     <p class="vs-map-note">
                         {% trans "Nothing to preview yet — no data has been ingested for this variable as a COG. The style can still be tuned; the map appears once the first file lands." %}
@@ -1397,6 +1497,7 @@
                         <a href="{{ preview.item_url }}" id="vs-step-link">{% trans "Open the full item preview" %}</a>
                     </div>
                 {% endif %}
+                </div>
             </section>
         </aside>
     </div>
@@ -1417,6 +1518,8 @@
     <script src="{% static 'js/legend.js' %}"></script>
     <script src="{% static 'core/js/stepped_classes.js' %}"></script>
     <script src="{% static 'core/js/style_editor.js' %}"></script>
+    <script src="{% static 'js/area_map.js' %}"></script>
+    <script src="{% static 'core/js/area_styling.js' %}"></script>
     <script src="{% static 'core/js/unsaved_guard.js' %}"
             data-confirm-suffix="{% trans 'Discard them and continue?' %}"></script>
     <script>
@@ -1715,25 +1818,8 @@
             // Last: it draws what the editor opened with, hint, legend and map colours.
             editor.start();
 
-            /**
-             The area map's own style (#992): the same editor on its own form,
-             which draws its own preview bar and touches nothing above. For a
-             sum there is only a ramp to pick.
-             **/
-            const areaForm = document.getElementById('vs-area-style-form');
-            if (areaForm) {
-                GeoRivaStyleEditor.create(areaForm, {}).start();
-                if ('scratch' in areaForm.dataset) {
-                    // As for a Variable style: land with the stops as JSON open.
-                    document.getElementById('vs-area-json-toggle').click();
-                }
-            }
-            const areaSumForm = document.getElementById('vs-area-sum-form');
-            if (areaSumForm) {
-                GeoRivaStyleEditor.rampPicker(areaSumForm.dataset.ids, function () {
-                    GeoRivaStyleEditor.markDirty(areaSumForm);
-                });
-            }
+            // The Area map section: area_styling.js.
+            GeoRivaAreaStyling.start({basemapStyleUrl: '{% static "basemap/georiva-basemap.json" %}'});
         });
     </script>
     <script>

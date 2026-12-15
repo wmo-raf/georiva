@@ -2,7 +2,7 @@
 {% comment %}
     The Styling page's Area map section: which statistic of each area the item
     page's area map shows (#991), and its colours (#992), each with its own
-    form. With no area map to set up, one line says why in place of the controls.
+    form, and the way to their preview (#993). With no area map to set up, one line says why in place of the controls.
 {% endcomment %}
 <section class="vs-panel" id="vs-area-map">
     <h2 class="w-label-1">{% trans "Area map" %}</h2>
@@ -54,6 +54,9 @@
         <div class="vs-area-colours">
             <h3 class="w-label-2">{% trans "Colours" %}</h3>
             {{ area_map.colours }}
+            <p>
+                <button type="button" class="button button-small button-secondary" id="vs-area-show">{% trans "Preview the area map" %}</button>
+            </p>
         </div>
     {% endif %}
 </section>

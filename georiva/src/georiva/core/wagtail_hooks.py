@@ -27,6 +27,8 @@ from .views import (
     collection_styling,
     feed_settings,
     plugin_list,
+    variable_area_fit,
+    variable_area_preview,
     variable_area_style_colours,
     variable_area_style_stops,
     variable_preview_step,
@@ -86,6 +88,16 @@ def urlconf_georivacore():
             "collection/<int:collection_pk>/styling/<int:variable_pk>/area-colours/",
             variable_area_style_colours,
             name="variable_area_style_colours",
+        ),
+        path(
+            "collection/<int:collection_pk>/styling/<int:variable_pk>/area-preview/",
+            variable_area_preview,
+            name="variable_area_preview",
+        ),
+        path(
+            "collection/<int:collection_pk>/styling/<int:variable_pk>/area-fit/",
+            variable_area_fit,
+            name="variable_area_fit",
         ),
         path(
             "collection/<int:collection_pk>/styling/<int:variable_pk>/preview-step/",

@@ -39,15 +39,19 @@ def area_map(asset: Asset, level: int) -> dict:
     with, once its rows are there. No stops and no legend when a sum has no
     value to be stretched over."""
     variable = asset.variable
-    statistic = variable.shown_area_statistic
-    sums = sum_range(asset, level) if statistic == Statistic.SUM else (None, None)
-    return coloured(variable, statistic, variable.own_area_style, sums)
+    return area_map_with(asset, level, variable.shown_area_statistic, variable.own_area_style)
+
+
+def area_map_with(asset: Asset, level: int, statistic: str, own: AreaStyle | None) -> dict:
+    """:func:`area_map` under another ``statistic`` and area style, saved or not (#993)."""
+    sums = value_range(asset, Statistic.SUM, [level]) if statistic == Statistic.SUM else (None, None)
+    return coloured(asset.variable, statistic, own, sums)
 
 
 def coloured(variable, statistic: str, own: AreaStyle | None, sums: tuple = (None, None)) -> dict:
     """What ``statistic`` of ``variable`` is drawn with when ``own`` is the area
     map's own style, saved or not; ``None`` is no style of its own. ``sums`` are
-    the lowest and highest of the map being drawn (:func:`sum_range`), which only
+    the lowest and highest of the map being drawn (:func:`value_range`), which only
     a sum needs."""
     if statistic == Statistic.SUM:
         stops = _stretched_stops(*_sum_ramp(variable, own), *sums)
@@ -98,16 +102,17 @@ def _fixed(variable, own: AreaStyle | None) -> tuple[list, dict]:
     return stops, legend(variable, style, evenly=is_own)
 
 
-def sum_range(asset: Asset, level: int) -> tuple[float | None, float | None]:
-    """The lowest and highest sum of the map, in the served unit."""
+def value_range(asset: Asset, statistic: str, levels: list[int]) -> tuple[float | None, float | None]:
+    """The lowest and highest ``statistic`` of ``asset``'s areas at ``levels``, in
+    the served unit; ``None`` twice when no area has a value."""
     from .models import BoundaryZonalStats
 
-    sums = BoundaryZonalStats.objects.filter(
-        time=asset.item.time, item=asset.item, variable=asset.variable, boundary__level=level
-    ).aggregate(lowest=Min("sum"), highest=Max("sum"))
-    # Only offered where the conversion is a scale alone, so a sum converts as a
-    # value does; its rounding also keeps float dust from being stretched.
-    return asset.variable.served(sums["lowest"]), asset.variable.served(sums["highest"])
+    found = BoundaryZonalStats.objects.filter(
+        time=asset.item.time, item=asset.item, variable=asset.variable, boundary__level__in=levels
+    ).aggregate(lowest=Min(statistic), highest=Max(statistic))
+    # A sum is only offered where the conversion is a scale alone, so it converts
+    # as a value does; the rounding also keeps float dust from being stretched.
+    return asset.variable.served(found["lowest"]), asset.variable.served(found["highest"])
 
 
 def _sum_ramp(variable, own: AreaStyle | None) -> tuple[ColorRamp | None, bool]:

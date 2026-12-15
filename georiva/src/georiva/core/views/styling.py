@@ -426,19 +426,19 @@ def variable_style_colours(request, collection_pk, variable_pk):
     collection = get_org_object_or_404(request, Collection, pk=collection_pk)
     variable = get_org_object_or_404(request, Variable, pk=variable_pk, collection=collection)
 
-    style, refusal = asked_style(request, variable, VariableStyle)
+    style, refusal = asked_style(request.GET, variable, VariableStyle)
     if refusal is not None:
         return refusal
     return JsonResponse({"colourTable": colour_table(variable, style), "legend": legend(variable, style)})
 
 
-def asked_style(request, variable, model) -> tuple:
-    """``(style, None)``, the unsaved ``model`` the query describes, or ``(None,
+def asked_style(params, variable, model) -> tuple:
+    """``(style, None)``, the unsaved ``model`` the query or form ``params`` describes, or ``(None,
     refusal)``. ``stops`` is JSON in the served unit, ``under`` and ``over``
     the out-of-range settings."""
     refused = JsonResponse({"error": _("Each stop needs a number and a hex color, in ascending order.")}, status=400)
     try:
-        stops = json.loads(request.GET.get("stops", "[]"))
+        stops = json.loads(params.get("stops", "[]"))
     except ValueError:
         return None, refused
     if not isinstance(stops, list) or not all(
@@ -446,8 +446,8 @@ def asked_style(request, variable, model) -> tuple:
         for stop in stops
     ):
         return None, refused
-    under = request.GET.get("under") or OutOfRange.CLAMP
-    over = request.GET.get("over") or OutOfRange.CLAMP
+    under = params.get("under") or OutOfRange.CLAMP
+    over = params.get("over") or OutOfRange.CLAMP
     if under not in OutOfRange.values or over not in OutOfRange.values:
         return None, JsonResponse({"error": _("Under and over are each clamp or transparent.")}, status=400)
     style = model(variable=variable, stops=variable.stored_stops(stops), under=under, over=over)

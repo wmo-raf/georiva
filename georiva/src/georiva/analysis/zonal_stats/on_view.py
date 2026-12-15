@@ -11,6 +11,7 @@ from contextlib import contextmanager
 
 from django.conf import settings
 from django.core.cache import cache
+from django.utils.translation import gettext_lazy as _
 from redis.exceptions import LockError
 
 from .service import compute_asset_stats, has_current_stats
@@ -23,6 +24,10 @@ HOLD_SECONDS = 120
 
 #: How long a second viewer waits for the first one's rows, in seconds.
 WAIT_SECONDS = 20
+
+#: What whoever asked is told when they cannot be computed now, and when they could not be.
+BUSY = _("Other areas are being computed just now. Try again in a moment.")
+FAILED = _("The areas could not be computed.")
 
 
 class Busy(Exception):

@@ -1,0 +1,52 @@
+{% load i18n %}
+{% comment %}
+    The latest item's areas in the Preview panel (#993), drawn by
+    area_styling.js with the settings on the page, saved or not. Closed until
+    the operator opens it: opening it, not the page, may have areas computed.
+    ``data-url`` is there only when there is something to draw.
+{% endcomment %}
+<div id="vs-areas-panel" hidden
+     {% if not preview.unavailable %}data-url="{{ preview.url }}"
+     data-tiles-url="{{ preview.tiles_url }}" data-variable="{{ variable.slug }}" data-bounds="{{ preview.bounds_json }}"
+     data-failed="{% trans 'The areas could not be computed.' %}"
+     data-no-values="{% trans 'No area at this level has a value here.' %}"
+     data-style-failed="{% trans 'The basemap style could not be loaded, so the map cannot be drawn. Everything else on this page still works.' %}"
+     data-no-webgl="{% trans 'This browser has no WebGL, so the map cannot be drawn. Everything else on this page still works.' %}"{% endif %}>
+    {% if preview.unavailable == "no-item" %}
+        <p class="vs-map-note">
+            {% trans "Nothing to preview yet — no data has been ingested for this variable as a COG. The statistic and colours can still be set." %}
+        </p>
+    {% elif preview.unavailable == "not-served" %}
+        <p class="vs-map-note">
+            {% trans "The areas cannot be drawn: this collection is internal or inactive, so its maps are served to nobody. The statistic and colours can still be set, and the range fitted." %}
+        </p>
+    {% else %}
+        <div class="vs-switch" role="group" aria-label="{% trans 'Boundary level' %}">
+            {% for level in preview.levels %}
+                <button type="button" data-level="{{ level }}" aria-pressed="{% if forloop.first %}true{% else %}false{% endif %}">{% blocktrans %}Level {{ level }}{% endblocktrans %}</button>
+            {% endfor %}
+        </div>
+        <div class="vs-map-wrap">
+            <div class="vs-map" data-area="map"></div>
+            {% include "visualization/_area_tooltip.html" with id="vs-area-tooltip" %}
+            <div class="vs-step-veil" data-area="computing" role="status" hidden>
+                <span class="vs-step-spinner" aria-hidden="true"></span>
+                <span class="vs-area-computing">{% trans "Computing…" %}</span>
+            </div>
+        </div>
+        <div class="vs-map-note vs-map-note--warning" data-area="notice" role="status" hidden>
+            <span data-area="message"></span>
+            <button type="button" class="button button-small button-secondary" data-area="retry" hidden>{% trans "Try again" %}</button>
+        </div>
+        <div class="vs-area-legend" data-area="legend" hidden>
+            <strong data-area="title"></strong>
+            <div data-area="scale"></div>
+            <span class="vs-area-units" data-area="units"></span>
+            <span data-area="note" hidden></span>
+        </div>
+        <div class="vs-map-meta">
+            <p>{% trans "Latest item:" %} <span data-area="item">{{ preview.item_label }}</span></p>
+            <p>{% trans "Drawn with the settings on this page, saved or not." %}</p>
+        </div>
+    {% endif %}
+</div>

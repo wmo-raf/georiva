@@ -13,7 +13,7 @@ from georiva.core.models import Asset, Collection, Variable
 from georiva.organisations.access import scoped_queryset
 
 from .area_map import area_map
-from .on_view import Busy, ensure_level_stats
+from .on_view import BUSY, FAILED, Busy, ensure_level_stats
 from .service import level_has_values, offered_levels, tiles_version
 
 logger = logging.getLogger(__name__)
@@ -76,15 +76,13 @@ class AreaStatisticsView(APIView):
             computed = ensure_level_stats(asset, level)
         except Busy:
             return Response(
-                {"detail": _("Other areas are being computed just now. Try again in a moment.")},
+                {"detail": BUSY},
                 status=status.HTTP_503_SERVICE_UNAVAILABLE,
                 headers={"Retry-After": "5"},
             )
         except Exception:
             logger.exception("Area statistics failed for asset %d at level %d", asset.pk, level)
-            return Response(
-                {"detail": _("The areas could not be computed.")}, status=status.HTTP_500_INTERNAL_SERVER_ERROR
-            )
+            return Response({"detail": FAILED}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
         return Response(
             {
                 "computed": computed,

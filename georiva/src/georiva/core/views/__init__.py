@@ -22,7 +22,12 @@ from .admin import (  # noqa: F401
     get_collection_items_url,
     plugin_list,
 )
-from .area_styling import variable_area_style_colours, variable_area_style_stops  # noqa: F401
+from .area_styling import (  # noqa: F401
+    variable_area_fit,
+    variable_area_preview,
+    variable_area_style_colours,
+    variable_area_style_stops,
+)
 from .styling import (  # noqa: F401
     collection_styling,
     variable_preview_step,

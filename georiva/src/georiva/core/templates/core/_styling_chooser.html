@@ -13,7 +13,8 @@
     makes a new one. The default style may take a template's range and curve,
     as a first style does.
 {% endcomment %}
-<section class="{% if not area %}vs-panel {% endif %}vs-chooser vs-template-picker" id="{{ ids }}-chooser">
+<section class="{% if not area %}vs-panel {% endif %}vs-chooser vs-template-picker" id="{{ ids }}-chooser"{% if area %}
+         data-stops-url="{{ stops_url }}" data-under="{{ selected.under|default:'clamp' }}" data-over="{{ selected.over|default:'clamp' }}"{% endif %}>
     {% if area %}
         <h3 class="w-label-2">{% if starting_over %}{% trans "Start the area map's style over" %}{% else %}{% trans "Give the area map its own style" %}{% endif %}</h3>
         <p class="help-text">
