@@ -157,7 +157,8 @@ def computes_on_arrival(collection) -> bool:
 def enqueue_boundary_stats(asset_id: int) -> None:
     """
     Enqueue ``compute_boundary_zonal_stats`` for one asset once the caller's
-    writes commit, having asked :func:`computes_on_arrival` first. Used by
+    writes commit, having asked :func:`computes_on_arrival` and its variable's
+    ``has_area_map`` first. Used by
     the after-save hook of a materialized COG (#715) and, through
     :func:`enqueue_harvested_boundary_stats`, by a harvest of Remote assets
     (#639); a worker that ran before the commit would not find the asset.

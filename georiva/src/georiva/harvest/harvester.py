@@ -235,7 +235,8 @@ def _index_window(feed, collection, upstream, result: HarvestResult, *, recheck:
     # written and not enqueued again; and a run that stops part-way has still
     # enqueued what it wrote, which a retry would find current. Each enqueue
     # claims its asset, so the recovery below does not take a run still queued
-    # for a lost one. A Store asset has no file to compute them from (ADR 0044).
+    # for a lost one. A Store asset has no file to compute them from (ADR 0044),
+    # and a Variable whose area map is off has none computed (ADR 0065).
     # Nothing renders from them.
     backfill = not reach.is_store and computes_on_arrival(collection)
     # What the Upstream still has: the times of its items — each a run, where it

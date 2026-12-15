@@ -305,7 +305,7 @@ class Variable(TimeStampedModel, ClusterableModel, Orderable):
     )
     # When its area map was last turned on: what was written before then is owed
     # no statistics, only computed if viewed (ADR 0065 §4). Null: never turned
-    # off, and nothing is held back beyond what its Collection holds back.
+    # on again, and nothing is held back beyond what its Collection holds back.
     area_map_since = models.DateTimeField(null=True, blank=True, editable=False)
 
     # Status

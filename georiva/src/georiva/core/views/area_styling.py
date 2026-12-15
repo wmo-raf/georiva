@@ -327,7 +327,7 @@ class AreaMapView:
 
     def context(self) -> dict:
         """What ``_styling_area_map.html`` shows: the forms, or why there is no area map to set up."""
-        from georiva.analysis.zonal_stats.service import offered_levels_of
+        from georiva.analysis.zonal_stats.service import offered_levels
 
         variable, collection = self.variable, self.variable.collection
         if collection.store_mapping() is not None:
@@ -337,7 +337,7 @@ class AreaMapView:
             return {"unavailable": OFF, "settings_url": self._statistics_tab_url()}
         if not variable.has_area_map:
             return {"unavailable": VARIABLE_OFF, "settings_url": self._statistics_tab_url()}
-        levels = offered_levels_of(variable)
+        levels = offered_levels(collection)
         if not levels:
             return {"unavailable": NO_BOUNDARIES}
         shows_sum = variable.shown_area_statistic == Statistic.SUM

@@ -154,7 +154,12 @@ class AreaStatisticsTab(SettingsTab):
             if "area_map_variables" in form.changed_data:
                 ticked = [variable.pk for variable in form.cleaned_data["area_map_variables"]]
                 variables = Variable.objects.filter(collection=collection)
-                variables.filter(has_area_map=True).exclude(pk__in=ticked).update(has_area_map=False, modified=now)
+                # Unticked is only said of what the page listed: one added since it was opened stays on.
+                listed = [int(pk) for pk in request.POST.getlist("listed_variables") if pk.isdecimal()]
+                unticked = variables.filter(has_area_map=True).exclude(pk__in=ticked)
+                if listed:
+                    unticked = unticked.filter(pk__in=listed)
+                unticked.update(has_area_map=False, modified=now)
                 variables.filter(has_area_map=False, pk__in=ticked).update(
                     has_area_map=True, area_map_since=now, modified=now
                 )

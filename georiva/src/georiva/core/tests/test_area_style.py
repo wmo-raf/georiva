@@ -95,6 +95,19 @@ class AreaStyleCase(AreaMapSectionCase):
         )
 
 
+class TurnedOffAndOnTests(AreaStyleCase):
+    def test_its_own_colours_are_kept(self):
+        self.from_template()
+        before = self.drawn()
+        variable = Variable.objects.filter(pk=self.variable.pk)
+
+        variable.update(has_area_map=False)
+        variable.update(has_area_map=True)
+
+        self.assertEqual(self.drawn(), {**before, "computed": False})
+        self.assertIsNotNone(self.section().find(id="vs-area-style-form"))
+
+
 class MakingTests(AreaStyleCase):
     def test_the_default_styles_colours_are_used_until_one_is_made(self):
         make_style(self.variable)

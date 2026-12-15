@@ -1,6 +1,7 @@
 """A Collection's Area statistics tab (ADR 0059, ADR 0065): when they are computed, at which boundary
 levels, and which Variables have an area map."""
 
+from bs4 import BeautifulSoup
 from django.urls import reverse
 
 from georiva.core.models import Collection, Variable
@@ -287,6 +288,23 @@ class AreaMapVariablesTests(_Settings):
         self.tick(self.variable, timing=ARRIVAL)
         self.tick(self.variable, self.direction, timing=ARRIVAL)
         self.assertGreater(self.since(self.direction), since)
+
+    def test_a_variable_added_since_the_page_was_opened_is_left_on(self):
+        page = BeautifulSoup(self.client.get(self.url).content, "html.parser")
+        listed = [field["value"] for field in page.select('input[name="listed_variables"]')]
+        self.add_variable("Added since")
+
+        self.client.post(
+            self.url,
+            {
+                **ON_VIEW,
+                "boundary_stats_levels": ["1"],
+                "area_map_variables": [self.variable.pk],
+                "listed_variables": listed,
+            },
+        )
+
+        self.assertEqual(self.on(), {self.variable.name, "Added since"})
 
     def test_the_tab_warns_about_averages_of_directions(self):
         self.assertContains(self.client.get(self.url), "Averages of directions, such as wind direction, are misleading")

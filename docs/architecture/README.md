@@ -680,7 +680,8 @@ These are the building blocks that all higher-level analysis modules can rely on
 > **Zonal statistics (`analysis/zonal_stats/`)** — admin-boundary statistics, computed when someone picks a level on
 > the item page's map (`POST /api/analysis/area-statistics/`, in the request, `on_view.py`), or for every COG as data
 > arrives, as the Collection chooses (`Collection.boundary_stats_timing`; a new one is Off,
-> [ADR-0065](../adr/0065-area-statistics-are-computed-when-viewed-unless-a-collection-asks-for-them-ahead.md)). A Celery
+> [ADR-0065](../adr/0065-area-statistics-are-computed-when-viewed-unless-a-collection-asks-for-them-ahead.md)).
+> A Variable whose area map is off (`Variable.has_area_map`) has none computed, whoever asks. A Celery
 > task (`compute_boundary_zonal_stats`, `georiva-bookkeeping` queue — per-asset bookkeeping nothing
 > waits on, [ADR-0037](../adr/0037-bookkeeping-has-its-own-queue-and-worker.md))
 > runs per COG asset, taking the cells whose centre lies inside each boundary

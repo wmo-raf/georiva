@@ -23,5 +23,8 @@
 
     {% if form.area_map_variables %}
         {% formattedfield form.area_map_variables %}
+        {% for variable in form.area_map_variables.field.queryset %}
+            <input type="hidden" name="listed_variables" value="{{ variable.pk }}">
+        {% endfor %}
     {% endif %}
 {% endblock %}
