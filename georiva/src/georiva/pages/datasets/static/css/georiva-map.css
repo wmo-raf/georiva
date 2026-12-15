@@ -1044,6 +1044,10 @@
     gap: 0.75rem;
 }
 
+.gr-boundary-tooltip-stat[hidden] {
+    display: none;
+}
+
 /* The statistic the map is coloured by, set off from the three under it. */
 .gr-boundary-tooltip-stat--shown {
     margin-bottom: 0.35rem;
