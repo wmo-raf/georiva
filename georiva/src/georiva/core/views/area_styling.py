@@ -13,12 +13,11 @@ asks it about settings nobody has saved.
 The area map's preview and "Fit to latest item" (#993) are asked of their own
 addresses, :func:`variable_area_preview` and :func:`variable_area_fit`: the
 viewers' one answers for no Collection it does not serve, an internal one
-included, and knows of no unsaved setting. Areas are computed as for a viewer,
-by ``ensure_level_stats``.
+included, and knows of no unsaved setting. Areas are computed and answered as for
+a viewer, by ``analysis/zonal_stats/on_view.py``.
 """
 
 import json
-import logging
 
 from django import forms
 from django.core.exceptions import ValidationError
@@ -49,14 +48,13 @@ from .styling import (
     asked_style,
     int_or_none,
     parse_stops,
+    picked_template,
     ramp_groups,
     ramp_start_steps,
     submitted_stop_rows,
     switched_template,
     template_picker,
 )
-
-logger = logging.getLogger(__name__)
 
 Statistic = Variable.AreaStatistic
 
@@ -229,11 +227,7 @@ class AreaMapSection:
         return redirect(self.addressed(style=self.style_param))
 
     def _start_from_template(self):
-        template = (
-            scoped_queryset(self.request, StyleTemplate.objects.select_related("unit"))
-            .filter(pk=int_or_none(self.request.POST.get("template")))
-            .first()
-        )
+        template = picked_template(self.request)
         if template is None:
             return self._refused_start([_("Pick a Style template to apply.")])
         try:
@@ -565,8 +559,8 @@ def _latest_asset(variable) -> Asset | None:
     return assets.select_related("item__collection__catalog", "variable__unit", "variable__source_unit").first()
 
 
-def _refused(detail, status=400) -> JsonResponse:
-    return JsonResponse({"detail": detail}, status=status)
+def _refused(detail, status=400, headers=None) -> JsonResponse:
+    return JsonResponse({"detail": detail}, status=status, headers=headers)
 
 
 def _asked_statistic(request, variable) -> tuple:
@@ -608,20 +602,6 @@ def _to_compute(variable) -> tuple:
     return asset, levels, None
 
 
-def _have_computed(asset, levels) -> tuple:
-    """``(computed, None)`` once ``asset``'s areas at ``levels`` are there, or
-    ``(None, refusal)``: the viewers' computation, under the viewers' limits."""
-    from georiva.analysis.zonal_stats.on_view import BUSY, FAILED, Busy, ensure_level_stats
-
-    try:
-        return any([ensure_level_stats(asset, level) for level in levels]), None
-    except Busy:
-        return None, _refused(BUSY, status=503)
-    except Exception:
-        logger.exception("Area statistics failed for asset %d at levels %s", asset.pk, levels)
-        return None, _refused(FAILED, status=500)
-
-
 @require_POST
 def variable_area_preview(request, collection_pk, variable_pk):
     """The latest Item's area map at ``level`` under the settings on the page, saved or not.
@@ -631,8 +611,7 @@ def variable_area_preview(request, collection_pk, variable_pk):
     ``reverse``; for the rest, ``stops``, ``under`` and ``over`` as
     :func:`variable_area_style_colours` takes them. Saves no setting.
     """
-    from georiva.analysis.zonal_stats.area_map import area_map_with
-    from georiva.analysis.zonal_stats.service import level_has_values, tiles_version
+    from georiva.analysis.zonal_stats.on_view import Unavailable, area_map_answer
 
     variable = _variable(request, collection_pk, variable_pk)
     asset, levels, refusal = _to_compute(variable)
@@ -644,17 +623,16 @@ def variable_area_preview(request, collection_pk, variable_pk):
     statistic, refusal = _asked_statistic(request, variable)
     if refusal is None:
         own, refusal = _asked_area_style(request, variable, statistic)
-    if refusal is None:
-        computed, refusal = _have_computed(asset, [level])
     if refusal is not None:
         return refusal
+    try:
+        answer = area_map_answer(asset, level, statistic, own)
+    except Unavailable as why:
+        return _refused(why.detail, why.status, why.headers)
     item = asset.item
     return JsonResponse(
         {
-            "computed": computed,
-            "has_values": level_has_values(asset, level),
-            "version": tiles_version(asset, level),
-            **area_map_with(asset, level, statistic, own),
+            **answer,
             "time": item.time_iso,
             "reference_time": item.reference_time_iso,
             "item_label": _item_label(item),
@@ -665,9 +643,10 @@ def variable_area_preview(request, collection_pk, variable_pk):
 @require_POST
 def variable_area_fit(request, collection_pk, variable_pk):
     """The lowest and highest ``area_statistic`` of the latest Item over every level
-    offered, served: a range for the operator to start from. Saves no setting,
-    and gives no range unless every level could be computed."""
+    offered, served: a range for the operator to start from.
+    Saves no setting, and gives no range unless every level could be computed."""
     from georiva.analysis.zonal_stats.area_map import value_range
+    from georiva.analysis.zonal_stats.on_view import Unavailable, have_stats
 
     variable = _variable(request, collection_pk, variable_pk)
     statistic, refusal = _asked_statistic(request, variable)
@@ -676,10 +655,12 @@ def variable_area_fit(request, collection_pk, variable_pk):
     if statistic == Statistic.SUM:
         return _refused(_("A sum has no range to fit: its colours are stretched to each map."))
     asset, levels, refusal = _to_compute(variable)
-    if refusal is None:
-        _computed, refusal = _have_computed(asset, levels)
     if refusal is not None:
         return refusal
+    try:
+        have_stats(asset, levels)
+    except Unavailable as why:
+        return _refused(why.detail, why.status, why.headers)
     low, high = value_range(asset, statistic, levels)
     if low is None:
         return _refused(_("No area has a value in the latest item."))

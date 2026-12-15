@@ -129,14 +129,16 @@ class RefusalTests(AreaPreviewCase):
     @override_settings(GEORIVA_AREA_STATISTICS_MAX_CONCURRENT=1)
     def test_a_busy_server_says_so_and_can_be_asked_again(self):
         with on_view._a_slot():
-            self.assert_told(self.preview(), 503, "Try again")
+            response = self.preview()
 
+        self.assert_told(response, 503, "Try again")
+        self.assertEqual(response.headers["Retry-After"], "5")
         self.assertEqual(self.preview().status_code, 200)
 
     def test_a_failure_says_so_and_can_be_asked_again(self):
         with (
             mock.patch.object(service, "read_band", side_effect=OSError("storage down")),
-            self.assertLogs("georiva.core.views.area_styling", level="ERROR"),
+            self.assertLogs("georiva.analysis.zonal_stats.on_view", level="ERROR"),
         ):
             response = self.preview()
 
@@ -224,7 +226,7 @@ class FitTests(AreaPreviewCase):
             self.assert_told(self.fit(), 503, "Try again")
         with (
             mock.patch.object(service, "read_band", side_effect=OSError("storage down")),
-            self.assertLogs("georiva.core.views.area_styling", level="ERROR"),
+            self.assertLogs("georiva.analysis.zonal_stats.on_view", level="ERROR"),
         ):
             self.assert_told(self.fit(), 500, "could not be computed")
 

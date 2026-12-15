@@ -1,7 +1,5 @@
 """The area map's request for its statistics: POST /api/analysis/area-statistics/ (ADR 0065)."""
 
-import logging
-
 from django.http import Http404
 from django.utils.translation import gettext as _
 from drf_spectacular.utils import extend_schema
@@ -12,11 +10,8 @@ from rest_framework.views import APIView
 from georiva.core.models import Asset, Collection, Variable
 from georiva.organisations.access import scoped_queryset
 
-from .area_map import area_map
-from .on_view import BUSY, FAILED, Busy, ensure_level_stats
-from .service import level_has_values, offered_levels, tiles_version
-
-logger = logging.getLogger(__name__)
+from .on_view import Unavailable, area_map_answer
+from .service import offered_levels
 
 
 class AreaStatisticsRequestSerializer(serializers.Serializer):
@@ -72,25 +67,11 @@ class AreaStatisticsView(APIView):
             return Response(
                 {"detail": _("This dataset has no area map at that level.")}, status=status.HTTP_400_BAD_REQUEST
             )
+        variable = asset.variable
         try:
-            computed = ensure_level_stats(asset, level)
-        except Busy:
-            return Response(
-                {"detail": BUSY},
-                status=status.HTTP_503_SERVICE_UNAVAILABLE,
-                headers={"Retry-After": "5"},
-            )
-        except Exception:
-            logger.exception("Area statistics failed for asset %d at level %d", asset.pk, level)
-            return Response({"detail": FAILED}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
-        return Response(
-            {
-                "computed": computed,
-                "has_values": level_has_values(asset, level),
-                "version": tiles_version(asset, level),
-                **area_map(asset, level),
-            }
-        )
+            return Response(area_map_answer(asset, level, variable.shown_area_statistic, variable.own_area_style))
+        except Unavailable as why:
+            return Response({"detail": why.detail}, status=why.status, headers=why.headers)
 
     def _asset(self, request, pk):
         # COGs only: area statistics are not computed over a Store asset (ADR 0065 §12).

@@ -134,6 +134,7 @@ class AreaStatisticsRequestTests(TestCase):
 
         self.assertEqual(response.status_code, 503)
         self.assertIn("Try again", response.json()["detail"])
+        self.assertEqual(response.headers["Retry-After"], "5")
         self.assertEqual(self.rows(), {})
         self.assertEqual(self.ask().status_code, 200)
 
@@ -146,7 +147,7 @@ class AreaStatisticsRequestTests(TestCase):
     def test_a_failure_is_told_and_holds_nothing(self):
         with (
             mock.patch.object(service, "read_band", side_effect=OSError("storage down")),
-            self.assertLogs("georiva.analysis.zonal_stats.views", level="ERROR"),
+            self.assertLogs("georiva.analysis.zonal_stats.on_view", level="ERROR"),
         ):
             failed = self.ask()
 

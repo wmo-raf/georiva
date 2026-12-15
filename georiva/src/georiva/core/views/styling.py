@@ -190,6 +190,15 @@ def parse_stops(post):
     return entries
 
 
+def picked_template(request):
+    """The Style template the request posts, or ``None``: only one the organisation may see counts."""
+    return (
+        scoped_queryset(request, StyleTemplate.objects.select_related("unit"))
+        .filter(pk=int_or_none(request.POST.get("template")))
+        .first()
+    )
+
+
 def switched_template(request, style):
     """The template a template style's editor picked in place of its own
     (#807), or None when it kept its own, picked nothing, or is not a template
@@ -199,7 +208,7 @@ def switched_template(request, style):
     picked = int_or_none(request.POST.get("template"))
     if picked is None or picked == style.template_id:
         return None
-    template = scoped_queryset(request, StyleTemplate.objects.select_related("unit")).filter(pk=picked).first()
+    template = picked_template(request)
     if template is None:
         raise ValidationError({"template": _("Pick a Style template.")})
     return template
@@ -747,11 +756,7 @@ def variable_styling(request, collection_pk, variable_pk):
             stop_rows = submitted_stop_rows(request.POST)
 
         elif action == "apply-template":
-            template = (
-                scoped_queryset(request, StyleTemplate.objects.select_related("unit"))
-                .filter(pk=int_or_none(request.POST.get("template")))
-                .first()
-            )
+            template = picked_template(request)
             if template is None:
                 messages.error(request, _("Pick a Style template to apply."))
                 return redirect(chooser_url)

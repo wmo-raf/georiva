@@ -136,22 +136,30 @@ def _styleless(vmin: float, vmax: float, curve: str, served) -> dict:
     return {"gradient": [[0.0, [0, 0, 0, 255]], [1.0, [255, 255, 255, 255]]], "ticks": ticks}
 
 
-def even_legend(stops: list, *, ends: str = OutOfRange.CLAMP) -> dict:
-    """A legend of ``[[value, colour], ...]`` stops already in the served unit,
-    laid evenly from the first to the last whatever any Variable's curve, in
-    :func:`legend`'s shape.
+def _laid_out(stops: list, vmin: float, vmax: float, curve: str, served, *, under: str, over: str) -> dict:
+    """The legend of ascending ``stops``: their bands, or else along ``curve`` from ``vmin`` to ``vmax``."""
+    bands = _bands(stops)
+    layout = _stepped(bands, served) if bands else _continuous(stops, vmin, vmax, curve, served)
+    count = len(layout["ticks"])
+    labels = _stepped_labels(count) if bands else _capped(count)
+    return {**layout, "labels": labels, "stepped": bool(bands), "under": under, "over": over}
 
-    What an area map's stretched sum is drawn with (#991). ``ends`` is both its
-    under and its over: ``transparent`` where no value lies beyond the stops, so
-    neither end gets an arrow. A single stop is one colour and one tick.
+
+def even_legend(stops: list, *, under: str = OutOfRange.CLAMP, over: str = OutOfRange.CLAMP) -> dict:
+    """A legend of ascending ``[[value, colour], ...]`` stops already in the served
+    unit, in :func:`legend`'s shape: laid evenly from the first to the last,
+    whatever any Variable's range and curve.
+
+    What an area map's stretched sum (#991) and its own style (#992) have. A
+    single stop is one colour and one tick.
     """
-    layout = _continuous(stops, stops[0][0], stops[-1][0], LINEAR, lambda value: value)
+    drawn = _laid_out(stops, stops[0][0], stops[-1][0], LINEAR, lambda value: value, under=under, over=over)
     if len(stops) == 1:
-        layout["gradient"].append([1.0, rgba(stops[0][1])])
-    return {**layout, "labels": _capped(len(layout["ticks"])), "stepped": False, "under": ends, "over": ends}
+        drawn["gradient"].append([1.0, rgba(stops[0][1])])
+    return drawn
 
 
-def legend(variable, style=None, *, evenly=False) -> dict:
+def legend(variable, style=None) -> dict:
     """``style``'s legend for ``variable``, or the default style's when none is named.
 
     ``{"gradient": [[position, [r, g, b, a]], ...], "ticks": [[position, value], ...],
@@ -159,28 +167,18 @@ def legend(variable, style=None, *, evenly=False) -> dict:
     "over": ...}``, every position 0–1 along the bar, every tick value served,
     ``labels`` the ticks that carry their value as text, in order, both ends
     always, and ``stepped`` whether the style is drawn as equal-width bands.
-
-    ``evenly`` lays a continuous style out straight between its own ends, not
-    along the Variable's curve and range: what an area map's own style has (#992).
     """
     style = style if style is not None else variable.default_style
     vmin, vmax = variable.value_min, variable.value_max
     curve = encoding_curve(variable)
     stops = sorted(style_stops(style), key=lambda stop: stop[0])
-    if evenly and stops:
-        vmin, vmax, curve = stops[0][0], stops[-1][0], LINEAR
-    bands = _bands(stops) if stops else None
-    if not stops:
-        layout = _styleless(vmin, vmax, curve, variable.served)
-        under = over = OutOfRange.CLAMP
-    elif bands:
-        layout = _stepped(bands, variable.served)
-        under, over = style.under, style.over
-    else:
-        layout = _continuous(stops, vmin, vmax, curve, variable.served)
-        under, over = style.under, style.over
-        if evenly and len(stops) == 1:
-            layout["gradient"].append([1.0, rgba(stops[0][1])])
-    count = len(layout["ticks"])
-    labels = _stepped_labels(count) if bands else _capped(count)
-    return {**layout, "labels": labels, "stepped": bool(bands), "under": under, "over": over}
+    if stops:
+        return _laid_out(stops, vmin, vmax, curve, variable.served, under=style.under, over=style.over)
+    layout = _styleless(vmin, vmax, curve, variable.served)
+    return {
+        **layout,
+        "labels": _capped(len(layout["ticks"])),
+        "stepped": False,
+        "under": OutOfRange.CLAMP,
+        "over": OutOfRange.CLAMP,
+    }

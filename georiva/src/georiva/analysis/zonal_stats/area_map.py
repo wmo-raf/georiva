@@ -34,16 +34,11 @@ if TYPE_CHECKING:
 Statistic = Variable.AreaStatistic
 
 
-def area_map(asset: Asset, level: int) -> dict:
+def area_map(asset: Asset, level: int, statistic: str, own: AreaStyle | None) -> dict:
     """The statistic, stops and legend ``asset``'s area map at ``level`` is drawn
-    with, once its rows are there. No stops and no legend when a sum has no
-    value to be stretched over."""
-    variable = asset.variable
-    return area_map_with(asset, level, variable.shown_area_statistic, variable.own_area_style)
-
-
-def area_map_with(asset: Asset, level: int, statistic: str, own: AreaStyle | None) -> dict:
-    """:func:`area_map` under another ``statistic`` and area style, saved or not (#993)."""
+    with, once its rows are there: ``statistic`` under the area style ``own``,
+    each saved or not (#993). No stops and no legend when a sum has no value to
+    be stretched over."""
     sums = value_range(asset, Statistic.SUM, [level]) if statistic == Statistic.SUM else (None, None)
     return coloured(asset.variable, statistic, own, sums)
 
@@ -55,7 +50,9 @@ def coloured(variable, statistic: str, own: AreaStyle | None, sums: tuple = (Non
     a sum needs."""
     if statistic == Statistic.SUM:
         stops = _stretched_stops(*_sum_ramp(variable, own), *sums)
-        drawn = even_legend(stops, ends=OutOfRange.TRANSPARENT) if stops else None
+        # No value lies beyond the stops, so neither end gets an arrow.
+        ends = {"under": OutOfRange.TRANSPARENT, "over": OutOfRange.TRANSPARENT}
+        drawn = even_legend(stops, **ends) if stops else None
         note = _("This scale is for this map only.")
     else:
         stops, drawn = _fixed(variable, own)
@@ -92,6 +89,8 @@ def _fixed(variable, own: AreaStyle | None) -> tuple[list, dict]:
         stops = _grey(*variable.served_range)
         return stops, even_legend(stops)
     stops = [[value, rgba(colour)] for value, colour in variable.served_palette(source)]
+    # Its own style has a range of its own, so the Variable's range and curve say nothing of it.
+    drawn = even_legend(stops, under=style.under, over=style.over) if is_own else legend(variable, style)
     # What the style leaves undrawn beyond its stops is undrawn here too (#788).
     # A value on the first stop itself goes with those below it, as on the raster
     # over a range starting there: 0 mm is undrawn under a style starting at 0.
@@ -99,7 +98,7 @@ def _fixed(variable, own: AreaStyle | None) -> tuple[list, dict]:
         stops.insert(0, [stops[0][0], list(TRANSPARENT)])
     if style.over == OutOfRange.TRANSPARENT:
         stops.append([stops[-1][0], list(TRANSPARENT)])
-    return stops, legend(variable, style, evenly=is_own)
+    return stops, drawn
 
 
 def value_range(asset: Asset, statistic: str, levels: list[int]) -> tuple[float | None, float | None]:
