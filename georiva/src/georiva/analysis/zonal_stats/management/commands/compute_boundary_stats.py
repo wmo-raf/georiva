@@ -138,7 +138,7 @@ class Command(BaseCommand):
                                 )
                             )
                     else:
-                        compute_boundary_zonal_stats.delay(asset.pk, overwrite=options["overwrite"])
+                        compute_boundary_zonal_stats.delay(asset.pk, overwrite=options["overwrite"], asked=True)
                         total_written += 1
                         if i % 50 == 0:
                             self.stdout.write(f"  Dispatched {i}/{total}…")

@@ -170,7 +170,7 @@ them and cannot be opted out of:
 | **Storage & Data Core**  | The STAC-aligned models across two tiers, plus lineage and feed/product configuration. PostgreSQL + TimescaleDB + PostGIS; MinIO for binary assets.      | `core/`, `staging/`            |
 | **Derivation**           | The generic engine that turns Staging (and Published) inputs into new Published products via declarative recipes. Runs on `georiva-processing`.          | `processing/`, `geoprocessing/`|
 | **Data Serving**         | STAC API and EDR for discovery, Titiler for raster tiles and on-demand textures, Martin for vector tiles, WMTS for OGC clients, the Download gate, and the Wagtail frontend. | `stac/`, `edr/`, `wmts/`, `downloads/` |
-| **Analysis**             | Compute-on-read: point and area time-series, read through `core/values`. Zonal statistics are precomputed per asset, where a Collection asks for them.                                      | `analysis/`, `core/values/`, `timeseries_store/` |
+| **Analysis**             | Compute-on-read: point and area time-series, read through `core/values`. Zonal statistics are computed when viewed, or per asset as it is saved where a Collection asks for it.                                      | `analysis/`, `core/values/`, `timeseries_store/` |
 | **Tenancy & Access**     | Cuts across all of the above: org-scoped rows, org-first storage paths, visibility tiers, download access, and proxy-level authorization for the machine plane. | `organisations/`, `accounts/`, `downloads/` |
 
 ---
@@ -677,8 +677,9 @@ These are the building blocks that all higher-level analysis modules can rely on
     > reads the window under the polygon and masks it with `rasterio.features.rasterize`, then
     > `mean`/`sum`/`min`/`max`/`std` aggregation (synchronous).
 >
-> **Zonal statistics (`analysis/zonal_stats/`)** — admin-boundary statistics, for a Collection that asks for them
-> as data arrives (`Collection.boundary_stats_timing`; a new one is Off,
+> **Zonal statistics (`analysis/zonal_stats/`)** — admin-boundary statistics, computed when someone picks a level on
+> the item page's map (`POST /api/analysis/area-statistics/`, in the request, `on_view.py`), or for every COG as data
+> arrives, as the Collection chooses (`Collection.boundary_stats_timing`; a new one is Off,
 > [ADR-0065](../adr/0065-area-statistics-are-computed-when-viewed-unless-a-collection-asks-for-them-ahead.md)). A Celery
 > task (`compute_boundary_zonal_stats`, `georiva-bookkeeping` queue — per-asset bookkeeping nothing
 > waits on, [ADR-0037](../adr/0037-bookkeeping-has-its-own-queue-and-worker.md))
@@ -689,8 +690,8 @@ These are the building blocks that all higher-level analysis modules can rely on
 > stats are served to the frontend as **vector tiles via Martin** (a generated PostgreSQL function,
 > `create_martin_function`, exposed at `/martin/boundary_stats/{z}/{x}/{y}`). That function requires
 > `org`, `catalog`, `collection` and `variable` query params — Martin sees no Host, so the
-> organisation travels in the URL Django writes (ADR 0013). There is no DRF endpoint for zonal stats
-> yet — they are consumed through Martin/DB.
+> organisation travels in the URL Django writes (ADR 0013). No DRF endpoint returns the
+> numbers — they are consumed through Martin/DB.
 
 ### 7.2 Pluggable Analysis Modules
 

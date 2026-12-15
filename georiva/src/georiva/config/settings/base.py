@@ -572,6 +572,10 @@ GEORIVA_TIMESERIES_STORE_SNAPSHOT_RETENTION_DAYS = env.int(
 # lost is most likely still in that queue.
 GEORIVA_ZONAL_STATS_SWEEP_MAX_BACKLOG = env.int("GEORIVA_ZONAL_STATS_SWEEP_MAX_BACKLOG", default=100)
 
+# How many area statistics are computed at once for people viewing an area map,
+# across the instance (ADR 0065 §5). Each holds a whole field in a web process.
+GEORIVA_AREA_STATISTICS_MAX_CONCURRENT = env.int("GEORIVA_AREA_STATISTICS_MAX_CONCURRENT", default=2)
+
 CELERY_BROKER_URL = REDIS_URL
 CELERY_BROKER_CONNECTION_RETRY_ON_STARTUP = True
 CELERY_BEAT_SCHEDULER = "django_celery_beat.schedulers:DatabaseScheduler"

@@ -272,10 +272,12 @@ class Collection(AbstractCollection, HarvestProvenance, TimeStampedModel, Cluste
         help_text="The type of the recipe that created this collection to hold its output, if one did.",
     )
 
-    # When area statistics are computed (ADR 0065): for every COG as it is
-    # saved, or never. Off keeps the rows already computed.
+    # When area statistics are computed (ADR 0065): the first time someone
+    # views them, for every COG as it is saved, or never. Off keeps the rows
+    # already computed.
     class BoundaryStatsTiming(models.TextChoices):
         OFF = "off", "Off"
+        ON_VIEW = "on_view", "When someone views it"
         ON_ARRIVAL = "on_arrival", "As data arrives"
 
     boundary_stats_timing = models.CharField(
@@ -284,10 +286,14 @@ class Collection(AbstractCollection, HarvestProvenance, TimeStampedModel, Cluste
         choices=BoundaryStatsTiming.choices,
         default=BoundaryStatsTiming.OFF,
         help_text=(
-            "Off computes no area statistics and offers no area map. As data arrives computes them for every "
-            "file saved, at the boundary levels chosen."
+            "Off computes no area statistics and offers no area map. When someone views it computes them the first "
+            "time a boundary level is picked on the map. As data arrives computes them for every file saved."
         ),
     )
+    # When "as data arrives" was last switched to: what was written before then
+    # is owed no statistics, only computed if viewed (ADR 0065 §4). Null: no
+    # such moment is known, and nothing is held back.
+    boundary_stats_on_arrival_since = models.DateTimeField(null=True, blank=True, editable=False)
     boundary_stats_levels = ArrayField(
         models.IntegerField(choices=ADM_LEVEL_CHOICES),
         blank=True,
@@ -324,6 +330,11 @@ class Collection(AbstractCollection, HarvestProvenance, TimeStampedModel, Cluste
     def keeps_timeseries_store(self) -> bool:
         """Whether this collection keeps a Timeseries store: it is on the Full Zarr route (ADR 0058)."""
         return self.timeseries_route == self.TimeseriesRoute.FULL_ZARR
+
+    @property
+    def computes_area_statistics_on_arrival(self) -> bool:
+        """Whether every COG saved here is to have its area statistics computed (ADR 0065)."""
+        return self.boundary_stats_timing == self.BoundaryStatsTiming.ON_ARRIVAL
 
     @property
     def offers_area_statistics(self) -> bool:

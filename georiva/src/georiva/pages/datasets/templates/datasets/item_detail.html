@@ -160,9 +160,9 @@
                 <div class="gr-map-canvas gr-map-canvas--light" id="grMapCanvas">
                     <div id="grMap"></div>
 
-                    {# Layer mode switcher — floats inside map, only where aggregates actually exist.
-                       boundary_stats_levels is the union across variables; the switcher and the
-                       individual pills are hidden for variables that have no rows at that level. #}
+                    {# Layer mode switcher — floats inside map, where the collection offers an area map
+                       (ADR 0065). Picking a level computes what is missing; hidden for a variable
+                       whose statistics cannot be computed. #}
                     {% if boundary_stats_levels %}
                         <div class="gr-map-layer-controls">
                             <div class="gr-map-layer-switcher"
@@ -233,7 +233,17 @@
                     {# Loading #}
                     <div class="gr-map-loading" id="grMapLoading" style="display:none">
                         <div class="gr-map-spinner"></div>
-                        <span>Loading layer…</span>
+                        <span id="grMapLoadingMsg"
+                              data-loading="{% trans 'Loading layer…' %}"
+                              data-computing="{% trans 'Computing…' %}">{% trans "Loading layer…" %}</span>
+                    </div>
+
+                    {# The area map could not be drawn: why, with the raster left in place #}
+                    <div class="gr-map-notice" id="grMapAreaNotice" role="status" hidden
+                         data-failed="{% trans 'The areas could not be computed.' %}"
+                         data-no-values="{% trans 'No area at this level has a value here.' %}">
+                        <span id="grMapAreaNoticeMsg"></span>
+                        <button type="button" class="gr-map-notice-btn" id="grMapAreaRetry">{% trans "Try again" %}</button>
                     </div>
 
                     {# No visual asset for the selected variable (hidden via CSS until JS shows it) #}
@@ -653,12 +663,14 @@
             "martinBoundaryStatsUrl": "{{ martin_boundary_stats_url|escapejs }}",
             "boundaryStatsLevels":  {{ boundary_stats_levels|to_json }},
             {% comment %}
-                Per-variable availability: the Boundaries control only means
-                something where rows exist. |safe for the same reason as
+                The asset each variable's area statistics come from; a variable
+                without one has no area map. |safe for the same reason as
                 textureUrls above — the keys are variable slugs, and autoescaping
                 their quotes into `&quot;` breaks JSON.parse over the whole block.
             {% endcomment %}
-            "boundaryLevelsByVariable": {{ boundary_levels_by_variable|to_json|default:'{}'|safe }}
+            "boundaryAssetsByVariable": {{ boundary_assets_by_variable|to_json|default:'{}'|safe }},
+            {# A signed-in viewer's POST is checked for it; an anonymous one's is not, and gets no cookie. #}
+            "csrfToken":            "{% if request.user.is_authenticated %}{{ csrf_token }}{% endif %}"
         }
     </script>
 

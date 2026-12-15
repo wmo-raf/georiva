@@ -12,8 +12,10 @@
     <dl class="gr-settings-tab__explain">
         <dt>{% trans "Off" %}</dt>
         <dd>{% trans "Nothing is computed and no area map is offered. Statistics already computed are kept, so switching back shows them again at once." %}</dd>
+        <dt>{% trans "When someone views it" %}</dt>
+        <dd>{% trans "Computed the first time someone picks a boundary level on an item's map, then kept for everyone after. The first viewer waits a moment; nothing is computed that nobody looks at." %}</dd>
         <dt>{% trans "As data arrives" %}</dt>
-        <dd>{% trans "Computed in the background for every file saved from then on, for every variable. A forecast with many variables and steps adds a lot of work. Of the data already here, the last week and any forecast still ahead are caught up on in batches, and for a harvest feed everything in its window; anything older is left as it is." %}</dd>
+        <dd>{% trans "Computed in the background for every file saved from now on, for every variable. Choose it when the statistics are needed before anyone looks: a forecast with many variables and steps adds a lot of work. Data already here is computed when someone views it." %}</dd>
     </dl>
 
     {% formattedfield form.boundary_stats_levels %}

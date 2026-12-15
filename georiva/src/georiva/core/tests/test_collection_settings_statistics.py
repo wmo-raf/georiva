@@ -10,6 +10,7 @@ from .test_collection_settings import _Settings
 
 ARRIVAL = {"boundary_stats_timing": "on_arrival"}
 OFF = {"boundary_stats_timing": "off"}
+ON_VIEW = {"boundary_stats_timing": "on_view"}
 
 
 class AreaStatisticsTabTests(_Settings):
@@ -45,6 +46,27 @@ class AreaStatisticsTabTests(_Settings):
 
         self.client.post(self.url, {**OFF, "boundary_stats_levels": ["1"]})
         self.assertEqual(self.saved().boundary_stats_timing, "off")
+
+    def test_on_view_is_offered_and_needs_a_level_too(self):
+        self.assertContains(self.client.get(self.url), "<dt>When someone views it</dt>", html=True)
+
+        refused = self.client.post(self.url, ON_VIEW)
+        self.assertContains(refused, "Tick at least one boundary level")
+
+        self.client.post(self.url, {**ON_VIEW, "boundary_stats_levels": ["2"]})
+        self.assertEqual(self.saved().boundary_stats_timing, "on_view")
+
+    def test_switching_to_as_data_arrives_records_when_and_saving_again_does_not_move_it(self):
+        self.client.post(self.url, {**ARRIVAL, "boundary_stats_levels": ["1"]})
+        since = self.saved().boundary_stats_on_arrival_since
+        self.assertIsNotNone(since)
+
+        self.client.post(self.url, {**ARRIVAL, "boundary_stats_levels": ["1", "2"]})
+        self.assertEqual(self.saved().boundary_stats_on_arrival_since, since)
+
+        self.client.post(self.url, {**OFF, "boundary_stats_levels": ["1"]})
+        self.client.post(self.url, {**ARRIVAL, "boundary_stats_levels": ["1"]})
+        self.assertGreater(self.saved().boundary_stats_on_arrival_since, since)
 
     def test_as_data_arrives_with_no_level_is_refused_with_a_message(self):
         response = self.client.post(self.url, ARRIVAL)

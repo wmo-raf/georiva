@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -90,13 +91,16 @@ def read_band(location: AssetLocation) -> Band:
 
 def compute_stats_from_band(band: Band, shapes: Shapes) -> list[dict]:
     """Zonal statistics of every boundary of one level against one band read by :func:`read_band`."""
-    return _stats_of_shapes(band.data, band.transform, band.crs, shapes)
+    with _shapes_lock:
+        return _stats_of_shapes(band.data, band.transform, band.crs, shapes)
 
 
-def compute_asset_stats(asset: Asset, *, overwrite: bool = False) -> dict[int, int] | None:
+def compute_asset_stats(
+    asset: Asset, *, overwrite: bool = False, only_level: int | None = None
+) -> dict[int, int] | None:
     """
     Compute and save one COG's statistics at every level its collection lists
-    that has boundaries loaded. Returns the rows written per level — empty when
+    that has boundaries loaded, or at ``only_level`` of them. Returns the rows written per level — empty when
     there is no such level — or None when the rows it has are up to date, in
     which case neither the COG nor a shape is read. ``overwrite`` computes
     them all the same.
@@ -104,7 +108,7 @@ def compute_asset_stats(asset: Asset, *, overwrite: bool = False) -> dict[int, i
     ``asset`` must be freshly loaded: its ``modified`` is what its rows are
     stamped with.
     """
-    levels = list(asset.item.collection.boundary_stats_levels or [])
+    levels = [level for level in asset.item.collection.boundary_stats_levels or [] if only_level in (None, level)]
     if not levels:
         return {}
     if not overwrite and has_current_stats(asset, levels):
@@ -219,6 +223,12 @@ def persist_stats(
 #: levels would take hundreds of MB in every worker process.
 _shapes_held: dict[int, tuple[list[int], Shapes]] = {}
 
+#: Held while shapes are loaded or used. A web process answers on several
+#: threads, and GEOS builds a prepared geometry's index on first use without a
+#: lock of its own: two threads testing cells against one shape at once corrupt
+#: memory and end the process.
+_shapes_lock = threading.RLock()
+
 
 def shapes_of_level(level: int) -> Shapes:
     """
@@ -233,13 +243,14 @@ def shapes_of_level(level: int) -> Shapes:
     from adminboundarymanager.models import AdminBoundary
 
     boundaries = AdminBoundary.objects.filter(level=level).order_by("pk")
-    held = _shapes_held.get(level)
-    if held is not None and held[0] == list(boundaries.values_list("pk", flat=True)):
-        return held[1]
+    with _shapes_lock:
+        held = _shapes_held.get(level)
+        if held is not None and held[0] == list(boundaries.values_list("pk", flat=True)):
+            return held[1]
 
-    shapes = [_shape_of(pk, geom) for pk, geom in boundaries.values_list("pk", "geom")]
-    _shapes_held[level] = ([pk for pk, _ in shapes], shapes)
-    return shapes
+        shapes = [_shape_of(pk, geom) for pk, geom in boundaries.values_list("pk", "geom")]
+        _shapes_held[level] = ([pk for pk, _ in shapes], shapes)
+        return shapes
 
 
 # ---------------------------------------------------------------------------
@@ -271,43 +282,45 @@ def retained_items_q(collection, now, latest_reference_time, prefix: str = "item
 
 
 # ---------------------------------------------------------------------------
-# Availability — what a viewer can actually be shown
+# Availability — what a viewer is offered
 # ---------------------------------------------------------------------------
 
 
-def available_levels_by_variable(item, collection) -> dict[str, list[int]]:
+def offered_levels(collection) -> list[int]:
     """
-    Return ``{variable_slug: [level, ...]}`` for the aggregates that exist
-    for this item and are still wanted by the collection.
-
-    A level counts as available only when it is both listed in the
-    collection's ``boundary_stats_levels`` (de-configuring a level hides it,
-    even if stale rows survive) and backed by at least one row with a
-    non-null mean (a run that covered nothing would otherwise promise a
-    blank choropleth). A collection switched Off has none available, though its
-    rows are kept (ADR 0065 §10).
-
-    One query. Filtering on ``time`` prunes the hypertable to the item's own
-    chunk, which the (boundary, variable, item) index cannot do on its own.
+    The boundary levels an area map of ``collection`` is offered at: those it
+    lists that have boundaries loaded, none where it is Off. Whether their
+    statistics are computed yet does not matter: picking a level computes what
+    is missing (ADR 0065 §3).
     """
-    wanted = set(collection.boundary_stats_levels or [])
-    if not wanted or not collection.offers_area_statistics:
-        return {}
+    from .tasks import loaded_levels
 
+    return loaded_levels(collection) if collection.offers_area_statistics else []
+
+
+def level_has_values(asset: Asset, level: int) -> bool:
+    """Whether any boundary of ``level`` has a value for ``asset``: without one its area map is blank."""
     from .models import BoundaryZonalStats
 
-    rows = (
-        BoundaryZonalStats.objects.filter(
-            item=item,
-            time=item.time,
-            mean__isnull=False,
-            boundary__level__in=wanted,
-        )
-        .values_list("variable__slug", "boundary__level")
-        .distinct()
-    )
+    return BoundaryZonalStats.objects.filter(
+        time=asset.item.time,
+        item=asset.item,
+        variable=asset.variable,
+        boundary__level=level,
+        mean__isnull=False,
+    ).exists()
 
-    by_variable: dict[str, list[int]] = {}
-    for slug, level in rows:
-        by_variable.setdefault(slug, []).append(level)
-    return {slug: sorted(levels) for slug, levels in by_variable.items()}
+
+def tiles_version(asset: Asset, level: int) -> str:
+    """
+    What an area map's tiles are drawn from, for their address: the bytes the
+    rows describe, the boundaries loaded and the Variable's conversion to its
+    served unit. A tile cached before any of them changed, by Martin or a
+    browser, is then at another address and never shown.
+    """
+    from adminboundarymanager.models import AdminBoundary
+    from django.db.models import Max
+
+    newest = AdminBoundary.objects.filter(level=level).aggregate(pk=Max("pk"))["pk"]
+    variable = asset.variable
+    return f"{asset.modified.timestamp():.6f}-{newest}-{variable.scale}-{variable.offset}"

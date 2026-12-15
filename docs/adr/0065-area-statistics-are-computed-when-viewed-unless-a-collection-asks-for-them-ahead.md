@@ -63,7 +63,7 @@ the same arrangement for timeseries. (C) remains as the `compute_boundary_stats`
    page offers the levels the Collection lists that have boundaries loaded, rather than the levels that have rows.
 
 4. **On view also fills the gaps of an *on arrival* Collection**: a lost task, or data older than the choice. Switching
-   to *on arrival* therefore starts no backfill.
+   to *on arrival* therefore starts no backfill: the recoveries of §9 leave out what was written before the switch.
 
 5. **It is computed in the web request**, for the one asset and level asked for, as area timeseries are, while the map
    says it is computing. On a worker the viewer would queue behind work nobody is waiting for. Two limits protect the
@@ -84,7 +84,8 @@ the same arrangement for timeseries. (C) remains as the `compute_boundary_stats`
 9. **The sweep for missing statistics and a harvest's recovery act only on *on arrival* Collections.**
 
 10. **Switching Off hides the area map and keeps the rows**, so switching back is immediate. Rows still go with their
-    Items, and forecast retention still prunes them.
+    Items, and forecast retention still prunes them. Work already queued for a Collection that has left *on arrival*
+   computes nothing when its turn comes.
 
 11. **The computation is made cheaper first.** It crops to each boundary, keeps a level's shapes in memory between
     computations, skips an asset whose rows are up to date, and the sweep adds nothing to a queue already deep. *On
