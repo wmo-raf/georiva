@@ -1,0 +1,19 @@
+{% load i18n %}
+{% comment %}
+    The range an area style's ramp is laid over (#992), its own and not the
+    Variable's. Expects ``form``. The inputs are told apart by name and by
+    ``data-ramp-range``: style_editor.js regenerates the stops as they change.
+{% endcomment %}
+<div class="vs-field-row vs-area-range">
+    <div class="vs-field">
+        <label for="{{ form.area_min.id_for_label }}">{{ form.area_min.label }}{% if variable.units %} ({{ variable.units }}){% endif %}</label>
+        {{ form.area_min }}
+    </div>
+    <div class="vs-field">
+        <label for="{{ form.area_max.id_for_label }}">{{ form.area_max.label }}{% if variable.units %} ({{ variable.units }}){% endif %}</label>
+        {{ form.area_max }}
+    </div>
+</div>
+<p class="help-text">
+    {% trans "The same for every date and boundary level, so choose a range that covers them all. The variable's own range does not change." %}
+</p>

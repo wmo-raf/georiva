@@ -1,0 +1,52 @@
+{% load i18n %}
+{% comment %}
+    The colours of an area map showing a sum (#992): a color ramp and its
+    direction. A sum is stretched to each map, so a template's or custom stops'
+    fixed values would mean nothing and are not offered.
+{% endcomment %}
+<form method="post" action="{{ form_url }}" id="{{ ids }}-form" data-ids="{{ ids }}"
+      data-unsaved-note="{{ ids }}-unsaved"
+      data-unsaved-message="{% trans "The sum's color ramp has unsaved changes." %}">
+    {% csrf_token %}
+    <input type="hidden" name="action" value="save-area-sum">
+    <input type="hidden" name="style_slug" value="{{ style_slug }}">
+    {% include "core/_styling_form_errors.html" with form=style_form %}
+    {% if not own.sum_ramp %}
+        <p class="help-text">
+            {% trans "Until you choose a ramp, a sum takes the one this variable's default style was made from, or grey." %}
+        </p>
+    {% endif %}
+    <div class="vs-field-row">
+        {% include "core/_ramp_picker.html" %}
+        <div class="vs-field vs-reverse-field">
+            <label class="vs-reverse-label">
+                {{ style_form.reverse }}
+                {% trans "Reverse" %}
+            </label>
+        </div>
+    </div>
+    <div class="vs-actions">
+        <button type="submit" class="button">{% trans "Save the sum's ramp" %}</button>
+        {% if own.sum_ramp %}
+            <button type="submit" form="{{ ids }}-default-form" class="button button-secondary">
+                {% trans "Use the default style's ramp" %}
+            </button>
+        {% endif %}
+    </div>
+    <p class="vs-unsaved" id="{{ ids }}-unsaved"{% if not style_form.errors %} hidden{% endif %}>
+        {% trans "Unsaved — a sum still has the colours saved before." %}
+    </p>
+</form>
+{% if own.sum_ramp %}
+    <form method="post" action="{{ form_url }}" id="{{ ids }}-default-form"
+          data-unsaved-discards="{{ ids }}-form">
+        {% csrf_token %}
+        <input type="hidden" name="action" value="use-default-ramp">
+        <input type="hidden" name="style_slug" value="{{ style_slug }}">
+    </form>
+{% endif %}
+{% if own.is_fixed %}
+    <p class="help-text">
+        {% trans "The area map's own style is set aside while it shows a sum. It comes back with the mean, minimum or maximum." %}
+    </p>
+{% endif %}

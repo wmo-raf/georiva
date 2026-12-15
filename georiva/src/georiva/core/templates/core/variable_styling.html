@@ -678,6 +678,30 @@
             align-self: flex-start;
         }
 
+        /* The area map's colours, set off from its statistic above (#992). */
+        .vs-area-colours {
+            margin-block-start: 1.25rem;
+            padding-block-start: 1.25rem;
+            border-block-start: 1px solid var(--w-color-border-furniture);
+        }
+
+        /* Clear of Wagtail's sticky slim header when a link or save lands here. */
+        #vs-area-map {
+            scroll-margin-block-start: 5.5rem;
+        }
+
+        .vs-style-header h3 {
+            margin: 0;
+        }
+
+        .vs-area-range {
+            margin-block-start: 0.75rem;
+        }
+
+        .vs-area-range > .vs-field {
+            inline-size: 12rem;
+        }
+
         .vs-style-actions form {
             margin: 0;
         }
@@ -1313,7 +1337,7 @@
                 </form>
             </details>
 
-            {# Which statistic the item page's area map shows (#991), or the one line saying why there is none. #}
+            {# The statistic and colours of the item page's area map (#991, #992), or the one line saying why there is none. #}
             {% include "core/_styling_area_map.html" %}
         </div>
 
@@ -1690,6 +1714,26 @@
             initMap();
             // Last: it draws what the editor opened with, hint, legend and map colours.
             editor.start();
+
+            /**
+             The area map's own style (#992): the same editor on its own form,
+             which draws its own preview bar and touches nothing above. For a
+             sum there is only a ramp to pick.
+             **/
+            const areaForm = document.getElementById('vs-area-style-form');
+            if (areaForm) {
+                GeoRivaStyleEditor.create(areaForm, {}).start();
+                if ('scratch' in areaForm.dataset) {
+                    // As for a Variable style: land with the stops as JSON open.
+                    document.getElementById('vs-area-json-toggle').click();
+                }
+            }
+            const areaSumForm = document.getElementById('vs-area-sum-form');
+            if (areaSumForm) {
+                GeoRivaStyleEditor.rampPicker(areaSumForm.dataset.ids, function () {
+                    GeoRivaStyleEditor.markDirty(areaSumForm);
+                });
+            }
         });
     </script>
     <script>

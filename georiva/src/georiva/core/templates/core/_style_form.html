@@ -11,11 +11,11 @@
     as the chooser's template and ramp starts do.
 {% endcomment %}
 <form method="post" action="{{ form_url }}" id="{{ ids }}-style-form"
-      data-ids="{{ ids }}" data-origin="{{ origin }}"
+      data-ids="{{ ids }}" data-origin="{{ origin }}"{% if scratch %} data-scratch{% endif %}
       data-stops-url="{{ stops_url }}" data-default-steps="{{ default_stepped_classes }}"{% if starting_over and scratch %}
-      data-confirm="{% trans 'Replace this style with these stops? Its ramp or template is dropped; its name, tab and default status stay.' %}"{% endif %}
+      data-confirm="{% if area %}{% trans 'Replace this style with these stops? Its ramp or template is dropped.' %}{% else %}{% trans 'Replace this style with these stops? Its ramp or template is dropped; its name, tab and default status stay.' %}{% endif %}"{% endif %}
       data-unsaved-note="{{ ids }}-unsaved"
-      data-unsaved-message="{% trans 'This style has unsaved changes.' %}">
+      data-unsaved-message="{% if area %}{% trans "The area map's style has unsaved changes." %}{% else %}{% trans 'This style has unsaved changes.' %}{% endif %}">
     {% csrf_token %}
     <input type="hidden" name="style_slug"
                            value="{{ style_slug }}">
@@ -73,11 +73,15 @@
     {% endcomment %}
     <div class="vs-save-bar" id="{{ ids }}-save-bar">
         {# Shown from the start when the stops are not the saved ones (#806). #}
-        <p class="vs-unsaved" id="{{ ids }}-unsaved"{% if not laid_over_old_range %} hidden{% endif %}>
-            {% trans "Unsaved — the map shows these stops, the served style still has the old ones." %}
+        <p class="vs-unsaved" id="{{ ids }}-unsaved"{% if not unsaved %} hidden{% endif %}>
+            {% if area %}
+                {% trans "Unsaved — the area map still has the colours saved before." %}
+            {% else %}
+                {% trans "Unsaved — the map shows these stops, the served style still has the old ones." %}
+            {% endif %}
         </p>
-        <button type="submit" name="action" value="save-style" class="button">
-            {% trans "Save style" %}
+        <button type="submit" name="action" value="{{ save_action }}" class="button">
+            {% if area %}{% trans "Save area style" %}{% else %}{% trans "Save style" %}{% endif %}
         </button>
     </div>
 </form>
@@ -93,7 +97,7 @@
           data-confirm="{% trans 'Edit these stops by hand? The style keeps its saved stops and becomes custom: its ramp or template will never change them again. Unsaved changes are lost.' %}"
           data-unsaved-discards="{{ ids }}-style-form">
         {% csrf_token %}
-        <input type="hidden" name="action" value="customise-stops">
+        <input type="hidden" name="action" value="{{ customise_action }}">
         <input type="hidden" name="style_slug" value="{{ style_slug }}">
     </form>
 {% endif %}

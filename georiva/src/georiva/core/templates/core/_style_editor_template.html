@@ -15,10 +15,7 @@
     back open, and so does a style whose template no longer exists.
 {% endcomment %}
 <div class="vs-field-row">
-    <div class="vs-field">
-        <label for="{{ style_form.name.id_for_label }}">{% trans "Name" %}</label>
-        {{ style_form.name }}
-    </div>
+    {% include "core/_style_name_field.html" %}
 </div>
 <fieldset class="vs-template-source vs-template-picker" id="{{ ids }}-template-source">
     <legend class="w-label-3">{% trans "Template" %}</legend>

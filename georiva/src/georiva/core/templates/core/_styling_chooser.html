@@ -13,8 +13,14 @@
     makes a new one. The default style may take a template's range and curve,
     as a first style does.
 {% endcomment %}
-<section class="vs-panel vs-chooser vs-template-picker" id="{{ ids }}-chooser">
-    {% if starting_over %}
+<section class="{% if not area %}vs-panel {% endif %}vs-chooser vs-template-picker" id="{{ ids }}-chooser">
+    {% if area %}
+        <h3 class="w-label-2">{% if starting_over %}{% trans "Start the area map's style over" %}{% else %}{% trans "Give the area map its own style" %}{% endif %}</h3>
+        <p class="help-text">
+            {% trans "It colours the area map only: tiles, and this variable's range, curve and styles, stay as they are." %}
+            <a href="{{ cancel_url }}">{% trans "Cancel" %}</a>
+        </p>
+    {% elif starting_over %}
         <h2 class="w-label-1">{% blocktrans with name=selected.name %}Start “{{ name }}” over{% endblocktrans %}</h2>
         <p class="help-text">
             {% trans "Whichever start you pick replaces this style's stops and how it was made. Its name, tab and default status stay." %}
@@ -23,10 +29,12 @@
     {% else %}
         <h2 class="w-label-1">{% trans "Start a new style" %}</h2>
     {% endif %}
-    <p class="vs-chooser-current">
-        {% trans "This variable's range and curve:" %}
-        <strong>{{ variable.served_range.0 }} – {{ variable.served_range.1 }}{% if variable.units %} {{ variable.units }}{% endif %}, {{ variable.get_scale_type_display|lower }}</strong>
-    </p>
+    {% if not area %}
+        <p class="vs-chooser-current">
+            {% trans "This variable's range and curve:" %}
+            <strong>{{ variable.served_range.0 }} – {{ variable.served_range.1 }}{% if variable.units %} {{ variable.units }}{% endif %}, {{ variable.get_scale_type_display|lower }}</strong>
+        </p>
+    {% endif %}
 
     <div class="vs-chooser-options">
         {% comment %}
@@ -46,7 +54,7 @@
             </summary>
             <form method="post" action="{{ form_url }}"{% if starting_over %} data-confirm="{% trans 'Start this style over from this template? Its stops are replaced, and its ramp or template with them.' %}"{% endif %}>
                 {% csrf_token %}
-                <input type="hidden" name="action" value="apply-template">
+                <input type="hidden" name="action" value="{{ template_action }}">
                 {% include "core/_styling_start_over_fields.html" %}
                 {% if template_picker.offered %}
                     <div class="vs-template-catalogue">
@@ -95,12 +103,12 @@
         <details class="vs-chooser-option" name="{{ ids }}-start">
             <summary>
                 <span class="vs-chooser-title">{% trans "From a color ramp" %}</span>
-                <span class="vs-chooser-blurb">{% trans "Colors spread over the variable's range, smooth or in classes." %}</span>
+                <span class="vs-chooser-blurb">{% if area %}{% trans "Colors spread over a range you choose, smooth or in classes." %}{% else %}{% trans "Colors spread over the variable's range, smooth or in classes." %}{% endif %}</span>
                 <span class="vs-disclosure-toggle" aria-hidden="true">{% icon name="arrow-down" classname="vs-disclosure-icon" %}</span>
             </summary>
             <form method="post" action="{{ form_url }}"{% if starting_over %} data-confirm="{% trans 'Start this style over from this ramp? Its stops are replaced, and its ramp or template with them.' %}"{% endif %}>
                 {% csrf_token %}
-                <input type="hidden" name="action" value="start-from-ramp">
+                <input type="hidden" name="action" value="{{ ramp_action }}">
                 {% include "core/_styling_start_over_fields.html" %}
                 <div class="vs-template-catalogue">
                     {% for group in ramp_groups %}
@@ -139,10 +147,14 @@
                         <input type="number" name="steps" id="{{ ids }}-chooser-steps" min="2" value="{{ default_stepped_classes }}">
                     </div>
                 </div>
-                <p class="help-text">
-                    {% blocktrans with min=variable.served_range.0 max=variable.served_range.1 unit=variable.units %}Spread over the current range, {{ min }} – {{ max }} {{ unit }}.{% endblocktrans %}
-                    <a href="#vs-range" class="vs-open-range">{% trans "change" %}</a>
-                </p>
+                {% if area %}
+                    {% include "core/_area_range_fields.html" with form=start_form %}
+                {% else %}
+                    <p class="help-text">
+                        {% blocktrans with min=variable.served_range.0 max=variable.served_range.1 unit=variable.units %}Spread over the current range, {{ min }} – {{ max }} {{ unit }}.{% endblocktrans %}
+                        <a href="#vs-range" class="vs-open-range">{% trans "change" %}</a>
+                    </p>
+                {% endif %}
                 <div class="vs-actions">
                     <button type="submit" class="button">{% trans "Start from this ramp" %}</button>
                 </div>
@@ -156,7 +168,7 @@
                 <span class="vs-chooser-blurb">{% trans "An empty stops table, to type or paste a palette you already have." %}</span>
                 <span class="vs-disclosure-toggle" aria-hidden="true">{% icon name="arrow-down" classname="vs-disclosure-icon" %}</span>
             </summary>
-            {% if starting_over %}
+            {% if starting_over and not area %}
                 {% comment %}
                     This style's editor, empty and custom. A form, not a link, so
                     it asks first like the other starts; submitting it is guarded

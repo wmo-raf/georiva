@@ -14,9 +14,8 @@ ramp's stops without saving them so the map can show a ramp before the operator
 commits to it; and :func:`variable_style_colours`, the colour table unsaved
 stops would get, so the map colours them as Titiler will (#785).
 
-Its Area map section chooses which statistic of each area the item page's area
-map shows (#991); what that map is coloured with is
-``analysis/zonal_stats/area_map.py``'s.
+Its Area map section, the statistic and colours of the item page's area map
+(#991, #992), is ``area_styling.py``'s, which shares this editor.
 """
 
 import json
@@ -93,34 +92,6 @@ class VariableRangeForm(forms.Form):
         return cleaned
 
 
-def _why_no_area_sum(variable) -> str:
-    return _(
-        "Sum is not offered: converting %(source)s to %(served)s shifts every value, so a total of the "
-        "converted values means nothing."
-    ) % {"source": variable.source_unit.symbol, "served": variable.units}
-
-
-class AreaStatisticForm(forms.Form):
-    """Which statistic the variable's area map shows (#991). Sum is offered, and
-    taken, only where the conversion into the served unit has no offset."""
-
-    area_statistic = forms.ChoiceField(label=_("Statistic"), choices=Variable.AreaStatistic.choices)
-
-    def __init__(self, *args, variable, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.variable = variable
-        if not variable.offers_area_sum:
-            self.fields["area_statistic"].widget.choices = [
-                choice for choice in Variable.AreaStatistic.choices if choice[0] != Variable.AreaStatistic.SUM
-            ]
-
-    def clean_area_statistic(self):
-        statistic = self.cleaned_data["area_statistic"]
-        if statistic == Variable.AreaStatistic.SUM and not self.variable.offers_area_sum:
-            raise ValidationError(_why_no_area_sum(self.variable))
-        return statistic
-
-
 def require_steps_when_stepped(form, cleaned):
     """The one rule every ramp-generating form shares: stepped mode needs a
     number of classes."""
@@ -128,15 +99,14 @@ def require_steps_when_stepped(form, cleaned):
         form.add_error("steps", _("Stepped mode needs a number of classes."))
 
 
-class VariableStyleForm(forms.Form):
-    """The style's own fields; the stops travel beside it as row inputs.
+class StyleFieldsForm(forms.Form):
+    """Any style's own fields; the stops travel beside it as row inputs.
 
     Which fields a save reads depends on the style's origin (#806): a ramp
     style's ramp, mode, steps and reverse; a custom style's stop rows; a
-    template style's name, out-of-range settings and picked template (#807). The rest of the form
+    template style's out-of-range settings and picked template (#807). The rest of the form
     is optional so each editor posts only what it shows."""
 
-    name = forms.CharField(max_length=255)
     ramp = forms.ModelChoiceField(queryset=ColorRamp.objects.none(), required=False)
     mode = forms.ChoiceField(choices=VariableStyle.Mode.choices, required=False)
     steps = forms.IntegerField(required=False, min_value=2)
@@ -155,6 +125,12 @@ class VariableStyleForm(forms.Form):
         cleaned = super().clean()
         require_steps_when_stepped(self, cleaned)
         return cleaned
+
+
+class VariableStyleForm(StyleFieldsForm):
+    """A Variable style's: the same, and its name."""
+
+    name = forms.CharField(max_length=255)
 
 
 class RampStartForm(forms.Form):
@@ -183,7 +159,12 @@ class RampStopsForm(RampStartForm):
     reverse = forms.BooleanField(required=False)
 
 
-def _stop_rows(post):
+def ramp_start_steps(data):
+    """The classes a cleaned ramp form asks for: none unless it is stepped."""
+    return data["steps"] if data["mode"] == VariableStyle.Mode.STEPPED else None
+
+
+def submitted_stop_rows(post):
     """The submitted stop rows verbatim, fully-empty rows skipped — the one
     reading of the row inputs, shared by parsing and failed-form re-renders."""
     return [
@@ -193,14 +174,14 @@ def _stop_rows(post):
     ]
 
 
-def _parse_stops(post):
+def parse_stops(post):
     """The submitted stop rows as snapshot entries.
 
     Only numeric parsing happens here; color shape and value ordering are the
     model's rules and stay there (``VariableStyle.clean()``).
     """
     entries = []
-    for row in _stop_rows(post):
+    for row in submitted_stop_rows(post):
         try:
             value = float(row["value"])
         except ValueError:
@@ -209,13 +190,13 @@ def _parse_stops(post):
     return entries
 
 
-def _switched_template(request, style):
+def switched_template(request, style):
     """The template a template style's editor picked in place of its own
     (#807), or None when it kept its own, picked nothing, or is not a template
     style. Only a template the organisation may see counts."""
     if style.origin != VariableStyle.Origin.TEMPLATE or style.pk is None:
         return None
-    picked = _int_or_none(request.POST.get("template"))
+    picked = int_or_none(request.POST.get("template"))
     if picked is None or picked == style.template_id:
         return None
     template = scoped_queryset(request, StyleTemplate.objects.select_related("unit")).filter(pk=picked).first()
@@ -256,14 +237,14 @@ def _report_saved(request, message, variable, *, template=None, took_encoding=Fa
             messages.warning(request, warning)
 
 
-def _int_or_none(raw):
+def int_or_none(raw):
     try:
         return int(raw)
     except (TypeError, ValueError):
         return None
 
 
-def _add_model_errors(form, error):
+def add_model_errors(form, error):
     """Surface a model ValidationError on the plain form driving it."""
     for field, messages_ in error.message_dict.items():
         target = field if field in form.fields else None
@@ -282,7 +263,7 @@ RAMP_TYPE_ORDER = (
 )
 
 
-def _ramp_groups(ramp_queryset, selected_ramp_id):
+def ramp_groups(ramp_queryset, selected_ramp_id):
     """The ramp catalog as headed groups for the picker (#383).
 
     Grouping is by ``ramp_type`` rather than left flat, because the distinction
@@ -445,26 +426,36 @@ def variable_style_colours(request, collection_pk, variable_pk):
     collection = get_org_object_or_404(request, Collection, pk=collection_pk)
     variable = get_org_object_or_404(request, Variable, pk=variable_pk, collection=collection)
 
+    style, refusal = asked_style(request, variable, VariableStyle)
+    if refusal is not None:
+        return refusal
+    return JsonResponse({"colourTable": colour_table(variable, style), "legend": legend(variable, style)})
+
+
+def asked_style(request, variable, model) -> tuple:
+    """``(style, None)``, the unsaved ``model`` the query describes, or ``(None,
+    refusal)``. ``stops`` is JSON in the served unit, ``under`` and ``over``
+    the out-of-range settings."""
     refused = JsonResponse({"error": _("Each stop needs a number and a hex color, in ascending order.")}, status=400)
     try:
         stops = json.loads(request.GET.get("stops", "[]"))
     except ValueError:
-        return refused
+        return None, refused
     if not isinstance(stops, list) or not all(
         isinstance(stop, dict) and isinstance(stop.get("value"), (int, float)) and not isinstance(stop["value"], bool)
         for stop in stops
     ):
-        return refused
+        return None, refused
     under = request.GET.get("under") or OutOfRange.CLAMP
     over = request.GET.get("over") or OutOfRange.CLAMP
     if under not in OutOfRange.values or over not in OutOfRange.values:
-        return JsonResponse({"error": _("Under and over are each clamp or transparent.")}, status=400)
-    style = VariableStyle(variable=variable, stops=variable.stored_stops(stops), under=under, over=over)
+        return None, JsonResponse({"error": _("Under and over are each clamp or transparent.")}, status=400)
+    style = model(variable=variable, stops=variable.stored_stops(stops), under=under, over=over)
     try:
         style.clean()
     except ValidationError:
-        return refused
-    return JsonResponse({"colourTable": colour_table(variable, style), "legend": legend(variable, style)})
+        return None, refused
+    return style, None
 
 
 def collection_styling(request, collection_pk):
@@ -509,11 +500,12 @@ def collection_styling(request, collection_pk):
     return render(request, "core/collection_styling.html", context)
 
 
-def _template_picker(templates, variable):
+def template_picker(templates, variable, *, with_encoding=True):
     """The Style template catalogue as the picker shows it (#791): grouped by
     quantity, in catalogue order, split into the templates whose unit converts
     into the Variable's source unit and the rest, each with the reason it is
-    not offered — what "show all" reveals."""
+    not offered — what "show all" reveals. ``with_encoding`` adds what each
+    would do to the Variable's range and curve."""
     labels = dict(StyleTemplate.Quantity.choices)
     offered, excluded = {}, {}
     # The catalogue shares a handful of units: each is judged once.
@@ -538,7 +530,8 @@ def _template_picker(templates, variable):
             "reason": reason,
         }
         if reason is None:
-            row["encoding"] = _template_encoding(template, variable)
+            if with_encoding:
+                row["encoding"] = _template_encoding(template, variable)
             # What picking it shows at once, unsaved (#807): its stops as the
             # form speaks them, in the served unit, and its out-of-range settings.
             row["stops_json"] = json.dumps(variable.served_stops(style_application.template_stops(template, variable)))
@@ -574,50 +567,6 @@ def _template_encoding(template, variable):
     }
 
 
-#: Why a Variable has no area map to set up (#991).
-AREA_MAP_STORE = "store"
-AREA_MAP_OFF = "off"
-AREA_MAP_NO_BOUNDARIES = "no-boundaries"
-
-
-def _area_map_context(request, variable, form, *, page_url, return_url) -> dict:
-    """The Area map section: its form, or why there is no area map to set up."""
-    from georiva.analysis.zonal_stats.service import offered_levels
-
-    collection = variable.collection
-    if collection.store_mapping() is not None:
-        # Whatever the Collection chose: nothing is computed over a store (ADR 0065 §12).
-        return {"unavailable": AREA_MAP_STORE}
-    if not collection.offers_area_statistics:
-        return {
-            "unavailable": AREA_MAP_OFF,
-            "settings_url": _area_statistics_tab_url(request, variable, page_url, return_url),
-        }
-    if not offered_levels(collection):
-        return {"unavailable": AREA_MAP_NO_BOUNDARIES}
-    return {
-        "unavailable": None,
-        "form": form,
-        "why_no_sum": "" if variable.offers_area_sum else _why_no_area_sum(variable),
-        # A unit change since has ruled the chosen sum out: the mean is shown, the choice kept.
-        "sum_set_aside": variable.shown_area_statistic != variable.area_statistic,
-    }
-
-
-def _area_statistics_tab_url(request, variable, page_url, return_url) -> str | None:
-    """The Collection's Area statistics tab, or ``None`` for whoever may not open
-    it; the feed's own when the page was opened from a feed's Settings (ADR 0061)."""
-    from . import feed_settings
-    from .collection_settings import collection_settings
-
-    if not collection_settings.may_change(request.user):
-        return None
-    frame = feed_settings.variable_frame_for(request, variable, return_url)
-    if frame is not None:
-        return feed_settings.collection_url(frame.feed, variable.collection, "area-statistics")
-    return collection_settings.tab_url(variable.collection, "area-statistics", next_url=page_url)
-
-
 def _get_style_or_none(variable, slug):
     if not slug:
         return None
@@ -626,6 +575,8 @@ def _get_style_or_none(variable, slug):
 
 def variable_styling(request, collection_pk, variable_pk):
     """The canonical per-variable form (ADR 0022): range, ramp, stops, styles."""
+    from .area_styling import AreaMapSection
+
     collection = get_org_object_or_404(
         request,
         Collection.objects.select_related("catalog"),
@@ -680,8 +631,13 @@ def variable_styling(request, collection_pk, variable_pk):
     # new style re-renders the editor, never the chooser. "Start over" (#807)
     # reopens the chooser on a saved style, to remake that same style; its
     # scratch is the same empty editor, and a rejected save of it stays there.
-    starting_over, scratch = _start_flags(request, selected, creating)
-    show_chooser = request.method == "GET" and (creating or starting_over) and not scratch
+    # A post of the Area map section says nothing of the style on screen above
+    # it, which comes back as any visit would show it.
+    action = request.POST.get("action") if request.method == "POST" else None
+    posts_area = action in AreaMapSection.ACTIONS
+    visiting = request.method == "GET" or posts_area
+    starting_over, scratch = (False, False) if posts_area else _start_flags(request, selected, creating)
+    show_chooser = visiting and (creating or starting_over) and not scratch
     # The range and curve every style shares are set only with the default
     # style (#791, #800): a new style when it will be the first, a saved one
     # when it is the default.
@@ -696,7 +652,15 @@ def variable_styling(request, collection_pk, variable_pk):
             "scale_type": variable.scale_type,
         },
     )
-    area_form = AreaStatisticForm(variable=variable, initial={"area_statistic": variable.shown_area_statistic})
+    area_section = AreaMapSection(
+        request,
+        variable,
+        ramp_queryset=ramp_queryset,
+        addressed=addressed,
+        style=selected,
+        style_param=NEW_STYLE if selected is None else selected.slug,
+        return_url=return_url,
+    )
     style_form = VariableStyleForm(
         ramp_queryset=ramp_queryset,
         initial={
@@ -714,16 +678,19 @@ def variable_styling(request, collection_pk, variable_pk):
     # A ramp style saved over a range since changed (#806): its next save lays
     # the ramp over the current range, so the editor shows those stops now,
     # unsaved, rather than the ones a save would silently replace.
-    laid_over_old_range = request.method == "GET" and bool(selected) and not scratch and selected.laid_over_old_range()
+    laid_over_old_range = visiting and bool(selected) and not scratch and selected.laid_over_old_range()
     if laid_over_old_range:
         stop_rows = variable.served_stops(selected.ramp_stops())
     # Where a refused start goes back to: the chooser it came from.
     chooser_url = style_url(selected, START_OVER) if starting_over else style_url()
 
     if request.method == "POST":
-        action = request.POST.get("action")
+        if posts_area:
+            done = area_section.handle(action)
+            if done is not None:
+                return done
 
-        if action == "save-range":
+        elif action == "save-range":
             range_form = VariableRangeForm(request.POST, variable=variable)
             if range_form.is_valid():
                 variable.set_served_range(range_form.cleaned_data["value_min"], range_form.cleaned_data["value_max"])
@@ -733,15 +700,6 @@ def variable_styling(request, collection_pk, variable_pk):
                 # next saved, and its editor shows that before then (#806).
                 variable.save(update_fields=["value_min", "value_max", "scale_type", "modified"])
                 messages.success(request, _("Range saved."))
-                return redirect(style_url(selected))
-
-        elif action == "save-area-statistic":
-            area_form = AreaStatisticForm(request.POST, variable=variable)
-            if area_form.is_valid():
-                variable.area_statistic = area_form.cleaned_data["area_statistic"]
-                # Every statistic is computed and in the tiles already: nothing else follows.
-                variable.save(update_fields=["area_statistic", "modified"])
-                messages.success(request, _("Area map saved."))
                 return redirect(style_url(selected))
 
         elif action == "save-style":
@@ -758,14 +716,14 @@ def variable_styling(request, collection_pk, variable_pk):
                         # custom now, its ramp or template link dropped.
                         style.start_over(VariableStyle.Origin.CUSTOM)
                 try:
-                    switched = _switched_template(request, style)
+                    switched = switched_template(request, style)
                     take_encoding = bool(request.POST.get("accept_encoding"))
                     style_application.save_edit(
                         style,
                         name=data["name"],
                         under=data["under"],
                         over=data["over"],
-                        stops=variable.stored_stops(_parse_stops(request.POST)),
+                        stops=variable.stored_stops(parse_stops(request.POST)),
                         ramp=data["ramp"],
                         mode=data["mode"],
                         steps=data["steps"],
@@ -776,7 +734,7 @@ def variable_styling(request, collection_pk, variable_pk):
                 except style_application.ConversionRefused as refused:
                     style_form.add_error(None, str(refused))
                 except ValidationError as error:
-                    _add_model_errors(style_form, error)
+                    add_model_errors(style_form, error)
                 else:
                     _report_saved(
                         request,
@@ -786,12 +744,12 @@ def variable_styling(request, collection_pk, variable_pk):
                         took_encoding=switched is not None and take_encoding and style.is_default,
                     )
                     return redirect(style_url(style))
-            stop_rows = _stop_rows(request.POST)
+            stop_rows = submitted_stop_rows(request.POST)
 
         elif action == "apply-template":
             template = (
                 scoped_queryset(request, StyleTemplate.objects.select_related("unit"))
-                .filter(pk=_int_or_none(request.POST.get("template")))
+                .filter(pk=int_or_none(request.POST.get("template")))
                 .first()
             )
             if template is None:
@@ -892,13 +850,13 @@ def variable_styling(request, collection_pk, variable_pk):
         selected_ramp_id = int(style_form["ramp"].value())
     except (TypeError, ValueError):
         selected_ramp_id = None
-    ramp_groups = _ramp_groups(ramp_queryset, selected_ramp_id)
+    grouped_ramps = ramp_groups(ramp_queryset, selected_ramp_id)
     # Which editor the style gets (#806): only its own path's controls. A new
     # style here is one started from scratch, and so is a style started over
     # from scratch (#807).
     origin = selected.origin if selected and not scratch else VariableStyle.Origin.CUSTOM
     selected_ramp = next(
-        (ramp for group in ramp_groups for ramp in group["ramps"] if ramp["selected"]),
+        (ramp for group in grouped_ramps for ramp in group["ramps"] if ramp["selected"]),
         None,
     )
     # A template style's picker (#807, #810): its own template checked, unless
@@ -906,12 +864,16 @@ def variable_styling(request, collection_pk, variable_pk):
     # template" open.
     picked_template_id = selected.template_id if selected else None
     if origin == VariableStyle.Origin.TEMPLATE and request.method == "POST":
-        picked_template_id = _int_or_none(request.POST.get("template")) or picked_template_id
+        picked_template_id = int_or_none(request.POST.get("template")) or picked_template_id
 
     context = {
         # What every element id of this editor starts with: `_style_form.html`.
         "ids": "vs",
         "style_slug": "" if creating else selected.slug,
+        "save_action": "save-style",
+        "customise_action": "customise-stops",
+        "template_action": "apply-template",
+        "ramp_action": "start-from-ramp",
         "breadcrumbs_items": [
             {"url": reverse("wagtailadmin_home"), "label": _("Home")},
             {"url": reverse("catalog:index"), "label": _("Catalogs")},
@@ -939,18 +901,19 @@ def variable_styling(request, collection_pk, variable_pk):
         "range_form": range_form,
         "range_open": bool(range_form.errors) or _range_needs_attention(variable, selected),
         "style_form": style_form,
-        "area_map": _area_map_context(request, variable, area_form, page_url=form_url, return_url=return_url),
+        "area_map": area_section.context(),
         "stop_rows": stop_rows,
         "origin": origin,
         "starting_over": starting_over,
         "laid_over_old_range": laid_over_old_range,
+        "unsaved": laid_over_old_range,
         # The values templates compare and post, never spelled there (#806, #807).
         "Origin": VariableStyle.Origin,
         "origin_values": {origin.name: origin.value for origin in VariableStyle.Origin},
         "start_values": {"over": START_OVER, "scratch": START_SCRATCH},
         "new_scratch_url": style_url(None, START_SCRATCH),
         "start_over_url": style_url(selected, START_OVER) if selected else None,
-        "ramp_groups": ramp_groups,
+        "ramp_groups": grouped_ramps,
         "selected_ramp": selected_ramp,
         "ramp_catalog_url": reverse("colorramp:index"),
         "form_url": form_url,
@@ -966,7 +929,7 @@ def variable_styling(request, collection_pk, variable_pk):
         "show_chooser": show_chooser,
         "scratch": scratch,
         "template_picker": (
-            _template_picker(
+            template_picker(
                 scoped_queryset(
                     request, StyleTemplate.objects.select_related("unit", "organisation")
                 ).in_catalogue_order(),
@@ -1013,7 +976,7 @@ def variable_style_stops(request, collection_pk, variable_pk):
         first_error = next(iter(stops_form.errors.values()))[0]
         return JsonResponse({"error": first_error}, status=400)
     data = stops_form.cleaned_data
-    steps = data["steps"] if data["mode"] == VariableStyle.Mode.STEPPED else None
+    steps = ramp_start_steps(data)
     return JsonResponse(
         {
             "stops": served_ramp_stops(data["ramp"], variable, mode=data["mode"], steps=steps, reverse=data["reverse"]),

@@ -1,0 +1,41 @@
+{% load i18n %}
+{% comment %}
+    The colours of an area map showing the mean, minimum or maximum (#992): the
+    default style's, or a style of its own. Its chooser and editor are the
+    Variable styles' own partials, with ``area`` set where the words differ and
+    ``ids`` keeping their element ids apart.
+{% endcomment %}
+{% if choosing %}
+    {% include "core/_styling_chooser.html" %}
+{% elif editing %}
+    <header class="vs-style-header">
+        <h3 class="w-label-2">{% trans "Its own style" %}</h3>
+        <div class="vs-style-actions">
+            {% if starting_over %}
+                <span class="vs-origin-label">{{ selected.get_origin_display }}</span>
+                <span data-unsaved-guard>
+                    <a href="{{ start_url }}" class="button button-small button-secondary">{% trans "Start over" %}</a>
+                </span>
+                {# Its unsaved edits go with it, so the unsaved guard leaves this confirm to ask alone. #}
+                <form method="post" action="{{ form_url }}"
+                      data-confirm="{% trans "Use this variable's default style again? The area map's own style is deleted." %}"
+                      data-unsaved-discards="{{ ids }}-style-form">
+                    {% csrf_token %}
+                    <input type="hidden" name="action" value="use-default-style">
+                    <input type="hidden" name="style_slug" value="{{ style_slug }}">
+                    <button type="submit" class="button button-small no">{% trans "Use the default style" %}</button>
+                </form>
+            {% else %}
+                <span data-unsaved-guard>
+                    <a href="{{ cancel_url }}" class="button button-small button-secondary">{% trans "Cancel" %}</a>
+                </span>
+            {% endif %}
+        </div>
+    </header>
+    {% include "core/_style_form.html" %}
+{% else %}
+    <p class="help-text">{% trans "It is drawn in the colours of this variable's default style." %}</p>
+    <p data-unsaved-guard>
+        <a href="{{ start_url }}" class="button button-secondary">{% trans "Give it its own style" %}</a>
+    </p>
+{% endif %}

@@ -25,7 +25,7 @@ from django.utils.text import slugify
 from django.utils.translation import gettext as _
 
 from georiva.core.machine_plane.colour_table import CODES, encode, encoding_curve
-from georiva.core.models import Variable, VariableStyle
+from georiva.core.models import AreaStyle, Variable, VariableStyle
 from georiva.core.models.visualization import AppliedStyle, band_stops
 from georiva.core.unit_utils import Conversion, ConversionRefused, same_quantity_conversion
 from georiva.utils.slugs import free_slug
@@ -39,11 +39,17 @@ __all__ = [
     "Encoding",
     "accept_encoding",
     "apply_template",
+    "area_style_of",
+    "choose_sum_ramp",
     "conversion",
     "current_encoding",
+    "drop_area_style",
     "new_style",
     "proposed_encoding",
+    "save_area_edit",
     "save_edit",
+    "start_area_from_ramp",
+    "start_area_from_template",
     "take_edit",
     "template_stops",
     "unique_style_slug",
@@ -291,3 +297,79 @@ def accept_encoding(variable, encoding: Encoding):
     variable.value_min, variable.value_max = encoding.value_min, encoding.value_max
     variable.scale_type = encoding.scale_type
     variable.save(update_fields=["value_min", "value_max", "scale_type", "modified"])
+
+
+# -------- the area map's own style (#992) --------
+#
+# The same rules on an AreaStyle. Nothing here writes to the Variable: the range
+# is the area style's own, and a template proposes no encoding for it.
+
+
+def area_style_of(variable) -> AreaStyle:
+    """``variable``'s area style, or an unsaved one to fill."""
+    style = AreaStyle.objects.filter(variable=variable).select_related("ramp", "template__unit", "sum_ramp").first()
+    style = style or AreaStyle()
+    style.variable = variable
+    return style
+
+
+def start_area_from_ramp(
+    style, ramp, *, value_min, value_max, mode=AppliedStyle.Mode.CONTINUOUS, steps=None
+) -> AreaStyle:
+    """Make ``style``'s fixed half from ``ramp``, laid evenly over ``value_min``–
+    ``value_max`` (source unit), in place of whatever it was. Sum's ramp stays."""
+    style.value_min, style.value_max = value_min, value_max
+    _use_ramp(style, ramp, mode=mode, steps=steps)
+    style.full_clean()
+    style.save()
+    return style
+
+
+def start_area_from_template(style, template) -> AreaStyle:
+    """Make ``style``'s fixed half from ``template``, in place of whatever it was;
+    its range is from the first to the last level. Raises
+    :class:`ConversionRefused` as :func:`apply_template` does."""
+    style.start_over(AppliedStyle.Origin.TEMPLATE, template=template)
+    _use_template(style, template)
+    return _save_over_its_stops(style)
+
+
+def save_area_edit(style, *, value_min=None, value_max=None, **edit) -> AreaStyle:
+    """Save what the area style's editor posted, by :func:`take_edit`. A ramp is
+    laid over ``value_min``–``value_max`` (source unit); a template's bands and
+    custom stops are their own range. Raises as :func:`take_edit` does, saving nothing."""
+    if style.origin == AppliedStyle.Origin.RAMP:
+        style.value_min, style.value_max = value_min, value_max
+        take_edit(style, **edit)
+        style.save()
+        return style
+    take_edit(style, **edit)
+    return _save_over_its_stops(style)
+
+
+def _save_over_its_stops(style) -> AreaStyle:
+    style.value_min, style.value_max = style.min_max_from_stops()
+    style.full_clean()
+    style.save()
+    return style
+
+
+def drop_area_style(style):
+    """Forget ``style``'s fixed half: the area map takes the default style again."""
+    style.forget_fixed()
+    _keep_if_anything_left(style)
+
+
+def choose_sum_ramp(style, ramp, *, reverse=False):
+    """Draw a sum with ``ramp``, or with the default style's again for ``None``.
+    The fixed half stays as it is."""
+    style.sum_ramp = ramp
+    style.sum_reverse = reverse
+    _keep_if_anything_left(style)
+
+
+def _keep_if_anything_left(style):
+    if style.is_fixed or style.sum_ramp is not None:
+        style.save()
+    elif style.pk is not None:
+        style.delete()

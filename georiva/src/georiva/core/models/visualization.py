@@ -1024,6 +1024,22 @@ class AreaStyle(AppliedStyle):
     def served_range(self) -> tuple:
         return self.variable.served(self.value_min), self.variable.served(self.value_max)
 
+    def clean(self):
+        super().clean()
+        if self.origin == self.Origin.RAMP:
+            Variable.validate_value_range(self.value_min, self.value_max)
+            if not self.stops:
+                # No stops is no fixed style: it would save, and colour nothing.
+                raise ValidationError({"ramp": "This ramp has no colors."})
+
+    def forget_fixed(self):
+        """Drop the fixed style, unsaved; sum's ramp stays."""
+        self.start_over(self.Origin.CUSTOM)
+        self.stops = []
+        self.value_min = self.value_max = None
+        self.mode, self.steps = self.Mode.CONTINUOUS, None
+        self.under = self.over = OutOfRange.CLAMP
+
     def laid_over(self) -> tuple:
         """Its own range, evenly: ``scale_type`` is how the Variable's tiles are
         encoded, and an area map has no tiles to encode."""
