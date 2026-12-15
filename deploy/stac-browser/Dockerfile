@@ -7,9 +7,10 @@
 # upstream's Dockerfile step for step. Everything below the `source` stage is a
 # transcription of it — keep it that way, and re-read theirs when moving the tag.
 #
-# Upstream: https://github.com/radiantearth/stac-browser/blob/v5.0.0/Dockerfile
+# Upstream: https://github.com/radiantearth/stac-browser/blob/v5.2.2/Dockerfile
 
-ARG STAC_BROWSER_VERSION=v5.0.0
+# The only place the version is written: compose and CI both build with this default.
+ARG STAC_BROWSER_VERSION=v5.2.2
 
 
 FROM alpine/git:latest AS source
@@ -32,7 +33,7 @@ ENV SB_CONFIG="./config.custom.mjs"
 WORKDIR /app
 # Manifests first, so a change to config.custom.mjs does not reinstall the world.
 COPY --from=source /src/package.json /src/package-lock.json ./
-RUN npm install
+RUN npm ci
 COPY --from=source /src ./
 # Uncomments the <script src="./runtime-config.js"> tag, which is what makes the
 # entrypoint's runtime config (and SB_pathPrefix) take effect at container start.
@@ -40,11 +41,12 @@ RUN if [ "${DYNAMIC_CONFIG}" = "true" ]; then sed -i 's/<!--RC//;s/RC-->//' inde
 RUN npm run build
 
 
-FROM nginxinc/nginx-unprivileged:1-alpine
+FROM nginx/nginx-unprivileged:1-alpine-slim
 ARG pathPrefix="/"
 
 USER root
-RUN apk add --no-cache jq pcre-tools
+RUN apk upgrade --no-cache && \
+    apk add --no-cache ca-certificates curl jq pcre-tools
 
 COPY --from=source /src/config.schema.json /etc/nginx/conf.d/config.schema.json
 COPY --from=build-step /app/dist /usr/share/nginx/html
