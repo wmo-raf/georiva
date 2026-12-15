@@ -28,6 +28,9 @@ field it names — is read from its Upstream store, opened with its harvest feed
 Pinned locations only, once per session and at one snapshot for the session's
 life (``store.py``).
 
+``values.session(stores_opened_since=...)`` reads stores the process kept open
+from earlier sessions, for a reader somebody waits on (#984).
+
 In what unit: every value is held in its Variable's source unit and returned
 in its served unit, or in the unit a session names —
 ``values.session(in_unit="degC")``, ``values.point(asset, lon, lat,

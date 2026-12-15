@@ -26,7 +26,12 @@ recently decoded fields (:data:`HELD_FIELDS`), as float32, so a point, window an
 area of one field decode it once. A field is a whole map — a global one is
 millions of cells — so a session that reads hundreds of them, as a publication
 over a whole forecast does, holds only the last few. Closing the session lets go
-of all of it. Nothing is kept between sessions.
+of all of it, unless the session asked for kept stores.
+
+**A process may keep stores between sessions** (:class:`KeptStores`), for a
+reader somebody waits on: opening one takes 5 to 17 s, reading a field of one
+already open 1 to 5 s (#984). Only a session that names how recently the store
+must have been opened uses them; the fields it decodes are still its own.
 
 **A session counts what its stores fetched** (:class:`Fetched`): the bytes of
 every chunk and metadata document read through an opened store, and how many
@@ -45,7 +50,7 @@ import threading
 from collections import OrderedDict
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -67,6 +72,14 @@ CONNECT_TIMEOUT = "5s"
 #: is a whole map (a 0.25° global one is 4 MB as float32): enough for the reads of
 #: one field to share one decode, and for a series' readers to work side by side.
 HELD_FIELDS = 8
+
+#: How many stores a process keeps open between sessions, the least recently read
+#: let go first. One holds 45 to 115 MB of snapshots, manifests and chunks, measured on four
+#: forecast stores, and the memory does not all go back to the system with it.
+KEPT_STORES = 4
+
+#: How long a store is kept after it was opened, however much it is read.
+KEPT_FOR = timedelta(minutes=10)
 
 #: An address in what the store's library says of a read it would not make.
 _ADDRESS = re.compile(r"[a-z][a-z0-9+.-]*://[^\s()'\"]+", re.IGNORECASE)
@@ -256,9 +269,14 @@ def _counted(store, tally: _Tally):
 
 
 class OpenStores:
-    """The stores one session opened, the fields it decoded from them, and what they fetched."""
+    """The stores one session opened, the fields it decoded from them, and what they fetched.
 
-    def __init__(self):
+    With ``opened_since`` it reads the stores its process keeps (:data:`KEPT`),
+    of those opened no earlier. ``fetched`` then leaves out what it reads from
+    one an earlier session opened."""
+
+    def __init__(self, opened_since: datetime | None = None):
+        self._opened_since = opened_since
         self._lock = threading.Lock()
         self._tally = _Tally()
         self._stores: dict[tuple, _OpenStore] = {}
@@ -296,7 +314,7 @@ class OpenStores:
                 if held is not None:
                     self._fields.move_to_end(key)
                     return held
-            decoded = self._computed(wanted) if wanted.vector else self._store(wanted).field(wanted)
+            decoded = self._computed(wanted) if wanted.vector else self._read(wanted)
             with self._lock:
                 self._fields[key] = decoded
                 while len(self._fields) > HELD_FIELDS:
@@ -329,14 +347,83 @@ class OpenStores:
         key = (wanted.store, wanted.pins, wanted.allow_http)
         with self._lock_for(self._store_locks, key):
             if key not in self._stores:
-                self._stores[key] = _open(
-                    wanted.store, dict(wanted.pins), allow_http=wanted.allow_http, tally=self._tally
-                )
+
+                def opening():
+                    return _open(wanted.store, dict(wanted.pins), allow_http=wanted.allow_http, tally=self._tally)
+
+                since = self._opened_since
+                self._stores[key] = opening() if since is None else KEPT.store(key, since, opening)
             return self._stores[key]
+
+    def _read(self, wanted: StoreSlice) -> _ArraySource:
+        store = self._store(wanted)
+        try:
+            return store.field(wanted)
+        except StoreUnreadable:
+            # The store answered: opened again it would say the same.
+            raise
+        except Exception:
+            KEPT.let_go(store)
+            raise
 
     def _lock_for(self, locks: dict, key) -> threading.Lock:
         with self._lock:
             return locks.setdefault(key, threading.Lock())
+
+
+class KeptStores:
+    """The stores this process keeps open between sessions: at most
+    :data:`KEPT_STORES`, none longer than :data:`KEPT_FOR`."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._stores: OrderedDict[tuple, tuple[datetime, _OpenStore]] = OrderedDict()
+        self._opening: dict[tuple, threading.Lock] = {}
+
+    def store(self, key: tuple, since: datetime, opening) -> _OpenStore:
+        """The store under ``key``, opened at ``since`` or later: the one kept, or
+        what ``opening()`` answers, kept from now on. Callers that need one
+        store opened wait on a single opening."""
+        with self._lock:
+            lock = self._opening.setdefault(key, threading.Lock())
+        with lock:
+            kept = self._kept(key, since)
+            if kept is not None:
+                return kept
+            # Before it is opened: what is committed meanwhile may not be seen.
+            at = datetime.now(UTC)
+            opened = opening()
+            with self._lock:
+                self._stores[key] = (at, opened)
+                self._stores.move_to_end(key)
+                while len(self._stores) > KEPT_STORES:
+                    self._stores.popitem(last=False)
+            return opened
+
+    def _kept(self, key: tuple, since: datetime) -> _OpenStore | None:
+        oldest = datetime.now(UTC) - KEPT_FOR
+        with self._lock:
+            for aged in [k for k, (at, _store) in self._stores.items() if at <= oldest]:
+                del self._stores[aged]
+            at, store = self._stores.get(key, (None, None))
+            if store is None or at < since:
+                return None
+            self._stores.move_to_end(key)
+            return store
+
+    def let_go(self, store: _OpenStore) -> None:
+        """Keep ``store`` no longer, if it is kept: a read of it failed."""
+        with self._lock:
+            for key in [k for k, (_at, kept) in self._stores.items() if kept is store]:
+                del self._stores[key]
+
+    def clear(self) -> None:
+        with self._lock:
+            self._stores.clear()
+
+
+#: The stores this process keeps.
+KEPT = KeptStores()
 
 
 def _open(href: str, chunk_locations: dict[str, str], *, allow_http: bool, tally: _Tally) -> _OpenStore:

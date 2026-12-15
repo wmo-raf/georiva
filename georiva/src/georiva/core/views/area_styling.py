@@ -30,7 +30,7 @@ from django.utils.translation import gettext_lazy as _
 from django.views.decorators.http import require_POST
 from wagtail.admin import messages
 
-from georiva.core import style_application
+from georiva.core import style_application, values
 from georiva.core.machine_plane import MARTIN_PREFIX, martin_boundary_stats_url
 from georiva.core.models import AreaStyle, Asset, Collection, ColorRamp, Item, StyleTemplate, Variable
 from georiva.core.models.visualization import ramp_stops_over
@@ -60,7 +60,6 @@ Statistic = Variable.AreaStatistic
 
 #: Why a Variable has no area map to set up (#991): ``OFF`` is its Collection's
 #: choice, ``VARIABLE_OFF`` its own switch's (#995).
-STORE = "store"
 OFF = "off"
 VARIABLE_OFF = "variable-off"
 NO_BOUNDARIES = "no-boundaries"
@@ -330,9 +329,6 @@ class AreaMapView:
         from georiva.analysis.zonal_stats.service import offered_levels
 
         variable, collection = self.variable, self.variable.collection
-        if collection.store_mapping() is not None:
-            # Whatever the Collection chose: nothing is computed over a store (ADR 0065 §12).
-            return {"unavailable": STORE}
         if not collection.offers_area_statistics:
             return {"unavailable": OFF, "settings_url": self._statistics_tab_url()}
         if not variable.has_area_map:
@@ -371,6 +367,7 @@ class AreaMapView:
         return {
             "unavailable": None,
             "levels": levels,
+            "from_store": asset.location.is_store,
             "url": reverse("variable_area_preview", args=[collection.pk, variable.pk]),
             # From the page's own origin, where the operator is signed in.
             "tiles_url": martin_boundary_stats_url(collection, base=MARTIN_PREFIX),
@@ -560,10 +557,10 @@ def variable_area_style_colours(request, collection_pk, variable_pk):
 
 
 def _asset_of(item, variable) -> Asset | None:
-    """The Variable's COG in ``item``, or ``None`` without one."""
+    """The Variable's COG or Store asset in ``item``, or ``None`` without one."""
     if item is None:
         return None
-    assets = item.assets.filter(variable=variable, format=Asset.Format.COG)
+    assets = values.readable(item.assets.filter(variable=variable))
     return assets.select_related("item__collection__catalog", "variable__unit", "variable__source_unit").first()
 
 
@@ -597,7 +594,7 @@ def _asked_area_style(request, variable, statistic) -> tuple:
 
 
 def _to_compute(request, variable) -> tuple:
-    """``(asset, levels, None)``, the COG of the Item posted as ``item``, or of the
+    """``(asset, levels, None)``, the asset of the Item posted as ``item``, or of the
     latest without one, and the levels its area map is offered at, or
     ``(None, [], refusal)``."""
     from georiva.analysis.zonal_stats.service import offered_levels_of

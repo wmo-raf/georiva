@@ -648,6 +648,8 @@
     align-items: center;
     justify-content: center;
     gap: 0.6rem;
+    padding-inline: 2rem;
+    text-align: center;
     background: rgba(0, 0, 0, 0.45);
     color: #ffffff;
     font-size: 0.8rem;

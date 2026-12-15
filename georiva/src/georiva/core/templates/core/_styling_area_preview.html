@@ -15,7 +15,7 @@
      data-no-webgl="{% trans 'This browser has no WebGL, so the map cannot be drawn. Everything else on this page still works.' %}"{% endif %}>
     {% if preview.unavailable == "no-item" %}
         <p class="vs-map-note">
-            {% trans "Nothing to preview yet — no data has been ingested for this variable as a COG. The statistic and colours can still be set." %}
+            {% trans "Nothing to preview yet — there is no data for this variable. The statistic and colours can still be set." %}
         </p>
     {% elif preview.unavailable == "not-served" %}
         <p class="vs-map-note">
@@ -33,7 +33,7 @@
             {% include "core/_preview_steps.html" with frame=preview.frame step_url=preview.step_url %}
             <div class="vs-step-veil" data-area="computing" role="status" hidden>
                 <span class="vs-step-spinner" aria-hidden="true"></span>
-                <span class="vs-area-computing">{% trans "Computing…" %}</span>
+                <span class="vs-area-computing">{% if preview.from_store %}{% trans "Computing… This forecast is read from its source, so the first time can take up to a minute." %}{% else %}{% trans "Computing…" %}{% endif %}</span>
             </div>
         </div>
         <div class="vs-map-note vs-map-note--warning" data-area="notice" role="status" hidden>

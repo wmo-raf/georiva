@@ -80,6 +80,8 @@ the same arrangement for timeseries. (C) remains as the `compute_boundary_stats`
 
    When the cap is reached or the computation fails, the raster stays on the map and the viewer can retry.
 
+   A virtual forecast has a cap of its own, also 2 by default, and is read under a time limit (§12).
+
    One request asks for more than one level: fitting an area style's range to an Item (#993) needs every level
    the Collection offers. They are computed one after another, each under both limits, and the fit gives no range
    unless all of them could be.
@@ -109,14 +111,28 @@ the same arrangement for timeseries. (C) remains as the `compute_boundary_stats`
     computations, skips an asset whose rows are up to date, and the sweep adds nothing to a queue already deep. *On
     view* relies on this to feel quick.
 
-12. **Virtual forecasts come later, *on view* only.** Store assets (ADR 0044) have no area statistics today, and
-    computing every one is out of the question. Computing the one being viewed is not. *On arrival* stays COG-only.
+12. **Virtual forecasts have them *on view* only (#984).** Computing every Store asset (ADR 0044) is out of the
+    question; computing the one being viewed is not. *On arrival*, the recoveries of §9 and the command stay
+    COG-only, and the Area statistics tab says so. Such a Collection on *on arrival* is computed when viewed (§4).
+
+    Nearly all of the wait is the Upstream's. A first read took 9 to 28 s on four real stores, and the statistics of a
+    level 0.04 s. So:
+    - **The web request waits**, for at most 60 s, and the map says why it may be long. Then the raster stays and the
+      viewer is told that the source did not answer, and can retry. A time the source no longer has, and data the
+      feed's pinned locations do not cover, are each said for what they are.
+    - **Each web process keeps the stores it opened** for a while (ADR 0046 §12), so a map after the first takes
+      1 to 7 s. Each process pays for its own first read.
+    - **One read computes every level the Collection lists.** Switching level then waits for nothing.
+    - **The cap is a separate one**, `GEORIVA_AREA_STATISTICS_MAX_CONCURRENT_UPSTREAM`, so a slow Upstream turns away
+      nobody viewing a file.
+
+    A virtual Collection already on *on view* starts offering its area maps with this; nothing is migrated.
 
 ## Consequences
 
 - A fetch queues no area statistics unless an admin asked for them, so `georiva-bookkeeping` is mostly left to
   Timeseries store updates.
-- The first viewer of a map and level waits for the read of the COG and little else: with §11 built (#981), computing
+- The first viewer of a map and level of a COG waits for the read of the COG and little else: with §11 built (#981), computing
   any of Kenya's levels takes 0.2 s or less, and a process loading a level's shapes for the first time 0.3 s more.
 - A reader outside GeoRiva that asks Martin for a map nobody has viewed gets an empty tile. One that needs complete
   rows needs *on arrival*.

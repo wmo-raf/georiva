@@ -107,6 +107,15 @@ for — the Variable's served unit unless the reader names another.**
     commits every few seconds. One-call helpers are one-call sessions. A cache across sessions, should timeseries
     need one, goes behind this interface, not in front of it.
 
+    *Since #984 a session may ask for kept stores.* Opening a store takes 5 to 17 s and reading a field of one already
+    open 1 to 5 s, too much to pay again for every area map somebody waits on. A session given `stores_opened_since`
+    reads a store its process already has open, if it was opened then or later, and leaves the one it opens for the
+    next. The time to name is the asset's `modified`: a harvest writes an asset once the store holds its step, so an
+    older snapshot is never read for it. A process keeps at most 4 stores, for 10 minutes each, and none whose
+    read failed. Measured, one holds 45 to 115 MB, in every web process that reads it, and letting it go does not
+    return all of that to the system. Fields are still kept for one session only, and a session that does not ask,
+    as every batch, opens its own stores.
+
 13. **A recipe declares the unit of each input.** The recipe names, for every input role, the unit it reads that
     input in (`input_units`), `SOURCE_UNIT` meaning "as stored". The declaration is the recipe's, not the input
     binding's (`InputRef`): the unit is what the recipe's arithmetic assumes, whichever product is bound to it, and

@@ -4,6 +4,11 @@ One asset at one level, in the web request. Two limits protect the web server:
 one computation per asset and level at a time, whose rows a second viewer waits
 for, and a cap on computations at once across the instance. Both are Redis keys
 that expire, so a request that dies holds neither for good.
+
+A Store asset's field is read from its Upstream, which takes seconds where its
+statistics take hundredths of one (#984): one read computes every level offered,
+and such computations have a cap of their own, so a slow Upstream holds up
+nobody viewing a file.
 """
 
 import logging
@@ -14,8 +19,17 @@ from django.core.cache import cache
 from django.utils.translation import gettext_lazy as _
 from redis.exceptions import LockError
 
+from georiva.core import values
+
 from .area_map import area_map
-from .service import compute_asset_stats, has_current_stats, level_has_values, tiles_version
+from .service import (
+    STORE_READ_SECONDS,
+    UpstreamNotAnswering,
+    compute_asset_stats,
+    has_current_stats,
+    level_has_values,
+    tiles_version,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -25,6 +39,9 @@ HOLD_SECONDS = 120
 
 #: How long a second viewer waits for the first one's rows, in seconds.
 WAIT_SECONDS = 20
+
+#: The same where the first one is reading an Upstream store: as long as that may take, and a little over.
+STORE_WAIT_SECONDS = STORE_READ_SECONDS + 5
 
 #: When whoever was turned away as Busy may ask again, in seconds.
 RETRY_AFTER_SECONDS = 5
@@ -56,6 +73,21 @@ def have_stats(asset, levels: list[int]) -> bool:
             status=503,
             headers={"Retry-After": str(RETRY_AFTER_SECONDS)},
         ) from None
+    except UpstreamNotAnswering as why:
+        logger.warning("Area statistics: no answer from upstream for asset %d: %s", asset.pk, why)
+        raise Unavailable(
+            _("The source of this forecast did not answer. Try again in a moment."),
+            status=503,
+            headers={"Retry-After": str(RETRY_AFTER_SECONDS)},
+        ) from None
+    except values.StepNotHeld as why:
+        logger.warning("Area statistics: upstream no longer holds asset %d: %s", asset.pk, why)
+        raise Unavailable(_("The source of this forecast no longer has this time."), status=502) from None
+    except values.StoreUnreadable as why:
+        logger.warning("Area statistics: asset %d cannot be read from upstream: %s", asset.pk, why)
+        raise Unavailable(
+            _("This forecast cannot be read from its source. An administrator needs to re-check its feed."), status=502
+        ) from None
     except Exception:
         logger.exception("Area statistics failed for asset %d at levels %s", asset.pk, levels)
         raise Unavailable(_("The areas could not be computed."), status=500) from None
@@ -79,20 +111,26 @@ def ensure_level_stats(asset, level: int) -> bool:
     Have ``asset``'s statistics at ``level`` written and up to date. Returns
     whether they were computed for it, rather than already there. Raises
     :class:`Busy` when they cannot be computed now, and what the computation
-    raises when it fails.
+    raises when it fails. A Store asset's are computed at every level its
+    collection lists, from the one read.
     """
     if has_current_stats(asset, [level]):
         return False
-    with _held(f"area-statistics:{asset.pk}:{level}", wait=WAIT_SECONDS) as mine:
+    from_store = asset.location.is_store
+    if from_store:
+        lock, wait = f"area-statistics:{asset.pk}", STORE_WAIT_SECONDS
+    else:
+        lock, wait = f"area-statistics:{asset.pk}:{level}", WAIT_SECONDS
+    with _held(lock, wait=wait) as mine:
         if not mine:
             raise Busy
         # Another viewer's computation may be what was waited for.
         if has_current_stats(asset, [level]):
             return False
-        with _a_slot() as free:
+        with _a_slot(upstream=from_store) as free:
             if not free:
                 raise Busy
-            compute_asset_stats(asset, only_level=level)
+            compute_asset_stats(asset, only_level=None if from_store else level)
     return True
 
 
@@ -112,10 +150,15 @@ def _held(name, *, wait=0):
 
 
 @contextmanager
-def _a_slot():
-    """Hold one of the instance's computation slots. Yields whether one was free."""
-    for number in range(settings.GEORIVA_AREA_STATISTICS_MAX_CONCURRENT):
-        with _held(f"area-statistics-slot:{number}") as got:
+def _a_slot(*, upstream=False):
+    """Hold one of the instance's computation slots, or of those for reading
+    an Upstream store. Yields whether one was free."""
+    if upstream:
+        slots, name = settings.GEORIVA_AREA_STATISTICS_MAX_CONCURRENT_UPSTREAM, "area-statistics-upstream-slot"
+    else:
+        slots, name = settings.GEORIVA_AREA_STATISTICS_MAX_CONCURRENT, "area-statistics-slot"
+    for number in range(slots):
+        with _held(f"{name}:{number}") as got:
             if got:
                 yield True
                 return

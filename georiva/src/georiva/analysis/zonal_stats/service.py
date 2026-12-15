@@ -19,12 +19,19 @@ if TYPE_CHECKING:
     from shapely.geometry.base import BaseGeometry
 
     from georiva.core.models import Asset, Item, Variable
-    from georiva.core.storage.asset_location import AssetLocation
 
     #: ``(boundary id, geometry)`` pairs in EPSG:4326, the geometry None where it does not parse.
     Shapes = list[tuple[int, BaseGeometry | None]]
 
 logger = logging.getLogger(__name__)
+
+#: How long reading one field from an Upstream store may take in all, in seconds:
+#: about twice the slowest first read measured (28 s, GFS, #984).
+STORE_READ_SECONDS = 60
+
+
+class UpstreamNotAnswering(Exception):
+    """A Store asset's field could not be read: its Upstream failed, or took too long."""
 
 
 # ---------------------------------------------------------------------------
@@ -76,17 +83,51 @@ class Band:
     crs: str
 
 
-def read_band(location: AssetLocation) -> Band:
-    """Read band 1 of the asset at ``location`` through the read module (ADR 0046 §10).
+def read_band(asset: Asset) -> Band:
+    """Read ``asset``'s field, in its source unit, through the read module (ADR 0046 §10).
 
-    Local or remote, the COG is read by range, never pulled into memory as
-    bytes first (ADR 0043 §7). Read once per asset however many boundary levels
-    are computed from it.
+    Local or remote, a COG is read by range, never pulled into memory as
+    bytes first (ADR 0043 §7); a Store asset from its Upstream store. Read once
+    per asset however many boundary levels are computed from it.
     """
     from georiva.core import values
 
-    field = values.field(location)
+    field = _store_field(asset) if asset.location.is_store else values.field(asset.location)
     return Band(data=field.data, transform=field.transform, crs=field.crs)
+
+
+def _store_field(asset: Asset):
+    """A Store asset's field as held, given :data:`STORE_READ_SECONDS`, from a
+    store this process may have open already: opening one is most of the wait.
+
+    Raises ``values.StoreUnreadable`` where the store answers but the field
+    cannot be read from it, and :class:`UpstreamNotAnswering` for any other failure.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    from georiva.core import values
+    from georiva.core.values.store import store_slice
+
+    # Asked here: the thread below would need a database connection of its own.
+    wanted, written = store_slice(asset), asset.modified
+
+    def read():
+        with values.session(stores_opened_since=written) as session:
+            return session.field(wanted)
+
+    # The store's library bounds each request, not all of them together. A read
+    # that overruns is abandoned, and ends when the library's own limits end it.
+    pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="area-statistics-store")
+    try:
+        return pool.submit(read).result(timeout=STORE_READ_SECONDS)
+    except values.StoreUnreadable:
+        raise
+    except TimeoutError as late:
+        raise UpstreamNotAnswering(f"no field within {STORE_READ_SECONDS} s") from late
+    except Exception as exc:
+        raise UpstreamNotAnswering(str(exc)) from exc
+    finally:
+        pool.shutdown(wait=False)
 
 
 def compute_stats_from_band(band: Band, shapes: Shapes) -> list[dict]:
@@ -99,10 +140,10 @@ def compute_asset_stats(
     asset: Asset, *, overwrite: bool = False, only_level: int | None = None
 ) -> dict[int, int] | None:
     """
-    Compute and save one COG's statistics at every level its collection lists
+    Compute and save one COG's or Store asset's statistics at every level its collection lists
     that has boundaries loaded, or at ``only_level`` of them. Returns the rows written per level — empty when
     there is no such level — or None when the rows it has are up to date, in
-    which case neither the COG nor a shape is read. ``overwrite`` computes
+    which case neither the field nor a shape is read. ``overwrite`` computes
     them all the same.
 
     ``asset`` must be freshly loaded: its ``modified`` is what its rows are
@@ -118,7 +159,7 @@ def compute_asset_stats(
         return {}
 
     # Read and computed before the transaction, which then holds only the writes.
-    band = read_band(asset.location)
+    band = read_band(asset)
     rows_by_level = {level: compute_stats_from_band(band, shapes) for level, shapes in shapes_by_level.items()}
     # One transaction for every level, so an Item deleted since dispatch leaves
     # no level's rows behind.

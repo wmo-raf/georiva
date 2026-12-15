@@ -1104,7 +1104,8 @@ _Avoid_: boundary aggregates, district stats
 A Collection's choice of when its area statistics are computed, the third being *Off*. *On view*, the admin's "When
 someone views it", computes one asset at one level the first time it is asked for, and saves it: a viewer picks that
 level, or whoever styles the Variable previews the area map there or fits its range, which asks for every level offered
-(#993). *On arrival*, "As data arrives", computes every COG as it is saved; what it is missing is still filled on view.
+(#993). A virtual forecast's is read from its Upstream store, every level at once, and only ever *on view* (#984).
+*On arrival*, "As data arrives", computes every COG as it is saved; what it is missing is still filled on view.
 Both leave out a Variable without an **Area map**. See ADR 0065.
 _Avoid_: lazy, on demand, precomputed
 

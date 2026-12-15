@@ -149,6 +149,27 @@ class PreviewTests(AreaPreviewCase):
         self.assertIsNone(self.preview().json()["bounds"])
 
 
+class StoreAssetTests(AreaPreviewCase):
+    """A virtual forecast's, as a COG's (#984)."""
+
+    def setUp(self):
+        super().setUp()
+        Asset.objects.filter(variable=self.variable).update(
+            format=Asset.Format.ZARR, store_array="t2m", href="https://data.example.com/gfs.icechunk"
+        )
+
+    def test_it_is_previewed_and_fitted(self):
+        self.assertEqual(self.preview().status_code, 200)
+
+        fitted = self.client.post(self.url("variable_area_fit"), {"area_statistic": "mean"})
+        self.assertEqual((fitted.json()["min"], fitted.json()["max"]), (1.0, 3.0))
+
+    def test_the_page_explains_the_wait(self):
+        page = self.client.get(self.url("variable_styling"), {"view": "areas"})
+
+        self.assertContains(page, "read from its source")
+
+
 class RefusalTests(AreaPreviewCase):
     def assert_told(self, response, status, words):
         self.assertEqual(response.status_code, status, response.content)
