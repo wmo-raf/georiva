@@ -270,6 +270,19 @@ class AHarvestRecoversLostStatisticsTests(DispatchRecorder, HarvestFeedMixin, Te
 
         self.assertEqual(self.harvest_and_dispatch(), [])
 
+    def test_what_was_written_before_the_switch_to_on_arrival_is_not_recovered(self):
+        Collection.objects.filter(pk=self.feed.ensure_collection().pk).update(
+            boundary_stats_on_arrival_since=timezone.now()
+        )
+        self.forget_claims()
+        self.assertEqual(self.harvest_and_dispatch(), [])
+
+        # Re-synced since: written after the switch, so owed its statistics if the run is lost.
+        self.resync_upstream(2)
+        self.harvest_and_dispatch()
+        self.forget_claims()
+        self.assertEqual(self.harvest_and_dispatch(), self.asset_pks_at(2))
+
     def test_a_collection_switched_off_recovers_nothing(self):
         self.set_timing(Collection.BoundaryStatsTiming.OFF)
 
@@ -328,7 +341,9 @@ class ComputingARemoteAssetsStatisticsTests(RemoteCollectionMixin, TestCase):
     def setUp(self):
         super().setUp()
         self.boundary = load_boundary()
-        Collection.objects.filter(pk=self.collection.pk).update(boundary_stats_levels=[1])
+        Collection.objects.filter(pk=self.collection.pk).update(
+            boundary_stats_timing="on_arrival", boundary_stats_levels=[1]
+        )
         self.upstream_bytes = UpstreamBytes(self)
         self.upstream_bytes.put(rain_href(1), grid(10.0))
         self.upstream_bytes.put(rain_href(2), grid(20.0))
@@ -434,7 +449,9 @@ class RenderingDoesNotWaitOnTheBackfillTests(RemoteCollectionMixin, TestCase):
     def setUp(self):
         super().setUp()
         load_boundary()
-        Collection.objects.filter(pk=self.collection.pk).update(boundary_stats_levels=[1])
+        Collection.objects.filter(pk=self.collection.pk).update(
+            boundary_stats_timing="on_arrival", boundary_stats_levels=[1]
+        )
         UpstreamBytes(self).put(rain_href(1), grid(10.0))
 
     def test_tile_config_is_the_same_before_and_after_the_backfill(self):

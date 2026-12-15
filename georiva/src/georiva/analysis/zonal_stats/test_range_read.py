@@ -69,6 +69,7 @@ class RangeReadZonalStatsTests(AssetsBucketTestCase):
         )
         tree = make_org_tree(make_organisation("kenya"))
         tree["collection"].boundary_stats_levels = [1]
+        tree["collection"].boundary_stats_timing = "on_arrival"
         tree["collection"].save()
         Asset.objects.filter(pk=tree["asset"].pk).update(format=Asset.Format.COG, href=KEY)
         self.asset = tree["asset"]

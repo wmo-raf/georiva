@@ -6,8 +6,10 @@ page and cannot be changed.
 """
 
 from django import forms
+from django.db import transaction
 from django.shortcuts import redirect
 from django.urls import reverse
+from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
 from wagtail.admin import messages
 
@@ -105,6 +107,16 @@ class AreaStatisticsTab(SettingsTab):
     labels = {"boundary_stats_timing": _("When area statistics are computed")}
     # Each choice is explained beside the field, in the tab's template.
     help_texts = {"boundary_stats_timing": ""}
+
+    def save(self, request, form):
+        if "boundary_stats_timing" not in form.changed_data:
+            return super().save(request, form)
+        with transaction.atomic():
+            collection = super().save(request, form)
+            if collection.computes_area_statistics_on_arrival:
+                # From now on: what is here already is owed nothing (ADR 0065 §4).
+                Collection.objects.filter(pk=collection.pk).update(boundary_stats_on_arrival_since=timezone.now())
+        return collection
 
 
 class TimeseriesTab(SettingsTab):

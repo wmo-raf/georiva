@@ -27,10 +27,14 @@ class ItemDetailMap {
         this.currentBasemap = 'light';
         this.currentVarSlug = config.activeVarSlug;
         this.layerMode = 'raster';
-        // Only levels with rows for the current variable — the server rendered
-        // the control to match, so this agrees with the initial markup.
+        // The levels offered for the current variable — the server rendered the
+        // control to match, so this agrees with the initial markup.
         this.activeLevel = this._availableLevels()[0] ?? null;
         this.currentPalette = null;
+        // The variable `currentPalette` belongs to, and the layer last asked
+        // for: an answer to an earlier request is dropped.
+        this.paletteVarSlug = null;
+        this.layerRequest = 0;
 
         // EDR / parameters
         this.edrData = null;
@@ -152,18 +156,84 @@ class ItemDetailMap {
     // ── Layer mode orchestration ────────────────────────────────────────────
 
     async _applyLayerMode() {
+        const request = ++this.layerRequest;
+        this._showAreaNotice(null);
         this._showLoading(true);
 
         if (this.layerMode === 'raster') {
             this._removeBoundaryLayer();
             await this._loadRasterLayer();
         } else {
-            this._clearRasterLayer();
-            this._removeBoundaryLayer();
-            await this._loadBoundaryLayer();
+            await this._showAreaMap(request);
         }
 
-        this._showLoading(false);
+        if (request === this.layerRequest) this._showLoading(false);
+    }
+
+    /**
+     * Draw the areas of the active level once their statistics are there, and
+     * the raster until then (ADR 0065). When they cannot be had, the raster
+     * stays and the viewer is told why.
+     */
+    async _showAreaMap(request) {
+        // Another variable's raster, palette or areas say nothing about this one.
+        if (this.paletteVarSlug !== this.currentVarSlug) {
+            this._removeBoundaryLayer();
+            await this._loadRasterLayer();
+            if (request !== this.layerRequest) return;
+        }
+
+        this._showLoading(true, {computing: true});
+        const answer = await this._requestAreaStatistics(this.currentVarSlug, this.activeLevel);
+        if (request !== this.layerRequest) return;
+
+        if (answer.version) {
+            this._clearRasterLayer();
+            this._loadBoundaryLayer(answer.version);
+            return;
+        }
+        this._setLayerMode('raster');
+        this._removeBoundaryLayer();
+        if (!this.currentRasterLayer) await this._loadRasterLayer();
+        if (request === this.layerRequest) this._showAreaNotice(answer);
+    }
+
+    /**
+     * Have the statistics of a variable's asset at a level computed, if they
+     * are not there yet. Answers with the tiles' `version`, or with the
+     * `message` to show and whether it is worth a `retry`.
+     */
+    async _requestAreaStatistics(variableSlug, level) {
+        const notice = document.getElementById('grMapAreaNotice');
+        let detail = null;
+        try {
+            const headers = {'Content-Type': 'application/json'};
+            if (this.config.csrfToken) headers['X-CSRFToken'] = this.config.csrfToken;
+            const res = await fetch('/api/analysis/area-statistics/', {
+                method: 'POST',
+                headers,
+                body: JSON.stringify({asset: this.config.boundaryAssetsByVariable[variableSlug], level}),
+            });
+            if (!res.ok) {
+                detail = await this._apiErrorDetail(res);
+                throw new Error(`HTTP ${res.status}`);
+            }
+            const data = await res.json();
+            if (!data.has_values) return {message: notice.dataset.noValues, retry: false};
+            return {version: data.version};
+        } catch (err) {
+            console.error('Area statistics failed:', err);
+            return {message: detail || notice.dataset.failed, retry: true};
+        }
+    }
+
+    _showAreaNotice(answer) {
+        const el = document.getElementById('grMapAreaNotice');
+        if (!el) return;
+        el.hidden = !answer;
+        if (!answer) return;
+        document.getElementById('grMapAreaNoticeMsg').textContent = answer.message;
+        document.getElementById('grMapAreaRetry').hidden = !answer.retry;
     }
 
     // ── Raster layer (WeatherLayers PNG) ───────────────────────────────────
@@ -200,6 +270,7 @@ class ItemDetailMap {
         const units = param?.unit?.symbol || '';
 
         this.currentPalette = {palette, paletteMin, paletteMax};
+        this.paletteVarSlug = this.currentVarSlug;
         this.currentImageUnscale = imageUnscale;
         // The curve a code decodes through (#787).
         this.currentEncoding = xg.encoding;
@@ -215,8 +286,11 @@ class ItemDetailMap {
             return;
         }
 
+        const request = this.layerRequest;
         try {
             const image = await WeatherLayers.loadTextureData(url);
+            // Another layer was asked for meanwhile: this one would be drawn under or over it.
+            if (request !== this.layerRequest) return;
             const opacity = parseInt(document.getElementById('grOpacitySlider').value, 10) / 100;
             const bbox = this._rasterBounds();
 
@@ -238,6 +312,7 @@ class ItemDetailMap {
             this._initTooltip(units);
             this._updateLegend(param, xg);
         } catch (err) {
+            if (request !== this.layerRequest) return;
             console.error('WeatherLayers load failed:', url, err);
             this._clearRasterLayer();
             this._showNoVisual(true);
@@ -254,12 +329,14 @@ class ItemDetailMap {
     // Django hands us the tile URL with the org/catalog/collection triple
     // already on it — the tile servers have no Host to resolve one from, so
     // which organisation's rows a tile shows is never decided here. Only the
-    // parameters the user drives are appended.
-    _buildMartinTileUrl(level) {
+    // parameters the user drives are appended, and the version of what the tiles
+    // are drawn from, so one cached before that changed is not shown.
+    _buildMartinTileUrl(level, version) {
         const params = new URLSearchParams({
             variable: this.currentVarSlug,
             time: this.config.itemTime,
             admin_level: level,
+            v: version,
         });
         if (this.config.referenceTime) params.set('reference_time', this.config.referenceTime);
         return `${this.config.martinBoundaryStatsUrl}&${params.toString()}`;
@@ -279,13 +356,13 @@ class ItemDetailMap {
         return ['interpolate', ['linear'], ['coalesce', ['get', 'mean'], paletteMin], ...stops];
     }
 
-    async _loadBoundaryLayer() {
+    _loadBoundaryLayer(version) {
         if (!this.activeLevel) return;
 
         this._removeBoundaryLayer();
 
         const {BOUNDARY_SOURCE, BOUNDARY_FILL, BOUNDARY_LINE, BOUNDARY_HOVER} = ItemDetailMap;
-        const tileUrl = this._buildMartinTileUrl(this.activeLevel);
+        const tileUrl = this._buildMartinTileUrl(this.activeLevel, version);
         const {palette, paletteMin, paletteMax} = this.currentPalette || {palette: null, paletteMin: 0, paletteMax: 1};
         const colorExpr = this._buildChoroplethColorExpression(palette, paletteMin, paletteMax);
 
@@ -492,6 +569,10 @@ class ItemDetailMap {
                 await this._applyLayerMode();
             });
         });
+        document.getElementById('grMapAreaRetry')?.addEventListener('click', async () => {
+            this._setLayerMode('boundaries');
+            await this._applyLayerMode();
+        });
     }
 
     // Move the switcher to a mode without going through a click — used when
@@ -507,15 +588,14 @@ class ItemDetailMap {
 
     // ── Boundary control availability ──────────────────────────────────────
 
-    /** Levels that actually have aggregates for the variable on screen. */
+    /** The levels offered for the variable on screen: the collection's, if it has an asset they can come from. */
     _availableLevels() {
-        return this.config.boundaryLevelsByVariable?.[this.currentVarSlug] ?? [];
+        return this.config.boundaryAssetsByVariable?.[this.currentVarSlug] ? this.config.boundaryStatsLevels : [];
     }
 
     /**
-     * Point the Boundaries control at what the current variable actually has:
-     * hide it where nothing was aggregated, drop pills for levels with no rows,
-     * and fall back to raster rather than strand the user on a mode that can
+     * Point the Boundaries control at what the current variable can have:
+     * hide it where its statistics cannot be computed, and fall back to raster rather than strand the user on a mode that can
      * only render an empty map.
      */
     _syncBoundaryControls() {
@@ -534,7 +614,6 @@ class ItemDetailMap {
             return;
         }
 
-        // The variable may have stats, just not at the level we were showing.
         if (!levels.includes(this.activeLevel)) this.activeLevel = levels[0];
 
         document.querySelectorAll('.gr-map-level-pill').forEach(pill => {
@@ -554,10 +633,7 @@ class ItemDetailMap {
                 document.querySelectorAll('.gr-map-level-pill').forEach(p => p.classList.remove('is-active'));
                 pill.classList.add('is-active');
 
-                if (this.layerMode !== 'raster') {
-                    this._removeBoundaryLayer();
-                    await this._loadBoundaryLayer();
-                }
+                if (this.layerMode !== 'raster') await this._applyLayerMode();
             });
         });
     }
@@ -687,9 +763,12 @@ class ItemDetailMap {
 
     // ── Loading indicator ──────────────────────────────────────────────────
 
-    _showLoading(visible) {
+    _showLoading(visible, {computing = false} = {}) {
         const el = document.getElementById('grMapLoading');
-        if (el) el.style.display = visible ? 'flex' : 'none';
+        if (!el) return;
+        el.style.display = visible ? 'flex' : 'none';
+        const msg = document.getElementById('grMapLoadingMsg');
+        msg.textContent = computing ? msg.dataset.computing : msg.dataset.loading;
     }
 
     // ── Sidebar filter card toggles ────────────────────────────────────────

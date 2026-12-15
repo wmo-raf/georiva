@@ -11,7 +11,7 @@ from wagtail.admin.panels import FieldPanel, MultiFieldPanel
 from wagtail.contrib.routable_page.models import RoutablePageMixin, path
 from wagtail.models import Page
 
-from georiva.analysis.zonal_stats.service import available_levels_by_variable
+from georiva.analysis.zonal_stats.service import offered_levels
 from georiva.core import retention
 from georiva.core.machine_plane import (
     MARTIN_PREFIX,
@@ -470,14 +470,16 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
             )
             stac_item_href = stac_item_path(item, held.variable) if held else ""
 
-        # Boundary aggregates the viewer can actually be shown, per variable.
-        # The control is configuration-gated *and* data-gated: a level appears
-        # only where rows exist for it.
-        boundary_levels_by_variable = available_levels_by_variable(item, collection)
-        boundary_levels_shown = sorted({level for levels in boundary_levels_by_variable.values() for level in levels})
+        # The area map (ADR 0065): the levels offered, and for each variable the
+        # asset its statistics come from. Nothing is computed until a level is
+        # picked. Only a COG has them, so a variable drawn from a store has none.
+        boundary_levels = offered_levels(collection)
+        boundary_assets_by_variable = (
+            {a.variable.slug: a.pk for a in map_assets if a.format == Asset.Format.COG} if boundary_levels else {}
+        )
         # Initial state is rendered truthfully for the active variable so the
         # control never flashes in before JS can hide it.
-        boundary_levels_active = boundary_levels_by_variable.get(active_var_slug, [])
+        boundary_levels_active = boundary_levels if active_var_slug in boundary_assets_by_variable else []
 
         # Where the apps this site lists show each variable on the map, opened at
         # this item's run and valid time (#958). The map switches variable in
@@ -580,8 +582,8 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
                 "catalog_slug": catalog.slug,
                 "collection_slug": collection.slug,
                 "edr_collection_url": edr_collection_path(collection),
-                "boundary_stats_levels": boundary_levels_shown,
-                "boundary_levels_by_variable": boundary_levels_by_variable,
+                "boundary_stats_levels": boundary_levels if boundary_assets_by_variable else [],
+                "boundary_assets_by_variable": boundary_assets_by_variable,
                 "boundary_levels_active": boundary_levels_active,
                 "org_slug": org_slug_of(collection),
                 # Tenancy travels in the URL Django writes, not in anything the map

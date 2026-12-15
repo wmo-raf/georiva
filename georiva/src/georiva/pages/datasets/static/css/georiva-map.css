@@ -631,28 +631,90 @@
    Loading Spinner
    ========================================================================== */
 
+/* A light tint over the whole map, under its controls: the raster stays
+   visible, and the map and its buttons still answer. */
 .gr-map-loading {
     position: absolute;
-    top: 50%;
-    left: 50%;
-    transform: translate(-50%, -50%);
+    inset: 0;
     display: flex;
     flex-direction: column;
     align-items: center;
+    justify-content: center;
     gap: 0.6rem;
-    color: rgba(255, 255, 255, 0.6);
-    font-size: 0.78rem;
+    background: rgba(0, 0, 0, 0.45);
+    color: #ffffff;
+    font-size: 0.8rem;
     pointer-events: none;
-    z-index: 30;
+    z-index: 10;
+    /* Held back a moment, so a layer that is there at once does not flash it. */
+    animation: gr-appear 0.15s ease-out 0.2s both;
+}
+
+@keyframes gr-appear {
+    from { opacity: 0; }
 }
 
 .gr-map-spinner {
     width: 28px;
     height: 28px;
-    border: 2px solid rgba(255, 255, 255, 0.15);
-    border-top-color: var(--gr-accent);
+    border: 2px solid rgba(255, 255, 255, 0.3);
+    border-top-color: #ffffff;
     border-radius: 50%;
     animation: gr-spin 0.7s linear infinite;
+}
+
+/* Nothing to draw for the variable: not a wait, so no tint. */
+.gr-map-no-visual {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    align-items: center;
+    gap: 0.5rem;
+    max-width: calc(100% - 2rem);
+    padding: 0.4rem 0.75rem;
+    background: rgba(8, 13, 24, 0.82);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 8px;
+    color: #ffffff;
+    font-size: 0.8rem;
+    pointer-events: none;
+    z-index: 11;
+}
+
+/* A message over the map that leaves the layer under it readable. */
+.gr-map-notice {
+    position: absolute;
+    top: 1rem;
+    left: 50%;
+    transform: translateX(-50%);
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    max-width: min(24rem, calc(100% - 2rem));
+    padding: 0.5rem 0.8rem;
+    background: rgba(8, 13, 24, 0.82);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 10px;
+    color: #ffffff;
+    font-size: 0.8rem;
+    z-index: 31;
+}
+
+.gr-map-notice[hidden],
+.gr-map-notice-btn[hidden] {
+    display: none;
+}
+
+.gr-map-notice-btn {
+    flex-shrink: 0;
+    padding: 0.25rem 0.6rem;
+    background: var(--gr-accent);
+    border: none;
+    border-radius: 6px;
+    color: #ffffff;
+    font-size: 0.78rem;
+    cursor: pointer;
 }
 
 @keyframes gr-spin {
@@ -815,13 +877,11 @@
     background: rgba(0, 0, 0, 0.12);
 }
 
-.gr-map-canvas--light .gr-map-loading {
-    color: var(--gr-text-2);
-}
-
-.gr-map-canvas--light .gr-map-spinner {
-    border-color: rgba(0, 0, 0, 0.1);
-    border-top-color: var(--gr-accent);
+.gr-map-canvas--light .gr-map-notice,
+.gr-map-canvas--light .gr-map-no-visual {
+    background: rgba(255, 255, 255, 0.95);
+    border-color: rgba(0, 0, 0, 0.08);
+    color: var(--gr-text-1);
 }
 
 /* ==========================================================================

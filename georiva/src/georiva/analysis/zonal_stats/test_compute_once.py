@@ -32,6 +32,7 @@ class ComputeOnceTests(TestCase):
         self.boundary = load_boundary()
         self.tree = make_org_tree(make_organisation("kenya"))
         self.tree["collection"].boundary_stats_levels = [1, 2]
+        self.tree["collection"].boundary_stats_timing = Collection.BoundaryStatsTiming.ON_ARRIVAL
         self.tree["collection"].save()
         self.asset = self.tree["asset"]
         Asset.objects.filter(pk=self.asset.pk).update(format=Asset.Format.COG)
@@ -150,7 +151,7 @@ class ComputeOnceTests(TestCase):
     def test_the_command_hands_overwrite_to_the_task(self):
         with mock.patch.object(tasks.compute_boundary_zonal_stats, "delay") as delay:
             self.command("--overwrite")
-        delay.assert_called_once_with(self.asset.pk, overwrite=True)
+        delay.assert_called_once_with(self.asset.pk, overwrite=True, asked=True)
 
     def switch(self, **fields):
         Collection.objects.filter(pk=self.tree["collection"].pk).update(**fields)
@@ -162,6 +163,23 @@ class ComputeOnceTests(TestCase):
         self.switch(boundary_stats_timing=Collection.BoundaryStatsTiming.OFF)
 
         self.command("--sync")
+
+        self.assertEqual(self.means(), {self.boundary.pk: 1.0})
+
+    def test_a_run_queued_before_the_collection_switched_away_computes_nothing(self):
+        for timing in (Collection.BoundaryStatsTiming.OFF, Collection.BoundaryStatsTiming.ON_VIEW):
+            self.switch(boundary_stats_timing=timing)
+            self.compute()
+            self.assertEqual(self.means(), {}, timing)
+        self.read.assert_not_called()
+
+    def test_a_run_the_command_queued_computes_a_collection_that_is_off(self):
+        self.switch(boundary_stats_timing=Collection.BoundaryStatsTiming.OFF)
+
+        with mock.patch.object(
+            tasks.compute_boundary_zonal_stats, "delay", side_effect=tasks.compute_boundary_zonal_stats
+        ):
+            self.command()
 
         self.assertEqual(self.means(), {self.boundary.pk: 1.0})
 

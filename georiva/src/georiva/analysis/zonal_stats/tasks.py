@@ -24,9 +24,13 @@ logger = logging.getLogger(__name__)
     # age, by the next harvest of its feed (#716).
     queue="georiva-bookkeeping",
 )
-def compute_boundary_zonal_stats(self, asset_id: int, overwrite: bool = False) -> None:
+def compute_boundary_zonal_stats(self, asset_id: int, overwrite: bool = False, asked: bool = False) -> None:
     """
     Compute and persist zonal statistics for one COG Asset.
+
+    Nothing is computed for a collection that no longer computes them as data
+    arrives, so switching it empties what it had queued. ``asked`` computes all
+    the same: someone named the collection (the ``compute_boundary_stats`` command).
 
     The work is ``service.compute_asset_stats``: the COG is opened by range
     where it lives, our bucket or upstream (ADR 0043 §7), and an asset whose
@@ -54,6 +58,10 @@ def compute_boundary_zonal_stats(self, asset_id: int, overwrite: bool = False) -
             "compute_boundary_zonal_stats: asset %d not found or not COG",
             asset_id,
         )
+        return
+
+    if not asked and not asset.item.collection.computes_area_statistics_on_arrival:
+        logger.info("compute_boundary_zonal_stats: asset %d — not computed as data arrives any more", asset_id)
         return
 
     try:
@@ -134,7 +142,7 @@ def computes_on_arrival(collection) -> bool:
     """
     from adminboundarymanager.models import AdminBoundary
 
-    if collection.boundary_stats_timing != collection.BoundaryStatsTiming.ON_ARRIVAL:
+    if not collection.computes_area_statistics_on_arrival:
         return False
     levels = collection.boundary_stats_levels
     return bool(levels) and AdminBoundary.objects.filter(level__in=levels).exists()
@@ -210,14 +218,16 @@ def enqueue_lost_boundary_stats(collection, assets, *, window) -> int:
     by the window and not by an item's age: a harvested archive is mostly past
     the sweep's reach. An asset claimed within ``HARVEST_STATS_CLAIM`` is
     skipped, and at most ``MISSING_STATS_BATCH`` are enqueued per call, so a
-    deep backlog drains over several harvests.
+    deep backlog drains over several harvests. One last written before the
+    collection switched to computing as data arrives is owed nothing
+    (:func:`_owed`).
     """
     levels = loaded_levels(collection)
     if not levels:
         return 0
 
     start, end = window
-    missing = _missing_a_level(assets, levels, since=start, until=end, newer_than_asset=True)
+    missing = _missing_a_level(_owed(collection, assets), levels, since=start, until=end, newer_than_asset=True)
     sent = 0
     for asset_id in missing.order_by("-item__time", "pk").values_list("pk", flat=True)[:HARVEST_RECOVERY_SCAN]:
         if sent >= MISSING_STATS_BATCH:
@@ -229,6 +239,17 @@ def enqueue_lost_boundary_stats(collection, assets, *, window) -> int:
     if sent:
         logger.info("enqueue_lost_boundary_stats: re-enqueued %d run(s) for collection %s", sent, collection.slug)
     return sent
+
+
+def _owed(collection, assets):
+    """
+    The assets of ``assets`` whose statistics ``collection`` was to compute as
+    they were saved: those written since it last switched to that. Older ones
+    are computed when viewed, or by the command, so switching starts no
+    backfill (ADR 0065 §4).
+    """
+    since = collection.boundary_stats_on_arrival_since
+    return assets if since is None else assets.filter(modified__gte=since)
 
 
 def _missing_a_level(assets, levels, *, since=None, until=None, newer_than_asset=False):
@@ -352,7 +373,7 @@ def sweep_missing_boundary_stats() -> None:
     The absence of ``BoundaryZonalStats`` rows for a COG asset is the signal:
     any asset in the recency window, past the grace period, with no row at one
     of its collection's configured levels is re-dispatched, where the collection
-    computes them as data arrives (ADR 0065).  Every boundary gets
+    computes them as data arrives (ADR 0065) and has since the asset was written.  Every boundary gets
     a row (all-None when nothing intersects), so a finished run never looks
     missing.  ``persist_stats`` upserts, so a redundant run is harmless; a
     per-asset cache claim still keeps a backed-up queue from receiving the same
@@ -413,7 +434,7 @@ def sweep_missing_boundary_stats() -> None:
             created__lte=settled,
         )
 
-        assets = _missing_a_level(assets, levels, since=since)
+        assets = _missing_a_level(_owed(collection, assets), levels, since=since)
 
         latest_ref = (
             collection.items.order_by("-reference_time").values_list("reference_time", flat=True).first()

@@ -8,6 +8,7 @@ import re
 from datetime import UTC, datetime, timedelta
 
 from adminboundarymanager.models import AdminBoundary
+from django.contrib.auth import get_user_model
 from django.contrib.gis.geos import MultiPolygon, Polygon
 from django.test import TestCase, override_settings
 from django.urls import reverse
@@ -163,14 +164,10 @@ class ItemDetailMachinePlaneConfigTests(TestCase):
 
 @override_settings(GEORIVA_BASE_DOMAIN="georiva.test", ALLOWED_HOSTS=["*"])
 class ItemDetailBoundaryAvailabilityTests(TestCase):
-    """The Boundaries control promises a choropleth, so it may only appear where
-    one can actually be drawn.
+    """Where the Boundaries control is offered (ADR 0065 §3).
 
-    Configuring ``boundary_stats_levels`` states an intent to aggregate; it says
-    nothing about whether the run happened, covered this variable, or produced a
-    usable number. The page therefore gates the control on rows that exist *and*
-    are still wanted, and the assertions below walk each way those two can part
-    company.
+    At the levels the collection lists that have boundaries loaded, whether or
+    not their statistics are computed: picking a level computes them.
     """
 
     @classmethod
@@ -215,25 +212,14 @@ class ItemDetailBoundaryAvailabilityTests(TestCase):
 
     # -- helpers -----------------------------------------------------------
 
-    def _stats(self, variable, boundary, *, mean=1.0):
-        from georiva.analysis.zonal_stats.models import BoundaryZonalStats
-
-        return BoundaryZonalStats.objects.create(
-            item=self.item,
-            variable=variable,
-            boundary=boundary,
-            time=self.item.time,
-            mean=mean,
-        )
-
     def _response(self):
         url = f"{self.index.url}{self.catalog.slug}/{self.collection.slug}/items/{self.item.pk}/"
         response = self.client.get(url)
         self.assertEqual(response.status_code, 200, url)
         return response
 
-    def _availability(self):
-        return self._response().context["boundary_levels_by_variable"]
+    def _levels(self):
+        return self._response().context["boundary_stats_levels"]
 
     def _config(self):
         body = self._response().content.decode()
@@ -243,68 +229,52 @@ class ItemDetailBoundaryAvailabilityTests(TestCase):
 
     # -- assertions --------------------------------------------------------
 
-    def test_no_aggregates_means_no_boundaries_button(self):
-        response = self._response()
-        self.assertEqual(response.context["boundary_levels_by_variable"], {})
-        self.assertEqual(response.context["boundary_stats_levels"], [])
-        self.assertNotIn('data-mode="boundaries"', response.content.decode())
+    def test_the_levels_are_offered_before_anything_is_computed(self):
+        from georiva.analysis.zonal_stats.models import BoundaryZonalStats
 
-    def test_aggregates_bring_the_button_back(self):
-        self._stats(self.variable, self.level_1)
         response = self._response()
-        self.assertEqual(response.context["boundary_levels_by_variable"], {self.variable.slug: [1]})
+
+        self.assertEqual(response.context["boundary_stats_levels"], [1, 2])
         self.assertIn('data-mode="boundaries"', response.content.decode())
+        # And opening the page computes nothing.
+        self.assertFalse(BoundaryZonalStats.objects.exists())
 
-    def test_availability_is_per_variable(self):
-        """One variable aggregated, one not — the map must be able to tell them
-        apart client-side, since switching variables never reloads the page."""
-        self._stats(self.variable, self.level_1)
-        self.assertEqual(self._availability(), {self.variable.slug: [1]})
+    def test_a_level_with_no_boundaries_loaded_is_not_offered(self):
+        self.level_2.delete()
 
-    def test_a_deconfigured_level_is_hidden_even_with_rows(self):
-        """Removing a level from the collection is an instruction to stop showing
-        it; rows that outlive the edit must not override the admin."""
-        self._stats(self.variable, self.level_1)
-        self._stats(self.variable, self.level_2)
+        self.assertEqual(self._levels(), [1])
+
+    def test_a_level_the_collection_does_not_list_is_not_offered(self):
         Collection.objects.filter(pk=self.collection.pk).update(boundary_stats_levels=[1])
 
-        self.assertEqual(self._availability(), {self.variable.slug: [1]})
+        self.assertEqual(self._levels(), [1])
 
-    def test_switching_off_hides_the_map_and_keeps_the_rows(self):
-        self._stats(self.variable, self.level_1)
+    def test_switching_off_hides_the_map_and_switching_back_shows_it(self):
         collection = Collection.objects.filter(pk=self.collection.pk)
 
         collection.update(boundary_stats_timing="off")
         self.assertNotIn('data-mode="boundaries"', self._response().content.decode())
 
-        collection.update(boundary_stats_timing="on_arrival")
-        self.assertEqual(self._availability(), {self.variable.slug: [1]})
+        for timing in ("on_view", "on_arrival"):
+            collection.update(boundary_stats_timing=timing)
+            self.assertEqual(self._levels(), [1, 2])
 
-    def test_rows_with_no_usable_value_do_not_count(self):
-        """A run that covered nothing leaves rows behind but nothing to draw, so
-        the button would open a uniformly blank choropleth."""
-        self._stats(self.variable, self.level_1, mean=None)
+    def test_a_variable_drawn_from_a_store_has_no_area_map(self):
+        """Area statistics are computed from COGs only (ADR 0065 §12)."""
+        Asset.objects.filter(variable=self.other_variable).update(format=Asset.Format.ZARR, store_array="rain")
 
-        self.assertEqual(self._availability(), {})
+        self.assertEqual(list(self._config()["boundaryAssetsByVariable"]), [self.variable.slug])
 
-    def test_levels_are_reported_in_order(self):
-        self._stats(self.variable, self.level_2)
-        self._stats(self.variable, self.level_1)
+    def test_the_config_names_the_asset_of_each_variable(self):
+        assets = dict(Asset.objects.filter(item=self.item).values_list("variable__slug", "pk"))
 
-        self.assertEqual(self._availability(), {self.variable.slug: [1, 2]})
+        self.assertEqual(self._config()["boundaryAssetsByVariable"], assets)
 
-    def test_the_config_block_survives_a_populated_availability_map(self):
-        """The map reads availability out of the JSON config, so the block has
-        to parse once it carries any.
+    def test_only_a_signed_in_viewer_is_given_a_csrf_token(self):
+        self.assertEqual(self._config()["csrfToken"], "")
 
-        An empty dict renders as `{}` and parses whatever the template does with
-        it; only a populated one has quoted keys to autoescape into `&quot;`, and
-        that breaks JSON.parse for the whole block — the map never initialises,
-        not just the boundary control.
-        """
-        self._stats(self.variable, self.level_1)
-
-        self.assertEqual(self._config()["boundaryLevelsByVariable"], {self.variable.slug: [1]})
+        self.client.force_login(get_user_model().objects.create_user("viewer", "v@x.com", "pw"))
+        self.assertTrue(self._config()["csrfToken"])
 
 
 @override_settings(GEORIVA_BASE_DOMAIN="georiva.test", ALLOWED_HOSTS=["*"])

@@ -105,6 +105,21 @@ class SweepMissingBoundaryStatsTests(TestCase):
         self.collection.save()
         self.assertEqual(self.sweep(), [])
 
+    def test_a_collection_computing_on_view_is_skipped(self):
+        self.collection.boundary_stats_timing = Collection.BoundaryStatsTiming.ON_VIEW
+        self.collection.save()
+        self.assertEqual(self.sweep(), [])
+
+    def test_what_was_written_before_the_switch_to_on_arrival_is_skipped(self):
+        """Switching starts no backfill (ADR 0065 §4): older data is computed when viewed."""
+        self.collection.boundary_stats_on_arrival_since = timezone.now() + timedelta(minutes=1)
+        self.collection.save()
+        self.assertEqual(self.sweep(), [])
+
+        self.collection.boundary_stats_on_arrival_since = timezone.now() - timedelta(days=2)
+        self.collection.save()
+        self.assertEqual(self.sweep(), [self.asset.pk])
+
     def test_a_collection_switched_off_is_skipped(self):
         self.collection.boundary_stats_timing = Collection.BoundaryStatsTiming.OFF
         self.collection.save()
@@ -209,6 +224,7 @@ class ComputeRetryTests(TestCase):
         )
         tree = make_org_tree(make_organisation("kenya"))
         tree["collection"].boundary_stats_levels = [1]
+        tree["collection"].boundary_stats_timing = Collection.BoundaryStatsTiming.ON_ARRIVAL
         tree["collection"].save()
         Asset.objects.filter(pk=tree["asset"].pk).update(format=Asset.Format.COG)
         cls.asset = tree["asset"]
