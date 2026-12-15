@@ -70,7 +70,7 @@ humanitarian agency under an agreement. GeoRiva had no way to say this:
    (`deploy/stac-browser/config.custom.mjs`) drops an asset's `auth:refs` and links straight to the gate, with a note
    that the file is restricted in place of the lock ([#999](https://github.com/wmo-raf/georiva/issues/999)). The STAC
    API still publishes both schemes, for every other client. Its map still reads a restricted COG through the gate, as it did before: a visitor without
-   access gets no layer, and one view writes several download log rows._
+   access gets no layer._
 
    _GDAL sends `Authorization` on to MinIO after the redirect, and MinIO answers 400 because the link is already
    signed, so a Bearer key opens nothing in QGIS or rasterio. The gate also takes the key as `X-API-Key`, which
@@ -78,7 +78,13 @@ humanitarian agency under an agreement. GeoRiva had no way to say this:
    ([#1005](https://github.com/wmo-raf/georiva/issues/1005)). A restricted asset's `auth:refs` names `X-API-Key`
    first, then Bearer, then the session cookie. A tool told to send the header sends it to every address it opens
    with that setting, so a harvested file's upstream host receives it too; the dataset page says to send a key only
-   to this site. Opening one file in GDAL writes several download log rows._
+   to this site._
+
+   _One download log row now stands for a caller's requests for a file within an hour of the first, with how many there
+   were and when the last came, because a map or GDAL asks several times to read one file
+   ([#1006](https://github.com/wmo-raf/georiva/issues/1006)). A caller is an API key, a person's browsers, or everyone
+   anonymous together. A second download within the hour shows only in the count. `HEAD` is logged as `GET` is: GDAL can
+   read a file having sent the gate nothing else._
 
 6. **Files stay where they are; the bucket policy changes.** The `georiva-assets` anonymous-read policy denies
    the key prefix of every restricted collection and variable (`{org}/{catalog}/{collection}/` and

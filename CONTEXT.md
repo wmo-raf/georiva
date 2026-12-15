@@ -1030,8 +1030,15 @@ _Avoid_: Data access page, access page
 
 **Download gate**:
 The URL every restricted asset's `href` and download button point at. It decides whether the caller may take
-the file, records the download, and redirects to a short-lived signed address the file is fetched from.
+the file, records the request in the **Download log**, and redirects to a short-lived signed address the file is
+fetched from.
 _Avoid_: download proxy, signed URL (that is what it hands out)
+
+**Download log**:
+What the Download gate let through. One row is one caller's requests for one file within an hour of the first, with how
+many there were and when the last came; a caller is an API key, a person's browsers, or everyone anonymous together.
+The count is of requests, not downloads: a map or GDAL asks several times to read one file. See ADR 0057 §5.
+_Avoid_: access log, audit log
 
 ### Values and units
 

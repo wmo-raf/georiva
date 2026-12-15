@@ -9,12 +9,14 @@ Under the suite's local storage backend an allowed download is the file's bytes.
 The S3 case, a short-lived presigned redirect, is driven with the bucket mocked.
 """
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock, PropertyMock, patch
 from urllib.parse import parse_qs, urlparse
 
 from django.core.files.base import ContentFile
+from django.db import DatabaseError
 from django.test import TestCase, override_settings
+from django.utils import timezone
 
 from georiva.accounts.models import ApiKey
 from georiva.core.models import Asset, Catalog, Collection, DownloadAccess, Item, Unit, Variable
@@ -159,6 +161,104 @@ class MembersDownloadRestrictedFilesTests(GateTestCase):
         self.login(self.member)
         response = self.download(self.restricted_asset)
         self.assertIn("no-store", response["Cache-Control"])
+
+
+class RepeatedRequestsTests(GateTestCase):
+    """One caller's requests for one file within an hour are one row (#1006)."""
+
+    def counts(self):
+        return sorted(DownloadLog.objects.values_list("request_count", flat=True))
+
+    def age(self, **ago):
+        DownloadLog.objects.update(downloaded_at=timezone.now() - timedelta(**ago))
+
+    def test_repeated_requests_are_counted_on_the_first_row(self):
+        self.login(self.member)
+        self.download(self.restricted_asset)
+        self.assertIsNone(DownloadLog.objects.get().last_requested_at)
+        self.age(minutes=59)
+        first = DownloadLog.objects.get().downloaded_at
+
+        self.download(self.restricted_asset)
+        self.download(self.restricted_asset)
+
+        (row,) = DownloadLog.objects.all()
+        self.assertEqual(row.request_count, 3)
+        self.assertEqual(row.downloaded_at, first)
+        self.assertGreater(row.last_requested_at, first + timedelta(minutes=58))
+
+    def test_the_hour_runs_from_the_first_request_not_the_last(self):
+        self.login(self.member)
+        self.download(self.restricted_asset)
+        self.download(self.restricted_asset)
+        self.age(minutes=61)
+
+        self.download(self.restricted_asset)
+
+        self.assertEqual(self.counts(), [1, 2])
+
+    def test_each_key_and_the_browser_have_their_own_row(self):
+        first, second = self.key_for(self.member), self.key_for(self.member)
+        for key in (first, second, first):
+            self.download(self.restricted_asset, key=key)
+        self.login(self.member)
+        self.download(self.restricted_asset)
+
+        self.assertEqual(self.counts(), [1, 1, 2])
+
+    def test_another_person_or_another_file_has_its_own_row(self):
+        colleague = make_user("kenya-colleague")
+        add_member(colleague, self.kenya)
+        self.login(self.member)
+        self.download(self.restricted_asset)
+        self.download(self.open_asset)
+        self.login(colleague)
+        self.download(self.restricted_asset)
+
+        self.assertEqual(self.counts(), [1, 1, 1])
+
+    def test_anonymous_requests_for_a_file_share_a_row(self):
+        self.download(self.open_asset)
+        self.download(self.open_asset)
+
+        self.assertEqual(self.counts(), [2])
+
+    def test_an_anonymous_request_never_joins_a_deleted_accounts_row(self):
+        visitor = make_user("visitor")
+        self.login(visitor)
+        self.download(self.open_asset)
+        self.client.logout()
+        visitor.delete()
+
+        self.download(self.open_asset)
+
+        self.assertEqual(self.counts(), [1, 1])
+
+    def test_a_head_request_is_recorded(self):
+        self.login(self.member)
+        self.client.head(download_gate_path(self.restricted_asset))
+
+        self.assertEqual(self.counts(), [1])
+
+    def test_a_caller_whose_access_ends_within_the_hour_is_refused_and_not_counted(self):
+        secret = self.key_for(self.member)
+        self.download(self.restricted_asset, key=secret)
+        self.member.organisation_memberships.all().delete()
+
+        response = self.download(self.restricted_asset, key=secret)
+
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(self.counts(), [1])
+
+    def test_a_repeat_that_cannot_be_logged_hands_nothing_over(self):
+        self.login(self.member)
+        self.download(self.restricted_asset)
+        self.client.raise_request_exception = False
+
+        with patch.object(DownloadLog, "save", side_effect=DatabaseError):
+            response = self.download(self.restricted_asset)
+
+        self.assertEqual(response.status_code, 500)
 
 
 class RefusalsTests(GateTestCase):

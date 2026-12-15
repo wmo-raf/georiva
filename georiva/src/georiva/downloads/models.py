@@ -3,16 +3,59 @@
 from datetime import timedelta
 
 from django.conf import settings
-from django.db import models
+from django.db import connection, models, transaction
 from django.utils import timezone
+
+#: How long one row stands for a caller's requests for a file, from the first.
+LOG_WINDOW = timedelta(hours=1)
 
 
 class DownloadLogQuerySet(models.QuerySet):
-    """The questions the Download access page asks of the log (ADR 0057 §9).
+    """Writing the log (:meth:`record`), and the questions the Download access page asks of it (ADR 0057 §9).
 
     Every filter reads the row's own slugs, never its asset, so a row still
     answers after the asset, item or variable it names is deleted.
     """
+
+    def record(self, asset, *, organisation, user=None, api_key=None):
+        """Log one request the gate allowed, and return the row it is in.
+
+        The first request by a caller for a file opens a row; those in the hour
+        after it are counted on that row, because a tool reading a file in pieces
+        asks several times (#1006). The hour is fixed, so a file in use all day
+        still leaves a row for each hour it was asked for.
+        """
+        key = asset.location.key
+        caller = _caller(user, api_key)
+        with transaction.atomic():
+            # Requests for one file arrive together, and before the first row is
+            # written there is no row to lock: the lock is on what would name it.
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                    [f"download-log|{organisation.pk}|{caller}|{key}"],
+                )
+            now = timezone.now()
+            row = self.filter(
+                organisation=organisation, caller=caller, key=key, downloaded_at__gt=now - LOG_WINDOW
+            ).first()
+            if row is not None:
+                row.request_count += 1
+                row.last_requested_at = now
+                row.save(update_fields=["request_count", "last_requested_at"])
+                return row
+            variable = asset.variable
+            return self.create(
+                organisation=organisation,
+                user=user,
+                api_key=api_key,
+                caller=caller,
+                asset=asset,
+                catalog_slug=variable.collection.catalog.slug,
+                collection_slug=variable.collection.slug,
+                variable_slug=variable.slug,
+                key=key,
+            )
 
     def of_node(self, node):
         """Downloads of anything beneath ``node``: a catalog, collection or variable."""
@@ -37,22 +80,38 @@ class DownloadLogQuerySet(models.QuerySet):
         return self.filter(downloaded_at__date__lte=day)
 
 
+def _caller(user, api_key) -> str:
+    """Who a row's requests are grouped by: a key, a person's browsers, or everyone anonymous."""
+    if api_key is not None:
+        return f"key:{api_key.pk}"
+    if user is not None:
+        return f"user:{user.pk}"
+    return "anonymous"
+
+
 #: How far back "recent downloads" look, on the detail pane.
 RECENT_DAYS = 30
 
 
 def recent_downloads(node, *, days=RECENT_DAYS) -> int:
-    """How many downloads of anything beneath ``node`` the log holds from the last ``days`` days."""
+    """How many downloads of anything beneath ``node`` the log holds from the last ``days`` days.
+
+    Rows, not requests: a file read in pieces is one download.
+    """
     return DownloadLog.objects.of_node(node).since(timezone.now() - timedelta(days=days)).count()
 
 
 class DownloadLog(models.Model):
-    """One download the gate allowed: who, with which key, which file, when.
+    """One caller's requests for one file within an hour: who, with which key, which file, when.
 
-    Written by the gate only when it lets a caller through; a refusal writes
-    nothing. The asset is kept by reference *and* by its slugs and storage key, so
-    the row still says what was taken after the asset, its item or its variable
-    is deleted. For the same reason it carries its organisation itself rather than
+    Written by the gate, through :meth:`DownloadLogQuerySet.record`, only when it
+    lets a caller through; a refusal writes nothing. ``downloaded_at`` is the first
+    request, and ``request_count`` how many the row stands for: a tool may ask
+    several times to read one file, so it is not a number of downloads.
+
+    The asset is kept by reference *and* by its slugs and storage key, so the row
+    still says what was taken after the asset, its item or its variable is
+    deleted. For the same reason it carries its organisation itself rather than
     reaching it through the asset.
     """
 
@@ -79,6 +138,10 @@ class DownloadLog(models.Model):
         blank=True,
         related_name="download_logs",
     )
+    #: Whose requests this row counts. Kept beside ``user`` and ``api_key`` because
+    #: deleting an account empties those, and its rows must not then pass for
+    #: anonymous ones. Empty on rows written before requests were grouped.
+    caller = models.CharField(max_length=40, blank=True, default="", editable=False)
     asset = models.ForeignKey(
         "georivacore.Asset",
         on_delete=models.SET_NULL,
@@ -91,6 +154,9 @@ class DownloadLog(models.Model):
     variable_slug = models.SlugField(max_length=100)
     key = models.CharField(max_length=500, help_text="The asset's key in the assets bucket.")
     downloaded_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    request_count = models.PositiveIntegerField(default=1)
+    #: Empty until a second request joins the row.
+    last_requested_at = models.DateTimeField(null=True, blank=True)
 
     objects = DownloadLogQuerySet.as_manager()
 
