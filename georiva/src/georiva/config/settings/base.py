@@ -4,6 +4,7 @@ from pathlib import Path
 
 import dj_database_url
 import environ
+from corsheaders.defaults import default_headers
 
 from georiva.version import VERSION
 
@@ -468,6 +469,10 @@ REST_FRAMEWORK = {
     # The OpenAPI description of DRF views (``@extend_schema``), drf-spectacular's.
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
 }
+
+# A web page on another origin may send a key in ``X-API-Key``, as it already may
+# in ``Authorization``, which is one of the defaults.
+CORS_ALLOW_HEADERS = (*default_headers, "x-api-key")
 
 # Tests run against a host that must belong to an organisation, so the runner
 # points GEORIVA_BASE_DOMAIN at "testserver" before building the test database.

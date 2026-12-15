@@ -35,8 +35,9 @@
 
 // Restricted files (ADR 0057, #999).
 //
-// A restricted asset names two schemes in `auth:refs`, an API key and the session
-// cookie, and both are true for any STAC client. STAC Browser supports neither
+// A restricted asset names its schemes in `auth:refs`, an API key in either of two
+// headers and the session cookie, and all are true for any STAC client. STAC
+// Browser is set up for none of them
 // and cannot tell that its visitor is already signed in, so it replaces the
 // download button with an "Authentication required" that leads nowhere.
 //

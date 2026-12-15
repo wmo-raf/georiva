@@ -57,7 +57,7 @@ body is derived from the COG and is identical for everybody allowed to see it,
 which is precisely what an `/api/` document is not.
 
 **Any credential means no cache.** `proxy_no_cache` and `proxy_cache_bypass` are
-set on the session cookie, the `Authorization` header and `?api_key=`. The key
+set on the session cookie, the `Authorization` and `X-API-Key` headers and `?api_key=`. The key
 carries no credential, so without these a response to a signed-in request could
 be stored and replayed to an anonymous one at the same URL, the moment any view
 marks itself public.

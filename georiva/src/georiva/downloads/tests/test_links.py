@@ -41,8 +41,18 @@ class StacLinksTests(GateTestCase):
         schemes = body["properties"]["auth:schemes"]
         refs = body["assets"]["rainfall_cog"]["auth:refs"]
         self.assertTrue(refs)
-        self.assertTrue(set(refs) <= set(schemes))
+        self.assertEqual(set(refs), set(schemes))
         self.assertIn("bearer", {scheme.get("scheme") for scheme in schemes.values()})
+        self.assertIn("cookie", {scheme.get("in") for scheme in schemes.values()})
+
+    def test_the_x_api_key_header_is_the_first_scheme_and_bearer_says_where_it_fails(self):
+        body = self.stac_item(self.restricted_asset)
+        schemes = body["properties"]["auth:schemes"]
+        first = schemes[body["assets"]["rainfall_cog"]["auth:refs"][0]]
+
+        self.assertEqual((first["type"], first["in"], first["name"]), ("apiKey", "header", "X-API-Key"))
+        (bearer,) = (scheme for scheme in schemes.values() if scheme.get("scheme") == "bearer")
+        self.assertIn("GDAL", bearer["description"])
 
     def test_our_stac_browser_config_recognises_a_restricted_asset(self):
         # deploy/stac-browser/config.custom.mjs holds copies of both values. Change

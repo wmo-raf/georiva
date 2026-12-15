@@ -101,7 +101,7 @@
                         </template>
                     {% elif row.howto == "stac" %}
                         <template id="grHowto-stac">
-                            {% include "datasets/includes/connect_howto_stac.html" with url=row.url origin=connect.origin root_url=connect.stac_root_url browser_url=connect.stac_browser_url collection_id=connect.stac_collection_id private=connect.private %}
+                            {% include "datasets/includes/connect_howto_stac.html" with url=row.url origin=connect.origin root_url=connect.stac_root_url browser_url=connect.stac_browser_url collection_id=connect.stac_collection_id private=connect.private needs_key=connect.needs_key %}
                         </template>
                     {% elif row.howto == "edr" %}
                         <template id="grHowto-edr">

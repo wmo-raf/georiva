@@ -940,8 +940,8 @@ A per-user credential (`grv_`-prefixed, hash-only at rest, shown once at creatio
 `pystac-client`, a notebook, a cron job — read what its holder can already see, without a browser session. Named,
 individually revocable, with an optional expiry and a `last_used_at`. Carries **no** Organisation: it establishes
 *who* is asking and nothing else, and what that reaches is then decided per request by the access choke point
-against the host's Organisation. Presented as `Authorization: Bearer grv_…`, or as `?api_key=grv_…` for clients that
-can only take a URL. Lives in the `accounts` app, because it belongs to a person rather than to an institution.
+against the host's Organisation. Presented as `Authorization: Bearer grv_…`, as `X-API-Key: grv_…` (the one for QGIS, rasterio and
+other GDAL tools), or as `?api_key=grv_…` for clients that can only take a URL. Lives in the `accounts` app, because it belongs to a person rather than to an institution.
 _Avoid_: token, service account, org key, scoped key
 
 **Access choke point**:
@@ -981,7 +981,7 @@ _Avoid_: tile plane, internal API, server-to-server tenancy
 **Tile gateway**:
 The nginx `auth_request` that decides whether a machine-plane request may be proxied at all. Before serving a
 Titiler or Martin URL, nginx subrequests Django's internal `/internal/tile-auth/` endpoint with the original
-request line and the caller's own credentials (session cookie, `Authorization`, `?api_key=`); Django reads the
+request line and the caller's own credentials (session cookie, `Authorization`, `X-API-Key`, `?api_key=`); Django reads the
 address through `machine_plane.scope_of` — the inverse of the URL builders beside it — checks the org segment
 against the Host, and answers from the same `public()` / `visible_to()` vocabulary every other serving plane uses.
 Titiler and Martin gain no tenancy logic, which is the property it exists to preserve. Denials are 403 on the wire

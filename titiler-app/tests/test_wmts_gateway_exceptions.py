@@ -40,14 +40,8 @@ rather than a CORS failure.
 Skipped, not failed, where Docker is unavailable.
 """
 
-import os
-import re
-import socket
-import subprocess
-import time
 import xml.etree.ElementTree as ET
 from collections import namedtuple
-from pathlib import Path
 
 import httpx
 import pytest
@@ -60,16 +54,7 @@ from app.wmts import (
 )
 
 from tests.conftest import ORG, exception_of
-
-REPO_ROOT = Path(__file__).resolve().parents[2]
-NGINX_CONF = REPO_ROOT / "deploy/nginx/nginx.conf"
-COMPOSE_FILE = REPO_ROOT / "docker-compose.yml"
-
-#: The gateway's own upstream names, as ``deploy/nginx/nginx.conf`` spells
-#: them. The stubs answer to these as network aliases, so the config under test
-#: needs no rewriting to find them.
-DJANGO_HOST = "georiva"
-TITILER_HOST = "georiva-titiler-app"
+from tests.gateway import running_gateway
 
 #: What the stub gate makes of a key, standing in for the three answers
 #: ``TileAuthView`` gives: a key Django refused, a caller it will not serve, and
@@ -123,106 +108,11 @@ http {{
 """
 
 
-def _run(*argv):
-    return subprocess.run(argv, capture_output=True, text=True, timeout=120)
-
-
-def _free_port():
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
-
-
-def _proxy_image():
-    """The nginx the instance actually ships, read from ``docker-compose.yml``.
-
-    Pinned there and not here: a gateway tested on a different nginx than it
-    runs on would prove nothing about the arm, whose whole behaviour is that
-    server's ``error_page`` and ``return`` semantics.
-    """
-    match = re.search(
-        r"georiva-web-proxy:\s*\n\s*image:\s*(\S+)",
-        COMPOSE_FILE.read_text(),
-    )
-    assert match, "could not find the web proxy's image in docker-compose.yml"
-    return match.group(1)
-
-
 @pytest.fixture(scope="module")
 def gateway(tmp_path_factory):
     """The shipped nginx.conf, running, with its two gated upstreams stubbed."""
-    if _run("docker", "info").returncode != 0:
-        pytest.skip("Docker unavailable — the gateway arm can only be run, not parsed")
-
-    image = _proxy_image()
-    if _run("docker", "image", "inspect", image).returncode != 0:
-        pull = _run("docker", "pull", image)
-        if pull.returncode != 0:
-            pytest.skip(f"could not obtain {image}: {pull.stderr.strip()}")
-
-    root = tmp_path_factory.mktemp("wmts-gateway")
-    (root / "django.conf").write_text(DJANGO_STUB)
-    (root / "titiler.conf").write_text(TITILER_STUB)
-
-    tag = f"georiva-wmts-gate-{os.getpid()}"
-    network, port = f"{tag}-net", _free_port()
-    containers = [f"{tag}-django", f"{tag}-titiler", f"{tag}-proxy"]
-
-    def mount(path, target="/etc/nginx/nginx.conf"):
-        return ["-v", f"{path}:{target}:ro"]
-
-    try:
-        _run("docker", "network", "create", network)
-        for name, conf, alias in (
-            (containers[0], root / "django.conf", DJANGO_HOST),
-            (containers[1], root / "titiler.conf", TITILER_HOST),
-        ):
-            started = _run(
-                "docker",
-                "run",
-                "--rm",
-                "-d",
-                "--name",
-                name,
-                "--network",
-                network,
-                "--network-alias",
-                alias,
-                *mount(conf),
-                image,
-            )
-            assert started.returncode == 0, started.stderr
-        started = _run(
-            "docker",
-            "run",
-            "--rm",
-            "-d",
-            "--name",
-            containers[2],
-            "--network",
-            network,
-            "-p",
-            f"127.0.0.1:{port}:80",
-            *mount(NGINX_CONF),
-            image,
-        )
-        assert started.returncode == 0, started.stderr
-
-        base_url = f"http://127.0.0.1:{port}"
-        deadline = time.monotonic() + 30
-        while True:
-            try:
-                httpx.get(f"{base_url}/titiler/{ORG}/wmts", timeout=2)
-                break
-            except httpx.HTTPError:
-                if time.monotonic() > deadline:
-                    logs = _run("docker", "logs", containers[2])
-                    raise AssertionError(f"gateway never came up: {logs.stderr}") from None
-                time.sleep(0.2)
+    with running_gateway(tmp_path_factory.mktemp("wmts-gateway"), DJANGO_STUB, TITILER_STUB) as base_url:
         yield base_url
-    finally:
-        _run("docker", "rm", "-f", *containers)
-        _run("docker", "network", "rm", network)
 
 
 #: The credential the gateway refuses, taken from the shim rather than written

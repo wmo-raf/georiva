@@ -567,6 +567,42 @@ class CollectionListingItemLinkTests(TestCase):
         # Search needs a different id from the one the API reports (#582).
         self.assertNotIn("/search", self._guide("stac"))
 
+    def _other_tools(self, **params):
+        guide = self._guide("stac", **params)
+        section = guide[guide.index("Use it in other tools") :]
+        return section[: section.index("Good to know")]
+
+    def test_the_stac_guide_opens_an_open_dataset_in_other_tools_without_a_key(self):
+        section = self._other_tools()
+
+        self.assertIn("http://kenya.georiva.test/api/stac/", section)
+        self.assertIn("Add Raster Layer", section)
+        for about_keys in ("X-API-Key", "api_key", "YOUR_KEY", "API Header"):
+            self.assertNotIn(about_keys, section)
+
+    def assertTeachesBothWaysToSendAKey(self, section):
+        self.assertIn("X-API-Key", section)
+        self.assertIn("API Header", section)
+        self.assertIn("QGIS 4.2", section)
+        self.assertIn("GDAL 3.11", section)
+        self.assertIn("?api_key=YOUR_KEY", section)
+        self.assertIn("saved projects, logs and shared links", section)
+        self.assertIn("only to addresses that start with <code>http://kenya.georiva.test</code>", section)
+
+    def test_the_stac_guide_gives_both_ways_to_send_a_key_for_a_restricted_dataset(self):
+        Variable.objects.filter(pk=self.variable.pk).update(download_access="restricted")
+
+        self.assertTeachesBothWaysToSendAKey(self._other_tools(variable=self.variable.slug))
+        self.assertNotIn("X-API-Key", self._other_tools(variable=self.other_variable.slug))
+
+    def test_the_stac_guide_gives_both_ways_to_send_a_key_for_a_private_dataset(self):
+        Collection.objects.filter(pk=self.collection.pk).update(visibility=Collection.Visibility.PRIVATE)
+        member = make_user("stac-guide-member")
+        add_member(member, self.organisation)
+        self.client.force_login(member)
+
+        self.assertTeachesBothWaysToSendAKey(self._other_tools())
+
     def test_the_edr_guide_says_data_queries_are_not_there_yet(self):
         guide = self._guide("edr")
         edr_id = f"{self.collection.catalog.slug}.{self.collection.slug}"

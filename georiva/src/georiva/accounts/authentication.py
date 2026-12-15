@@ -2,7 +2,7 @@
 
 This authenticator's whole job is identity. It does not decide what the caller
 may see — that is ``organisations.access``, reached by the serving planes on
-every request, exactly as it is for a browser session. The two transports
+every request, exactly as it is for a browser session. The three transports
 converge here so there is one identity path behind both.
 
 Order matters in ``DEFAULT_AUTHENTICATION_CLASSES``: this runs before session
@@ -27,9 +27,19 @@ QUERY_PARAM = "api_key"
 #: header is the one every HTTP client already knows how to send.
 SCHEME = "Bearer"
 
+#: The header for a client that forwards what it was given across a redirect.
+#: The Download gate redirects to a presigned storage URL, and storage refuses a
+#: signed request that also carries ``Authorization``. GDAL sends it on anyway,
+#: so QGIS and rasterio need a header storage ignores (#1005). nginx names this
+#: header too, wherever a credential keeps a response out of a shared cache.
+HEADER = "X-API-Key"
+
 
 def presented_secret(request):
     """The API key this request presents, or ``None``.
+
+    ``Authorization: Bearer`` first, then ``X-API-Key``, then ``?api_key=``; the
+    first one present is the only one judged.
 
     A ``Bearer`` token that is not ours is not ours: it is left for another
     authenticator rather than rejected, so adding a second scheme later does not
@@ -41,7 +51,7 @@ def presented_secret(request):
         if candidate.startswith(KEY_PREFIX):
             return candidate
         return None
-    return request.query_params.get(QUERY_PARAM) or None
+    return request.headers.get(HEADER) or request.query_params.get(QUERY_PARAM) or None
 
 
 def query_presented_secret(request):
@@ -49,10 +59,10 @@ def query_presented_secret(request):
 
     For surfaces that write the caller's credential back into URLs (the keyed
     WMTS capabilities document, #360). Only the query transport qualifies: a
-    caller who can send an ``Authorization`` header can send it on the next
+    caller who can send a header can send it on the next
     request too, and a credential should not move to the weaker transport
     uninvited. And only the secret :func:`presented_secret` actually judged —
-    with a Bearer header presented the header wins, so a query string nobody
+    with a key in a header the header wins, so a query string nobody
     validated must never be advertised. Lives here so the header-over-query
     precedence has one author.
     """
@@ -63,7 +73,7 @@ def query_presented_secret(request):
 
 
 class ApiKeyAuthentication(BaseAuthentication):
-    """Authenticate ``Authorization: Bearer grv_…`` or ``?api_key=grv_…``."""
+    """Authenticate ``Authorization: Bearer grv_…``, ``X-API-Key: grv_…`` or ``?api_key=grv_…``."""
 
     def authenticate(self, request):
         secret = presented_secret(request)

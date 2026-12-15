@@ -25,7 +25,7 @@ function keepsDownloadAttribute(href) {
 }
 
 test("a restricted asset is offered as a download, and says it is restricted", () => {
-  const { precip_cog: asset } = config.preprocessSTAC(item({ "auth:refs": ["georiva_api_key", "georiva_session"] })).assets;
+  const { precip_cog: asset } = config.preprocessSTAC(item({ "auth:refs": ["georiva_api_key_header", "georiva_api_key", "georiva_session"] })).assets;
 
   assert.equal("auth:refs" in asset, false);
   assert.equal(asset.href, GATE);
