@@ -137,3 +137,25 @@ class PluginProcessesTests(SimpleTestCase):
             registry = ProcessRegistry()
 
             self.assertIsNotNone(registry.get("halve"))
+
+
+class PlainSummaryTests(SimpleTestCase):
+    """A process's summary, shown on the palette and step cards, is plain words, a whole sentence."""
+
+    def test_every_palette_summary_is_plain_and_whole(self):
+        from georiva.processing.workflows import step_list
+
+        for entry in step_list.palette():
+            with self.subTest(entry.key):
+                self.assertNotIn("``", entry.summary)
+                self.assertNotIn(":func:", entry.summary)
+
+    def test_a_summary_running_over_lines_is_its_whole_first_paragraph(self):
+        from georiva.processing.workflows.processes import process_registry
+
+        self.assertEqual(
+            process_registry.get("spi_fit").summary,
+            "The distribution of each place's totals in one calendar slot, over a calibration period: what SPI "
+            "compares each new total with.",
+        )
+        self.assertTrue(process_registry.get("spi").summary.endswith("of a normal distribution."))

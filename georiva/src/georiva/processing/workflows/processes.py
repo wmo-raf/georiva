@@ -36,6 +36,7 @@ import functools
 import importlib
 import inspect
 import logging
+import re
 import threading
 import types
 import typing
@@ -159,7 +160,8 @@ class ProcessEntry:
 
     @property
     def summary(self) -> str:
-        return self.spec.get("summary", "")
+        """What it does, in plain words: no reStructuredText or Markdown markup."""
+        return plain(self.spec.get("summary", ""))
 
     @property
     def parameters(self) -> list[dict]:
@@ -249,11 +251,23 @@ def _schema(annotation) -> dict | list:
     return dict(_SCHEMAS.get(origin or annotation, {}))
 
 
+def plain(text: str) -> str:
+    """``text`` without the markup of a docstring or openEO's Markdown: ````levels```` and
+    ``:func:`x``` are their words, ``**x**`` and ``*x*`` theirs, lines joined."""
+    text = re.sub(r":[\w:]+:`~?([^`]*)`", r"\1", text)
+    text = re.sub(r"``([^`]*)``", r"\1", text)
+    text = re.sub(r"`([^`]*)`", r"\1", text)
+    text = re.sub(r"\*\*([^*]+)\*\*", r"\1", text)
+    text = re.sub(r"(?<!\w)\*([^*\s][^*]*)\*", r"\1", text)
+    return " ".join(text.split())
+
+
 def _docstring(func) -> tuple[str, str]:
-    """``(summary, description)``: the docstring's first line, and the rest."""
+    """``(summary, description)``: the docstring's first paragraph — its whole first sentence, however
+    many lines it runs over — and the rest."""
     doc = inspect.getdoc(func) or ""
-    summary, _, rest = doc.partition("\n")
-    return summary.strip(), rest.strip()
+    summary, _, rest = doc.partition("\n\n")
+    return " ".join(summary.split()), rest.strip()
 
 
 def _described(func, process_id: str, accepts: Kind, produces: Kind, skip: int) -> dict:

@@ -22,7 +22,7 @@ from georiva.geoprocessing import slots
 from georiva.processing.products import PERIOD
 from georiva.processing.workflows import refs, step_list
 from georiva.processing.workflows import run as workflow
-from georiva.processing.workflows.processes import process_registry
+from georiva.processing.workflows.processes import plain, process_registry
 
 
 @dataclass
@@ -85,7 +85,7 @@ def _label(process_id: str) -> str:
 def _description(node: dict) -> str:
     """What the step is for: as the workflow says, else as its process does."""
     if node.get("description"):
-        return node["description"]
+        return plain(node["description"])
     entry = process_registry.get(node.get("process_id", ""))
     return entry.summary if entry is not None else ""
 
