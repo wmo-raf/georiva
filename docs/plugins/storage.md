@@ -35,6 +35,7 @@ The set is defined by `GEORIVA_BUCKETS` in `config/settings/base.py` and `Bucket
 | `georiva-zarr`         | Timeseries stores (ADR 0058)                             | GeoRiva itself                                | Private                                  | No                             |
 | `georiva-publications` | Data re-exported in a foreign reader's own format        | Publisher plugins, through `PublicationSink`  | Private                                  | No                             |
 | `georiva-quarantine`   | Deliveries refused out of `incoming` (ADR 0034)          | The consumer and the sweep                    | Private; objects expire after 30 days    | No                             |
+| `georiva-previews`     | Derived product previews (ADR 0066 §25)                  | The preview task (`processing/previews.py`)   | Private; objects expire after a day      | No                             |
 
 Two buckets carry `s3:ObjectCreated:*` notifications, sharing one Redis list. Every file a pull feed fetches lands in
 `sources` and is published as it arrives, whether or not a derived product reads it; there is no staging bucket

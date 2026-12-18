@@ -11,7 +11,7 @@ from contextlib import nullcontext
 from functools import partial
 
 from georiva.config.celery import app
-from georiva.events.tasks import ChainedTask, SweepTask
+from georiva.events.tasks import ChainedTask, ReadSideTask, SweepTask
 from georiva.processing.constants import (
     RUN_UNIT_HARD_TIME_LIMIT_SECONDS,
     RUN_UNIT_SOFT_TIME_LIMIT_SECONDS,
@@ -192,3 +192,31 @@ def run_recipe_task(recipe_type: str, selector: dict = None):
         return
 
     run(recipe, selector or {}, dispatch=True)
+
+
+@app.task(
+    name="georiva.processing.tasks.preview_task",
+    # It records no event and changes nothing GeoRiva holds: a context is welcome, never needed.
+    base=ReadSideTask,
+    bind=True,
+    max_retries=0,
+    acks_late=True,
+    queue="georiva-processing",
+    soft_time_limit=RUN_UNIT_SOFT_TIME_LIMIT_SECONDS,
+    time_limit=RUN_UNIT_HARD_TIME_LIMIT_SECONDS,
+)
+def preview_task(self, organisation_id: int, graph: dict, parameters: dict, key: str, width: int):
+    """Compute one unit of a derived product, up to a step, as a preview (ADR 0066 §25).
+
+    Given the graph and its parameters as they were when it was asked for, so a
+    draft changed meanwhile does not change what is drawn under this key. Writes to
+    the ``previews`` bucket only. A failure is written there too, and said on the page.
+    """
+    from georiva.organisations.models import Organisation
+    from georiva.processing.previews import make
+
+    organisation = Organisation.objects.filter(pk=organisation_id).first()
+    if organisation is None:
+        logger.info("preview_task: organisation %s is gone", organisation_id)
+        return None
+    return make(organisation=organisation, graph=graph, parameters=parameters, key=key, width=width)

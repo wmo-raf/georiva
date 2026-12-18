@@ -1,0 +1,36 @@
+{% extends "georivaprocessing/products/base.html" %}
+{% load i18n %}
+{% comment %}
+    Deleting a product (ADR 0066 §14): what it made is kept as plain data or retracted, the user's
+    choice, asked only when it has made something.
+{% endcomment %}
+
+{% block tab_content %}
+    <section class="gr-panel">
+        <div class="gr-panel__head"><h2 class="gr-panel__title">{% trans "Delete" %}</h2></div>
+        <div class="gr-panel__body">
+            <form method="post">
+                {% csrf_token %}
+                {% if product.output_collection %}
+                    <p>
+                        {% blocktrans trimmed with collection=product.output_collection.name count counter=output_count %}
+                            Delete this product? It has made {{ counter }} output, in {{ collection }}.
+                        {% plural %}
+                            Delete this product? It has made {{ counter }} outputs, in {{ collection }}.
+                        {% endblocktrans %}
+                    </p>
+                    {% if error %}<p class="help-block help-critical">{{ error }}</p>{% endif %}
+                    <fieldset class="gr-product-choices">
+                        <legend>{% trans "What it made" %}</legend>
+                        <label><input type="radio" name="outputs" value="{{ keep }}"> {% trans "Keep it as plain data: the collection stays, written by nothing." %}</label>
+                        <label><input type="radio" name="outputs" value="{{ retract }}"> {% trans "Retract it: every output is withdrawn and the collection deleted." %}</label>
+                    </fieldset>
+                {% else %}
+                    <p>{% trans "Delete this product? It has made nothing yet." %}</p>
+                {% endif %}
+                <button type="submit" class="button no">{% trans "Delete" %}</button>
+                <a class="button button-secondary" href="{% url 'products_page' product.pk %}">{% trans "Cancel" %}</a>
+            </form>
+        </div>
+    </section>
+{% endblock %}

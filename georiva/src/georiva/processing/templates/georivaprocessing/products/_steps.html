@@ -3,7 +3,8 @@
     A workflow as a list of step cards, read-only (ADR 0066 §24): each step's number, its
     process in words and what it is for, then its arguments as bound — a dataset by name, a
     parameter by its value, another step by its number. Takes `steps`, StepCards from
-    processing.views.steps.
+    processing.views.steps, and `preview_url`, if a step may be previewed: each step then links
+    to its preview.
 {% endcomment %}
 <ol class="gr-product-steps">
     {% for step in steps %}
@@ -13,6 +14,7 @@
                 <span class="gr-product-step__label">{{ step.label }}</span>
                 <code class="gr-product-step__process">{{ step.process_id }}</code>
                 {% if step.result %}<span class="gr-badge gr-badge--outline">{% trans "Output" %}</span>{% endif %}
+                {% if preview_url %}<a class="gr-product-step__preview" href="{{ preview_url }}?step={{ step.node_id|urlencode }}">{% trans "Preview up to here" %}</a>{% endif %}
             </div>
             {% if step.description %}<p class="gr-product-step__description">{{ step.description }}</p>{% endif %}
             {% if step.arguments %}

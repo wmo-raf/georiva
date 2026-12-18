@@ -12,7 +12,7 @@ Meteorological Services.
 - **Framework**: Django 6.x + Wagtail 7.x (CMS/admin)
 - **Database**: PostgreSQL 18 + TimescaleDB + PostGIS (TimescaleDB HA image), fronted by PgBouncer
 - **Object Storage**: MinIO (S3-compatible), multi-bucket (incoming, sources, archive, assets, zarr, publications,
-  quarantine)
+  quarantine, previews)
 - **Task Queue**: Celery + Redis (four queues: `georiva-default`, `georiva-ingestion`, `georiva-processing`, `georiva-bookkeeping`)
 - **Event Bus**: MinIO bucket notifications → Redis list → `minio-consumer` (no MQTT/Mosquitto)
 - **Tile Servers**: Titiler (raster, FastAPI, `titiler-app/`); Martin (vector/MVT from PostGIS)
@@ -156,15 +156,21 @@ georiva/src/georiva/          # Main Django application
 │   │                         #   DerivedProduct, ProductOutputPublished / ProductOutputRetracted (ADR 0066)
 │   ├── products.py           # Derived products: new_product (fills each load's unit), publish (validate,
 │   │                         #   digest), run (`run_product`), from_template, pause/resume, inputs/readers_of;
-│   │                         #   `ProductUnits` is a product as the engine sees it
+│   │                         #   `ProductUnits` is a product as the engine sees it. Draft beside live (ADR 0066
+│   │                         #   §12): `edit` puts a published product's change in its draft, `edited` is the
+│   │                         #   product as it will be, `plan`/`publish` rebuild on a digest change and only
+│   │                         #   add/retract units on a variant change, `discard_draft`, `delete(keep_outputs=)`
+│   ├── previews.py           # One unit up to any step, on georiva-processing, into the `previews` bucket
+│   │                         #   (expires after a day): no Item, no lineage; cached by digest, arguments, unit
 │   ├── workflows/            # openEO graphs: processes.py (`@process`, `process_registry`, its catalogue;
 │   │                         #   plugins' `processes` modules discovered), standard.py, load.py
 │   │                         #   (`load_collection`), run.py (`run_graph`, `digest`), templates.py
 │   │                         #   (`ProductTemplate`, `template_catalogue`: core's product_templates.py and each
 │   │                         #   plugin's `product_templates` module)
 │   ├── views/                # Derived products in the admin (ADR 0066 §21): listing.py (Card listing),
-│   │                         #   product_page.py (Object page; permissions view/add/change/publish/view_json),
-│   │                         #   settings.py (Settings steps), wizard.py (from a template), forms.py, steps.py
+│   │                         #   product_page.py (Object page; permissions view/add/change/publish/delete/
+│   │                         #   view_json), settings.py (Settings steps), wizard.py (from a template),
+│   │                         #   preview.py (the preview page, MapLibre), forms.py, steps.py
 │   └── recipes/              # climatology.py — a recipe reads its inputs from published Items;
 │                             #   there is no staging tier (ADR 0066 §8)
 ├── geoprocessing/            # Pure compute library — no Django, no storage, no request layer

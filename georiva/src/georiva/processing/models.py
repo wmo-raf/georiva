@@ -478,6 +478,14 @@ class DerivedProduct(TimeStampedModel):
     state = models.CharField(max_length=10, choices=State.choices, default=State.DRAFT, db_index=True)
     published_digest = models.CharField(max_length=VERSION_LENGTH, blank=True, default="")
     published_at = models.DateTimeField(null=True, blank=True)
+    draft = models.JSONField(
+        null=True,
+        blank=True,
+        help_text=_(
+            "A published product's edits, waiting to be published: {'graph': …, 'arguments': …}. "
+            "The live version runs as it is until then (ADR 0066 §12)."
+        ),
+    )
 
     output_catalog = models.ForeignKey(
         "georivacore.Catalog",

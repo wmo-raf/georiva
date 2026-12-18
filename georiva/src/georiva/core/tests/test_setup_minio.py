@@ -8,6 +8,7 @@ BUCKETS = {
     "incoming": {"name": "georiva-incoming"},
     "sources": {"name": "georiva-sources"},
     "quarantine": {"name": "georiva-quarantine"},
+    "previews": {"name": "georiva-previews"},
 }
 
 
@@ -66,6 +67,11 @@ class SetupMinioVersioningTests(MockedS3Mixin, SimpleTestCase):
         (rule,) = self._rules("georiva-quarantine")
 
         self.assertEqual(rule["Expiration"], {"Days": 30})
+
+    def test_previews_expire_after_a_day(self):
+        (rule,) = self._rules("georiva-previews")
+
+        self.assertEqual(rule["Expiration"], {"Days": 1})
 
     def test_sources_has_no_lifecycle(self):
         self.assertEqual(self._lifecycles("georiva-sources"), [])

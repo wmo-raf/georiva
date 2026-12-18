@@ -153,6 +153,13 @@ def load_inputs(collection, variable, temporal_extent=None) -> list:
     return [(asset.item, asset) for asset in assets]
 
 
+def reduction(width: int, max_width: int | None) -> int:
+    """Read every how-many-th cell, so a field ``width`` cells wide is at most ``max_width`` wide."""
+    if not max_width or width <= max_width:
+        return 1
+    return -(-width // max_width)
+
+
 def _grid(item) -> tuple[np.ndarray, np.ndarray]:
     """Cell-centre ``(y, x)`` coordinates of an Item's grid, row 0 north."""
     if not item.bounds or not item.width or not item.height:
@@ -216,14 +223,18 @@ def load_collection(
         raise ValueError(f"Nothing to load from {id!r} in {temporal_extent!r}")
 
     y, x = _grid(inputs[0][0])
+    full = (len(y), len(x))
+    # A preview reads every ``step``-th cell, at most ``max_width`` wide (ADR 0066 §25).
+    step = reduction(len(x), getattr(run, "max_width", None))
+    y, x = y[::step], x[::step]
     shape = (len(y), len(x))
     session = run.session
 
     def read(asset):
         data = session.field(asset, in_unit=units).data
-        if data.shape != shape:
-            raise ValueError(f"Asset {asset.pk} is {data.shape}, not the collection's grid {shape}")
-        return data
+        if data.shape != full:
+            raise ValueError(f"Asset {asset.pk} is {data.shape}, not the collection's grid {full}")
+        return data[::step, ::step]
 
     steps = [da.from_delayed(dask.delayed(read)(asset), shape=shape, dtype="float32") for _, asset in inputs]
     times = pd.DatetimeIndex([item.time for item, _ in inputs]).tz_convert(None)
