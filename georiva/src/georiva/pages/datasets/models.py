@@ -517,7 +517,7 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
             {
                 "slug": a.variable.slug,
                 "name": a.variable.name,
-                "units": a.variable.units,
+                "units": a.variable.shown_unit,
                 "url": a.url,
                 "palette": a.variable.weather_layers_palette,
                 "value_min": a.variable.value_min,

@@ -117,11 +117,11 @@
                                             class="gr-map-var-btn {% if asset.variable.slug == active_var_slug %}gr-map-var-btn--active{% endif %}"
                                             data-variable-slug="{{ asset.variable.slug }}"
                                             data-variable-name="{{ asset.variable.name }}"
-                                            data-variable-units="{{ asset.variable.units|default:'' }}">
+                                            data-variable-units="{{ asset.variable.shown_unit|default:'' }}">
                                         <span class="gr-map-var-dot"></span>
                                         <span class="gr-map-var-name">{{ asset.variable.name }}</span>
-                                        {% if asset.variable.units %}
-                                            <span class="gr-map-var-unit gr-mono">{{ asset.variable.units }}</span>
+                                        {% if asset.variable.shown_unit %}
+                                            <span class="gr-map-var-unit gr-mono">{{ asset.variable.shown_unit }}</span>
                                         {% endif %}
                                     </button>
                                 {% endfor %}
@@ -139,11 +139,11 @@
                                                         class="gr-map-var-btn {% if asset.variable.slug == active_var_slug %}gr-map-var-btn--active{% endif %}"
                                                         data-variable-slug="{{ asset.variable.slug }}"
                                                         data-variable-name="{{ asset.variable.name }}"
-                                                        data-variable-units="{{ asset.variable.units|default:'' }}">
+                                                        data-variable-units="{{ asset.variable.shown_unit|default:'' }}">
                                                     <span class="gr-map-var-dot"></span>
                                                     <span class="gr-map-var-name">{{ asset.variable.name }}</span>
-                                                    {% if asset.variable.units %}
-                                                        <span class="gr-map-var-unit gr-mono">{{ asset.variable.units }}</span>
+                                                    {% if asset.variable.shown_unit %}
+                                                        <span class="gr-map-var-unit gr-mono">{{ asset.variable.shown_unit }}</span>
                                                     {% endif %}
                                                 </button>
                                             {% endfor %}

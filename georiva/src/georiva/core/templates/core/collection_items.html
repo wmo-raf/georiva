@@ -1,6 +1,6 @@
 {% extends "wagtailadmin/generic/base.html" %}
 
-{% load i18n wagtailadmin_tags static events_tags timeseries_store_tags %}
+{% load i18n wagtailadmin_tags static events_tags timeseries_store_tags georiva_tags %}
 
 {% block titletag %}{{ collection.name }} — Items{% endblock %}
 
@@ -416,8 +416,11 @@
                             {% endif %}
                         </td>
                         <td>
-                            {% if var.source_unit %}{{ var.source_unit.symbol }}{% else %}<span class="ci-muted">{% trans "not set" %}</span>{% endif %}
-                            → {{ var.units|default:"—" }}
+                            {% with source=var.source_unit.symbol|shown_unit %}
+                                {% if not var.source_unit %}<span class="ci-muted">{% trans "not set" %}</span> → {{ var.shown_unit|default:"—" }}
+                                {% elif not source and not var.shown_unit %}<span class="ci-muted">{% trans "no unit" %}</span>
+                                {% else %}{{ source|default:"—" }} → {{ var.shown_unit|default:"—" }}{% endif %}
+                            {% endwith %}
                         </td>
                         <td class="w-font-mono">{{ var.value_min|floatformat:"-3" }} – {{ var.value_max|floatformat:"-3" }}</td>
                         <td>
@@ -560,8 +563,8 @@
                            role="tab"
                            aria-selected="{% if active_var_slug == var.slug %}true{% else %}false{% endif %}">
                             {{ var.name }}
-                            {% if var.units %}
-                                {% status label=var.units %}
+                            {% if var.shown_unit %}
+                                {% status label=var.shown_unit %}
                             {% endif %}
                         </a>
                     {% endfor %}

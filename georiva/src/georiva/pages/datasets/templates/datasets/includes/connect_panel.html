@@ -17,8 +17,8 @@
             <div class="gr-items-variable-heading">
                 <h3 class="gr-items-variable-name">{{ active_variable.name }}</h3>
                 <span class="gr-items-variable-meta">
-                    {% if active_variable.units %}
-                        <span class="gr-mono gr-items-variable-unit">{{ active_variable.units }}</span>
+                    {% if active_variable.shown_unit %}
+                        <span class="gr-mono gr-items-variable-unit">{{ active_variable.shown_unit }}</span>
                     {% endif %}
                     <span class="gr-items-variable-count">
                         {{ items.paginator.count }} {% trans "item" %}{{ items.paginator.count|pluralize }}

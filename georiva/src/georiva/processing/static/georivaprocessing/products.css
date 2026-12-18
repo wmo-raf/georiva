@@ -146,6 +146,7 @@
     border-radius: 0.25rem;
     vertical-align: middle;
 }
+.gr-preview-drawn { margin-inline-start: 0.5rem; color: var(--w-color-text-meta); }
 .gr-preview-waiting { color: var(--w-color-text-meta); }
 /* A spinner in a line of text: as tall as the text, turning. */
 .gr-inline-spinner {

@@ -40,7 +40,7 @@
                             {% if template.encoding.same %}
                                 {% trans "Laid out for this variable's current range and curve." %}
                             {% else %}
-                                {% blocktrans with min=template.encoding.value_min max=template.encoding.value_max unit=variable.units curve=template.encoding.scale_type_label|lower %}Laid out for {{ min }} – {{ max }} {{ unit }}, {{ curve }}.{% endblocktrans %}
+                                {% blocktrans with min=template.encoding.value_min max=template.encoding.value_max unit=variable.shown_unit curve=template.encoding.scale_type_label|lower %}Laid out for {{ min }} – {{ max }} {{ unit }}, {{ curve }}.{% endblocktrans %}
                             {% endif %}
                         </p>
                         {% if offer_template_encoding %}

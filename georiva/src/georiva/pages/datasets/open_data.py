@@ -121,7 +121,7 @@ def _row(item, asset, store, on_map_slug, map_slugs) -> StoreRow:
     return StoreRow(
         slug=variable.slug,
         name=variable.name,
-        units=variable.unit.symbol if variable.unit_id else "",
+        units=variable.shown_unit if variable.unit_id else "",
         array=asset.store_array,
         vector=vector.paths if vector else None,
         selection=_selection(asset),
@@ -324,7 +324,7 @@ def download_rows(assets, on_map_slug: str, map_slugs=frozenset(), request=None)
             DownloadRow(
                 slug=variable.slug,
                 name=variable.name,
-                units=variable.unit.symbol if variable.unit_id else "",
+                units=variable.shown_unit if variable.unit_id else "",
                 format=_SHORT_FORMATS.get(asset.format, asset.get_format_display()),
                 remote_host=urlparse(url).netloc if asset.location.is_remote else "",
                 file_size=asset.file_size,

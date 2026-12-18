@@ -167,8 +167,17 @@ def preview_key(product, unit: dict, step: str | None = None, *, width: int | No
         "graph": workflow.digest(graph, arguments, variants=variants),
         "unit": unit_hash(unit),
         "max_width": width or max_width(),
+        "drawn_as": drawn_as(target, step),
     }
     return hashlib.sha256(workflow.canonical(payload).encode()).hexdigest()
+
+
+def drawn_as(product, step: str | None = None) -> dict:
+    """How a preview of ``product`` up to ``step`` is coloured, by band: the output as it is once published
+    (``products.display``); a step before it, ``{}`` — over its own values, by :data:`RAMP`."""
+    from .products import display
+
+    return display.hints(product) if step is None else {}
 
 
 def find(product, unit: dict, step: str | None = None) -> Preview:
@@ -219,6 +228,7 @@ def request(product, unit: dict, step: str | None = None) -> Preview:
         parameters=_parameters(target, unit),
         key=found.key,
         width=max_width(),
+        display=drawn_as(target, step),
     )
     return Preview(found.key, found.organisation_slug, RUNNING, facts)
 
@@ -232,10 +242,11 @@ def _parameters(product, unit) -> dict:
 # ---- making one ---------------------------------------------------------------------
 
 
-def make(*, organisation, graph: dict, parameters: dict, key: str, width: int) -> dict:
+def make(*, organisation, graph: dict, parameters: dict, key: str, width: int, display: dict | None = None) -> dict:
     """Compute ``graph`` and write its preview under ``key``: what the preview task does.
 
-    Nothing the engine writes is written: no Item, no lineage, no run.
+    Nothing the engine writes is written: no Item, no lineage, no run. ``display`` is how it is coloured,
+    by band (:func:`drawn_as`).
     """
     from georiva.core import values
 
@@ -251,7 +262,7 @@ def make(*, organisation, graph: dict, parameters: dict, key: str, width: int) -
                 max_width=width,
                 widths_read=widths_read,
             )
-        facts, picture = draw(_own_period(result, parameters))
+        facts, picture = draw(_own_period(result, parameters), display)
         areas = _areas_document(result)
         facts.update(_read_width(widths_read, width))
         if facts.get("min") is None:
@@ -369,9 +380,12 @@ def _read_width(widths_read: list, width: int) -> dict:
 BANDS = "bands"
 
 
-def draw(result) -> tuple[dict, bytes]:
+def draw(result, display: dict | None = None) -> tuple[dict, bytes]:
     """``result`` as a picture over Web Mercator, and what to say beside it. Areas are shown
-    by the field they were drawn on, with what they hold per level."""
+    by the field they were drawn on, with what they hold per level.
+
+    It is coloured as ``display`` says for the field shown (``products.display.stops``), as the output is
+    once published; else by :data:`RAMP` over its own values."""
     from .workflows.areas import Areas
 
     if isinstance(result, Areas):
@@ -384,10 +398,12 @@ def draw(result) -> tuple[dict, bytes]:
         times = int(result.sizes["t"])
         result = result.isel(t=-1)
     bands = None
+    band = ""
     if BANDS in result.dims:
         # Several fields (a fitted distribution's parameters): the first is shown, in its own unit.
         bands = [str(band) for band in result[BANDS].values]
-        units = (result.attrs.get("band_units") or {}).get(bands[0], "")
+        band = bands[0]
+        units = (result.attrs.get("band_units") or {}).get(band, "")
         result = result.isel({BANDS: 0}, drop=True).assign_attrs(units=units)
     if set(result.dims) != {"y", "x"}:
         raise ValueError(f"A preview draws one field (y, x), not {tuple(result.dims)}")
@@ -405,15 +421,17 @@ def draw(result) -> tuple[dict, bytes]:
     finite = data[np.isfinite(data)]
     low = float(finite.min()) if finite.size else None
     high = float(finite.max()) if finite.size else None
-    picture, corners = _picture(data, y, x, result.attrs.get("crs", "EPSG:4326"), low, high)
+    ramp, drawn = _ramp((display or {}).get(band, {}), data, low, high)
+    picture, corners = _picture(data, y, x, result.attrs.get("crs", "EPSG:4326"), *drawn, ramp)
     facts = {
         "min": low,
         "max": high,
+        "drawn": list(drawn),
         "unit": result.attrs.get("units") or "",
         "width": int(data.shape[1]),
         "height": int(data.shape[0]),
         "corners": corners,
-        "ramp": [[stop, "#{:02x}{:02x}{:02x}".format(*colour)] for stop, colour in RAMP],
+        "ramp": [[stop, "#{:02x}{:02x}{:02x}".format(*colour)] for stop, colour in ramp],
     }
     if times is not None:
         facts["times"] = times
@@ -424,11 +442,32 @@ def draw(result) -> tuple[dict, bytes]:
     return facts, picture
 
 
+def _ramp(hint: dict, data, low, high) -> tuple[list, tuple]:
+    """The colours a field is drawn by, ``[(position, (r, g, b)), …]`` from 0 to 1, and the values its ends
+    stand for: ``hint``'s stops, else :data:`RAMP` over ``low`` to ``high``."""
+    from .products.display import stops
+
+    drawn = stops(hint, data) if hint else None
+    if not drawn or not drawn[0][0] < drawn[-1][0]:
+        return RAMP, (low, high)
+    first, last = drawn[0][0], drawn[-1][0]
+    ramp = [((value - first) / (last - first), _rgb(colour)) for value, colour in drawn]
+    return ramp, (first, last)
+
+
+def _rgb(colour: str) -> tuple[int, int, int]:
+    """``#rrggbb`` (or ``#rgb``) as red, green and blue."""
+    digits = colour.lstrip("#")
+    if len(digits) == 3:
+        digits = "".join(c * 2 for c in digits)
+    return tuple(int(digits[i : i + 2], 16) for i in (0, 2, 4))
+
+
 def _spacing(coords) -> float:
     return float(abs(coords[1] - coords[0])) / 2 if len(coords) > 1 else 0.0
 
 
-def _picture(data, y, x, crs, low, high) -> tuple[bytes, list]:
+def _picture(data, y, x, crs, low, high, ramp=RAMP) -> tuple[bytes, list]:
     """A PNG of ``data`` in Web Mercator and its corners, lon/lat, as MapLibre takes them."""
     from PIL import Image
     from rasterio.transform import array_bounds, from_bounds
@@ -461,20 +500,20 @@ def _picture(data, y, x, crs, low, high) -> tuple[bytes, list]:
     corners = [[lon_west, lat_north], [lon_east, lat_north], [lon_east, lat_south], [lon_west, lat_south]]
 
     buffer = io.BytesIO()
-    Image.fromarray(colour(mercator, low, high), "RGBA").save(buffer, "PNG")
+    Image.fromarray(colour(mercator, low, high, ramp), "RGBA").save(buffer, "PNG")
     return buffer.getvalue(), corners
 
 
-def colour(data, low, high) -> np.ndarray:
-    """RGBA of ``data`` over :data:`RAMP` from ``low`` to ``high``; a missing cell is clear."""
+def colour(data, low, high, ramp=RAMP) -> np.ndarray:
+    """RGBA of ``data`` over ``ramp`` (:data:`RAMP`) from ``low`` to ``high``; a missing cell is clear."""
     rgba = np.zeros((*data.shape, 4), dtype="uint8")
     valid = np.isfinite(data)
     if low is None or not valid.any():
         return rgba
     span = (high - low) or 1.0
     scaled = np.clip((np.where(valid, data, low) - low) / span, 0.0, 1.0)
-    stops = [stop for stop, _ in RAMP]
+    stops = [stop for stop, _ in ramp]
     for channel in range(3):
-        rgba[..., channel] = np.interp(scaled, stops, [c[channel] for _, c in RAMP]).astype("uint8")
+        rgba[..., channel] = np.interp(scaled, stops, [c[channel] for _, c in ramp]).astype("uint8")
     rgba[..., 3] = np.where(valid, 230, 0)
     return rgba

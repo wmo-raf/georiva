@@ -32,23 +32,35 @@ from .workflow_data import (
 )
 
 
+def use_previews_bucket(case):
+    """Give ``case`` a ``previews`` bucket of its own, on disk, for the length of the test."""
+    case.previews_dir = tempfile.mkdtemp()
+    case.addCleanup(shutil.rmtree, case.previews_dir, ignore_errors=True)
+    override = override_settings(
+        STORAGES={
+            **settings.STORAGES,
+            "georiva-previews": {
+                "BACKEND": "django.core.files.storage.FileSystemStorage",
+                "OPTIONS": {"location": case.previews_dir},
+            },
+        }
+    )
+    override.enable()
+    case.addCleanup(override.disable)
+    storage.forget_buckets()
+
+
+def made(product, unit, step=None):
+    """``product``'s preview of ``unit`` up to ``step``, asked for and made where it is queued."""
+    with mock.patch.object(preview_task, "delay", side_effect=lambda **kw: preview_task.apply(kwargs=kw)):
+        previews.request(product, unit, step)
+    return previews.find(product, unit, step)
+
+
 class PreviewTestCase(PublishedDailyTemperature):
     def setUp(self):
         super().setUp()
-        self.previews_dir = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, self.previews_dir, ignore_errors=True)
-        override = override_settings(
-            STORAGES={
-                **settings.STORAGES,
-                "georiva-previews": {
-                    "BACKEND": "django.core.files.storage.FileSystemStorage",
-                    "OPTIONS": {"location": self.previews_dir},
-                },
-            }
-        )
-        override.enable()
-        self.addCleanup(override.disable)
-        storage.forget_buckets()
+        use_previews_bucket(self)
         self.product = products.new_product(
             organisation=self.organisation,
             name="Mean temperature",
@@ -61,11 +73,7 @@ class PreviewTestCase(PublishedDailyTemperature):
 
     def preview(self, product=None, step=None):
         """The preview, asked for and made where it is queued."""
-        product = product or self.product
-        made = mock.patch.object(preview_task, "delay", side_effect=lambda **kw: preview_task.apply(kwargs=kw))
-        with made:
-            previews.request(product, self.unit, step)
-        return previews.find(product, self.unit, step)
+        return made(product or self.product, self.unit, step)
 
 
 class PreviewTests(PreviewTestCase):

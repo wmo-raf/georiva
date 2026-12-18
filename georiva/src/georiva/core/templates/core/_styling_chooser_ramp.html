@@ -56,7 +56,7 @@
             {% include "core/_area_range_fields.html" with form=start_form %}
         {% else %}
             <p class="help-text">
-                {% blocktrans with min=variable.served_range.0 max=variable.served_range.1 unit=variable.units %}Spread over the current range, {{ min }} – {{ max }} {{ unit }}.{% endblocktrans %}
+                {% blocktrans with min=variable.served_range.0 max=variable.served_range.1 unit=variable.shown_unit %}Spread over the current range, {{ min }} – {{ max }} {{ unit }}.{% endblocktrans %}
                 <a href="#vs-range" class="vs-open-range">{% trans "change" %}</a>
             </p>
         {% endif %}
