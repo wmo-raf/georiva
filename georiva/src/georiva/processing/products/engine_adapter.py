@@ -135,6 +135,8 @@ class ProductUnits:
                     "derived_by": product.engine_type,
                     # A run's windows are forecasts: retention prunes them as it does the run.
                     "is_forecast": run_modes.run_mode(product).makes_forecasts,
+                    # A product run per arrival has a period for each of its input's: its cadence.
+                    "time_resolution": _cadence(product),
                 },
             )
             if collection.derived_by != product.engine_type:
@@ -144,9 +146,10 @@ class ProductUnits:
                 product.output_collection = collection
         return collection
 
-    def output_variable(self, units: str, unit=None, band: str | None = None):
+    def output_variable(self, units: str, unit=None, band: str | None = None, array=None):
         """The output Variable — or that of ``band``, for a result of several fields — created in the
-        result's unit the first time it is written."""
+        result's unit the first time it is written, drawn as its template or process says over ``array``,
+        the first field written (``display``)."""
         from georiva.core.models import Unit, Variable
 
         found, _ = Unit.objects.get_or_create(symbol=units, defaults={"name": units})
@@ -154,7 +157,7 @@ class ProductUnits:
         from .create import band_label
 
         name = f"{collection.name}: {band_label(self.product, band)}" if band else collection.name
-        variable, _ = Variable.objects.get_or_create(
+        variable, created = Variable.objects.get_or_create(
             collection=collection,
             slug=band or self.product.output_variable,
             defaults={"name": name, "source_unit": found, "unit": found},
@@ -163,6 +166,10 @@ class ProductUnits:
             raise ValueError(
                 f"Output Variable {variable.slug!r} holds {variable.source_unit.symbol}; the workflow gives {units}"
             )
+        if created:
+            from . import display
+
+            display.seed(variable, display.hint(self.product, band), array)
         return variable
 
     def transform(self, unit, resolved) -> list[OutputAsset]:
@@ -202,7 +209,7 @@ class ProductUnits:
         result = result.transpose("y", "x")
         array = np.asarray(result.values, dtype="float32")
         return OutputAsset(
-            variable=self.output_variable(units, unit, band),
+            variable=self.output_variable(units, unit, band, array),
             array=array,
             bounds=_bounds(result),
             crs=result.attrs.get("crs", "EPSG:4326"),
@@ -238,6 +245,13 @@ class ProductUnits:
 
     def retracted(self, unit, item) -> None:
         events.record_retracted(self.product, unit, item)
+
+
+def _cadence(product) -> str:
+    """The cadence of ``product``'s output: its arriving input's, for one run per arrival; none else."""
+    if product.run_mode != product.RunMode.PER_ARRIVAL:
+        return ""
+    return unit_list.cadence(unit_list.arrival_collection(product)[0])
 
 
 def _at(result, period):

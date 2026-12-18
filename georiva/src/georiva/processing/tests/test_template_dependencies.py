@@ -168,15 +168,11 @@ class AnomalyPageTests(WizardTestCase):
         maker = soup.select_one(f'.gr-product-inputs a[href="{reverse("products_page", args=[self.normal.pk])}"]')
         self.assertIsNotNone(maker)
 
-    def test_when_it_runs_asks_how_many_periods_each_output_reads(self):
+    def test_when_it_runs_does_not_ask_how_many_periods_an_anomaly_of_its_own_period_reads(self):
         url = reverse("products_settings_step", args=[self.anomaly.pk, "schedule"])
         soup = self.soup(url)
         self.assertIn("each period of CHIRPS Dekadal", soup.select_one(".gr-settings-tab").text)
-        self.assertEqual(soup.select_one('.gr-settings-tab input[name="lookback"]')["value"], "1")
-
-        self.client.post(url, {"lookback": "3"})
-        self.anomaly.refresh_from_db()
-        self.assertEqual(products.edited(self.anomaly).arguments["lookback"], 3)
+        self.assertIsNone(soup.select_one('.gr-settings-tab input[name="lookback"]'))
 
     def test_its_normal_is_changed_to_another_normal_not_to_a_dataset(self):
         soup = self.soup(reverse("products_settings_step", args=[self.anomaly.pk, "inputs"]))

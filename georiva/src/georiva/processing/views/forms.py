@@ -265,14 +265,25 @@ class ArrivalForm(forms.Form):
 
 
 def asks_lookback(run_mode: str, graph: dict | None = None) -> bool:
-    """Whether a product reads a number of periods for each output (ADR 0066 §9): one run per arrival
-    does, and so does any whose workflow reads its lookback (a fit to 3-month totals)."""
+    """Whether a product reads a number of periods for each output (ADR 0066 §9): one whose workflow
+    reads its lookback (a fit to 3-month totals, a 3-dekad total), or one run per arrival with a step
+    totalling over a window. One run per arrival reading its own period only reads 1, and is not asked."""
     from georiva.processing.models import DerivedProduct
     from georiva.processing.workflows import run as workflow
+    from georiva.processing.workflows.processes import Field, process_registry
 
-    if run_mode == DerivedProduct.RunMode.PER_ARRIVAL:
+    if graph is None:
+        return run_mode == DerivedProduct.RunMode.PER_ARRIVAL
+    nodes = workflow.nodes(graph)
+    if products.LOOKBACK in workflow.parameters_named(nodes):
         return True
-    return graph is not None and products.LOOKBACK in workflow.parameters_named(workflow.nodes(graph))
+    if run_mode != DerivedProduct.RunMode.PER_ARRIVAL:
+        return False
+    for node in nodes.values():
+        entry = process_registry.get(node.get("process_id", ""))
+        if entry is not None and any(entry.field(p["name"]) == Field.LOOKBACK for p in entry.parameters):
+            return True
+    return False
 
 
 def schedule_form(run_mode: str, graph: dict | None = None):

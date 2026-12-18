@@ -354,6 +354,17 @@ class OneCardPerTemplateTests(SuggestionsAdminTestCase):
         self.assertEqual(self.suggested(soup), FOR_TEMPERATURE)
         self.assertEqual(self.fits(self.card(soup, MEAN)), "Fits: 2 m temperature, Dew point and 2 more")
 
+    def test_two_fits_of_one_name_are_told_apart_by_their_collections(self):
+        """CHIRPS Monthly's and Dekadal's are both "Precipitation"."""
+        self.extra[0].name = self.variable.name
+        self.extra[0].save(update_fields=["name"])
+        card = self.card(self.soup(self.url), MEAN)
+        named = f"{self.variable.name} ({self.collection.name}), {self.variable.name} (Hourly)"
+        self.assertEqual(self.fits(card), f"Fits: {named} and 2 more")
+        titles = [a["title"] for a in card.select(".gr-suggested-fits a")]
+        self.assertEqual(titles[1], f"{self.catalog.name} › Hourly › {self.variable.name}")
+        self.assertIn("Skin temperature", card.select_one(".gr-suggested-fits span[title]")["title"])
+
     def test_each_variable_named_starts_the_wizard_with_it(self):
         links = [a["href"] for a in self.card(self.soup(self.url), MEAN).select(".gr-suggested-fits a")]
         self.assertEqual(len(links), 2)

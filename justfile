@@ -19,6 +19,7 @@ svc() {
     ingestion) echo georiva-celery-ingestion-worker ;;
     processing) echo georiva-celery-processing-worker ;;
     bookkeeping) echo georiva-celery-bookkeeping-worker ;;
+    previews) echo georiva-celery-previews-worker ;;
     beat) echo georiva-celery-beat ;;
     titiler) echo georiva-titiler-app ;;
     *) echo "$1" ;;

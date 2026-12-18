@@ -870,6 +870,7 @@ flowchart TB
         wIngestion["georiva-celery-ingestion-worker"]
         wProcessing["georiva-celery-processing-worker"]
         wBookkeeping["georiva-celery-bookkeeping-worker"]
+        wPreviews["georiva-celery-previews-worker"]
         cMinio["georiva-minio-consumer"]
     end
     subgraph STATE["State"]
@@ -897,6 +898,7 @@ flowchart TB
     redis -- "tasks" --> wIngestion
     redis -- "tasks" --> wProcessing
     redis -- "tasks" --> wBookkeeping
+    redis -- "tasks" --> wPreviews
     minio -- "bucket events" --> redis
     redis -- "bucket events" --> cMinio
     cMinio -- "tasks" --> redis
@@ -909,7 +911,7 @@ flowchart TB
     plugins -. "shared plugin volume" .-> app
 ```
 
-*Figure 4: The Docker Compose stack: all 16 services, grouped by role. Only the request, bucket-event and task flows
+*Figure 4: The Docker Compose stack: all 17 services, grouped by role. Only the request, bucket-event and task flows
 are drawn; every worker and consumer also reads and writes the database and object storage.*
 
 ### 9.1 Service Inventory
@@ -921,6 +923,7 @@ are drawn; every worker and consumer also reads and writes the database and obje
 | Ingestion Worker (`...-ingestion-worker`) | Celery                                | Fetch and extraction only — `georiva-ingestion` queue (1 process by default) |
 | Processing Worker (`...-processing-worker`) | Celery                              | Derived work something waits on: derivation units and publishes — `georiva-processing` queue |
 | Bookkeeping Worker (`...-bookkeeping-worker`) | Celery                            | Bookkeeping nothing waits on: zonal stats and Timeseries store updates — `georiva-bookkeeping` queue |
+| Previews Worker (`...-previews-worker`)   | Celery                                | A product's preview, which a person waits on — `georiva-previews` queue (ADR 0066 §25) |
 | Scheduler (`...-celery-beat`)             | Celery Beat                           | Schedules periodic tasks (source polling, sweeps, maintenance)            |
 | MinIO Consumer (`...-minio-consumer`)     | App process (BLPOP)                   | Consumes Bucket notifications for `incoming` and `sources` from a Redis list and enqueues ingestion |
 | Tile Server (`...-titiler-app`)           | Titiler (FastAPI)                     | Serves raster map tiles from COGs in MinIO, Remote COGs and upstream stores |
@@ -969,14 +972,15 @@ proxy and `provider = Minio`.
 - **Redis-based event ingestion:** MinIO publishes bucket notifications to a Redis list via its native Redis target; a
   dedicated consumer (`georiva-minio-consumer`) drains the list and enqueues Celery tasks for arriving files. This replaced the originally-planned MQTT/Mosquitto broker, removing
   an infrastructure component and reusing Redis.
-- **Split Celery workers:** Four queues and four worker services, split by *what waits on the task* rather than by
+- **Split Celery workers:** Five queues and five worker services, split by *what waits on the task* rather than by
   how heavy it is ([ADR-0025](../adr/0025-the-ingestion-queue-admits-only-fetch-and-extraction.md),
   [ADR-0037](../adr/0037-bookkeeping-has-its-own-queue-and-worker.md)): sweeps, cleanup, scheduling and harvests
   (`georiva-default`), fetch and extraction (`georiva-ingestion` — the critical path for data availability, and
   nothing else), derived work something waits on (`georiva-processing` — derivation units and publishes), and
-  bookkeeping nothing waits on (`georiva-bookkeeping` — zonal stats and Timeseries store updates). So neither large
-  ingests nor long derivation runs can starve routine tasks — or each other — and no fan-out of bookkeeping sits in
-  front of a publish or delays the next file becoming available.
+  bookkeeping nothing waits on (`georiva-bookkeeping` — zonal stats and Timeseries store updates), and a product's
+  preview a person waits on (`georiva-previews`, ADR 0066 §25). So neither large ingests nor long derivation runs can
+  starve routine tasks — or each other — no fan-out of bookkeeping sits in front of a publish or delays the next file
+  becoming available, and no product's backfill delays a preview.
 - **Tile authorization at the proxy:** Titiler and Martin hold no tenancy logic. Nginx issues an `auth_request`
   subrequest into `core/machine_plane/auth_view.py` before proxying any tile, so both tile servers stay
   general-purpose and there is exactly one place that decides who may see what

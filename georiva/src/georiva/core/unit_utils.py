@@ -343,6 +343,17 @@ def proposes_water(*names: str) -> bool:
     return any(_WATER_WORDS.search(re.sub(r"[_/.\-]+", " ", name.lower())) for name in names if name)
 
 
+#: Symbols of a quantity with no unit: a legend or a summary prints nothing for them.
+UNITLESS = frozenset({"", "1", "-", "dimensionless", "none", "unitless"})
+
+
+def shown_unit(symbol) -> str:
+    """``symbol`` as a legend or a summary prints it beside a value: nothing for a quantity with no unit
+    ("≤ -1.5", not "≤ -1.5 dimensionless")."""
+    symbol = str(symbol or "").strip()
+    return "" if symbol.lower() in UNITLESS else symbol
+
+
 def difference_unit(symbol: str) -> str:
     """The unit a difference of values in ``symbol`` is in (ADR 0046 §7).
 

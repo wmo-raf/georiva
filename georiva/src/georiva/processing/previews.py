@@ -251,7 +251,7 @@ def make(*, organisation, graph: dict, parameters: dict, key: str, width: int) -
                 max_width=width,
                 widths_read=widths_read,
             )
-        facts, picture = draw(result)
+        facts, picture = draw(_own_period(result, parameters))
         areas = _areas_document(result)
         facts.update(_read_width(widths_read, width))
         if facts.get("min") is None:
@@ -273,6 +273,24 @@ def make(*, organisation, graph: dict, parameters: dict, key: str, width: int) -
     facts["computed_at"] = timezone.now().isoformat()
     _write(preview.facts_path, json.dumps(facts).encode())
     return facts
+
+
+def _own_period(result, parameters: dict):
+    """``result`` at the period a unit run per arrival makes, as the engine writes it: a lookback window's
+    earlier periods are what the unit reads, not what it shows. Any other result as it is."""
+    from .products.constants import PERIOD, PERIOD_INSTANT
+    from .products.engine_adapter import _at
+
+    period = parameters.get(PERIOD)
+    if not period or "t" not in getattr(result, "dims", ()):
+        return result
+    try:
+        if isinstance(period, list | tuple):
+            # A lookback window, up to the unit's own instant (``products.unit_parameters``).
+            period = (load._instant(period[-1]) - PERIOD_INSTANT).isoformat()
+        return _at(result, period)
+    except ValueError:
+        return result
 
 
 def _areas_document(result) -> bytes | None:

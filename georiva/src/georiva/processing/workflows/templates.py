@@ -173,7 +173,9 @@ class ProductTemplate:
     variants: dict = field(default_factory=dict)
     #: How the output is shown: ``output_variable`` (its slug; the first input's when absent),
     #: ``slug`` (the address name the wizard suggests; from the product's name when absent),
-    #: and later its name, unit and styling (ADR 0066 §14).
+    #: and ``styles``: how each output Variable is drawn when first made, by band (``""`` for one field) —
+    #: ``{"stops": [[value, colour], …]}`` or ``{"colours": […]}`` over the first field — over what the
+    #: result's process says (ADR 0066 §14; ``products.display``).
     display: dict = field(default_factory=dict)
 
     def graph(self) -> dict:

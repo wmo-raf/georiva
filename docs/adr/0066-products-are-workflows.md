@@ -293,7 +293,9 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
     Validation is in words ("this is a running total; add *Undo running total* first"). A graph that is not such a
     list opens read-only. It is server-rendered, with MapLibre for previews; core gains no JavaScript build.
 
-25. **A preview runs one unit, up to any step.** It runs on `georiva-processing`, writes to a `previews` bucket whose
+25. **A preview runs one unit, up to any step.** It runs on `georiva-previews`, a queue with a worker of its own: a
+    person waits on it, and on `georiva-processing` it waited minutes behind a product's backfill of hundreds of
+    derivation units (ADR 0025's split by what waits on a task). It writes to a `previews` bucket whose
     objects (under `{org}/previews/`) expire after 24 hours, creates no Item and no lineage, is cached by the digest of the graph up to that
     step, the arguments and the unit, and may run at reduced resolution (512 px wide by default), which it says.
 

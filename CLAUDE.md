@@ -13,13 +13,14 @@ Meteorological Services.
 - **Database**: PostgreSQL 18 + TimescaleDB + PostGIS (TimescaleDB HA image), fronted by PgBouncer
 - **Object Storage**: MinIO (S3-compatible), multi-bucket (incoming, sources, archive, assets, zarr, publications,
   quarantine, previews)
-- **Task Queue**: Celery + Redis (four queues: `georiva-default`, `georiva-ingestion`, `georiva-processing`, `georiva-bookkeeping`)
+- **Task Queue**: Celery + Redis (five queues: `georiva-default`, `georiva-ingestion`, `georiva-processing`, `georiva-bookkeeping`,
+  `georiva-previews`)
 - **Event Bus**: MinIO bucket notifications → Redis list → `minio-consumer` (no MQTT/Mosquitto)
 - **Tile Servers**: Titiler (raster, FastAPI, `titiler-app/`); Martin (vector/MVT from PostGIS)
 - **Data Libraries**: xarray, rasterio, cfgrib, dask, geopandas; icechunk + zarr
 - **API**: Django REST Framework + drf-spectacular (OpenAPI)
 - **Frontend**: STAC Browser (Radiant Earth); core ships no Vue — a plugin's web app brings its own bundle
-- **Container**: Docker Compose (16 services: 15 long-running + the one-shot `georiva-plugins` installer), Nginx
+- **Container**: Docker Compose (17 services: 16 long-running + the one-shot `georiva-plugins` installer), Nginx
   reverse proxy + tile auth gateway (`georiva-web-proxy`)
 - **Package Manager**: uv — core is a standalone project (`georiva/pyproject.toml` + `georiva/uv.lock`), and so is
   the tile server (`titiler-app/pyproject.toml` + `titiler-app/uv.lock`); repo-root `pyproject.toml` is a dev
@@ -225,7 +226,7 @@ just build                         # Build dev images
 just up                            # Start with hot-reload (`just up -d` to detach)
 just down                          # Stop
 just logs                          # All service logs
-just logs app                      # One service (app, default, ingestion, processing, bookkeeping, beat, titiler, or any compose name)
+just logs app                      # One service (app, default, ingestion, processing, bookkeeping, previews, beat, titiler, or any compose name)
 just shell                         # Shell into app container (`just shell ingestion` for another)
 just migrate                       # Run migrations
 just makemigrations                # Create migrations
@@ -257,7 +258,7 @@ only.
 **Docker entry points** (see `docker-entrypoint.sh`):
 
 - `django-dev` — Dev server with auto-setup
-- `celery-{default,ingestion,processing,bookkeeping}-worker-dev` — Workers with auto-reload (drop `-dev` for production)
+- `celery-{default,ingestion,processing,bookkeeping,previews}-worker-dev` — Workers with auto-reload (drop `-dev` for production)
 - `celery-beat`, `minio-consumer` — Scheduler and the bucket-event consumer
 - `gunicorn` (ASGI) / `gunicorn-wsgi` — Production servers
 - `install-plugins` — The one-shot plugin installer (`georiva-plugins` service)
@@ -331,7 +332,9 @@ Defined in `api/urls.py`:
   the admitted set is closed and asserted in `ingestion/tests/test_queue_routing.py`. Derived work something
   waits on (derivation units, publishes) goes to `georiva-processing`; per-asset bookkeeping nothing waits on
   (zonal stats) to `georiva-bookkeeping`, which has its own worker so a fan-out cannot sit
-  in front of a publish (ADR 0037); sweeps, cleanup, scheduling and harvests (ADR 0042 §11) to `georiva-default`. Declare the queue on the task and dispatch with `delay(...)` — never
+  in front of a publish (ADR 0037); a product's preview, which a person at its page waits on, to `georiva-previews`,
+  which has its own worker so it never waits behind a product's backfill (ADR 0066 §25); sweeps, cleanup, scheduling
+  and harvests (ADR 0042 §11) to `georiva-default`. Declare the queue on the task and dispatch with `delay(...)` — never
   `apply_async(queue=...)`, which silently overrides the declaration
 - **Celery retries**: ingestion tasks use `max_retries=0` (recovery via the `sweep_unprocessed` periodic task); some
   newer tasks (e.g. `zonal_stats`) use bounded `max_retries`

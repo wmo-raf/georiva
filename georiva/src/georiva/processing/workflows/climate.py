@@ -151,6 +151,19 @@ SPI_PARAMETER_LABELS = {
 #: How far a standardized index goes: a probability of 0 or 1 is this far from the mean, not infinitely.
 SPI_LIMIT = 8.21
 
+#: How SPI is drawn by default: dry in browns and reds, wet in greens and blues, ±3 the ends of the scale.
+SPI_STOPS = [
+    [-3.0, "#7f2704"],
+    [-2.0, "#d7301f"],
+    [-1.0, "#fdae61"],
+    [0.0, "#f7f7f7"],
+    [1.0, "#a6d96a"],
+    [2.0, "#1a9850"],
+    [3.0, "#2166ac"],
+]
+#: A sequential palette for a fit's parameters, laid over the values first fitted.
+SEQUENTIAL = ["#fff7ec", "#fdd49e", "#fc8d59", "#d7301f", "#7f0000"]
+
 #: The fewest totals above nothing a place's distribution is fitted to, by default: a gamma fitted to a
 #: handful of wet years is no reference to measure a new total against.
 MIN_WET = 10
@@ -177,6 +190,11 @@ MAX_SHAPE = 100.0
         **SPI_PARAMETER_LABELS,
     },
     choices={"method": {"ML": "Maximum likelihood", "APP": "Thom's approximation (quicker)"}},
+    display={
+        "alpha": {"colours": SEQUENTIAL},
+        "beta": {"colours": SEQUENTIAL},
+        "prob_zero": {"stops": [[0.0, SEQUENTIAL[0]], [1.0, SEQUENTIAL[-1]]]},
+    },
     version="3",
 )
 def spi_fit(data, slot: dict, method: Literal["ML", "APP"] = "ML", min_wet: int = MIN_WET):
@@ -283,6 +301,7 @@ def _gamma_fit(totals, method="ML", min_wet=MIN_WET):
     units=UnitRule.DIMENSIONLESS,
     fields={"alpha": Field.STEP, "beta": Field.STEP, "prob_zero": Field.STEP},
     labels={"alpha": "Shape of the fit", "beta": "Scale of the fit", "prob_zero": "Share of dry totals"},
+    display={"": {"stops": SPI_STOPS}},
     version="1",
 )
 def spi(data, alpha, beta, prob_zero):

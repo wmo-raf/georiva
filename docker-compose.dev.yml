@@ -60,6 +60,13 @@ services:
     volumes:
       - ./georiva:/georiva/app
 
+  georiva-celery-previews-worker:
+    command: celery-previews-worker-dev
+    environment:
+      <<: *dev-env
+    volumes:
+      - ./georiva:/georiva/app
+
   georiva-celery-beat:
     environment:
       <<: *dev-env

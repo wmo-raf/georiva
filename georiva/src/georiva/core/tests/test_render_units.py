@@ -9,7 +9,7 @@ tile-config, and every surface that hands a browser a texture to unscale, is
 given served numbers.
 """
 
-from django.test import TestCase
+from django.test import SimpleTestCase, TestCase
 from django.urls import reverse
 
 from georiva.core.machine_plane import render_config_token, style_version_token
@@ -110,3 +110,15 @@ class RenderContractTests(KelvinVariable, TestCase):
         self.assertEqual(contract.image_unscale, [-40.0, 50.0])
         self.assertEqual([value for value, _ in contract.palette], [-10.0, 0.0, 30.0])
         self.assertEqual(contract.legend_range, (-10.0, 30.0))
+
+
+class ShownUnitTests(SimpleTestCase):
+    """A legend or a summary prints no unit for a quantity with none (an SPI's)."""
+
+    def test_unitless_symbols_print_nothing(self):
+        from georiva.core.unit_utils import shown_unit
+
+        for symbol in ("dimensionless", "1", "", None, "-", "Dimensionless"):
+            with self.subTest(symbol=symbol):
+                self.assertEqual(shown_unit(symbol), "")
+        self.assertEqual(shown_unit("mm"), "mm")

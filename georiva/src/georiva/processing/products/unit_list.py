@@ -99,6 +99,23 @@ def arrival_collection(product):
         return None, None
 
 
+def cadence(collection, _seen=()) -> str:
+    """How often ``collection`` has a period (a ``Collection.time_resolution``): its own, else — for the
+    output of a product run per arrival, made before outputs said it — the cadence of what that product
+    reads. One rule for every product, whether it reads data or another product's output."""
+    from ..models import DerivedProduct
+
+    if collection is None:
+        return ""
+    if collection.time_resolution or not collection.derived_by or collection.pk in _seen:
+        return collection.time_resolution or ""
+    producer = DerivedProduct.for_origin(collection.derived_by)
+    if producer is None or producer.run_mode != DerivedProduct.RunMode.PER_ARRIVAL:
+        return ""
+    read, _variable = arrival_collection(producer)
+    return cadence(read, (*_seen, collection.pk))
+
+
 def arrived(product, items=None) -> list[str]:
     """The periods (ISO 8601) of the arriving input a per-arrival product has: all, or those of ``items``."""
     collection, variable = arrival_collection(product)
@@ -188,8 +205,7 @@ def unit_title(product, unit: dict, *, time_resolution=None) -> str:
         parts.append(f"Run {run.astimezone(UTC):%Y-%m-%d %H}Z · day {day}")
     elif unit.get(PERIOD):
         if time_resolution is None:
-            collection, _variable = arrival_collection(product)
-            time_resolution = collection.time_resolution if collection is not None else ""
+            time_resolution = cadence(arrival_collection(product)[0])
         parts.append(_period_title(load._instant(unit[PERIOD]), time_resolution))
     else:
         slot = next((unit[n] for n in sorted(slot_names) if slots.is_slot(unit.get(n))), None)
@@ -212,8 +228,7 @@ def unit_titler(product):
     """:func:`unit_title` for many units of ``product``: its arriving collection looked up once."""
     time_resolution = None
     if product.run_mode == "per_arrival":
-        collection, _variable = arrival_collection(product)
-        time_resolution = collection.time_resolution if collection is not None else ""
+        time_resolution = cadence(arrival_collection(product)[0])
 
     def title(unit: dict) -> str:
         return unit_title(product, unit or {}, time_resolution=time_resolution)

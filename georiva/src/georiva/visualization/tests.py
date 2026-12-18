@@ -66,6 +66,20 @@ class ItemPreviewTests(TestCase):
         self.assertContains(response, 'data-asset-units="degF"')
         self.assertContains(response, ">212.00<")
 
+    def test_a_quantity_with_no_unit_prints_none(self):
+        """An SPI's legend said "≤ -1.5 dimensionless"."""
+        from georiva.core.models import Unit
+
+        variable = self.tree["variable"]
+        none = Unit.objects.get_or_create(symbol="dimensionless", defaults={"name": "Dimensionless"})[0]
+        variable.unit = none
+        variable.correct_source_unit(none)
+        variable.save()
+        response = self._preview("kenya/spi.tif", Asset.Format.COG)
+        self.assertContains(response, 'data-asset-units=""')
+        self.assertContains(response, "function shownUnit(")
+        self.assertNotContains(response, "${p.units || ''}")
+
     def test_its_time_is_in_the_one_date_format(self):
         response = self._preview(STORE, Asset.Format.ZARR)
         self.assertContains(response, "2026-11-16 12:00 UTC")

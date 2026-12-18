@@ -10,6 +10,7 @@ import json
 from unittest import mock
 
 import numpy as np
+from django.test import SimpleTestCase
 
 from georiva.core.models import Asset, Collection, Item, Variable
 from georiva.core.storage import storage
@@ -204,3 +205,25 @@ class NormalIsAFieldTooTests(PerPeriodTestCase):
     def test_a_calendar_normal_is_one_field(self):
         normal, _ = self.made_by_a_product(slot_normal_graph(), "normal", data=None)
         self.assertIn((PER_PERIOD, "out"), self.offered(normal))
+
+
+class LookbackNotAskedTests(SimpleTestCase):
+    """The per-period template reads each period on its own: When it runs does not ask how many periods
+    each output reads ("Periods each output reads: 1" was asked)."""
+
+    def test_a_workflow_reading_its_own_period_only_is_not_asked(self):
+        from georiva.processing.views.forms import asks_lookback, schedule_form
+
+        graph = template_catalogue.get(PER_PERIOD).graph()
+        self.assertFalse(asks_lookback("per_arrival", graph))
+        self.assertNotIn("lookback", schedule_form("per_arrival", graph)().fields)
+
+    def test_one_totalling_over_a_window_is(self):
+        from georiva.processing.views.forms import asks_lookback
+
+        from .test_lookback_products import total_graph
+
+        self.assertTrue(asks_lookback("per_arrival", total_graph()))
+        fixed = total_graph()
+        fixed["process_graph"]["total"]["arguments"]["size"] = 3
+        self.assertTrue(asks_lookback("per_arrival", fixed))

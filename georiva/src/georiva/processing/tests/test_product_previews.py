@@ -108,8 +108,8 @@ class PreviewTests(PreviewTestCase):
         delay.assert_not_called()
         self.assertEqual(found.state, previews.DONE)
 
-    def test_it_runs_on_the_processing_queue(self):
-        self.assertEqual(preview_task.queue, "georiva-processing")
+    def test_it_runs_on_its_own_queue_never_behind_a_backfill(self):
+        self.assertEqual(preview_task.queue, "georiva-previews")
 
     def test_it_reads_at_most_512_cells_wide_by_default_and_says_whether_that_reduced_it(self):
         found = self.preview()

@@ -1,4 +1,4 @@
-{% load i18n static wagtailadmin_tags %}
+{% load i18n static wagtailadmin_tags georiva_tags %}
 {% comment %}
     A preview's body (ADR 0066 §25), the product page's and the wizard's Preview step's: the steps to
     preview up to, each saying whether it is previewed already, the unit, then the map with its value
@@ -49,7 +49,7 @@
                         {% if preview.facts.min is None %}
                             {% trans "No cell has a value." %}{% if preview.facts.empty_why %} <span class="gr-preview-empty-why">{{ preview.facts.empty_why }}</span>{% endif %}
                         {% else %}
-                            <span class="gr-preview-range">{{ preview.facts.min|floatformat:"-3" }} – {{ preview.facts.max|floatformat:"-3" }}</span> {{ preview.facts.unit }}
+                            <span class="gr-preview-range">{{ preview.facts.min|floatformat:"-3" }} – {{ preview.facts.max|floatformat:"-3" }}</span> {{ preview.facts.unit|shown_unit }}
                             <span class="gr-preview-legend" data-preview-legend></span>
                         {% endif %}
                     </dd>
@@ -65,7 +65,7 @@
                     </dd>
                     {% if preview.facts.times %}
                         <dt>{% trans "Times" %}</dt>
-                        <dd>{% blocktrans trimmed with times=preview.facts.times %}This step still has {{ times }} times; the last is shown.{% endblocktrans %}</dd>
+                        <dd>{% blocktrans trimmed with times=preview.facts.times %}This step holds {{ times }} times; the last is shown.{% endblocktrans %}</dd>
                     {% endif %}
                     {% if preview.facts.bands %}
                         <dt>{% trans "Fields" %}</dt>

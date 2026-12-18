@@ -181,6 +181,8 @@ it is (ADR 0025, ADR 0037):
 - `georiva-processing`: Derived work something waits on — derivation units and publishes
 - `georiva-bookkeeping`: Per-asset bookkeeping nothing waits on — zonal stats and a Timeseries store's update
   (ADR 0058). Its own worker, so a fan-out cannot sit in front of a publish; sweep-recoverable
+- `georiva-previews`: A product's preview, which a person at its page waits on, and nothing else. Its own worker,
+  so a preview never waits behind a product's backfill of hundreds of units on `georiva-processing` (ADR 0066 §25)
 
 Declare the queue on the task and dispatch with `delay(...)`. `apply_async(queue=...)` silently overrides the
 declaration, so the same test walks the package AST and fails if any dispatch site names a queue.

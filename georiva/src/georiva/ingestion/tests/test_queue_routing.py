@@ -32,6 +32,12 @@ from georiva.config.celery import app
 INGESTION_QUEUE = "georiva-ingestion"
 PROCESSING_QUEUE = "georiva-processing"
 BOOKKEEPING_QUEUE = "georiva-bookkeeping"
+PREVIEWS_QUEUE = "georiva-previews"
+
+#: What a person at a product's page waits on, a minute at most: its preview. A product's backfill is
+#: hundreds of derivation units on georiva-processing, each up to minutes long; a preview behind them
+#: waited several minutes. It has a queue and a worker of its own (ADR 0066 §25).
+PREVIEWS = {"georiva.processing.tasks.preview_task"}
 
 #: Tasks whose latency is data availability: until these run, a fetched file is
 #: not fetched or not extracted. These, and only these.
@@ -123,6 +129,16 @@ class IngestionQueueAdmissionTests(TestCase):
             DEFERRABLE_FOLLOWUPS,
             "georiva-bookkeeping exists so a fan-out of bookkeeping cannot delay anything "
             "else. A task that something waits on belongs on georiva-processing.",
+        )
+
+    def test_the_previews_queue_carries_previews_and_nothing_else(self):
+        on_previews = {name for name, task in core_tasks().items() if getattr(task, "queue", None) == PREVIEWS_QUEUE}
+
+        self.assertEqual(
+            on_previews,
+            PREVIEWS,
+            "georiva-previews exists so a preview never waits behind a product's backfill. "
+            "A derivation unit belongs on georiva-processing.",
         )
 
     def test_no_bookkeeping_sits_on_the_processing_queue(self):
