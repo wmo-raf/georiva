@@ -61,6 +61,12 @@ dependencies = [
     "gribberish[zarr]==1.11.1",
     "urllib3>=2.8",
     "certifi>=2026.10.23",
+    "openeo-pg-parser-networkx==2026.3.3",
+    "openeo-processes-dask==2026.9.1",
+    "xclim==1.0.1",
+    "earthkit-transforms==1.0.0",
+    "shapely==2.1.2",
+    "scikit-image==0.26.0",
 ]
 
 [project.scripts]
