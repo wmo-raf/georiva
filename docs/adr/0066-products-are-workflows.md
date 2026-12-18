@@ -1,0 +1,224 @@
+# Products are workflows: sources are plugins, products are data
+
+> Supersedes [ADR 0004](0004-staging-tier-and-abstract-stac-models.md) (the staging tier),
+> [ADR 0005](0005-generic-derivation-engine.md) where it makes the recipe the extension point,
+> [ADR 0007](0007-chirps-rolling-anomaly-product-structure.md) and
+> [ADR 0008](0008-configurable-derivation-products.md), and the recipe parts of
+> [ADR 0009](0009-derived-product-chain-and-lifecycle.md) and
+> [ADR 0010](0010-pinned-collection-bindings-for-derived-products.md). Keeps
+> [ADR 0041](0041-derived-items-follow-their-inputs-out.md), [ADR 0054](0054-a-build-that-cannot-run-is-blocked-not-failed.md),
+> [ADR 0055](0055-a-build-attempt-is-recorded-from-its-start.md) and the queue rules of ADR 0025 and ADR 0037.
+
+## Status
+
+proposed
+
+## Context
+
+A plugin today brings both its data and the products derived from it. Each product is a Python recipe
+(`BaseRecipe` in `processing/recipe.py`, registered with `RecipeRegistry`) that enumerates its own units, resolves its
+inputs and computes its output; the feed declares which recipes it offers through `DataFeed.get_derived_products()`
+and `DerivedProductDefinition`. An NMHS that wants a normal over a different baseline, an anomaly for a pushed
+dataset, or areas above a level in a forecast, needs a developer and a release.
+
+The Derivation Engine around the recipes is sound and independent of them: readiness, idempotency, `DerivationLink`
+lineage, retraction (ADR 0041), pinned bindings (ADR 0010), build discipline (ADR 0054, ADR 0055) and the queues.
+
+Four facts shape the decision:
+
+- **The staging tier serves only derivation.** A raw CHIRPS collection is routed to staging because a product reads
+  it there, and promotion (`processing/recipes/promotion.py`) is the product that publishes it. No other plugin
+  declares one, and the `staging` bucket has no other user.
+- **An Item is identified by its time.** `(collection, time)`, or `(collection, time, reference_time)` for a forecast
+  (`core/models/item.py`). `time` is not nullable, and storage keys, ordering and timelines are built on it. The
+  CHIRPS climatology works around this with a sentinel year (1991) that every reader must know about.
+- **A Variable does not say what it measures.** It has a name, a unit and a time statistic, but nothing a generic
+  product could recognise as rainfall or temperature.
+- **Every value read goes through `core.values`** (`core/tests/test_values_guard.py`), which already reads local COGs,
+  Remote COGs and Store assets in a declared unit.
+
+## Options considered
+
+- **(A) Keep recipes, make them configurable.** Least change, but every new kind of product still needs code.
+- **(B) A graph format of our own.** Fits exactly, but has to be designed, documented and tooled, and nothing outside
+  GeoRiva can read it.
+- **(C) openEO process graphs.** A published, versioned format for exactly this (a chain of operators over a data
+  cube, typed parameters, user-defined processes), with a parser (`openeo-pg-parser-networkx`), a library of standard
+  operators (`openeo-processes-dask`) and an editor that reads and writes it. It names the time dimension `t`, which
+  xclim and earthkit do not, and its full implementation set pulls heavy dependencies (GDAL from PyPI, `distributed`,
+  `odc-stac`).
+
+We take (C), keeping the registry ours and taking only the operators we choose. Both libraries resolve with zarr 3
+and icechunk without overrides.
+
+## Decision
+
+### What is what
+
+1. **Plugins bring data and, optionally, processes. Users make products.** A **process** is one operator called by
+   id. A **derived product** is a process graph plus its bound arguments, run mode, variants and outputs, configured
+   by a user. A **product template** is a ready-made product a plugin or core offers; accepting one copies it into a
+   product the user owns. Templates never run. **Recipes are removed**, with `RecipeRegistry`,
+   `DerivedProductDefinition` and `DataFeed.get_derived_products()`. A custom transform is a custom process.
+
+2. **The graph is openEO JSON.** It is run by `openeo-pg-parser-networkx` against a process registry GeoRiva owns.
+   Standard operators are taken one by one from `openeo-processes-dask`, without its `[implementations]` extra.
+   `run_udf` is never registered. GeoRiva's own processes are registered with a `@process` decorator that builds their
+   openEO description, and GeoRiva-only metadata, from the function: a plain-language label, a group, whether it is
+   in the builder's palette, what it accepts and produces (raster or vector), unit rules and a `version`.
+
+3. **Processes have no side effects.** A process computes; only the engine writes, and only to its output path.
+   Nothing sends, posts or writes elsewhere. Preview, rebuild and retraction depend on running a product twice
+   changing nothing outside GeoRiva. A process that declares an effect is refused at registration.
+
+4. **A product owns a copy of its graph.** Built-in workflows are openEO JSON files in core or a plugin and serve only
+   as template material. There is no shared user `Workflow` object in this version, so editing one product never
+   rebuilds another.
+
+5. **Plugins contribute by module convention, like `api_urls` and `web_app` (ADR 0028, ADR 0039).** A plugin's
+   `product_templates` module lists its `ProductTemplate`s and the workflow files they use; its `processes` module
+   registers processes. Discovery only: no registry of plugins, no settings list.
+
+6. **Core is generic; anything domain-specific is a plugin.** Core ships the process library and generic templates.
+   A template tied to one source (the CHIRPS normal) lives in that source's plugin; one tied to a downstream format
+   or service (CAP) lives in a plugin of its own.
+
+### Products
+
+7. **A product belongs to its organisation**, not to a feed or a catalog. It may read collections from several feeds
+   and catalogs, and only those its organisation can see (`visible_to`, `scope_rows`).
+
+8. **Products read published data only. The staging tier is removed**: the `staging` app and `StagingItem`, the
+   `staging-consumer`, `sweep_staging`, `DataFeed.target_tier` and the `staging` bucket. Promotion goes with it; a
+   feed ingests to published as every feed but CHIRPS already does.
+
+9. **Run modes.** Each unit of a product makes exactly one output Item.
+
+   | Mode | Unit | Runs when |
+   |---|---|---|
+   | `fixed` | the product's fixed range (e.g. a 1991–2020 baseline) | published, or run by hand |
+   | `per_run` | one closed forecast run × one forecast window | the run closes (`run_ingestion_closed`) |
+   | `per_arrival` | one new period of an input | the period arrives (`dispatch_for_input`) |
+
+   - A `per_run` window is 24h by default, consecutive and aligned to the run start (0–24h, 24–48h, …), for a
+     configurable number of days (5 by default). Its Item has `time` = window end, `reference_time` = the run.
+   - A `per_arrival` input may declare a **lookback window** of N periods. The unit is ready when the whole window is
+     present. An arriving period creates or refreshes every unit whose window includes it.
+   - Readiness stays generic: the required inputs are present. Conditions on the data (a minimum count of years)
+     belong to the process.
+
+10. **Variants** are list-valued arguments that multiply a mode's units. A variant becomes **Items in one collection
+    only when it determines the output's time** (a calendar slot, a forecast window); otherwise it becomes a
+    **separate collection** (absolute and relative anomaly, whose units differ). The product records which, per
+    variant argument; the wizard decides, not the user. A list of levels for one output (thresholds) is an argument,
+    not a variant.
+
+11. **A digest decides what is stale.** It covers the canonical graph, the fixed arguments and the id and `version`
+    of every process the graph uses. Package versions are not part of it; a process's `version` is bumped when its
+    behaviour changes. The idempotency key of a unit becomes its input checksums, the digest and its variant values.
+
+12. **Draft beside live.** Editing a live product makes a draft; the live version keeps running until the draft is
+    published or discarded. Publishing validates the product and shows how many units will run, asking for
+    confirmation above 100. A changed digest rebuilds every output; changed variant values only add the new units and
+    retract the removed ones (ADR 0041). Preview is offered at any time but is not required to publish.
+
+13. **Recompute follows lineage.** When an input Item is replaced, the outputs linked to it by `DerivationLink` are
+    stale and rebuilt through the same path as a digest change. This is what makes lookback windows safe.
+
+14. **Outputs are provisioned on publish.** The output Collections and Variables are created in the catalog chosen
+    in the wizard (by default, the first input's catalog), `private` by default, with name, unit and styling from the
+    template's display hints, then changed on their usual settings tabs. A collection is written by one product only.
+    Deleting a product asks whether to keep its outputs as plain data or retract them.
+
+15. **Publishing and retracting an output are domain events** (ADR 0030): `ProductOutputPublished` and
+    `ProductOutputRetracted`, with the product, the unit, the Item and a summary computed from the result. A raster:
+    min, max, mean and the count of valid cells. Areas: per level, the polygon count, total area, the maximum inside
+    and `empty`. A later delivery layer filters on the summary without reading the output again.
+    `DerivationAttemptFinished` stays about the build.
+
+### Data
+
+16. **`load_collection` is GeoRiva's.** It reads through `core.values` and returns a lazy DataArray with dimensions
+    `t, y, x`, `units` set to the Variable's served unit (ADR 0046), and the Variable's `time_statistic` and
+    `statistic_window` as attributes. A forecast is loaded one run at a time. A slot collection carries a `slot`
+    coordinate. openEO's dimension names are used throughout; wrappers around xclim and earthkit rename `t` to `time`
+    at their boundary. Tasks run on `georiva-processing` with dask's synchronous scheduler.
+
+17. **A calendar slot is a property, not a date.** A slot Item keeps `time` = the slot's start in the baseline's first
+    year, as its storage and ordering key only. Its meaning is in `properties["georiva:slot"]`
+    (`{"resolution": "dekad", "index": 14}`) and `properties["georiva:baseline"]` (`[1991, 2020]`). STAC serves it
+    with `datetime: null` and `start_datetime` / `end_datetime` spanning the baseline. Every reader matches on the
+    slot, never on the year.
+
+18. **Vector outputs are GeoJSON assets** (`format=GEOJSON`) in the assets bucket, under the usual org-first,
+    time-partitioned key. They are clipped to the catalog boundary as vectors, not by the raster clipper, deleted with
+    their Item (ADR 0041, ADR 0032), and drawn with MapLibre on the admin's item preview. No tile server serves them.
+
+19. **A Variable may declare a CF `standard_name`** (`precipitation_amount`, `air_temperature`, …). Plugins set it in
+    their collection specs; format plugins fill it where the file states it; an admin changes it on the Variable's
+    settings tab. Core templates match collections on it with `time_statistic` and cadence, so a pushed or harvested
+    collection is offered the same products as a plugin's.
+
+20. **Areas above or below thresholds are generic.** `contour_areas` contours the continuous field at a list of
+    levels in a direction (`above` or `below`), not a mask, so edges are not staircased. `clean_polygons` closes,
+    drops small parts, simplifies, optionally removes holes and clips to the catalog boundary. One Item holds one
+    GeoJSON asset with a feature per level. Core offers them as the template "Areas above or below thresholds" for
+    any continuous Variable.
+
+### Admin
+
+21. **Products have their own place in the admin.** "Derived products" is a card listing of the organisation's
+    products. A product has an object page (header panel; tabs Overview, Workflow, Inputs & outputs, Runs, Settings).
+    A product is created by a wizard (inputs, steps, when it runs, outputs, preview, publish), from a template with
+    its steps filled in, or from an empty list. Every wizard question has a place on the product's Settings, as for a
+    feed (ADR 0061).
+
+22. **Products are suggested where the data is.** On the feed wizard's last page, on a Derived products tab of the
+    feed's page, on the Collection page, and on the empty products listing, from one list of templates matching each
+    collection. The feed wizard's Derived Products step is removed; setting up a feed creates no product. A template
+    that needs another product (an anomaly needs a normal) offers a matching existing one, or walks through creating
+    it first in the same flow.
+
+23. **Pages link both ways.** Every Collection and product names what it is derived from and what uses it; a
+    product's Inputs & outputs tab shows the whole chain; an output Item shows the Items it was made from. A product
+    whose input is another product's output is an edge of the chain, and a publish that would close a cycle is
+    refused.
+
+24. **The workflow is a list of steps.** The graph is shown and edited as a vertical list of step cards; a step that
+    combines with a second dataset holds that dataset's steps as a nested lane. There is no free wiring and no canvas.
+    Step forms are generated from process metadata. The builder shows a curated palette of about twenty processes in
+    plain language, grouped Load, Time, Climate, Arithmetic, Areas; other registered processes run but are not offered.
+    Validation is in words ("this is a running total; add *Undo running total* first"). A graph that is not such a
+    list opens read-only. It is server-rendered, with MapLibre for previews; core gains no JavaScript build.
+
+25. **A preview runs one unit, up to any step.** It runs on `georiva-processing`, writes to a `previews` bucket whose
+    objects expire after 24 hours, creates no Item and no lineage, is cached by the digest of the graph up to that
+    step, the arguments and the unit, and may run at reduced resolution (512 px wide by default), which it says.
+
+26. **Permissions** are Wagtail model permissions on products: view, add and change, publish and pause. Showing a
+    graph's JSON has its own permission. No user edits a file: built-in workflows are developers' files, and sharing
+    products between instances is left for later.
+
+## Consequences
+
+- The CHIRPS plugin becomes data plus templates: its normal, anomaly, rolling total and SPI are templates over core
+  processes (`slot_normal`, `slot_anomaly`, `rolling_sum`, `spi_fit`, `spi`), and its slot logic (`periods.py`) moves
+  into core. The core `ClimatologyRecipe` products become core templates.
+- New core dependencies: `openeo-pg-parser-networkx`, selected parts of `openeo-processes-dask`, xclim,
+  earthkit-transforms, shapely and scikit-image.
+- `run_recipe` is replaced by `run_product <product> [--units …] [--rebuild]`; `--rebuild` marks outputs stale and
+  takes the digest-change path. `rematerialize_derived_assets` is deleted.
+- The bucket set changes: `staging` goes, `previews` comes.
+- CAP alerting is not in core. A CAP plugin can later add CAP templates, the CAP encoding and delivery, reacting to
+  `ProductOutputPublished`; this decision leaves it GeoJSON areas and a per-level summary.
+- ADR 0037's list of bookkeeping tasks is already stale (`build_virtual_zarr_manifest` is gone;
+  `compute_boundary_zonal_stats` and `update_timeseries_store` run there). That is corrected separately.
+- `CONTEXT.md` gains Process, Workflow, Derived product, Product template, Run mode and Variant, and loses Recipe and
+  the staging tier, when this lands.
+
+## Not decided here
+
+- Products spanning periods in other ways than a lookback window (seasonal accumulations across a year boundary).
+- Reusable user workflows called by name from other products.
+- Exporting and importing products between instances.
+- Delivery to other systems.
