@@ -51,6 +51,8 @@ class Editing:
     add_url: str
     editable: bool = True
     may_view_json: bool = False
+    #: Whether the person may change a Variable's settings: a Variable declared otherwise than its store is linked.
+    may_change_variables: bool = False
     #: The engine type of the product being built, once it is saved: what it writes is never offered to read.
     own_origin: str = ""
     #: What each load fits, by its step's id: its template input's ``Match``.
@@ -114,6 +116,7 @@ def page_context(editing: Editing, form: StepsForm | None = None) -> dict:
         "not_a_list": why,
         "editable": editing.editable,
         "running_totals": products.running_totals(editing.graph, inputs),
+        "declared_otherwise": _declared_otherwise(editing, inputs),
         "add_url": editing.add_url,
         "graph_json": json.dumps(editing.graph, indent=2) if editing.may_view_json else "",
     }
@@ -132,6 +135,20 @@ def page_context(editing: Editing, form: StepsForm | None = None) -> dict:
         }
     )
     return context
+
+
+def _declared_otherwise(editing: Editing, inputs) -> list[dict]:
+    """Each dataset whose store declares a running total its Variable does not: its name, what the store
+    says in words, and its Variable's Time statistic tab when the person may change it."""
+    from georiva.core.views.variable_settings import variable_settings
+    from georiva.ingestion.run_shortfall import declared_label
+
+    found = []
+    for entry, declared in products.declared_otherwise(inputs):
+        variable = entry.variable
+        url = variable_settings.tab_url(variable, "time-statistic") if editing.may_change_variables else ""
+        found.append({"name": variable.name, "store_says": declared_label(declared), "url": url})
+    return found
 
 
 #: The buttons that change the list itself; the values of its steps are checked on Save and Next only.

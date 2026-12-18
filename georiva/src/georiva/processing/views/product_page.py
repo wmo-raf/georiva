@@ -30,6 +30,7 @@ from django.views.decorators.http import require_POST
 from wagtail.permission_policies import ModelPermissionPolicy
 
 from georiva.core.models import Item
+from georiva.core.unit_utils import shown_unit
 from georiva.core.views.object_page import ActivityRow, Fact, ObjectPage, Tab, activity
 from georiva.core.views.object_page import shell_context as object_shell_context
 from georiva.organisations.access import get_org_object_or_404
@@ -284,9 +285,7 @@ def output_facts(summary: dict) -> tuple[list[tuple[str, str]], str]:
         facts = []
         above = summary.get("direction", "above") == "above"
         direction = _("Above") if above else _("Below")
-        units = summary.get("units") or ""
-        if units == "dimensionless":
-            units = ""
+        units = shown_unit(summary.get("units"))
         for level in summary.get("levels") or []:
             label = f"{direction} {_value(level.get('level'))} {units}".strip()
             if level.get("empty"):

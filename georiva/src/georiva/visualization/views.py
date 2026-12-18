@@ -6,6 +6,7 @@ from django.utils.translation import gettext as _
 from georiva.core.machine_plane import titiler_encoded_preview_url
 from georiva.core.machine_plane.render_contract import render_contract
 from georiva.core.models import Item
+from georiva.core.unit_utils import shown_unit
 from georiva.organisations.access import get_org_object_or_404
 from georiva.processing.lineage import item_lineage
 
@@ -41,7 +42,8 @@ def item_preview(request, item_id):
         asset.render_contract = render_contract(asset.variable)
         # Statistics are stored in the source unit and shown served (ADR 0046 §15).
         variable = asset.variable
-        asset.served_unit = variable.unit.symbol
+        # As a legend prints it: nothing for a quantity with no unit (an SPI).
+        asset.served_unit = shown_unit(variable.unit.symbol)
         asset.served_stats = {
             "min": variable.served(asset.stats_min),
             "max": variable.served(asset.stats_max),

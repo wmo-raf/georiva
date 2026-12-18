@@ -39,6 +39,28 @@ class SuggestionTests(ThresholdAdminTestCase):
         # The template for every new period of data that is not a forecast is not offered a forecast.
         self.assertNotIn(("core:areas-above-or-below-thresholds-per-period", "tp"), found)
 
+    def test_convective_precipitation_and_skin_temperature_are_suggested(self):
+        """AIFS's, once their names say what they measure (harvest/standard_names.py)."""
+        from georiva.core.models import Variable
+
+        from .workflow_data import unit
+
+        for slug, standard_name, symbol in (
+            ("cp", "convective_precipitation_amount", "mm"),
+            ("skt", "surface_temperature", "°C"),
+        ):
+            Variable.objects.create(
+                collection=self.forecast,
+                name=slug,
+                slug=slug,
+                source_unit=unit(symbol),
+                unit=unit(symbol),
+                standard_name=standard_name,
+            )
+        found = {(s.template.id, s.variable.slug) for s in suggestions.suggestions([self.forecast], self.organisation)}
+        self.assertIn((TEMPLATE, "cp"), found)
+        self.assertIn((TEMPLATE, "skt"), found)
+
     def test_a_wind_component_is_not_suggested(self):
         from georiva.core.models import Variable
 
@@ -61,19 +83,17 @@ class WizardTests(ThresholdAdminTestCase):
         """AIFS-like here: 0.05° cells, about 5.6 km. Shown on Steps, and changed there."""
         self.begin()
         sized = {"close_km": 11, "min_area_km2": 120, "simplify_km": 2.8}
-        self.assertEqual(self.client.session["georiva_product_wizard"]["sized"], sized)
+        self.assertEqual(self.client.session["georiva_product_wizard"]["sized"], {**sized, "statistic": "sum"})
         soup = self.soup(reverse("products_wizard", args=["steps"]))
         shown = {name: soup.select_one(f"input[name$='{name}']")["value"] for name in sized}
         self.assertEqual(shown, {"close_km": "11", "min_area_km2": "120", "simplify_km": "2.8"})
 
-    def test_a_running_total_is_offered_undo_running_total(self):
+    def test_a_running_total_is_undone_once_it_is_chosen_and_a_day_is_its_total(self):
         self.begin()
         steps = reverse("products_wizard", args=["steps"])
+        self.assertEqual(self.client.session["georiva_product_wizard"]["sized"]["statistic"], "sum")
         soup = self.soup(steps)
-        self.assertIn("running total", self.text(soup, ".gr-running-total"))
-        self.assertNotIn("Undo running total", self.step_labels(steps))
-
-        self.assertRedirects(self.client.post(steps, {"action": "undo", "node": "load"}), steps)
+        self.assertEqual(soup.select_one('select[name="statistic"] option[selected]').get("value"), "sum")
         self.assertEqual(
             self.step_labels(steps),
             [
@@ -94,7 +114,6 @@ class WizardTests(ThresholdAdminTestCase):
         refused = self.client.post(steps, {"levels": "", "direction": "above", "statistic": "max"})
         self.assertEqual(refused.status_code, 200)
 
-        self.client.post(steps, {"action": "undo", "node": "load"})
         answers = {
             "levels": "30, 50, 100",
             "direction": "above",
@@ -157,12 +176,39 @@ class SettingsTests(ThresholdAdminTestCase):
         self.assertEqual(self.made.arguments["direction"], "below")
         self.assertTrue(self.made.arguments["holes"])
 
-    def test_undo_running_total_is_added_there_too(self):
-        self.assertIn("running total", self.text(self.soup(self.url("steps")), ".gr-running-total"))
-        self.client.post(self.url("steps"), {"action": "undo", "node": "load"})
+    def test_undo_running_total_is_offered_there_for_a_workflow_without_it(self):
+        made = products.from_template(
+            template_catalogue.get(TEMPLATE),
+            organisation=self.organisation,
+            name="Summed as it is",
+            slug="summed-as-it-is",
+            inputs={"load": self.tp},
+            arguments={"levels": [50]},
+            graph=products.read_variable(template_catalogue.get(TEMPLATE).graph(), "load", self.organisation, self.tp),
+        )
+        url = reverse("products_settings_step", args=[made.pk, "steps"])
+        self.assertIn("running total", self.text(self.soup(url), ".gr-running-total"))
+        self.client.post(url, {"action": "undo", "node": "load"})
+        self.made = made
         self.made.refresh_from_db()
         self.assertIn("deaccumulate", workflow.process_ids(self.made.graph))
         self.assertEqual(self.made.arguments["statistic"], "sum")
+
+    def test_a_variable_declared_otherwise_than_its_store_is_said_with_where_to_change_it(self):
+        """The real one is a harvest's mapping (test_threshold_products); here only what the page says."""
+        from unittest import mock
+
+        from georiva.core.time_statistic import Declared
+
+        def declared(inputs):
+            return [(entry, Declared("sum", "run_start")) for entry in inputs if entry.variable is not None]
+
+        with mock.patch.object(products, "declared_otherwise", side_effect=declared):
+            soup = self.soup(self.url("steps"))
+        said = soup.select_one(".gr-declared-otherwise")
+        self.assertIn("Total precipitation", said.get_text())
+        self.assertIn("since the run", said.get_text())
+        self.assertIn("/time-statistic/", said.select_one("a")["href"])
 
     def test_the_workflow_tab_names_the_products_settings_in_words(self):
         soup = self.soup(reverse("products_workflow", args=[self.made.pk]))
@@ -178,8 +224,8 @@ class SettingsTests(ThresholdAdminTestCase):
         self.assertEqual(offered, ["Total", "Mean", "Highest", "Lowest"])
         workflow_tab = self.soup(reverse("products_workflow", args=[self.made.pk]))
         shown = " ".join(card.get_text(" ", strip=True) for card in workflow_tab.select(".gr-product-step"))
-        self.assertIn("Highest", shown)
-        self.assertNotIn("Statistic max", shown)
+        self.assertIn("Statistic Total", shown)
+        self.assertNotIn("Statistic sum", shown)
 
     def test_the_steps_dataset_offers_only_forecasts_grouped_as_on_inputs(self):
         soup = self.soup(self.url("steps"))
@@ -248,8 +294,6 @@ class AreasPreviewTests(ThresholdAdminTestCase):
             inputs={"load": self.tp},
             arguments={"levels": [30, 500], "holes": False, "days": 1, "min_area_km2": 0, "close_km": 0},
         )
-        self.made.graph, self.made.arguments = products.undo_running_total(self.made.graph, self.made.arguments, "load")
-        self.made.save()
 
     def previewed(self):
         from unittest import mock

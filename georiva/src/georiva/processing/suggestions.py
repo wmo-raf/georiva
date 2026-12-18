@@ -72,6 +72,29 @@ class SuggestedTemplate:
         """How many fits it names none of."""
         return max(0, len(self.fits) - self.NAMED)
 
+    def _label(self, fit) -> str:
+        """``fit``'s Variable by name, its collection's beside it when another fit has the same name."""
+        name = fit.variable.name
+        if sum(1 for other in self.fits if other.variable.name == name) > 1:
+            return f"{name} ({fit.collection.name})"
+        return name
+
+    @staticmethod
+    def _title(fit) -> str:
+        """Where ``fit``'s Variable is, in full: its catalog, collection and name."""
+        return f"{fit.collection.catalog.name} › {fit.collection.name} › {fit.variable.name}"
+
+    @property
+    def named_fits(self) -> list[tuple]:
+        """``(fit, label, title)`` of each fit the card names: told apart by their collections where two
+        share a name, and in full on hover."""
+        return [(fit, self._label(fit), self._title(fit)) for fit in self.named]
+
+    @property
+    def more_title(self) -> str:
+        """The fits it names none of, in full, for its "and N more" on hover."""
+        return "; ".join(self._title(fit) for fit in self.fits[self.NAMED :])
+
 
 def collection_keys(collections) -> dict:
     """Each collection's ``"<feed app label>/<definition key>"``, of every feed that declared it."""

@@ -202,16 +202,47 @@ def output_units(product, band: str | None = None) -> str:
 def running_totals(graph: dict, inputs: list) -> list:
     """The inputs (``ProductInput``) read as a running total since the run's start whose step
     nothing undoes: the wizard suggests *Undo running total* for each (ADR 0066 §24)."""
+    return [entry for entry in inputs if _running_total(entry.variable) and not _undone(graph, entry.node_id)]
+
+
+def _running_total(variable) -> bool:
+    return variable is not None and getattr(variable, "statistic_window", "") == "run_start"
+
+
+def _undone(graph: dict, node_id: str) -> bool:
+    """Whether a step reading ``node_id`` undoes its running total."""
+    nodes = workflow.nodes(graph).values()
+    readers = [n for n in nodes if refs.is_node_ref(n.get("arguments", {}).get("data"), node_id)]
+    return any(node.get("process_id") == UNDO_RUNNING_TOTAL for node in readers)
+
+
+def undo_running_totals(graph: dict, chosen: dict) -> tuple[dict, dict]:
+    """``(graph, arguments)``: ``graph`` with each running total since the run's start among ``chosen``
+    (the Variable each load step reads) undone before anything reads it, and the arguments that asks
+    (a window over it sums). A template's workflow reads amounts over its windows: a template's dataset
+    that is a running total is read undone when the product is made, never summed as it is (ADR 0066 §24)."""
+    arguments: dict = {}
+    for node_id, variable in chosen.items():
+        if _running_total(variable) and node_id in workflow.nodes(graph) and not _undone(graph, node_id):
+            graph, arguments = undo_running_total(graph, arguments, node_id)
+    return graph, arguments
+
+
+def declared_otherwise(inputs: list) -> list:
+    """``(input, what its store says)`` for each input (``ProductInput``) whose Variable is not a running
+    total though the store it is harvested from declares one since the run's start: its days would add up
+    running totals. The Variable's own statistic decides (ADR 0051, ADR 0062); this says where to change it."""
+    from georiva.core.time_statistic import RUN_START
+    from georiva.harvest.models import VariableMapping
+
+    variables = {entry.variable.pk: entry for entry in inputs if entry.variable is not None}
     found = []
-    graph_nodes = workflow.nodes(graph)
-    for entry in inputs:
-        variable = entry.variable
-        if variable is None or variable.statistic_window != "run_start":
-            continue
-        reads_it = {"from_node": entry.node_id}
-        readers = [node for node in graph_nodes.values() if node.get("arguments", {}).get("data") == reads_it]
-        if not any(node.get("process_id") == UNDO_RUNNING_TOTAL for node in readers):
-            found.append(entry)
+    mappings = VariableMapping.objects.filter(variable_id__in=variables).select_related("variable")
+    for mapping in mappings:
+        entry = variables[mapping.variable_id]
+        declared = mapping.declared_by_store
+        if declared is not None and declared.window == RUN_START and not _running_total(entry.variable):
+            found.append((entry, declared))
     return found
 
 
@@ -278,30 +309,32 @@ def from_template(
     """
     from ..models import DerivedProduct
 
+    undone = {}
     if graph is None:
         missing = [i.label for i in template.inputs if i.node not in inputs]
         if missing:
             raise ValueError(f"Choose the data for: {', '.join(missing)}")
         graph = template.graph()
+        read = {}
         for node_id, chosen in template.filled(inputs).items():
             if isinstance(chosen, DerivedProduct):
                 graph = read_product(graph, node_id, organisation, chosen)
             else:
                 graph = read_variable(graph, node_id, organisation, chosen)
+                read[node_id] = chosen
+        graph, undone = undo_running_totals(graph, read)
     first = inputs.get(template.inputs[0].node) if template.inputs else None
     if first is None:
         first = next((chosen for chosen in inputs.values() if not isinstance(chosen, DerivedProduct)), None)
     arguments = arguments or {}
-    sized = {}
-    if template.per_cell and not set(template.per_cell) <= set(arguments) and not isinstance(first, DerivedProduct):
-        sized = cell_arguments(template, first)
+    decided = {} if isinstance(first, DerivedProduct) else input_arguments(template, first, given=arguments)
     product = new_product(
         organisation=organisation,
         name=name,
         slug=slug,
         description=description or template.summary,
         graph=graph,
-        arguments={**template.arguments, **sized, **arguments},
+        arguments={**template.arguments, **decided, **undone, **arguments},
         output_catalog=output_catalog,
         run_mode=template.run_mode,
         variants=template.variants if variants is None else variants,
@@ -356,6 +389,20 @@ def _round(value: float) -> float:
         return 0
     rounded = float(f"{value:.2g}")
     return int(rounded) if rounded.is_integer() else rounded
+
+
+def input_arguments(template, variable, given=()) -> dict:
+    """The arguments ``template`` decides by the data its first input reads, ``variable``, when a product is
+    made: those sized by its grid (``per_cell``, unless every one is ``given``), and what its kind of data
+    asks (``from_input``: a day's total of rain, the highest of a temperature)."""
+    if variable is None:
+        return {}
+    decided = {}
+    if template.per_cell and not set(template.per_cell) <= set(given):
+        decided.update(cell_arguments(template, variable))
+    if template.from_input is not None:
+        decided.update(template.from_input(variable))
+    return decided
 
 
 def cell_arguments(template, variable) -> dict:

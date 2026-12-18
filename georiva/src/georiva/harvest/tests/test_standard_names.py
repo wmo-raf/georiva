@@ -25,6 +25,12 @@ class StandardNameForTests(SimpleTestCase):
             "pressure_reduced_to_mean_sea_level": "air_pressure_at_mean_sea_level",
             "total_precipitation_6hr": "precipitation_amount",
             "forecast/aifs/tp": "precipitation_amount",
+            "convective_precipitation_run_total_surface": "convective_precipitation_amount",
+            "cp": "convective_precipitation_amount",
+            "skin_temperature_surface": "surface_temperature",
+            "skt": "surface_temperature",
+            "t2": "air_temperature",
+            "T2": "air_temperature",
             "lightning_density": "",
             "": "",
         }
@@ -37,6 +43,7 @@ class StandardNameForTests(SimpleTestCase):
         self.assertEqual(standard_name_for("precipitation_surface", unit="kg/m**2/s"), "precipitation_flux")
         self.assertEqual(standard_name_for("precipitation_surface", unit="mm/h"), "precipitation_flux")
         self.assertEqual(standard_name_for("tp", unit="m"), "precipitation_amount")
+        self.assertEqual(standard_name_for("cprat", unit="kg m-2 s-1"), "convective_precipitation_flux")
 
     def test_what_the_array_declares_comes_first(self):
         self.assertEqual(
@@ -123,6 +130,15 @@ class FillStandardNamesTests(TestCase):
         self.not_harvested = Variable.objects.create(
             collection=other, slug="t2m", name="t2m", source_unit=kelvin, unit=kelvin
         )
+        # Uploaded: its field in the files is named apart from its slug.
+        self.uploaded = Variable.objects.create(
+            collection=other,
+            slug="precip",
+            name="Total precipitation",
+            source_unit=kelvin,
+            unit=kelvin,
+            sources=[{"type": "primary", "value": {"source_name": "tp"}}],
+        )
 
     def test_blank_ones_are_filled_and_an_operators_kept(self):
         filled = fill_standard_names(Variable, VariableMapping)
@@ -133,6 +149,8 @@ class FillStandardNamesTests(TestCase):
         self.assertEqual(names[self.speed.pk], "wind_speed")
         self.assertEqual(names[self.curated.pk], "air_pressure")
         self.assertEqual(names[self.unknown.pk], "")
-        self.assertEqual(names[self.not_harvested.pk], "")
-        self.assertEqual(filled, 4)
+        # Not harvested — uploaded, or a plugin's that declares none — its name says it as well.
+        self.assertEqual(names[self.not_harvested.pk], "air_temperature")
+        self.assertEqual(names[self.uploaded.pk], "precipitation_amount")
+        self.assertEqual(filled, 6)
         self.assertEqual(fill_standard_names(Variable, VariableMapping), 0)

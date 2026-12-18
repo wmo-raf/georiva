@@ -1318,6 +1318,12 @@
                 }
             }
 
+            /** A unit as printed beside a value: nothing for a quantity with none (an SPI's). */
+            function shownUnit(units) {
+                const symbol = String(units || '').trim();
+                return ['', '1', '-', 'dimensionless', 'none', 'unitless'].includes(symbol.toLowerCase()) ? '' : symbol;
+            }
+
             function showAreasLegend(assetElement, features) {
                 document.getElementById('layerTitle').textContent = assetElement.dataset.assetName || 'Areas';
                 document.getElementById('layerUnits').textContent = assetElement.dataset.assetUnits || '';
@@ -1331,7 +1337,7 @@
                     const swatch = document.createElement('span');
                     swatch.className = 'geo-areas-legend__swatch';
                     swatch.style.background = p.shade;
-                    entry.append(swatch, `${p.direction === 'below' ? '≤' : '≥'} ${p.level} ${p.units || ''}` +
+                    entry.append(swatch, `${p.direction === 'below' ? '≤' : '≥'} ${p.level} ${shownUnit(p.units)}`.trim() +
                         (p.empty ? ' — none' : ` — ${p.polygons} area(s)`));
                     list.append(entry);
                 });

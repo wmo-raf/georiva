@@ -179,7 +179,8 @@ def sweep_derivations():
     bind=True,
     max_retries=0,
     acks_late=True,
-    queue="georiva-processing",
+    # A person waits on it: never behind a product's backfill on georiva-processing (ADR 0066 §25).
+    queue="georiva-previews",
     soft_time_limit=RUN_UNIT_SOFT_TIME_LIMIT_SECONDS,
     time_limit=RUN_UNIT_HARD_TIME_LIMIT_SECONDS,
 )

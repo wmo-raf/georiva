@@ -82,6 +82,14 @@ def georiva_version():
 
 
 @register.filter
+def shown_unit(symbol):
+    """A unit as printed beside a value: nothing for a quantity with none (``core.unit_utils.shown_unit``)."""
+    from georiva.core.unit_utils import shown_unit as shown
+
+    return shown(symbol)
+
+
+@register.filter
 def get_item(dictionary, key):
     return dictionary.get(key)
 

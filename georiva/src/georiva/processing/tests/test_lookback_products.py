@@ -336,3 +336,61 @@ class CorrectionTests(LookbackTestCase):
         self.assertEqual(
             {time: item.properties["derivation"]["input_hash"] for time, item in self.totals().items()}, self.before
         )
+
+
+class LookbackPreviewTests(LookbackTestCase):
+    """A preview of a unit is of its own period, as the engine writes it: the earlier periods of its window
+    are what it reads (the SPI preview said "This step still has 3 times; the last is shown")."""
+
+    def test_the_load_step_is_previewed_at_the_units_own_period(self):
+        from georiva.processing import previews
+
+        for n in (1, 2, 3):
+            self.publish(n, announce=False)
+        self.total.arguments = {"lookback": 3}
+        unit = {"product": self.total.pk, "period": DEKADS[2].isoformat()}
+        graph = total_graph()
+        graph["process_graph"]["value"]["arguments"]["units"] = "mm"
+        with mock.patch.object(previews, "_write"):
+            facts = previews.make(
+                organisation=self.organisation,
+                graph={"process_graph": {"value": {**graph["process_graph"]["value"], "result": True}}},
+                parameters=products.unit_parameters(self.total, unit),
+                key="b" * 64,
+                width=64,
+            )
+        self.assertEqual(facts["state"], previews.DONE, facts.get("error"))
+        self.assertNotIn("times", facts)
+        self.assertEqual(facts["max"], 3.0)
+
+
+class OutputCadenceTests(LookbackTestCase):
+    """A product run per arrival makes a period for each of its input's: its output has the input's
+    cadence, and a unit of a product reading it is named as one of the input's ("1984-08-01" was said
+    for an areas product reading an SPI, "Aug 1984" everywhere else)."""
+
+    def test_the_output_collection_has_its_inputs_cadence(self):
+        for n in (1, 2, 3):
+            self.publish(n, announce=False)
+        products.start(self.total)
+        self.total.refresh_from_db()
+        self.assertEqual(self.total.output_collection.time_resolution, Collection.TimeResolution.DEKADAL)
+
+    def test_a_product_reading_an_output_made_without_one_names_its_units_by_the_inputs(self):
+        for n in (1, 2, 3):
+            self.publish(n, announce=False)
+        products.start(self.total)
+        self.total.refresh_from_db()
+        output = self.total.output_collection
+        Collection.objects.filter(pk=output.pk).update(time_resolution="")
+        reader = products.new_product(
+            organisation=self.organisation,
+            name="Reader",
+            slug="reader",
+            graph=total_graph(f"rain/{output.slug}"),
+            arguments={},
+            run_mode=DerivedProduct.RunMode.PER_ARRIVAL,
+            output_variable="precip",
+        )
+        title = products.unit_title(reader, {"product": reader.pk, "period": DEKADS[2].isoformat()})
+        self.assertEqual(title, "2024 dekad 16")

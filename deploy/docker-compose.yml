@@ -282,6 +282,23 @@ services:
       georiva-plugins:
         condition: service_completed_successfully
 
+  # Product previews (ADR 0066 §25): a person waits on each, so none waits behind a product's
+  # backfill on georiva-processing.
+  georiva-celery-previews-worker:
+    image: *georiva-image
+    <<: *backend-volumes
+    restart: unless-stopped
+    command: celery-previews-worker
+    environment:
+      <<: *backend-variables
+      WAIT_HOSTS: georiva-pgbouncer:5432,georiva-redis:6379,georiva:8000
+      GEORIVA_CELERY_WORKER_CONCURRENCY: ${GEORIVA_CELERY_PREVIEWS_WORKER_CONCURRENCY:-1}
+    depends_on:
+      georiva:
+        condition: service_started
+      georiva-plugins:
+        condition: service_completed_successfully
+
   georiva-celery-beat:
     image: *georiva-image
     <<: *backend-volumes

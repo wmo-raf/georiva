@@ -173,6 +173,49 @@ class FitTests(SpiTestCase):
             )
 
 
+class OutputStyleTests(SpiTestCase):
+    """An output Variable starts drawable: no grey 0–1 ramp (ADR 0066 §14)."""
+
+    def test_spi_is_drawn_dry_to_wet_over_plus_and_minus_three(self):
+        products.start(self.fit)
+        spi = self.spi_product()
+        products.start(spi)
+        variable = Variable.objects.get(collection__slug="spi-3", slug="spi")
+        self.assertEqual((variable.value_min, variable.value_max), (-3.0, 3.0))
+        stops = variable.default_style.stops
+        self.assertEqual([s["value"] for s in stops], [-3.0, -2.0, -1.0, 0.0, 1.0, 2.0, 3.0])
+        self.assertEqual(stops[0]["color"], "#7f2704")
+        self.assertEqual(stops[-1]["color"], "#2166ac")
+
+    def test_the_fits_parameters_are_drawn_over_the_values_first_fitted(self):
+        products.start(self.fit)
+        alpha = Variable.objects.get(collection__slug="spi-3-fit", slug="alpha")
+        fitted = np.concatenate([self.fitted(JUNE, "alpha").ravel(), self.fitted(JULY, "alpha").ravel()])
+        self.assertLess(alpha.value_min, alpha.value_max)
+        self.assertLessEqual(alpha.value_max, float(np.nanmax(fitted)) * 1.1)
+        self.assertGreaterEqual(alpha.value_min, float(np.nanmin(fitted)) * 0.9)
+        self.assertEqual(len(alpha.default_style.stops), 5)
+        share = Variable.objects.get(collection__slug="spi-3-fit", slug="prob_zero")
+        self.assertEqual((share.value_min, share.value_max), (0.0, 1.0))
+
+    def test_a_templates_styles_come_before_the_process(self):
+        from georiva.processing.products import display
+
+        product = self.spi_product()
+        self.assertEqual(display.hint(product)["stops"][0], [-3.0, "#7f2704"])
+        styles = {"styles": {"": {"stops": [[-2, "#000000"], [2, "#ffffff"]]}}}
+        template = mock.Mock(display=styles)
+        product.template = "test:styled"
+        with mock.patch("georiva.processing.workflows.templates.template_catalogue.get", return_value=template):
+            self.assertEqual(display.hint(product), {"stops": [[-2, "#000000"], [2, "#ffffff"]]})
+
+    def test_a_field_with_no_hint_takes_its_range_from_the_first_written(self):
+        from georiva.processing.products import display
+
+        self.assertEqual(display.first_range(np.array([[np.nan, 0.0], [5.0, 10.0]])), (0.2, 9.8))
+        self.assertIsNone(display.first_range(np.array([np.nan])))
+
+
 class LookbackTests(SpiTestCase):
     def test_the_index_totals_over_the_window_its_fit_was_fitted_to(self):
         spi = self.spi_product()

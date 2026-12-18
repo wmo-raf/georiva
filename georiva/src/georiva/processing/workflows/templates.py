@@ -30,6 +30,7 @@ import importlib
 import json
 import logging
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -163,12 +164,18 @@ class ProductTemplate:
     #: ``{name: (cells, power)}`` — ``cells`` cells of the first input's grid, in km (power 1) or km²
     #: (power 2). Left as ``arguments`` says where the grid cannot be told.
     per_cell: dict = field(default_factory=dict)
+    #: Arguments decided by what the first input's Variable is, filled over ``arguments`` (and under what
+    #: the person gives) when a product is made from it: ``(variable) -> {name: value}`` — a day's total of
+    #: an amount, the highest of a temperature.
+    from_input: Callable | None = field(default=None, repr=False)
     #: Which list-valued arguments are variants, and what each becomes (``DerivedProduct.variants``):
     #: the template decides, not the user (ADR 0066 §10).
     variants: dict = field(default_factory=dict)
     #: How the output is shown: ``output_variable`` (its slug; the first input's when absent),
     #: ``slug`` (the address name the wizard suggests; from the product's name when absent),
-    #: and later its name, unit and styling (ADR 0066 §14).
+    #: and ``styles``: how each output Variable is drawn when first made, by band (``""`` for one field) —
+    #: ``{"stops": [[value, colour], …]}`` or ``{"colours": […]}`` over the first field — over what the
+    #: result's process says (ADR 0066 §14; ``products.display``).
     display: dict = field(default_factory=dict)
 
     def graph(self) -> dict:

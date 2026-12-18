@@ -159,6 +159,10 @@ class ProcessEntry:
     bands: dict = field(default_factory=dict, compare=False)
     #: A choice's values in words, by parameter name then value: ``{"method": {"ML": "Maximum likelihood"}}``.
     choices: dict = field(default_factory=dict, compare=False)
+    #: How its result is drawn by default, by band (``""`` for a result of one field): ``{"stops": [[value,
+    #: colour], …]}`` fixed, or ``{"colours": […]}`` laid over the first field written. A product's output
+    #: Variable starts with it (``products.display``); a template's ``display["styles"]`` comes first.
+    display: dict = field(default_factory=dict, compare=False)
 
     def band_label(self, band: str) -> str:
         """One field of a result of several, in words: as its ``labels`` say, else its name."""
@@ -341,6 +345,7 @@ def process(
     effects: Iterable[str] = (),
     bands: dict | None = None,
     choices: dict | None = None,
+    display: dict | None = None,
 ):
     """Mark ``func`` as a process. It is registered where it is discovered, not here.
 
@@ -351,7 +356,8 @@ def process(
     ``effects`` is anything the process would do besides compute — and declaring one
     refuses it (ADR 0066 §3). ``bands`` names the fields of a result of several, along
     its ``bands`` dimension, each with its unit rule. ``choices`` says a choice's values in
-    words, by parameter name then value.
+    words, by parameter name then value. ``display`` says how its result is drawn by default,
+    by band (``""`` for one field).
     """
 
     def mark(function):
@@ -393,6 +399,7 @@ def process(
             labels=dict(labels or {}),
             bands=band_rules,
             choices={str(name): dict(words) for name, words in (choices or {}).items()},
+            display={str(band): dict(hint) for band, hint in (display or {}).items()},
         )
         return function
 

@@ -1386,3 +1386,12 @@ class TheFilesTimeStatisticTests(TestCase):
         self.client.post(PROVISION_URL)
 
         self.assertEqual(Variable.objects.get().standard_name, "air_temperature")
+
+    def test_a_field_declaring_none_gets_the_one_its_name_says(self):
+        """A model's output, as KMD's WRF files: ``T2`` and ``tp`` declare no standard name."""
+        session = _full_session()
+        session["variables"] = [{"name": "T2", "long_name": "2 m air temperature", "units": "K"}]
+        _seed_session(self.client, session)
+        self.client.post(PROVISION_URL)
+
+        self.assertEqual(Variable.objects.get().standard_name, "air_temperature")

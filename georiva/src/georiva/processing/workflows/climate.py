@@ -151,6 +151,30 @@ SPI_PARAMETER_LABELS = {
 #: How far a standardized index goes: a probability of 0 or 1 is this far from the mean, not infinitely.
 SPI_LIMIT = 8.21
 
+#: How SPI is drawn by default: dry in browns and reds, wet in greens and blues, ±3 the ends of the scale.
+SPI_STOPS = [
+    [-3.0, "#7f2704"],
+    [-2.0, "#d7301f"],
+    [-1.0, "#fdae61"],
+    [0.0, "#f7f7f7"],
+    [1.0, "#a6d96a"],
+    [2.0, "#1a9850"],
+    [3.0, "#2166ac"],
+]
+#: A sequential palette for a fit's parameters, laid over the values first fitted.
+SEQUENTIAL = ["#fff7ec", "#fdd49e", "#fc8d59", "#d7301f", "#7f0000"]
+
+#: The fewest totals above nothing a place's distribution is fitted to, by default: a gamma fitted to a
+#: handful of wet years is no reference to measure a new total against.
+MIN_WET = 10
+
+#: The largest shape a fitted distribution may have. A shape is about the square of the totals' mean over
+#: their spread: 100 is totals differing by a tenth of themselves from year to year, less than any rainfall
+#: record does. CHIRPS holds such places — a dry season's trickle of a few hundredths of a millimetre to a
+#: millimetre, nearly the same every year — and a distribution that narrow puts any total off by a hair
+#: at the end of the scale, ±8.21.
+MAX_SHAPE = 100.0
+
 
 @process(
     label="Fit a distribution for SPI",
@@ -159,11 +183,21 @@ SPI_LIMIT = 8.21
     units=UnitRule.DIMENSIONLESS,
     bands={"alpha": UnitRule.DIMENSIONLESS, "beta": UnitRule.SAME, "prob_zero": UnitRule.DIMENSIONLESS},
     fields={"slot": Field.SLOT},
-    labels={"slot": "Calendar slot", "method": "How the distribution is fitted", **SPI_PARAMETER_LABELS},
+    labels={
+        "slot": "Calendar slot",
+        "method": "How the distribution is fitted",
+        "min_wet": "Fewest wet totals for a distribution",
+        **SPI_PARAMETER_LABELS,
+    },
     choices={"method": {"ML": "Maximum likelihood", "APP": "Thom's approximation (quicker)"}},
-    version="2",
+    display={
+        "alpha": {"colours": SEQUENTIAL},
+        "beta": {"colours": SEQUENTIAL},
+        "prob_zero": {"stops": [[0.0, SEQUENTIAL[0]], [1.0, SEQUENTIAL[-1]]]},
+    },
+    version="3",
 )
-def spi_fit(data, slot: dict, method: Literal["ML", "APP"] = "ML"):
+def spi_fit(data, slot: dict, method: Literal["ML", "APP"] = "ML", min_wet: int = MIN_WET):
     """The distribution of each place's totals in one calendar slot, over a calibration period: what SPI
     compares each new total with.
 
@@ -173,8 +207,9 @@ def spi_fit(data, slot: dict, method: Literal["ML", "APP"] = "ML"):
     or Thom's approximation (``APP``) — and the share of totals that are nothing is
     kept beside it (McKee et al., 1993). The result is three fields along ``bands``:
     ``alpha`` (the shape, no unit), ``beta`` (the scale, in the data's unit) and
-    ``prob_zero`` (no unit). A place with fewer than two totals above nothing, or whose
-    totals above nothing are all alike, has no distribution; one never observed has nothing.
+    ``prob_zero`` (no unit). A place with fewer than ``min_wet`` totals above nothing
+    (ten by default), or whose totals barely change from year to year (a shape beyond
+    ``MAX_SHAPE``), has no distribution, and no SPI; one never observed has nothing.
     """
     import xarray as xr
 
@@ -188,7 +223,7 @@ def spi_fit(data, slot: dict, method: Literal["ML", "APP"] = "ML"):
     gamma = xr.apply_ufunc(
         _gamma_fit,
         totals,
-        kwargs={"method": method},
+        kwargs={"method": method, "min_wet": int(min_wet)},
         input_core_dims=[["t"]],
         output_core_dims=[["dparams"]],
         vectorize=True,
@@ -224,20 +259,21 @@ def spi_fit(data, slot: dict, method: Literal["ML", "APP"] = "ML"):
 SPREAD_FLOOR = 1e-6
 
 
-def _gamma_fit(totals, method="ML"):
+def _gamma_fit(totals, method="ML", min_wet=MIN_WET):
     """``(shape, scale)`` of a gamma distribution fitted to one place's totals above nothing, NaN for a
     place without one.
 
     Computed in float64 whatever the data's type: in float32, ``log(mean) - mean(log)`` of totals a hair
     apart comes out nothing or below it, and the fit's starting shape with it is endless or negative. The
     start is Thom's approximation (1958), which ``APP`` keeps; ``ML`` refines it by maximum likelihood,
-    and keeps Thom's where that finds none. No place stops the fit of the others.
+    and keeps Thom's where that finds none. No place stops the fit of the others. Fewer than ``min_wet``
+    totals above nothing, or a shape beyond ``MAX_SHAPE``, is no distribution.
     """
     from scipy import stats
 
     values = np.asarray(totals, dtype="float64")
     wet = values[np.isfinite(values) & (values > 0)]
-    if len(wet) < 2:
+    if len(wet) < max(int(min_wet), 2):
         return np.array([np.nan, np.nan])
     mean = wet.mean()
     spread = np.log(mean) - np.log(wet).mean()
@@ -253,7 +289,7 @@ def _gamma_fit(totals, method="ML"):
             fitted = fitted_scale = np.nan
         if np.isfinite(fitted) and np.isfinite(fitted_scale) and fitted > 0 and fitted_scale > 0:
             shape, scale = fitted, fitted_scale
-    if not (np.isfinite(shape) and np.isfinite(scale) and shape > 0 and scale > 0):
+    if not (np.isfinite(shape) and np.isfinite(scale) and 0 < shape <= MAX_SHAPE and scale > 0):
         return np.array([np.nan, np.nan])
     return np.array([shape, scale])
 
@@ -265,6 +301,7 @@ def _gamma_fit(totals, method="ML"):
     units=UnitRule.DIMENSIONLESS,
     fields={"alpha": Field.STEP, "beta": Field.STEP, "prob_zero": Field.STEP},
     labels={"alpha": "Shape of the fit", "beta": "Scale of the fit", "prob_zero": "Share of dry totals"},
+    display={"": {"stops": SPI_STOPS}},
     version="1",
 )
 def spi(data, alpha, beta, prob_zero):

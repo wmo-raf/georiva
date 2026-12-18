@@ -43,6 +43,7 @@ from django.utils.translation import gettext as _
 from django.utils.translation import gettext_lazy
 
 from georiva.core.models import Catalog
+from georiva.core.views.variable_settings import variable_settings
 from georiva.organisations.access import require_active_org
 from georiva.organisations.ownership import scope_rows
 from georiva.processing import products
@@ -226,11 +227,14 @@ def _chosen(organisation, state) -> dict:
 
 
 def _read_inputs(graph, template, organisation, variables, made) -> dict:
-    """``graph`` with each chosen dataset read where it is asked: a Variable, or what a product makes."""
-    for node, variable in template.filled(variables).items():
+    """``graph`` with each chosen dataset read where it is asked: a Variable, or what a product makes. A
+    Variable that is a running total since the run's start is read undone (ADR 0066 §24)."""
+    read = template.filled(variables)
+    for node, variable in read.items():
         graph = products.read_variable(graph, node, organisation, variable)
     for node, product in template.filled(made).items():
         graph = products.read_product(graph, node, organisation, product)
+    graph, _arguments = products.undo_running_totals(graph, read)
     return graph
 
 
@@ -300,6 +304,7 @@ def _editing(request, template, organisation, state) -> builder.Editing:
         page_url=_step_url(STEPS),
         add_url=reverse("products_wizard_steps_add"),
         may_view_json=may(request.user, "view_json"),
+        may_change_variables=variable_settings.may_change(request.user),
         matches={i.node: i.match for i in template.inputs},
     )
 
@@ -415,10 +420,11 @@ def step(request, step):
                 "inputs": {node: v.pk for node, v in form.variables().items()},
                 "products": {node: p.pk for node, p in form.products().items()},
             }
-            if template.per_cell and template.inputs:
-                # Sized by the grid of the data chosen (ADR 0066 §22): its defaults, still changed on Steps.
+            if template.inputs:
+                # Sized by the grid of the data chosen, and what its kind of data asks (ADR 0066 §22): its
+                # defaults, still changed on Steps.
                 first = form.variables().get(template.inputs[0].node)
-                changes["sized"] = products.cell_arguments(template, first) if first is not None else {}
+                changes["sized"] = products.input_arguments(template, first)
             if "graph" in state:
                 changes["graph"] = _read_inputs(
                     copy.deepcopy(state["graph"]), template, organisation, form.variables(), form.products()
