@@ -145,23 +145,31 @@ def sweep_derivations():
       3. ``resurrect_not_ready_units`` — re-dispatches parked NOT_READY units
          whose required inputs now resolve (ADR-0020), which passes 1–2 never
          inspect either.
+
+    Before them, every live product calling a process whose version changed since it
+    was published, and nothing else, is rebuilt (``follow_every_process_version``).
     """
     from georiva.processing.invocation import (
         reclaim_stale_running,
         resurrect_not_ready_units,
         sweep_stale_units,
     )
+    from georiva.processing.products import follow_every_process_version
 
+    # First, so a product calling a changed process is rebuilt rather than found changed (ADR 0066 §11).
+    rebuilt = follow_every_process_version()
     input_stale = sweep_stale_units(sweep="derivations")
     reclaimed = reclaim_stale_running(sweep="derivations")
     revived = resurrect_not_ready_units(sweep="derivations")
     logger.info(
-        "sweep_derivations: %d input-stale re-dispatched, %d stale-RUNNING reclaimed, %d not-ready revived",
+        "sweep_derivations: %d products rebuilt for a changed process, %d input-stale re-dispatched, "
+        "%d stale-RUNNING reclaimed, %d not-ready revived",
+        rebuilt,
         input_stale,
         reclaimed,
         revived,
     )
-    return {"input_stale": input_stale, "reclaimed": reclaimed, "revived": revived}
+    return {"rebuilt": rebuilt, "input_stale": input_stale, "reclaimed": reclaimed, "revived": revived}
 
 
 @app.task(

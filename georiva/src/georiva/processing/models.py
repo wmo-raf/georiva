@@ -470,6 +470,14 @@ class DerivedProduct(TimeStampedModel):
     state = models.CharField(max_length=10, choices=State.choices, default=State.DRAFT, db_index=True)
     published_digest = models.CharField(max_length=VERSION_LENGTH, blank=True, default="")
     published_at = models.DateTimeField(null=True, blank=True)
+    published_versions = models.JSONField(
+        default=dict,
+        blank=True,
+        help_text=_(
+            "The version of each process its graph called when it was published: a later one changes its "
+            "digest, and it rebuilds by itself (ADR 0066 §11)."
+        ),
+    )
     draft = models.JSONField(
         null=True,
         blank=True,
@@ -529,15 +537,16 @@ class DerivedProduct(TimeStampedModel):
             return None
         return cls.objects.filter(pk=int(pk)).first()
 
-    def digest(self) -> str:
-        """The digest of the product as it stands (ADR 0066 §11).
+    def digest(self, versions: dict | None = None) -> str:
+        """The digest of the product as it stands (ADR 0066 §11), with the processes it calls at
+        ``versions`` (their registered versions by default).
 
         A variant's values are not in it: changing them adds and retracts units, and
         rebuilds no other (§12). Which arguments are variants is.
         """
         from georiva.processing.workflows.run import digest
 
-        return digest(self.graph, self.fixed_arguments(), variants=self.variants)
+        return digest(self.graph, self.fixed_arguments(), variants=self.variants, versions=versions)
 
     def fixed_arguments(self) -> dict:
         """Its arguments but its variants' values, which each unit has one of."""

@@ -144,22 +144,35 @@ def canonical(value) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
 
 
-def digest(
-    graph: dict, arguments: dict | None = None, *, variants: dict | None = None, registry=process_registry
-) -> str:
-    """What a product's output depends on besides its inputs (ADR 0066 §11).
-
-    The canonical graph, its fixed arguments, the id and ``version`` of every
-    process it calls, and which arguments are variants, when any is. Package
-    versions are not in it: a process's ``version`` is bumped when what it computes
-    changes.
-    """
+def process_versions(graph: dict, registry=process_registry) -> dict[str, str]:
+    """``{process id: version}`` of every process ``graph`` calls, as registered now."""
     versions = {}
     for process_id in sorted(process_ids(graph)):
         entry = registry.get(process_id)
         if entry is None:
             raise UnknownProcess(f"The graph calls {process_id!r}, which no registered process is")
         versions[process_id] = entry.version
+    return versions
+
+
+def digest(
+    graph: dict,
+    arguments: dict | None = None,
+    *,
+    variants: dict | None = None,
+    versions: dict | None = None,
+    registry=process_registry,
+) -> str:
+    """What a product's output depends on besides its inputs (ADR 0066 §11).
+
+    The canonical graph, its fixed arguments, the id and ``version`` of every
+    process it calls, and which arguments are variants, when any is. Package
+    versions are not in it: a process's ``version`` is bumped when what it computes
+    changes. ``versions`` are those versions as they were (``process_versions``),
+    for the digest a graph had then; the registered ones by default.
+    """
+    if versions is None:
+        versions = process_versions(graph, registry)
     payload = {"graph": {"process_graph": nodes(graph)}, "arguments": arguments or {}, "processes": versions}
     if variants:
         payload["variants"] = variants

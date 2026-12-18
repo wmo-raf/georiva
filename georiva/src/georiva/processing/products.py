@@ -689,6 +689,7 @@ def publish(product) -> PublishPlan:
     with transaction.atomic():
         product.graph, product.arguments, product.draft = target.graph, target.arguments, None
         product.published_digest = planned.digest
+        product.published_versions = workflow.process_versions(product.graph)
         product.published_at = timezone.now()
         product.state = DerivedProduct.State.LIVE
         product.save()
@@ -803,15 +804,75 @@ def _retract_units(product, gone: list) -> None:
 
 
 def changed_since_published(product) -> bool:
-    """Whether publishing ``product`` again changes it: it has a draft, or a process it calls changed."""
+    """Whether publishing ``product`` again changes it: it has a draft, or its live version changed
+    otherwise than by a later version of a process it calls — which it follows by itself
+    (:func:`follow_process_versions`)."""
     if not product.published_digest:
         return False
     if has_draft(product):
         return True
     try:
-        return product.digest() != product.published_digest
+        return product.digest() != product.published_digest and not _only_versions_changed(product)
     except workflow.UnknownProcess:
         return True
+
+
+def _only_versions_changed(product) -> bool:
+    """Whether ``product``'s digest differs from its published one only because a process it calls has a
+    later version: its graph, arguments and variants are as published."""
+    if not product.published_digest or not product.published_versions:
+        return False
+    try:
+        current = product.digest()
+    except workflow.UnknownProcess:
+        return False
+    return current != product.published_digest and (
+        product.digest(versions=product.published_versions) == product.published_digest
+    )
+
+
+def adopt_process_versions(product) -> bool:
+    """Bring a live ``product`` whose only change is a later version of a process it calls to that
+    version: published at its new digest, every output stale, so its next run makes each again
+    (ADR 0066 §11). Whether it did."""
+    from .models import DerivedProduct
+
+    if product.state != DerivedProduct.State.LIVE or not _only_versions_changed(product):
+        return False
+    with transaction.atomic():
+        product.published_digest = product.digest()
+        product.published_versions = workflow.process_versions(product.graph)
+        product.save(update_fields=["published_digest", "published_versions", "modified"])
+        mark_outputs_stale(product)
+    logger.info("%s calls a later version of a process: every output is made again", product)
+    return True
+
+
+def follow_process_versions(product, *, dispatch=True) -> bool:
+    """Rebuild ``product`` if a process it calls changed and nothing else did: every unit with an output
+    run again, whatever its run mode. Whether it did."""
+    from .models import DerivationRun
+
+    if not adopt_process_versions(product):
+        return False
+    made = _made_units(product)
+    if made:
+        with ensure_product_context(product):
+            run(product, only=made, dispatch=dispatch, reason=DerivationRun.RetryReason.INPUT_STALE)
+    return True
+
+
+def follow_every_process_version(*, dispatch=True) -> int:
+    """:func:`follow_process_versions` for every live product: the number rebuilt."""
+    from .models import DerivedProduct
+
+    rebuilt = 0
+    for product in DerivedProduct.objects.filter(state=DerivedProduct.State.LIVE).select_related("organisation"):
+        try:
+            rebuilt += follow_process_versions(product, dispatch=dispatch)
+        except Exception:  # one product that cannot run costs only itself
+            logger.exception("Product %s could not follow its processes' versions", product.pk)
+    return rebuilt
 
 
 def delete(product, *, keep_outputs: bool) -> None:
@@ -1162,6 +1223,8 @@ def run(product, *, unit_labels=None, only=None, rebuild=False, dispatch=True, r
         raise ValueError(f"{product.name} is a draft; publish it first")
     if product.state == DerivedProduct.State.PAUSED:
         raise ValueError(f"{product.name} is paused")
+    # A later version of a process it calls is followed: its outputs are stale, and made again.
+    adopt_process_versions(product)
     if product.digest() != product.published_digest:
         raise ValueError(f"{product.name} has changed since it was published; publish it first")
     chosen = list(only) if only is not None else units(product)
@@ -1251,6 +1314,8 @@ def _runnable(product) -> bool:
 
     if product.state != DerivedProduct.State.LIVE:
         return False
+    if follow_process_versions(product):
+        return True
     try:
         return product.digest() == product.published_digest
     except workflow.UnknownProcess:
@@ -1360,6 +1425,9 @@ def on_run_closed(sender, run, **kwargs) -> None:
     trigger = {"run_closed": {"collection": run.collection_id, "reference_time": _iso(run.reference_time)}}
     for product in live.select_related("organisation"):
         if run.collection_id not in {c.pk for c in run_collections(product)}:
+            continue
+        if not _runnable(product):
+            logger.warning("%s changed since it was published: its runs wait for it to be published", product)
             continue
         with ensure_context(actor="system:products", organisation_id=product.organisation_id):
             try:

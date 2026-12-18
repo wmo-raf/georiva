@@ -141,6 +141,11 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
 11. **A digest decides what is stale.** It covers the canonical graph, the fixed arguments and the id and `version`
     of every process the graph uses. Package versions are not part of it; a process's `version` is bumped when its
     behaviour changes. The idempotency key of a unit becomes its input checksums, the digest and its variant values.
+    A product records the version of each process it was published with. When its digest differs from the published
+    one only because a process it calls has a later version — its graph, arguments and variants as published — it
+    is not "changed since published": it takes the new versions as published by itself and rebuilds every output it
+    has made, whatever its run mode. The derivations sweep does it for every live product, and an arrival, a run
+    closing or a run by hand does it first for the product it reaches. A draft beside it changes nothing of that.
 
 12. **Draft beside live.** Editing a live product makes a draft; the live version keeps running until the draft is
     published or discarded. Publishing validates the product and shows how many units will run, asking for
