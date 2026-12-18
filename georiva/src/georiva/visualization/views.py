@@ -7,6 +7,7 @@ from georiva.core.machine_plane import titiler_encoded_preview_url
 from georiva.core.machine_plane.render_contract import render_contract
 from georiva.core.models import Item
 from georiva.organisations.access import get_org_object_or_404
+from georiva.processing.lineage import item_lineage
 
 
 def item_preview(request, item_id):
@@ -45,6 +46,8 @@ def item_preview(request, item_id):
         "header_title": f"Item Preview - {item}",
         "item": item,
         "assets": assets,
+        # The product that made it, what it was made from and what was made from it (ADR 0066 §23).
+        "lineage": item_lineage(item),
     }
 
     return render(request, "visualization/item_preview.html", context)

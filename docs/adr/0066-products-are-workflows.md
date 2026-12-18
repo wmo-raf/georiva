@@ -218,6 +218,11 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
     product's Inputs & outputs tab shows the whole chain; an output Item shows the Items it was made from. A product
     whose input is another product's output is an edge of the chain, and a publish that would close a cycle is
     refused.
+    An input is an edge whether the output it names is made yet or not (the product that will make it when it
+    first runs). A product's chain is what it is built on, back to the data, and what is built on it, onwards —
+    not every product sharing its data — drawn as stages from the data to the last product. Edges are between
+    an organisation's own products: another organisation's output is data here, like a feed's. The cycle check
+    is part of validation, so the Publish page says which products the cycle passes (`processing.lineage`).
 
 24. **The workflow is a list of steps.** The graph is shown and edited as a vertical list of step cards; a step that
     combines with a second dataset holds that dataset's steps as a nested lane. There is no free wiring and no canvas.
