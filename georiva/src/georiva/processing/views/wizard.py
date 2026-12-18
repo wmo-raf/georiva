@@ -157,7 +157,7 @@ def _workflow(template, organisation, state) -> tuple[dict, dict, list]:
     the arguments chosen so far."""
     graph = template.graph()
     variables = template.filled(_variables(organisation, state))
-    made = _products(organisation, state)
+    made = template.filled(_products(organisation, state))
     for node, variable in variables.items():
         graph = products.read_variable(graph, node, organisation, variable)
     for node, product in made.items():

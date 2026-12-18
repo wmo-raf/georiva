@@ -119,12 +119,14 @@ PERIOD_INSTANT = timedelta(seconds=1)
 LOOKBACK = "lookback"
 MAX_LOOKBACK = 120
 
-#: The process whose ``slot`` names the calendar slot it reads; its input load is read for that slot only.
-SLOT_PROCESSES = ("slot_normal",)
-#: The processes whose ``normal`` is matched to each period's calendar slot: that input is read for it only.
-SLOT_MATCHING = ("slot_anomaly",)
+#: The processes whose ``slot`` names the calendar slot they read; an input load is read for that slot only.
+SLOT_PROCESSES = ("slot_normal", "spi_fit")
+#: The processes matching each period to its calendar slot in these inputs: each is read for that slot only.
+SLOT_MATCHING = {"slot_anomaly": ("normal",), "spi": ("alpha", "beta", "prob_zero")}
 #: The format of an output of areas.
 GEOJSON = "geojson"
+#: The dimension a result of several fields holds them along (openEO's), each written as a Variable.
+BANDS = "bands"
 
 
 # ---- creating, publishing --------------------------------------------------------
@@ -215,7 +217,10 @@ def read_variable(graph: dict, node_id: str, organisation, variable) -> dict:
 
 def read_product(graph: dict, node_id: str, organisation, product) -> dict:
     """``graph`` with its ``load_collection`` step ``node_id`` reading what ``product`` makes: its output
-    collection and Variable, in the unit its output is in — known before it first runs, from its workflow."""
+    collection and Variable, in the unit its output is in — known before it first runs, from its workflow.
+
+    A product making several fields (``output_bands``) is read one band at a time: the step
+    keeps the band it names, else reads the first."""
     if any(becomes == VARIANT_COLLECTIONS for becomes in (product.variants or {}).values()):
         raise ValueError(f"{product.name} makes several collections: a step reads one")
     catalog = output_catalog(product)
@@ -227,27 +232,50 @@ def read_product(graph: dict, node_id: str, organisation, product) -> dict:
         raise ValueError(f"Step {node_id!r} loads no dataset")
     own = f"{catalog.slug}/{product.slug}"
     wanted = own if product.organisation_id == organisation.pk else f"{product.organisation.slug}/{own}"
-    node.setdefault("arguments", {}).update(
-        {"id": wanted, "bands": [product.output_variable], "units": output_units(product)}
-    )
+    arguments = node.setdefault("arguments", {})
+    bands = output_bands(product)
+    named = list(arguments.get("bands") or [])
+    band = named[0] if len(named) == 1 and named[0] in bands else bands[0]
+    arguments.update({"id": wanted, "bands": [band], "units": output_units(product, band)})
     return graph
 
 
-def output_units(product) -> str:
-    """The unit ``product``'s output is in: its output Variable's, once made; before, what its workflow
-    gives, followed from the unit each load reads in through each step's unit rule."""
+def output_bands(product) -> list[str]:
+    """The Variables ``product`` writes in each output Item: one field's, its ``output_variable``; or each
+    band of a result of several (a fitted distribution's parameters), by the band's name."""
+    entry = _result_process(product.graph)
+    if entry is not None and entry.bands:
+        return list(entry.bands)
+    return [product.output_variable]
+
+
+def _result_process(graph: dict):
+    """The registered process of ``graph``'s result step, or ``None``."""
+    from .workflows.processes import process_registry
+
+    node = workflow.nodes(graph).get(workflow.result_node(graph) or "", {})
+    return process_registry.get(node.get("process_id", ""))
+
+
+def output_units(product, band: str | None = None) -> str:
+    """The unit ``product``'s output — or its ``band``, for one of several — is in: its output Variable's,
+    once made; before, what its workflow gives, followed from the unit each load reads in through each
+    step's unit rule (a band's own, at the result)."""
     from georiva.core.models import Variable
     from georiva.core.unit_utils import difference_unit
 
     from .workflows.processes import UnitRule, process_registry
 
+    slug = band or product.output_variable
     if product.output_collection_id is not None:
-        made = Variable.objects.filter(collection_id=product.output_collection_id, slug=product.output_variable)
+        made = Variable.objects.filter(collection_id=product.output_collection_id, slug=slug)
         made = made.select_related("unit").first()
         if made is not None:
             return made.unit.symbol
     nodes = workflow.nodes(product.graph)
     loads = workflow.load_nodes(product.graph, _parameters_known(product.graph, product.arguments))
+
+    result = workflow.result_node(product.graph) or ""
 
     def units_of(node_id, seen=()):
         if node_id in seen or node_id not in nodes:
@@ -257,6 +285,8 @@ def output_units(product) -> str:
             return loads[node_id].get("units") or ""
         entry = process_registry.get(node.get("process_id", ""))
         rule = entry.units if entry is not None else UnitRule.SAME
+        if node_id == result and band and entry is not None and band in entry.bands:
+            rule = entry.bands[band]
         if rule == UnitRule.DIMENSIONLESS:
             return "dimensionless"
         data = node.get("arguments", {}).get("data")
@@ -265,7 +295,7 @@ def output_units(product) -> str:
         found = units_of(data["from_node"], (*seen, node_id))
         return difference_unit(found) if rule == UnitRule.DIFFERENCE else found
 
-    found = units_of(workflow.result_node(product.graph) or "")
+    found = units_of(result)
     if not found:
         raise ValueError(f"The unit of {product.name}'s output cannot be followed")
     return found
@@ -1464,16 +1494,18 @@ class ProductUnits(BaseRecipe):
                 product.output_collection = collection
         return collection
 
-    def output_variable(self, units: str, unit=None):
-        """The output Variable, created in the result's unit the first time it is written."""
+    def output_variable(self, units: str, unit=None, band: str | None = None):
+        """The output Variable — or that of ``band``, for a result of several fields — created in the
+        result's unit the first time it is written."""
         from georiva.core.models import Unit, Variable
 
         found, _ = Unit.objects.get_or_create(symbol=units, defaults={"name": units})
         collection = self.provision_collection(unit)
+        name = f"{collection.name}: {band}" if band else collection.name
         variable, _ = Variable.objects.get_or_create(
             collection=collection,
-            slug=self.product.output_variable,
-            defaults={"name": collection.name, "source_unit": found, "unit": found},
+            slug=band or self.product.output_variable,
+            defaults={"name": name, "source_unit": found, "unit": found},
         )
         if variable.source_unit_id != found.pk:
             raise ValueError(
@@ -1500,23 +1532,31 @@ class ProductUnits(BaseRecipe):
             result = _at(result, unit[PERIOD])
         elif "t" in result.dims and result.sizes["t"] == 1:
             result = result.isel(t=0, drop=True)
+        if BANDS in result.dims:
+            # Several fields (a fitted distribution's parameters): a Variable each, in its own unit.
+            band_units = result.attrs.get("band_units") or {}
+            return [
+                self._field_asset(result.sel({BANDS: band}, drop=True), band_units.get(str(band)), unit, str(band))
+                for band in result[BANDS].values
+            ]
+        return [self._field_asset(result, result.attrs.get("units"), unit)]
+
+    def _field_asset(self, result, units, unit=None, band=None) -> OutputAsset:
         if set(result.dims) != {"y", "x"}:
-            raise ValueError(f"A product's result is one field (y, x), not {tuple(result.dims)}")
-        units = result.attrs.get("units")
+            dims = tuple(result.dims)
+            raise ValueError(f"A product's result is one field (y, x), or several along bands, not {dims}")
         if not units:
-            raise ValueError("The workflow's result says no unit")
+            raise ValueError(f"The workflow's result says no unit{f' for {band}' if band else ''}")
         result = result.transpose("y", "x")
         array = np.asarray(result.values, dtype="float32")
-        return [
-            OutputAsset(
-                variable=self.output_variable(units, unit),
-                array=array,
-                bounds=_bounds(result),
-                crs=result.attrs.get("crs", "EPSG:4326"),
-                width=array.shape[1],
-                height=array.shape[0],
-            )
-        ]
+        return OutputAsset(
+            variable=self.output_variable(units, unit, band),
+            array=array,
+            bounds=_bounds(result),
+            crs=result.attrs.get("crs", "EPSG:4326"),
+            width=array.shape[1],
+            height=array.shape[0],
+        )
 
     def _areas_asset(self, result, unit=None) -> OutputAsset:
         """Areas as one GeoJSON asset, clipped as vectors as the catalog clips its rasters (ADR 0066 §18)."""
@@ -1587,16 +1627,15 @@ def _slot_loads(graph: dict) -> dict[str, str]:
 
 
 def _slot_matched_loads(graph: dict) -> set[str]:
-    """The loads a slot-matching process reads directly as its ``normal``."""
+    """The loads a slot-matching process reads directly as an input it matches by slot (a ``normal``)."""
     nodes = workflow.nodes(graph)
     found = set()
     for node in nodes.values():
-        if node.get("process_id") not in SLOT_MATCHING:
-            continue
-        normal = node.get("arguments", {}).get("normal")
-        source = nodes.get(normal.get("from_node", ""), {}) if isinstance(normal, dict) else {}
-        if source.get("process_id") == "load_collection":
-            found.add(normal["from_node"])
+        for name in SLOT_MATCHING.get(node.get("process_id"), ()):
+            read = node.get("arguments", {}).get(name)
+            source = nodes.get(read.get("from_node", ""), {}) if isinstance(read, dict) else {}
+            if source.get("process_id") == "load_collection":
+                found.add(read["from_node"])
     return found
 
 

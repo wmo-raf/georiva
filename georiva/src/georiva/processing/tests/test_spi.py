@@ -1,0 +1,171 @@
+"""``spi_fit`` and ``spi``: a drought index from distribution parameters fitted once (ADR 0066 §17, §24; #1028).
+
+The parity reference is xclim computed directly on the same monthly rainfall: its
+standardized index with the parameters fitted over the same calibration years, a
+gamma distribution with zeros apart (McKee et al., 1993).
+"""
+
+import warnings
+
+import numpy as np
+import pandas as pd
+import xarray as xr
+from django.test import SimpleTestCase
+
+from georiva.geoprocessing import slots
+from georiva.processing.workflows.climate import BANDS, SPI_PARAMETERS, spi, spi_fit
+from georiva.processing.workflows.time import rolling_sum
+
+#: 1991–2021 monthly: thirty calibration years, and one after them.
+TIMES = pd.date_range("1991-01-01", "2021-12-01", freq="MS")
+CALIBRATION = TIMES < "2021-01-01"
+#: Each month of a season to compute SPI-3 for.
+SCALE = 3
+
+
+def rainfall(seed=7):
+    """Monthly rain, mm, 3 x 4: gamma-like everywhere but for a place always dry, one dry about one month
+    in three, one never observed, and one missing a month now and then."""
+    rng = np.random.default_rng(seed)
+    data = rng.gamma(2.0, 40.0, size=(len(TIMES), 3, 4)).astype("float32")
+    data[:, 0, 0] = 0.0
+    data[rng.random(len(TIMES)) < 0.35, 0, 1] = 0.0
+    data[:, 1, 1] = np.nan
+    data[::17, 2, 3] = np.nan
+    return data
+
+
+def cube(data, times=TIMES, units="mm"):
+    return xr.DataArray(
+        data,
+        dims=("t", "y", "x"),
+        coords={"t": pd.DatetimeIndex(times), "y": np.arange(data.shape[1]), "x": np.arange(data.shape[2])},
+        attrs={"units": units},
+    )
+
+
+def month(index):
+    return {"resolution": "month", "index": index}
+
+
+MONTHS = tuple(range(1, 13))
+
+
+def fitted(totals, months=MONTHS, method="ML"):
+    """The fit of each month, as ``load_collection`` gives a fit product's band back: one step per slot."""
+    fits = [spi_fit(totals, month(m), method=method) for m in months]
+    times = [slots.start(month(m), 1991).replace(tzinfo=None) for m in months]
+
+    def band(name):
+        steps = np.stack([np.asarray(f.sel({BANDS: name}).values) for f in fits])
+        units = fits[0].attrs["band_units"][name]
+        return cube(steps, times, units).assign_coords(slot=("t", list(months))).assign_attrs(slot_resolution="month")
+
+    return {name: band(name) for name in SPI_PARAMETERS}
+
+
+def xclim_spi(data, method="ML"):
+    """SPI-3 by xclim, its parameters fitted over the calibration years: the independent reference."""
+    from xclim.compute.stats import standardized_index
+
+    pr = xr.DataArray(data.astype("float64"), dims=("time", "y", "x"), coords={"time": TIMES}, attrs={"units": "mm"})
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return standardized_index(
+            pr,
+            freq=None,
+            window=SCALE,
+            dist="gamma",
+            method=method,
+            zero_inflated=True,
+            fitkwargs={"floc": 0},
+            cal_start="1991-01-01",
+            cal_end="2020-12-31",
+        ).values
+
+
+class SpiFitTests(SimpleTestCase):
+    def setUp(self):
+        self.data = rainfall()
+        self.totals = rolling_sum(cube(self.data[CALIBRATION], TIMES[CALIBRATION]), SCALE)
+
+    def test_it_fits_a_gamma_distribution_and_the_share_of_dry_periods_per_place(self):
+        fit = spi_fit(self.totals, month(7))
+        self.assertEqual(list(fit[BANDS].values), ["alpha", "beta", "prob_zero"])
+        self.assertEqual(fit.dims, (BANDS, "y", "x"))
+        july = self.totals.isel(t=np.flatnonzero(self.totals.indexes["t"].month == 7)).values
+        # The place dry throughout: every period dry, nothing to fit.
+        self.assertEqual(float(fit.sel({BANDS: "prob_zero"})[0, 0]), 1.0)
+        self.assertTrue(np.isnan(fit.sel({BANDS: "alpha"})[0, 0]))
+        # The place never observed has nothing at all.
+        self.assertTrue(np.isnan(fit.sel({BANDS: "prob_zero"})[1, 1]))
+        # Gamma's mean is alpha x beta: the fit holds about the mean of the wet totals.
+        wet = july[:, 2, 2]
+        fit_mean = float(fit.sel({BANDS: "alpha"})[2, 2] * fit.sel({BANDS: "beta"})[2, 2])
+        self.assertAlmostEqual(fit_mean / float(np.mean(wet)), 1.0, places=2)
+
+    def test_its_scale_is_in_the_datas_unit_and_its_shape_and_share_have_none(self):
+        fit = spi_fit(self.totals, month(7))
+        self.assertEqual(
+            fit.attrs["band_units"], {"alpha": "dimensionless", "beta": "mm", "prob_zero": "dimensionless"}
+        )
+
+    def test_a_preview_shows_the_first_parameter_and_says_there_are_three(self):
+        from georiva.processing.previews import draw
+
+        facts, picture = draw(spi_fit(self.totals, month(7)))
+        self.assertEqual((facts["bands"], facts["unit"]), (["alpha", "beta", "prob_zero"], "dimensionless"))
+        self.assertTrue(picture.startswith(b"\x89PNG"))
+
+    def test_a_slot_the_data_does_not_hold_is_refused(self):
+        with self.assertRaisesMessage(ValueError, "no time step in"):
+            spi_fit(cube(self.data[:6], TIMES[:6]), month(7))
+
+
+class SpiTests(SimpleTestCase):
+    def setUp(self):
+        self.data = rainfall()
+        self.parameters = fitted(rolling_sum(cube(self.data[CALIBRATION], TIMES[CALIBRATION]), SCALE))
+
+    def test_it_matches_xclim_computed_directly(self):
+        totals = rolling_sum(cube(self.data), SCALE)
+        index = spi(totals, **self.parameters)
+        expected = xclim_spi(self.data)
+        # Where it never rains, xclim gives every period the top of the scale; GeoRiva gives no index.
+        expected[:, 0, 0] = np.nan
+        np.testing.assert_allclose(index.values, expected, rtol=1e-4, atol=1e-4, equal_nan=True)
+        # Something was computed: wet places, a dry period of the sometimes-dry place.
+        self.assertGreater(int(np.isfinite(index.values).sum()), 300)
+
+    def test_it_matches_xclim_with_the_approximate_fit_too(self):
+        parameters = fitted(rolling_sum(cube(self.data[CALIBRATION], TIMES[CALIBRATION]), SCALE), method="APP")
+        index = spi(rolling_sum(cube(self.data), SCALE), **parameters)
+        expected = xclim_spi(self.data, "APP")
+        expected[:, 0, 0] = np.nan
+        np.testing.assert_allclose(index.values, expected, rtol=1e-4, atol=1e-4, equal_nan=True)
+
+    def test_a_place_where_it_never_rains_has_no_index(self):
+        index = spi(rolling_sum(cube(self.data), SCALE), **self.parameters)
+        self.assertTrue(np.isnan(index.values[:, 0, 0]).all())
+
+    def test_it_has_no_unit(self):
+        index = spi(rolling_sum(cube(self.data), SCALE), **self.parameters)
+        self.assertEqual(index.attrs["units"], "dimensionless")
+
+    def test_a_period_whose_slot_has_no_parameters_has_no_index(self):
+        """A unit reads its own slot's parameters only: the window's earlier periods have none."""
+        july = {name: band.isel(t=[6]) for name, band in self.parameters.items()}
+        window = rolling_sum(cube(self.data[-8:-5], TIMES[-8:-5]), SCALE)
+        index = spi(window, **july)
+        self.assertTrue(np.isnan(index.values[:2]).all())
+        self.assertEqual(int(np.isfinite(index.values[2]).sum()), 10)
+
+    def test_data_in_another_unit_than_the_fit_is_refused(self):
+        totals = rolling_sum(cube(self.data / 1000, units="m"), SCALE)
+        with self.assertRaisesMessage(ValueError, "one unit"):
+            spi(totals, **self.parameters)
+
+    def test_parameters_of_no_calendar_slot_are_refused(self):
+        plain = {name: band.drop_vars("slot") for name, band in self.parameters.items()}
+        with self.assertRaisesMessage(ValueError, "calendar slot"):
+            spi(rolling_sum(cube(self.data), SCALE), **plain)

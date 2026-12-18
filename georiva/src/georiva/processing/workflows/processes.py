@@ -119,6 +119,9 @@ class ProcessEntry:
     reducer: bool = False
     #: Its implementation takes the run (organisation, reading session) as its first argument.
     takes_run: bool = False
+    #: A result of several fields along ``bands`` (a fitted distribution's parameters): each band's name
+    #: and how its unit follows the input's. Each is written as a Variable of its own; empty for one field.
+    bands: dict = field(default_factory=dict, compare=False)
 
     @property
     def summary(self) -> str:
@@ -221,13 +224,15 @@ def process(
     reducer: bool = False,
     takes_run: bool = False,
     effects: Iterable[str] = (),
+    bands: dict | None = None,
 ):
     """Mark ``func`` as a process. It is registered where it is discovered, not here.
 
     ``standard`` takes the description from openEO's specs, for one of openEO's own
     processes; ``extra_parameters`` adds to it what GeoRiva's version takes beside.
     ``effects`` is anything the process would do besides compute — and declaring one
-    refuses it (ADR 0066 §3).
+    refuses it (ADR 0066 §3). ``bands`` names the fields of a result of several, along
+    its ``bands`` dimension, each with its unit rule.
     """
 
     def mark(function):
@@ -243,6 +248,7 @@ def process(
             kinds = Kind(accepts), Kind(produces)
             rule = UnitRule(units)
             in_group = Group(group)
+            band_rules = {str(name): UnitRule(r) for name, r in (bands or {}).items()}
         except ValueError as e:
             raise ProcessRefused(f"Process {process_id}: {e}") from e
         if standard:
@@ -263,6 +269,7 @@ def process(
             version=str(version),
             reducer=reducer,
             takes_run=takes_run,
+            bands=band_rules,
         )
         return function
 

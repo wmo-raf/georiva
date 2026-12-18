@@ -246,6 +246,10 @@ def _read_width(organisation, graph: dict, parameters: dict, width: int) -> dict
     return {"full_width": widest, "max_width": width, "reduced": widest > width}
 
 
+#: The dimension a result of several fields holds them along.
+BANDS = "bands"
+
+
 def draw(result) -> tuple[dict, bytes]:
     """``result`` as a picture over Web Mercator, and what to say beside it. Areas are shown
     by the field they were drawn on, with what they hold per level."""
@@ -260,6 +264,12 @@ def draw(result) -> tuple[dict, bytes]:
         # A step before the time is reduced: the last of its times is shown.
         times = int(result.sizes["t"])
         result = result.isel(t=-1)
+    bands = None
+    if BANDS in result.dims:
+        # Several fields (a fitted distribution's parameters): the first is shown, in its own unit.
+        bands = [str(band) for band in result[BANDS].values]
+        units = (result.attrs.get("band_units") or {}).get(bands[0], "")
+        result = result.isel({BANDS: 0}, drop=True).assign_attrs(units=units)
     if set(result.dims) != {"y", "x"}:
         raise ValueError(f"A preview draws one field (y, x), not {tuple(result.dims)}")
     result = result.transpose("y", "x")
@@ -288,6 +298,8 @@ def draw(result) -> tuple[dict, bytes]:
     }
     if times is not None:
         facts["times"] = times
+    if bands is not None:
+        facts["bands"] = bands
     return facts, picture
 
 
