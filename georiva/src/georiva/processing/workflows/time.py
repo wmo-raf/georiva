@@ -20,6 +20,7 @@ from georiva.geoprocessing import slots
 from georiva.geoprocessing.temporal import SEASONS
 
 from .processes import Field, Group, UnitRule, process
+from .refs import bounded_int
 
 #: What ``filter_season`` keeps everything for.
 ANNUAL = "annual"
@@ -39,7 +40,7 @@ def season_months(season) -> tuple[int, ...] | None:
         return SEASONS[season]
     if not isinstance(season, list | tuple) or not season:
         raise ValueError(f"A season is a name or a list of months 1–12, not {season!r}")
-    if not all(isinstance(m, int) and not isinstance(m, bool) and 1 <= m <= 12 for m in season):
+    if not all(bounded_int(m, 1, 12) for m in season):
         raise ValueError(f"Months are numbered 1 to 12, not {list(season)!r}")
     return tuple(season)
 
@@ -137,7 +138,7 @@ def rolling_sum(data, size: int):
     any step of the window. A product run for each arriving period reads the steps it
     totals as its lookback window.
     """
-    if not isinstance(size, int) or isinstance(size, bool) or size < 1:
+    if not bounded_int(size, 1):
         raise ValueError(f"A total is over one time step or more, not {size!r}")
     if "t" not in data.dims:
         raise ValueError("Totals over a window take data over time (t)")

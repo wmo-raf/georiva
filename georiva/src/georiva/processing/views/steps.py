@@ -20,8 +20,8 @@ from django.utils.translation import gettext as _
 
 from georiva.geoprocessing import slots
 from georiva.processing.products import PERIOD
+from georiva.processing.workflows import refs, step_list
 from georiva.processing.workflows import run as workflow
-from georiva.processing.workflows import step_list
 from georiva.processing.workflows.processes import process_registry
 
 
@@ -62,21 +62,10 @@ def _order(nodes: dict) -> list[str]:
     """The nodes in the order they run: each after the steps it reads."""
     done, ordered = set(), []
 
-    def needs(value):
-        if isinstance(value, dict):
-            if "from_node" in value and len(value) == 1:
-                yield value["from_node"]
-            elif "process_graph" not in value:
-                for inner in value.values():
-                    yield from needs(inner)
-        elif isinstance(value, list):
-            for inner in value:
-                yield from needs(inner)
-
     def visit(node_id, seen=()):
         if node_id in done or node_id in seen or node_id not in nodes:
             return
-        for needed in needs(nodes[node_id].get("arguments", {})):
+        for needed in refs.nodes_read(nodes[node_id].get("arguments", {})):
             visit(needed, (*seen, node_id))
         done.add(node_id)
         ordered.append(node_id)
@@ -119,7 +108,7 @@ def text(value, numbers: dict) -> str:
             return _("each %(slot)s of the year, %(count)s Items") % {"slot": resolution, "count": len(value)}
         return "; ".join(slots.label(v) for v in value)
     if isinstance(value, dict):
-        if set(value) == {"from_node"}:
+        if refs.is_node_ref(value):
             return _("the result of step %(n)s") % {"n": numbers.get(value["from_node"], value["from_node"])}
         if "process_graph" in value:
             labels = [_label(node.get("process_id", "")) for node in value["process_graph"].values()]
@@ -136,20 +125,7 @@ def text(value, numbers: dict) -> str:
 
 def _reads(node: dict) -> list[str]:
     """The steps ``node`` reads, in the order of its arguments (its data first, as openEO writes it)."""
-    found = []
-
-    def walk(value):
-        if isinstance(value, dict):
-            if set(value) == {"from_node"}:
-                found.append(value["from_node"])
-            elif "process_graph" not in value:
-                for inner in value.values():
-                    walk(inner)
-        elif isinstance(value, list):
-            for inner in value:
-                walk(inner)
-
-    walk(node.get("arguments", {}))
+    found = list(refs.nodes_read(node.get("arguments", {})))
     return found
 
 
@@ -223,10 +199,10 @@ def _shown(node: dict, arguments: dict, numbers: dict, found=None, *, leave_out=
         if name in leave_out:
             continue
         note = ""
-        if value == {"from_parameter": PERIOD} and PERIOD not in arguments:
+        if refs.is_parameter_ref(value, PERIOD) and PERIOD not in arguments:
             shown.append(StepArgument(name, _("each period, as it arrives")))
             continue
-        if isinstance(value, dict) and set(value) == {"from_parameter"}:
+        if refs.is_parameter_ref(value):
             note = _("the product's %(name)s") % {"name": value["from_parameter"]}
             value = arguments.get(value["from_parameter"])
         argument = StepArgument(name, text(value, numbers), note=note)

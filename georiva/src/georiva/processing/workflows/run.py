@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .processes import process_registry
+from .refs import is_parameter_ref, nodes_read, parameter_of
 
 
 class UnknownProcess(LookupError):
@@ -68,8 +69,8 @@ def process_ids(graph: dict) -> set[str]:
 
 
 def _bound(value, parameters: dict):
-    if isinstance(value, dict) and set(value) == {"from_parameter"}:
-        name = value["from_parameter"]
+    name = parameter_of(value)
+    if name is not None:
         if name not in parameters:
             raise ValueError(f"The graph names parameter {name!r}, which has no value")
         return parameters[name]
@@ -97,7 +98,7 @@ def upto(graph: dict, node_id: str) -> dict:
         if current in kept:
             continue
         kept.add(current)
-        waiting.extend(_reads(found[current].get("arguments", {})))
+        waiting.extend(nodes_read(found[current].get("arguments", {})))
     cut = {}
     for kept_id in kept:
         node = {name: value for name, value in found[kept_id].items() if name != "result"}
@@ -107,19 +108,6 @@ def upto(graph: dict, node_id: str) -> dict:
     return {"process_graph": cut}
 
 
-def _reads(value):
-    """The top-level steps an argument's value reads (``from_node``); a callback's are its own."""
-    if isinstance(value, dict):
-        if set(value) == {"from_node"}:
-            yield value["from_node"]
-        elif "process_graph" not in value:
-            for inner in value.values():
-                yield from _reads(inner)
-    elif isinstance(value, list):
-        for inner in value:
-            yield from _reads(inner)
-
-
 def parameters_named(value) -> set[str]:
     """Every parameter ``value`` — a graph, a step or an argument — names, its callbacks' included.
 
@@ -127,7 +115,7 @@ def parameters_named(value) -> set[str]:
     graph's parameters are is for the caller to say.
     """
     if isinstance(value, dict):
-        if set(value) == {"from_parameter"}:
+        if is_parameter_ref(value):
             return {value["from_parameter"]}
         return set().union(*(parameters_named(inner) for inner in value.values()))
     if isinstance(value, list):

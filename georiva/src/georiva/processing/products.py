@@ -89,7 +89,7 @@ from georiva.geoprocessing import slots
 
 from . import lineage
 from .units import OutputAsset, OutputItem, ResolvedInput, unit_hash
-from .workflows import load
+from .workflows import load, refs
 from .workflows import run as workflow
 
 logger = logging.getLogger(__name__)
@@ -156,7 +156,7 @@ def _parameters_known(graph: dict, arguments: dict | None) -> dict:
     known = dict(arguments or {})
     for node in workflow.nodes(graph).values():
         for value in node.get("arguments", {}).values():
-            if isinstance(value, dict) and set(value) == {"from_parameter"}:
+            if refs.is_parameter_ref(value):
                 known.setdefault(value["from_parameter"], None)
     return known
 
@@ -301,7 +301,7 @@ def output_units(product, band: str | None = None) -> str:
         if rule == UnitRule.DIMENSIONLESS:
             return "dimensionless"
         data = node.get("arguments", {}).get("data")
-        if not (isinstance(data, dict) and "from_node" in data):
+        if not refs.is_node_ref(data):
             raise ValueError(f"The unit of {product.name}'s output cannot be followed")
         found = units_of(data["from_node"], (*seen, node_id))
         return difference_unit(found) if rule == UnitRule.DIFFERENCE else found
@@ -344,12 +344,12 @@ def undo_running_total(graph: dict, arguments: dict, node_id: str) -> tuple[dict
         new_id += "_"
     for node in graph_nodes.values():
         node_arguments = node.get("arguments", {})
-        if node_arguments.get("data") != {"from_node": node_id}:
+        if not refs.is_node_ref(node_arguments.get("data"), node_id):
             continue
         node_arguments["data"] = {"from_node": new_id}
         if node.get("process_id") == WINDOW_STATISTIC:
             statistic = node_arguments.get("statistic")
-            if isinstance(statistic, dict) and set(statistic) == {"from_parameter"}:
+            if refs.is_parameter_ref(statistic):
                 arguments[statistic["from_parameter"]] = "sum"
             else:
                 node_arguments["statistic"] = "sum"
@@ -527,7 +527,7 @@ def _matched_lookback_problems(product) -> list[str]:
     for node in workflow.nodes(product.graph).values():
         for name in SLOT_MATCHING.get(node.get("process_id"), ()):
             read = node.get("arguments", {}).get(name)
-            if isinstance(read, dict) and "from_node" in read:
+            if refs.is_node_ref(read):
                 matched.add(read["from_node"])
     if not matched:
         return []
@@ -585,7 +585,7 @@ def lookback(product) -> int:
 
 def _lookback_problems(product) -> list[str]:
     count = lookback(product)
-    if not isinstance(count, int) or isinstance(count, bool) or not 1 <= count <= MAX_LOOKBACK:
+    if not refs.bounded_int(count, 1, MAX_LOOKBACK):
         return [f"A product reads its arriving dataset over 1 to {MAX_LOOKBACK} periods, not {count!r}"]
     collection, _ = arrival_collection(product)
     if count > 1 and collection is not None and not calendar_periods.steppable(collection.time_resolution):
@@ -612,7 +612,7 @@ def _period_loads(graph: dict) -> list[str]:
         node_id
         for node_id, node in workflow.nodes(graph).items()
         if node.get("process_id") == "load_collection"
-        and node.get("arguments", {}).get("temporal_extent") == {"from_parameter": PERIOD}
+        and refs.is_parameter_ref(node.get("arguments", {}).get("temporal_extent"), PERIOD)
     )
 
 
@@ -654,7 +654,7 @@ def _days(product) -> int:
 def _per_run_problems(product) -> list[str]:
     problems = []
     days = (product.arguments or {}).get(DAYS, DEFAULT_DAYS)
-    if not isinstance(days, int) or isinstance(days, bool) or not 1 <= days <= 30:
+    if not refs.bounded_int(days, 1, 30):
         problems.append(f"A product run per forecast run makes 1 to 30 days of windows, not {days!r}")
     if not _run_loads(product.graph):
         problems.append("A product run per forecast run loads a forecast one run at a time: no step reads the run")
@@ -678,7 +678,7 @@ def _run_loads(graph: dict) -> list[str]:
         node_id
         for node_id, node in workflow.nodes(graph).items()
         if node.get("process_id") == "load_collection"
-        and node.get("arguments", {}).get("reference_time") == {"from_parameter": RUN}
+        and refs.is_parameter_ref(node.get("arguments", {}).get("reference_time"), RUN)
     )
 
 
@@ -1773,9 +1773,9 @@ def _slot_loads(graph: dict) -> dict[str, str]:
             continue
         arguments = node.get("arguments", {})
         data, slot = arguments.get("data"), arguments.get("slot")
-        if not (isinstance(data, dict) and isinstance(slot, dict) and set(slot) == {"from_parameter"}):
+        if not (refs.is_node_ref(data) and refs.is_parameter_ref(slot)):
             continue
-        source = nodes.get(data.get("from_node", ""), {})
+        source = nodes.get(data["from_node"], {})
         if source.get("process_id") == "load_collection":
             found[data["from_node"]] = slot["from_parameter"]
     return found
@@ -1788,7 +1788,7 @@ def _slot_matched_loads(graph: dict) -> set[str]:
     for node in nodes.values():
         for name in SLOT_MATCHING.get(node.get("process_id"), ()):
             read = node.get("arguments", {}).get(name)
-            source = nodes.get(read.get("from_node", ""), {}) if isinstance(read, dict) else {}
+            source = nodes.get(read["from_node"], {}) if refs.is_node_ref(read) else {}
             if source.get("process_id") == "load_collection":
                 found.add(read["from_node"])
     return found

@@ -36,7 +36,7 @@ from django.utils.translation import gettext_lazy
 
 from georiva.geoprocessing import slots
 from georiva.geoprocessing.temporal import SEASONS
-from georiva.processing.workflows import load, step_list
+from georiva.processing.workflows import load, refs, step_list
 from georiva.processing.workflows import run as workflow
 from georiva.processing.workflows.processes import Field, process_registry
 
@@ -44,12 +44,6 @@ from georiva.processing.workflows.processes import Field, process_registry
 ANSWERED = "steps_form"
 
 _MISSING = object()
-
-
-def _parameter(value) -> str | None:
-    if isinstance(value, dict) and set(value) == {"from_parameter"}:
-        return value["from_parameter"]
-    return None
 
 
 def _numbers(text: str) -> list:
@@ -223,7 +217,7 @@ class YearsAsker(Asker):
                 start = end = None
             if start is not None:
                 first, last = start.year, (end.year - 1 if (end.month, end.day) == (1, 1) else end.year)
-        if _parameter(current) == given and given:
+        if refs.parameter_of(current) == given and given:
             chosen = GIVEN
         elif first is not None:
             chosen = YEARS
@@ -481,7 +475,7 @@ class StepsForm(forms.Form):
                 if kind in (Field.STEP, Field.HIDDEN, Field.GIVEN, Field.LOOKBACK) or kind not in ASKERS:
                     continue
                 value = node.get("arguments", {}).get(name, _MISSING)
-                bound = _parameter(value)
+                bound = refs.parameter_of(value)
                 optional = bool(parameter.get("optional"))
                 default = parameter.get("default")
                 context = {"organisation": organisation}

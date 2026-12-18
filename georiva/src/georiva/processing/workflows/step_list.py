@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 
 from django.utils.translation import gettext as _
 
+from . import refs
 from . import run as workflow
 from .processes import Field, Group, Kind, ProcessEntry, process_registry
 
@@ -114,28 +115,9 @@ def _reducer_of(node: dict) -> str | None:
         return None
     only = next(iter(inner.values()))
     entry = process_registry.get(only.get("process_id", ""))
-    if entry is None or not entry.reducer or only.get("arguments", {}).get("data") != {"from_parameter": "data"}:
+    if entry is None or not entry.reducer or not refs.is_parameter_ref(only.get("arguments", {}).get("data"), "data"):
         return None
     return entry.id
-
-
-def _from_node(value) -> str | None:
-    if isinstance(value, dict) and set(value) == {"from_node"}:
-        return value["from_node"]
-    return None
-
-
-def _references(value):
-    """Every step an argument's value reads, at any depth but inside a callback."""
-    if isinstance(value, dict):
-        if set(value) == {"from_node"}:
-            yield value["from_node"]
-        elif "process_graph" not in value:
-            for inner in value.values():
-                yield from _references(inner)
-    elif isinstance(value, list):
-        for inner in value:
-            yield from _references(inner)
 
 
 def _has_callback(value) -> bool:
@@ -165,11 +147,11 @@ def _checked(node_id: str, node: dict) -> ProcessEntry:
         if _has_callback(value) and not (process_id == REDUCE and name == "reducer" and _reducer_of(node)):
             raise NotAList(_("%(label)s computes with a formula of its own.") % {"label": step_label(node)})
         if name in inputs:
-            if not _from_node(value) and list(_references(value)):
+            if not refs.node_of(value) and list(refs.nodes_read(value)):
                 raise NotAList(
                     _("%(label)s reads other steps in a way a list cannot show.") % {"label": step_label(node)}
                 )
-        elif list(_references(value)):
+        elif list(refs.nodes_read(value)):
             raise NotAList(
                 _("%(label)s reads another step through its %(name)s.")
                 % {
@@ -201,12 +183,12 @@ def parse(graph: dict) -> list[Step]:
             placed.add(current)
             chain.append(current)
             inputs = entries[current].step_inputs
-            current = _from_node(nodes[current].get("arguments", {}).get(inputs[0])) if inputs else None
+            current = refs.node_of(nodes[current].get("arguments", {}).get(inputs[0])) if inputs else None
         steps = []
         for node_id in reversed(chain):
             step = Step(node_id, copy.deepcopy(nodes[node_id]), entries[node_id])
             if step.lane_input is not None:
-                second = _from_node(step.arguments.get(step.lane_input))
+                second = refs.node_of(step.arguments.get(step.lane_input))
                 step.lane = lane_ending(second) if second is not None else []
             steps.append(step)
         return steps
@@ -245,7 +227,7 @@ def build(steps: list[Step], graph: dict | None = None) -> dict:
                     continue
                 if source is not None:
                     arguments[name] = {"from_node": source}
-                elif _from_node(arguments.get(name)) is not None:
+                elif refs.node_of(arguments.get(name)) is not None:
                     del arguments[name]
             out[step.node_id] = node
             previous = step.node_id
@@ -407,7 +389,7 @@ def add(graph: dict, key: str, *, lane_key: str = "", at: int | None = None, run
     arriving = not lane_key and not any(
         s.node_id
         for s in every_step(steps)
-        if s.process_id == LOAD and s.arguments.get("temporal_extent") == {"from_parameter": "period"}
+        if s.process_id == LOAD and refs.is_parameter_ref(s.arguments.get("temporal_extent"), "period")
     )
     node = _new_node(offered, run_mode, arriving=arriving)
     node_id = _new_id(steps, graph, offered.reducer or offered.entry.id.removesuffix("_collection"))
@@ -591,7 +573,7 @@ def _lookback_mismatch(step: Step, arguments: dict, run_mode) -> list[Problem]:
         if step.entry.field(name) != Field.LOOKBACK:
             continue
         value = step.arguments.get(name)
-        if isinstance(value, dict) and set(value) == {"from_parameter"}:
+        if refs.is_parameter_ref(value):
             value = arguments.get(value["from_parameter"]) if value["from_parameter"] != LOOKBACK else lookback
         if value is None or value == lookback:
             continue
@@ -611,8 +593,8 @@ def _values_missing(step: Step, arguments: dict, variants: dict) -> list[Problem
         if kind in (Field.STEP, Field.HIDDEN, Field.GIVEN, Field.LOOKBACK):
             continue
         value = step.arguments.get(name)
-        if isinstance(value, dict) and set(value) == {"from_parameter"}:
-            bound = value["from_parameter"]
+        bound = refs.parameter_of(value)
+        if bound is not None:
             if bound in GIVEN_PARAMETERS or bound in variants:
                 continue
             if bound not in arguments:
