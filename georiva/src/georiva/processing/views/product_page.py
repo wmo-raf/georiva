@@ -121,9 +121,15 @@ def run_mode_text(product) -> str:
 
     if product.run_mode == DerivedProduct.RunMode.PER_ARRIVAL:
         arriving = products.arrival_collection(product)[0]
-        if arriving is not None:
+        count = products.lookback(product)
+        if arriving is None:
+            return str(product.get_run_mode_display())
+        if count == 1:
             return _("For each period of %(name)s, as it arrives") % {"name": arriving.name}
-        return str(product.get_run_mode_display())
+        return _("For each period of %(name)s, as it arrives, over %(count)s periods up to it") % {
+            "name": arriving.name,
+            "count": count,
+        }
     if product.run_mode == product.RunMode.PER_RUN:
         days = (product.arguments or {}).get(products.DAYS) or products.DEFAULT_DAYS
         return _("As each forecast run closes, for %(days)s days of it") % {"days": days}

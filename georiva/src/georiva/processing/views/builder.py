@@ -85,7 +85,11 @@ def problems(editing: Editing, graph=None, arguments=None) -> list:
     if steps is None:
         return []
     found = step_list.problems(
-        steps, arguments=arguments, variants=editing.variants, inputs=editing.inputs_of(graph, arguments)
+        steps,
+        arguments=arguments,
+        variants=editing.variants,
+        inputs=editing.inputs_of(graph, arguments),
+        run_mode=editing.run_mode,
     )
     return found
 
@@ -110,7 +114,9 @@ def page_context(editing: Editing, form: StepsForm | None = None) -> dict:
     if steps is None:
         context["steps"] = step_cards(editing.graph, editing.arguments, inputs)
         return context
-    found = step_list.problems(steps, arguments=editing.arguments, variants=editing.variants, inputs=inputs)
+    found = step_list.problems(
+        steps, arguments=editing.arguments, variants=editing.variants, inputs=inputs, run_mode=editing.run_mode
+    )
     context.update(
         {
             "steps": list_cards(steps, editing.arguments, inputs, form=form, problems=found),

@@ -121,7 +121,14 @@ def aggregate_period(
     return result
 
 
-@process(label="Totals over a window", group=Group.TIME, palette=True, units=UnitRule.SAME, version="1")
+@process(
+    label="Totals over a window",
+    group=Group.TIME,
+    palette=True,
+    units=UnitRule.SAME,
+    version="1",
+    fields={"size": Field.LOOKBACK},
+)
 def rolling_sum(data, size: int):
     """Each time step's total with the steps before it: ``size`` consecutive steps in all.
 

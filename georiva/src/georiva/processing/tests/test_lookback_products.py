@@ -245,6 +245,11 @@ class LookbackValidationTests(LookbackTestCase):
         with self.assertRaisesMessage(ValidationError, "time resolution"):
             products.validate(self.total)
 
+    def test_a_total_over_another_window_than_its_lookback_is_refused(self):
+        self.total.graph["process_graph"]["total"]["arguments"]["size"] = 2
+        with self.assertRaisesMessage(ValidationError, "adds up 2 periods, but each output reads 3 periods"):
+            products.validate(self.total)
+
     def test_a_lookback_of_one_needs_no_time_resolution(self):
         self.dekadal.time_resolution = ""
         self.dekadal.save()

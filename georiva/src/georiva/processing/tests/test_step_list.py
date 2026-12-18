@@ -109,6 +109,29 @@ class ChangingTests(SimpleTestCase):
         graph, window = step_list.add(graph, "window_statistic", run_mode="per_run")
         self.assertEqual(graph["process_graph"][window]["arguments"]["window"], {"from_parameter": "window"})
 
+    def test_a_total_over_a_window_follows_the_products_lookback(self):
+        graph, _load_id = step_list.add({"process_graph": {}}, "load_collection", run_mode="per_arrival")
+        graph, total = step_list.add(graph, "rolling_sum", run_mode="per_arrival")
+        self.assertEqual(graph["process_graph"][total]["arguments"]["size"], {"from_parameter": "lookback"})
+        found = step_list.problems(step_list.parse(graph), arguments={"lookback": 3})
+        self.assertEqual([p for p in found if p.node_id == total], [])
+
+    def test_a_total_over_another_window_than_the_lookback_does_not_fit(self):
+        graph, _load_id = step_list.add({"process_graph": {}}, "load_collection", run_mode="per_arrival")
+        graph, total = step_list.add(graph, "rolling_sum", run_mode="per_arrival")
+        graph["process_graph"][total]["arguments"]["size"] = 3
+        found = step_list.problems(step_list.parse(graph), arguments={}, run_mode="per_arrival")
+        self.assertIn(
+            step_list.Problem(
+                "Totals over a window adds up 3 periods, but each output reads 1 period of its data: "
+                "make them one lookback, on When it runs.",
+                total,
+            ),
+            found,
+        )
+        found = step_list.problems(step_list.parse(graph), arguments={"lookback": 3})
+        self.assertEqual([p for p in found if p.node_id == total], [])
+
     def test_a_step_is_inserted_after_another_and_the_list_rewired(self):
         graph = reduce_over_t()
         graph, season = step_list.add(graph, "filter_season", at=1)

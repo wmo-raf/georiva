@@ -358,7 +358,7 @@ class StepsForm(forms.Form):
             for parameter in entry.parameters:
                 name = parameter["name"]
                 kind = entry.field(name)
-                if kind in (Field.STEP, Field.HIDDEN, Field.GIVEN) or kind not in ASKERS:
+                if kind in (Field.STEP, Field.HIDDEN, Field.GIVEN, Field.LOOKBACK) or kind not in ASKERS:
                     continue
                 value = node.get("arguments", {}).get(name, _MISSING)
                 bound = _parameter(value)

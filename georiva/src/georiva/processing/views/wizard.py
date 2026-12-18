@@ -44,7 +44,7 @@ from georiva.processing.workflows import run as workflow
 from georiva.processing.workflows.templates import ProductTemplate, template_catalogue
 
 from . import builder
-from .forms import InputsForm, OutputsForm, RangeForm, readable_variables, schedule_form
+from .forms import InputsForm, OutputsForm, RangeForm, asks_lookback, readable_variables, schedule_form
 from .forms import variable_label as _variable_label
 from .product_page import ICON, may, require
 
@@ -368,16 +368,12 @@ def step(request, step):
                 return answer
             form = answer
         context.update(builder.page_context(editing, form))
-    elif step == SCHEDULE and _per_arrival(template):
-        # Nothing to ask: it runs for each period of its arriving input, as it arrives.
-        if data is not None:
-            _save_state(request, arguments={})
-            return redirect(next_url)
-        context["arriving"] = _arriving(template, organisation, state)
     elif step == SCHEDULE:
-        arguments = {**template.arguments, **(state.get("arguments") or {})}
-        schedule = schedule_form(template.run_mode)
+        graph, arguments, _inputs = _workflow(template, organisation, state)
+        schedule = schedule_form(template.run_mode, graph)
         form = schedule(data, initial=schedule.initial_from(arguments))
+        if _per_arrival(template):
+            context["arriving"] = _arriving(template, organisation, state)
         if data is not None and form.is_valid():
             _save_state(request, arguments=form.arguments())
             return redirect(next_url)
@@ -515,6 +511,7 @@ def _publish(request, organisation, template, state, context):
             "range": RangeForm.initial_from(state.get("arguments") or {}),
             "per_run": template.run_mode == "per_run",
             "days": (state.get("arguments") or {}).get("days"),
+            "lookback": _arguments.get(products.LOOKBACK) if asks_lookback(template.run_mode, graph) else None,
         }
     )
     return render(request, "georivaprocessing/products/wizard/publish.html", context)

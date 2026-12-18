@@ -34,6 +34,9 @@ REDUCE = "reduce_dimension"
 TIME = "t"
 #: The key of a palette entry reducing over time by a reducer: ``reduce:mean``.
 REDUCE_PREFIX = "reduce:"
+#: The product's argument saying how many periods each output reads (ADR 0066 §9); a step whose window is
+#: that many periods (``Field.LOOKBACK``) is bound to it.
+LOOKBACK = "lookback"
 
 #: What each run mode gives the graph as it runs, and a load step made in it is bound to.
 #: ``(the parameter its time span is read by, the parameter its forecast run is read by)``.
@@ -362,8 +365,11 @@ def _new_node(offered: PaletteEntry, run_mode: str, *, arriving: bool) -> dict:
             arguments["reference_time"] = {"from_parameter": forecast_run}
     else:
         for parameter in offered.entry.parameters:
-            if offered.entry.field(parameter["name"]) == Field.GIVEN:
+            kind = offered.entry.field(parameter["name"])
+            if kind == Field.GIVEN:
                 arguments[parameter["name"]] = {"from_parameter": parameter["name"]}
+            elif kind == Field.LOOKBACK:
+                arguments[parameter["name"]] = {"from_parameter": LOOKBACK}
     return {"process_id": offered.entry.id, "arguments": arguments}
 
 
@@ -458,7 +464,7 @@ def numbers(steps: list[Step], prefix: str = "") -> dict[str, str]:
 
 
 #: Parameters a run mode or a variant gives the graph as it runs: never asked, never missing.
-GIVEN_PARAMETERS = frozenset({"range", "run", "window", "days", "period"})
+GIVEN_PARAMETERS = frozenset({"range", "run", "window", "days", "period", LOOKBACK})
 
 
 def _missing(value) -> bool:
@@ -477,10 +483,10 @@ def _grid(collection):
     return width, height, tuple(round(float(b), 6) for b in bounds or ())
 
 
-def problems(steps: list[Step], *, arguments=None, variants=None, inputs=()) -> list[Problem]:
+def problems(steps: list[Step], *, arguments=None, variants=None, inputs=(), run_mode=None) -> list[Problem]:
     """What in ``steps`` will not run, each in words: a step without data, areas where a field is taken,
-    a value not chosen, a running total undone that is none, two fields on different grids. ``inputs``
-    are the product's ``ProductInput``, saying what each load reads."""
+    a value not chosen, a window other than the lookback, a running total undone that is none, two fields
+    on different grids. ``inputs`` are the product's ``ProductInput``, saying what each load reads."""
     arguments, variants = arguments or {}, variants or {}
     by_node = {entry.node_id: entry for entry in inputs}
     numbered = numbers(steps)
@@ -523,6 +529,7 @@ def problems(steps: list[Step], *, arguments=None, variants=None, inputs=()) -> 
                         )
                     )
             found.extend(_values_missing(step, arguments, variants))
+            found.extend(_lookback_mismatch(step, arguments, run_mode))
             if previous is not None and previous.loads and step.process_id == "deaccumulate":
                 read = by_node.get(previous.node_id)
                 variable = getattr(read, "variable", None)
@@ -552,13 +559,47 @@ def problems(steps: list[Step], *, arguments=None, variants=None, inputs=()) -> 
     return found
 
 
-def values_missing(graph: dict, arguments=None, variants=None) -> list[Problem]:
-    """Each value a step of ``graph`` — a list or not — needs and is not given, in words."""
+def values_missing(graph: dict, arguments=None, variants=None, run_mode=None) -> list[Problem]:
+    """Each value a step of ``graph`` — a list or not — needs and is not given, or a window other than the
+    product's lookback, in words."""
     found = []
     for node_id, node in workflow.nodes(graph).items():
         entry = process_registry.get(node.get("process_id", ""))
         if entry is not None and entry.id != LOAD:
-            found.extend(_values_missing(Step(node_id, node, entry), arguments or {}, variants or {}))
+            step = Step(node_id, node, entry)
+            found.extend(_values_missing(step, arguments or {}, variants or {}))
+            found.extend(_lookback_mismatch(step, arguments or {}, run_mode))
+    return found
+
+
+def _periods(count) -> str:
+    return _("%(n)s period") % {"n": count} if count == 1 else _("%(n)s periods") % {"n": count}
+
+
+def _lookback_mismatch(step: Step, arguments: dict, run_mode) -> list[Problem]:
+    """A window of ``step`` (``Field.LOOKBACK``) other than the product's lookback: its output would read
+    one count of periods and total, say, another. A product run per arrival reads 1 when it names none;
+    another names none and has nothing to match."""
+    lookback = arguments.get(LOOKBACK)
+    if lookback is None and run_mode == "per_arrival":
+        lookback = 1
+    if lookback is None:
+        return []
+    found = []
+    for parameter in step.entry.parameters:
+        name = parameter["name"]
+        if step.entry.field(name) != Field.LOOKBACK:
+            continue
+        value = step.arguments.get(name)
+        if isinstance(value, dict) and set(value) == {"from_parameter"}:
+            value = arguments.get(value["from_parameter"]) if value["from_parameter"] != LOOKBACK else lookback
+        if value is None or value == lookback:
+            continue
+        message = _(
+            "%(label)s adds up %(size)s, but each output reads %(lookback)s of its data: "
+            "make them one lookback, on When it runs."
+        ) % {"label": step.label, "size": _periods(value), "lookback": _periods(lookback)}
+        found.append(Problem(message, step.node_id))
     return found
 
 
@@ -567,7 +608,7 @@ def _values_missing(step: Step, arguments: dict, variants: dict) -> list[Problem
     for parameter in step.entry.parameters:
         name = parameter["name"]
         kind = step.entry.field(name)
-        if kind in (Field.STEP, Field.HIDDEN, Field.GIVEN):
+        if kind in (Field.STEP, Field.HIDDEN, Field.GIVEN, Field.LOOKBACK):
             continue
         value = step.arguments.get(name)
         if isinstance(value, dict) and set(value) == {"from_parameter"}:

@@ -469,6 +469,7 @@ def validate(product) -> None:
     errors.extend(_run_mode_problems(product))
     errors.extend(_variant_problems(product))
     errors.extend(message for message in _step_problems(product) if message not in errors)
+    errors.extend(_matched_lookback_problems(product))
     if problem := lineage.cycle_problem(product):
         errors.append(problem)
     if product.output_collection_id is None and not errors:
@@ -490,12 +491,51 @@ def _step_problems(product) -> list[str]:
         steps = step_list.parse(product.graph)
     except step_list.NotAList:
         # Not a list: each step still takes every value it needs (levels to draw areas at, say).
-        found = step_list.values_missing(product.graph, product.arguments, product.variants)
+        found = step_list.values_missing(product.graph, product.arguments, product.variants, product.run_mode)
     else:
         found = step_list.problems(
-            steps, arguments=product.arguments, variants=product.variants, inputs=inputs(product)
+            steps,
+            arguments=product.arguments,
+            variants=product.variants,
+            inputs=inputs(product),
+            run_mode=product.run_mode,
         )
     return [problem.message for problem in found]
+
+
+def _matched_lookback_problems(product) -> list[str]:
+    """A product matching each period to what another product made for its slot (an index to its fit, an
+    anomaly to its normal) reads that many periods as the other was made from: an SPI-3 reads three months as
+    its fit was fitted to 3-month totals. Checked where the other product names a lookback."""
+    matched = set()
+    for node in workflow.nodes(product.graph).values():
+        for name in SLOT_MATCHING.get(node.get("process_id"), ()):
+            read = node.get("arguments", {}).get(name)
+            if isinstance(read, dict) and "from_node" in read:
+                matched.add(read["from_node"])
+    if not matched:
+        return []
+    problems = []
+    for entry in inputs(product):
+        maker = entry.maker
+        if entry.node_id not in matched or maker is None or maker == product:
+            continue
+        if LOOKBACK not in (maker.arguments or {}) or maker in [m for m, _ in problems]:
+            continue
+        theirs, ours = lookback(maker), lookback(product)
+        if theirs != ours:
+            problems.append(
+                (
+                    maker,
+                    f"{product.name} reads {_periods(ours)} of its data, but {maker.name} is made from totals over "
+                    f"{_periods(theirs)}: give both one lookback",
+                )
+            )
+    return [message for _, message in problems]
+
+
+def _periods(count) -> str:
+    return f"{count} period" if count == 1 else f"{count} periods"
 
 
 def _per_arrival(product) -> bool:

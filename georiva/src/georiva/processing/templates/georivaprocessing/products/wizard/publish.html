@@ -25,6 +25,10 @@
                 {% else %}
                     <dd>{% blocktrans with start=range.start end=range.end %}Once over {{ start }} → {{ end }}{% endblocktrans %}</dd>
                 {% endif %}
+                {% if lookback %}
+                    <dt>{% trans "Periods each output reads" %}</dt>
+                    <dd class="gr-product-lookback">{% blocktrans count count=lookback %}{{ count }} period, its own{% plural %}{{ count }} periods, its own the last{% endblocktrans %}</dd>
+                {% endif %}
                 <dt>{% trans "Output" %}</dt>
                 <dd>{% if catalog %}{{ catalog.name }} › <code>{{ slug }}</code>{% endif %}</dd>
             </dl>

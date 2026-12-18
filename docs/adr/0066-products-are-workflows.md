@@ -124,6 +124,11 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
      days from the period's own time; a resolution with no period of fixed length (seasonal, a climatology) takes no
      window above 1. A step that totals the window (`rolling_sum`) reads its size from `lookback` too. The output is
      the result's step at the unit's period.
+     The lookback is asked, and shown, with when the product runs (the wizard's step and Settings), for a product
+     run per arrival and for any other whose workflow reads it (a fit to 3-month totals). A process parameter
+     declared `Field.LOOKBACK` is bound to it when the step is added; one given another size is refused in words.
+     A product matching each period to what another product made for its slot (an SPI to its fit) reads as many
+     periods as that product was made from, where that product names a lookback.
    - Readiness stays generic: the required inputs are present. Conditions on the data (a minimum count of years)
      belong to the process.
    - A `per_arrival` product's arriving input is the `load_collection` whose temporal extent is the graph parameter

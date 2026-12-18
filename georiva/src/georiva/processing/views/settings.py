@@ -82,11 +82,8 @@ def _form(product, slug, data):
             make_first=False,
             initial=initial,
         )
-    if slug == SCHEDULE and target.run_mode == DerivedProduct.RunMode.PER_ARRIVAL:
-        # Nothing to ask: it runs for each period of its arriving input.
-        return None
     if slug == SCHEDULE:
-        schedule = schedule_form(product.run_mode)
+        schedule = schedule_form(product.run_mode, target.graph)
         return schedule(data, initial=schedule.initial_from(target.arguments))
     if slug == OUTPUTS:
         initial = {"name": product.name, "slug": product.slug, "catalog": products.output_catalog(product)}

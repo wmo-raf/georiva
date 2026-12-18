@@ -81,7 +81,7 @@ class WizardTestCase(DependencyTestCase):
 
     def finish_anomaly(self):
         self.assertRedirects(self.client.post(self.url("steps")), self.url("schedule"))
-        self.assertRedirects(self.client.post(self.url("schedule")), self.url("outputs"))
+        self.assertRedirects(self.client.post(self.url("schedule"), {"lookback": "1"}), self.url("outputs"))
         self.client.post(
             self.url("outputs"), {"name": "Dekadal anomaly", "slug": "dekadal-anomaly", "catalog": self.chirps.pk}
         )
@@ -167,10 +167,15 @@ class AnomalyPageTests(WizardTestCase):
         maker = soup.select_one(f'.gr-product-inputs a[href="{reverse("products_page", args=[self.normal.pk])}"]')
         self.assertIsNotNone(maker)
 
-    def test_when_it_runs_has_nothing_to_ask(self):
-        soup = self.soup(reverse("products_settings_step", args=[self.anomaly.pk, "schedule"]))
+    def test_when_it_runs_asks_how_many_periods_each_output_reads(self):
+        url = reverse("products_settings_step", args=[self.anomaly.pk, "schedule"])
+        soup = self.soup(url)
         self.assertIn("each period of CHIRPS Dekadal", soup.select_one(".gr-settings-tab").text)
-        self.assertIsNone(soup.select_one(".gr-settings-tab form"))
+        self.assertEqual(soup.select_one('.gr-settings-tab input[name="lookback"]')["value"], "1")
+
+        self.client.post(url, {"lookback": "3"})
+        self.anomaly.refresh_from_db()
+        self.assertEqual(products.edited(self.anomaly).arguments["lookback"], 3)
 
     def test_its_normal_is_changed_to_another_normal_not_to_a_dataset(self):
         soup = self.soup(reverse("products_settings_step", args=[self.anomaly.pk, "inputs"]))

@@ -121,6 +121,8 @@ class Field(enum.StrEnum):
     TEXT = "text"
     #: Given by the run mode as the product runs (its range, its run, its window, its period): never asked.
     GIVEN = "given"
+    #: A count of periods that is the product's lookback (``lookback``): bound to it, asked with when it runs.
+    LOOKBACK = "lookback"
     #: Not asked: fixed where the step is made (the dimension a reduction is over), or not used.
     HIDDEN = "hidden"
 
