@@ -24,11 +24,22 @@ with the graph. Publishing and retracting an output are recorded as
 Run modes: ``fixed`` only, so far. A fixed product has one unit, over its
 ``range`` argument (``[start, end)``, ISO 8601), whose Item's time is the range's
 start; the graph reads the range as the parameter ``range``.
+
+**Variants** (ADR 0066 §10) are list-valued arguments that multiply the units: one
+unit per combination of their values, each run with one value of each. A variant is
+recorded in ``DerivedProduct.variants`` as what it becomes. ``items`` in the one
+output collection is for a value that says the output's time — a calendar slot
+(``georiva.geoprocessing.slots``): its Item is timed at the slot's start in the
+baseline's first year, a storage key only, and says its slot and baseline in
+``georiva:slot`` and ``georiva:baseline`` (§17). Separate ``collections`` are not
+run yet. A variant's values are not in the digest: changing them adds the new units
+and retracts the removed, and rebuilds no other.
 """
 
 from __future__ import annotations
 
 import copy
+import itertools
 import logging
 from dataclasses import dataclass
 from datetime import datetime
@@ -38,6 +49,8 @@ from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.utils import timezone
 
+from georiva.geoprocessing import slots
+
 from .recipe import BaseRecipe, OutputAsset, OutputItem, ResolvedInput, unit_hash
 from .workflows import load
 from .workflows import run as workflow
@@ -46,6 +59,12 @@ logger = logging.getLogger(__name__)
 
 #: The argument a fixed product's range is in, and the graph parameter it is read as.
 RANGE = "range"
+
+#: What a variant becomes: Items in the product's one output collection, or a collection each.
+VARIANT_ITEMS = "items"
+VARIANT_COLLECTIONS = "collections"
+#: The process whose ``slot`` names the calendar slot it reads; its input load is read for that slot only.
+SLOT_PROCESSES = ("slot_normal",)
 
 
 # ---- creating, publishing --------------------------------------------------------
@@ -90,6 +109,7 @@ def new_product(
     arguments: dict | None = None,
     output_catalog=None,
     run_mode=None,
+    variants: dict | None = None,
     description: str = "",
 ):
     """A draft product of ``organisation``, each load given the unit it reads in."""
@@ -103,6 +123,7 @@ def new_product(
         graph=fill_load_units(graph, organisation, arguments),
         arguments=dict(arguments or {}),
         run_mode=run_mode or DerivedProduct.RunMode.FIXED,
+        variants=dict(variants or {}),
         output_catalog=output_catalog,
         output_variable=output_variable,
     )
@@ -166,6 +187,7 @@ def from_template(
         arguments={**template.arguments, **(arguments or {})},
         output_catalog=output_catalog,
         run_mode=template.run_mode,
+        variants=template.variants,
         output_variable=template.display.get("output_variable") or (first.slug if first else slug),
     )
     product.template = template.id
@@ -228,6 +250,7 @@ def validate(product) -> None:
         _range(product)
     except ValidationError as e:
         errors.extend(e.messages)
+    errors.extend(_variant_problems(product))
     if product.output_collection_id is None and not errors:
         catalog = output_catalog(product)
         if catalog is None:
@@ -236,6 +259,32 @@ def validate(product) -> None:
             errors.append("The output catalog is another organisation's")
     if errors:
         raise ValidationError(errors)
+
+
+def _variant_problems(product) -> list[str]:
+    arguments = product.arguments or {}
+    problems = []
+    for name, becomes in sorted((product.variants or {}).items()):
+        values = arguments.get(name)
+        if not isinstance(values, list) or not values:
+            problems.append(f"The variant {name!r} names no list of values in the product's arguments")
+            continue
+        if becomes == VARIANT_COLLECTIONS:
+            problems.append(f"The variant {name!r} makes a collection per value, which is not yet run")
+        elif becomes != VARIANT_ITEMS:
+            problems.append(f"The variant {name!r} becomes {becomes!r}: Items or collections")
+        elif not all(slots.is_slot(value) for value in values):
+            problems.append(f"Each value of {name!r} is a calendar slot, to make Items in one collection")
+        elif len({value["resolution"] for value in values}) > 1:
+            problems.append(f"The calendar slots of {name!r} are of one resolution")
+    if len(_slot_variants(product)) > 1:
+        problems.append("One variant says an output's calendar slot, not several")
+    return problems
+
+
+def _slot_variants(product) -> list[str]:
+    """The variants whose values are the calendar slot of the output Item."""
+    return sorted(name for name, becomes in (product.variants or {}).items() if becomes == VARIANT_ITEMS)
 
 
 def publish(product) -> None:
@@ -249,13 +298,16 @@ def publish(product) -> None:
     validate(product)
     digest = product.digest()
     with transaction.atomic():
-        changed = bool(product.published_digest) and product.published_digest != digest
+        published_before = bool(product.published_digest)
+        changed = published_before and product.published_digest != digest
         product.published_digest = digest
         product.published_at = timezone.now()
         product.state = DerivedProduct.State.LIVE
         product.save()
         if changed:
             mark_outputs_stale(product)
+        if published_before:
+            # A range that moved, or a variant's value taken away.
             _retract_unmade(product)
 
 
@@ -384,8 +436,24 @@ def engine_type(product) -> str:
 
 
 def units(product) -> list[dict]:
-    """The product's units, each the identity of one output Item."""
-    return [{"product": product.pk}]
+    """The product's units, each the identity of one output Item: one per combination of its variants' values."""
+    arguments = product.arguments or {}
+    names = sorted(product.variants or {})
+    combinations = itertools.product(*(arguments.get(name) or [] for name in names))
+    return [{"product": product.pk, **dict(zip(names, values, strict=True))} for values in combinations]
+
+
+def unit_slot(product, unit) -> dict | None:
+    """The calendar slot ``unit`` makes an Item of, if a variant says one."""
+    for name in _slot_variants(product):
+        if slots.is_slot(unit.get(name)):
+            return unit[name]
+    return None
+
+
+def baseline(product) -> list[int]:
+    """The years ``[first, last]`` a fixed product's range spans."""
+    return slots.baseline_of(*_range(product))
 
 
 def unit_label(unit: dict) -> str:
@@ -394,7 +462,12 @@ def unit_label(unit: dict) -> str:
 
 
 def _output_time(product, unit) -> datetime:
-    return _range(product)[0]
+    """The range's start; for a calendar slot, the slot's start in the baseline's first year (ADR 0066 §17)."""
+    start = _range(product)[0]
+    slot = unit_slot(product, unit)
+    if slot is not None:
+        return slots.start(slot, start.year)
+    return start
 
 
 def run(product, *, unit_labels=None, rebuild=False, dispatch=True, reason="manual_rerun"):
@@ -458,6 +531,12 @@ class ProductUnits(BaseRecipe):
         self.parameters = dict(product.arguments or {})
         self.loads = workflow.load_nodes(product.graph, self.parameters)
         self.input_units = {node_id: arguments.get("units") for node_id, arguments in self.loads.items()}
+        self.slot_loads = _slot_loads(product.graph)
+
+    def parameters_of(self, unit) -> dict:
+        """The graph's parameters for ``unit``: the fixed arguments, and its one value of each variant."""
+        variants = self.product.variants or {}
+        return {**self.parameters, **{name: unit[name] for name in variants if name in (unit or {})}}
 
     # -- units
 
@@ -482,6 +561,10 @@ class ProductUnits(BaseRecipe):
             except load.CollectionNotFound:
                 # A collection gone, or no longer visible to the organisation: the input is absent.
                 pairs = []
+            slot = self.parameters_of(unit).get(self.slot_loads.get(node_id, ""))
+            if slots.is_slot(slot):
+                # What the slot's process reads of it: lineage and readiness are of the slot's steps only.
+                pairs = [(item, asset) for item, asset in pairs if _in_slot(item.time, slot)]
             resolved[node_id] = ResolvedInput(
                 node_id, required=True, items=[item for item, _ in pairs], assets=[asset for _, asset in pairs]
             )
@@ -491,13 +574,14 @@ class ProductUnits(BaseRecipe):
 
     def outputs(self, unit) -> OutputItem:
         start, end = _range(self.product)
+        properties = {"georiva:product": self.product.slug, "georiva:range": [start.isoformat(), end.isoformat()]}
+        slot = unit_slot(self.product, unit)
+        if slot is not None:
+            properties.update({"georiva:slot": slot, "georiva:baseline": baseline(self.product)})
         return OutputItem(
             collection=self.provision_collection(),
             time=_output_time(self.product, unit),
-            properties={
-                "georiva:product": self.product.slug,
-                "georiva:range": [start.isoformat(), end.isoformat()],
-            },
+            properties=properties,
         )
 
     def provision_collection(self):
@@ -546,7 +630,10 @@ class ProductUnits(BaseRecipe):
     def transform(self, unit, resolved) -> list[OutputAsset]:
         session = next(iter(resolved.values())).session
         result = workflow.run_graph(
-            self.product.graph, organisation=self.product.organisation, session=session, parameters=self.parameters
+            self.product.graph,
+            organisation=self.product.organisation,
+            session=session,
+            parameters=self.parameters_of(unit),
         )
         if set(result.dims) != {"y", "x"}:
             raise ValueError(f"A product's result is one field (y, x), not {tuple(result.dims)}")
@@ -573,6 +660,27 @@ class ProductUnits(BaseRecipe):
 
     def retracted(self, unit, item) -> None:
         record_retracted(self.product, unit, item)
+
+
+def _slot_loads(graph: dict) -> dict[str, str]:
+    """``{load node: parameter}`` of each load a slot process reads directly, its slot named by that parameter."""
+    nodes = workflow.nodes(graph)
+    found = {}
+    for node in nodes.values():
+        if node.get("process_id") not in SLOT_PROCESSES:
+            continue
+        arguments = node.get("arguments", {})
+        data, slot = arguments.get("data"), arguments.get("slot")
+        if not (isinstance(data, dict) and isinstance(slot, dict) and set(slot) == {"from_parameter"}):
+            continue
+        source = nodes.get(data.get("from_node", ""), {})
+        if source.get("process_id") == "load_collection":
+            found[data["from_node"]] = slot["from_parameter"]
+    return found
+
+
+def _in_slot(moment, slot) -> bool:
+    return slots.index(moment, slot["resolution"]) == slot["index"]
 
 
 def _bounds(result) -> list[float]:

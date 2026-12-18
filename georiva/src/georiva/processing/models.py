@@ -466,6 +466,14 @@ class DerivedProduct(TimeStampedModel):
         blank=True,
         help_text=_("Values of the graph's parameters. A fixed product's range is its 'range': [start, end)."),
     )
+    variants = models.JSONField(
+        default=dict,
+        blank=True,
+        help_text=_(
+            "The list-valued arguments that multiply its units, and what each becomes: 'items' in its one "
+            "output collection (a calendar slot), or separate 'collections'."
+        ),
+    )
     run_mode = models.CharField(max_length=20, choices=RunMode.choices, default=RunMode.FIXED)
     state = models.CharField(max_length=10, choices=State.choices, default=State.DRAFT, db_index=True)
     published_digest = models.CharField(max_length=VERSION_LENGTH, blank=True, default="")
@@ -522,10 +530,18 @@ class DerivedProduct(TimeStampedModel):
         return cls.objects.filter(pk=int(pk)).first()
 
     def digest(self) -> str:
-        """The digest of the product as it stands (ADR 0066 §11)."""
+        """The digest of the product as it stands (ADR 0066 §11).
+
+        A variant's values are not in it: changing them adds and retracts units, and
+        rebuilds no other (§12). Which arguments are variants is.
+        """
         from georiva.processing.workflows.run import digest
 
-        return digest(self.graph, self.arguments)
+        return digest(self.graph, self.fixed_arguments(), variants=self.variants)
+
+    def fixed_arguments(self) -> dict:
+        """Its arguments but its variants' values, which each unit has one of."""
+        return {name: value for name, value in (self.arguments or {}).items() if name not in (self.variants or {})}
 
 
 class _ProductOutputEvent(DomainEvent):

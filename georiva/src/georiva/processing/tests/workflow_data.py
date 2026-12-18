@@ -1,6 +1,7 @@
 """Small real rasters for workflow tests: three published daily fields, held in Kelvin and served in °C."""
 
 from datetime import UTC, datetime
+from pathlib import Path
 from unittest import mock
 
 import numpy as np
@@ -116,3 +117,86 @@ class PublishedDailyTemperature(AssetsBucketTestCase):
         )
         self.materializer = AssetMaterializer(AssetWriter(self.bucket))
         self.collection, self.variable, self.items = publish_daily(self.materializer, self.catalog)
+
+
+# ---- dekadal rainfall over a baseline: the CHIRPS normal's parity data (#1018's reference arrays) ----
+
+#: The spike's saved arrays: ``series`` (30 years of 11–20 June, mm, 6 x 7), ``series_time`` and
+#: ``normal``, the old CHIRPS climatology recipe's normal of them.
+CHIRPS_REFERENCE = np.load(Path(__file__).parent / "fixtures" / "chirps_reference.npz")
+#: 1991 up to 2021: the baseline 1991–2020.
+BASELINE_RANGE = ["1991-01-01T00:00:00Z", "2021-01-01T00:00:00Z"]
+DEKAD_16 = {"resolution": "dekad", "index": 16}
+DEKAD_17 = {"resolution": "dekad", "index": 17}
+
+
+def publish_dekadal(materializer, catalog, slug="chirps-dekadal"):
+    """A dekadal rainfall collection: the reference's 30 years of 11–20 June (dekad 17), and the
+    same at ten times the rain on 1–10 June (dekad 16). One more year, 2021, is outside the baseline."""
+    collection = Collection.objects.create(
+        catalog=catalog, name="CHIRPS Dekadal", slug=slug, time_resolution=Collection.TimeResolution.DEKADAL
+    )
+    variable = Variable.objects.create(
+        collection=collection,
+        name="Precipitation",
+        slug="precip",
+        source_unit=unit("mm"),
+        unit=unit("mm"),
+        time_statistic=Variable.TimeStatistic.SUM,
+        statistic_window=Variable.StatisticWindow.PRECEDING_INTERVAL,
+        value_min=0.0,
+        value_max=1000.0,
+    )
+    series = CHIRPS_REFERENCE["series"]
+    height, width = series.shape[1:]
+    bounds = [30.0, -6.0, 37.0, 0.0]
+    fields = []
+    for year, data in zip(range(1991, 2022), [*series, series[0] + 100], strict=True):
+        fields.append((datetime(year, 6, 11, tzinfo=UTC), data))
+        fields.append((datetime(year, 6, 1, tzinfo=UTC), data * 10))
+    items = {}
+    for moment, data in fields:
+        item = Item.objects.create(collection=collection, time=moment, bounds=bounds, width=width, height=height)
+        materializer.materialize_variable(
+            item=item,
+            variable=variable,
+            data=data,
+            bounds=bounds,
+            crs="EPSG:4326",
+            timestamp=moment,
+            checksum=f"{slug}/{moment:%Y%m%d}",
+        )
+        items[moment] = item
+    return collection, variable, items
+
+
+def slot_normal_graph(collection_id="chirps/chirps-dekadal"):
+    """A graph: the normal of ``collection_id`` per calendar slot, over the product's range."""
+    return {
+        "process_graph": {
+            "load": {
+                "process_id": "load_collection",
+                "arguments": {"id": collection_id, "bands": ["precip"], "temporal_extent": {"from_parameter": "range"}},
+            },
+            "normal": {
+                "process_id": "slot_normal",
+                "arguments": {
+                    "data": {"from_node": "load"},
+                    "slot": {"from_parameter": "slot"},
+                    "min_count": {"from_parameter": "min_count"},
+                },
+                "result": True,
+            },
+        }
+    }
+
+
+class PublishedDekadalRainfall(PublishedDailyTemperature):
+    """Organisation ``kenya`` also publishes ``chirps/chirps-dekadal``: 31 years of two June dekads."""
+
+    def setUp(self):
+        super().setUp()
+        self.chirps = Catalog.objects.create(
+            organisation=self.organisation, name="CHIRPS", slug="chirps", file_format="geotiff"
+        )
+        self.rainfall, self.precip, self.rain_items = publish_dekadal(self.materializer, self.chirps)

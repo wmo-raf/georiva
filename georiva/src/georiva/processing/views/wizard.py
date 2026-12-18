@@ -204,7 +204,8 @@ def _output_initial(organisation, template, state) -> dict:
     name = f"{template.name}: {first.collection.name}" if first else template.name
     own = first is not None and first.collection.catalog.organisation_id == organisation.pk
     catalog = first.collection.catalog if own else None
-    return {"name": name, "slug": slugify(name)[:100], "catalog": catalog.pk if catalog else None}
+    slug = template.display.get("slug") or slugify(name)[:100]
+    return {"name": name, "slug": slug, "catalog": catalog.pk if catalog else None}
 
 
 def _publish(request, organisation, template, state, context):
