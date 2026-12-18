@@ -249,3 +249,32 @@
     cursor: pointer;
     color: var(--w-color-text-meta);
 }
+
+/* A long dataset or product name never widens its step card or the page: a choice is as wide as
+   the card or form it is in, and its text is cut where it ends (wizard Inputs and Steps, Settings). */
+.pwiz-body,
+.gr-settings-tab,
+.gr-product-steps,
+.gr-product-step,
+.gr-product-step__fields,
+.gr-product-step__variants {
+    min-width: 0;
+    max-width: 100%;
+}
+.pwiz-body select,
+.gr-settings-tab select,
+.gr-product-step select {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    text-overflow: ellipsis;
+}
+.pwiz-body .w-field,
+.pwiz-body .w-field__wrapper,
+.pwiz-body .w-field__input,
+.gr-settings-tab .w-field,
+.gr-settings-tab .w-field__wrapper,
+.gr-settings-tab .w-field__input {
+    min-width: 0;
+    max-width: 100%;
+}
