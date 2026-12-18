@@ -4,6 +4,9 @@ Three daily fields of a published collection, held in Kelvin and served in °C,
 are loaded and averaged over ``t``. Every value is read through ``georiva.core.values``.
 """
 
+import tempfile
+from pathlib import Path
+
 import numpy as np
 from django.test import SimpleTestCase
 
@@ -61,6 +64,47 @@ class LoadCollectionTests(PublishedDailyTemperature):
             cube = self.load(s)
         np.testing.assert_allclose(cube["x"].values, [30.5, 31.5, 32.5, 33.5, 34.5])
         np.testing.assert_allclose(cube["y"].values, [1.5, 0.5, -0.5, -1.5])
+
+
+class LoadHarvestedRemoteCogTests(PublishedDailyTemperature):
+    """A harvested Item (ADR 0042) holds its extent only, no width or height: the grid is its Remote COG's."""
+
+    def test_the_grid_is_the_remote_cogs_own(self):
+        from datetime import UTC, datetime
+
+        from georiva.core.models import Asset, Item, Variable
+        from georiva.harvest.testing import FakeUpstream
+
+        upstream = FakeUpstream()
+        upstream.rasters["rain.tif"] = np.arange(12, dtype="float32").reshape(3, 4)
+        with upstream.serving() as served:
+            with tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / "rain.tif"
+                upstream._write_raster("rain.tif", path)
+                href = served.put("chirps/rain.tif", path.read_bytes())
+            harvested = Collection.objects.create(catalog=self.catalog, name="Rain", slug="rain")
+            variable = Variable.objects.create(
+                collection=harvested,
+                name="Rain",
+                slug="rain",
+                source_unit=self.variable.source_unit,
+                unit=self.variable.source_unit,
+            )
+            item = Item.objects.create(
+                collection=harvested, time=datetime(2026, 3, 1, tzinfo=UTC), bounds=[33.0, -5.0, 42.0, 5.0]
+            )
+            Asset.objects.create(item=item, variable=variable, format=Asset.Format.COG, href=href, roles=["data"])
+            with values.session() as s:
+                cube = load.load_collection(
+                    run.RunContext(self.organisation, s),
+                    id="models/rain",
+                    units=self.variable.source_unit.symbol,
+                )
+                data = cube.compute(scheduler="synchronous")
+        self.assertEqual(cube.shape, (1, 3, 4))
+        np.testing.assert_allclose(cube["x"].values, [34.125, 36.375, 38.625, 40.875])
+        np.testing.assert_allclose(cube["y"].values, [5 - 10 / 6, 0.0, -5 + 10 / 6], atol=1e-9)
+        np.testing.assert_array_equal(data.values[0], np.arange(12).reshape(3, 4))
 
 
 class WhatAnOrganisationMayLoadTests(PublishedDailyTemperature):

@@ -150,15 +150,27 @@ def reduction(width: int, max_width: int | None) -> int:
     return -(-width // max_width)
 
 
-def _grid(item) -> tuple[np.ndarray, np.ndarray]:
-    """Cell-centre ``(y, x)`` coordinates of an Item's grid, row 0 north."""
+def _grid(item) -> tuple[np.ndarray, np.ndarray] | None:
+    """Cell-centre ``(y, x)`` coordinates of an Item's grid, row 0 north; ``None`` when the Item says none.
+
+    A COG we wrote says its grid on its Item; a harvested Item (a Remote COG, a Store asset) holds only
+    its extent, and its grid is the one its values are read on (:func:`_field_grid`).
+    """
     if not item.bounds or not item.width or not item.height:
-        raise ValueError(f"Item {item.pk} has no grid (bounds, width, height) to load")
+        return None
     west, south, east, north = item.bounds
     dx = (east - west) / item.width
     dy = (north - south) / item.height
     x = west + dx * (np.arange(item.width) + 0.5)
     y = north - dy * (np.arange(item.height) + 0.5)
+    return y, x
+
+
+def _field_grid(field) -> tuple[np.ndarray, np.ndarray]:
+    """Cell-centre ``(y, x)`` coordinates of a field read through ``core.values`` (north-up)."""
+    t = field.transform
+    x = t.c + t.a * (np.arange(field.width) + 0.5)
+    y = t.f + t.e * (np.arange(field.height) + 0.5)
     return y, x
 
 
@@ -223,7 +235,8 @@ def load_collection(
     """The collection ``id`` as a lazy ``t, y, x`` cube, read in ``units``.
 
     Read through the run's reading session (``core.values``), from the collections
-    the run's organisation may read. Every Item read must share the first one's grid.
+    the run's organisation may read. Every Item read must share the first one's grid: the one its Item
+    says, or, for a harvested Item that says none, the one its values are read on.
     """
     import dask
     import dask.array as da
@@ -242,16 +255,23 @@ def load_collection(
     if not inputs:
         raise ValueError(f"Nothing to load from {id!r} in {temporal_extent!r}")
 
-    y, x = _grid(inputs[0][0])
+    session = run.session
+    first_item, first_asset = inputs[0]
+    first = None
+    grid = _grid(first_item)
+    if grid is None:
+        # The grid is the values' own: the first step is read now, and kept for the cube.
+        first = session.field(first_asset, in_unit=units)
+        grid = _field_grid(first)
+    y, x = grid
     full = (len(y), len(x))
     # A preview reads every ``step``-th cell, at most ``max_width`` wide (ADR 0066 §25).
     step = reduction(len(x), getattr(run, "max_width", None))
     y, x = y[::step], x[::step]
     shape = (len(y), len(x))
-    session = run.session
 
     def read(asset):
-        data = session.field(asset, in_unit=units).data
+        data = first.data if first is not None and asset is first_asset else session.field(asset, in_unit=units).data
         if data.shape != full:
             raise ValueError(f"Asset {asset.pk} is {data.shape}, not the collection's grid {full}")
         return data[::step, ::step]
