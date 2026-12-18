@@ -2,24 +2,57 @@
 
 from __future__ import annotations
 
+from datetime import date, datetime
+
 from django.core.exceptions import ValidationError
+from django.utils.translation import gettext as _
+from django.utils.translation import gettext_lazy, ngettext
 
 from georiva.geoprocessing import periods as calendar_periods
 
 from ..workflows import load
 from . import arrivals, checks, create, unit_list
-from .constants import PERIOD, RUN, WINDOW
+from .constants import DAYS, DEFAULT_DAYS, PERIOD, RANGE, RUN, WINDOW
+
+
+def range_dates(arguments: dict) -> tuple[date, date] | None:
+    """The first and last-excluded days of a fixed product's range in ``arguments``; ``None`` without one."""
+    value = (arguments or {}).get(RANGE) or []
+    if len(value) != 2:
+        return None
+    try:
+        start, end = (datetime.fromisoformat(str(v).replace("Z", "+00:00")).date() for v in value)
+    except ValueError:
+        return None
+    return start, end
 
 
 class RunModeRules:
     """What a run mode decides, in one place (ADR 0066 §9): what else it checks, which units it has and
     what it waits for, which loads its units read by run or period, which units an arrival or a closing
-    run starts, and when a unit is ready. :func:`run_mode` gives a product's; ``fixed`` is this class."""
+    run starts, when a unit is ready, its output's cadence, the lookback it reads, and how it is said in
+    words. :func:`run_mode` gives a product's, :func:`rules` a mode's by name; ``fixed`` is this class.
 
-    #: Whether its outputs are forecasts, pruned with their runs.
+    A new run mode is a subclass here, in :data:`_RUN_MODES`, and its schedule form
+    (``views.forms.SCHEDULE_FORMS``)."""
+
+    #: The ``DerivedProduct.run_mode`` value.
+    name = "fixed"
+    #: How it is offered to a product started from an empty list.
+    label = gettext_lazy("Once, over a range of time")
+    #: Whether its outputs are forecasts, pruned with their runs: it reads a forecast, and runs as one closes.
     makes_forecasts = False
+    #: Whether its units are periods of a dataset arriving (it has an arriving collection).
+    reads_arrivals = False
     #: Whether a variant may become Items in its one output collection.
     variant_items = True
+    #: The periods each output reads when the product names no lookback; ``None``: it has none to match.
+    default_lookback: int | None = None
+    #: What it gives the graph as it runs, and a load step made in it is bound to: the parameter a load's
+    #: time span is read by (and that in words), and the one its forecast run is read by.
+    span_parameter: str | None = RANGE
+    span_words = gettext_lazy("The product's range")
+    run_parameter: str | None = None
 
     def problems(self, product) -> list[str]:
         try:
@@ -53,9 +86,43 @@ class RunModeRules:
         """Whether ``unit`` may run, every required input present."""
         return True
 
+    def cadence(self, product, _seen=()) -> str:
+        """How often its output has a period (a ``Collection.time_resolution``); empty: none said."""
+        return ""
+
+    # -- in words
+
+    def when(self, product) -> str:
+        """When ``product`` runs, as its page says it: "Once over 2026-01-01 → 2026-02-01"."""
+        span = range_dates(product.arguments)
+        if span:
+            return _("Once over %(start)s → %(end)s") % {"start": span[0], "end": span[1]}
+        return str(product.get_run_mode_display())
+
+    def when_planned(self, arguments: dict) -> str:
+        """When a product about to be published runs, given its schedule's ``arguments``."""
+        span = range_dates(arguments)
+        start, end = (span[0].isoformat(), span[1].isoformat()) if span else ("", "")
+        return _("Once over %(start)s → %(end)s") % {"start": start, "end": end}
+
+    def schedule_intro(self, arriving_name: str | None) -> str:
+        """What the wizard's When it runs step says first."""
+        return _(
+            "It runs once, over this range, when it is published, and again whenever its data or its steps change."
+        )
+
+    def settings_note(self, arriving_name: str | None) -> str:
+        """What its settings' When it runs step says of what is fixed; empty: nothing."""
+        return ""
+
 
 class PerRun(RunModeRules):
+    name = "per_run"
+    label = gettext_lazy("For each forecast run, as it closes")
     makes_forecasts = True
+    span_parameter = None
+    span_words = ""
+    run_parameter = RUN
 
     def problems(self, product) -> list[str]:
         return checks._per_run_problems(product)
@@ -95,9 +162,33 @@ class PerRun(RunModeRules):
                 return False
         return True
 
+    def when(self, product) -> str:
+        days = (product.arguments or {}).get(DAYS) or DEFAULT_DAYS
+        return _("As each forecast run closes, for %(days)s days of it") % {"days": days}
+
+    def when_planned(self, arguments):
+        days = (arguments or {}).get(DAYS) or DEFAULT_DAYS
+        return ngettext(
+            "As each forecast run closes, for its first day",
+            "As each forecast run closes, for each of its first %(days)s days",
+            days,
+        ) % {"days": days}
+
+    def schedule_intro(self, arriving_name):
+        return _(
+            "It runs as each run of its forecast closes, once for each day of the run, and again whenever its "
+            "data or its steps change."
+        )
+
 
 class PerArrival(RunModeRules):
+    name = "per_arrival"
+    label = gettext_lazy("For each period of a dataset, as it arrives")
+    reads_arrivals = True
     variant_items = False
+    default_lookback = 1
+    span_parameter = PERIOD
+    span_words = gettext_lazy("Each period, as it arrives")
 
     def problems(self, product) -> list[str]:
         found = checks.period_loads(product.graph)
@@ -135,10 +226,59 @@ class PerArrival(RunModeRules):
                 return False
         return True
 
+    def cadence(self, product, _seen=()):
+        """Its arriving input's."""
+        return unit_list.cadence(unit_list.arrival_collection(product)[0], _seen)
 
-_RUN_MODES = {"fixed": RunModeRules(), "per_run": PerRun(), "per_arrival": PerArrival()}
+    def when(self, product):
+        arriving = unit_list.arrival_collection(product)[0]
+        count = checks.lookback(product)
+        if arriving is None:
+            return str(product.get_run_mode_display())
+        if count == 1:
+            return _("For each period of %(name)s, as it arrives") % {"name": arriving.name}
+        return _("For each period of %(name)s, as it arrives, over %(count)s periods up to it") % {
+            "name": arriving.name,
+            "count": count,
+        }
+
+    def when_planned(self, arguments):
+        return _("For each period of its data, as it arrives")
+
+    def schedule_intro(self, arriving_name):
+        if arriving_name:
+            return _(
+                "It runs for each period of %(name)s as it arrives, and once published, for every period already there."
+            ) % {"name": arriving_name}
+        return _(
+            "It runs for each period of its data as it arrives, and once published, for every period already there."
+        )
+
+    def settings_note(self, arriving_name):
+        if arriving_name:
+            return _("It runs for each period of %(name)s as it arrives.") % {"name": arriving_name}
+        return _("It runs for each period of its data as it arrives.")
+
+
+#: Every run mode, in the order they are offered.
+_RUN_MODES = {rules.name: rules for rules in (RunModeRules(), PerArrival(), PerRun())}
+
+
+def rules(name: str | None) -> RunModeRules:
+    """The rules of the run mode ``name``; ``fixed``'s for none."""
+    return _RUN_MODES[name or RunModeRules.name]
 
 
 def run_mode(product) -> RunModeRules:
     """The rules of ``product``'s run mode."""
-    return _RUN_MODES[product.run_mode]
+    return rules(product.run_mode)
+
+
+def every() -> list[RunModeRules]:
+    """Every run mode's rules, in the order they are offered."""
+    return list(_RUN_MODES.values())
+
+
+def making_forecasts() -> list[str]:
+    """The run modes whose products run as a forecast run closes."""
+    return [name for name, found in _RUN_MODES.items() if found.makes_forecasts]

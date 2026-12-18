@@ -48,6 +48,7 @@ from georiva.organisations.access import require_active_org
 from georiva.organisations.ownership import scope_rows
 from georiva.processing import products
 from georiva.processing.models import DerivedProduct
+from georiva.processing.products import run_modes
 from georiva.processing.workflows import run as workflow
 from georiva.processing.workflows.templates import ProductTemplate, template_catalogue
 
@@ -55,7 +56,6 @@ from . import builder, publishing
 from .forms import (
     InputsForm,
     OutputsForm,
-    RangeForm,
     asks_lookback,
     free_slug,
     name_taken,
@@ -100,11 +100,7 @@ def _save_state(request, **changes) -> None:
 
 
 #: The run modes a product started from an empty list may have, in words.
-RUN_MODES = [
-    (DerivedProduct.RunMode.FIXED, gettext_lazy("Once, over a range of time")),
-    (DerivedProduct.RunMode.PER_ARRIVAL, gettext_lazy("For each period of a dataset, as it arrives")),
-    (DerivedProduct.RunMode.PER_RUN, gettext_lazy("For each forecast run, as it closes")),
-]
+RUN_MODES = [(rules.name, rules.label) for rules in run_modes.every()]
 
 
 def blank_template(run_mode) -> ProductTemplate:
@@ -142,10 +138,6 @@ def _step_url(step) -> str:
     return reverse("products_new") if step == TEMPLATE else reverse("products_wizard", args=[step])
 
 
-def _per_arrival(template) -> bool:
-    return template is not None and template.run_mode == DerivedProduct.RunMode.PER_ARRIVAL
-
-
 def _chrome(step, template=None, state=None) -> dict:
     label = STEP_LABELS[step]
     title = _("New derived product — %s") % label
@@ -164,7 +156,6 @@ def _chrome(step, template=None, state=None) -> dict:
         "template": template,
         # Made first, for the product this one is needed by.
         "needed_by": parent,
-        "per_arrival": _per_arrival(template),
     }
 
 
@@ -448,8 +439,9 @@ def step(request, step):
         graph, arguments, _inputs = _workflow(template, organisation, state)
         schedule = schedule_form(template.run_mode, graph)
         form = schedule(data, initial=schedule.initial_from(arguments))
-        if _per_arrival(template):
-            context["arriving"] = _arriving(template, organisation, state)
+        rules = run_modes.rules(template.run_mode)
+        arriving = _arriving(template, organisation, state) if rules.reads_arrivals else None
+        context["intro"] = rules.schedule_intro(arriving.collection.name if arriving else None)
         if data is not None and form.is_valid():
             _save_state(request, arguments=form.arguments())
             return redirect(next_url)
@@ -678,9 +670,7 @@ def _publish(request, organisation, template, state, context):
                 for i, entry in enumerate(products.distinct_inputs(inputs), 1)
                 if entry.variable is not None or entry.maker is not None
             ],
-            "range": RangeForm.initial_from(state.get("arguments") or {}),
-            "per_run": template.run_mode == "per_run",
-            "days": (state.get("arguments") or {}).get("days"),
+            "when": run_modes.rules(template.run_mode).when_planned(state.get("arguments") or {}),
             "lookback": arguments.get(products.LOOKBACK) if asks_lookback(template.run_mode, graph) else None,
         }
     )

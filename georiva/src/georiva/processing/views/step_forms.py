@@ -464,9 +464,10 @@ class Asked:
 
 def _given_span(run_mode: str):
     """``(the parameter a run mode gives a span of time by, that in words)``."""
-    span, _run = step_list.RUN_BINDINGS.get(run_mode, (None, None))
-    words = {"range": _("The product's range"), "period": _("Each period, as it arrives")}
-    return span, words.get(span, "")
+    from georiva.processing.products import run_modes
+
+    rules = run_modes.rules(run_mode)
+    return rules.span_parameter, str(rules.span_words)
 
 
 def _ordered(graph: dict) -> list[str]:

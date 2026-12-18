@@ -39,14 +39,6 @@ REDUCE_PREFIX = "reduce:"
 #: that many periods (``Field.LOOKBACK``) is bound to it.
 LOOKBACK = "lookback"
 
-#: What each run mode gives the graph as it runs, and a load step made in it is bound to.
-#: ``(the parameter its time span is read by, the parameter its forecast run is read by)``.
-RUN_BINDINGS = {
-    "fixed": ("range", None),
-    "per_arrival": ("period", None),
-    "per_run": (None, "run"),
-}
-
 
 class NotAList(ValueError):
     """A graph the step list cannot show as a list: it is shown read-only, and says why."""
@@ -338,9 +330,12 @@ def _new_node(offered: PaletteEntry, run_mode: str, *, arriving: bool) -> dict:
         }
     arguments: dict = {}
     if offered.entry.id == LOAD:
-        span, forecast_run = RUN_BINDINGS.get(run_mode, (None, None))
+        from ..products import run_modes
+
+        rules = run_modes.rules(run_mode)
+        span, forecast_run = rules.span_parameter, rules.run_parameter
         arguments = {"id": "", "bands": []}
-        if span == "period" and not arriving:
+        if rules.reads_arrivals and not arriving:
             span = None
         arguments["temporal_extent"] = {"from_parameter": span} if span else None
         if forecast_run:
@@ -560,11 +555,13 @@ def _periods(count) -> str:
 
 def _lookback_mismatch(step: Step, arguments: dict, run_mode) -> list[Problem]:
     """A window of ``step`` (``Field.LOOKBACK``) other than the product's lookback: its output would read
-    one count of periods and total, say, another. A product run per arrival reads 1 when it names none;
-    another names none and has nothing to match."""
+    one count of periods and total, say, another. When it names none, its run mode's default (one run per
+    arrival reads 1; another has nothing to match)."""
+    from ..products import run_modes
+
     lookback = arguments.get(LOOKBACK)
-    if lookback is None and run_mode == "per_arrival":
-        lookback = 1
+    if lookback is None:
+        lookback = run_modes.rules(run_mode).default_lookback
     if lookback is None:
         return []
     found = []

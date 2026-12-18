@@ -14,6 +14,7 @@ from django.utils.translation import gettext_lazy as _
 
 from georiva.core.models import Catalog, Collection, Variable
 from georiva.processing import products
+from georiva.processing.products import run_modes
 
 
 def readable_variables(organisation):
@@ -53,10 +54,9 @@ def input_match(match, run_mode: str):
     run mode where it does not say — a product run per forecast run reads one, any other none."""
     import dataclasses
 
-    from georiva.processing.models import DerivedProduct
     from georiva.processing.workflows.templates import Match
 
-    forecast = run_mode == DerivedProduct.RunMode.PER_RUN
+    forecast = run_modes.rules(run_mode).makes_forecasts
     if match is None:
         return Match(forecast=forecast)
     return match if match.forecast is not None else dataclasses.replace(match, forecast=forecast)
@@ -223,14 +223,8 @@ class RangeForm(forms.Form):
 
     @staticmethod
     def initial_from(arguments: dict) -> dict:
-        value = (arguments or {}).get("range") or []
-        if len(value) != 2:
-            return {}
-        try:
-            start, end = (datetime.fromisoformat(str(v).replace("Z", "+00:00")).date() for v in value)
-        except ValueError:
-            return {}
-        return {"start": start, "end": end}
+        span = run_modes.range_dates(arguments)
+        return {"start": span[0], "end": span[1]} if span else {}
 
 
 class PerRunForm(forms.Form):
@@ -264,20 +258,24 @@ class ArrivalForm(forms.Form):
         return {}
 
 
+#: The form asking when a product of each run mode runs (see ``products.run_modes``).
+SCHEDULE_FORMS = {"fixed": RangeForm, "per_run": PerRunForm, "per_arrival": ArrivalForm}
+
+
 def asks_lookback(run_mode: str, graph: dict | None = None) -> bool:
     """Whether a product reads a number of periods for each output (ADR 0066 §9): one whose workflow
     reads its lookback (a fit to 3-month totals, a 3-dekad total), or one run per arrival with a step
     totalling over a window. One run per arrival reading its own period only reads 1, and is not asked."""
-    from georiva.processing.models import DerivedProduct
     from georiva.processing.workflows import run as workflow
     from georiva.processing.workflows.processes import Field, process_registry
 
+    has_default = run_modes.rules(run_mode).default_lookback is not None
     if graph is None:
-        return run_mode == DerivedProduct.RunMode.PER_ARRIVAL
+        return has_default
     nodes = workflow.nodes(graph)
     if products.LOOKBACK in workflow.parameters_named(nodes):
         return True
-    if run_mode != DerivedProduct.RunMode.PER_ARRIVAL:
+    if not has_default:
         return False
     for node in nodes.values():
         entry = process_registry.get(node.get("process_id", ""))
@@ -289,12 +287,7 @@ def asks_lookback(run_mode: str, graph: dict | None = None) -> bool:
 def schedule_form(run_mode: str, graph: dict | None = None):
     """The form asking when a product of ``run_mode`` runs — and over how many periods, where it reads
     a lookback (:func:`asks_lookback`)."""
-    from georiva.processing.models import DerivedProduct
-
-    base = {
-        DerivedProduct.RunMode.PER_RUN: PerRunForm,
-        DerivedProduct.RunMode.PER_ARRIVAL: ArrivalForm,
-    }.get(run_mode, RangeForm)
+    base = SCHEDULE_FORMS[run_modes.rules(run_mode).name]
     if not asks_lookback(run_mode, graph):
         return base
 

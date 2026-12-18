@@ -28,6 +28,7 @@ from django.utils.translation import gettext_lazy
 from georiva.core.views.variable_settings import variable_settings
 from georiva.processing import products
 from georiva.processing.models import DerivedProduct
+from georiva.processing.products import run_modes
 from georiva.processing.workflows.templates import template_catalogue
 
 from . import builder
@@ -259,6 +260,6 @@ def step(request, pk, slug):
     if slug == OUTPUTS:
         context["output_collections"] = list(products.output_collections(product))
     if slug == SCHEDULE:
-        context["per_arrival"] = product.run_mode == DerivedProduct.RunMode.PER_ARRIVAL
-        context["arriving"] = products.arrival_collection(product)[0]
+        arriving = products.arrival_collection(product)[0]
+        context["schedule_note"] = run_modes.run_mode(product).settings_note(arriving.name if arriving else None)
     return render(request, "georivaprocessing/products/settings.html", context)

@@ -110,10 +110,9 @@ def cadence(collection, _seen=()) -> str:
     if collection.time_resolution or not collection.derived_by or collection.pk in _seen:
         return collection.time_resolution or ""
     producer = DerivedProduct.for_origin(collection.derived_by)
-    if producer is None or producer.run_mode != DerivedProduct.RunMode.PER_ARRIVAL:
+    if producer is None:
         return ""
-    read, _variable = arrival_collection(producer)
-    return cadence(read, (*_seen, collection.pk))
+    return run_modes.run_mode(producer).cadence(producer, (*_seen, collection.pk))
 
 
 def arrived(product, items=None) -> list[str]:
@@ -205,7 +204,7 @@ def unit_title(product, unit: dict, *, time_resolution=None) -> str:
         parts.append(f"Run {run.astimezone(UTC):%Y-%m-%d %H}Z · day {day}")
     elif unit.get(PERIOD):
         if time_resolution is None:
-            time_resolution = cadence(arrival_collection(product)[0])
+            time_resolution = run_modes.run_mode(product).cadence(product)
         parts.append(_period_title(load._instant(unit[PERIOD]), time_resolution))
     else:
         slot = next((unit[n] for n in sorted(slot_names) if slots.is_slot(unit.get(n))), None)
@@ -226,9 +225,7 @@ def unit_title(product, unit: dict, *, time_resolution=None) -> str:
 
 def unit_titler(product):
     """:func:`unit_title` for many units of ``product``: its arriving collection looked up once."""
-    time_resolution = None
-    if product.run_mode == "per_arrival":
-        time_resolution = cadence(arrival_collection(product)[0])
+    time_resolution = run_modes.run_mode(product).cadence(product)
 
     def title(unit: dict) -> str:
         return unit_title(product, unit or {}, time_resolution=time_resolution)
