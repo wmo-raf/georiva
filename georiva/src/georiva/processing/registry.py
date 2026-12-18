@@ -57,7 +57,18 @@ class RecipeRegistry:
 
     @classmethod
     def get(cls, recipe_type: str):
-        """Return a recipe instance by type, or None."""
+        """Return a recipe instance by type, or None.
+
+        A live derived product is found here by its engine type (``product:<pk>``,
+        ADR 0066), so whatever re-runs a unit by its type — the per-unit task, the
+        sweeps, the input-deletion redispatch — re-runs a product's as well.
+        """
+        from georiva.processing.models import DerivedProduct
+
+        if recipe_type.startswith(DerivedProduct.ORIGIN_PREFIX):
+            from georiva.processing.products import product_units
+
+            return product_units(recipe_type)
         recipe_cls = cls._recipes.get(recipe_type)
         return recipe_cls() if recipe_cls else None
 

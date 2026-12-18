@@ -6,10 +6,16 @@ read through ``core.values`` in the reading session the run opened — so a loca
 COG, a Remote COG and a Store asset are all read the same way, and the values
 guard holds.
 
-Its ``units`` attribute is the unit the values are read in: the Variable's served
-unit (ADR 0046). The Variable's ``time_statistic`` and ``statistic_window`` ride
+It reads in the unit it is given (``units``), never one it infers: a product fills
+that argument with the Variable's served unit when the product is created, so it
+is part of the product's digest, and an admin changing the served unit later
+changes no product's output (ADR 0066 §16, ADR 0046 §13). The cube's ``units``
+attribute says it. The Variable's ``time_statistic`` and ``statistic_window`` ride
 along as attributes, so a later step can tell a running total from an
 instantaneous field without asking the catalog again.
+
+A product reads only collections its organisation can see: all of its own, and
+the ``public`` collections of other organisations (:func:`readable_collections`).
 """
 
 from __future__ import annotations
@@ -18,6 +24,8 @@ from dataclasses import dataclass
 from datetime import datetime
 
 import numpy as np
+
+from .processes import Group, Kind, UnitRule, process
 
 #: The cube's dimensions, in openEO's names.
 DIMS = ("t", "y", "x")
@@ -29,32 +37,57 @@ class CollectionNotFound(LookupError):
 
 @dataclass(frozen=True)
 class CollectionRef:
-    """Which collection, and which of its Variables, a ``load_collection`` reads."""
+    """Which collection a ``load_collection`` reads."""
 
     catalog: str
     collection: str
+    #: Another organisation's slug; ``None`` for the running organisation's own.
+    organisation: str | None = None
 
     @classmethod
     def parse(cls, collection_id: str) -> CollectionRef:
-        """``"<catalog>/<collection>"``, by slug, within the running organisation."""
-        catalog, sep, collection = str(collection_id).partition("/")
-        if not sep or not catalog or not collection or "/" in collection:
-            raise CollectionNotFound(f"A collection id is '<catalog>/<collection>', not {collection_id!r}")
-        return cls(catalog, collection)
+        """``"<catalog>/<collection>"`` of the running organisation, or
+        ``"<organisation>/<catalog>/<collection>"`` of another, by slug."""
+        parts = str(collection_id).split("/")
+        if len(parts) not in (2, 3) or not all(parts):
+            raise CollectionNotFound(
+                "A collection id is '<catalog>/<collection>', or '<organisation>/<catalog>/<collection>' for "
+                f"another organisation's, not {collection_id!r}"
+            )
+        if len(parts) == 3:
+            return cls(parts[1], parts[2], organisation=parts[0])
+        return cls(parts[0], parts[1])
+
+
+def readable_collections(organisation):
+    """The collections a product of ``organisation`` may read.
+
+    Every collection of its own, whatever its visibility — an ``internal``
+    intermediate is read by the products after it — and the collections any
+    caller may be served from other organisations: ``public`` and servable.
+    """
+    from django.db.models import Q
+
+    from georiva.core.models import Collection
+
+    public = Collection.objects.public().values("pk")
+    return Collection.objects.filter(Q(catalog__organisation=organisation) | Q(pk__in=public))
 
 
 def find_collection(organisation, collection_id: str):
-    """The organisation's collection named by ``collection_id``."""
-    from georiva.core.models import Collection
-
+    """The collection ``collection_id`` names, if ``organisation`` may read it."""
     ref = CollectionRef.parse(collection_id)
+    owner = {"catalog__organisation__slug": ref.organisation} if ref.organisation else {}
+    if not owner:
+        owner = {"catalog__organisation": organisation}
     found = (
-        Collection.objects.filter(catalog__organisation=organisation, catalog__slug=ref.catalog, slug=ref.collection)
-        .select_related("catalog")
+        readable_collections(organisation)
+        .filter(catalog__slug=ref.catalog, slug=ref.collection, **owner)
+        .select_related("catalog", "catalog__organisation")
         .first()
     )
     if found is None:
-        raise CollectionNotFound(f"No collection {collection_id!r} in this organisation")
+        raise CollectionNotFound(f"No collection {collection_id!r} this organisation can read")
     return found
 
 
@@ -132,19 +165,38 @@ def _grid(item) -> tuple[np.ndarray, np.ndarray]:
     return y, x
 
 
+@process(
+    standard=True,
+    label="Load dataset",
+    group=Group.LOAD,
+    palette=True,
+    accepts=Kind.NONE,
+    units=UnitRule.GIVEN,
+    takes_run=True,
+    extra_parameters=[
+        {
+            "name": "units",
+            "description": (
+                "GeoRiva: the unit the values are read in. Filled with the Variable's served unit when a "
+                "product is created, and kept: it is never inferred as the product runs."
+            ),
+            "schema": {"type": "string"},
+        }
+    ],
+)
 def load_collection(
-    organisation,
-    session,
+    run,
     id,  # noqa: A002 — openEO's name for it
     spatial_extent=None,
     temporal_extent=None,
     bands=None,
     properties=None,
+    units=None,
 ):
-    """The collection ``id`` (``"<catalog>/<collection>"``) as a lazy ``t, y, x`` cube.
+    """The collection ``id`` as a lazy ``t, y, x`` cube, read in ``units``.
 
-    Read through ``session`` (``core.values``), in the Variable's served unit.
-    Every Item read must share the first one's grid.
+    Read through the run's reading session (``core.values``), from the collections
+    the run's organisation may read. Every Item read must share the first one's grid.
     """
     import dask
     import dask.array as da
@@ -153,18 +205,22 @@ def load_collection(
 
     if spatial_extent is not None or properties:
         raise NotImplementedError("load_collection takes no spatial_extent or properties yet")
-    collection = find_collection(organisation, id)
+    if not units:
+        raise ValueError(
+            f"load_collection of {id!r} is given no unit to read in; a product names it when it is created"
+        )
+    collection = find_collection(run.organisation, id)
     variable = find_variable(collection, bands)
-    in_unit = variable.unit.symbol
     inputs = load_inputs(collection, variable, temporal_extent)
     if not inputs:
         raise ValueError(f"Nothing to load from {id!r} in {temporal_extent!r}")
 
     y, x = _grid(inputs[0][0])
     shape = (len(y), len(x))
+    session = run.session
 
     def read(asset):
-        data = session.field(asset, in_unit=in_unit).data
+        data = session.field(asset, in_unit=units).data
         if data.shape != shape:
             raise ValueError(f"Asset {asset.pk} is {data.shape}, not the collection's grid {shape}")
         return data
@@ -177,7 +233,7 @@ def load_collection(
         coords={"t": times, "y": y, "x": x},
         name=variable.slug,
         attrs={
-            "units": in_unit,
+            "units": units,
             "time_statistic": variable.time_statistic,
             "statistic_window": variable.statistic_window,
             "crs": "EPSG:4326",

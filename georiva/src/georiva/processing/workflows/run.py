@@ -1,49 +1,122 @@
-"""Running an openEO process graph to a result (ADR 0066 §2, §16).
+"""Running an openEO process graph to a result, and the digest that says when a result is stale (ADR 0066 §2, §11, §16).
 
 The graph is parsed by ``openeo-pg-parser-networkx`` and run against GeoRiva's
 registry (``processes.py``), with ``load_collection`` reading through the reading
-session given. The cube it returns is computed with dask's synchronous scheduler,
-in the calling process: a run is one Celery task on ``georiva-processing`` and
-spawns no workers of its own.
+session of the run. The cube it returns is computed with dask's synchronous
+scheduler, in the calling process: a run is one Celery task on
+``georiva-processing`` and spawns no workers of its own, and every read happens on
+the thread whose database connection the run holds.
+
+A graph may name **parameters** (``{"from_parameter": "range"}``) at its top level;
+their values are a product's fixed arguments, and what its unit adds (a fixed
+product's range).
 """
 
 from __future__ import annotations
 
-import functools
 import hashlib
 import json
+from dataclasses import dataclass
+from typing import Any
 
-from . import load, processes
+from .processes import process_registry
 
 
-def load_nodes(graph: dict) -> list[dict]:
-    """The arguments of each ``load_collection`` in ``graph``'s top level, by node order."""
-    return [
-        node.get("arguments", {})
-        for node in graph.get("process_graph", graph).values()
+class UnknownProcess(LookupError):
+    """A graph calls a process the registry does not hold."""
+
+
+@dataclass(frozen=True)
+class RunContext:
+    """What a run gives the processes that take it: whose data, read through which session."""
+
+    organisation: Any
+    session: Any
+
+
+def nodes(graph: dict) -> dict:
+    """The top-level nodes of ``graph``, given as ``{"process_graph": {...}}`` or the nodes alone."""
+    return graph.get("process_graph", graph) if isinstance(graph, dict) else {}
+
+
+def _callbacks(value):
+    """Every callback graph inside an argument's value."""
+    if isinstance(value, dict):
+        if "process_graph" in value:
+            yield value["process_graph"]
+            return
+        for inner in value.values():
+            yield from _callbacks(inner)
+    elif isinstance(value, list):
+        for inner in value:
+            yield from _callbacks(inner)
+
+
+def process_ids(graph: dict) -> set[str]:
+    """Every process id ``graph`` calls, callbacks included."""
+    found = set()
+    for node in nodes(graph).values():
+        found.add(node.get("process_id"))
+        for callback in _callbacks(node.get("arguments", {})):
+            found |= process_ids(callback)
+    return found
+
+
+def _bound(value, parameters: dict):
+    if isinstance(value, dict) and set(value) == {"from_parameter"}:
+        name = value["from_parameter"]
+        if name not in parameters:
+            raise ValueError(f"The graph names parameter {name!r}, which has no value")
+        return parameters[name]
+    return value
+
+
+def load_nodes(graph: dict, parameters: dict | None = None) -> dict[str, dict]:
+    """The arguments of each top-level ``load_collection``, by node id, parameters bound."""
+    parameters = parameters or {}
+    return {
+        node_id: {name: _bound(value, parameters) for name, value in node.get("arguments", {}).items()}
+        for node_id, node in sorted(nodes(graph).items())
         if node.get("process_id") == "load_collection"
-    ]
+    }
 
 
-def digest(graph: dict) -> str:
-    """A digest of the graph's canonical JSON."""
-    return hashlib.sha256(json.dumps(graph, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+def canonical(value) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
 
 
-def run_graph(graph: dict, *, organisation, session):
+def digest(graph: dict, arguments: dict | None = None, *, registry=process_registry) -> str:
+    """What a product's output depends on besides its inputs (ADR 0066 §11).
+
+    The canonical graph, its fixed arguments, and the id and ``version`` of every
+    process it calls. Package versions are not in it: a process's ``version`` is
+    bumped when what it computes changes.
+    """
+    versions = {}
+    for process_id in sorted(process_ids(graph)):
+        entry = registry.get(process_id)
+        if entry is None:
+            raise UnknownProcess(f"The graph calls {process_id!r}, which no registered process is")
+        versions[process_id] = entry.version
+    payload = {"graph": {"process_graph": nodes(graph)}, "arguments": arguments or {}, "processes": versions}
+    return hashlib.sha256(canonical(payload).encode()).hexdigest()
+
+
+def run_graph(graph: dict, *, organisation, session, parameters: dict | None = None, registry=process_registry):
     """The result of ``graph``, computed: an ``xarray.DataArray``.
 
-    ``graph`` is an openEO process graph (``{"process_graph": {...}}``, or the nodes
-    alone). Collections are read from ``organisation`` through ``session``.
+    Collections are read from what ``organisation`` may read, through ``session``;
+    ``parameters`` are the values of the graph's own parameters.
     """
     import dask
     from openeo_pg_parser_networkx import OpenEOProcessGraph
 
-    flat = graph if "process_graph" in graph else {"process_graph": graph}
-    parsed = OpenEOProcessGraph(pg_data=flat)
-    registry = processes.registry(
-        load_collection=functools.partial(load.load_collection, organisation, session),
-    )
-    cube = parsed.to_callable(process_registry=registry)()
+    unknown = sorted(p for p in process_ids(graph) if p not in registry)
+    if unknown:
+        raise UnknownProcess(f"The graph calls {', '.join(unknown)}, which no registered process is")
+    parsed = OpenEOProcessGraph(pg_data={"process_graph": nodes(graph)})
+    executable = registry.executable(RunContext(organisation, session))
+    # The values reach the top-level nodes only when the graph's callable is called with them.
+    cube = parsed.to_callable(process_registry=executable)(named_parameters=dict(parameters or {}))
     with dask.config.set(scheduler="synchronous"):
         return cube.compute()

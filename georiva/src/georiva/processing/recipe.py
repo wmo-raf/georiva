@@ -261,6 +261,18 @@ class BaseRecipe(ABC):
         found, _ = Unit.objects.get_or_create(symbol=symbol, defaults={"name": symbol})
         return found
 
+    # ---- what the engine tells the recipe it did --------------------------------
+
+    def published(self, unit: ProductionUnit, item, assets: list) -> None:
+        """The unit's output Item and its assets were written, in the transaction that
+        records the attempt and caused by it. A product records its output event here."""
+        return None
+
+    def retracted(self, unit: ProductionUnit, item) -> None:
+        """The unit's output Item is about to be withdrawn (ADR 0041), in the transaction
+        that deletes it."""
+        return None
+
     # ---- candidate generation (event-driven; overridable) -------------------
 
     def candidate_units(self, trigger: Any) -> Iterable[ProductionUnit]:

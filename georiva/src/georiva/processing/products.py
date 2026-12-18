@@ -1,0 +1,488 @@
+"""Derived products: created, published and run through the Derivation Engine (ADR 0066).
+
+A product is data (``models.DerivedProduct``): its own openEO graph, its fixed
+arguments and a run mode. This module is everything done to one:
+
+- :func:`new_product` makes a draft, giving each ``load_collection`` the unit it
+  reads in — the Variable's served unit at that moment, kept in the graph and so in
+  the digest; a later served-unit change does not change what the product makes.
+- :func:`publish` validates it and makes it live at its digest. A changed digest
+  makes every output stale, so the next run rebuilds them.
+- :func:`run` runs its units — all, or those chosen — through the engine, inline
+  or one task each on ``georiva-processing``. ``rebuild`` takes the digest-change
+  path for an unchanged product.
+
+The engine runs a product as it runs a recipe: :class:`ProductUnits` is the
+product as the engine sees it, found by its engine type (``product:<pk>``) through
+``recipe_registry.get``, so the sweeps, the input-deletion redispatch and the
+per-unit task reach a live product's units like any recipe's. It keeps what the
+engine owns — the run lock, readiness, idempotency (input checksums and the
+digest), the COG, the Item, lineage and retraction — and replaces a recipe's code
+with the graph. Publishing and retracting an output are recorded as
+``ProductOutputPublished`` and ``ProductOutputRetracted``.
+
+Run modes: ``fixed`` only, so far. A fixed product has one unit, over its
+``range`` argument (``[start, end)``, ISO 8601), whose Item's time is the range's
+start; the graph reads the range as the parameter ``range``.
+"""
+
+from __future__ import annotations
+
+import logging
+from datetime import datetime
+
+import numpy as np
+from django.core.exceptions import ValidationError
+from django.db import transaction
+from django.utils import timezone
+
+from .recipe import BaseRecipe, OutputAsset, OutputItem, ResolvedInput, unit_hash
+from .workflows import load
+from .workflows import run as workflow
+
+logger = logging.getLogger(__name__)
+
+#: The argument a fixed product's range is in, and the graph parameter it is read as.
+RANGE = "range"
+
+
+# ---- creating, publishing --------------------------------------------------------
+
+
+def fill_load_units(graph: dict, organisation, arguments: dict | None = None) -> dict:
+    """``graph`` with each ``load_collection`` that names no unit given its Variable's served unit."""
+    filled = dict(graph)
+    nodes = dict(workflow.nodes(graph))
+    bound = workflow.load_nodes(graph, _parameters_known(graph, arguments))
+    for node_id, node_arguments in bound.items():
+        if node_arguments.get("units"):
+            continue
+        collection = load.find_collection(organisation, node_arguments["id"])
+        variable = load.find_variable(collection, node_arguments.get("bands"))
+        node = dict(nodes[node_id])
+        node["arguments"] = {**node.get("arguments", {}), "units": variable.unit.symbol}
+        nodes[node_id] = node
+    if "process_graph" in filled:
+        filled["process_graph"] = nodes
+        return filled
+    return nodes
+
+
+def _parameters_known(graph: dict, arguments: dict | None) -> dict:
+    """The product's arguments, with any other parameter a load names standing as ``None``."""
+    known = dict(arguments or {})
+    for node in workflow.nodes(graph).values():
+        for value in node.get("arguments", {}).values():
+            if isinstance(value, dict) and set(value) == {"from_parameter"}:
+                known.setdefault(value["from_parameter"], None)
+    return known
+
+
+def new_product(
+    *,
+    organisation,
+    name: str,
+    slug: str,
+    graph: dict,
+    output_variable: str,
+    arguments: dict | None = None,
+    output_catalog=None,
+    run_mode=None,
+    description: str = "",
+):
+    """A draft product of ``organisation``, each load given the unit it reads in."""
+    from .models import DerivedProduct
+
+    return DerivedProduct.objects.create(
+        organisation=organisation,
+        name=name,
+        slug=slug,
+        description=description,
+        graph=fill_load_units(graph, organisation, arguments),
+        arguments=dict(arguments or {}),
+        run_mode=run_mode or DerivedProduct.RunMode.FIXED,
+        output_catalog=output_catalog,
+        output_variable=output_variable,
+    )
+
+
+def _range(product) -> tuple[datetime, datetime]:
+    value = (product.arguments or {}).get(RANGE)
+    if not isinstance(value, list | tuple) or len(value) != 2 or not all(value):
+        raise ValidationError(f"A fixed product names its range: '{RANGE}': [start, end], not {value!r}")
+    try:
+        start, end = (load._instant(end) for end in value)
+    except ValueError as e:
+        raise ValidationError(f"The range {value!r} is not two ISO 8601 times") from e
+    if not start < end:
+        raise ValidationError(f"The range {value!r} ends before it starts")
+    return start, end
+
+
+def _first_input_collection(product):
+    for node_arguments in workflow.load_nodes(product.graph, product.arguments).values():
+        return load.find_collection(product.organisation, node_arguments["id"])
+    return None
+
+
+def output_catalog(product):
+    """Where the product's output collection is created: its chosen catalog, else
+    the first input's, when that is the organisation's own (ADR 0066 §14)."""
+    if product.output_catalog_id:
+        return product.output_catalog
+    first = _first_input_collection(product)
+    if first is not None and first.catalog.organisation_id == product.organisation_id:
+        return first.catalog
+    return None
+
+
+def validate(product) -> None:
+    """Raise ``ValidationError`` with every reason ``product`` cannot run."""
+    errors = []
+    try:
+        product.digest()
+    except workflow.UnknownProcess as e:
+        errors.append(str(e))
+    try:
+        loads = workflow.load_nodes(product.graph, _parameters_known(product.graph, product.arguments))
+    except ValueError as e:
+        errors.append(str(e))
+        loads = {}
+    if not loads:
+        errors.append("The workflow loads no dataset")
+    for node_id, arguments in loads.items():
+        if not arguments.get("units"):
+            errors.append(f"Step {node_id!r} names no unit to read {arguments.get('id')!r} in")
+        try:
+            load.find_variable(load.find_collection(product.organisation, arguments.get("id")), arguments.get("bands"))
+        except (load.CollectionNotFound, ValueError) as e:
+            errors.append(str(e))
+    try:
+        _range(product)
+    except ValidationError as e:
+        errors.extend(e.messages)
+    if product.output_collection_id is None and not errors:
+        catalog = output_catalog(product)
+        if catalog is None:
+            errors.append("Name a catalog of this organisation for the output: no input is in one")
+        elif catalog.organisation_id != product.organisation_id:
+            errors.append("The output catalog is another organisation's")
+    if errors:
+        raise ValidationError(errors)
+
+
+def publish(product) -> None:
+    """Validate ``product`` and make it live at its digest (ADR 0066 §12).
+
+    A changed digest makes every output stale; the next run rebuilds them, and
+    retracts an output no unit makes any more.
+    """
+    from .models import DerivedProduct
+
+    validate(product)
+    digest = product.digest()
+    with transaction.atomic():
+        changed = bool(product.published_digest) and product.published_digest != digest
+        product.published_digest = digest
+        product.published_at = timezone.now()
+        product.state = DerivedProduct.State.LIVE
+        product.save()
+        if changed:
+            mark_outputs_stale(product)
+            _retract_unmade(product)
+
+
+def mark_outputs_stale(product) -> int:
+    """Every output of ``product`` is computed again on its next run, whatever its inputs did."""
+    from georiva.core.models import Item
+
+    if product.output_collection_id is None:
+        return 0
+    stale = 0
+    for item in Item.objects.filter(collection_id=product.output_collection_id):
+        properties = dict(item.properties or {})
+        derivation = dict(properties.get("derivation") or {})
+        derivation["input_hash"] = ""
+        properties["derivation"] = derivation
+        item.properties = properties
+        item.save(update_fields=["properties"])
+        stale += 1
+    return stale
+
+
+def _retract_unmade(product) -> None:
+    """Withdraw the outputs no unit of ``product`` makes any more (a fixed range that moved)."""
+    from georiva.core.models import Item
+    from georiva.events.context import ensure_context
+
+    if product.output_collection_id is None:
+        return
+    made = {_output_time(product, unit) for unit in units(product)}
+    gone = Item.objects.filter(collection_id=product.output_collection_id).exclude(time__in=made)
+    with ensure_context(actor="system:products", organisation_id=product.organisation_id):
+        for item in gone:
+            record_retracted(product, {}, item)
+            Item.objects.filter(pk=item.pk).delete_locked()
+
+
+# ---- units -------------------------------------------------------------------
+
+
+def engine_type(product) -> str:
+    return product.engine_type
+
+
+def units(product) -> list[dict]:
+    """The product's units, each the identity of one output Item."""
+    return [{"product": product.pk}]
+
+
+def unit_label(unit: dict) -> str:
+    """How an operator names a unit: the first eight characters of its hash."""
+    return unit_hash(unit)[:8]
+
+
+def _output_time(product, unit) -> datetime:
+    return _range(product)[0]
+
+
+def run(product, *, unit_labels=None, rebuild=False, dispatch=True, reason="manual_rerun"):
+    """Run ``product``'s units — all, or those whose label starts one of ``unit_labels``.
+
+    ``rebuild`` makes the outputs stale first, as a changed digest does. Raises
+    ``ValueError`` when the product cannot run as it stands.
+    """
+    from .engine import run as run_engine
+    from .models import DerivedProduct
+
+    if product.state == DerivedProduct.State.DRAFT:
+        raise ValueError(f"{product.name} is a draft; publish it first")
+    if product.state == DerivedProduct.State.PAUSED:
+        raise ValueError(f"{product.name} is paused")
+    if product.digest() != product.published_digest:
+        raise ValueError(f"{product.name} has changed since it was published; publish it first")
+    chosen = units(product)
+    if unit_labels:
+        chosen = [u for u in chosen if any(unit_hash(u).startswith(label) for label in unit_labels)]
+        if not chosen:
+            raise ValueError(f"{product.name} has no unit {', '.join(unit_labels)}")
+    if rebuild:
+        mark_outputs_stale(product)
+    return run_engine(
+        ProductUnits(product), {"units": chosen}, dispatch=dispatch, origin=product.engine_type, reason=reason
+    )
+
+
+def product_units(engine_type: str):
+    """The engine's view of the live product ``engine_type`` names, or ``None``."""
+    from .models import DerivedProduct
+
+    product = DerivedProduct.for_origin(engine_type)
+    if product is None or product.state != DerivedProduct.State.LIVE:
+        return None
+    return ProductUnits(product)
+
+
+def organisation_for_origin(origin: str):
+    """The organisation owning the product an origin names, or ``None``."""
+    from .models import DerivedProduct
+
+    product = DerivedProduct.for_origin(origin)
+    return product.organisation_id if product else None
+
+
+# ---- the product as the engine sees it ----------------------------------------------
+
+
+class ProductUnits(BaseRecipe):
+    """A live product as the engine runs it: its graph in place of a recipe's code."""
+
+    creates_output_variables = True
+
+    def __init__(self, product):
+        self.product = product
+        self.type = product.engine_type
+        # The idempotency key of a unit is its input checksums and this (ADR 0066 §11).
+        self.version = product.published_digest
+        self.parameters = dict(product.arguments or {})
+        self.loads = workflow.load_nodes(product.graph, self.parameters)
+        self.input_units = {node_id: arguments.get("units") for node_id, arguments in self.loads.items()}
+
+    # -- units
+
+    def enumerate_units(self, selector):
+        return list((selector or {}).get("units") or units(self.product))
+
+    def candidate_units(self, trigger):
+        # A fixed product runs when it is published or run by hand, never for an arrival.
+        if not (trigger or {}).get("units"):
+            return []
+        return self.enumerate_units(trigger)
+
+    # -- inputs
+
+    def resolve_inputs(self, unit) -> dict[str, ResolvedInput]:
+        resolved = {}
+        for node_id, arguments in self.loads.items():
+            try:
+                collection = load.find_collection(self.product.organisation, arguments["id"])
+                variable = load.find_variable(collection, arguments.get("bands"))
+                pairs = load.load_inputs(collection, variable, arguments.get("temporal_extent"))
+            except load.CollectionNotFound:
+                # A collection gone, or no longer visible to the organisation: the input is absent.
+                pairs = []
+            resolved[node_id] = ResolvedInput(
+                node_id, required=True, items=[item for item, _ in pairs], assets=[asset for _, asset in pairs]
+            )
+        return resolved
+
+    # -- output
+
+    def outputs(self, unit) -> OutputItem:
+        start, end = _range(self.product)
+        return OutputItem(
+            collection=self.provision_collection(),
+            time=_output_time(self.product, unit),
+            properties={
+                "georiva:product": self.product.slug,
+                "georiva:range": [start.isoformat(), end.isoformat()],
+            },
+        )
+
+    def provision_collection(self):
+        """The product's output collection, created ``private`` the first time it runs (ADR 0066 §14)."""
+        from georiva.core.models import Collection
+
+        product = self.product
+        if product.output_collection_id is not None:
+            return product.output_collection
+        catalog = output_catalog(product)
+        if catalog is None or catalog.organisation_id != product.organisation_id:
+            raise ValueError(f"{product.name} has no catalog of its organisation to write its output in")
+        with transaction.atomic():
+            collection, _ = Collection.objects.get_or_create(
+                catalog=catalog,
+                slug=product.slug,
+                defaults={
+                    "name": product.name,
+                    "description": product.description,
+                    "visibility": Collection.Visibility.PRIVATE,
+                    "derived_by_recipe": product.engine_type,
+                },
+            )
+            if getattr(collection, "producing_product", None) not in (None, product):
+                raise ValueError(f"Collection {catalog.slug}/{collection.slug} is written by another product")
+            type(product).objects.filter(pk=product.pk).update(output_collection=collection)
+            product.output_collection = collection
+        return collection
+
+    def output_variable(self, units: str):
+        """The output Variable, created in the result's unit the first time it is written."""
+        from georiva.core.models import Unit, Variable
+
+        found, _ = Unit.objects.get_or_create(symbol=units, defaults={"name": units})
+        variable, _ = Variable.objects.get_or_create(
+            collection=self.provision_collection(),
+            slug=self.product.output_variable,
+            defaults={"name": self.product.name, "source_unit": found, "unit": found},
+        )
+        if variable.source_unit_id != found.pk:
+            raise ValueError(
+                f"Output Variable {variable.slug!r} holds {variable.source_unit.symbol}; the workflow gives {units}"
+            )
+        return variable
+
+    def transform(self, unit, resolved) -> list[OutputAsset]:
+        session = next(iter(resolved.values())).session
+        result = workflow.run_graph(
+            self.product.graph, organisation=self.product.organisation, session=session, parameters=self.parameters
+        )
+        if set(result.dims) != {"y", "x"}:
+            raise ValueError(f"A product's result is one field (y, x), not {tuple(result.dims)}")
+        units = result.attrs.get("units")
+        if not units:
+            raise ValueError("The workflow's result says no unit")
+        result = result.transpose("y", "x")
+        array = np.asarray(result.values, dtype="float32")
+        return [
+            OutputAsset(
+                variable=self.output_variable(units),
+                array=array,
+                bounds=_bounds(result),
+                crs=result.attrs.get("crs", "EPSG:4326"),
+                width=array.shape[1],
+                height=array.shape[0],
+            )
+        ]
+
+    # -- what the engine tells a product it did
+
+    def published(self, unit, item, assets) -> None:
+        record_published(self.product, unit, item, assets)
+
+    def retracted(self, unit, item) -> None:
+        record_retracted(self.product, unit, item)
+
+
+def _bounds(result) -> list[float]:
+    """``[west, south, east, north]`` of a regular grid from its cell-centre coordinates."""
+    x, y = result["x"].values, result["y"].values
+    dx = abs(x[1] - x[0]) if len(x) > 1 else 0.0
+    dy = abs(y[0] - y[1]) if len(y) > 1 else 0.0
+    return [float(x.min() - dx / 2), float(y.min() - dy / 2), float(x.max() + dx / 2), float(y.max() + dy / 2)]
+
+
+# ---- the events ------------------------------------------------------------------
+
+
+def raster_summary(assets) -> dict:
+    """``min``, ``max``, ``mean`` and ``valid_cells`` of the output as written (after any clip)."""
+    from georiva.core import values
+
+    readable = [a for a in assets if values.readable(type(a).objects.filter(pk=a.pk)).exists()]
+    if not readable:
+        return {}
+    data = values.field(readable[0]).data
+    valid = np.isfinite(data)
+    count = int(valid.sum())
+    if not count:
+        return {"min": None, "max": None, "mean": None, "valid_cells": 0}
+    cells = data[valid].astype("float64")
+    return {"min": float(cells.min()), "max": float(cells.max()), "mean": float(cells.mean()), "valid_cells": count}
+
+
+def _snapshot(product, unit, item) -> dict:
+    collection = item.collection
+    return {
+        "product": product,
+        "product_slug": product.slug,
+        "product_name": product.name,
+        "unit_hash": unit_hash(unit) if unit else "",
+        "unit_key": unit or {},
+        "collection": collection,
+        "collection_slug": collection.slug,
+        "catalog_slug": collection.catalog.slug,
+        "produced_item_id": item.pk,
+        "item_time": item.time,
+    }
+
+
+def record_published(product, unit, item, assets):
+    from georiva.events.recording import record
+
+    from .models import ProductOutputPublished
+
+    return record(ProductOutputPublished, output_summary=raster_summary(assets), **_snapshot(product, unit, item))
+
+
+def record_retracted(product, unit, item):
+    """Recorded with the summary the Item was last published with: what was withdrawn."""
+    from georiva.events.recording import record
+
+    from .models import ProductOutputPublished, ProductOutputRetracted
+
+    last = ProductOutputPublished.objects.filter(produced_item_id=item.pk).order_by("-occurred_at").first()
+    snapshot = _snapshot(product, unit, item)
+    if not unit and last is not None:
+        snapshot.update(unit_hash=last.unit_hash, unit_key=last.unit_key)
+    return record(ProductOutputRetracted, output_summary=last.output_summary if last else {}, **snapshot)
