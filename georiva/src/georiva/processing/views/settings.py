@@ -82,11 +82,8 @@ def _form(product, slug, data):
             make_first=False,
             initial=initial,
         )
-    if slug == SCHEDULE and target.run_mode == DerivedProduct.RunMode.PER_ARRIVAL:
-        # Nothing to ask: it runs for each period of its arriving input.
-        return None
     if slug == SCHEDULE:
-        schedule = schedule_form(product.run_mode)
+        schedule = schedule_form(product.run_mode, target.graph)
         return schedule(data, initial=schedule.initial_from(target.arguments))
     if slug == OUTPUTS:
         initial = {"name": product.name, "slug": product.slug, "catalog": products.output_catalog(product)}
@@ -134,16 +131,17 @@ def editing(request, product) -> builder.Editing:
     """The product's workflow as its Steps page changes it: its draft, once it is published."""
     target = products.edited(product)
 
-    def save(graph, arguments):
+    def save(graph, arguments, variants=None):
         with transaction.atomic():
-            products.edit(product, graph=graph, arguments=arguments)
+            products.edit(product, graph=graph, arguments=arguments, variants=variants)
 
     def inputs_of(graph, arguments):
         shown = copy.copy(target)
+        shown.variants = found.variants
         shown.graph, shown.arguments = graph, arguments
         return products.inputs(shown)
 
-    return builder.Editing(
+    found = builder.Editing(
         organisation=product.organisation,
         graph=target.graph,
         arguments=target.arguments or {},
@@ -156,6 +154,7 @@ def editing(request, product) -> builder.Editing:
         editable=may(request.user, "change"),
         may_view_json=may(request.user, "view_json"),
     )
+    return found
 
 
 def _context(request, product, current, **extra) -> dict:

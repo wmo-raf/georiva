@@ -154,7 +154,7 @@ def build_org_tree(organisation, *, name):
     with event_context(organisation_id=organisation.pk):
         model_run.close(RunIngestion.Closer.MANUAL)
         attempt = DerivationRun.acquire(
-            recipe_type=product.engine_type, recipe_version="1", unit_key={}, unit_hash=organisation.slug.ljust(64, "0")
+            engine_type=product.engine_type, digest="1", unit_key={}, unit_hash=organisation.slug.ljust(64, "0")
         ).mark_failed("x")
     # An Access group, named after the organisation like everything else, so the
     # sweeps reach the Download access page's group views.

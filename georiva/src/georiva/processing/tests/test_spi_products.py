@@ -15,6 +15,7 @@ from unittest import mock
 import numpy as np
 import pandas as pd
 import xarray as xr
+from django.core.exceptions import ValidationError
 
 from georiva.core import values
 from georiva.core.models import Asset, Catalog, Collection, Item, Variable
@@ -65,7 +66,7 @@ def xclim_spi(data):
 def _run_inline(**kwargs):
     from georiva.processing.tasks import run_unit_task
 
-    if kwargs["recipe_type"].startswith(DerivedProduct.ORIGIN_PREFIX):
+    if kwargs["engine_type"].startswith(DerivedProduct.ORIGIN_PREFIX):
         with ensure_context(actor="test"):
             return run_unit_task.apply(kwargs=kwargs)
     return None
@@ -171,6 +172,15 @@ class FitTests(SpiTestCase):
             )
 
 
+class LookbackTests(SpiTestCase):
+    def test_the_index_totals_over_the_window_its_fit_was_fitted_to(self):
+        spi = self.spi_product()
+        products.validate(spi)
+        spi.arguments = {"lookback": 2}
+        with self.assertRaisesMessage(ValidationError, "SPI-3 fit is made from totals over 3 periods"):
+            products.validate(spi)
+
+
 class SpiProductTests(SpiTestCase):
     def setUp(self):
         super().setUp()
@@ -269,8 +279,11 @@ class TemplateTests(SpiTestCase):
         self.assertRedirects(self.client.post(url("inputs"), chosen), url("steps"))
         self.assertEqual(self.client.get(url("steps")).status_code, 200)
         self.client.post(url("steps"))
-        self.client.post(url("schedule"))
+        schedule = self.client.get(url("schedule"))
+        self.assertContains(schedule, 'name="lookback" value="3"')
+        self.client.post(url("schedule"), {"lookback": "3"})
         self.client.post(url("outputs"), {"name": "SPI-3 (wizard)", "slug": "spi-3-w", "catalog": self.climate.pk})
         self.client.post(url("publish"), {"action": "draft"})
         made = DerivedProduct.objects.get(slug="spi-3-w")
+        self.assertEqual(made.arguments["lookback"], 3)
         self.assertEqual(self.wired(made), {band: ("climate/spi-3-fit-t", [band]) for band in SPI_BANDS})

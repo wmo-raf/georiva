@@ -44,9 +44,9 @@
             {% if per_arrival %}
                 <p class="gr-settings-fixed__why">
                     {% if arriving %}
-                        {% blocktrans with name=arriving.name %}It runs for each period of {{ name }} as it arrives. There is nothing to choose here.{% endblocktrans %}
+                        {% blocktrans with name=arriving.name %}It runs for each period of {{ name }} as it arrives.{% endblocktrans %}
                     {% else %}
-                        {% trans "It runs for each period of its data as it arrives. There is nothing to choose here." %}
+                        {% trans "It runs for each period of its data as it arrives." %}
                     {% endif %}
                 </p>
             {% endif %}

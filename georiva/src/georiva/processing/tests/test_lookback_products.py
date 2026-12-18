@@ -19,6 +19,7 @@ from georiva.events.context import ensure_context
 from georiva.ingestion.domain_signals import items_published
 from georiva.processing import products
 from georiva.processing.models import DerivationLink, DerivationRun, DerivedProduct
+from georiva.processing.workflows import load
 
 from .workflow_data import PublishedDailyTemperature, unit
 
@@ -88,10 +89,10 @@ def mean_graph(collection_id="rain/rain-dekadal"):
 
 
 def _run_inline(**kwargs):
-    """A product's unit task, run where it is queued; another recipe's (an installed plugin's) is not run."""
+    """A product's unit task, run where it is queued; another engine type's is not run."""
     from georiva.processing.tasks import run_unit_task
 
-    if kwargs["recipe_type"].startswith(DerivedProduct.ORIGIN_PREFIX):
+    if kwargs["engine_type"].startswith(DerivedProduct.ORIGIN_PREFIX):
         with ensure_context(actor="test"):
             return run_unit_task.apply(kwargs=kwargs)
     return None
@@ -162,8 +163,8 @@ class LookbackTestCase(PublishedDailyTemperature):
 
     def statuses(self, product=None):
         product = product or self.total
-        found = DerivationRun.objects.filter(recipe_type=product.engine_type)
-        return {products.load._instant(run.unit_key["period"]): run.status for run in found}
+        found = DerivationRun.objects.filter(engine_type=product.engine_type)
+        return {load._instant(run.unit_key["period"]): run.status for run in found}
 
 
 class WindowReadinessTests(LookbackTestCase):
@@ -243,6 +244,11 @@ class LookbackValidationTests(LookbackTestCase):
         self.dekadal.time_resolution = ""
         self.dekadal.save()
         with self.assertRaisesMessage(ValidationError, "time resolution"):
+            products.validate(self.total)
+
+    def test_a_total_over_another_window_than_its_lookback_is_refused(self):
+        self.total.graph["process_graph"]["total"]["arguments"]["size"] = 2
+        with self.assertRaisesMessage(ValidationError, "adds up 2 periods, but each output reads 3 periods"):
             products.validate(self.total)
 
     def test_a_lookback_of_one_needs_no_time_resolution(self):

@@ -584,7 +584,7 @@ the versions of the processes it calls decides what is stale.
 - A **product template** is a ready-made product core or a plugin offers (a `product_templates` module). Accepting
   one copies it into a product the user owns; templates never run.
 
-`processing/products.py` is the only place that joins a product to the engine: `ProductUnits` is a product as the
+`processing/products/` is the only place that joins a product to the engine: `ProductUnits` is a product as the
 engine sees it (its units, inputs, readiness, outputs, compute), and an arrival (`on_published`), a closed run or a
 person queues its units, one task each on `georiva-processing`. There are no recipes, no `RecipeRegistry` and no
 feed-declared product definitions.

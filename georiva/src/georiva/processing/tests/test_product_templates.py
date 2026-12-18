@@ -79,5 +79,5 @@ class AcceptTests(PublishedDailyTemperature):
     def test_an_accepted_template_publishes_and_runs(self):
         product = self.accept(output_catalog=self.catalog)
         products.publish(product)
-        results = products.run(product, dispatch=False)
+        results = products.run_units(product, dispatch=False)
         self.assertEqual([r.status for r in results], ["completed"])

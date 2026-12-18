@@ -35,11 +35,11 @@ TEMPLATE = "core:areas-above-or-below-thresholds"
 
 def inline_unit_tasks():
     """Run each product unit task where it is queued, as the processing worker would; the
-    installed plugins' recipes are left out."""
+    units of anything but a product are left out."""
     from georiva.processing.tasks import run_unit_task
 
     def run_now(**kwargs):
-        if kwargs["recipe_type"].startswith(DerivedProduct.ORIGIN_PREFIX):
+        if kwargs["engine_type"].startswith(DerivedProduct.ORIGIN_PREFIX):
             with ensure_context(actor="test:worker"):
                 run_unit_task.apply(kwargs=kwargs)
 
@@ -108,6 +108,21 @@ class PerRunUnitTests(ThresholdProductTestCase):
         with self.assertRaises(ValidationError) as caught:
             products.validate(self.product)
         self.assertIn("A product run per forecast run reads a forecast", " ".join(caught.exception.messages))
+
+    def test_it_names_at_least_one_level(self):
+        self.product.arguments["levels"] = []
+        with self.assertRaises(ValidationError) as caught:
+            products.validate(self.product)
+        self.assertIn("Choose levels for Areas above or below thresholds", " ".join(caught.exception.messages))
+
+    def test_it_names_at_least_one_level_whatever_the_shape_of_its_workflow(self):
+        # A second reader of the dataset: no longer a list of steps.
+        also = {"process_id": "deaccumulate", "arguments": {"data": {"from_node": "load"}}}
+        self.product.graph["process_graph"]["also"] = also
+        self.product.arguments["levels"] = []
+        with self.assertRaises(ValidationError) as caught:
+            products.validate(self.product)
+        self.assertIn("Choose levels for Areas above or below thresholds", " ".join(caught.exception.messages))
 
 
 class PerRunOutputTests(ThresholdProductTestCase):
@@ -190,7 +205,7 @@ class ClipTests(ThresholdProductTestCase):
 
         boundary = mock.Mock(geom=GEOSGeometry(box(30.0, 0.0, 30.5, 1.0).wkt), bbox=[30.0, 0.0, 30.5, 1.0])
         self.run.close(RunIngestion.Closer.MANUAL)
-        with mock.patch.object(products, "_catalog_boundary", return_value=boundary):
+        with mock.patch.object(products.engine_adapter, "_catalog_boundary", return_value=boundary):
             self.start()
         _, document = self.document(self.outputs()[0])
         for feature in document["features"]:

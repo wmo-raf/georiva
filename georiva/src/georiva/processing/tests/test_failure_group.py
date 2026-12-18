@@ -12,7 +12,7 @@ class DerivationFailureGroupTests(TestCase):
         product = DerivedProduct.objects.create(
             organisation=make_organisation(), name="Mean temperature", slug="t2m-mean", graph={}
         )
-        event = DerivationAttemptFinished(origin=product.engine_type, recipe_type=product.engine_type)
+        event = DerivationAttemptFinished(origin=product.engine_type, engine_type=product.engine_type)
 
         group = event.failure_group()
 
@@ -22,9 +22,9 @@ class DerivationFailureGroupTests(TestCase):
         )
 
     def test_without_an_origin_it_groups_under_its_engine_type(self):
-        event = DerivationAttemptFinished(origin="", recipe_type="product:7")
+        event = DerivationAttemptFinished(origin="", engine_type="product:7")
         self.assertEqual(event.failure_group_key(), "product:7")
 
     def test_a_product_that_is_gone_is_labelled_by_its_engine_type_with_no_link(self):
-        group = DerivationAttemptFinished(origin="product:999999", recipe_type="product:999999").failure_group()
+        group = DerivationAttemptFinished(origin="product:999999", engine_type="product:999999").failure_group()
         self.assertEqual((group.label, group.url), ("product:999999", None))

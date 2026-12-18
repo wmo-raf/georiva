@@ -1,0 +1,242 @@
+"""Publishing a product, and the rest of its life: process versions followed, deleted, run, paused."""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass
+
+from django.db import transaction
+from django.utils import timezone
+
+from ..units import unit_hash
+from ..workflows import run as workflow
+from . import checks, drafts, events, reading, signals, unit_list
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class PublishPlan:
+    """What publishing a product does (ADR 0066 §12)."""
+
+    #: The digest it is published at.
+    digest: str
+    #: It was never published: every unit runs.
+    first: bool
+    #: Its digest changed: every output is made again.
+    rebuild: bool
+    #: The units that run.
+    run: list
+    #: The units whose outputs are withdrawn: no longer made.
+    retract: list
+
+
+def plan(product) -> PublishPlan:
+    """What publishing ``product`` — its draft, if it has one — would do. Raises
+    ``ValidationError`` with every reason it cannot be published."""
+    target = drafts.edited(product)
+    checks.validate(target)
+    digest = target.digest()
+    wanted = unit_list.units(target)
+    if not product.published_digest:
+        return PublishPlan(digest, first=True, rebuild=False, run=wanted, retract=[])
+    rebuild = digest != product.published_digest
+    kept = {unit_hash(unit) for unit in wanted}
+    made = _made_units(product)
+    retract = [unit for unit in made if unit_hash(unit) not in kept]
+    if rebuild:
+        return PublishPlan(digest, first=False, rebuild=True, run=wanted, retract=retract)
+    live = {unit_hash(unit) for unit in unit_list.units(product)}
+    added = [unit for unit in wanted if unit_hash(unit) not in live]
+    return PublishPlan(digest, first=False, rebuild=False, run=added, retract=retract)
+
+
+def _made_units(product) -> list[dict]:
+    """The units of ``product`` with an output, as the engine recorded them."""
+    from ..models import DerivationRun
+
+    runs = DerivationRun.objects.filter(engine_type=product.engine_type, produced_item__isnull=False)
+    return [run.unit_key for run in runs.order_by("pk")]
+
+
+def publish(product) -> PublishPlan:
+    """Validate ``product`` and make it — its draft, if it has one — live at its digest (ADR 0066 §12).
+
+    A changed digest makes every output stale; the next run rebuilds them, and an
+    output no unit makes any more is retracted. Changed variant values only
+    retract the outputs of the removed units; the new ones are the plan's to run.
+    """
+    from ..models import DerivedProduct
+
+    planned = plan(product)
+    target = drafts.edited(product)
+    with transaction.atomic():
+        product.graph, product.arguments, product.variants = target.graph, target.arguments, target.variants
+        product.draft = None
+        product.published_digest = planned.digest
+        product.published_versions = workflow.process_versions(product.graph)
+        product.published_at = timezone.now()
+        product.state = DerivedProduct.State.LIVE
+        product.save()
+        if planned.rebuild:
+            mark_outputs_stale(product)
+        # The outputs of the units gone first, recorded with their unit; then any other output
+        # no unit makes any more (a range that moved).
+        _retract_units(product, planned.retract)
+        if not planned.first:
+            _retract_unmade(product)
+    return planned
+
+
+def mark_outputs_stale(product) -> int:
+    """Every output of ``product`` is computed again on its next run, whatever its inputs did."""
+    from georiva.core.models import Item
+
+    stale = 0
+    for item in Item.objects.filter(collection__in=reading.output_collections(product)):
+        properties = dict(item.properties or {})
+        derivation = dict(properties.get("derivation") or {})
+        derivation["input_hash"] = ""
+        properties["derivation"] = derivation
+        item.properties = properties
+        item.save(update_fields=["properties"])
+        stale += 1
+    return stale
+
+
+def _retract_unmade(product) -> None:
+    """Withdraw the outputs no unit of ``product`` makes any more (a fixed range that moved)."""
+    from georiva.core.models import Item
+    from georiva.events.context import ensure_context
+
+    made = {}
+    for unit in unit_list.units(product):
+        made.setdefault(unit_list.variant_collection(product, unit)[0], set()).add(unit_list._output_key(product, unit))
+    with ensure_context(actor="system:products", organisation_id=product.organisation_id):
+        for collection in reading.output_collections(product):
+            kept = made.get(collection.slug, set())
+            found = Item.objects.filter(collection=collection)
+            for item in [item for item in found if (item.time, item.reference_time) not in kept]:
+                events.record_retracted(product, {}, item)
+                Item.objects.filter(pk=item.pk).delete_locked()
+
+
+def _retract_units(product, gone: list) -> None:
+    """Withdraw the outputs of the units no longer made, and forget their runs, so no sweep makes them again."""
+    from georiva.core.models import Item
+    from georiva.events.context import ensure_context
+
+    from ..models import DerivationRun
+
+    hashes = [unit_hash(unit) for unit in gone]
+    if not hashes:
+        return
+    runs = DerivationRun.objects.filter(engine_type=product.engine_type, unit_hash__in=hashes)
+    with ensure_context(actor="system:products", organisation_id=product.organisation_id):
+        for found in runs.select_related("produced_item__collection__catalog"):
+            item = found.produced_item
+            if item is not None:
+                events.record_retracted(product, found.unit_key, item)
+                Item.objects.filter(pk=item.pk).delete_locked()
+        runs.delete()
+
+
+def adopt_process_versions(product) -> bool:
+    """Bring a live ``product`` whose only change is a later version of a process it calls to that
+    version: published at its new digest, every output stale, so its next run makes each again
+    (ADR 0066 §11). Whether it did."""
+    from ..models import DerivedProduct
+
+    if product.state != DerivedProduct.State.LIVE or not drafts._only_versions_changed(product):
+        return False
+    with transaction.atomic():
+        product.published_digest = product.digest()
+        product.published_versions = workflow.process_versions(product.graph)
+        product.save(update_fields=["published_digest", "published_versions", "modified"])
+        mark_outputs_stale(product)
+    logger.info("%s calls a later version of a process: every output is made again", product)
+    return True
+
+
+def follow_process_versions(product, *, dispatch=True) -> bool:
+    """Rebuild ``product`` if a process it calls changed and nothing else did: every unit with an output
+    run again, whatever its run mode. Whether it did."""
+    from ..models import DerivationRun
+
+    if not adopt_process_versions(product):
+        return False
+    made = _made_units(product)
+    if made:
+        with signals.ensure_product_context(product):
+            unit_list.run_units(product, only=made, dispatch=dispatch, reason=DerivationRun.RetryReason.INPUT_STALE)
+    return True
+
+
+def follow_every_process_version(*, dispatch=True) -> int:
+    """:func:`follow_process_versions` for every live product: the number rebuilt."""
+    from ..models import DerivedProduct
+
+    rebuilt = 0
+    for product in DerivedProduct.objects.filter(state=DerivedProduct.State.LIVE).select_related("organisation"):
+        try:
+            rebuilt += follow_process_versions(product, dispatch=dispatch)
+        except Exception:  # one product that cannot run costs only itself
+            logger.exception("Product %s could not follow its processes' versions", product.pk)
+    return rebuilt
+
+
+def delete(product, *, keep_outputs: bool) -> None:
+    """Remove ``product`` (ADR 0066 §14).
+
+    ``keep_outputs`` keeps its output collection and Items as plain data, written by
+    no product; otherwise each output is retracted, recorded as such, and the
+    collection goes with them. Its runs go either way.
+    """
+    from georiva.core.models import Item
+    from georiva.events.context import ensure_context
+
+    from ..models import DerivationRun
+
+    with transaction.atomic(), ensure_context(actor="system:products", organisation_id=product.organisation_id):
+        for collection in reading.output_collections(product):
+            if keep_outputs:
+                type(collection).objects.filter(pk=collection.pk).update(derived_by="")
+                continue
+            for item in Item.objects.filter(collection=collection).select_related("collection__catalog"):
+                events.record_retracted(product, {}, item)
+                Item.objects.filter(pk=item.pk).delete_locked()
+            collection.delete()
+        DerivationRun.objects.filter(engine_type=product.engine_type).delete()
+        product.delete()
+
+
+def start(product, *, reason="manual_rerun"):
+    """Publish ``product`` and run its units, one task each on ``georiva-processing``.
+
+    A fixed product runs when it is published (ADR 0066 §9); a republished one runs
+    what its plan says. Raises ``ValidationError`` when it cannot be published.
+    """
+    planned = publish(product)
+    if not planned.run:
+        return []
+    return unit_list.run_units(product, only=planned.run, reason=reason)
+
+
+def pause(product) -> None:
+    """Stop ``product`` running, its outputs kept (ADR 0066 §12). Only a live product pauses."""
+    from ..models import DerivedProduct
+
+    if product.state != DerivedProduct.State.LIVE:
+        raise ValueError(f"{product.name} is not live")
+    product.state = DerivedProduct.State.PAUSED
+    product.save(update_fields=["state", "modified"])
+
+
+def resume(product) -> None:
+    """Make a paused ``product`` live again, at the digest it was published at."""
+    from ..models import DerivedProduct
+
+    if product.state != DerivedProduct.State.PAUSED:
+        raise ValueError(f"{product.name} is not paused")
+    product.state = DerivedProduct.State.LIVE
+    product.save(update_fields=["state", "modified"])

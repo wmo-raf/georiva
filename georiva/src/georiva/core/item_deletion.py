@@ -170,7 +170,7 @@ def _origin(pk, source_file, harvested_by_id, produced_item_ids) -> str:
 
 
 def _run_label(run) -> str:
-    return run.origin or run.recipe_type
+    return run.origin or run.engine_type
 
 
 def _producing_runs(item_ids) -> list[tuple[int, str]]:
@@ -180,7 +180,7 @@ def _producing_runs(item_ids) -> list[tuple[int, str]]:
     return [
         (run.produced_item_id, _run_label(run))
         for run in DerivationRun.objects.filter(produced_item_id__in=item_ids).only(
-            "produced_item_id", "origin", "recipe_type"
+            "produced_item_id", "origin", "engine_type"
         )
     ]
 
@@ -196,7 +196,7 @@ def _runs_fed_by(item_ids, *, exclude) -> list[tuple[int, str]]:
     return [
         (run.produced_item_id, _run_label(run))
         for run in DerivationRun.objects.filter(produced_item_id__in=derived).only(
-            "produced_item_id", "origin", "recipe_type"
+            "produced_item_id", "origin", "engine_type"
         )
     ]
 

@@ -21,7 +21,7 @@ import json
 from dataclasses import dataclass
 
 from django.contrib import messages
-from django.core.exceptions import PermissionDenied, ValidationError
+from django.core.exceptions import PermissionDenied
 from django.shortcuts import redirect, render
 from django.urls import reverse
 from django.utils.translation import gettext as _
@@ -37,16 +37,13 @@ from georiva.processing import lineage, products
 from georiva.processing.models import DerivationRun, DerivedProduct, ProductOutputPublished
 from georiva.processing.workflows.templates import template_catalogue
 
+from . import publishing
 from .steps import step_cards
 
 OVERVIEW, WORKFLOW, NEIGHBOURS, RUNS, SETTINGS = "overview", "workflow", "neighbours", "runs", "settings"
 
 #: The icon of a derived product, on its card and its page.
 ICON = "cogs"
-
-#: Above this many units, publishing asks to be confirmed (ADR 0066 §12).
-CONFIRM_ABOVE = 100
-
 
 # ---- who may ----------------------------------------------------------------------
 
@@ -96,8 +93,8 @@ def last_runs(product_list) -> dict:
     """The latest unit run of each product, by its engine type, in one query."""
     types = [p.engine_type for p in product_list]
     latest = {}
-    for found in DerivationRun.objects.filter(recipe_type__in=types).order_by("recipe_type", "-modified"):
-        latest.setdefault(found.recipe_type, found)
+    for found in DerivationRun.objects.filter(engine_type__in=types).order_by("engine_type", "-modified"):
+        latest.setdefault(found.engine_type, found)
     return latest
 
 
@@ -121,9 +118,15 @@ def run_mode_text(product) -> str:
 
     if product.run_mode == DerivedProduct.RunMode.PER_ARRIVAL:
         arriving = products.arrival_collection(product)[0]
-        if arriving is not None:
+        count = products.lookback(product)
+        if arriving is None:
+            return str(product.get_run_mode_display())
+        if count == 1:
             return _("For each period of %(name)s, as it arrives") % {"name": arriving.name}
-        return str(product.get_run_mode_display())
+        return _("For each period of %(name)s, as it arrives, over %(count)s periods up to it") % {
+            "name": arriving.name,
+            "count": count,
+        }
     if product.run_mode == product.RunMode.PER_RUN:
         days = (product.arguments or {}).get(products.DAYS) or products.DEFAULT_DAYS
         return _("As each forecast run closes, for %(days)s days of it") % {"days": days}
@@ -346,7 +349,7 @@ def runs(request, pk):
             number=str(found.attempts),
         )
 
-    records = DerivationRun.objects.filter(recipe_type=product.engine_type).order_by("-modified", "-pk")
+    records = DerivationRun.objects.filter(engine_type=product.engine_type).order_by("-modified", "-pk")
     return render(
         request,
         "georivaprocessing/products/runs.html",
@@ -374,25 +377,10 @@ def publish(request, pk):
 
     A fixed product runs as it is published (§9)."""
     product = get_product(request, pk, "publish")
-    errors, planned = [], None
-    try:
-        planned = products.plan(product)
-    except ValidationError as e:
-        errors = e.messages
-    count = len(planned.run) if planned else 0
-    needs_confirming = count > CONFIRM_ABOVE
-
-    if request.method == "POST" and not errors:
-        if needs_confirming and not request.POST.get("confirm"):
-            messages.error(request, _("Confirm that %(count)s units should run.") % {"count": count})
-        else:
-            try:
-                products.start(product)
-            except (ValidationError, ValueError) as e:
-                errors = getattr(e, "messages", [str(e)])
-            else:
-                messages.success(request, _("%(name)s is published.") % {"name": product.name})
-                return redirect("products_page", product.pk)
+    planned = publishing.planned(product)
+    if request.method == "POST" and publishing.publish(request, planned):
+        messages.success(request, _("%(name)s is published.") % {"name": product.name})
+        return redirect("products_page", product.pk)
 
     return render(
         request,
@@ -401,12 +389,7 @@ def publish(request, pk):
             **shell_context(
                 request, product, OVERVIEW, trail=[{"url": None, "label": _("Publish")}], title=_("Publish")
             ),
-            "errors": errors,
-            "count": count,
-            "plan": planned,
-            "retract_count": len(planned.retract) if planned else 0,
-            "needs_confirming": needs_confirming,
-            "confirm_above": CONFIRM_ABOVE,
+            **planned.context(),
             "has_draft": products.has_draft(product),
         },
     )

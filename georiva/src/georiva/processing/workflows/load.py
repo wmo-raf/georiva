@@ -15,7 +15,7 @@ along as attributes, so a later step can tell a running total from an
 instantaneous field without asking the catalog again.
 
 A product reads only collections its organisation can see: all of its own, and
-the ``public`` collections of other organisations (:func:`readable_collections`).
+the ``public`` collections of other organisations (``Collection.objects.readable_by_org``).
 """
 
 from __future__ import annotations
@@ -59,29 +59,16 @@ class CollectionRef:
         return cls(parts[0], parts[1])
 
 
-def readable_collections(organisation):
-    """The collections a product of ``organisation`` may read.
-
-    Every collection of its own, whatever its visibility — an ``internal``
-    intermediate is read by the products after it — and the collections any
-    caller may be served from other organisations: ``public`` and servable.
-    """
-    from django.db.models import Q
-
-    from georiva.core.models import Collection
-
-    public = Collection.objects.public().values("pk")
-    return Collection.objects.filter(Q(catalog__organisation=organisation) | Q(pk__in=public))
-
-
 def find_collection(organisation, collection_id: str):
     """The collection ``collection_id`` names, if ``organisation`` may read it."""
+    from georiva.core.models import Collection
+
     ref = CollectionRef.parse(collection_id)
     owner = {"catalog__organisation__slug": ref.organisation} if ref.organisation else {}
     if not owner:
         owner = {"catalog__organisation": organisation}
     found = (
-        readable_collections(organisation)
+        Collection.objects.readable_by_org(organisation)
         .filter(catalog__slug=ref.catalog, slug=ref.collection, **owner)
         .select_related("catalog", "catalog__organisation")
         .first()

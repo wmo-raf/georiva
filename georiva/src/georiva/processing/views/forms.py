@@ -11,15 +11,14 @@ from datetime import UTC, datetime
 from django import forms
 from django.utils.translation import gettext_lazy as _
 
-from georiva.core.models import Catalog, Variable
+from georiva.core.models import Catalog, Collection, Variable
 from georiva.processing import products
-from georiva.processing.workflows import load
 
 
 def readable_variables(organisation):
     """The Variables a product of ``organisation`` may read, by catalog, collection and name."""
     return (
-        Variable.objects.filter(collection__in=load.readable_collections(organisation))
+        Variable.objects.filter(collection__in=Collection.objects.readable_by_org(organisation))
         .select_related("collection__catalog__organisation", "unit")
         .order_by("collection__catalog__name", "collection__name", "name")
     )
@@ -141,11 +140,59 @@ class PerRunForm(forms.Form):
         return {"days": (arguments or {}).get(DAYS) or DEFAULT_DAYS}
 
 
-def schedule_form(run_mode: str):
-    """The form asking when a product of ``run_mode`` runs."""
+class ArrivalForm(forms.Form):
+    """When a product runs per arrival: as each period arrives. Nothing of its own to ask."""
+
+    def arguments(self) -> dict:
+        return {}
+
+    @staticmethod
+    def initial_from(arguments: dict) -> dict:
+        return {}
+
+
+def asks_lookback(run_mode: str, graph: dict | None = None) -> bool:
+    """Whether a product reads a number of periods for each output (ADR 0066 §9): one run per arrival
+    does, and so does any whose workflow reads its lookback (a fit to 3-month totals)."""
+    from georiva.processing.models import DerivedProduct
+    from georiva.processing.workflows import run as workflow
+
+    if run_mode == DerivedProduct.RunMode.PER_ARRIVAL:
+        return True
+    return graph is not None and products.LOOKBACK in workflow.parameters_named(workflow.nodes(graph))
+
+
+def schedule_form(run_mode: str, graph: dict | None = None):
+    """The form asking when a product of ``run_mode`` runs — and over how many periods, where it reads
+    a lookback (:func:`asks_lookback`)."""
     from georiva.processing.models import DerivedProduct
 
-    return PerRunForm if run_mode == DerivedProduct.RunMode.PER_RUN else RangeForm
+    base = {
+        DerivedProduct.RunMode.PER_RUN: PerRunForm,
+        DerivedProduct.RunMode.PER_ARRIVAL: ArrivalForm,
+    }.get(run_mode, RangeForm)
+    if not asks_lookback(run_mode, graph):
+        return base
+
+    class WithLookback(base):
+        lookback = forms.IntegerField(
+            label=_("Periods each output reads"),
+            min_value=1,
+            max_value=products.MAX_LOOKBACK,
+            help_text=_(
+                "How many periods of its data each output is made from, its own the last: 3 for a 3-dekad "
+                "total or an SPI-3. A step totalling over a window totals over these."
+            ),
+        )
+
+        def arguments(self) -> dict:
+            return {**super().arguments(), products.LOOKBACK: self.cleaned_data[products.LOOKBACK]}
+
+        @staticmethod
+        def initial_from(arguments: dict) -> dict:
+            return {**base.initial_from(arguments), products.LOOKBACK: (arguments or {}).get(products.LOOKBACK, 1)}
+
+    return WithLookback
 
 
 class OutputsForm(forms.Form):

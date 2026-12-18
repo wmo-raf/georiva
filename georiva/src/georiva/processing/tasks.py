@@ -55,7 +55,7 @@ def setup_periodic_tasks(sender, **kwargs):
 )
 def run_unit_task(
     self,
-    recipe_type: str,
+    engine_type: str,
     unit: dict,
     origin: str = None,
     unit_index: int = None,
@@ -64,7 +64,7 @@ def run_unit_task(
 ):
     """Run a single ProductionUnit of a live derived product (one DerivationRun).
 
-    ``recipe_type`` is the product's engine type (``product:<pk>``), the name the
+    ``engine_type`` is the product's engine type (``product:<pk>``), the name the
     DerivationRun keeps it under.
 
     ``unit_index``/``unit_total`` are the batch ordinal stamped at dispatch
@@ -80,9 +80,9 @@ def run_unit_task(
     from georiva.processing.models import DerivationRun
     from georiva.processing.products import product_units
 
-    product = product_units(recipe_type)
+    product = product_units(engine_type)
     if product is None:
-        logger.error("No live product '%s' — dropping unit", recipe_type)
+        logger.error("No live product '%s' — dropping unit", engine_type)
         return
 
     if self.request.retries:
@@ -93,7 +93,7 @@ def run_unit_task(
     logger.info(
         "[task %s] run_unit_task received product=%s origin=%s reason=%s (celery_id=%s)",
         pos,
-        recipe_type,
+        engine_type,
         origin,
         reason,
         worker_id or "-",
@@ -107,7 +107,7 @@ def run_unit_task(
         unit_total=unit_total,
         reason=reason,
     )
-    logger.info("[task %s] run_unit_task finished product=%s → %s", pos, recipe_type, result.status)
+    logger.info("[task %s] run_unit_task finished product=%s → %s", pos, engine_type, result.status)
 
     # What a unit made is an arrival too: the products reading it run, and its parked
     # dependents wake (``products.on_unit_completed``, ADR 0020). After commit, and
@@ -123,7 +123,7 @@ def run_unit_task(
         event = DerivationAttemptFinished.objects.filter(pk=result.event_id).first()
         if item is not None:
             transaction.on_commit(
-                partial(unit_completed.send, sender=None, item=item, recipe_type=recipe_type, event=event)
+                partial(unit_completed.send, sender=None, item=item, engine_type=engine_type, event=event)
             )
 
 
@@ -145,23 +145,31 @@ def sweep_derivations():
       3. ``resurrect_not_ready_units`` — re-dispatches parked NOT_READY units
          whose required inputs now resolve (ADR-0020), which passes 1–2 never
          inspect either.
+
+    Before them, every live product calling a process whose version changed since it
+    was published, and nothing else, is rebuilt (``follow_every_process_version``).
     """
     from georiva.processing.invocation import (
         reclaim_stale_running,
         resurrect_not_ready_units,
         sweep_stale_units,
     )
+    from georiva.processing.products import follow_every_process_version
 
+    # First, so a product calling a changed process is rebuilt rather than found changed (ADR 0066 §11).
+    rebuilt = follow_every_process_version()
     input_stale = sweep_stale_units(sweep="derivations")
     reclaimed = reclaim_stale_running(sweep="derivations")
     revived = resurrect_not_ready_units(sweep="derivations")
     logger.info(
-        "sweep_derivations: %d input-stale re-dispatched, %d stale-RUNNING reclaimed, %d not-ready revived",
+        "sweep_derivations: %d products rebuilt for a changed process, %d input-stale re-dispatched, "
+        "%d stale-RUNNING reclaimed, %d not-ready revived",
+        rebuilt,
         input_stale,
         reclaimed,
         revived,
     )
-    return {"input_stale": input_stale, "reclaimed": reclaimed, "revived": revived}
+    return {"rebuilt": rebuilt, "input_stale": input_stale, "reclaimed": reclaimed, "revived": revived}
 
 
 @app.task(

@@ -33,10 +33,10 @@ from .workflow_data import (
 
 
 def _run_inline(**kwargs):
-    """A product's unit task, run where it is queued; another recipe's (an installed plugin's) is not run."""
+    """A product's unit task, run where it is queued; another engine type's is not run."""
     from georiva.processing.tasks import run_unit_task
 
-    if kwargs["recipe_type"].startswith(DerivedProduct.ORIGIN_PREFIX):
+    if kwargs["engine_type"].startswith(DerivedProduct.ORIGIN_PREFIX):
         with ensure_context(actor="test"):
             return run_unit_task.apply(kwargs=kwargs)
     return None
@@ -71,7 +71,7 @@ class ArrivalTestCase(PublishedDekadalRainfall):
 
     def make_normal(self):
         products.publish(self.normal)
-        products.run(self.normal, dispatch=False)
+        products.run_units(self.normal, dispatch=False)
 
     def outputs(self, slug="dekadal-anomaly"):
         return Item.objects.filter(collection__catalog=self.chirps, collection__slug=slug)
@@ -146,7 +146,7 @@ class ArrivalBeforeItsNormalTests(ArrivalTestCase):
         products.publish(self.normal)
         # Each normal made is announced once its attempt is committed.
         with self.captureOnCommitCallbacks(execute=True):
-            products.run(self.normal)
+            products.run_units(self.normal)
 
         (absolute,) = self.outputs()
         np.testing.assert_allclose(self.field(absolute), CHIRPS_REFERENCE["anomaly"], rtol=1e-5, equal_nan=True)

@@ -41,9 +41,9 @@ class FailuresTestCase(TestCase):
         cls.feed = DataFeed.objects.create(name="CHIRPS", catalog=catalog)
         with event_context(organisation_id=cls.kenya.pk):
             FetchRun.objects.create(data_feed=cls.feed).mark_failed("source down")
-            DerivationRun.acquire(
-                recipe_type="promotion", recipe_version="1", unit_key={}, unit_hash="a" * 64
-            ).mark_failed("boom")
+            DerivationRun.acquire(engine_type="promotion", digest="1", unit_key={}, unit_hash="a" * 64).mark_failed(
+                "boom"
+            )
             # A success is not a failure.
             FileIngestion.register("sources", "kenya/chirps/rainfall/good.tif")
             FileIngestion.acquire("sources", "kenya/chirps/rainfall/good.tif", "w")

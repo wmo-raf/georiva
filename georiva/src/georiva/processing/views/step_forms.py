@@ -6,6 +6,11 @@ levels, a choice of its enum, a tick, a number or a line of text. The process's
 metadata says the kind where its schema does not; its ``labels`` say a parameter's name
 in words.
 
+A value may be made a **variant** (ADR 0066 §10): several values, each making its own
+output — an Item for each calendar slot, or a collection for each other value. A step's
+own value made one becomes a parameter of the product, named after the argument.
+Each value that may vary is asked with "One value or several", and the values.
+
 A value lives in one of two places. A step's own argument is written in its node. One
 the template made a **parameter** of the product (``{"from_parameter": "season"}``) is
 kept in the product's arguments, asked once at the first step reading it, and changes
@@ -31,7 +36,7 @@ from django.utils.translation import gettext_lazy
 
 from georiva.geoprocessing import slots
 from georiva.geoprocessing.temporal import SEASONS
-from georiva.processing.workflows import load, step_list
+from georiva.processing.workflows import load, refs, step_list
 from georiva.processing.workflows import run as workflow
 from georiva.processing.workflows.processes import Field, process_registry
 
@@ -39,12 +44,6 @@ from georiva.processing.workflows.processes import Field, process_registry
 ANSWERED = "steps_form"
 
 _MISSING = object()
-
-
-def _parameter(value) -> str | None:
-    if isinstance(value, dict) and set(value) == {"from_parameter"}:
-        return value["from_parameter"]
-    return None
 
 
 def _numbers(text: str) -> list:
@@ -218,7 +217,7 @@ class YearsAsker(Asker):
                 start = end = None
             if start is not None:
                 first, last = start.year, (end.year - 1 if (end.month, end.day) == (1, 1) else end.year)
-        if _parameter(current) == given and given:
+        if refs.parameter_of(current) == given and given:
             chosen = GIVEN
         elif first is not None:
             chosen = YEARS
@@ -291,6 +290,102 @@ ASKERS = {
 }
 
 
+# ---- variants -----------------------------------------------------------------------------------
+
+#: The kinds of value that may be a variant: Items for each calendar slot, collections for any of them.
+VARYING = (Field.SLOT, Field.CHOICE, Field.BOOLEAN, Field.INTEGER, Field.NUMBER, Field.TEXT)
+VARIANT, VALUES = "__variant", "__values"
+EVERY = "*"
+
+
+def _slot_value(slot) -> str:
+    return f"{slot['resolution']}:{slot['index']}"
+
+
+class VariantAsker:
+    """Whether a value is one, or several each making its own output, and the several."""
+
+    def __init__(self, key, kind, schema):
+        self.key, self.kind, self.schema = key, kind, schema or {}
+
+    def fields(self, becomes: str, values) -> dict:
+        from georiva.processing import products
+
+        choices = [("", _("One value"))]
+        if self.kind == Field.SLOT:
+            choices.append((products.VARIANT_ITEMS, _("An output for each of several slots")))
+        choices.append((products.VARIANT_COLLECTIONS, _("A collection for each of several values")))
+        found = {
+            f"{self.key}{VARIANT}": forms.ChoiceField(
+                label=_("One value or several"), choices=choices, required=False, initial=becomes or ""
+            )
+        }
+        values = values if isinstance(values, list) else []
+        if self.kind == Field.SLOT:
+            groups = []
+            for resolution, heading in (("month", _("Months")), ("dekad", _("Dekads")), ("pentad", _("Pentads"))):
+                every = [(f"{resolution}:{EVERY}", _("Every one of them"))]
+                every += [(_slot_value(s), slots.label(s)) for s in slots.every(resolution)]
+                groups.append((heading, every))
+            initial = [_slot_value(v) for v in values if slots.is_slot(v)]
+            found[f"{self.key}{VALUES}"] = forms.MultipleChoiceField(
+                label=_("The slots"), choices=groups, required=False, initial=initial
+            )
+        else:
+            text = ", ".join("yes" if v is True else "no" if v is False else str(v) for v in values)
+            found[f"{self.key}{VALUES}"] = forms.CharField(
+                label=_("The values"),
+                required=False,
+                initial=text,
+                help_text=_("Separated by commas: each makes a collection of its own."),
+            )
+        return found
+
+    def becomes(self, cleaned) -> str:
+        return cleaned.get(f"{self.key}{VARIANT}") or ""
+
+    def values(self, cleaned, form) -> list | None:
+        name = f"{self.key}{VALUES}"
+        raw = cleaned.get(name)
+        if self.kind == Field.SLOT:
+            found = []
+            for chosen in raw or []:
+                resolution, _sep, index = chosen.partition(":")
+                every = slots.every(resolution) if index == EVERY else [{"resolution": resolution, "index": int(index)}]
+                found.extend(s for s in every if s not in found)
+        else:
+            found = []
+            for part in str(raw or "").split(","):
+                if not part.strip():
+                    continue
+                value = self._value(part.strip())
+                if value is None:
+                    form.add_error(name, _("“%(value)s” is not one of the values this step takes.") % {"value": part})
+                    return None
+                found.append(value)
+        if not found:
+            form.add_error(name, _("Choose at least one value."))
+            return None
+        return found
+
+    def _value(self, text):
+        if self.kind == Field.BOOLEAN:
+            return {"yes": True, "true": True, "no": False, "false": False}.get(text.lower())
+        if self.kind in (Field.INTEGER, Field.NUMBER):
+            try:
+                number = float(text)
+            except ValueError:
+                return None
+            if self.kind == Field.INTEGER:
+                return int(number) if number.is_integer() else None
+            return int(number) if number.is_integer() else number
+        if self.kind == Field.CHOICE:
+            schemas = self.schema if isinstance(self.schema, list) else [self.schema]
+            enum = next((s["enum"] for s in schemas if isinstance(s, dict) and s.get("enum")), [])
+            return text if text in enum else None
+        return text
+
+
 # ---- the form -----------------------------------------------------------------------------------
 
 
@@ -302,6 +397,10 @@ class Asked:
     name: str
     #: The product's parameter it is kept in, or "" for the step's own argument.
     parameter: str = ""
+    #: Asks whether it is one value or a variant's several, for a kind that may vary.
+    variant: VariantAsker | None = None
+    #: For a step's own value made a variant: the parameter it becomes.
+    new_parameter: str = ""
 
 
 def _given_span(run_mode: str):
@@ -318,6 +417,17 @@ def _ordered(graph: dict) -> list[str]:
         from .steps import _order
 
         return _order(workflow.nodes(graph))
+
+
+def _free(name: str, node_id: str, taken: set) -> str:
+    """A parameter name for a step's own value made a variant: the argument's, unless another has it."""
+    for candidate in (name, f"{node_id}_{name}"):
+        if candidate not in taken:
+            return candidate
+    n = 2
+    while f"{node_id}_{name}_{n}" in taken:
+        n += 1
+    return f"{node_id}_{name}_{n}"
 
 
 class StepsForm(forms.Form):
@@ -342,9 +452,13 @@ class StepsForm(forms.Form):
     ):
         super().__init__(*args, **kwargs)
         self.graph, self.arguments = graph, dict(arguments or {})
+        self.variants = dict(variants or {})
+        taken = workflow.parameters_named(workflow.nodes(graph)) | set(self.arguments)
         self.asked: dict[str, Asked] = {}
         self._names: dict[str, list[str]] = {}
         self.by_node: dict[str, list[str]] = {}
+        #: Each step's variant fields, by step: drawn apart from its values, folded away until used.
+        self.variant_by_node: dict[str, list[str]] = {}
         #: Each step's arguments a field asks, by step: what its card need not show again.
         self.answers: dict[str, set] = {}
         nodes = workflow.nodes(graph)
@@ -358,10 +472,10 @@ class StepsForm(forms.Form):
             for parameter in entry.parameters:
                 name = parameter["name"]
                 kind = entry.field(name)
-                if kind in (Field.STEP, Field.HIDDEN, Field.GIVEN) or kind not in ASKERS:
+                if kind in (Field.STEP, Field.HIDDEN, Field.GIVEN, Field.LOOKBACK) or kind not in ASKERS:
                     continue
                 value = node.get("arguments", {}).get(name, _MISSING)
-                bound = _parameter(value)
+                bound = refs.parameter_of(value)
                 optional = bool(parameter.get("optional"))
                 default = parameter.get("default")
                 context = {"organisation": organisation}
@@ -370,7 +484,7 @@ class StepsForm(forms.Form):
                     optional = True
                     context.update(given=given, given_label=given_label)
                 if bound is not None and not (kind == Field.YEARS and bound == given):
-                    if bound in step_list.GIVEN_PARAMETERS or bound in variants:
+                    if bound in step_list.GIVEN_PARAMETERS:
                         continue
                     # A product's own span (a baseline) is years, never the run mode's.
                     context.pop("given", None)
@@ -378,6 +492,9 @@ class StepsForm(forms.Form):
                     if bound in self.asked:
                         continue
                     key, current, parameter_name = bound, self.arguments.get(bound, default), bound
+                    if bound in self.variants:
+                        values = current if isinstance(current, list) else []
+                        current = values[0] if values else default
                 else:
                     if not own_values:
                         continue
@@ -400,10 +517,25 @@ class StepsForm(forms.Form):
                     context=context,
                 )
                 made = asker.fields(current)
+                varying = None
+                if kind in VARYING:
+                    varying = VariantAsker(key, kind, parameter.get("schema"))
+                    becomes = self.variants.get(parameter_name, "") if parameter_name else ""
+                    made.update(varying.fields(becomes, self.arguments.get(parameter_name) if becomes else None))
+                    if self.is_bound and self.data.get(self.add_prefix(f"{key}{VARIANT}")):
+                        # Several values: the one value is not needed.
+                        for single in asker.fields(current):
+                            made[single].required = False
                 self._names[key] = list(made)
                 self.fields.update(made)
-                self.asked[key] = Asked(asker, node_id, name, parameter_name)
-                self.by_node.setdefault(node_id, []).extend(made)
+                self.asked[key] = Asked(asker, node_id, name, parameter_name, varying)
+                varied = (f"{key}{VARIANT}", f"{key}{VALUES}")
+                self.by_node.setdefault(node_id, []).extend(n for n in made if n not in varied)
+                self.variant_by_node.setdefault(node_id, []).extend(n for n in made if n in varied)
+                if varying is not None and not parameter_name:
+                    # Made a variant, a step's own value is kept as a parameter of the product named after it.
+                    self.asked[key].new_parameter = _free(name, node_id, taken)
+                    taken.add(self.asked[key].new_parameter)
         self.fields[ANSWERED] = forms.CharField(required=False, widget=forms.HiddenInput, initial="1")
         self.answered = self.data is not None and any(self.add_prefix(n) in self.data for n in self.fields)
         if self.is_bound and not self.answered:
@@ -423,6 +555,21 @@ class StepsForm(forms.Form):
     def fields_of(self, node_id: str) -> list:
         return [self[name] for name in self.by_node.get(node_id, [])]
 
+    def variant_fields_of(self, node_id: str) -> list:
+        return [self[name] for name in self.variant_by_node.get(node_id, [])]
+
+    def varies(self, node_id: str) -> bool:
+        """Whether a value of the step is a variant: its variant fields are shown unfolded."""
+        return bool(self.variant_values(node_id))
+
+    def variant_values(self, node_id: str) -> list:
+        """The values of each of the step's variants, as the product has them: what its card says it makes."""
+        return [
+            self.arguments.get(a.parameter)
+            for a in self.asked.values()
+            if a.node_id == node_id and a.parameter and a.parameter in self.variants
+        ]
+
     def unasked_fields(self) -> list:
         """Every field but the marker, in order: where a list of steps is not shown with them."""
         return [self[name] for name in self.fields if name != ANSWERED]
@@ -436,22 +583,46 @@ class StepsForm(forms.Form):
     def clean(self):
         cleaned = super().clean()
         self.values = {}
+        #: ``{key: (what it becomes, its values)}`` of each value answered as a variant, or as one value ("").
+        self.varied = {}
         for key, asked in self.asked.items():
             if key in self.kept or any(name in self._errors for name in self._names[key]):
                 continue
+            if asked.variant is not None and asked.variant.becomes(cleaned):
+                values = asked.variant.values(cleaned, self)
+                if values is not None:
+                    self.varied[key] = (asked.variant.becomes(cleaned), values)
+                continue
+            if asked.variant is not None:
+                self.varied[key] = ("", None)
             self.values[key] = asked.asker.value(cleaned, self)
         return cleaned
 
-    def apply(self, graph: dict, arguments: dict, *, organisation=None) -> tuple[dict, dict]:
-        """``(graph, arguments)`` with the answers written in: a parameter into the arguments, a step's
-        own value into its node, a dataset read in its unit now."""
+    def apply(self, graph: dict, arguments: dict, variants=None, *, organisation=None) -> tuple[dict, dict, dict]:
+        """``(graph, arguments, variants)`` with the answers written in: a parameter into the arguments, a
+        step's own value into its node, a dataset read in its unit now; a variant's values into the
+        arguments, a step's own value made one bound to a parameter of its name."""
         import copy
 
         from georiva.processing import products
 
+        variants = dict(self.variants if variants is None else variants)
         if not self.answered:
-            return graph, arguments
+            return graph, arguments, variants
         graph, arguments = copy.deepcopy(graph), dict(arguments or {})
+        for key, (becomes, values) in self.varied.items():
+            asked = self.asked[key]
+            parameter = asked.parameter
+            if becomes:
+                if not parameter:
+                    parameter = asked.new_parameter
+                    node_arguments = workflow.nodes(graph)[asked.node_id].setdefault("arguments", {})
+                    node_arguments[asked.name] = {"from_parameter": parameter}
+                arguments[parameter] = values
+                variants[parameter] = becomes
+            elif parameter in variants:
+                # One value again: what was asked as one is written below.
+                del variants[parameter]
         for key, asked in self.asked.items():
             if key not in self.values:
                 continue
@@ -463,4 +634,4 @@ class StepsForm(forms.Form):
                     graph = products.read_variable(graph, asked.node_id, organisation, value)
             else:
                 workflow.nodes(graph)[asked.node_id].setdefault("arguments", {})[asked.name] = value
-        return graph, arguments
+        return graph, arguments, variants

@@ -66,7 +66,7 @@ class PreviewTests(PreviewTestCase):
         self.assertAlmostEqual(found.facts["min"], float(MEAN_DEGC[0, 0]), places=4)
         self.assertAlmostEqual(found.facts["max"], float(MEAN_DEGC[0, 0]), places=4)
         self.assertEqual(found.facts["unit"], "degC")
-        self.assertTrue(previews.read_image("kenya", found.key).startswith(b"\x89PNG"))
+        self.assertTrue(previews.read_image(found).startswith(b"\x89PNG"))
         (west, north), _, (east, south), _ = found.facts["corners"]
         self.assertAlmostEqual(west, 30.0, places=3)
         self.assertAlmostEqual(east, 35.0, places=3)
@@ -86,7 +86,7 @@ class PreviewTests(PreviewTestCase):
     def test_it_is_kept_under_the_organisation_in_the_previews_bucket(self):
         found = self.preview()
 
-        self.assertEqual(found.image_path, f"kenya/derived-products/{found.key}.png")
+        self.assertEqual(found.image_path, f"kenya/previews/{found.key}.png")
         self.assertTrue(storage.previews.exists(found.image_path))
 
     def test_it_is_made_once_and_then_found(self):

@@ -40,26 +40,22 @@ class UnitThroughTheEngineTests(LiveMeanTemperature):
         links = DerivationLink.objects.filter(derived_item=item)
         self.assertEqual(sorted(link.source_item_id for link in links), sorted(i.pk for i in self.items))
         self.assertEqual(
-            {(link.recipe_id, link.recipe_version, link.input_hash) for link in links},
+            {(link.engine_type, link.digest, link.input_hash) for link in links},
             {(self.engine_type, self.product.published_digest, result.input_hash)},
         )
 
     def test_derivation_run_records_lifecycle(self):
         result = self.run_unit()
-        run_rec = DerivationRun.objects.get(recipe_type=self.engine_type)
+        run_rec = DerivationRun.objects.get(engine_type=self.engine_type)
         self.assertEqual(run_rec.status, DerivationRun.Status.COMPLETED)
         self.assertEqual(run_rec.produced_item_id, result.item_id)
         self.assertEqual(run_rec.input_hash, result.input_hash)
 
     def test_second_concurrent_acquire_is_blocked_by_lock(self):
         uhash = unit_hash(self.unit)
-        first = DerivationRun.acquire(
-            recipe_type=self.engine_type, recipe_version="1", unit_key=self.unit, unit_hash=uhash
-        )
+        first = DerivationRun.acquire(engine_type=self.engine_type, digest="1", unit_key=self.unit, unit_hash=uhash)
         self.assertIsNotNone(first)
-        second = DerivationRun.acquire(
-            recipe_type=self.engine_type, recipe_version="1", unit_key=self.unit, unit_hash=uhash
-        )
+        second = DerivationRun.acquire(engine_type=self.engine_type, digest="1", unit_key=self.unit, unit_hash=uhash)
         self.assertIsNone(second)
 
     def test_rerun_unchanged_inputs_is_noop(self):
@@ -67,7 +63,7 @@ class UnitThroughTheEngineTests(LiveMeanTemperature):
 
         self.assertEqual(self.run_unit().status, "skipped")
 
-        self.assertEqual(Item.objects.filter(collection__derived_by_recipe=self.engine_type).count(), 1)
+        self.assertEqual(Item.objects.filter(collection__derived_by=self.engine_type).count(), 1)
 
     def test_changed_checksum_recomputes_in_place(self):
         first = self.run_unit()
@@ -89,7 +85,7 @@ class UnitThroughTheEngineTests(LiveMeanTemperature):
             run(self.engine, {"units": units}, dispatch=True, origin=self.engine_type)
         self.assertEqual(task.delay.call_count, 2)
         self.assertEqual(
-            [(c.kwargs["recipe_type"], c.kwargs["unit"], c.kwargs["origin"]) for c in task.delay.call_args_list],
+            [(c.kwargs["engine_type"], c.kwargs["unit"], c.kwargs["origin"]) for c in task.delay.call_args_list],
             [(self.engine_type, unit, self.engine_type) for unit in units],
         )
 
@@ -181,6 +177,6 @@ class SoftTimeLimitReleasesLockTests(LiveMeanTemperature):
             with self.assertRaises(SoftTimeLimitExceeded):
                 self.run_unit()
 
-        run_rec = DerivationRun.objects.get(recipe_type=self.engine_type)
+        run_rec = DerivationRun.objects.get(engine_type=self.engine_type)
         self.assertEqual(run_rec.status, DerivationRun.Status.FAILED)
         self.assertFalse(run_rec.is_stale)

@@ -124,6 +124,11 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
      days from the period's own time; a resolution with no period of fixed length (seasonal, a climatology) takes no
      window above 1. A step that totals the window (`rolling_sum`) reads its size from `lookback` too. The output is
      the result's step at the unit's period.
+     The lookback is asked, and shown, with when the product runs (the wizard's step and Settings), for a product
+     run per arrival and for any other whose workflow reads it (a fit to 3-month totals). A process parameter
+     declared `Field.LOOKBACK` is bound to it when the step is added; one given another size is refused in words.
+     A product matching each period to what another product made for its slot (an SPI to its fit) reads as many
+     periods as that product was made from, where that product names a lookback.
    - Readiness stays generic: the required inputs are present. Conditions on the data (a minimum count of years)
      belong to the process.
    - A `per_arrival` product's arriving input is the `load_collection` whose temporal extent is the graph parameter
@@ -134,13 +139,22 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
 10. **Variants** are list-valued arguments that multiply a mode's units. A variant becomes **Items in one collection
     only when it determines the output's time** (a calendar slot, a forecast window); otherwise it becomes a
     **separate collection** (absolute and relative anomaly, whose units differ). The product records which, per
-    variant argument; the wizard decides, not the user. A separate collection's address name is the product's
+    variant argument. A template says which of its arguments are variants; on the Steps page (the wizard's and
+    Settings') a value of a kind that may vary is made one, changed or made one value again: "items" is offered for a
+    calendar slot only, "collections" for any. A step's own value made a variant becomes a parameter of the product,
+    named after its argument. Variants are kept in the draft with the graph and arguments, so a live product's
+    change waits for publishing, which runs only the units added and retracts those removed. A separate collection's address name is the product's
     with the value added (`relative: true` makes `<slug>-relative`; `false` adds nothing). A list of levels for one output (thresholds) is an argument,
     not a variant.
 
 11. **A digest decides what is stale.** It covers the canonical graph, the fixed arguments and the id and `version`
     of every process the graph uses. Package versions are not part of it; a process's `version` is bumped when its
     behaviour changes. The idempotency key of a unit becomes its input checksums, the digest and its variant values.
+    A product records the version of each process it was published with. When its digest differs from the published
+    one only because a process it calls has a later version — its graph, arguments and variants as published — it
+    is not "changed since published": it takes the new versions as published by itself and rebuilds every output it
+    has made, whatever its run mode. The derivations sweep does it for every live product, and an arrival, a run
+    closing or a run by hand does it first for the product it reaches. A draft beside it changes nothing of that.
 
 12. **Draft beside live.** Editing a live product makes a draft; the live version keeps running until the draft is
     published or discarded. Publishing validates the product and shows how many units will run, asking for
@@ -179,7 +193,8 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
     so in its digest. It is never inferred as the product runs: an admin changing the served unit later changes no
     product's output, as ADR 0046 §13 requires of anything written down for good. A product reads every collection
     of its own organisation, whatever its visibility, and the `public` collections of others, named
-    `<organisation>/<catalog>/<collection>`. A forecast is loaded one run at a time. A slot collection carries a `slot`
+    `<organisation>/<catalog>/<collection>`. Products read own-organisation and public collections, one rule:
+    `Collection.objects.readable_by_org(organisation)`. A forecast is loaded one run at a time. A slot collection carries a `slot`
     coordinate. openEO's dimension names are used throughout; wrappers around xclim and earthkit rename `t` to `time`
     at their boundary. Tasks run on `georiva-processing` with dask's synchronous scheduler.
 
@@ -220,6 +235,13 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
     A product is created by a wizard (inputs, steps, when it runs, outputs, preview, publish), from a template with
     its steps filled in, or from an empty list. Every wizard question has a place on the product's Settings, as for a
     feed (ADR 0061).
+    A preview needs a product, so the wizard saves one as a **draft** of the organisation as soon as its outputs
+    are named, and keeps it in step with the answers on each later step; the Preview step, and each step card once
+    it is saved, preview that draft. A wizard left unfinished leaves that draft in the products listing, where it
+    is deleted like any other; the wizard's Discard deletes it. Previews being keyed by digest, not by product, an
+    unsaved product could be previewed too, but saving a draft keeps one path for previews, their state and their
+    pictures (their addresses take a product). The wizard's last step publishes as the product's Publish page
+    does — one code path: the units counted, more than 100 confirmed.
 
 22. **Products are suggested where the data is.** On the feed wizard's last page, on a Derived products tab of the
     feed's page, on the Collection page, and on the empty products listing, from one list of templates matching each
@@ -249,7 +271,7 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
     list opens read-only. It is server-rendered, with MapLibre for previews; core gains no JavaScript build.
 
 25. **A preview runs one unit, up to any step.** It runs on `georiva-processing`, writes to a `previews` bucket whose
-    objects expire after 24 hours, creates no Item and no lineage, is cached by the digest of the graph up to that
+    objects (under `{org}/previews/`) expire after 24 hours, creates no Item and no lineage, is cached by the digest of the graph up to that
     step, the arguments and the unit, and may run at reduced resolution (512 px wide by default), which it says.
 
 26. **Permissions** are Wagtail model permissions on products: view, add and change, publish and pause. Showing a

@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .processes import process_registry
+from .refs import is_parameter_ref, nodes_read, parameter_of
 
 
 class UnknownProcess(LookupError):
@@ -68,8 +69,8 @@ def process_ids(graph: dict) -> set[str]:
 
 
 def _bound(value, parameters: dict):
-    if isinstance(value, dict) and set(value) == {"from_parameter"}:
-        name = value["from_parameter"]
+    name = parameter_of(value)
+    if name is not None:
         if name not in parameters:
             raise ValueError(f"The graph names parameter {name!r}, which has no value")
         return parameters[name]
@@ -97,7 +98,7 @@ def upto(graph: dict, node_id: str) -> dict:
         if current in kept:
             continue
         kept.add(current)
-        waiting.extend(_reads(found[current].get("arguments", {})))
+        waiting.extend(nodes_read(found[current].get("arguments", {})))
     cut = {}
     for kept_id in kept:
         node = {name: value for name, value in found[kept_id].items() if name != "result"}
@@ -107,19 +108,6 @@ def upto(graph: dict, node_id: str) -> dict:
     return {"process_graph": cut}
 
 
-def _reads(value):
-    """The top-level steps an argument's value reads (``from_node``); a callback's are its own."""
-    if isinstance(value, dict):
-        if set(value) == {"from_node"}:
-            yield value["from_node"]
-        elif "process_graph" not in value:
-            for inner in value.values():
-                yield from _reads(inner)
-    elif isinstance(value, list):
-        for inner in value:
-            yield from _reads(inner)
-
-
 def parameters_named(value) -> set[str]:
     """Every parameter ``value`` — a graph, a step or an argument — names, its callbacks' included.
 
@@ -127,7 +115,7 @@ def parameters_named(value) -> set[str]:
     graph's parameters are is for the caller to say.
     """
     if isinstance(value, dict):
-        if set(value) == {"from_parameter"}:
+        if is_parameter_ref(value):
             return {value["from_parameter"]}
         return set().union(*(parameters_named(inner) for inner in value.values()))
     if isinstance(value, list):
@@ -144,22 +132,35 @@ def canonical(value) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
 
 
-def digest(
-    graph: dict, arguments: dict | None = None, *, variants: dict | None = None, registry=process_registry
-) -> str:
-    """What a product's output depends on besides its inputs (ADR 0066 §11).
-
-    The canonical graph, its fixed arguments, the id and ``version`` of every
-    process it calls, and which arguments are variants, when any is. Package
-    versions are not in it: a process's ``version`` is bumped when what it computes
-    changes.
-    """
+def process_versions(graph: dict, registry=process_registry) -> dict[str, str]:
+    """``{process id: version}`` of every process ``graph`` calls, as registered now."""
     versions = {}
     for process_id in sorted(process_ids(graph)):
         entry = registry.get(process_id)
         if entry is None:
             raise UnknownProcess(f"The graph calls {process_id!r}, which no registered process is")
         versions[process_id] = entry.version
+    return versions
+
+
+def digest(
+    graph: dict,
+    arguments: dict | None = None,
+    *,
+    variants: dict | None = None,
+    versions: dict | None = None,
+    registry=process_registry,
+) -> str:
+    """What a product's output depends on besides its inputs (ADR 0066 §11).
+
+    The canonical graph, its fixed arguments, the id and ``version`` of every
+    process it calls, and which arguments are variants, when any is. Package
+    versions are not in it: a process's ``version`` is bumped when what it computes
+    changes. ``versions`` are those versions as they were (``process_versions``),
+    for the digest a graph had then; the registered ones by default.
+    """
+    if versions is None:
+        versions = process_versions(graph, registry)
     payload = {"graph": {"process_graph": nodes(graph)}, "arguments": arguments or {}, "processes": versions}
     if variants:
         payload["variants"] = variants

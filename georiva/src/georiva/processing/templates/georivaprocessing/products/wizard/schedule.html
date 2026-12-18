@@ -3,7 +3,8 @@
 {% comment %}
     Step 4: when it runs. A fixed product runs once, over a range, when it is published; a
     product run per forecast run, as each run closes, for some days of it. A product run per
-    arrival has nothing to ask: it runs for each period of its data.
+    arrival runs for each period of its data; it, and any product whose steps total over a window, is asked
+    how many periods each output reads (its lookback, ADR 0066 §9).
 {% endcomment %}
 
 {% block wizard_content %}

@@ -104,8 +104,8 @@ class ProductIndexView(CardListingMixin, BaseListingView):
         # organisation's data is suggested (ADR 0066 §22).
         if not context["rows"] and not (self.is_searching or self.has_filters):
             organisation = getattr(self.request, "active_org", None)
-            if organisation is not None and not DerivedProduct.objects.filter(organisation=organisation).exists():
-                collections = Collection.objects.filter(catalog__organisation=organisation).order_by(
+            if organisation is not None and not scope_rows(self.request, DerivedProduct.objects.all()).exists():
+                collections = scope_rows(self.request, Collection.objects.all()).order_by(
                     "catalog__name", "sort_order", "name"
                 )
                 context.update(suggested.context(self.request, collections, organisation))

@@ -73,10 +73,10 @@ class DraftAdminTests(AdminTestCase):
     def test_more_than_a_hundred_units_need_confirming_and_are_run_once_confirmed(self):
         product = self.product()
         many = [{"product": product.pk, "n": n} for n in range(101)]
-        with mock.patch("georiva.processing.products.units", return_value=many):
+        with mock.patch("georiva.processing.products.unit_list.units", return_value=many):
             soup = self.soup(reverse("products_publish", args=[product.pk]))
             self.assertIn("Yes, run 101 units", soup.get_text(" ", strip=True))
-            with mock.patch("georiva.processing.products.run") as run:
+            with mock.patch("georiva.processing.products.unit_list.run_units") as run:
                 self.client.post(reverse("products_publish", args=[product.pk]), {"confirm": "1"})
         product.refresh_from_db()
         self.assertEqual(product.state, DerivedProduct.State.LIVE)
@@ -119,26 +119,31 @@ class DeleteAdminTests(AdminTestCase):
         self.assertTrue(DerivedProduct.objects.filter(pk=product.pk).exists())
 
 
+def previewing(test):
+    """Previews kept in a folder of ``test``'s own, each made where it is asked for."""
+    tmp = tempfile.mkdtemp()
+    test.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+    override = override_settings(
+        STORAGES={
+            **settings.STORAGES,
+            "georiva-previews": {
+                "BACKEND": "django.core.files.storage.FileSystemStorage",
+                "OPTIONS": {"location": tmp},
+            },
+        }
+    )
+    override.enable()
+    test.addCleanup(override.disable)
+    storage.forget_buckets()
+    made = mock.patch.object(preview_task, "delay", side_effect=lambda **kw: preview_task.apply(kwargs=kw))
+    made.start()
+    test.addCleanup(made.stop)
+
+
 class PreviewAdminTests(AdminTestCase):
     def setUp(self):
         super().setUp()
-        tmp = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
-        override = override_settings(
-            STORAGES={
-                **settings.STORAGES,
-                "georiva-previews": {
-                    "BACKEND": "django.core.files.storage.FileSystemStorage",
-                    "OPTIONS": {"location": tmp},
-                },
-            }
-        )
-        override.enable()
-        self.addCleanup(override.disable)
-        storage.forget_buckets()
-        made = mock.patch.object(preview_task, "delay", side_effect=lambda **kw: preview_task.apply(kwargs=kw))
-        made.start()
-        self.addCleanup(made.stop)
+        previewing(self)
 
     def test_the_workflow_offers_a_preview_up_to_each_step(self):
         product = self.product()

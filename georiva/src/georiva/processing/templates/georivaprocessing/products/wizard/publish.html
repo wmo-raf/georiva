@@ -1,14 +1,12 @@
 {% extends "georivaprocessing/products/wizard/base.html" %}
 {% load i18n %}
 {% comment %}
-    The last step: everything chosen, then the product created as a draft, or published and
-    running — together or not at all. Publishing is offered only to who may publish.
+    The last step: everything chosen and what publishing does (the shared _publish_plan.html), then the
+    draft published and running, kept as a draft, or discarded. Publishing is offered only to who may
+    publish, and only when it can be.
 {% endcomment %}
 
 {% block wizard_content %}
-    {% if errors %}
-        <ul class="help-block help-critical">{% for error in errors %}<li>{{ error }}</li>{% endfor %}</ul>
-    {% endif %}
     <section class="gr-panel">
         <div class="gr-panel__head"><h2 class="gr-panel__title">{{ name }}</h2><span class="gr-panel__note">{{ template.name }}</span></div>
         <div class="gr-panel__body">
@@ -25,6 +23,10 @@
                 {% else %}
                     <dd>{% blocktrans with start=range.start end=range.end %}Once over {{ start }} → {{ end }}{% endblocktrans %}</dd>
                 {% endif %}
+                {% if lookback %}
+                    <dt>{% trans "Periods each output reads" %}</dt>
+                    <dd class="gr-product-lookback">{% blocktrans count count=lookback %}{{ count }} period, its own{% plural %}{{ count }} periods, its own the last{% endblocktrans %}</dd>
+                {% endif %}
                 <dt>{% trans "Output" %}</dt>
                 <dd>{% if catalog %}{{ catalog.name }} › <code>{{ slug }}</code>{% endif %}</dd>
             </dl>
@@ -32,10 +34,17 @@
     </section>
     <form method="post">
         {% csrf_token %}
+        {% if errors %}
+            <p>{% trans "It cannot be published yet:" %}</p>
+            <ul class="help-block help-critical">{% for error in errors %}<li>{{ error }}</li>{% endfor %}</ul>
+        {% elif may_publish %}
+            {% include "georivaprocessing/products/_publish_plan.html" %}
+        {% endif %}
         <div class="pwiz-actions">
             <a class="button button-secondary" href="{{ back_url }}">{% trans "Back" %}</a>
-            <button type="submit" name="action" value="draft" class="button{% if may_publish %} button-secondary{% endif %}">{% trans "Save as a draft" %}</button>
-            {% if may_publish %}
+            <button type="submit" name="action" value="discard" class="button button-secondary no">{% trans "Discard" %}</button>
+            <button type="submit" name="action" value="draft" class="button{% if may_publish and not errors %} button-secondary{% endif %}">{% trans "Save as a draft" %}</button>
+            {% if may_publish and not errors %}
                 <button type="submit" name="action" value="publish" class="button">{% trans "Publish and run" %}</button>
             {% endif %}
         </div>

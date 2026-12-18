@@ -72,7 +72,7 @@ class FeedersTests(TestCase):
         product = DerivedProduct.objects.create(
             organisation=self.catalog.organisation, name="Rain anomaly", slug="anomaly", graph={}
         )
-        self.collection.derived_by_recipe = product.engine_type
+        self.collection.derived_by = product.engine_type
         self.collection.save()
 
         feeders = collection_feeders(self.collection)
