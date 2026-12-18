@@ -43,7 +43,7 @@ def _delivery_row(feed, retry_next):
     """Turns one delivery into a row of the Deliveries tab (ADR 0060 §3)."""
     from django.template.defaultfilters import filesizeformat
 
-    from georiva.core.views.feed_page import ActivityRow
+    from georiva.core.views.object_page import ActivityRow
     from georiva.ingestion.models import Delivery, FileIngestion
 
     def row(delivery):
@@ -87,7 +87,8 @@ def push_feed_page(request, pk):
 
     from georiva.core.storage import BucketType
     from georiva.core.views.feed_calendar import push_month
-    from georiva.core.views.feed_page import DELIVERIES, activity, activity_views
+    from georiva.core.views.feed_page import DELIVERIES
+    from georiva.core.views.object_page import activity, activity_views
     from georiva.ingestion.models import Delivery, FileIngestion
 
     feed = get_feed(request, pk)

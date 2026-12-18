@@ -23,7 +23,8 @@
     <p class="gr-settings-actions">
         <a href="{{ add_sample_url }}" class="button button-small bicolor button--icon">{% icon name="plus" wrapped=1 %}{% trans "Add from a sample file" %}</a>
     </p>
-    {% include "core/feeds/page/_collection_cards.html" %}
+    {% trans "This feed fills no collection yet." as no_collections %}
+    {% include "core/object_page/_collection_cards.html" with empty_text=no_collections %}
 
     <section class="gr-panel" id="derived">
         <div class="gr-panel__head">

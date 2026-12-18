@@ -7,12 +7,12 @@
 {% endcomment %}
 
 {% block tab_content %}
-    {% include "core/feeds/page/_activity_views.html" %}
+    {% include "core/object_page/_activity_views.html" %}
     {% if views.calendar %}
         {% trans "deliveries" as unit %}
         {% include "core/calendar/_month.html" with month=month unit=unit %}
     {% else %}
         {% trans "Nothing has been delivered to this feed yet." as no_deliveries %}
-        {% include "core/feeds/page/_activity_list.html" with activity=activity empty_text=no_deliveries %}
+        {% include "core/object_page/_activity_list.html" with activity=activity empty_text=no_deliveries %}
     {% endif %}
 {% endblock %}

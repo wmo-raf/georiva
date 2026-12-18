@@ -66,7 +66,7 @@ class TabStripTests(TabBase):
     def test_every_tab_shows_the_feed_header(self):
         for path in ("", "upload/", "senders/", "collections/", "edit/"):
             response = self.client.get(self.base + path)
-            self.assertContains(response, 'class="gfeed-page__facts"', msg_prefix=path)
+            self.assertContains(response, 'class="gr-object-page__facts"', msg_prefix=path)
             self.assertContains(response, "Observation", msg_prefix=path)
 
     def test_each_part_lives_on_its_own_tab(self):
@@ -100,10 +100,10 @@ class DeliveriesTabTests(TabBase):
     def _outcomes(self, url=None):
         page = html.fromstring(self.client.get(url or self.base).content)
         return {
-            row.xpath('string(td[3]/span[@class="gfeed-activity__what"])').strip(): row.xpath(
+            row.xpath('string(td[3]/span[@class="gr-object-activity__what"])').strip(): row.xpath(
                 "string(td[@data-outcome]/@data-outcome)"
             )
-            for row in page.xpath('//table[contains(@class, "gfeed-activity")]/tbody/tr')
+            for row in page.xpath('//table[contains(@class, "gr-object-activity")]/tbody/tr')
         }
 
     def test_each_delivery_has_one_outcome(self):
@@ -133,7 +133,7 @@ class DeliveriesTabTests(TabBase):
         page = html.fromstring(self.client.get(self.base).content)
         links = [
             bool(row.xpath(f'.//a[contains(@href, "/{ingestion.pk}/")]'))
-            for row in page.xpath('//table[contains(@class, "gfeed-activity")]/tbody/tr')
+            for row in page.xpath('//table[contains(@class, "gr-object-activity")]/tbody/tr')
         ]
         self.assertEqual(links, [True, False])
 
