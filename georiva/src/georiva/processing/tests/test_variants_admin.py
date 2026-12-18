@@ -4,6 +4,7 @@ wizard. Publishing then runs the units added and retracts those removed, and reb
 
 from django.urls import reverse
 
+from georiva.geoprocessing import slots
 from georiva.processing import products
 from georiva.processing.models import DerivedProduct
 from georiva.processing.workflows import run as workflow
@@ -79,6 +80,8 @@ class SettingsVariantTests(VariantTestCase):
         self.assertEqual(soup.select_one('select[name="slot__variant"] option[selected]')["value"], "items")
         chosen = [o["value"] for o in soup.select('select[name="slot__values"] option[selected]')]
         self.assertEqual(chosen, ["dekad:16", "dekad:17"])
+        summary = soup.select_one(".gr-product-step__variants summary").get_text(" ", strip=True)
+        self.assertIn(slots.label(DEKAD_16), summary)
 
         self.client.post(self.url(product), {"slot__variant": "", "slot": "dekad:17", "min_count": 1})
 

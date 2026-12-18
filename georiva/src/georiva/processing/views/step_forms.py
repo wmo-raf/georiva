@@ -560,7 +560,15 @@ class StepsForm(forms.Form):
 
     def varies(self, node_id: str) -> bool:
         """Whether a value of the step is a variant: its variant fields are shown unfolded."""
-        return any(a.parameter in self.variants for a in self.asked.values() if a.node_id == node_id and a.parameter)
+        return bool(self.variant_values(node_id))
+
+    def variant_values(self, node_id: str) -> list:
+        """The values of each of the step's variants, as the product has them: what its card says it makes."""
+        return [
+            self.arguments.get(a.parameter)
+            for a in self.asked.values()
+            if a.node_id == node_id and a.parameter and a.parameter in self.variants
+        ]
 
     def unasked_fields(self) -> list:
         """Every field but the marker, in order: where a list of steps is not shown with them."""
