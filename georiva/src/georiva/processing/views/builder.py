@@ -44,7 +44,7 @@ class Editing:
     run_mode: str
     #: What each load reads, for a graph and its arguments: ``ProductInput``s.
     inputs_of: Callable
-    #: Keeps a changed graph and arguments.
+    #: Keeps a changed graph and arguments, and variants when given (``None``: unchanged).
     save: Callable
     #: The Steps page, and the palette's page.
     page_url: str
@@ -156,7 +156,9 @@ def post(request, editing: Editing, *, next_url: str | None = None):
     form = editing.form(data, listed=steps is not None)
     if not form.is_valid():
         return form
-    graph, arguments = form.apply(editing.graph, editing.arguments, organisation=editing.organisation)
+    graph, arguments, variants = form.apply(
+        editing.graph, editing.arguments, editing.variants, organisation=editing.organisation
+    )
     kind, _sep, target = action.partition(":")
     anchor = ""
     if kind in ("up", "down", "remove", "add") and steps is None:
@@ -170,13 +172,14 @@ def post(request, editing: Editing, *, next_url: str | None = None):
             graph = step_list.remove(graph, target)
     except step_list.StepRefused as e:
         messages.error(request, str(e))
-    if (graph, arguments) != (editing.graph, editing.arguments):
-        editing.save(graph, arguments)
+    if (graph, arguments, variants) != (editing.graph, editing.arguments, editing.variants or {}):
+        editing.save(graph, arguments, variants)
+        editing.variants = variants
     if kind == "add":
         lane_key, _sep, at = target.rpartition(":")
         return HttpResponseRedirect(f"{editing.add_url}?{urlencode({'lane': lane_key, 'at': at})}")
     if kind == "next":
-        found = problems(editing, graph, arguments)
+        found = problems(editing, graph, arguments)  # with the variants as they are now
         if found:
             messages.error(request, _("Some steps do not fit yet: see what each says."))
             return _redirect(editing.page_url)

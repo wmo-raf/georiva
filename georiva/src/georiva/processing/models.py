@@ -482,7 +482,7 @@ class DerivedProduct(TimeStampedModel):
         null=True,
         blank=True,
         help_text=_(
-            "A published product's edits, waiting to be published: {'graph': …, 'arguments': …}. "
+            "A published product's edits, waiting to be published: {'graph': …, 'arguments': …, 'variants': …}. "
             "The live version runs as it is until then (ADR 0066 §12)."
         ),
     )

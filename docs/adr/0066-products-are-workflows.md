@@ -139,7 +139,11 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
 10. **Variants** are list-valued arguments that multiply a mode's units. A variant becomes **Items in one collection
     only when it determines the output's time** (a calendar slot, a forecast window); otherwise it becomes a
     **separate collection** (absolute and relative anomaly, whose units differ). The product records which, per
-    variant argument; the wizard decides, not the user. A separate collection's address name is the product's
+    variant argument. A template says which of its arguments are variants; on the Steps page (the wizard's and
+    Settings') a value of a kind that may vary is made one, changed or made one value again: "items" is offered for a
+    calendar slot only, "collections" for any. A step's own value made a variant becomes a parameter of the product,
+    named after its argument. Variants are kept in the draft with the graph and arguments, so a live product's
+    change waits for publishing, which runs only the units added and retracts those removed. A separate collection's address name is the product's
     with the value added (`relative: true` makes `<slug>-relative`; `false` adds nothing). A list of levels for one output (thresholds) is an argument,
     not a variant.
 

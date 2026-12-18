@@ -239,3 +239,13 @@
 .gr-product-chain__kind { font-size: 0.75rem; color: var(--w-color-text-meta); text-transform: uppercase; }
 .gr-product-chain__name { font-weight: 600; }
 .gr-product-chain__reads { font-size: 0.85rem; color: var(--w-color-text-meta); }
+
+/* A step's values that may be several, each its own output (a variant): folded away until used. */
+.gr-product-step__variants {
+    margin-top: 0.5rem;
+}
+
+.gr-product-step__variants > summary {
+    cursor: pointer;
+    color: var(--w-color-text-meta);
+}

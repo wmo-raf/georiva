@@ -55,6 +55,12 @@
                     {% for field in step.fields %}{% formattedfield field %}{% endfor %}
                 </div>
             {% endif %}
+            {% if step.variant_fields %}
+                <details class="gr-product-step__variants"{% if step.varies %} open{% endif %}>
+                    <summary>{% trans "Several values, each its own output" %}</summary>
+                    {% for field in step.variant_fields %}{% formattedfield field %}{% endfor %}
+                </details>
+            {% endif %}
             {% if step.combines %}
                 <p class="gr-product-step__lane-intro">{% trans "Combined with:" %}</p>
                 {% include "georivaprocessing/products/_step_list.html" with steps=step.lane lane_key=step.node_id needs_data=step.lane_needs_data %}

@@ -16,7 +16,7 @@ class Migration(migrations.Migration):
                 blank=True,
                 null=True,
                 help_text=(
-                    "A published product's edits, waiting to be published: {'graph': …, 'arguments': …}. "
+                    "A published product's edits, waiting to be published: {'graph': …, 'arguments': …, 'variants': …}. "
                     "The live version runs as it is until then (ADR 0066 §12)."
                 ),
             ),

@@ -205,11 +205,21 @@ def _read_inputs(graph, template, organisation, variables, made) -> dict:
     return graph
 
 
-def _inputs_of(organisation, template):
+def _variants_of(template, state) -> dict:
+    """Which arguments multiply the product's units: as set on Steps, else as its template has them."""
+    return dict(state["variants"]) if "variants" in state else dict(template.variants or {})
+
+
+def _inputs_of(organisation, template, variants=None):
     """What each load of a workflow reads, for the steps' cards and their checks."""
 
     def inputs_of(graph, arguments):
-        shown = DerivedProduct(organisation=organisation, graph=graph, arguments=arguments, variants=template.variants)
+        shown = DerivedProduct(
+            organisation=organisation,
+            graph=graph,
+            arguments=arguments,
+            variants=template.variants if variants is None else variants,
+        )
         found = products.inputs(shown)
         for entry in found:
             given = template.input(entry.node_id)
@@ -230,23 +240,28 @@ def _workflow(template, organisation, state) -> tuple[dict, dict, list]:
             template.graph(), template, organisation, _variables(organisation, state), _products(organisation, state)
         )
     arguments = {**template.arguments, **(state.get("step_arguments") or {}), **(state.get("arguments") or {})}
-    return graph, arguments, _inputs_of(organisation, template)(graph, arguments)
+    return graph, arguments, _inputs_of(organisation, template, _variants_of(template, state))(graph, arguments)
 
 
 def _editing(request, template, organisation, state) -> builder.Editing:
     """The wizard's Steps page: the workflow being built, kept in the session."""
     graph, arguments, _inputs = _workflow(template, organisation, state)
 
-    def save(graph, arguments):
-        _save_state(request, graph=graph, step_arguments=arguments)
+    variants = _variants_of(template, state)
+
+    def save(graph, arguments, variants=None):
+        changes = {"graph": graph, "step_arguments": arguments}
+        if variants is not None:
+            changes["variants"] = variants
+        _save_state(request, **changes)
 
     return builder.Editing(
         organisation=organisation,
         graph=graph,
         arguments=arguments,
-        variants=template.variants,
+        variants=variants,
         run_mode=template.run_mode,
-        inputs_of=_inputs_of(organisation, template),
+        inputs_of=_inputs_of(organisation, template, variants),
         save=save,
         page_url=_step_url(STEPS),
         add_url=reverse("products_wizard_steps_add"),
@@ -471,6 +486,7 @@ def _publish(request, organisation, template, state, context):
                     arguments={**(state.get("step_arguments") or {}), **(state.get("arguments") or {})},
                     output_catalog=catalog,
                     graph=graph,
+                    variants=_variants_of(template, state),
                 )
                 if publishing:
                     products.publish(product)

@@ -361,6 +361,7 @@ def from_template(
     output_catalog=None,
     description: str = "",
     graph: dict | None = None,
+    variants: dict | None = None,
 ):
     """A draft product of ``organisation`` made from ``template`` (ADR 0066 §1).
 
@@ -373,6 +374,7 @@ def from_template(
     ``graph`` is the template's workflow as it was changed on the way (its steps
     added to, moved or removed; ADR 0066 §24), its datasets already chosen. A product
     started from an empty list has a template with no workflow and no inputs.
+    ``variants`` are its variants as they were changed on the way, the template's by default.
     """
     from .models import DerivedProduct
 
@@ -398,7 +400,7 @@ def from_template(
         arguments={**template.arguments, **(arguments or {})},
         output_catalog=output_catalog,
         run_mode=template.run_mode,
-        variants=template.variants,
+        variants=template.variants if variants is None else variants,
         output_variable=template.display.get("output_variable") or (first.slug if first else slug),
     )
     product.template = template.id
@@ -727,7 +729,8 @@ def publish(product) -> PublishPlan:
     planned = plan(product)
     target = edited(product)
     with transaction.atomic():
-        product.graph, product.arguments, product.draft = target.graph, target.arguments, None
+        product.graph, product.arguments, product.variants = target.graph, target.arguments, target.variants
+        product.draft = None
         product.published_digest = planned.digest
         product.published_versions = workflow.process_versions(product.graph)
         product.published_at = timezone.now()
@@ -761,12 +764,13 @@ def edited(product):
     shown = copy.copy(product)
     shown.graph = product.draft["graph"]
     shown.arguments = product.draft["arguments"]
+    shown.variants = product.draft.get("variants", product.variants)
     shown.draft = None
     return shown
 
 
-def edit(product, *, graph=None, arguments=None) -> None:
-    """Change ``product``'s workflow or its arguments.
+def edit(product, *, graph=None, arguments=None, variants=None) -> None:
+    """Change ``product``'s workflow, its arguments or its variants (which arguments multiply its units).
 
     A product never published changes as it stands. A published one keeps
     running as it was published: the change goes into its draft, which a later
@@ -775,13 +779,14 @@ def edit(product, *, graph=None, arguments=None) -> None:
     current = edited(product)
     graph = current.graph if graph is None else graph
     arguments = current.arguments if arguments is None else arguments
+    variants = (current.variants or {}) if variants is None else variants
     if not product.published_digest:
-        product.graph, product.arguments, product.draft = graph, arguments, None
-    elif (graph, arguments) == (product.graph, product.arguments):
+        product.graph, product.arguments, product.variants, product.draft = graph, arguments, variants, None
+    elif (graph, arguments, variants) == (product.graph, product.arguments, product.variants or {}):
         product.draft = None
     else:
-        product.draft = {"graph": graph, "arguments": arguments}
-    product.save(update_fields=["graph", "arguments", "draft", "modified"])
+        product.draft = {"graph": graph, "arguments": arguments, "variants": variants}
+    product.save(update_fields=["graph", "arguments", "variants", "draft", "modified"])
 
 
 def discard_draft(product) -> None:

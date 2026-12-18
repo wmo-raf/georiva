@@ -47,6 +47,9 @@ class StepCard:
     lane: list = field(default_factory=list)
     #: Being changed: its form's fields, what does not fit about it, where it may go.
     fields: list = field(default_factory=list)
+    #: Its values that may be several, each making its own output (a variant), and whether any is.
+    variant_fields: list = field(default_factory=list)
+    varies: bool = False
     problems: list = field(default_factory=list)
     can_up: bool = False
     can_down: bool = False
@@ -268,6 +271,8 @@ def list_cards(steps, arguments: dict | None, inputs=(), *, form=None, problems=
                     result=bool(step.node.get("result")),
                     lane=cards(step.lane),
                     fields=form.fields_of(step.node_id) if form is not None else [],
+                    variant_fields=form.variant_fields_of(step.node_id) if form is not None else [],
+                    varies=form.varies(step.node_id) if form is not None else False,
                     problems=about.get(step.node_id, []),
                     can_up=i > 0 and not step.loads and not (i == 1 and loads_first),
                     can_down=i < len(held) - 1 and not step.loads,
