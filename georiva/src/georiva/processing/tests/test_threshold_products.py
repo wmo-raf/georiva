@@ -12,6 +12,7 @@ import json
 from datetime import timedelta
 from unittest import mock
 
+import numpy as np
 from django.core.exceptions import ValidationError
 from shapely.geometry import shape
 
@@ -244,3 +245,86 @@ class WindowReadinessTests(ThresholdProductTestCase):
         self.start()
         self.assertEqual(len(self.outputs()), 2)
         self.assertEqual(DerivedProduct.objects.get(pk=self.product.pk).state, DerivedProduct.State.LIVE)
+
+
+class StoreHarvestedForecastTests(PublishedForecastRainfall):
+    """A forecast harvested from an Upstream store (ADR 0044): its Items hold Store assets and no grid of
+    their own (no width or height). The grid is the store's, read through ``core.values``."""
+
+    def setUp(self):
+        super().setUp()
+        from georiva.harvest.testing import LocalStore, StoreArray, StoreVariable
+
+        def running_total(run, step):
+            # Rain from the first day only: 0, 15, 30, 45, 60 mm over the grid's middle by 24 h.
+            field = np.zeros((4, 8), dtype="float32")
+            field[1:3, 2:6] = 15.0 * min(step, 4)
+            return field
+
+        self.store = LocalStore(
+            self,
+            runs=[RUN_TIME],
+            leads=[timedelta(hours=h) for h in range(0, 54, 6)],
+            arrays=[StoreArray("total_precipitation", values=running_total)],
+        )
+        harvested = self.store.harvest(
+            self.organisation,
+            variables={
+                "total_precipitation": StoreVariable(
+                    "tp", source_unit="mm", time_statistic="sum", statistic_window="run_start"
+                )
+            },
+            catalog_slug="gfs",
+        )
+        self.collection_harvested = harvested.collection
+        self.collection_harvested.is_forecast = True  # as a store harvest of forecast runs marks it
+        self.collection_harvested.save(update_fields=["is_forecast"])
+        tp = harvested.variables["total_precipitation"]
+        self.assertFalse(Item.objects.filter(collection=self.collection_harvested).exclude(width=None).exists())
+        self.store_run = RunIngestion.objects.create(collection=self.collection_harvested, reference_time=RUN_TIME)
+        self.store_run.close(RunIngestion.Closer.MANUAL)
+        product = products.from_template(
+            template_catalogue.get(TEMPLATE),
+            organisation=self.organisation,
+            name="Store rain areas",
+            slug="store-rain-areas",
+            inputs={"load": tp},
+            arguments={"levels": [30, 50], "holes": False, "days": 2, "min_area_km2": 0, "close_km": 0},
+        )
+        product.graph, product.arguments = products.undo_running_total(product.graph, product.arguments, "load")
+        product.save()
+        self.store_product = product
+
+    def test_a_store_harvested_forecast_makes_geojson_areas(self):
+        with inline_unit_tasks(), ensure_context(actor="test", organisation_id=self.organisation.pk):
+            products.start(self.store_product)
+        self.store_product.refresh_from_db()
+        made = list(Item.objects.filter(collection=self.store_product.output_collection).order_by("time"))
+        self.assertEqual([i.time for i in made], [RUN_TIME + timedelta(days=1), RUN_TIME + timedelta(days=2)])
+        asset = Asset.objects.get(item=made[0])
+        self.assertEqual(asset.format, Asset.Format.GEOJSON)
+        with storage.assets.open(asset.href) as f:
+            document = json.loads(f.read())
+        self.assertEqual([f["properties"]["level"] for f in document["features"]], [30, 50])
+        wet = shape(document["features"][1]["geometry"])
+        # The middle block of the store's grid (cell centres 25–55 E, -5–5 N), where 60 mm fell.
+        self.assertFalse(wet.is_empty)
+        west, south, east, north = wet.bounds
+        self.assertTrue(20 <= west < 30 and 50 < east <= 60 and -10 <= south < 0 and 0 < north <= 10)
+
+    def test_its_preview_draws(self):
+        from georiva.processing import previews
+
+        unit = products.units(self.store_product)[0]
+        with mock.patch.object(previews, "_write"):
+            facts = previews.make(
+                organisation=self.organisation,
+                graph=self.store_product.graph,
+                parameters=products.unit_parameters(self.store_product, unit),
+                key=previews.preview_key(self.store_product, unit),
+                width=previews.max_width(),
+            )
+        self.assertEqual(facts["state"], previews.DONE, facts.get("error"))
+        self.assertEqual([level["level"] for level in facts["areas"]["levels"]], [30, 50])
+        # The store's grid is 8 cells wide, though its Items say no width.
+        self.assertEqual((facts["full_width"], facts["reduced"]), (8, False))

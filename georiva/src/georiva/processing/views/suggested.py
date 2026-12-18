@@ -34,7 +34,7 @@ def using(request, collections) -> list[UsingRow]:
     wanted = {collection.pk for collection in collections}
     found = []
     for product in scope_rows(request, DerivedProduct.objects.all()).order_by("name", "pk"):
-        reads = [entry.collection for entry in products.inputs(product) if entry.collection is not None]
+        reads = [e.collection for e in products.distinct_inputs(products.inputs(product)) if e.collection is not None]
         if any(collection.pk in wanted for collection in reads):
             found.append((product, reads))
     latest = last_runs([product for product, _reads in found])
@@ -66,7 +66,7 @@ def maker(request, collection) -> MakerRow | None:
         return None
     if not may(request.user, "view"):
         return None
-    reads = [entry.collection for entry in products.inputs(product) if entry.collection is not None]
+    reads = [e.collection for e in products.distinct_inputs(products.inputs(product)) if e.collection is not None]
     status = status_of(product, last_runs([product]).get(product.engine_type))
     return MakerRow(product=product, status=status, reads=reads)
 

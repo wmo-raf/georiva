@@ -32,12 +32,14 @@ class RunContext:
     """What a run gives the processes that take it: whose data, read through which session,
     and, for a preview, how many cells wide at most each field is read (``None``: as it is).
     ``boundary`` is the shape of the catalog the product writes to, when it has one: what
-    its areas are clipped to (a shapely geometry)."""
+    its areas are clipped to (a shapely geometry). ``widths_read``, when given, is told the
+    full width of each field a load reads, before any reduction: what a preview says it read."""
 
     organisation: Any
     session: Any
     max_width: int | None = None
     boundary: Any = None
+    widths_read: list | None = None
 
 
 def nodes(graph: dict) -> dict:
@@ -176,13 +178,15 @@ def run_graph(
     max_width: int | None = None,
     boundary=None,
     registry=process_registry,
+    widths_read: list | None = None,
 ):
     """The result of ``graph``, computed: an ``xarray.DataArray``.
 
     Collections are read from what ``organisation`` may read, through ``session``;
     ``parameters`` are the values of the graph's own parameters. ``max_width`` reads
     every field at most that many cells wide (a preview's reduced resolution).
-    ``boundary`` is what areas are clipped to. The result is a computed ``xarray.DataArray``,
+    ``boundary`` is what areas are clipped to; ``widths_read`` gathers each load's full
+    width. The result is a computed ``xarray.DataArray``,
     or areas (``workflows.areas.Areas``) for a graph ending in a vector process.
     """
     import dask
@@ -192,7 +196,7 @@ def run_graph(
     if unknown:
         raise UnknownProcess(f"The graph calls {', '.join(unknown)}, which no registered process is")
     parsed = OpenEOProcessGraph(pg_data={"process_graph": nodes(graph)})
-    executable = registry.executable(RunContext(organisation, session, max_width, boundary))
+    executable = registry.executable(RunContext(organisation, session, max_width, boundary, widths_read))
     # Synchronous throughout: a process that computes its input (areas are drawn on a
     # computed field) reads on this thread too.
     with dask.config.set(scheduler="synchronous"):

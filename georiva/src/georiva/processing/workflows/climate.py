@@ -142,6 +142,12 @@ BANDS = "bands"
 #: What ``spi_fit`` fits, as its result's bands: the gamma distribution's shape and scale, fitted to the
 #: totals above nothing, and the share of totals that are nothing.
 SPI_PARAMETERS = ("alpha", "beta", "prob_zero")
+#: Each of them in words: what a list of fields or a step card shows for it.
+SPI_PARAMETER_LABELS = {
+    "alpha": "Shape of the distribution",
+    "beta": "Scale of the distribution",
+    "prob_zero": "Share of dry totals",
+}
 #: How far a standardized index goes: a probability of 0 or 1 is this far from the mean, not infinitely.
 SPI_LIMIT = 8.21
 
@@ -153,7 +159,8 @@ SPI_LIMIT = 8.21
     units=UnitRule.DIMENSIONLESS,
     bands={"alpha": UnitRule.DIMENSIONLESS, "beta": UnitRule.SAME, "prob_zero": UnitRule.DIMENSIONLESS},
     fields={"slot": Field.SLOT},
-    labels={"slot": "Calendar slot", "method": "How the distribution is fitted"},
+    labels={"slot": "Calendar slot", "method": "How the distribution is fitted", **SPI_PARAMETER_LABELS},
+    choices={"method": {"ML": "Maximum likelihood", "APP": "Thom's approximation (quicker)"}},
     version="1",
 )
 def spi_fit(data, slot: dict, method: Literal["ML", "APP"] = "ML"):
@@ -166,8 +173,8 @@ def spi_fit(data, slot: dict, method: Literal["ML", "APP"] = "ML"):
     or Thom's approximation (``APP``) — and the share of totals that are nothing is
     kept beside it (McKee et al., 1993). The result is three fields along ``bands``:
     ``alpha`` (the shape, no unit), ``beta`` (the scale, in the data's unit) and
-    ``prob_zero`` (no unit). A place with fewer than two totals above nothing has no
-    distribution; one never observed has nothing.
+    ``prob_zero`` (no unit). A place with fewer than two totals above nothing, or whose
+    totals above nothing are all alike, has no distribution; one never observed has nothing.
     """
     import xarray as xr
 
@@ -179,7 +186,8 @@ def spi_fit(data, slot: dict, method: Literal["ML", "APP"] = "ML"):
     totals = data.isel(t=chosen)
     if totals.chunks is not None:
         totals = totals.chunk({"t": -1})
-    gamma = fit(totals.where(totals > 0), dist="gamma", method=method, dim="t", floc=0)
+    wet = totals.where(totals > 0)
+    gamma = fit(wet.where(_fittable(wet)), dist="gamma", method=method, dim="t", floc=0)
     observed = totals.notnull().sum("t")
     dry = (totals <= 0).sum("t")
     fields = [
@@ -195,8 +203,24 @@ def spi_fit(data, slot: dict, method: Literal["ML", "APP"] = "ML"):
         **data.attrs,
         "units": "dimensionless",
         "band_units": {"alpha": "dimensionless", "beta": units, "prob_zero": "dimensionless"},
+        "band_labels": dict(SPI_PARAMETER_LABELS),
     }
     return result
+
+
+#: How far apart a place's wet totals must be, as ``log(mean) - mean(log)``, for a gamma distribution to
+#: fit them: totals all alike (or a hair apart, as a sum of the same rain comes out) have a shape without
+#: end, and a fit of them never finishes.
+SPREAD_FLOOR = 1e-9
+
+
+def _fittable(wet):
+    """Where ``wet`` (the totals above nothing, NaN elsewhere) can be fitted: two wet totals or more, not
+    all alike. Ocean, desert and a place whose totals never change are left without a distribution
+    rather than stopping the fit of every other place."""
+    count = wet.notnull().sum("t")
+    spread = np.log(wet.mean("t", skipna=True)) - np.log(wet).mean("t", skipna=True)
+    return (count >= 2) & (spread > SPREAD_FLOOR)
 
 
 @process(

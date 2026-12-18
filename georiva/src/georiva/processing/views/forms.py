@@ -48,6 +48,20 @@ def suitable(variables, *, match=None, own_origin: str = "") -> list:
     return found
 
 
+def input_match(match, run_mode: str):
+    """What an input fits: its template's ``match``, told whether it reads a forecast by the product's
+    run mode where it does not say — a product run per forecast run reads one, any other none."""
+    import dataclasses
+
+    from georiva.processing.models import DerivedProduct
+    from georiva.processing.workflows.templates import Match
+
+    forecast = run_mode == DerivedProduct.RunMode.PER_RUN
+    if match is None:
+        return Match(forecast=forecast)
+    return match if match.forecast is not None else dataclasses.replace(match, forecast=forecast)
+
+
 def grouped_choices(variables, organisation, match=None) -> list:
     """The choices of a dataset: what fits the input's ``match`` first, under its own heading, then the rest;
     one list where the input says nothing of what it fits."""
@@ -120,7 +134,18 @@ class InputsForm(forms.Form):
     or :data:`MAKE_FIRST`, to make one first (ADR 0066 §22).
     """
 
-    def __init__(self, *args, organisation, slots, makers=None, make_first=True, matches=None, own_origin="", **kwargs):
+    def __init__(
+        self,
+        *args,
+        organisation,
+        slots,
+        makers=None,
+        make_first=True,
+        matches=None,
+        own_origin="",
+        run_mode="",
+        **kwargs,
+    ):
         """``slots``: ``(node_id, label, help)`` of each input, in order. ``makers``: for an input another
         product makes, ``(the name of what makes it, the organisation's products that do)``, by its step's id.
         ``matches``: what each input fits (a template's ``Match``), by its step's id; ``own_origin``: the
@@ -134,7 +159,7 @@ class InputsForm(forms.Form):
         self._products = {}
         for node_id, label, help_text in slots:
             if node_id not in self.makers:
-                match = matches.get(node_id)
+                match = input_match(matches.get(node_id), run_mode) if run_mode else matches.get(node_id)
                 offered = suitable(readable, match=match)
                 choices = [("", "---------"), *grouped_choices(offered, organisation, match)]
                 self.fields[node_id] = forms.TypedChoiceField(

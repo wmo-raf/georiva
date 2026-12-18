@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from urllib.parse import urlencode
 
 from django.contrib import messages
@@ -53,6 +53,8 @@ class Editing:
     may_view_json: bool = False
     #: The engine type of the product being built, once it is saved: what it writes is never offered to read.
     own_origin: str = ""
+    #: What each load fits, by its step's id: its template input's ``Match``.
+    matches: dict = field(default_factory=dict)
 
     @property
     def inputs(self) -> list:
@@ -69,6 +71,7 @@ class Editing:
             inputs=self.inputs,
             own_values=listed,
             own_origin=self.own_origin,
+            matches=self.matches,
         )
 
 

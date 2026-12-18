@@ -30,7 +30,7 @@
                 </dl>
             {% endif %}
             {% if step.lane %}
-                <p class="gr-product-step__lane-intro">{% trans "Combined with:" %}</p>
+                <h4 class="gr-product-step__lane-intro">{% trans "Combined with" %}</h4>
                 {% include "georivaprocessing/products/_steps.html" with steps=step.lane lane=True %}
             {% endif %}
         </li>

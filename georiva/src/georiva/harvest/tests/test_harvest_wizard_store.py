@@ -1034,6 +1034,21 @@ class WizardSetsTheTimeStatisticTests(StoreWizardMixin, TestCase):
         self.assertIn("Only an instantaneous field can be fixed", self.errors(refused))
         self.assertRedirects(self.client.get(step(5)), step(4))
 
+    def test_each_variable_takes_the_standard_name_its_array_declares_or_its_name_says(self):
+        self.upstream.field_standard_names = {"temperature_2m": "air_temperature_at_2m_custom"}
+        self.reach_fields()
+
+        self.choose_both()
+        self.save_store()
+
+        self.assertEqual(
+            dict(Variable.objects.values_list("slug", "standard_name")),
+            {
+                "temperature_2m": "air_temperature_at_2m_custom",
+                "total_precipitation_run_total_surface": "precipitation_amount",
+            },
+        )
+
     def test_an_array_that_says_nothing_makes_an_instant_variable(self):
         self.upstream.field_declared = {}
         self.reach_fields()

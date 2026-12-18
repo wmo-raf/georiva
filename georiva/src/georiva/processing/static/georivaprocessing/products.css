@@ -17,7 +17,6 @@
     border-radius: 0.5rem;
     background: var(--w-color-surface-page);
 }
-.gr-product-step--result { border-inline-start: 3px solid var(--w-color-positive-100); }
 .gr-product-step__head {
     display: flex;
     flex-wrap: wrap;
@@ -79,11 +78,17 @@
     justify-content: space-between;
     gap: 0.5rem 1rem;
 }
-.gr-product-step__lane-intro { margin: 0.75rem 0 0.35rem; font-size: 0.8125rem; color: var(--w-color-text-meta); }
+/* A second dataset's steps, inside the step combining with them: a quiet heading, then indented.
+   No coloured border on any step: an unfit one says so with a status chip, the output with its badge. */
+.gr-product-step__lane-intro {
+    margin: 0.75rem 0 0.35rem;
+    font-size: 0.8125rem;
+    font-weight: 600;
+    color: var(--w-color-text-meta);
+}
 .gr-product-steps.gr-product-step__lane {
     margin: 0;
-    padding-inline-start: 1rem;
-    border-inline-start: 2px dashed var(--w-color-border-furniture);
+    padding-inline-start: 1.5rem;
 }
 .gr-product-step__preview { margin-inline-start: auto; font-size: 0.8125rem; }
 .gr-product-plan { margin: 0 0 0.75rem; }
@@ -142,6 +147,15 @@
     vertical-align: middle;
 }
 .gr-preview-waiting { color: var(--w-color-text-meta); }
+/* A spinner in a line of text: as tall as the text, turning. */
+.gr-inline-spinner {
+    width: 1em;
+    height: 1em;
+    vertical-align: -0.125em;
+    animation: gr-inline-spin 1s linear infinite;
+}
+@keyframes gr-inline-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .gr-inline-spinner { animation: none; } }
 
 /* A running total's suggestion: its words, then the button adding "Undo running total". */
 .gr-running-total {
@@ -168,7 +182,6 @@
     margin-inline-start: auto;
 }
 .gr-product-step__preview + .gr-product-step__actions { margin-inline-start: 0.5rem; }
-.gr-product-step--unfit { border-inline-start: 3px solid var(--w-color-critical-200); }
 .gr-product-step__problems { margin: 0.5rem 0 0; }
 .gr-product-step__problems ul { margin: 0; padding-inline-start: 1rem; }
 .gr-product-step__fields { margin-top: 0.75rem; }
@@ -250,34 +263,35 @@
     color: var(--w-color-text-meta);
 }
 
-/* A long dataset or product name never widens its step card or the page: a choice is as wide as
-   the card or form it is in, and its text is cut where it ends (wizard Inputs and Steps, Settings). */
+/* A long dataset or product name never widens its step card or the page (wizard Inputs and Steps,
+   Settings): nothing in them is wider than they are. */
 .pwiz-body,
 .gr-settings-tab,
 .gr-product-steps,
 .gr-product-step,
 .gr-product-step__fields,
-.gr-product-step__variants {
+.gr-product-step__variants,
+.w-field,
+.w-field__wrapper,
+.w-field__input {
     min-width: 0;
     max-width: 100%;
 }
-.pwiz-body select,
-.gr-settings-tab select,
-.gr-product-step select {
+/* A form's controls are as wide as what they hold, from the left, never the whole page: a line of
+   text or a choice up to 40rem, a number or a year 12rem, an address name 16rem. On a narrow screen,
+   no wider than it. Every derived-product form: the wizard, Settings, the steps, Publish, Delete. */
+.w-field__input :is(input[type="text"], input:not([type]), input[type="email"], input[type="url"], textarea, select) {
     width: 100%;
-    max-width: 100%;
+    max-width: min(40rem, 100%);
     min-width: 0;
     text-overflow: ellipsis;
 }
-.pwiz-body .w-field,
-.pwiz-body .w-field__wrapper,
-.pwiz-body .w-field__input,
-.gr-settings-tab .w-field,
-.gr-settings-tab .w-field__wrapper,
-.gr-settings-tab .w-field__input {
-    min-width: 0;
-    max-width: 100%;
+.w-field__input :is(input[type="number"], input[name$="__from"], input[name$="__to"]) {
+    width: 100%;
+    max-width: min(12rem, 100%);
 }
+.w-field__input input[name="slug"] { max-width: min(16rem, 100%); }
+.w-field__input select[multiple] { max-width: min(40rem, 100%); }
 
 /* "Several values" opens like what it is: a fold, its marker shown. */
 .gr-product-step__variants > summary {
@@ -287,3 +301,4 @@
 }
 .gr-product-step__variants[open] > summary { list-style-type: disclosure-open; }
 .gr-product-step__variants > summary:hover { color: var(--w-color-text-link-default); }
+.gr-preview-choice select { max-width: min(40rem, 100%); }

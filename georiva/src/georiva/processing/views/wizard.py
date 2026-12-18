@@ -295,6 +295,7 @@ def _editing(request, template, organisation, state) -> builder.Editing:
         page_url=_step_url(STEPS),
         add_url=reverse("products_wizard_steps_add"),
         may_view_json=may(request.user, "view_json"),
+        matches={i.node: i.match for i in template.inputs},
     )
 
 
@@ -387,6 +388,7 @@ def step(request, step):
             slots=_slots(template, built),
             makers=_makers(request, template, draft),
             matches={i.node: i.match for i in template.inputs},
+            run_mode=template.run_mode,
             own_origin=draft.engine_type if draft is not None else "",
             initial=_inputs_initial(state) if built is None else _built_initial(template, organisation, state),
         )
@@ -645,7 +647,7 @@ def _publish(request, organisation, template, state, context):
                     entry.description or _("Dataset %(n)s") % {"n": i},
                     _input_text(entry.variable or entry.maker, organisation),
                 )
-                for i, entry in enumerate(inputs, 1)
+                for i, entry in enumerate(products.distinct_inputs(inputs), 1)
                 if entry.variable is not None or entry.maker is not None
             ],
             "range": RangeForm.initial_from(state.get("arguments") or {}),

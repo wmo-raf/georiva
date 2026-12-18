@@ -136,6 +136,30 @@ class SettingsTests(ThresholdAdminTestCase):
         self.assertIn("deaccumulate", workflow.process_ids(self.made.graph))
         self.assertEqual(self.made.arguments["statistic"], "sum")
 
+    def test_the_workflow_tab_names_the_products_settings_in_words(self):
+        soup = self.soup(reverse("products_workflow", args=[self.made.pk]))
+        shown = " ".join(card.get_text(" ", strip=True) for card in soup.select(".gr-product-step"))
+        for code in ("close km", "min area km2", "simplify km", "the product's run", "the product's window"):
+            self.assertNotIn(code, shown)
+        self.assertIn("set for the whole product", shown)
+        self.assertIn("each forecast run, as it closes", shown)
+
+    def test_choices_are_offered_and_shown_in_words(self):
+        soup = self.soup(self.url("steps"))
+        offered = [o.get_text(strip=True) for o in soup.select('select[name="statistic"] option')]
+        self.assertEqual(offered, ["Total", "Mean", "Highest", "Lowest"])
+        workflow_tab = self.soup(reverse("products_workflow", args=[self.made.pk]))
+        shown = " ".join(card.get_text(" ", strip=True) for card in workflow_tab.select(".gr-product-step"))
+        self.assertIn("Highest", shown)
+        self.assertNotIn("Statistic max", shown)
+
+    def test_the_steps_dataset_offers_only_forecasts_grouped_as_on_inputs(self):
+        soup = self.soup(self.url("steps"))
+        select = next(s for s in soup.select("select") if "Total precipitation" in s.get_text())
+        offered = [o.get_text(strip=True) for o in select.select("option")]
+        self.assertFalse([o for o in offered if "Daily" in o or "t2m" in o.lower()], offered)
+        self.assertEqual([g.get("label") for g in select.select("optgroup")], ["Fits this input"])
+
     def test_when_it_runs_is_how_many_days(self):
         self.client.post(self.url("schedule"), {"days": "2"})
         self.made.refresh_from_db()

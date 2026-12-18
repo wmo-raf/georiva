@@ -212,6 +212,17 @@ class PreviewAdminTests(AdminTestCase):
         picture = self.client.get(config["image"])
         self.assertEqual((picture.status_code, picture["Content-Type"]), (200, "image/png"))
 
+    def test_a_preview_being_computed_says_so_with_a_spinner_the_size_of_its_text(self):
+        product = self.product()
+        url = reverse("products_preview", args=[product.pk])
+        with mock.patch.object(preview_task, "delay"):
+            self.client.post(url)
+
+        soup = self.soup(url)
+        self.assertIsNotNone(soup.select_one(".gr-preview-waiting svg.gr-inline-spinner"))
+        running = soup.select_one('.gr-preview-steps li[data-state="running"]')
+        self.assertIsNotNone(running.select_one("svg.gr-inline-spinner"))
+
     def test_the_step_list_offers_a_preview_up_to_each_step(self):
         product = self.product()
 

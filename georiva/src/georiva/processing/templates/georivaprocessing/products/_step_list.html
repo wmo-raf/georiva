@@ -23,6 +23,7 @@
                 <span class="gr-product-step__label">{{ step.label }}</span>
                 <code class="gr-product-step__process">{{ step.process_id }}</code>
                 {% if step.result %}<span class="gr-badge gr-badge--outline">{% trans "Output" %}</span>{% endif %}
+                {% if step.problems %}{% status label=_("Does not fit") classname="w-status--critical gr-product-step__unfit" %}{% endif %}
                 {% if preview_url %}<a class="gr-product-step__preview" href="{{ preview_url }}?step={{ step.node_id|urlencode }}">{% trans "Preview up to here" %}</a>{% endif %}
                 {% if editable %}
                     <span class="gr-product-step__actions">
@@ -62,7 +63,7 @@
                 </details>
             {% endif %}
             {% if step.combines %}
-                <p class="gr-product-step__lane-intro">{% trans "Combined with:" %}</p>
+                <h4 class="gr-product-step__lane-intro">{% trans "Combined with" %}</h4>
                 {% include "georivaprocessing/products/_step_list.html" with steps=step.lane lane_key=step.node_id needs_data=step.lane_needs_data %}
             {% endif %}
             {% if editable %}

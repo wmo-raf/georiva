@@ -277,6 +277,10 @@ class GridTests(AdminTestCase, PublishedForecastRainfall):
             "Subtract combines two fields on one grid, but Daily and AIFS total precipitation are on different grids.",
             self.text(soup, f"#step-{subtract} .gr-product-step__problems"),
         )
+        # Said by a status chip in its header, and its lane under a quiet heading: no coloured border.
+        chip = soup.select_one(f"#step-{subtract} > .gr-product-step__head .w-status--critical")
+        self.assertEqual(chip.get_text(strip=True), "Does not fit")
+        self.assertEqual(self.text(soup, f"#step-{subtract} .gr-product-step__lane-intro"), "Combined with")
 
 
 class NotAListTests(AdminTestCase):
@@ -307,6 +311,10 @@ class NotAListTests(AdminTestCase):
         self.assertEqual(len(soup.select(".gr-product-step")), 3)
         self.assertIsNone(soup.select_one('button[value^="remove:"]'))
         self.assertIsNone(soup.select_one('button[value^="add:"]'))
+
+    def test_with_no_values_to_choose_it_offers_no_save(self):
+        soup = self.soup(self.url)
+        self.assertIsNone(soup.select_one(".gr-settings-tab__actions"))
 
     def test_its_steps_are_not_changed(self):
         before = self.made.graph
