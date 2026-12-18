@@ -1,0 +1,23 @@
+{
+  "process_graph": {
+    "load": {
+      "process_id": "load_collection",
+      "description": "The data to average",
+      "arguments": {"id": "", "bands": [], "temporal_extent": {"from_parameter": "range"}}
+    },
+    "reduce": {
+      "process_id": "reduce_dimension",
+      "description": "The mean of each place over the range",
+      "arguments": {
+        "data": {"from_node": "load"},
+        "dimension": "t",
+        "reducer": {
+          "process_graph": {
+            "mean": {"process_id": "mean", "arguments": {"data": {"from_parameter": "data"}}, "result": true}
+          }
+        }
+      },
+      "result": true
+    }
+  }
+}

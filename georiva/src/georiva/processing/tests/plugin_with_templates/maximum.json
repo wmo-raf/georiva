@@ -1,0 +1,17 @@
+{
+  "process_graph": {
+    "load": {
+      "process_id": "load_collection",
+      "arguments": {"id": "", "bands": [], "temporal_extent": {"from_parameter": "range"}}
+    },
+    "reduce": {
+      "process_id": "reduce_dimension",
+      "arguments": {
+        "data": {"from_node": "load"},
+        "dimension": "t",
+        "reducer": {"process_graph": {"max": {"process_id": "max", "arguments": {"data": {"from_parameter": "data"}}, "result": true}}}
+      },
+      "result": true
+    }
+  }
+}

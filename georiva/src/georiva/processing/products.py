@@ -28,6 +28,7 @@ start; the graph reads the range as the parameter ``range``.
 
 from __future__ import annotations
 
+import copy
 import logging
 from datetime import datetime
 
@@ -104,6 +105,71 @@ def new_product(
         output_catalog=output_catalog,
         output_variable=output_variable,
     )
+
+
+def collection_id(organisation, collection) -> str:
+    """How a ``load_collection`` of ``organisation`` names ``collection``: by catalog and
+    collection slug for its own, with the owner's slug first for another's (ADR 0066 §16)."""
+    own = f"{collection.catalog.slug}/{collection.slug}"
+    if collection.catalog.organisation_id == organisation.pk:
+        return own
+    return f"{collection.catalog.organisation.slug}/{own}"
+
+
+def read_variable(graph: dict, node_id: str, organisation, variable) -> dict:
+    """``graph`` with its ``load_collection`` step ``node_id`` reading ``variable``, in the unit
+    it is served in now. A step already reading it is left as it is, unit and all."""
+    graph = copy.deepcopy(graph)
+    node = workflow.nodes(graph)[node_id]
+    if node.get("process_id") != "load_collection":
+        raise ValueError(f"Step {node_id!r} loads no dataset")
+    arguments = node.setdefault("arguments", {})
+    wanted = collection_id(organisation, variable.collection)
+    if arguments.get("id") == wanted and arguments.get("bands") == [variable.slug] and arguments.get("units"):
+        return graph
+    arguments.update({"id": wanted, "bands": [variable.slug], "units": variable.unit.symbol})
+    return graph
+
+
+def from_template(
+    template,
+    *,
+    organisation,
+    name: str,
+    slug: str,
+    inputs: dict,
+    arguments: dict | None = None,
+    output_catalog=None,
+    description: str = "",
+):
+    """A draft product of ``organisation`` made from ``template`` (ADR 0066 §1).
+
+    ``inputs`` is the Variable each of the template's inputs reads, by its step's id;
+    ``arguments`` the values of the workflow's parameters, over the template's
+    suggestions. The product owns a copy of the workflow: a later version of the
+    template changes nothing here.
+    """
+    missing = [i.label for i in template.inputs if i.node not in inputs]
+    if missing:
+        raise ValueError(f"Choose the data for: {', '.join(missing)}")
+    graph = template.graph()
+    for node_id, variable in inputs.items():
+        graph = read_variable(graph, node_id, organisation, variable)
+    first = inputs[template.inputs[0].node] if template.inputs else None
+    product = new_product(
+        organisation=organisation,
+        name=name,
+        slug=slug,
+        description=description or template.summary,
+        graph=graph,
+        arguments={**template.arguments, **(arguments or {})},
+        output_catalog=output_catalog,
+        run_mode=template.run_mode,
+        output_variable=template.display.get("output_variable") or (first.slug if first else slug),
+    )
+    product.template = template.id
+    product.save(update_fields=["template"])
+    return product
 
 
 def _range(product) -> tuple[datetime, datetime]:
