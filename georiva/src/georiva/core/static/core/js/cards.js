@@ -1,5 +1,5 @@
 /* A card listing (core/cards/listing_results.html): a changed sort applies at once, and a card's
-   facts, cut to two lines, show whole on hover. */
+   facts, cut to two lines, end with an ellipsis where cut and show whole on hover. */
 document.addEventListener('DOMContentLoaded', function () {
     // Delegated on document so it survives the results swap, which
     // replaces the controls on every search keystroke. The row menus
@@ -16,4 +16,20 @@ document.addEventListener('DOMContentLoaded', function () {
             facts.setAttribute('title', facts.textContent.replace(/\s+/g, ' ').trim());
         }
     });
+    // Facts cut short are marked, for cards.css to end them with an ellipsis: as the page opens, as
+    // a card's width changes, and when the header search swaps the results in.
+    const cut = new ResizeObserver(function (entries) {
+        entries.forEach(function (entry) { markCut(entry.target); });
+    });
+    function markCut(facts) {
+        facts.classList.toggle('gr-cards-card__facts--cut', facts.scrollHeight > facts.clientHeight + 1);
+    }
+    function watchFacts() {
+        document.querySelectorAll('.gr-cards-card__facts').forEach(function (facts) {
+            cut.observe(facts);
+            markCut(facts);
+        });
+    }
+    watchFacts();
+    document.addEventListener('w-swap:success', watchFacts);
 });

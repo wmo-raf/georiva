@@ -172,6 +172,11 @@ class RenderTests(SimpleTestCase):
         self.assertEqual(card.find("a", class_="gr-cards-card__link")["href"], "/things/Bravo/")
         self.assertIsNotNone(card.find(class_="gr-status--critical"))
 
+    def test_a_cards_name_is_whole_in_its_title_where_the_row_cuts_it(self):
+        card = _render().find("li", class_="gr-cards-card")
+        link = card.find("a", class_="gr-cards-card__link")
+        self.assertEqual(link["title"], link.get_text(strip=True))
+
     def test_an_inactive_row_is_dimmed_and_its_status_dashed(self):
         cards = _render({"sort": "name", "p": "2"}).find_all("li", class_="gr-cards-card")
         delta = cards[-1]
