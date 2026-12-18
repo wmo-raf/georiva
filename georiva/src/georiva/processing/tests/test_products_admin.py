@@ -389,6 +389,46 @@ class WizardTests(AdminTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "already has a collection")
 
+    def test_a_clashing_address_name_is_refused_with_a_free_one_suggested(self):
+        self.walk_to_publish()
+        response = self.client.post(
+            reverse("products_wizard", args=["outputs"]),
+            {"name": "Daily again", "slug": "daily", "catalog": self.catalog.pk},
+        )
+        self.assertContains(response, "daily-2")
+
+    def test_the_address_name_offered_is_free(self):
+        self.product(slug="t2m-mean", name="Something else")
+        self.start()
+        self.client.post(reverse("products_wizard", args=["inputs"]), {"load": self.variable.pk})
+        self.client.post(reverse("products_wizard", args=["steps"]))
+        self.client.post(reverse("products_wizard", args=["schedule"]), {"start": "2026-01-01", "end": "2026-01-04"})
+        soup = self.soup(reverse("products_wizard", args=["outputs"]))
+        self.assertNotEqual(soup.select_one('input[name="slug"]')["value"], "t2m-mean")
+
+    def test_two_products_of_one_name_are_refused(self):
+        self.product(slug="other", name="Mean temperature")
+        self.start()
+        self.client.post(reverse("products_wizard", args=["inputs"]), {"load": self.variable.pk})
+        self.client.post(reverse("products_wizard", args=["steps"]))
+        self.client.post(reverse("products_wizard", args=["schedule"]), {"start": "2026-01-01", "end": "2026-01-04"})
+        response = self.client.post(
+            reverse("products_wizard", args=["outputs"]),
+            {"name": "Mean temperature", "slug": "t2m-mean-2", "catalog": self.catalog.pk},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Another product is already named this")
+
+    def test_inputs_offered_are_told_apart(self):
+        from .workflow_data import publish_daily
+
+        other = publish_daily(self.materializer, self.catalog, slug="daily-two")[1]
+        Collection.objects.filter(pk=other.collection_id).update(name=self.variable.collection.name)
+        self.start()
+        soup = self.soup(reverse("products_wizard", args=["inputs"]))
+        labels = [o.get_text(strip=True) for o in soup.select('select[name="load"] option') if o["value"]]
+        self.assertEqual(len(labels), len(set(labels)), labels)
+
     def test_creating_a_draft_creates_it_and_nothing_runs(self):
         self.walk_to_publish()
         response = self.client.post(reverse("products_wizard", args=["publish"]), {"action": "draft"})

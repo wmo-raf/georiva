@@ -6,6 +6,7 @@ disagree on what is asked or how an answer is checked.
 
 from __future__ import annotations
 
+from collections import Counter
 from datetime import UTC, datetime
 
 from django import forms
@@ -32,6 +33,47 @@ def variable_label(variable, organisation) -> str:
     return f"{where} ({variable.unit.symbol})"
 
 
+def variable_choices(variables, organisation) -> list[tuple[int, str]]:
+    """``(pk, label)`` of each of ``variables``: :func:`variable_label`, with the collection's address name
+    added where two would read the same."""
+    labelled = [(v, variable_label(v, organisation)) for v in variables]
+    seen = Counter(label for _v, label in labelled)
+    return [
+        (v.pk, f"{label} — {v.collection.catalog.slug}/{v.collection.slug}" if seen[label] > 1 else label)
+        for v, label in labelled
+    ]
+
+
+def free_slug(organisation, catalog, slug: str, *, product=None) -> str:
+    """``slug``, or the first of ``slug-2``, ``slug-3``… that no other product of ``organisation`` is called
+    and no collection of ``catalog`` has: an address name the output can take."""
+    from georiva.processing.models import DerivedProduct
+
+    def taken(candidate):
+        products_named = DerivedProduct.objects.filter(organisation=organisation, slug=candidate)
+        if product is not None:
+            products_named = products_named.exclude(pk=product.pk)
+        in_catalog = catalog is not None and catalog.collections.filter(slug=candidate).exists()
+        return products_named.exists() or in_catalog
+
+    if not taken(slug):
+        return slug
+    n = 2
+    while taken(f"{slug[:95]}-{n}"):
+        n += 1
+    return f"{slug[:95]}-{n}"
+
+
+def name_taken(organisation, name: str, *, product=None) -> bool:
+    """Whether another product of ``organisation`` is named ``name`` (case aside)."""
+    from georiva.processing.models import DerivedProduct
+
+    found = DerivedProduct.objects.filter(organisation=organisation, name__iexact=name.strip())
+    if product is not None:
+        found = found.exclude(pk=product.pk)
+    return found.exists()
+
+
 #: The answer to an input another product makes: make that product first.
 MAKE_FIRST = "new"
 PRODUCT_CHOICE = "product:"
@@ -53,7 +95,7 @@ class InputsForm(forms.Form):
         self.makers = makers or {}
         self._variables = {v.pk: v for v in readable_variables(organisation)}
         self._products = {}
-        choices = [("", "---------")] + [(pk, variable_label(v, organisation)) for pk, v in self._variables.items()]
+        choices = [("", "---------"), *variable_choices(self._variables.values(), organisation)]
         for node_id, label, help_text in slots:
             if node_id not in self.makers:
                 self.fields[node_id] = forms.TypedChoiceField(
@@ -225,6 +267,12 @@ class OutputsForm(forms.Form):
         else:
             self.fields["catalog"].queryset = Catalog.objects.filter(organisation=organisation).order_by("name")
 
+    def clean_name(self):
+        name = self.cleaned_data["name"].strip()
+        if name_taken(self.organisation, name, product=self.product):
+            raise forms.ValidationError(_("Another product is already named this: choose another name."))
+        return name
+
     def clean_slug(self):
         from georiva.processing.models import DerivedProduct
 
@@ -233,16 +281,20 @@ class OutputsForm(forms.Form):
         if self.product is not None:
             taken = taken.exclude(pk=self.product.pk)
         if taken.exists():
-            raise forms.ValidationError(_("Another product is already called this."))
+            free = free_slug(self.organisation, None, slug, product=self.product)
+            raise forms.ValidationError(
+                _("Another product is already called this: %(free)s is free.") % {"free": free}
+            )
         return slug
 
     def clean(self):
         cleaned = super().clean()
         catalog, slug = cleaned.get("catalog"), cleaned.get("slug")
         if catalog is not None and slug and catalog.collections.filter(slug=slug).exists():
+            free = free_slug(self.organisation, catalog, slug, product=self.product)
             self.add_error(
                 "slug",
-                _("%(catalog)s already has a collection called %(slug)s: choose another address name.")
-                % {"catalog": catalog.name, "slug": slug},
+                _("%(catalog)s already has a collection called %(slug)s: choose another address name, such as %(free)s.")
+                % {"catalog": catalog.name, "slug": slug, "free": free},
             )
         return cleaned

@@ -51,7 +51,16 @@ from georiva.processing.workflows import run as workflow
 from georiva.processing.workflows.templates import ProductTemplate, template_catalogue
 
 from . import builder, publishing
-from .forms import InputsForm, OutputsForm, RangeForm, asks_lookback, readable_variables, schedule_form
+from .forms import (
+    InputsForm,
+    OutputsForm,
+    RangeForm,
+    asks_lookback,
+    free_slug,
+    name_taken,
+    readable_variables,
+    schedule_form,
+)
 from .forms import variable_label as _variable_label
 from .preview import preview_context
 from .product_page import ICON, may, require
@@ -492,8 +501,18 @@ def _output_initial(organisation, template, state) -> dict:
     name = f"{template.name}: {first.collection.name}" if first else template.name
     own = first is not None and first.collection.catalog.organisation_id == organisation.pk
     catalog = first.collection.catalog if own else None
-    slug = template.display.get("slug") or slugify(name)[:100]
-    return {"name": name, "slug": slug, "catalog": catalog.pk if catalog else None}
+    slug = free_slug(organisation, catalog, template.display.get("slug") or slugify(name)[:100])
+    return {"name": _free_name(organisation, name), "slug": slug, "catalog": catalog.pk if catalog else None}
+
+
+def _free_name(organisation, name: str) -> str:
+    """``name``, or ``name (2)``, ``name (3)``…: the first no other product of ``organisation`` has."""
+    if not name_taken(organisation, name):
+        return name
+    n = 2
+    while name_taken(organisation, f"{name} ({n})"):
+        n += 1
+    return f"{name} ({n})"
 
 
 class DraftRefused(ValueError):

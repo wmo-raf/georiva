@@ -254,11 +254,11 @@ class DatasetAsker(Asker):
     """A dataset the organisation may read: one of its Variables."""
 
     def fields(self, current):
-        from .forms import readable_variables, variable_label
+        from .forms import readable_variables, variable_choices
 
         organisation = self.context["organisation"]
         self._variables = {v.pk: v for v in readable_variables(organisation)}
-        choices = [("", "---------")] + [(pk, variable_label(v, organisation)) for pk, v in self._variables.items()]
+        choices = [("", "---------"), *variable_choices(self._variables.values(), organisation)]
         initial = current.pk if current is not None else None
         # Not posted, the dataset already read stays.
         return {
