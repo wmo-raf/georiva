@@ -275,10 +275,14 @@ def collection_history(request, collection_pk):
 
 
 def collection_products(request, collection) -> dict:
-    """What the Derived products panel draws: the products reading ``collection``, and those suggested for it."""
+    """What the Derived products panel draws: the product making ``collection``, the products
+    reading it, and those suggested for it (ADR 0066 §22, §23)."""
     from georiva.processing.views import suggested
 
-    return suggested.context(request, [collection], collection.catalog.organisation)
+    return {
+        **suggested.context(request, [collection], collection.catalog.organisation),
+        "derived_from": suggested.maker(request, collection),
+    }
 
 
 def collection_feeders(collection) -> list[dict]:

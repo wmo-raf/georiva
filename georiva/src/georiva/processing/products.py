@@ -77,6 +77,7 @@ from django.utils import timezone
 
 from georiva.geoprocessing import slots
 
+from . import lineage
 from .recipe import BaseRecipe, OutputAsset, OutputItem, ResolvedInput, unit_hash
 from .workflows import load
 from .workflows import run as workflow
@@ -415,6 +416,8 @@ def validate(product) -> None:
             errors.append(str(e))
     errors.extend(_run_mode_problems(product))
     errors.extend(_variant_problems(product))
+    if problem := lineage.cycle_problem(product):
+        errors.append(problem)
     if product.output_collection_id is None and not errors:
         catalog = output_catalog(product)
         if catalog is None:

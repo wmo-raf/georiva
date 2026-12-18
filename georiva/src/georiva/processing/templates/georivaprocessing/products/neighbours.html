@@ -3,7 +3,9 @@
 {% comment %}
     A product's Inputs & outputs: its direct neighbours both ways (ADR 0066 §23) — the
     collections it is derived from, and the product making each when one does; the collection
-    it makes (one, or one per value of a variant making collections); and the products reading them.
+    it makes (one, or one per value of a variant making collections); the products reading them,
+    or waiting to read them; and the whole chain it is part of (processing.lineage.chain), as stages
+    left to right from the data it all starts from.
 {% endcomment %}
 
 {% block tab_content %}
@@ -67,6 +69,37 @@
             {% else %}
                 <p class="gr-object-empty">{% trans "No other product reads what this one makes." %}</p>
             {% endif %}
+        </div>
+    </section>
+
+    <section class="gr-panel gr-product-chain" aria-labelledby="gr-product-chain-title">
+        <div class="gr-panel__head">
+            <h2 class="gr-panel__title" id="gr-product-chain-title">{% trans "Chain" %}</h2>
+            <p class="gr-panel__note">{% trans "What it is built on, back to the data, and what is built on it." %}</p>
+        </div>
+        <div class="gr-panel__body">
+            <ol class="gr-product-chain__stages">
+                {% for stage in chain.stages %}
+                    <li class="gr-product-chain__stage">
+                        <ul class="gr-product-chain__nodes">
+                            {% for node in stage %}
+                                <li class="gr-product-chain__node{% if node.product %} gr-product-chain__node--product{% endif %}"{% if node.current %} aria-current="true"{% endif %}>
+                                    <span class="gr-product-chain__kind">{% if node.product %}{% trans "Derived product" %}{% else %}{% trans "Data" %}{% endif %}</span>
+                                    <span class="gr-product-chain__name">
+                                        {% if node.current %}{{ node.name }}
+                                        {% elif node.product %}<a href="{% url 'products_page' node.product.pk %}">{{ node.name }}</a>
+                                        {% elif node.collection %}<a href="{% url 'collection_items_list' node.collection.pk %}">{{ node.name }}</a>
+                                        {% else %}{{ node.name }}{% endif %}
+                                    </span>
+                                    {% if node.product %}
+                                        <span class="gr-product-chain__reads">{% blocktrans with names=node.reads|join:", " %}Reads {{ names }}{% endblocktrans %}</span>
+                                    {% endif %}
+                                </li>
+                            {% endfor %}
+                        </ul>
+                    </li>
+                {% endfor %}
+            </ol>
         </div>
     </section>
 {% endblock %}

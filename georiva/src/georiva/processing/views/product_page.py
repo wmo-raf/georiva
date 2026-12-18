@@ -33,7 +33,7 @@ from georiva.core.models import Item
 from georiva.core.views.object_page import ActivityRow, Fact, ObjectPage, Tab, activity
 from georiva.core.views.object_page import shell_context as object_shell_context
 from georiva.organisations.access import get_org_object_or_404
-from georiva.processing import products
+from georiva.processing import lineage, products
 from georiva.processing.models import DerivationRun, DerivedProduct, ProductOutputPublished
 from georiva.processing.workflows.templates import template_catalogue
 
@@ -290,23 +290,21 @@ def workflow(request, pk):
 
 
 def neighbours(request, pk):
-    """Inputs & outputs: what it is derived from, what it makes, and which products read that."""
+    """Inputs & outputs: what it is derived from, what it makes, which products read that, and
+    the whole chain it is part of (ADR 0066 §23)."""
     product = get_product(request, pk)
     inputs = products.inputs(product)
     for entry in inputs:
         maker = entry.maker
         entry.made_by = maker if maker is not None and maker.organisation_id == product.organisation_id else None
-    used_by = []
-    for collection in products.output_collections(product):
-        found = products.readers_of(collection, product.organisation)
-        used_by += [p for p in found if p != product and p not in used_by]
     return render(
         request,
         "georivaprocessing/products/neighbours.html",
         {
             **shell_context(request, product, NEIGHBOURS),
             "inputs": inputs,
-            "used_by": used_by,
+            "used_by": lineage.downstream(product),
+            "chain": lineage.chain(product),
             "output_catalog": _output_catalog(product),
         },
     )
