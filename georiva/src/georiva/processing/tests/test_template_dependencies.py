@@ -59,7 +59,8 @@ class AcceptingTests(DependencyTestCase):
             slug="dekadal-anomaly",
             inputs={"value": self.precip, "normal": normal},
         )
-        load = run.load_nodes(anomaly.graph, products._parameters_known(anomaly.graph, anomaly.arguments))["normal"]
+        known = products.create._parameters_known(anomaly.graph, anomaly.arguments)
+        load = run.load_nodes(anomaly.graph, known)["normal"]
         self.assertEqual((load["id"], load["bands"], load["units"]), ("chirps/dekadal-normal", ["precip"], "mm"))
         products.validate(anomaly)
         (made, _) = products.inputs(anomaly)

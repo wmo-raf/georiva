@@ -152,13 +152,15 @@ georiva/src/georiva/          # Main Django application
 │   │                         #   forward invalidation through DerivationLink
 │   ├── models.py             # DerivationRun, DerivationLink (lineage: derived Item ← source Item),
 │   │                         #   DerivedProduct, ProductOutputPublished / ProductOutputRetracted (ADR 0066)
-│   ├── products.py           # Derived products: new_product (fills each load's unit), publish (validate,
-│   │                         #   digest), run (`run_product`), from_template, pause/resume, inputs/readers_of,
-│   │                         #   producer_of, product_units (a live product by its engine type, `product:<pk>`);
-│   │                         #   `ProductUnits` is a product as the engine sees it. Draft beside live (ADR 0066
-│   │                         #   §12): `edit` puts a published product's change in its draft, `edited` is the
-│   │                         #   product as it will be, `plan`/`publish` rebuild on a digest change and only
-│   │                         #   add/retract units on a variant change, `discard_draft`, `delete(keep_outputs=)`
+│   ├── products/             # Derived products, one module per concern, all imported from `processing.products`:
+│   │                         #   create.py (new_product fills each load's unit, from_template), checks.py
+│   │                         #   (validate), lifecycle.py (plan/publish: rebuild on a digest change, only
+│   │                         #   add/retract units on a variant change; process versions followed; pause/resume,
+│   │                         #   `delete(keep_outputs=)`), drafts.py (draft beside live, ADR 0066 §12: `edit`,
+│   │                         #   `edited`, `discard_draft`), reading.py (inputs/readers_of/producer_of),
+│   │                         #   unit_list.py (units, `run_units`, product_units by engine type `product:<pk>`),
+│   │                         #   run_modes.py (what fixed/per_run/per_arrival decide), arrivals.py, signals.py,
+│   │                         #   engine_adapter.py (`ProductUnits`: a product as the engine sees it), events.py
 │   ├── previews.py           # One unit up to any step, on georiva-processing, into the `previews` bucket
 │   │                         #   (expires after a day): no Item, no lineage; cached by digest, arguments, unit
 │   ├── workflows/            # openEO graphs: processes.py (`@process`, `process_registry`, its catalogue;

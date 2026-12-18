@@ -117,7 +117,7 @@ class AttemptEventTests(LiveMeanTemperature):
         with (
             use_context(ctx),
             patch(
-                "georiva.processing.products.on_published",
+                "georiva.processing.products.arrivals.on_published",
                 side_effect=lambda collection, items, **kw: downstream.append(current_context()) or 0,
             ),
         ):

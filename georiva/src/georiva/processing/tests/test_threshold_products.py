@@ -205,7 +205,7 @@ class ClipTests(ThresholdProductTestCase):
 
         boundary = mock.Mock(geom=GEOSGeometry(box(30.0, 0.0, 30.5, 1.0).wkt), bbox=[30.0, 0.0, 30.5, 1.0])
         self.run.close(RunIngestion.Closer.MANUAL)
-        with mock.patch.object(products, "_catalog_boundary", return_value=boundary):
+        with mock.patch.object(products.engine_adapter, "_catalog_boundary", return_value=boundary):
             self.start()
         _, document = self.document(self.outputs()[0])
         for feature in document["features"]:

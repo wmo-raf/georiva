@@ -471,7 +471,7 @@ def _built_initial(template, organisation, state) -> dict:
 def _arriving(template, organisation, state):
     """The Variable whose periods a per-arrival product runs for, once chosen."""
     graph, _arguments, inputs = _workflow(template, organisation, state)
-    found = products._period_loads(graph)
+    found = products.period_loads(graph)
     return next((e.variable for e in inputs if len(found) == 1 and e.node_id == found[0]), None)
 
 

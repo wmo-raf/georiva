@@ -1,0 +1,339 @@
+"""Creating a product: its graph's inputs read, a template made into a draft, what its output holds."""
+
+from __future__ import annotations
+
+import copy
+from datetime import datetime
+
+from django.core.exceptions import ValidationError
+
+from ..workflows import load, refs
+from ..workflows import run as workflow
+from . import checks
+from .constants import RANGE, UNDO_RUNNING_TOTAL, VARIANT_COLLECTIONS, WINDOW_STATISTIC
+
+
+def fill_load_units(graph: dict, organisation, arguments: dict | None = None) -> dict:
+    """``graph`` with each ``load_collection`` that names no unit given its Variable's served unit."""
+    filled = dict(graph)
+    nodes = dict(workflow.nodes(graph))
+    bound = workflow.load_nodes(graph, _parameters_known(graph, arguments))
+    for node_id, node_arguments in bound.items():
+        if node_arguments.get("units"):
+            continue
+        collection = load.find_collection(organisation, node_arguments["id"])
+        variable = load.find_variable(collection, node_arguments.get("bands"))
+        node = dict(nodes[node_id])
+        node["arguments"] = {**node.get("arguments", {}), "units": variable.unit.symbol}
+        nodes[node_id] = node
+    if "process_graph" in filled:
+        filled["process_graph"] = nodes
+        return filled
+    return nodes
+
+
+def _parameters_known(graph: dict, arguments: dict | None) -> dict:
+    """The product's arguments, with any other parameter a load names standing as ``None``."""
+    known = dict(arguments or {})
+    for node in workflow.nodes(graph).values():
+        for value in node.get("arguments", {}).values():
+            if refs.is_parameter_ref(value):
+                known.setdefault(value["from_parameter"], None)
+    return known
+
+
+def new_product(
+    *,
+    organisation,
+    name: str,
+    slug: str,
+    graph: dict,
+    output_variable: str,
+    arguments: dict | None = None,
+    output_catalog=None,
+    run_mode=None,
+    variants: dict | None = None,
+    description: str = "",
+    into=None,
+):
+    """A draft product of ``organisation``, each load given the unit it reads in; or ``into``, a draft
+    never published, made that product instead (the wizard's draft, as its answers change)."""
+    from ..models import DerivedProduct
+
+    fields = {
+        "organisation": organisation,
+        "name": name,
+        "slug": slug,
+        "description": description,
+        "graph": fill_load_units(graph, organisation, arguments),
+        "arguments": dict(arguments or {}),
+        "run_mode": run_mode or DerivedProduct.RunMode.FIXED,
+        "variants": dict(variants or {}),
+        "output_catalog": output_catalog,
+        "output_variable": output_variable,
+    }
+    if into is None:
+        return DerivedProduct.objects.create(**fields)
+    if into.published_digest:
+        raise ValueError(f"{into.name} is published: it is changed through its draft")
+    for name_, value in fields.items():
+        setattr(into, name_, value)
+    into.draft = None
+    into.save()
+    return into
+
+
+def collection_id(organisation, collection) -> str:
+    """How a ``load_collection`` of ``organisation`` names ``collection``: by catalog and
+    collection slug for its own, with the owner's slug first for another's (ADR 0066 §16)."""
+    own = f"{collection.catalog.slug}/{collection.slug}"
+    if collection.catalog.organisation_id == organisation.pk:
+        return own
+    return f"{collection.catalog.organisation.slug}/{own}"
+
+
+def read_variable(graph: dict, node_id: str, organisation, variable) -> dict:
+    """``graph`` with its ``load_collection`` step ``node_id`` reading ``variable``, in the unit
+    it is served in now. A step already reading it is left as it is, unit and all."""
+    graph = copy.deepcopy(graph)
+    node = workflow.nodes(graph)[node_id]
+    if node.get("process_id") != "load_collection":
+        raise ValueError(f"Step {node_id!r} loads no dataset")
+    arguments = node.setdefault("arguments", {})
+    wanted = collection_id(organisation, variable.collection)
+    if arguments.get("id") == wanted and arguments.get("bands") == [variable.slug] and arguments.get("units"):
+        return graph
+    arguments.update({"id": wanted, "bands": [variable.slug], "units": variable.unit.symbol})
+    return graph
+
+
+def read_product(graph: dict, node_id: str, organisation, product) -> dict:
+    """``graph`` with its ``load_collection`` step ``node_id`` reading what ``product`` makes: its output
+    collection and Variable, in the unit its output is in — known before it first runs, from its workflow.
+
+    A product making several fields (``output_bands``) is read one band at a time: the step
+    keeps the band it names, else reads the first."""
+    if any(becomes == VARIANT_COLLECTIONS for becomes in (product.variants or {}).values()):
+        raise ValueError(f"{product.name} makes several collections: a step reads one")
+    catalog = output_catalog(product)
+    if catalog is None:
+        raise ValueError(f"{product.name} has no catalog to make its output in")
+    graph = copy.deepcopy(graph)
+    node = workflow.nodes(graph)[node_id]
+    if node.get("process_id") != "load_collection":
+        raise ValueError(f"Step {node_id!r} loads no dataset")
+    own = f"{catalog.slug}/{product.slug}"
+    wanted = own if product.organisation_id == organisation.pk else f"{product.organisation.slug}/{own}"
+    arguments = node.setdefault("arguments", {})
+    bands = output_bands(product)
+    named = list(arguments.get("bands") or [])
+    band = named[0] if len(named) == 1 and named[0] in bands else bands[0]
+    arguments.update({"id": wanted, "bands": [band], "units": output_units(product, band)})
+    return graph
+
+
+def output_bands(product) -> list[str]:
+    """The Variables ``product`` writes in each output Item: one field's, its ``output_variable``; or each
+    band of a result of several (a fitted distribution's parameters), by the band's name."""
+    entry = _result_process(product.graph)
+    if entry is not None and entry.bands:
+        return list(entry.bands)
+    return [product.output_variable]
+
+
+def _result_process(graph: dict):
+    """The registered process of ``graph``'s result step, or ``None``."""
+    from ..workflows.processes import process_registry
+
+    node = workflow.nodes(graph).get(workflow.result_node(graph) or "", {})
+    return process_registry.get(node.get("process_id", ""))
+
+
+def output_units(product, band: str | None = None) -> str:
+    """The unit ``product``'s output — or its ``band``, for one of several — is in: its output Variable's,
+    once made; before, what its workflow gives, followed from the unit each load reads in through each
+    step's unit rule (a band's own, at the result)."""
+    from georiva.core.models import Variable
+    from georiva.core.unit_utils import difference_unit
+
+    from ..workflows.processes import UnitRule, process_registry
+
+    slug = band or product.output_variable
+    if product.output_collection_id is not None:
+        made = Variable.objects.filter(collection_id=product.output_collection_id, slug=slug)
+        made = made.select_related("unit").first()
+        if made is not None:
+            return made.unit.symbol
+    nodes = workflow.nodes(product.graph)
+    loads = workflow.load_nodes(product.graph, _parameters_known(product.graph, product.arguments))
+
+    result = workflow.result_node(product.graph) or ""
+
+    def units_of(node_id, seen=()):
+        if node_id in seen or node_id not in nodes:
+            raise ValueError(f"The unit of {product.name}'s output cannot be followed")
+        node = nodes[node_id]
+        if node.get("process_id") == "load_collection":
+            return loads[node_id].get("units") or ""
+        entry = process_registry.get(node.get("process_id", ""))
+        rule = entry.units if entry is not None else UnitRule.SAME
+        if node_id == result and band and entry is not None and band in entry.bands:
+            rule = entry.bands[band]
+        if rule == UnitRule.DIMENSIONLESS:
+            return "dimensionless"
+        data = node.get("arguments", {}).get("data")
+        if not refs.is_node_ref(data):
+            raise ValueError(f"The unit of {product.name}'s output cannot be followed")
+        found = units_of(data["from_node"], (*seen, node_id))
+        return difference_unit(found) if rule == UnitRule.DIFFERENCE else found
+
+    found = units_of(result)
+    if not found:
+        raise ValueError(f"The unit of {product.name}'s output cannot be followed")
+    return found
+
+
+def running_totals(graph: dict, inputs: list) -> list:
+    """The inputs (``ProductInput``) read as a running total since the run's start whose step
+    nothing undoes: the wizard suggests *Undo running total* for each (ADR 0066 §24)."""
+    found = []
+    graph_nodes = workflow.nodes(graph)
+    for entry in inputs:
+        variable = entry.variable
+        if variable is None or variable.statistic_window != "run_start":
+            continue
+        reads_it = {"from_node": entry.node_id}
+        readers = [node for node in graph_nodes.values() if node.get("arguments", {}).get("data") == reads_it]
+        if not any(node.get("process_id") == UNDO_RUNNING_TOTAL for node in readers):
+            found.append(entry)
+    return found
+
+
+def undo_running_total(graph: dict, arguments: dict, node_id: str) -> tuple[dict, dict]:
+    """``(graph, arguments)`` with the running total ``node_id`` loads undone before anything reads it.
+
+    Every step reading ``node_id`` reads the amounts per step instead; a window over them
+    sums them, since what fell over a window is the sum of what fell over its steps.
+    """
+    graph = copy.deepcopy(graph)
+    arguments = dict(arguments or {})
+    graph_nodes = workflow.nodes(graph)
+    if graph_nodes.get(node_id, {}).get("process_id") != "load_collection":
+        raise ValueError(f"Step {node_id!r} loads no dataset")
+    new_id = f"{node_id}_undone"
+    while new_id in graph_nodes:
+        new_id += "_"
+    for node in graph_nodes.values():
+        node_arguments = node.get("arguments", {})
+        if not refs.is_node_ref(node_arguments.get("data"), node_id):
+            continue
+        node_arguments["data"] = {"from_node": new_id}
+        if node.get("process_id") == WINDOW_STATISTIC:
+            statistic = node_arguments.get("statistic")
+            if refs.is_parameter_ref(statistic):
+                arguments[statistic["from_parameter"]] = "sum"
+            else:
+                node_arguments["statistic"] = "sum"
+    graph_nodes[new_id] = {
+        "process_id": UNDO_RUNNING_TOTAL,
+        "description": "What fell over each step, the running total undone",
+        "arguments": {"data": {"from_node": node_id}},
+    }
+    return graph, arguments
+
+
+def from_template(
+    template,
+    *,
+    organisation,
+    name: str,
+    slug: str,
+    inputs: dict,
+    arguments: dict | None = None,
+    output_catalog=None,
+    description: str = "",
+    graph: dict | None = None,
+    variants: dict | None = None,
+    into=None,
+):
+    """A draft product of ``organisation`` made from ``template`` (ADR 0066 §1).
+
+    ``inputs`` is the Variable each of the template's inputs reads, by its step's id —
+    or, for an input another product makes (``made_by``), that product;
+    ``arguments`` the values of the workflow's parameters, over the template's
+    suggestions. The product owns a copy of the workflow: a later version of the
+    template changes nothing here.
+
+    ``graph`` is the template's workflow as it was changed on the way (its steps
+    added to, moved or removed; ADR 0066 §24), its datasets already chosen. A product
+    started from an empty list has a template with no workflow and no inputs.
+    ``variants`` are its variants as they were changed on the way, the template's by default.
+    ``into`` is a draft never published to make it into instead of a new one (``new_product``).
+    """
+    from ..models import DerivedProduct
+
+    if graph is None:
+        missing = [i.label for i in template.inputs if i.node not in inputs]
+        if missing:
+            raise ValueError(f"Choose the data for: {', '.join(missing)}")
+        graph = template.graph()
+        for node_id, chosen in template.filled(inputs).items():
+            if isinstance(chosen, DerivedProduct):
+                graph = read_product(graph, node_id, organisation, chosen)
+            else:
+                graph = read_variable(graph, node_id, organisation, chosen)
+    first = inputs.get(template.inputs[0].node) if template.inputs else None
+    if first is None:
+        first = next((chosen for chosen in inputs.values() if not isinstance(chosen, DerivedProduct)), None)
+    product = new_product(
+        organisation=organisation,
+        name=name,
+        slug=slug,
+        description=description or template.summary,
+        graph=graph,
+        arguments={**template.arguments, **(arguments or {})},
+        output_catalog=output_catalog,
+        run_mode=template.run_mode,
+        variants=template.variants if variants is None else variants,
+        output_variable=template.display.get("output_variable") or (first.slug if first else slug),
+        into=into,
+    )
+    product.template = template.id
+    product.save(update_fields=["template"])
+    return product
+
+
+def _range(product) -> tuple[datetime, datetime]:
+    value = (product.arguments or {}).get(RANGE)
+    if not isinstance(value, list | tuple) or len(value) != 2 or not all(value):
+        raise ValidationError(f"A fixed product names its range: '{RANGE}': [start, end], not {value!r}")
+    try:
+        start, end = (load._instant(end) for end in value)
+    except ValueError as e:
+        raise ValidationError(f"The range {value!r} is not two ISO 8601 times") from e
+    if not start < end:
+        raise ValidationError(f"The range {value!r} ends before it starts")
+    return start, end
+
+
+def _first_input_collection(product):
+    """The first collection the product reads that is there: its arriving input's first, if it has one."""
+    loads = workflow.load_nodes(product.graph, _parameters_known(product.graph, product.arguments))
+    arriving = checks.period_loads(product.graph)
+    for node_id in [*arriving, *(n for n in loads if n not in arriving)]:
+        try:
+            return load.find_collection(product.organisation, loads[node_id]["id"])
+        except load.CollectionNotFound:
+            continue
+    return None
+
+
+def output_catalog(product):
+    """Where the product's output collection is created: its chosen catalog, else
+    the first input's, when that is the organisation's own (ADR 0066 §14)."""
+    if product.output_catalog_id:
+        return product.output_catalog
+    first = _first_input_collection(product)
+    if first is not None and first.catalog.organisation_id == product.organisation_id:
+        return first.catalog
+    return None

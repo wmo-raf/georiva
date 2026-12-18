@@ -69,7 +69,7 @@ class PublishTests(AdminTestCase):
     def test_one_that_cannot_be_published_says_why_and_may_still_be_kept_as_a_draft(self):
         self.walk_to_publish()
         product = DerivedProduct.objects.get(slug="t2m-mean")
-        with mock.patch.object(products, "validate", side_effect=ValidationError(["It is broken"])):
+        with mock.patch.object(products.checks, "validate", side_effect=ValidationError(["It is broken"])):
             soup = self.soup(url("publish"))
             self.assertIn("It is broken", self.text(soup, ".help-critical"))
             self.assertIsNone(soup.select_one('button[value="publish"]'))

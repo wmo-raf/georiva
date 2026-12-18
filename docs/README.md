@@ -196,7 +196,7 @@ Source plugin (sources/)              Push feed (georiva-incoming)
                                    Published (core/) Collection→Item→Asset, served
                                               │  items_published (ingestion.domain_signals)
                                               ▼
-                                   processing/products.py on_published(collection, items)
+                                   processing/products/ on_published(collection, items)
                                               │  the live products reading that collection
                                               ▼
                                    processing/engine.py run(product, selector)

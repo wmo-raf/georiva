@@ -73,10 +73,10 @@ class DraftAdminTests(AdminTestCase):
     def test_more_than_a_hundred_units_need_confirming_and_are_run_once_confirmed(self):
         product = self.product()
         many = [{"product": product.pk, "n": n} for n in range(101)]
-        with mock.patch("georiva.processing.products.units", return_value=many):
+        with mock.patch("georiva.processing.products.unit_list.units", return_value=many):
             soup = self.soup(reverse("products_publish", args=[product.pk]))
             self.assertIn("Yes, run 101 units", soup.get_text(" ", strip=True))
-            with mock.patch("georiva.processing.products.run_units") as run:
+            with mock.patch("georiva.processing.products.unit_list.run_units") as run:
                 self.client.post(reverse("products_publish", args=[product.pk]), {"confirm": "1"})
         product.refresh_from_db()
         self.assertEqual(product.state, DerivedProduct.State.LIVE)

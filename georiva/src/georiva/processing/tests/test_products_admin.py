@@ -433,7 +433,7 @@ class LifecycleTests(AdminTestCase):
     def test_more_than_a_hundred_units_need_confirming(self):
         product = self.product()
         many = [{"product": product.pk, "n": n} for n in range(101)]
-        with mock.patch("georiva.processing.products.units", return_value=many):
+        with mock.patch("georiva.processing.products.unit_list.units", return_value=many):
             soup = self.soup(reverse("products_publish", args=[product.pk]))
             self.assertIsNotNone(soup.select_one('input[name="confirm"]'))
             self.client.post(reverse("products_publish", args=[product.pk]))

@@ -19,6 +19,7 @@ from georiva.events.context import ensure_context
 from georiva.ingestion.domain_signals import items_published
 from georiva.processing import products
 from georiva.processing.models import DerivationLink, DerivationRun, DerivedProduct
+from georiva.processing.workflows import load
 
 from .workflow_data import PublishedDailyTemperature, unit
 
@@ -163,7 +164,7 @@ class LookbackTestCase(PublishedDailyTemperature):
     def statuses(self, product=None):
         product = product or self.total
         found = DerivationRun.objects.filter(engine_type=product.engine_type)
-        return {products.load._instant(run.unit_key["period"]): run.status for run in found}
+        return {load._instant(run.unit_key["period"]): run.status for run in found}
 
 
 class WindowReadinessTests(LookbackTestCase):

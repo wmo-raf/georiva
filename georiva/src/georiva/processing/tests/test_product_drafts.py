@@ -167,7 +167,7 @@ class VariantTests(DraftTestCase):
 
     def made_by(self, unit):
         """An output Item of ``unit``, as the engine leaves one: a completed run naming it."""
-        item = Item.objects.create(collection=self.collection, time=products._output_time(self.product, unit))
+        item = Item.objects.create(collection=self.collection, time=products.unit_list._output_time(self.product, unit))
         DerivationRun.objects.create(
             engine_type=self.product.engine_type,
             digest=self.product.published_digest,
