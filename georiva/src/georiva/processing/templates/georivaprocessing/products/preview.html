@@ -1,0 +1,151 @@
+{% extends "georivaprocessing/products/base.html" %}
+{% load i18n static wagtailadmin_tags %}
+{% comment %}
+    A product's preview, under its Workflow tab (ADR 0066 §25): one unit up to a chosen step, as
+    it would be published, drawn on a MapLibre map with its value range and unit. It says when
+    it was read at reduced resolution, and that it is kept for a day. Context from
+    processing.views.preview.
+{% endcomment %}
+
+{% block extra_css %}
+    {{ block.super }}
+    <link rel="stylesheet" href="{% static 'css/vendor/maplibre-gl.css' %}">
+{% endblock %}
+
+{% block tab_content %}
+    <section class="gr-panel">
+        <div class="gr-panel__head">
+            <h2 class="gr-panel__title">{% trans "Preview" %}</h2>
+            <span class="gr-panel__note">
+                {% if draft %}{% trans "Of the draft, not yet published" %}{% elif published %}{% trans "Of the live version" %}{% else %}{% trans "Of the product as it stands" %}{% endif %}
+            </span>
+        </div>
+        <div class="gr-panel__body">
+            <form method="get" class="gr-preview-choice">
+                <label>
+                    {% trans "Up to step" %}
+                    <select name="step">
+                        {% for card in steps %}
+                            <option value="{{ card.node_id }}"{% if card.node_id == step_id %} selected{% endif %}>{{ card.number }}. {{ card.label }}{% if card.result %} — {% trans "the output" %}{% endif %}</option>
+                        {% endfor %}
+                    </select>
+                </label>
+                {% if unit_labels|length > 1 %}
+                    <label>
+                        {% trans "Unit" %}
+                        <select name="unit">
+                            {% for label in unit_labels %}<option value="{{ label }}"{% if label == unit_label %} selected{% endif %}>{{ label }}</option>{% endfor %}
+                        </select>
+                    </label>
+                {% else %}
+                    <input type="hidden" name="unit" value="{{ unit_label }}">
+                {% endif %}
+                <button type="submit" class="button button-small button-secondary">{% trans "Show" %}</button>
+            </form>
+
+            {% if error %}
+                <p class="help-block help-critical">{{ error }}</p>
+            {% elif preview.state == "done" %}
+                <div id="gr-preview-map" class="gr-preview-map" data-state="done"></div>
+                <dl class="gr-product-facts gr-preview-facts">
+                    <dt>{% trans "Values" %}</dt>
+                    <dd>
+                        {% if preview.facts.min is None %}
+                            {% trans "No cell has a value" %}
+                        {% else %}
+                            <span class="gr-preview-range">{{ preview.facts.min|floatformat:"-3" }} – {{ preview.facts.max|floatformat:"-3" }}</span> {{ preview.facts.unit }}
+                            <span class="gr-preview-legend" data-preview-legend></span>
+                        {% endif %}
+                    </dd>
+                    <dt>{% trans "Resolution" %}</dt>
+                    <dd class="gr-preview-resolution">
+                        {% if preview.facts.reduced %}
+                            {% blocktrans trimmed with width=preview.facts.width full=preview.facts.full_width limit=preview.facts.max_width %}
+                                Reduced: read {{ width }} cells wide of {{ full }}, at most {{ limit }} for a preview. The published output is at full resolution.
+                            {% endblocktrans %}
+                        {% else %}
+                            {% blocktrans trimmed with full=preview.facts.full_width %}Full: {{ full }} cells wide.{% endblocktrans %}
+                        {% endif %}
+                    </dd>
+                    {% if preview.facts.times %}
+                        <dt>{% trans "Times" %}</dt>
+                        <dd>{% blocktrans trimmed with times=preview.facts.times %}This step still has {{ times }} times; the last is shown.{% endblocktrans %}</dd>
+                    {% endif %}
+                    <dt>{% trans "Computed" %}</dt>
+                    <dd>{{ preview.facts.computed_at|slice:":16" }} UTC — {% trans "kept for 24 hours, then computed again when asked for" %}</dd>
+                </dl>
+            {% elif preview.state == "running" %}
+                <p class="gr-preview-waiting" data-preview-state="{{ state_url }}">{% icon name="spinner" %} {% trans "Computing one unit on the processing queue…" %}</p>
+            {% else %}
+                {% if preview.state == "failed" %}
+                    <p class="help-block help-critical">{% blocktrans with error=preview.facts.error %}The preview failed: {{ error }}{% endblocktrans %}</p>
+                {% endif %}
+                <p>
+                    {% blocktrans trimmed %}
+                        A preview computes one unit up to this step, reading each field at most {{ max_width }} cells wide. It makes no output and changes nothing.
+                    {% endblocktrans %}
+                </p>
+                <form method="post">
+                    {% csrf_token %}
+                    <button type="submit" class="button bicolor button--icon">{% icon name="view" wrapped=1 %}{% if preview.state == "failed" %}{% trans "Try again" %}{% else %}{% trans "Run preview" %}{% endif %}</button>
+                </form>
+            {% endif %}
+        </div>
+    </section>
+    {% if map %}{{ map|json_script:"gr-preview-config" }}{% endif %}
+{% endblock %}
+
+{% block extra_js %}
+    {{ block.super }}
+    {% if map %}
+        <script src="{% static 'js/vendor/maplibre-gl.js' %}"></script>
+        <script src="{% static 'js/georiva-basemap.js' %}"></script>
+    {% endif %}
+    <script>
+        document.addEventListener('DOMContentLoaded', function () {
+            const waiting = document.querySelector('[data-preview-state]');
+            if (waiting) {
+                const poll = function () {
+                    fetch(waiting.dataset.previewState, {credentials: 'same-origin'})
+                        .then(function (response) { return response.json(); })
+                        .then(function (found) {
+                            if (found.state === 'running') {
+                                setTimeout(poll, 2000);
+                            } else {
+                                window.location.reload();
+                            }
+                        })
+                        .catch(function () { setTimeout(poll, 5000); });
+                };
+                setTimeout(poll, 2000);
+            }
+
+            const configElement = document.getElementById('gr-preview-config');
+            if (!configElement) {
+                return;
+            }
+            const config = JSON.parse(configElement.textContent);
+            const legend = document.querySelector('[data-preview-legend]');
+            if (legend) {
+                // The preview's own colours: data, the same in both themes.
+                const stops = config.ramp.map(function (entry) { return entry[1] + ' ' + (entry[0] * 100) + '%'; });
+                legend.style.backgroundImage = 'linear-gradient(to right, ' + stops.join(', ') + ')';
+            }
+            const corners = config.corners;
+            const bounds = [[corners[0][0], corners[2][1]], [corners[2][0], corners[0][1]]];
+            GeoRivaBasemap.load('{% static "basemap/georiva-basemap.json" %}', {basemap: 'light'}).then(function (style) {
+                const map = new maplibregl.Map({
+                    container: 'gr-preview-map',
+                    style: style,
+                    bounds: bounds,
+                    fitBoundsOptions: {padding: 24},
+                });
+                map.addControl(new maplibregl.NavigationControl({showCompass: false}));
+                map.on('load', function () {
+                    map.addSource('gr-preview', {type: 'image', url: config.image, coordinates: corners});
+                    map.addLayer({id: 'gr-preview', type: 'raster', source: 'gr-preview', paint: {'raster-resampling': 'nearest'}}, GeoRivaBasemap.anchorId);
+                });
+            });
+        });
+    </script>
+{% endblock %}

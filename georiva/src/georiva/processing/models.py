@@ -468,8 +468,24 @@ class DerivedProduct(TimeStampedModel):
     )
     run_mode = models.CharField(max_length=20, choices=RunMode.choices, default=RunMode.FIXED)
     state = models.CharField(max_length=10, choices=State.choices, default=State.DRAFT, db_index=True)
+    variants = models.JSONField(
+        default=dict,
+        blank=True,
+        help_text=_(
+            "The arguments that are variants, each a list whose values multiply the units: "
+            "{argument: 'items' | 'collections'} (ADR 0066 §10). Their values are not in the digest."
+        ),
+    )
     published_digest = models.CharField(max_length=VERSION_LENGTH, blank=True, default="")
     published_at = models.DateTimeField(null=True, blank=True)
+    draft = models.JSONField(
+        null=True,
+        blank=True,
+        help_text=_(
+            "A published product's edits, waiting to be published: {'graph': …, 'arguments': …}. "
+            "The live version runs as it is until then (ADR 0066 §12)."
+        ),
+    )
 
     output_catalog = models.ForeignKey(
         "georivacore.Catalog",
@@ -525,7 +541,16 @@ class DerivedProduct(TimeStampedModel):
         """The digest of the product as it stands (ADR 0066 §11)."""
         from georiva.processing.workflows.run import digest
 
-        return digest(self.graph, self.arguments)
+        return digest(self.graph, self.fixed_arguments())
+
+    def fixed_arguments(self) -> dict:
+        """The arguments in the digest: every one but a variant's values, and which arguments are variants."""
+        variants = self.variants or {}
+        fixed = {name: value for name, value in (self.arguments or {}).items() if name not in variants}
+        if variants:
+            # Not a parameter name openEO allows (letters, digits and _), so it never meets one.
+            fixed["georiva:variants"] = variants
+        return fixed
 
 
 class _ProductOutputEvent(DomainEvent):

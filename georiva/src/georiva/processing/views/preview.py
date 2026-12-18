@@ -1,0 +1,111 @@
+"""A product's preview page, under its Workflow tab (ADR 0066 §25).
+
+One unit of the product as it would be published — its draft, if it has one —
+computed up to a chosen step on ``georiva-processing`` and drawn on a MapLibre map
+with its value range and unit, saying when it was read at reduced resolution. A
+preview already made is shown at once; one not made yet is asked for, and the page
+waits for it. Previewing needs permission to change the product: it costs compute.
+"""
+
+from __future__ import annotations
+
+from django.contrib import messages
+from django.http import Http404, HttpResponse, JsonResponse
+from django.shortcuts import redirect, render
+from django.urls import reverse
+from django.utils.translation import gettext as _
+from django.views.decorators.http import require_GET
+
+from georiva.processing import previews, products
+from georiva.processing.workflows import run as workflow
+
+from .product_page import WORKFLOW, get_product, shell_context
+from .steps import step_cards
+
+
+def _choices(request, target):
+    """The step and the unit the address names, each defaulting to the first: the output, the first unit."""
+    cards = step_cards(target.graph, target.arguments, products.inputs(target))
+    result = workflow.result_node(target.graph)
+    step = request.GET.get("step") or result or ""
+    if step not in {card.node_id for card in cards}:
+        raise Http404
+    units = products.units(target)
+    labels = [products.unit_label(unit) for unit in units]
+    label = request.GET.get("unit") or (labels[0] if labels else "")
+    unit = next((u for u, found in zip(units, labels, strict=True) if found == label), None)
+    if units and unit is None:
+        raise Http404
+    return cards, (None if step == result else step), step, units, labels, unit, label
+
+
+def preview(request, pk):
+    product = get_product(request, pk, "change")
+    target = products.edited(product)
+    cards, step, step_id, units, labels, unit, label = _choices(request, target)
+    here = f"{reverse('products_preview', args=[product.pk])}?step={step_id}&unit={label}"
+
+    found, error = None, ""
+    if unit is None:
+        error = _("It has no unit to preview: a variant names no values.")
+    else:
+        try:
+            if request.method == "POST":
+                previews.request(product, unit, step)
+                messages.success(request, _("The preview is being computed."))
+                return redirect(here)
+            found = previews.find(product, unit, step)
+        except (workflow.UnknownProcess, ValueError) as e:
+            error = str(e)
+
+    context = shell_context(
+        request, product, WORKFLOW, trail=[{"url": None, "label": _("Preview")}], title=_("Preview")
+    )
+    context.update(
+        {
+            "steps": cards,
+            "step_id": step_id,
+            "unit_labels": labels,
+            "unit_label": label,
+            "preview": found,
+            "error": error,
+            "draft": products.has_draft(product),
+            "published": bool(product.published_digest),
+            "max_width": previews.max_width(),
+        }
+    )
+    if found is not None:
+        context["state_url"] = reverse("products_preview_state", args=[product.pk, found.key])
+        if found.done:
+            context["map"] = {
+                "image": reverse("products_preview_image", args=[product.pk, found.key]),
+                "corners": found.facts.get("corners"),
+                "ramp": found.facts.get("ramp"),
+            }
+    return render(request, "georivaprocessing/products/preview.html", context)
+
+
+@require_GET
+def preview_state(request, pk, key):
+    """Whether the preview ``key`` is made yet: what its page waits on."""
+    product = get_product(request, pk, "change")
+    try:
+        found = previews.read(product.organisation.slug, key)
+    except ValueError as e:
+        raise Http404 from e
+    return JsonResponse({"state": found.state})
+
+
+@require_GET
+def preview_image(request, pk, key):
+    """The preview's picture, from the organisation's own prefix of the ``previews`` bucket."""
+    product = get_product(request, pk, "view")
+    try:
+        picture = previews.read_image(product.organisation.slug, key)
+    except ValueError as e:
+        raise Http404 from e
+    if picture is None:
+        raise Http404
+    response = HttpResponse(picture, content_type="image/png")
+    response["Cache-Control"] = "private, max-age=3600"
+    return response

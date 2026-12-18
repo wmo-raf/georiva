@@ -28,10 +28,12 @@ class UnknownProcess(LookupError):
 
 @dataclass(frozen=True)
 class RunContext:
-    """What a run gives the processes that take it: whose data, read through which session."""
+    """What a run gives the processes that take it: whose data, read through which session,
+    and, for a preview, how many cells wide at most each field is read (``None``: as it is)."""
 
     organisation: Any
     session: Any
+    max_width: int | None = None
 
 
 def nodes(graph: dict) -> dict:
@@ -81,6 +83,45 @@ def load_nodes(graph: dict, parameters: dict | None = None) -> dict[str, dict]:
     }
 
 
+def upto(graph: dict, node_id: str) -> dict:
+    """``graph`` cut after step ``node_id``: the steps it reads, directly or not, and itself as the result."""
+    found = nodes(graph)
+    if node_id not in found:
+        raise ValueError(f"The workflow has no step {node_id!r}")
+    kept, waiting = set(), [node_id]
+    while waiting:
+        current = waiting.pop()
+        if current in kept:
+            continue
+        kept.add(current)
+        waiting.extend(_reads(found[current].get("arguments", {})))
+    cut = {}
+    for kept_id in kept:
+        node = {name: value for name, value in found[kept_id].items() if name != "result"}
+        if kept_id == node_id:
+            node["result"] = True
+        cut[kept_id] = node
+    return {"process_graph": cut}
+
+
+def _reads(value):
+    """The top-level steps an argument's value reads (``from_node``); a callback's are its own."""
+    if isinstance(value, dict):
+        if set(value) == {"from_node"}:
+            yield value["from_node"]
+        elif "process_graph" not in value:
+            for inner in value.values():
+                yield from _reads(inner)
+    elif isinstance(value, list):
+        for inner in value:
+            yield from _reads(inner)
+
+
+def result_node(graph: dict) -> str | None:
+    """The id of the step whose result is the graph's."""
+    return next((node_id for node_id, node in nodes(graph).items() if node.get("result")), None)
+
+
 def canonical(value) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
 
@@ -102,11 +143,20 @@ def digest(graph: dict, arguments: dict | None = None, *, registry=process_regis
     return hashlib.sha256(canonical(payload).encode()).hexdigest()
 
 
-def run_graph(graph: dict, *, organisation, session, parameters: dict | None = None, registry=process_registry):
+def run_graph(
+    graph: dict,
+    *,
+    organisation,
+    session,
+    parameters: dict | None = None,
+    max_width: int | None = None,
+    registry=process_registry,
+):
     """The result of ``graph``, computed: an ``xarray.DataArray``.
 
     Collections are read from what ``organisation`` may read, through ``session``;
-    ``parameters`` are the values of the graph's own parameters.
+    ``parameters`` are the values of the graph's own parameters. ``max_width`` reads
+    every field at most that many cells wide (a preview's reduced resolution).
     """
     import dask
     from openeo_pg_parser_networkx import OpenEOProcessGraph
@@ -115,7 +165,7 @@ def run_graph(graph: dict, *, organisation, session, parameters: dict | None = N
     if unknown:
         raise UnknownProcess(f"The graph calls {', '.join(unknown)}, which no registered process is")
     parsed = OpenEOProcessGraph(pg_data={"process_graph": nodes(graph)})
-    executable = registry.executable(RunContext(organisation, session))
+    executable = registry.executable(RunContext(organisation, session, max_width))
     # The values reach the top-level nodes only when the graph's callable is called with them.
     cube = parsed.to_callable(process_registry=executable)(named_parameters=dict(parameters or {}))
     with dask.config.set(scheduler="synchronous"):

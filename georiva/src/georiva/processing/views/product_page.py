@@ -2,15 +2,17 @@
 
 Its header says what its card on the Derived products listing says — its name,
 its status, its facts — and offers one action: Publish while it is a draft or
-has changed since it was published, Resume while it is paused. Its tabs:
-Overview, Workflow, Inputs & outputs, Runs and Settings (``settings.py``).
-Publishing and pausing are pages under a tab, each confirming before it acts.
+has a draft waiting, Resume while it is paused. Its tabs: Overview, Workflow,
+Inputs & outputs, Runs and Settings (``settings.py``). Publishing, pausing,
+discarding a draft and deleting are pages under a tab, each confirming before it
+acts; so is a preview (``preview.py``), under Workflow.
 
 Who may do what is Wagtail's model permissions on ``DerivedProduct`` (ADR 0066
 §26): ``view`` to open anything here, ``add`` to create, ``change`` to change its
-Settings, ``publish`` to publish, pause and resume, ``view_json`` to see its
-workflow's JSON. Which product an address names goes through the tenancy
-dispatcher: another organisation's is not found.
+Settings, discard its draft and preview it, ``publish`` to publish, pause and
+resume, ``delete`` to delete it, ``view_json`` to see its workflow's JSON.
+Which product an address names goes through the tenancy dispatcher: another
+organisation's is not found.
 """
 
 from __future__ import annotations
@@ -49,7 +51,7 @@ CONFIRM_ABOVE = 100
 
 
 def may(user, action: str) -> bool:
-    """``view``, ``add``, ``change``, ``publish`` or ``view_json`` a derived product."""
+    """``view``, ``add``, ``change``, ``publish``, ``delete`` or ``view_json`` a derived product."""
     return ModelPermissionPolicy(DerivedProduct).user_has_permission(user, action)
 
 
@@ -166,7 +168,10 @@ def product_page(request, product, active) -> ProductPage:
         facts.append(Fact(_("Made from"), template_name(product)))
 
     reason, tone = "", "critical"
-    if products.changed_since_published(product):
+    if products.has_draft(product):
+        reason = _("A draft is waiting: the live version runs as published until you publish or discard it.")
+        tone = "note"
+    elif products.changed_since_published(product):
         reason, tone = _("Changed since it was published: publish it to apply the changes."), "note"
     elif status is FAILING:
         reason = _("Its last run failed: %(error)s") % {"error": last.error or _("no reason was recorded")}
@@ -183,11 +188,17 @@ def product_page(request, product, active) -> ProductPage:
         }
 
     menu = []
+    if may(request.user, "change"):
+        menu.append((_("Preview"), "view", reverse("products_preview", args=[product.pk])))
+        if products.has_draft(product):
+            menu.append((_("Discard draft"), "bin", reverse("products_discard", args=[product.pk])))
     if publisher and product.state == DerivedProduct.State.LIVE:
         menu.append((_("Pause"), "no-view", reverse("products_pause", args=[product.pk])))
     if product.output_collection_id:
         output = reverse("collection_items_list", args=[product.output_collection_id])
         menu.append((_("Open its output"), "folder-open-inverse", output))
+    if may(request.user, "delete"):
+        menu.append((_("Delete"), "bin", reverse("products_delete", args=[product.pk])))
 
     page = ProductPage(
         product=product,
@@ -244,6 +255,7 @@ def overview(request, pk):
 
 
 def workflow(request, pk):
+    """The live version's steps; a draft's are on Settings, and either is previewed from here."""
     product = get_product(request, pk)
     return render(
         request,
@@ -252,6 +264,8 @@ def workflow(request, pk):
             **shell_context(request, product, WORKFLOW),
             "steps": step_cards(product.graph, product.arguments, products.inputs(product)),
             "graph_json": json.dumps(product.graph, indent=2) if may(request.user, "view_json") else "",
+            "has_draft": products.has_draft(product),
+            "preview_url": reverse("products_preview", args=[product.pk]) if may(request.user, "change") else "",
         },
     )
 
@@ -337,28 +351,29 @@ def runs(request, pk):
 
 
 def publish(request, pk):
-    """Validate the product, say how many outputs it will make, and publish it on confirmation (ADR 0066 §12).
+    """Validate the product — its draft, if it has one — say how many units will run and how many
+    outputs are withdrawn, and publish it on confirmation (ADR 0066 §12).
 
     A fixed product runs as it is published (§9)."""
     product = get_product(request, pk, "publish")
-    errors = []
+    errors, planned = [], None
     try:
-        products.validate(product)
+        planned = products.plan(product)
     except ValidationError as e:
         errors = e.messages
-    count = len(products.units(product)) if not errors else 0
+    count = len(planned.run) if planned else 0
     needs_confirming = count > CONFIRM_ABOVE
 
     if request.method == "POST" and not errors:
         if needs_confirming and not request.POST.get("confirm"):
-            messages.error(request, _("Confirm that %(count)s outputs should be made.") % {"count": count})
+            messages.error(request, _("Confirm that %(count)s units should run.") % {"count": count})
         else:
             try:
                 products.start(product)
             except (ValidationError, ValueError) as e:
                 errors = getattr(e, "messages", [str(e)])
             else:
-                messages.success(request, _("%(name)s is published and running.") % {"name": product.name})
+                messages.success(request, _("%(name)s is published.") % {"name": product.name})
                 return redirect("products_page", product.pk)
 
     return render(
@@ -370,8 +385,59 @@ def publish(request, pk):
             ),
             "errors": errors,
             "count": count,
+            "plan": planned,
+            "retract_count": len(planned.retract) if planned else 0,
             "needs_confirming": needs_confirming,
-            "republishing": bool(product.published_digest),
+            "confirm_above": CONFIRM_ABOVE,
+            "has_draft": products.has_draft(product),
+        },
+    )
+
+
+def discard(request, pk):
+    """Drop the product's draft, confirmed first; the live version is all there is again."""
+    product = get_product(request, pk, "change")
+    if not products.has_draft(product):
+        return redirect("products_page", product.pk)
+    if request.method == "POST":
+        products.discard_draft(product)
+        messages.success(request, _("The draft of %(name)s is discarded.") % {"name": product.name})
+        return redirect("products_page", product.pk)
+    return render(
+        request,
+        "georivaprocessing/products/discard.html",
+        shell_context(
+            request, product, OVERVIEW, trail=[{"url": None, "label": _("Discard draft")}], title=_("Discard draft")
+        ),
+    )
+
+
+#: What deleting a product does with its outputs.
+KEEP, RETRACT = "keep", "retract"
+
+
+def delete(request, pk):
+    """Delete the product, asking whether its outputs are kept as plain data or retracted (ADR 0066 §14)."""
+    product = get_product(request, pk, "delete")
+    error = ""
+    if request.method == "POST":
+        choice = request.POST.get("outputs")
+        if product.output_collection_id and choice not in (KEEP, RETRACT):
+            error = _("Choose what happens to what it made.")
+        else:
+            name = product.name
+            products.delete(product, keep_outputs=choice != RETRACT)
+            messages.success(request, _("%(name)s is deleted.") % {"name": name})
+            return redirect("products_list")
+    return render(
+        request,
+        "georivaprocessing/products/delete.html",
+        {
+            **shell_context(request, product, OVERVIEW, trail=[{"url": None, "label": _("Delete")}], title=_("Delete")),
+            "error": error,
+            "output_count": product.output_collection.items.count() if product.output_collection_id else 0,
+            "keep": KEEP,
+            "retract": RETRACT,
         },
     )
 

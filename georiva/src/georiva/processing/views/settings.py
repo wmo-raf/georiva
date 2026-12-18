@@ -7,8 +7,10 @@ made (the editable step list is later work). Where the output collection is and
 its address name are fixed once it exists, and say so.
 
 A user who may view but not change a product reads its Settings with the fields
-disabled. A change to a live product does not reach what it makes until it is
-published again: its page says so.
+disabled. Inputs and When it runs change what the product computes, so on a
+published product they go into its draft (``products.edit``; ADR 0066 §12): the
+live version runs as it was until the draft is published or discarded, and these
+steps show the draft. Its name is said, not computed, and changes at once.
 """
 
 from dataclasses import dataclass
@@ -65,11 +67,12 @@ def input_slots(product) -> list[tuple[str, str, str]]:
 
 def _form(product, slug, data):
     organisation = product.organisation
+    target = products.edited(product)
     if slug == INPUTS:
-        initial = {e.node_id: e.variable.pk for e in products.inputs(product) if e.variable is not None}
-        return InputsForm(data, organisation=organisation, slots=input_slots(product), initial=initial)
+        initial = {e.node_id: e.variable.pk for e in products.inputs(target) if e.variable is not None}
+        return InputsForm(data, organisation=organisation, slots=input_slots(target), initial=initial)
     if slug == SCHEDULE:
-        return RangeForm(data, initial=RangeForm.initial_from(product.arguments))
+        return RangeForm(data, initial=RangeForm.initial_from(target.arguments))
     if slug == OUTPUTS:
         initial = {"name": product.name, "slug": product.slug, "catalog": products.output_catalog(product)}
         return OutputsForm(data, organisation=organisation, product=product, initial=initial)
@@ -77,15 +80,14 @@ def _form(product, slug, data):
 
 
 def _save(product, slug, form) -> None:
+    target = products.edited(product)
     if slug == INPUTS:
-        graph = product.graph
+        graph = target.graph
         for node_id, variable in form.variables().items():
             graph = products.read_variable(graph, node_id, product.organisation, variable)
-        product.graph = graph
-        product.save(update_fields=["graph", "modified"])
+        products.edit(product, graph=graph)
     elif slug == SCHEDULE:
-        product.arguments = {**(product.arguments or {}), **form.arguments()}
-        product.save(update_fields=["arguments", "modified"])
+        products.edit(product, arguments={**(target.arguments or {}), **form.arguments()})
     elif slug == OUTPUTS:
         product.name = form.cleaned_data["name"]
         fields = ["name", "modified"]
@@ -131,10 +133,14 @@ def step(request, pk, slug):
             "form": form,
             "editable": editable,
             "live": product.published_digest != "",
+            "has_draft": products.has_draft(product),
         }
     )
     if slug == STEPS:
-        context["steps"] = step_cards(product.graph, product.arguments, products.inputs(product))
+        target = products.edited(product)
+        context["steps"] = step_cards(target.graph, target.arguments, products.inputs(target))
+        if may(request.user, "change"):
+            context["preview_url"] = reverse("products_preview", args=[product.pk])
     if slug == OUTPUTS and product.output_collection_id:
         context["output_collection"] = product.output_collection
     return render(request, "georivaprocessing/products/settings.html", context)

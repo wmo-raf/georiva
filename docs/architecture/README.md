@@ -852,6 +852,7 @@ There are seven buckets (`BucketType`, `core/storage/manager.py`), each named `g
 | `zarr`         | Timeseries stores (§7.4).                                                                  |
 | `publications` | What publisher plugins write through `PublicationSink` ([ADR-0027](../adr/0027-shared-build-discipline-without-a-writer-abstraction.md)). |
 | `quarantine`   | Files refused out of `incoming` (§3.2).                                                    |
+| `previews`     | A derived product's previews, drawn for the admin's map; expire after a day (ADR 0066 §25). |
 
 Key layouts are in [Storage](../plugins/storage.md).
 

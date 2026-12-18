@@ -6,8 +6,13 @@ arguments and a run mode. This module is everything done to one:
 - :func:`new_product` makes a draft, giving each ``load_collection`` the unit it
   reads in — the Variable's served unit at that moment, kept in the graph and so in
   the digest; a later served-unit change does not change what the product makes.
-- :func:`publish` validates it and makes it live at its digest. A changed digest
-  makes every output stale, so the next run rebuilds them.
+- :func:`edit` changes it: a product never published as it stands, a published
+  one in its **draft**, the live version running as it was until the draft is
+  published (:func:`publish`) or discarded (:func:`discard_draft`).
+- :func:`plan` says what publishing would do, and :func:`publish` does it: a
+  changed digest makes every output stale, so the next run rebuilds them; changed
+  variant values only add the new units and retract the outputs of those removed.
+- :func:`delete` removes it, keeping its outputs as plain data or retracting them.
 - :func:`run` runs its units — all, or those chosen — through the engine, inline
   or one task each on ``georiva-processing``. ``rebuild`` takes the digest-change
   path for an unchanged product.
@@ -228,6 +233,10 @@ def validate(product) -> None:
         _range(product)
     except ValidationError as e:
         errors.extend(e.messages)
+    for name in sorted(product.variants or {}):
+        values = (product.arguments or {}).get(name)
+        if not isinstance(values, list) or not values:
+            errors.append(f"The variant '{name}' names no values: it is a list of one or more")
     if product.output_collection_id is None and not errors:
         catalog = output_catalog(product)
         if catalog is None:
@@ -238,25 +247,119 @@ def validate(product) -> None:
         raise ValidationError(errors)
 
 
-def publish(product) -> None:
-    """Validate ``product`` and make it live at its digest (ADR 0066 §12).
+@dataclass
+class PublishPlan:
+    """What publishing a product does (ADR 0066 §12)."""
 
-    A changed digest makes every output stale; the next run rebuilds them, and
-    retracts an output no unit makes any more.
+    #: The digest it is published at.
+    digest: str
+    #: It was never published: every unit runs.
+    first: bool
+    #: Its digest changed: every output is made again.
+    rebuild: bool
+    #: The units that run.
+    run: list
+    #: The units whose outputs are withdrawn: no longer made.
+    retract: list
+
+
+def plan(product) -> PublishPlan:
+    """What publishing ``product`` — its draft, if it has one — would do. Raises
+    ``ValidationError`` with every reason it cannot be published."""
+    target = edited(product)
+    validate(target)
+    digest = target.digest()
+    wanted = units(target)
+    if not product.published_digest:
+        return PublishPlan(digest, first=True, rebuild=False, run=wanted, retract=[])
+    rebuild = digest != product.published_digest
+    kept = {unit_hash(unit) for unit in wanted}
+    made = _made_units(product)
+    retract = [unit for unit in made if unit_hash(unit) not in kept]
+    if rebuild:
+        return PublishPlan(digest, first=False, rebuild=True, run=wanted, retract=retract)
+    live = {unit_hash(unit) for unit in units(product)}
+    added = [unit for unit in wanted if unit_hash(unit) not in live]
+    return PublishPlan(digest, first=False, rebuild=False, run=added, retract=retract)
+
+
+def _made_units(product) -> list[dict]:
+    """The units of ``product`` with an output, as the engine recorded them."""
+    from .models import DerivationRun
+
+    runs = DerivationRun.objects.filter(recipe_type=product.engine_type, produced_item__isnull=False)
+    return [run.unit_key for run in runs.order_by("pk")]
+
+
+def publish(product) -> PublishPlan:
+    """Validate ``product`` and make it — its draft, if it has one — live at its digest (ADR 0066 §12).
+
+    A changed digest makes every output stale; the next run rebuilds them, and an
+    output no unit makes any more is retracted. Changed variant values only
+    retract the outputs of the removed units; the new ones are the plan's to run.
     """
     from .models import DerivedProduct
 
-    validate(product)
-    digest = product.digest()
+    planned = plan(product)
+    target = edited(product)
     with transaction.atomic():
-        changed = bool(product.published_digest) and product.published_digest != digest
-        product.published_digest = digest
+        product.graph, product.arguments, product.draft = target.graph, target.arguments, None
+        product.published_digest = planned.digest
         product.published_at = timezone.now()
         product.state = DerivedProduct.State.LIVE
         product.save()
-        if changed:
+        if planned.rebuild:
             mark_outputs_stale(product)
             _retract_unmade(product)
+        _retract_units(product, planned.retract)
+    return planned
+
+
+# ---- the draft beside the live version ------------------------------------------------
+
+
+def has_draft(product) -> bool:
+    """Whether ``product`` has edits waiting to be published."""
+    return product.draft is not None
+
+
+def edited(product):
+    """``product`` as it is once its draft is published: itself when it has none.
+
+    A copy, never saved: only :func:`publish` makes a draft live.
+    """
+    if product.draft is None:
+        return product
+    shown = copy.copy(product)
+    shown.graph = product.draft["graph"]
+    shown.arguments = product.draft["arguments"]
+    shown.draft = None
+    return shown
+
+
+def edit(product, *, graph=None, arguments=None) -> None:
+    """Change ``product``'s workflow or its arguments.
+
+    A product never published changes as it stands. A published one keeps
+    running as it was published: the change goes into its draft, which a later
+    change adds to, and which goes away when edited back to the live version.
+    """
+    current = edited(product)
+    graph = current.graph if graph is None else graph
+    arguments = current.arguments if arguments is None else arguments
+    if not product.published_digest:
+        product.graph, product.arguments, product.draft = graph, arguments, None
+    elif (graph, arguments) == (product.graph, product.arguments):
+        product.draft = None
+    else:
+        product.draft = {"graph": graph, "arguments": arguments}
+    product.save(update_fields=["graph", "arguments", "draft", "modified"])
+
+
+def discard_draft(product) -> None:
+    """Drop ``product``'s draft: the live version is all there is again."""
+    product.draft = None
+    product.save(update_fields=["draft", "modified"])
 
 
 def mark_outputs_stale(product) -> int:
@@ -292,24 +395,73 @@ def _retract_unmade(product) -> None:
             Item.objects.filter(pk=item.pk).delete_locked()
 
 
+def _retract_units(product, gone: list) -> None:
+    """Withdraw the outputs of the units no longer made, and forget their runs, so no sweep makes them again."""
+    from georiva.core.models import Item
+    from georiva.events.context import ensure_context
+
+    from .models import DerivationRun
+
+    hashes = [unit_hash(unit) for unit in gone]
+    if not hashes:
+        return
+    runs = DerivationRun.objects.filter(recipe_type=product.engine_type, unit_hash__in=hashes)
+    with ensure_context(actor="system:products", organisation_id=product.organisation_id):
+        for found in runs.select_related("produced_item__collection__catalog"):
+            item = found.produced_item
+            if item is not None:
+                record_retracted(product, found.unit_key, item)
+                Item.objects.filter(pk=item.pk).delete_locked()
+        runs.delete()
+
+
 def changed_since_published(product) -> bool:
-    """Whether ``product`` as it stands is not what was published: publishing it again applies the change."""
+    """Whether publishing ``product`` again changes it: it has a draft, or a process it calls changed."""
     if not product.published_digest:
         return False
+    if has_draft(product):
+        return True
     try:
         return product.digest() != product.published_digest
     except workflow.UnknownProcess:
         return True
 
 
+def delete(product, *, keep_outputs: bool) -> None:
+    """Remove ``product`` (ADR 0066 §14).
+
+    ``keep_outputs`` keeps its output collection and Items as plain data, written by
+    no product; otherwise each output is retracted, recorded as such, and the
+    collection goes with them. Its runs go either way.
+    """
+    from georiva.core.models import Item
+    from georiva.events.context import ensure_context
+
+    from .models import DerivationRun
+
+    collection = product.output_collection
+    with transaction.atomic(), ensure_context(actor="system:products", organisation_id=product.organisation_id):
+        if collection is not None and keep_outputs:
+            type(collection).objects.filter(pk=collection.pk).update(derived_by_recipe="")
+        elif collection is not None:
+            for item in Item.objects.filter(collection=collection).select_related("collection__catalog"):
+                record_retracted(product, {}, item)
+                Item.objects.filter(pk=item.pk).delete_locked()
+            collection.delete()
+        DerivationRun.objects.filter(recipe_type=product.engine_type).delete()
+        product.delete()
+
+
 def start(product, *, reason="manual_rerun"):
     """Publish ``product`` and run its units, one task each on ``georiva-processing``.
 
-    A fixed product runs when it is published (ADR 0066 §9). Raises ``ValidationError``
-    when it cannot be published.
+    A fixed product runs when it is published (ADR 0066 §9); a republished one runs
+    what its plan says. Raises ``ValidationError`` when it cannot be published.
     """
-    publish(product)
-    return run(product, reason=reason)
+    planned = publish(product)
+    if not planned.run:
+        return []
+    return run(product, only=planned.run, reason=reason)
 
 
 def pause(product) -> None:
@@ -384,8 +536,25 @@ def engine_type(product) -> str:
 
 
 def units(product) -> list[dict]:
-    """The product's units, each the identity of one output Item."""
-    return [{"product": product.pk}]
+    """The product's units, each the identity of one output Item: one, multiplied by each
+    variant's values (ADR 0066 §10)."""
+    unit = {"product": product.pk}
+    found = [unit]
+    for name in sorted(product.variants or {}):
+        values = (product.arguments or {}).get(name)
+        if not isinstance(values, list):
+            values = []
+        found = [{**each, name: value} for each in found for value in values]
+    return found
+
+
+def unit_parameters(product, unit: dict) -> dict:
+    """The values of the graph's parameters for ``unit``: the fixed arguments, and its variants' values."""
+    parameters = dict(product.arguments or {})
+    for name in product.variants or {}:
+        if name in unit:
+            parameters[name] = unit[name]
+    return parameters
 
 
 def unit_label(unit: dict) -> str:
@@ -397,8 +566,8 @@ def _output_time(product, unit) -> datetime:
     return _range(product)[0]
 
 
-def run(product, *, unit_labels=None, rebuild=False, dispatch=True, reason="manual_rerun"):
-    """Run ``product``'s units — all, or those whose label starts one of ``unit_labels``.
+def run(product, *, unit_labels=None, only=None, rebuild=False, dispatch=True, reason="manual_rerun"):
+    """Run ``product``'s units — all, those whose label starts one of ``unit_labels``, or ``only`` those given.
 
     ``rebuild`` makes the outputs stale first, as a changed digest does. Raises
     ``ValueError`` when the product cannot run as it stands.
@@ -412,7 +581,7 @@ def run(product, *, unit_labels=None, rebuild=False, dispatch=True, reason="manu
         raise ValueError(f"{product.name} is paused")
     if product.digest() != product.published_digest:
         raise ValueError(f"{product.name} has changed since it was published; publish it first")
-    chosen = units(product)
+    chosen = list(only) if only is not None else units(product)
     if unit_labels:
         chosen = [u for u in chosen if any(unit_hash(u).startswith(label) for label in unit_labels)]
         if not chosen:
@@ -546,7 +715,10 @@ class ProductUnits(BaseRecipe):
     def transform(self, unit, resolved) -> list[OutputAsset]:
         session = next(iter(resolved.values())).session
         result = workflow.run_graph(
-            self.product.graph, organisation=self.product.organisation, session=session, parameters=self.parameters
+            self.product.graph,
+            organisation=self.product.organisation,
+            session=session,
+            parameters=unit_parameters(self.product, unit),
         )
         if set(result.dims) != {"y", "x"}:
             raise ValueError(f"A product's result is one field (y, x), not {tuple(result.dims)}")

@@ -340,10 +340,18 @@ GEORIVA_BUCKETS = {
     "quarantine": {
         "name": "georiva-quarantine",
     },
+    # A derived product's previews (ADR 0066 §25): one unit's result, drawn for the admin's
+    # map. Private and notification-free; every object expires a day after it is written.
+    "previews": {
+        "name": "georiva-previews",
+    },
 }
 
 GEORIVA_ASSETS_BUCKET = GEORIVA_BUCKETS.get("assets", {}).get("name")
 GEORIVA_PUBLICATIONS_BUCKET = GEORIVA_BUCKETS.get("publications", {}).get("name")
+
+# How many cells wide at most a derived product's preview reads each field (ADR 0066 §25).
+GEORIVA_PREVIEW_MAX_WIDTH = env.int("GEORIVA_PREVIEW_MAX_WIDTH", default=512)
 
 # =============================================================================
 # Zarr Analysis-Ready Store
