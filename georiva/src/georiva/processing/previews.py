@@ -287,7 +287,7 @@ def why_empty(organisation, graph: dict, parameters: dict) -> str:
             span = _span(arguments.get("temporal_extent"))
             return f"{collection.name} holds nothing {span}".strip() + "."
         read[node_id] = pairs
-    for node_id, node in workflow.nodes(graph).items():
+    for node in workflow.nodes(graph).values():
         if node.get("process_id") not in SLOT_PROCESSES:
             continue
         slot, fewest = _argument(node, "slot", parameters), _argument(node, "min_count", parameters)
