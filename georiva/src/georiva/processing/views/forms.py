@@ -9,6 +9,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 from django import forms
+from django.forms.utils import ErrorDict
 from django.utils.translation import gettext_lazy as _
 
 from georiva.core.models import Catalog, Variable
@@ -161,6 +162,8 @@ class StepArgumentsForm(forms.Form):
 
     A field per parameter, made from the schema of the step argument that reads it: a
     choice for one of a few values, a tick for yes or no, a number, or a list of numbers.
+    Posted without any of its fields, nothing is answered and nothing changes: the
+    steps were only looked at.
     """
 
     def __init__(self, *args, graph, arguments, variants=(), **kwargs):
@@ -190,6 +193,16 @@ class StepArgumentsForm(forms.Form):
             field.initial = value
             self.fields[name] = field
             self.kinds[name] = kind
+        self.answered = self.data is not None and any(self.add_prefix(name) in self.data for name in self.fields)
+        if self.is_bound and not self.answered:
+            for field in self.fields.values():
+                field.required = False
+
+    def full_clean(self):
+        if self.is_bound and not self.answered:
+            self._errors, self.cleaned_data = ErrorDict(), {}
+            return
+        super().full_clean()
 
     def clean(self):
         cleaned = super().clean()

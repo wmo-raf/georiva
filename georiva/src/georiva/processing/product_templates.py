@@ -26,6 +26,31 @@ AVERAGEABLE = (
     "wind_speed_of_gust",
 )
 
+#: Quantities measured from zero, whose ratio to a normal means something: a season with half its usual rain.
+RATIO_SCALE = (
+    "lwe_thickness_of_precipitation_amount",
+    "precipitation_amount",
+    "precipitation_flux",
+)
+
+#: Analysed or observed data a product may average: not a running total from a forecast run's start, whose
+#: values grow with lead time, nor a forecast (ADR 0066 §16).
+NOT_A_FORECAST = {"statistic_windows": ("", "preceding_interval"), "forecast": False}
+
+#: The baseline an anomaly is measured against, by default: WMO's current climate normal period.
+BASELINE = ["1991-01-01T00:00:00Z", "2021-01-01T00:00:00Z"]
+
+
+def _input(label: str, help_text: str, standard_names, also=()) -> TemplateInput:
+    return TemplateInput(
+        "load",
+        label,
+        help=help_text,
+        match=Match(standard_names=standard_names, **NOT_A_FORECAST),
+        also=also,
+    )
+
+
 TEMPLATES = [
     ProductTemplate(
         id="core:areas-above-or-below-thresholds",
@@ -61,24 +86,62 @@ TEMPLATES = [
         id="core:mean-over-range",
         name="Mean over a range",
         summary=(
-            "The average of each place over a range of time you choose: a typical value "
-            "to compare a single day, month or season against."
+            "The average of each place over a range of time you choose, of every month or of one season "
+            "only: a typical value to compare a single day, month or season against."
         ),
         workflow=workflow_file(__file__, "workflows/library/mean_over_range.json"),
+        inputs=[_input("Data to average", "One Variable of a collection; its values are averaged.", AVERAGEABLE)],
+        arguments={"season": "annual"},
+        run_mode="fixed",
+    ),
+    ProductTemplate(
+        id="core:anomaly",
+        name="Anomaly against a baseline",
+        summary=(
+            "How far the average of a range of years is from the average of a baseline, for every month "
+            "or one season: warmer or cooler, wetter or drier than the normal, in the data's own unit."
+        ),
+        workflow=workflow_file(__file__, "workflows/library/anomaly.json"),
         inputs=[
-            TemplateInput(
-                "load",
-                "Data to average",
-                help="One Variable of a collection; its values are averaged.",
-                # Not a running total from a forecast run's start, whose values grow with lead
-                # time, nor a forecast: a product reads analysed or observed data (ADR 0066 §16).
-                match=Match(
-                    standard_names=AVERAGEABLE,
-                    statistic_windows=("", "preceding_interval"),
-                    forecast=False,
-                ),
-            ),
+            _input(
+                "Data to compare",
+                "One Variable of a collection, read over the range and over the baseline.",
+                AVERAGEABLE,
+                also=("baseline_load",),
+            )
         ],
+        arguments={"season": "annual", "baseline": BASELINE},
+        run_mode="fixed",
+    ),
+    ProductTemplate(
+        id="core:relative-anomaly",
+        name="Relative anomaly against a baseline",
+        summary=(
+            "The difference between the average of a range of years and the average of a baseline, as a "
+            "fraction of that baseline: 0.2 is a fifth more rain than normal, -0.5 half as much."
+        ),
+        workflow=workflow_file(__file__, "workflows/library/relative_anomaly.json"),
+        inputs=[
+            _input(
+                "Data to compare",
+                "One Variable of a collection, read over the range and over the baseline.",
+                RATIO_SCALE,
+                also=("baseline_load",),
+            )
+        ],
+        arguments={"season": "annual", "baseline": BASELINE},
+        run_mode="fixed",
+    ),
+    ProductTemplate(
+        id="core:linear-trend",
+        name="Trend over a range",
+        summary=(
+            "How much each place has changed per year over a range of years, for every month or one season: "
+            "the slope of a straight line through the years' averages."
+        ),
+        workflow=workflow_file(__file__, "workflows/library/linear_trend.json"),
+        inputs=[_input("Data to follow", "One Variable of a collection; its yearly averages are fitted.", AVERAGEABLE)],
+        arguments={"season": "annual"},
         run_mode="fixed",
     ),
 ]

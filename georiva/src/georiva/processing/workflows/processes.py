@@ -48,8 +48,8 @@ logger = logging.getLogger(__name__)
 CORE_MODULES = (
     "georiva.processing.workflows.standard",
     "georiva.processing.workflows.load",
+    "georiva.processing.workflows.time",
     "georiva.processing.workflows.climate",
-    "georiva.processing.workflows.temporal",
     "georiva.processing.workflows.areas",
 )
 

@@ -107,7 +107,7 @@ def _workflow(template, organisation, state) -> tuple[dict, dict, list]:
     """``(graph, arguments, inputs)`` of the product as it would be made: the template's workflow with
     its inputs, its steps' arguments, any running total undone, and the arguments chosen so far."""
     graph = template.graph()
-    variables = _variables(organisation, state)
+    variables = template.filled(_variables(organisation, state))
     for node, variable in variables.items():
         graph = products.read_variable(graph, node, organisation, variable)
     arguments = {**template.arguments, **(state.get("step_arguments") or {}), **(state.get("arguments") or {})}

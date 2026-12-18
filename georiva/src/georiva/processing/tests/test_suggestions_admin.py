@@ -1,9 +1,9 @@
 """Products suggested where the data is (ADR 0066 §22; #1023), through the Django test client.
 
 ``kenya`` has a daily collection of 2 m temperature that says what it measures. Core's
-"Mean over a range" fits it, and is offered at the end of the pull feed wizard, on a
-feed's Derived products tab, on the Collection page and on the empty products listing;
-a suggestion opens the product wizard with the data chosen.
+"Mean over a range", "Anomaly against a baseline" and "Trend over a range" fit it, and are
+offered at the end of the pull feed wizard, on a feed's Derived products tab, on the
+Collection page and on the empty products listing; a suggestion opens the product wizard with the data chosen.
 """
 
 from unittest import mock
@@ -29,6 +29,8 @@ from .workflow_data import RANGE, reduce_over_t
 User = get_user_model()
 
 MEAN = "Mean over a range"
+#: Core's templates a temperature fits: not the relative anomaly, which only a quantity measured from zero does.
+FOR_TEMPERATURE = ["Anomaly against a baseline", MEAN, "Trend over a range"]
 
 
 def _unit(symbol):
@@ -109,7 +111,7 @@ class FeedTabTests(SuggestionsAdminTestCase):
         self.product()
         soup = self.soup(self.url)
         self.assertEqual(self.using(soup), ["Mean temperature"])
-        self.assertEqual(self.suggested(soup), [MEAN])
+        self.assertEqual(self.suggested(soup), FOR_TEMPERATURE)
 
     def test_with_no_product_reading_it_says_so(self):
         soup = self.soup(self.url)
@@ -126,7 +128,7 @@ class FeedTabTests(SuggestionsAdminTestCase):
         )
         soup = self.soup(self.url)
         self.assertEqual(self.using(soup), ["Mean temperature"])
-        self.assertEqual(self.suggested(soup), [])
+        self.assertEqual(self.suggested(soup), [t for t in FOR_TEMPERATURE if t != MEAN])
 
     def test_a_push_feed_has_the_tab_too_with_the_same_core_suggestions(self):
         pushed = Catalog.objects.create(organisation=self.organisation, name="WRF", slug="wrf", file_format="netcdf")
@@ -142,7 +144,7 @@ class FeedTabTests(SuggestionsAdminTestCase):
         push = PushFeed.objects.create(catalog=pushed, name="WRF push", valid_time_format="YYYYMMDD")
         url = reverse("push_feed_derived_products", args=[push.pk])
         self.assertIn(url, [a["href"] for a in self.soup(reverse("push_feed_page", args=[push.pk])).select("a")])
-        self.assertEqual(self.suggested(self.soup(url)), [MEAN])
+        self.assertEqual(self.suggested(self.soup(url)), FOR_TEMPERATURE)
 
     def test_another_organisations_feed_is_not_found(self):
         other = Catalog.objects.create(
@@ -154,7 +156,7 @@ class FeedTabTests(SuggestionsAdminTestCase):
     def test_someone_who_may_not_add_products_is_shown_suggestions_without_a_button(self):
         self.member("view_derivedproduct")
         soup = self.soup(self.url)
-        self.assertEqual(self.suggested(soup), [MEAN])
+        self.assertEqual(self.suggested(soup), FOR_TEMPERATURE)
         self.assertEqual(self.create_links(soup), [])
 
 
@@ -168,7 +170,7 @@ class CollectionPageTests(SuggestionsAdminTestCase):
             [h.get_text(strip=True) for h in panel.select("h3.ci-products-heading")], ["Used by", "Suggested"]
         )
         self.assertEqual(self.using(soup), ["Mean temperature"])
-        self.assertEqual(self.suggested(soup), [MEAN])
+        self.assertEqual(self.suggested(soup), FOR_TEMPERATURE)
 
     def test_a_collection_nothing_fits_or_reads_has_no_panel(self):
         Variable.objects.filter(pk=self.variable.pk).update(standard_name="")
@@ -179,7 +181,7 @@ class CollectionPageTests(SuggestionsAdminTestCase):
 class EmptyListingTests(SuggestionsAdminTestCase):
     def test_the_empty_listing_suggests_what_the_organisations_data_can_make(self):
         soup = self.soup(reverse("products_list"))
-        self.assertEqual(self.suggested(soup), [MEAN])
+        self.assertEqual(self.suggested(soup), FOR_TEMPERATURE)
 
     def test_once_a_product_exists_the_listing_lists_it_instead(self):
         self.product()
@@ -189,7 +191,7 @@ class EmptyListingTests(SuggestionsAdminTestCase):
 
 class SuggestionStartsTheWizardTests(SuggestionsAdminTestCase):
     def test_a_suggestion_opens_the_product_wizard_with_its_template_and_data_chosen(self):
-        [link] = self.create_links(self.soup(reverse("products_list")))
+        [link] = [a for a in self.create_links(self.soup(reverse("products_list"))) if "mean-over-range" in a]
         response = self.client.get(link)
         self.assertRedirects(response, reverse("products_wizard", args=["inputs"]))
         soup = self.soup(reverse("products_wizard", args=["inputs"]))
@@ -276,7 +278,7 @@ class FeedWizardTests(SuggestionsAdminTestCase):
         feed = DataFeed.objects.get(name="Surface feed")
         self.assertRedirects(response, reverse("wizard_done", args=[feed.pk]))
         soup = self.soup(reverse("wizard_done", args=[feed.pk]))
-        self.assertEqual(self.suggested(soup), [MEAN])
+        self.assertEqual(self.suggested(soup), FOR_TEMPERATURE)
         self.assertFalse(DerivedProduct.objects.exists())
         self.assertFalse(feed.derived_products.exists())
         self.assertEqual(Variable.objects.get(collection__catalog__slug="surface").standard_name, "air_temperature")

@@ -8,7 +8,8 @@ import xarray as xr
 from django.test import SimpleTestCase
 from shapely.geometry import box, shape
 
-from georiva.processing.workflows import areas, temporal
+from georiva.processing.workflows import areas
+from georiva.processing.workflows import time as time_processes
 from georiva.processing.workflows.processes import Kind, process_registry
 
 RUN = pd.Timestamp("2026-03-01T00:00")
@@ -42,12 +43,12 @@ def disc(cx, cy, radius, peak):
 
 class DeaccumulateTests(SimpleTestCase):
     def test_each_step_holds_what_fell_since_the_step_before(self):
-        amounts = temporal.deaccumulate(running_total([1, 2, 3, 4, 5, 6, 7, 8]))
+        amounts = time_processes.deaccumulate(running_total([1, 2, 3, 4, 5, 6, 7, 8]))
         np.testing.assert_allclose(amounts.isel(y=0, x=0).values, [1, 2, 3, 4, 5, 6, 7, 8])
         self.assertEqual(list(amounts["t"].values), list(STEPS.values))
 
     def test_it_says_it_is_no_longer_a_running_total(self):
-        amounts = temporal.deaccumulate(running_total([1, 2]))
+        amounts = time_processes.deaccumulate(running_total([1, 2]))
         self.assertEqual(amounts.attrs["statistic_window"], "preceding_interval")
         self.assertEqual(amounts.attrs["units"], "mm")
 
@@ -55,14 +56,14 @@ class DeaccumulateTests(SimpleTestCase):
         cube = running_total([1, 2])
         cube.attrs["statistic_window"] = "preceding_interval"
         with self.assertRaisesMessage(ValueError, "running total"):
-            temporal.deaccumulate(cube)
+            time_processes.deaccumulate(cube)
 
 
 class WindowStatisticTests(SimpleTestCase):
     def test_a_window_holds_the_steps_after_its_start_up_to_its_end(self):
-        amounts = temporal.deaccumulate(running_total([1, 2, 3, 4, 5, 6, 7, 8]))
-        first = temporal.window_statistic(amounts, ["2026-03-01T00:00:00Z", "2026-03-02T00:00:00Z"], "sum")
-        second = temporal.window_statistic(amounts, ["2026-03-02T00:00:00Z", "2026-03-03T00:00:00Z"], "sum")
+        amounts = time_processes.deaccumulate(running_total([1, 2, 3, 4, 5, 6, 7, 8]))
+        first = time_processes.window_statistic(amounts, ["2026-03-01T00:00:00Z", "2026-03-02T00:00:00Z"], "sum")
+        second = time_processes.window_statistic(amounts, ["2026-03-02T00:00:00Z", "2026-03-03T00:00:00Z"], "sum")
         self.assertEqual(float(first.isel(y=0, x=0)), 1 + 2 + 3 + 4)
         self.assertEqual(float(second.isel(y=0, x=0)), 5 + 6 + 7 + 8)
         self.assertEqual(first.dims, ("y", "x"))
@@ -70,12 +71,13 @@ class WindowStatisticTests(SimpleTestCase):
     def test_the_other_statistics(self):
         cube = running_total([1, 2, 3, 4])
         window = ["2026-03-01T00:00:00Z", "2026-03-02T00:00:00Z"]
-        got = {s: float(temporal.window_statistic(cube, window, s).isel(y=0, x=0)) for s in ("max", "min", "mean")}
+        statistic = time_processes.window_statistic
+        got = {s: float(statistic(cube, window, s).isel(y=0, x=0)) for s in ("max", "min", "mean")}
         self.assertEqual(got, {"max": 10.0, "min": 1.0, "mean": 5.0})
 
     def test_a_window_with_no_steps_is_refused(self):
         with self.assertRaisesMessage(ValueError, "no time step"):
-            temporal.window_statistic(running_total([1]), ["2026-03-05T00:00:00Z", "2026-03-06T00:00:00Z"], "sum")
+            time_processes.window_statistic(running_total([1]), ["2026-03-05T00:00:00Z", "2026-03-06T00:00:00Z"], "sum")
 
 
 class ContourAreasTests(SimpleTestCase):
