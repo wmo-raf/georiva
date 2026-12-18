@@ -168,6 +168,43 @@ class PreviewAdminTests(AdminTestCase):
         picture = self.client.get(config["image"])
         self.assertEqual((picture.status_code, picture["Content-Type"]), (200, "image/png"))
 
+    def test_the_step_list_offers_a_preview_up_to_each_step(self):
+        product = self.product()
+
+        soup = self.soup(reverse("products_settings_step", args=[product.pk, "steps"]))
+
+        links = [a["href"] for a in soup.select(".gr-product-step__preview")]
+        base = reverse("products_preview", args=[product.pk])
+        self.assertEqual(links, [f"{base}?step=load", f"{base}?step=season", f"{base}?step=reduce"])
+
+    def test_the_preview_lists_every_step_saying_which_is_previewed(self):
+        product = self.product()
+        url = reverse("products_preview", args=[product.pk])
+        self.client.post(f"{url}?step=load")
+
+        soup = self.soup(url, step="reduce")
+
+        steps = soup.select(".gr-preview-steps li")
+        self.assertEqual([li["data-step"] for li in steps], ["load", "season", "reduce"])
+        self.assertEqual([li["data-state"] for li in steps], ["done", "missing", "missing"])
+        self.assertEqual(soup.select_one(".gr-preview-steps [aria-current]").parent["data-step"], "reduce")
+        self.assertIn("step=load", steps[0].select_one("a")["href"])
+
+    def test_moving_between_steps_already_previewed_computes_nothing(self):
+        product = self.product()
+        url = reverse("products_preview", args=[product.pk])
+        self.client.post(f"{url}?step=load")
+        self.client.post(url)
+
+        with mock.patch.object(preview_task, "delay") as delay:
+            for step in ("load", "reduce", "load"):
+                soup = self.soup(url, step=step)
+                self.assertIsNotNone(soup.select_one("#gr-preview-map"), step)
+                self.client.post(f"{url}?step={step}")
+
+        delay.assert_not_called()
+        self.assertIn("3 times", self.text(self.soup(url, step="load"), ".gr-preview-facts"))
+
     @override_settings(GEORIVA_PREVIEW_MAX_WIDTH=2)
     def test_a_reduced_preview_says_so(self):
         product = self.product()

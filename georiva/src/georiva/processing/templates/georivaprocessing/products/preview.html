@@ -2,7 +2,9 @@
 {% load i18n static wagtailadmin_tags %}
 {% comment %}
     A product's preview, under its Workflow tab (ADR 0066 §25): one unit up to a chosen step, as
-    it would be published, drawn on a MapLibre map with its value range and unit. It says when
+    it would be published, drawn on a MapLibre map with its value range and unit. Its steps are
+    listed above the map, each saying whether it is previewed already: moving to one that is
+    shows it at once, computing nothing. It says when
     it was read at reduced resolution, and that it is kept for a day. Context from
     processing.views.preview.
 {% endcomment %}
@@ -21,27 +23,31 @@
             </span>
         </div>
         <div class="gr-panel__body">
-            <form method="get" class="gr-preview-choice">
-                <label>
-                    {% trans "Up to step" %}
-                    <select name="step">
-                        {% for card in steps %}
-                            <option value="{{ card.node_id }}"{% if card.node_id == step_id %} selected{% endif %}>{{ card.number }}. {{ card.label }}{% if card.result %} — {% trans "the output" %}{% endif %}</option>
-                        {% endfor %}
-                    </select>
-                </label>
-                {% if unit_labels|length > 1 %}
+            <ol class="gr-preview-steps" aria-label="{% trans "Up to step" %}">
+                {% for step in steps %}
+                    <li data-step="{{ step.card.node_id }}" data-state="{{ step.state }}">
+                        <a href="{{ step.url }}"{% if step.card.node_id == step_id %} aria-current="step"{% endif %}>
+                            <span class="gr-preview-steps__number">{{ step.card.number }}</span>
+                            {{ step.card.label }}{% if step.card.result %} — {% trans "the output" %}{% endif %}
+                        </a>
+                        {% if step.state == "done" %}{% status label=_("Previewed") classname="w-status--primary" %}
+                        {% elif step.state == "running" %}{% status label=_("Computing") %}
+                        {% elif step.state == "failed" %}{% status label=_("Failed") classname="w-status--critical" %}{% endif %}
+                    </li>
+                {% endfor %}
+            </ol>
+            {% if unit_labels|length > 1 %}
+                <form method="get" class="gr-preview-choice">
+                    <input type="hidden" name="step" value="{{ step_id }}">
                     <label>
                         {% trans "Unit" %}
                         <select name="unit">
                             {% for label in unit_labels %}<option value="{{ label }}"{% if label == unit_label %} selected{% endif %}>{{ label }}</option>{% endfor %}
                         </select>
                     </label>
-                {% else %}
-                    <input type="hidden" name="unit" value="{{ unit_label }}">
-                {% endif %}
-                <button type="submit" class="button button-small button-secondary">{% trans "Show" %}</button>
-            </form>
+                    <button type="submit" class="button button-small button-secondary">{% trans "Show" %}</button>
+                </form>
+            {% endif %}
 
             {% if error %}
                 <p class="help-block help-critical">{{ error }}</p>
