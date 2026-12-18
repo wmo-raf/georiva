@@ -238,7 +238,7 @@ def load_collection(
 
     steps = [da.from_delayed(dask.delayed(read)(asset), shape=shape, dtype="float32") for _, asset in inputs]
     times = pd.DatetimeIndex([item.time for item, _ in inputs]).tz_convert(None)
-    return xr.DataArray(
+    cube = xr.DataArray(
         da.stack(steps),
         dims=DIMS,
         coords={"t": times, "y": y, "x": x},
@@ -250,3 +250,19 @@ def load_collection(
             "crs": "EPSG:4326",
         },
     )
+    return _with_slots(cube, [item for item, _ in inputs])
+
+
+def _with_slots(cube, items):
+    """A collection of calendar-slot Items (ADR 0066 §17) gets a ``slot`` coordinate along ``t``, each
+    Item's slot index, and the slots' resolution in ``slot_resolution``: what a reader matches on."""
+    from georiva.geoprocessing import slots
+
+    from .climate import SLOT_COORD, SLOT_RESOLUTION
+
+    held = [(item.properties or {}).get("georiva:slot") for item in items]
+    if not all(slots.is_slot(slot) for slot in held) or len({slot["resolution"] for slot in held}) != 1:
+        return cube
+    cube = cube.assign_coords({SLOT_COORD: ("t", [slot["index"] for slot in held])})
+    cube.attrs[SLOT_RESOLUTION] = held[0]["resolution"]
+    return cube

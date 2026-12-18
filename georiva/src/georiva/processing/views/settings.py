@@ -25,6 +25,7 @@ from django.utils.translation import gettext as _
 from django.utils.translation import gettext_lazy
 
 from georiva.processing import products
+from georiva.processing.models import DerivedProduct
 
 from .forms import InputsForm, OutputsForm, RangeForm
 from .product_page import SETTINGS, get_product, may, shell_context
@@ -69,8 +70,20 @@ def _form(product, slug, data):
     organisation = product.organisation
     target = products.edited(product)
     if slug == INPUTS:
-        initial = {e.node_id: e.variable.pk for e in products.inputs(target) if e.variable is not None}
-        return InputsForm(data, organisation=organisation, slots=input_slots(target), initial=initial)
+        entries = products.inputs(target)
+        initial = {e.node_id: e.variable.pk for e in entries if e.variable is not None and e.maker is None}
+        initial.update({e.node_id: f"product:{e.maker.pk}" for e in entries if e.maker is not None})
+        return InputsForm(
+            data,
+            organisation=organisation,
+            slots=input_slots(target),
+            makers=_makers(product, entries),
+            make_first=False,
+            initial=initial,
+        )
+    if slug == SCHEDULE and target.run_mode == DerivedProduct.RunMode.PER_ARRIVAL:
+        # Nothing to ask: it runs for each period of its arriving input.
+        return None
     if slug == SCHEDULE:
         return RangeForm(data, initial=RangeForm.initial_from(target.arguments))
     if slug == OUTPUTS:
@@ -79,12 +92,29 @@ def _form(product, slug, data):
     return None
 
 
+def _makers(product, entries) -> dict:
+    """For each input another product makes: that product's name, and the products it may be changed to —
+    the organisation's made from the same template."""
+    makers = {}
+    for entry in entries:
+        if entry.maker is None:
+            continue
+        found = [entry.maker]
+        if entry.maker.template:
+            others = DerivedProduct.objects.filter(organisation=product.organisation, template=entry.maker.template)
+            found = list(others.exclude(pk=product.pk).order_by("name"))
+        makers[entry.node_id] = (entry.maker.name, found)
+    return makers
+
+
 def _save(product, slug, form) -> None:
     target = products.edited(product)
     if slug == INPUTS:
         graph = target.graph
         for node_id, variable in form.variables().items():
             graph = products.read_variable(graph, node_id, product.organisation, variable)
+        for node_id, maker in form.products().items():
+            graph = products.read_product(graph, node_id, product.organisation, maker)
         products.edit(product, graph=graph)
     elif slug == SCHEDULE:
         products.edit(product, arguments={**(target.arguments or {}), **form.arguments()})
@@ -141,6 +171,9 @@ def step(request, pk, slug):
         context["steps"] = step_cards(target.graph, target.arguments, products.inputs(target))
         if may(request.user, "change"):
             context["preview_url"] = reverse("products_preview", args=[product.pk])
-    if slug == OUTPUTS and product.output_collection_id:
-        context["output_collection"] = product.output_collection
+    if slug == OUTPUTS:
+        context["output_collections"] = list(products.output_collections(product))
+    if slug == SCHEDULE:
+        context["per_arrival"] = product.run_mode == DerivedProduct.RunMode.PER_ARRIVAL
+        context["arriving"] = products.arrival_collection(product)[0]
     return render(request, "georivaprocessing/products/settings.html", context)

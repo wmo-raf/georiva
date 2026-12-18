@@ -12,6 +12,7 @@ from django import forms
 from django.utils.translation import gettext_lazy as _
 
 from georiva.core.models import Catalog, Variable
+from georiva.processing import products
 from georiva.processing.workflows import load
 
 
@@ -32,21 +33,56 @@ def variable_label(variable, organisation) -> str:
     return f"{where} ({variable.unit.symbol})"
 
 
-class InputsForm(forms.Form):
-    """Which Variable each input reads: one choice per ``load_collection`` step."""
+#: The answer to an input another product makes: make that product first.
+MAKE_FIRST = "new"
+PRODUCT_CHOICE = "product:"
 
-    def __init__(self, *args, organisation, slots, **kwargs):
-        """``slots``: ``(node_id, label, help)`` of each input, in order."""
+
+class InputsForm(forms.Form):
+    """Which Variable each input reads: one choice per ``load_collection`` step.
+
+    An input another product makes (a template's ``made_by``: an anomaly's normal) is
+    answered with a product instead — one of the organisation's made from that template,
+    or :data:`MAKE_FIRST`, to make one first (ADR 0066 §22).
+    """
+
+    def __init__(self, *args, organisation, slots, makers=None, make_first=True, **kwargs):
+        """``slots``: ``(node_id, label, help)`` of each input, in order. ``makers``: for an input another
+        product makes, ``(the name of what makes it, the organisation's products that do)``, by its step's id."""
         super().__init__(*args, **kwargs)
         self.organisation = organisation
+        self.makers = makers or {}
         self._variables = {v.pk: v for v in readable_variables(organisation)}
+        self._products = {}
         choices = [("", "---------")] + [(pk, variable_label(v, organisation)) for pk, v in self._variables.items()]
         for node_id, label, help_text in slots:
-            self.fields[node_id] = forms.TypedChoiceField(label=label, help_text=help_text, choices=choices, coerce=int)
+            if node_id not in self.makers:
+                self.fields[node_id] = forms.TypedChoiceField(
+                    label=label, help_text=help_text, choices=choices, coerce=int
+                )
+                continue
+            name, found = self.makers[node_id]
+            self._products.update({f"{PRODUCT_CHOICE}{p.pk}": p for p in found})
+            offered = [("", "---------")] + [(f"{PRODUCT_CHOICE}{p.pk}", p.name) for p in found]
+            if make_first:
+                offered.append((MAKE_FIRST, _("Make a new %(name)s first") % {"name": name}))
+            self.fields[node_id] = forms.ChoiceField(label=label, help_text=help_text, choices=offered)
 
     def variables(self) -> dict:
         """The chosen Variable of each input, by its step's id."""
-        return {node_id: self._variables[pk] for node_id, pk in self.cleaned_data.items()}
+        return {node_id: self._variables[pk] for node_id, pk in self.cleaned_data.items() if node_id not in self.makers}
+
+    def products(self) -> dict:
+        """The chosen product of each input another product makes, by its step's id."""
+        return {
+            node_id: self._products[value]
+            for node_id, value in self.cleaned_data.items()
+            if node_id in self.makers and value in self._products
+        }
+
+    def to_make_first(self) -> str | None:
+        """The step id of an input whose product is to be made first, if one is."""
+        return next((node for node, value in self.cleaned_data.items() if value == MAKE_FIRST), None)
 
 
 def _midnight(day) -> str:
@@ -108,7 +144,7 @@ class OutputsForm(forms.Form):
         super().__init__(*args, **kwargs)
         self.organisation = organisation
         self.product = product
-        self.fixed = product is not None and product.output_collection_id is not None
+        self.fixed = product is not None and products.output_collections(product).exists()
         if self.fixed:
             del self.fields["slug"]
             del self.fields["catalog"]

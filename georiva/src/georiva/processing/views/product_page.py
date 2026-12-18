@@ -29,6 +29,7 @@ from django.utils.translation import gettext_lazy
 from django.views.decorators.http import require_POST
 from wagtail.permission_policies import ModelPermissionPolicy
 
+from georiva.core.models import Item
 from georiva.core.views.object_page import ActivityRow, Fact, ObjectPage, Tab, activity
 from georiva.core.views.object_page import shell_context as object_shell_context
 from georiva.organisations.access import get_org_object_or_404
@@ -116,6 +117,11 @@ def run_mode_text(product) -> str:
     """When it runs, in words: "Once over 2026-01-01 → 2026-02-01"."""
     from .forms import RangeForm
 
+    if product.run_mode == DerivedProduct.RunMode.PER_ARRIVAL:
+        arriving = products.arrival_collection(product)[0]
+        if arriving is not None:
+            return _("For each period of %(name)s, as it arrives") % {"name": arriving.name}
+        return str(product.get_run_mode_display())
     span = RangeForm.initial_from(product.arguments)
     if span:
         return _("Once over %(start)s → %(end)s") % {"start": span["start"], "end": span["end"]}
@@ -155,8 +161,8 @@ def product_page(request, product, active) -> ProductPage:
     publisher = may(request.user, "publish")
 
     facts = [Fact(_("Runs"), run_mode_text(product))]
-    if product.output_collection_id:
-        collection = product.output_collection
+    outputs = list(products.output_collections(product))
+    for collection in outputs:
         facts.append(
             Fact(
                 _("Output"),
@@ -194,8 +200,8 @@ def product_page(request, product, active) -> ProductPage:
             menu.append((_("Discard draft"), "bin", reverse("products_discard", args=[product.pk])))
     if publisher and product.state == DerivedProduct.State.LIVE:
         menu.append((_("Pause"), "no-view", reverse("products_pause", args=[product.pk])))
-    if product.output_collection_id:
-        output = reverse("collection_items_list", args=[product.output_collection_id])
+    if outputs:
+        output = reverse("collection_items_list", args=[outputs[0].pk])
         menu.append((_("Open its output"), "folder-open-inverse", output))
     if may(request.user, "delete"):
         menu.append((_("Delete"), "bin", reverse("products_delete", args=[product.pk])))
@@ -228,12 +234,20 @@ def shell_context(request, product, active, *, trail=(), title=None) -> dict:
     ]
     context = object_shell_context(page, parents=parents, trail=trail, title=title)
     context["product"] = product
+    context["outputs"] = list(products.output_collections(product))
     context["may_change"] = may(request.user, "change")
     context["may_publish"] = may(request.user, "publish")
     return context
 
 
 # ---- the tabs ----------------------------------------------------------------------
+
+
+def _output_catalog(product):
+    """Where its collections will be made, while none is."""
+    if products.output_collections(product).exists():
+        return None
+    return products.output_catalog(product)
 
 
 def overview(request, pk):
@@ -249,7 +263,7 @@ def overview(request, pk):
             "template_label": template_name(product),
             "run_mode": run_mode_text(product),
             "latest": latest,
-            "output_catalog": products.output_catalog(product) if not product.output_collection_id else None,
+            "output_catalog": _output_catalog(product),
         },
     )
 
@@ -275,11 +289,12 @@ def neighbours(request, pk):
     product = get_product(request, pk)
     inputs = products.inputs(product)
     for entry in inputs:
-        maker = getattr(entry.collection, "producing_product", None) if entry.collection is not None else None
+        maker = entry.maker
         entry.made_by = maker if maker is not None and maker.organisation_id == product.organisation_id else None
     used_by = []
-    if product.output_collection_id:
-        used_by = [p for p in products.readers_of(product.output_collection, product.organisation) if p != product]
+    for collection in products.output_collections(product):
+        found = products.readers_of(collection, product.organisation)
+        used_by += [p for p in found if p != product and p not in used_by]
     return render(
         request,
         "georivaprocessing/products/neighbours.html",
@@ -287,7 +302,7 @@ def neighbours(request, pk):
             **shell_context(request, product, NEIGHBOURS),
             "inputs": inputs,
             "used_by": used_by,
-            "output_catalog": products.output_catalog(product) if not product.output_collection_id else None,
+            "output_catalog": _output_catalog(product),
         },
     )
 
@@ -422,7 +437,7 @@ def delete(request, pk):
     error = ""
     if request.method == "POST":
         choice = request.POST.get("outputs")
-        if product.output_collection_id and choice not in (KEEP, RETRACT):
+        if products.output_collections(product).exists() and choice not in (KEEP, RETRACT):
             error = _("Choose what happens to what it made.")
         else:
             name = product.name
@@ -435,7 +450,8 @@ def delete(request, pk):
         {
             **shell_context(request, product, OVERVIEW, trail=[{"url": None, "label": _("Delete")}], title=_("Delete")),
             "error": error,
-            "output_count": product.output_collection.items.count() if product.output_collection_id else 0,
+            "output_names": ", ".join(c.name for c in products.output_collections(product)),
+            "output_count": Item.objects.filter(collection__in=products.output_collections(product)).count(),
             "keep": KEEP,
             "retract": RETRACT,
         },

@@ -17,3 +17,11 @@ class ProcessingConfig(AppConfig):
         # A derived item follows its inputs out (ADR 0041): read the lineage
         # before the cascade removes it.
         pre_delete.connect(on_input_deleting, sender="georivacore.Item", dispatch_uid="input_deleting:georivacore.Item")
+
+        # A product run per arrival runs for each period published, ingested or made (ADR 0066 §9).
+        from georiva.ingestion.domain_signals import items_published
+        from georiva.processing.products import on_items_published, on_unit_completed
+        from georiva.processing.signals import unit_completed
+
+        items_published.connect(on_items_published, dispatch_uid="processing.product_arrivals")
+        unit_completed.connect(on_unit_completed, dispatch_uid="processing.product_outputs")

@@ -3,6 +3,11 @@
 A normal is computed per **calendar slot** (``georiva.geoprocessing.slots``): one
 value per place for every 11–20 June of a baseline, not one per year. The slot is a
 variant of the product, so each slot is one unit and one output Item.
+
+An anomaly compares each period with the normal of its own slot. A normal collection
+is loaded with a ``slot`` coordinate (its Items' ``georiva:slot``) and the slots'
+resolution in ``slot_resolution``: the match is on the slot, never on the year the
+normal's Item is filed under.
 """
 
 from __future__ import annotations
@@ -11,7 +16,7 @@ import numpy as np
 
 from georiva.geoprocessing import slots
 
-from .processes import Group, UnitRule, process
+from .processes import Group, Kind, UnitRule, process
 
 
 @process(label="Calendar normal", group=Group.CLIMATE, palette=True, units=UnitRule.SAME, version="1")
@@ -31,3 +36,54 @@ def slot_normal(data, slot: dict, min_count: int = 1):
     normal = selected.mean("t", skipna=True).where(count >= max(int(min_count), 1))
     normal.attrs = dict(data.attrs)
     return normal
+
+
+#: The coordinate and attribute ``load_collection`` gives a collection of calendar-slot Items.
+SLOT_COORD = "slot"
+SLOT_RESOLUTION = "slot_resolution"
+
+
+@process(
+    label="Anomaly against a normal",
+    group=Group.CLIMATE,
+    palette=True,
+    accepts=Kind.RASTER,
+    units=UnitRule.DIFFERENCE,
+    version="1",
+)
+def slot_anomaly(data, normal, relative: bool = False):
+    """Each period's departure from the normal of its own calendar slot.
+
+    ``normal`` is a collection of calendar-slot normals (a ``slot_normal`` product's
+    output); each time step of ``data`` is compared with the normal whose slot holds
+    it, whatever year that normal is filed under, and only that normal is read. The
+    anomaly is ``data - normal``, in the difference unit of the data's unit; with
+    ``relative`` it is ``(data - normal) / normal``, without a unit, and has no value
+    where the normal is zero.
+    """
+    from georiva.core.unit_utils import difference_unit
+    from georiva.geoprocessing.algebra import safe_divide
+
+    if SLOT_COORD not in normal.coords or not normal.attrs.get(SLOT_RESOLUTION):
+        raise ValueError("The normal is not a collection of calendar slot normals: it has no slot to match on")
+    units = data.attrs.get("units")
+    if normal.attrs.get("units") != units:
+        raise ValueError(f"The normal is in {normal.attrs.get('units')!r}, the data in {units!r}: one unit, please")
+    resolution = normal.attrs[SLOT_RESOLUTION]
+    held = [int(i) for i in np.asarray(normal[SLOT_COORD].values)]
+    wanted = slots.indices(data.indexes["t"], resolution)
+    positions = []
+    for index in wanted:
+        if int(index) not in held:
+            slot = slots.label({"resolution": resolution, "index": int(index)})
+            raise ValueError(f"The normal has no {slot}")
+        positions.append(held.index(int(index)))
+    matched = normal.isel(t=positions).drop_vars(SLOT_COORD).assign_coords(t=data["t"])
+    difference = data - matched
+    if relative:
+        result = safe_divide(difference, matched)
+        result.attrs = {**data.attrs, "units": "dimensionless"}
+    else:
+        result = difference
+        result.attrs = {**data.attrs, "units": difference_unit(units)}
+    return result

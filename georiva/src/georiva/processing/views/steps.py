@@ -15,6 +15,7 @@ from django.urls import reverse
 from django.utils.translation import gettext as _
 
 from georiva.geoprocessing import slots
+from georiva.processing.products import PERIOD
 from georiva.processing.workflows import run as workflow
 from georiva.processing.workflows.processes import process_registry
 
@@ -30,13 +31,15 @@ class StepArgument:
 
 @dataclass
 class StepCard:
-    number: int
+    number: str
     node_id: str
     process_id: str
     label: str
     description: str
     arguments: list = field(default_factory=list)
     result: bool = False
+    #: The steps of a second dataset this step combines with, shown inside it.
+    lane: list = field(default_factory=list)
 
 
 def _order(nodes: dict) -> list[str]:
@@ -107,22 +110,82 @@ def text(value, numbers: dict) -> str:
     return str(value)
 
 
+def _reads(node: dict) -> list[str]:
+    """The steps ``node`` reads, in the order of its arguments (its data first, as openEO writes it)."""
+    found = []
+
+    def walk(value):
+        if isinstance(value, dict):
+            if set(value) == {"from_node"}:
+                found.append(value["from_node"])
+            elif "process_graph" not in value:
+                for inner in value.values():
+                    walk(inner)
+        elif isinstance(value, list):
+            for inner in value:
+                walk(inner)
+
+    walk(node.get("arguments", {}))
+    return found
+
+
+def _lanes(nodes: dict, order: list[str]) -> tuple[list[str], dict[str, list[str]]]:
+    """``(main, lanes)``: the steps from the first load to the output, each through the step it reads first,
+    and for each of them the other steps only it reads — a second dataset's own — in the order they run.
+    A graph with no output step is one list."""
+    result = next((node_id for node_id in order if nodes[node_id].get("result")), None)
+    if result is None:
+        return order, {}
+    main = []
+    current = result
+    while current in nodes and current not in main:
+        main.append(current)
+        reads = _reads(nodes[current])
+        current = reads[0] if reads else None
+    main.reverse()
+    lanes, placed = {}, set(main)
+    for node_id in main:
+        wanted, frontier = set(), list(_reads(nodes[node_id])[1:] if node_id != main[0] else [])
+        while frontier:
+            needed = frontier.pop()
+            if needed in placed or needed in wanted or needed not in nodes:
+                continue
+            wanted.add(needed)
+            frontier.extend(_reads(nodes[needed]))
+        lanes[node_id] = [n for n in order if n in wanted]
+        placed |= wanted
+    # A step the output never reads is listed after it.
+    main += [n for n in order if n not in placed]
+    return main, lanes
+
+
 def step_cards(graph: dict, arguments: dict | None, inputs=()) -> list[StepCard]:
     """The steps of ``graph`` with ``arguments`` bound. ``inputs`` are the product's
-    :class:`~georiva.processing.products.ProductInput`, naming what each load reads."""
+    :class:`~georiva.processing.products.ProductInput`, naming what each load reads.
+
+    A step combining with a second dataset (an anomaly reading a normal) holds that
+    dataset's steps as its **lane**, numbered under it (2.1, 2.2): the list stays a
+    list, and the second input is read where it is used."""
     nodes = workflow.nodes(graph)
-    order = _order(nodes)
-    numbers = {node_id: i for i, node_id in enumerate(order, 1)}
+    main, lanes = _lanes(nodes, _order(nodes))
+    numbers = {}
+    for i, node_id in enumerate(main, 1):
+        numbers[node_id] = str(i)
+        for j, inner in enumerate(lanes.get(node_id, []), 1):
+            numbers[inner] = f"{i}.{j}"
     by_node = {entry.node_id: entry for entry in inputs}
     arguments = arguments or {}
-    cards = []
-    for node_id in order:
+
+    def card(node_id) -> StepCard:
         node = nodes[node_id]
         process_id = node.get("process_id", "")
         found = by_node.get(node_id)
         shown = []
         for name, value in node.get("arguments", {}).items():
             note = ""
+            if value == {"from_parameter": PERIOD} and PERIOD not in arguments:
+                shown.append(StepArgument(name, _("each period, as it arrives")))
+                continue
             if isinstance(value, dict) and set(value) == {"from_parameter"}:
                 note = _("the product's %(name)s") % {"name": value["from_parameter"]}
                 value = arguments.get(value["from_parameter"])
@@ -130,18 +193,31 @@ def step_cards(graph: dict, arguments: dict | None, inputs=()) -> list[StepCard]
             if found is not None and found.collection is not None and name == "id":
                 argument.value = f"{found.collection.catalog.name} › {found.collection.name}"
                 argument.url = reverse("collection_items_list", args=[found.collection.pk])
+            elif found is not None and found.collection is None and found.maker is not None and name == "id":
+                argument.value = _("what %(product)s makes") % {"product": found.maker.name}
+                argument.url = reverse("products_page", args=[found.maker.pk])
+                argument.note = _("made when it first runs")
             elif found is not None and found.variable is not None and name == "bands":
                 argument.value = found.variable.name
             shown.append(argument)
-        cards.append(
-            StepCard(
-                number=numbers[node_id],
-                node_id=node_id,
-                process_id=process_id,
-                label=_label(process_id),
-                description=node.get("description", ""),
-                arguments=shown,
-                result=bool(node.get("result")),
-            )
+        return StepCard(
+            number=numbers[node_id],
+            node_id=node_id,
+            process_id=process_id,
+            label=_label(process_id),
+            description=node.get("description", ""),
+            arguments=shown,
+            result=bool(node.get("result")),
+            lane=[card(inner) for inner in lanes.get(node_id, [])],
         )
-    return cards
+
+    return [card(node_id) for node_id in main]
+
+
+def every_card(cards: list[StepCard]) -> list[StepCard]:
+    """Each step once, a lane's after the step holding it: what may be chosen to preview up to."""
+    found = []
+    for step in cards:
+        found.append(step)
+        found.extend(every_card(step.lane))
+    return found

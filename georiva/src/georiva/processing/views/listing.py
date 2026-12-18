@@ -33,7 +33,10 @@ class ProductRow(CardRow):
 
     @property
     def output(self):
-        return self.product.output_collection
+        """Its output collection: the first, when a variant makes several."""
+        from georiva.processing import products
+
+        return self.product.output_collection or products.output_collections(self.product).first()
 
 
 def _rows(request):

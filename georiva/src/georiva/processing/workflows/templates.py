@@ -15,6 +15,10 @@ or whose template takes an id already taken, loses that template only, and is lo
 (:class:`TemplateInput`): accepting it writes the chosen collection and Variable into
 that step, and the unit it reads in.
 
+**Dependencies.** An input may read what a product made from another template makes
+(``made_by``: an anomaly reads a normal). The wizard offers the organisation's products
+made from that template, or walks through making one first, and wires it in.
+
 **Suggestions.** An input may say what data it fits (:class:`Match`); the templates a
 collection's data fits are listed by ``processing.suggestions`` (ADR 0066 §22).
 """
@@ -105,6 +109,8 @@ class TemplateInput:
     help: str = ""
     #: What data it is suggested for; ``None``: it is never suggested, only chosen.
     match: Match | None = None
+    #: The id of the template whose product's output this input reads: a product, not a dataset, is chosen.
+    made_by: str = ""
 
 
 @dataclass(frozen=True)
@@ -129,12 +135,15 @@ class ProductTemplate:
     #: ``slug`` (the address name the wizard suggests; from the product's name when absent),
     #: and later its name, unit and styling (ADR 0066 §14).
     display: dict = field(default_factory=dict)
-    #: The ids of templates this one needs a product of (an anomaly needs a normal).
-    requires: list = field(default_factory=list)
 
     def graph(self) -> dict:
         """A copy of the workflow, for a product to own."""
         return copy.deepcopy(self.workflow)
+
+    @property
+    def requires(self) -> list[str]:
+        """The ids of templates this one needs a product of (an anomaly needs a normal)."""
+        return sorted({i.made_by for i in self.inputs if i.made_by})
 
     def input(self, node: str) -> TemplateInput | None:
         return next((i for i in self.inputs if i.node == node), None)
