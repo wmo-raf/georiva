@@ -8,7 +8,7 @@ base, panels and cards, colours); this file covers which layout a page is.
 
 | The page is for… | Layout | Reference |
 |---|---|---|
-| one thing people watch and act on | **Object page** | a feed's page (ADR 0060) |
+| one thing people watch and act on | **Object page** | a feed's page (ADR 0060); a derived product's page |
 | many things of a kind, to scan and pick from | **Card listing** | the Feeds listing |
 | things nested inside each other | **Tree** | the Catalogs index; the Download access page |
 | changing one thing, one concern at a time | **Settings tabs** | a Collection's Settings (ADR 0059) |
@@ -26,29 +26,37 @@ choice is worth an ADR.
 
 ## Object page
 
-The page for **one thing**: a feed today; a collection, catalog, organisation or sender could be one. Its reference
-is a feed's page (ADR 0060): `core/views/feed_page.py`, `core/templates/core/feeds/page/`,
-`core/static/core/css/feed_page.css`.
+The page for **one thing**: a feed, a derived product; a collection, catalog, organisation or sender could be one.
+What every kind shares is core's: `core/views/object_page.py` (`ObjectPage`, `Tab`, `Fact`, `activity()`,
+`shell_context`), `core/templates/core/object_page/` (`base.html`, `_header.html`, `_activity_list.html`,
+`_activity_views.html`, `_collection_cards.html`) and `core/static/core/css/object_page.css` (`gr-object-*`). A kind
+builds its `ObjectPage` (a subclass, for what only it has) and a base template extending `core/object_page/base.html`.
+References: a feed's page (ADR 0060) — `core/views/feed_page.py`, `core/templates/core/feeds/page/`, its rhythm
+band in `feed_page.css` — and a derived product's (ADR 0066 §21) — `processing/views/product_page.py`,
+`processing/templates/georivaprocessing/products/`.
 
 Four parts, top to bottom:
 
 1. **Header panel** — a `gr-panel` (`core/static/core/css/panel.css`):
    - **Head** (the grey strip): the kind's icon, the name, the kind's label, the status chip; then, right-aligned,
-     **at most one** primary action and the ⋯ menu. Everything else the thing can do goes in the menu or a tab.
+     **at most one** primary action (`ObjectPage.primary`, a link or a POST) and the ⋯ menu (`menu_template`).
+     Everything else the thing can do goes in the menu or a tab.
    - **Alert band** (`gr-panel__alert`, `--note` for amber): one line saying why the status is what it is, **only
      when there is something to act on**. A healthy thing has none.
    - **Facts** (the body): what the thing is — its parent linked, its source, its format. Never how it is doing.
-   - **Status band** (`gr-panel__band`), optional: how it is doing, set off by a rule. A feed's is its rhythm: last
+   - **Status band** (`gr-panel__band`, `band_template`), optional: how it is doing, set off by a rule. A feed's is
+     its rhythm: last
      runs as bars that link to each, the last one in words, and what happens next — which it always says
      ("Not scheduled", never a blank).
 2. **Tab strip** — `core/templates/core/settings/_tab_strip.html` with `strip_label`. **Each tab has its own
    address**; the first tab is the object's own address. A kind of object declares its tabs in one place
-   (`_pull_tabs` / `_push_tabs`); a kind with nothing for a tab leaves it out rather than showing it empty.
+   (a feed's `_pull_tabs` / `_push_tabs`, a product's `tabs`); a kind with nothing for a tab leaves it out rather
+   than showing it empty.
 3. **Tab bodies**, made of a few parts only:
    - panels (`gr-panel`), e.g. Harvest's Upstream;
    - an **activity list**: outcome chips that count the whole set and filter it (`?outcome=`), then a listing table
-     of When / Outcome / What happened / a figure, paginated (`?p=`) — `_activity_list.html` with
-     `feed_page.activity()`. `?day=YYYY-MM-DD` narrows it, chips too, to one UTC day, shown as a chip clearing it;
+     of When / Outcome / What happened / a figure, paginated (`?p=`) — `core/object_page/_activity_list.html` with
+     `object_page.activity()`. `?day=YYYY-MM-DD` narrows it, chips too, to one UTC day, shown as a chip clearing it;
    - a **month calendar** of the same activity, behind a List | Calendar switch (`?view=calendar&month=YYYY-MM`,
      `_activity_views.html`): one square a day, its colour how the day went and its strength how busy it was against
      the schedule, a cross on a failed day and a dot on a mixed one; hovering says what the day held, clicking opens
@@ -56,10 +64,12 @@ Four parts, top to bottom:
      each day's tally of outcomes, `core/templates/core/calendar/_month.html`, `core/static/core/css/calendar.css`;
      what a day holds is its caller's (a feed's: `core/views/feed_calendar.py`). Another calendar brings its own
      outcomes and their groups, not a new way of judging a day;
-   - a grid of **cards**, one per thing it holds — `_collection_cards.html`;
-   - an **empty state** that says what would fill it (`gfeed-empty`).
+   - a grid of **cards**, one per thing it holds — `gr-object-cards` / `gr-object-card`, or
+     `core/object_page/_collection_cards.html` for collections;
+   - an **empty state** that says what would fill it (`gr-object-empty`).
 4. **Pages under a tab** — one run, a form, a confirmation — keep the header panel and the tab strip, with their tab
-   marked current and the breadcrumbs running through it (`shell_context(..., trail=[...], title=...)`).
+   marked current and the breadcrumbs running through it (`shell_context(..., trail=[...], title=...)`). The ⋯ menu
+   only navigates: a change offered there (a product's Pause) asks first, on such a page.
 
 Rules: the status chip and status band are the listing card's own data and partials, so the page and its card cannot
 disagree. A form drawn by Wagtail's own views (a species' settings) goes inside the shell, with Wagtail's header
@@ -67,11 +77,6 @@ removed (`sources/templates/georivasources/feed_settings_viewset.html`).
 
 A thing with little to watch can be the short form: one scrolling page of read-only panels, no tabs, one "Settings"
 button — the Collection page (`core/templates/core/collection_items.html`).
-
-**The second Object page** moves the parts still named for feeds into generic ones before using them:
-`_activity_list.html`, `_collection_cards.html`, the empty state and their `gfeed-*` styles become `gr-object-*`
-partials and styles in `core/templates/core/object_page/` and `core/static/core/css/object_page.css`, with
-`FeedPage` / `shell_context` split into a generic part and the feed's own. Do it in that change, not later.
 
 ## Card listing
 

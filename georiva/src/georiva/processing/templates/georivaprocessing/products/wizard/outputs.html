@@ -1,0 +1,15 @@
+{% extends "georivaprocessing/products/wizard/base.html" %}
+{% load i18n wagtailadmin_tags %}
+{% comment %}
+    Step 5: what the product is called and the catalog its output collection is made in — by
+    default the first input's (ADR 0066 §14).
+{% endcomment %}
+
+{% block wizard_content %}
+    <p class="gr-object-tab__intro">{% trans "Its output is a collection of its own, made when it first runs, private until you share it." %}</p>
+    <form method="post" novalidate>
+        {% csrf_token %}
+        {% for field in form %}{% formattedfield field %}{% endfor %}
+        {% include "georivaprocessing/products/wizard/_actions.html" %}
+    </form>
+{% endblock %}

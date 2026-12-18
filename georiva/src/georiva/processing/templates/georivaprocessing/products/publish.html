@@ -1,0 +1,36 @@
+{% extends "georivaprocessing/products/base.html" %}
+{% load i18n %}
+{% comment %}
+    Publishing a product (ADR 0066 §12): why it cannot be, or how many outputs it will make,
+    confirmed when more than a hundred.
+{% endcomment %}
+
+{% block tab_content %}
+    <section class="gr-panel">
+        <div class="gr-panel__head"><h2 class="gr-panel__title">{% trans "Publish" %}</h2></div>
+        <div class="gr-panel__body">
+            {% if errors %}
+                <p>{% trans "It cannot be published yet:" %}</p>
+                <ul class="help-block help-critical">{% for error in errors %}<li>{{ error }}</li>{% endfor %}</ul>
+                <p><a href="{% url 'products_settings' product.pk %}">{% trans "Change its Settings" %}</a></p>
+            {% else %}
+                <p>
+                    {% blocktrans trimmed count counter=count %}
+                        Publishing runs it now, making {{ counter }} output.
+                    {% plural %}
+                        Publishing runs it now, making {{ counter }} outputs.
+                    {% endblocktrans %}
+                    {% if republishing %}{% trans "Every output it already made is computed again." %}{% endif %}
+                </p>
+                <form method="post">
+                    {% csrf_token %}
+                    {% if needs_confirming %}
+                        <label class="gr-product-confirm"><input type="checkbox" name="confirm" value="1"> {% blocktrans %}Yes, make {{ count }} outputs.{% endblocktrans %}</label>
+                    {% endif %}
+                    <button type="submit" class="button">{% trans "Publish" %}</button>
+                    <a class="button button-secondary" href="{% url 'products_page' product.pk %}">{% trans "Cancel" %}</a>
+                </form>
+            {% endif %}
+        </div>
+    </section>
+{% endblock %}

@@ -1,0 +1,406 @@
+"""A derived product's page: an Object page (``core/views/object_page.py``; ADR 0066 §21).
+
+Its header says what its card on the Derived products listing says — its name,
+its status, its facts — and offers one action: Publish while it is a draft or
+has changed since it was published, Resume while it is paused. Its tabs:
+Overview, Workflow, Inputs & outputs, Runs and Settings (``settings.py``).
+Publishing and pausing are pages under a tab, each confirming before it acts.
+
+Who may do what is Wagtail's model permissions on ``DerivedProduct`` (ADR 0066
+§26): ``view`` to open anything here, ``add`` to create, ``change`` to change its
+Settings, ``publish`` to publish, pause and resume, ``view_json`` to see its
+workflow's JSON. Which product an address names goes through the tenancy
+dispatcher: another organisation's is not found.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+
+from django.contrib import messages
+from django.core.exceptions import PermissionDenied, ValidationError
+from django.shortcuts import redirect, render
+from django.urls import reverse
+from django.utils.translation import gettext as _
+from django.utils.translation import gettext_lazy
+from django.views.decorators.http import require_POST
+from wagtail.permission_policies import ModelPermissionPolicy
+
+from georiva.core.views.object_page import ActivityRow, Fact, ObjectPage, Tab, activity
+from georiva.core.views.object_page import shell_context as object_shell_context
+from georiva.organisations.access import get_org_object_or_404
+from georiva.processing import products
+from georiva.processing.models import DerivationRun, DerivedProduct, ProductOutputPublished
+from georiva.processing.workflows.templates import template_catalogue
+
+from .steps import step_cards
+
+OVERVIEW, WORKFLOW, NEIGHBOURS, RUNS, SETTINGS = "overview", "workflow", "neighbours", "runs", "settings"
+
+#: The icon of a derived product, on its card and its page.
+ICON = "cogs"
+
+#: Above this many units, publishing asks to be confirmed (ADR 0066 §12).
+CONFIRM_ABOVE = 100
+
+
+# ---- who may ----------------------------------------------------------------------
+
+
+def may(user, action: str) -> bool:
+    """``view``, ``add``, ``change``, ``publish`` or ``view_json`` a derived product."""
+    return ModelPermissionPolicy(DerivedProduct).user_has_permission(user, action)
+
+
+def require(request, action: str) -> None:
+    if not may(request.user, action):
+        raise PermissionDenied
+
+
+def get_product(request, pk, action="view"):
+    """The organisation's product ``pk``, or 404; refused without permission to ``action`` it."""
+    product = get_org_object_or_404(
+        request, DerivedProduct.objects.select_related("organisation", "output_collection__catalog"), pk=pk
+    )
+    require(request, action)
+    return product
+
+
+# ---- its status -------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ProductStatus:
+    """How a product is doing, as its card and its page's header show it. Ranked low is worse."""
+
+    key: str
+    label: str
+    color: str
+    icon: str
+    rank: int
+
+
+FAILING = ProductStatus("failing", gettext_lazy("Failing"), "critical", "cross", 10)
+RUNNING = ProductStatus("running", gettext_lazy("Running"), "info", "spinner", 20)
+LIVE = ProductStatus("live", gettext_lazy("Live"), "positive", "check", 30)
+DRAFT = ProductStatus("draft", gettext_lazy("Draft"), "grey", "edit", 40)
+PAUSED = ProductStatus("paused", gettext_lazy("Paused"), "grey", "no-view", 50)
+STATUSES = [FAILING, RUNNING, LIVE, DRAFT, PAUSED]
+
+
+def last_runs(product_list) -> dict:
+    """The latest unit run of each product, by its engine type, in one query."""
+    types = [p.engine_type for p in product_list]
+    latest = {}
+    for found in DerivationRun.objects.filter(recipe_type__in=types).order_by("recipe_type", "-modified"):
+        latest.setdefault(found.recipe_type, found)
+    return latest
+
+
+def status_of(product, last_run) -> ProductStatus:
+    if product.state == DerivedProduct.State.DRAFT:
+        return DRAFT
+    if product.state == DerivedProduct.State.PAUSED:
+        return PAUSED
+    if last_run is not None and last_run.status == DerivationRun.Status.FAILED:
+        return FAILING
+    if last_run is not None and last_run.status in (DerivationRun.Status.PENDING, DerivationRun.Status.RUNNING):
+        return RUNNING
+    return LIVE
+
+
+def run_mode_text(product) -> str:
+    """When it runs, in words: "Once over 2026-01-01 → 2026-02-01"."""
+    from .forms import RangeForm
+
+    span = RangeForm.initial_from(product.arguments)
+    if span:
+        return _("Once over %(start)s → %(end)s") % {"start": span["start"], "end": span["end"]}
+    return str(product.get_run_mode_display())
+
+
+def template_name(product) -> str:
+    if not product.template:
+        return ""
+    template = template_catalogue.get(product.template)
+    return template.name if template else product.template
+
+
+# ---- the shell ---------------------------------------------------------------------
+
+
+def tabs(product) -> list[Tab]:
+    return [
+        Tab(OVERVIEW, _("Overview"), reverse("products_page", args=[product.pk])),
+        Tab(WORKFLOW, _("Workflow"), reverse("products_workflow", args=[product.pk])),
+        Tab(NEIGHBOURS, _("Inputs & outputs"), reverse("products_neighbours", args=[product.pk])),
+        Tab(RUNS, _("Runs"), reverse("products_runs", args=[product.pk])),
+        Tab(SETTINGS, _("Settings"), reverse("products_settings", args=[product.pk])),
+    ]
+
+
+@dataclass(kw_only=True)
+class ProductPage(ObjectPage):
+    product: object
+    #: Its ⋯ menu's links: ``[(label, icon, url), …]``.
+    menu: list
+
+
+def product_page(request, product, active) -> ProductPage:
+    last = last_runs([product]).get(product.engine_type)
+    status = status_of(product, last)
+    publisher = may(request.user, "publish")
+
+    facts = [Fact(_("Runs"), run_mode_text(product))]
+    if product.output_collection_id:
+        collection = product.output_collection
+        facts.append(
+            Fact(
+                _("Output"),
+                f"{collection.catalog.name} › {collection.name}",
+                url=reverse("collection_items_list", args=[collection.pk]),
+            )
+        )
+    if product.template:
+        facts.append(Fact(_("Made from"), template_name(product)))
+
+    reason, tone = "", "critical"
+    if products.changed_since_published(product):
+        reason, tone = _("Changed since it was published: publish it to apply the changes."), "note"
+    elif status is FAILING:
+        reason = _("Its last run failed: %(error)s") % {"error": last.error or _("no reason was recorded")}
+
+    primary = None
+    if publisher and (product.state == DerivedProduct.State.DRAFT or products.changed_since_published(product)):
+        primary = {"label": _("Publish"), "url": reverse("products_publish", args=[product.pk]), "icon": "upload"}
+    elif publisher and product.state == DerivedProduct.State.PAUSED:
+        primary = {
+            "label": _("Resume"),
+            "url": reverse("products_resume", args=[product.pk]),
+            "icon": "resubmit",
+            "post": True,
+        }
+
+    menu = []
+    if publisher and product.state == DerivedProduct.State.LIVE:
+        menu.append((_("Pause"), "no-view", reverse("products_pause", args=[product.pk])))
+    if product.output_collection_id:
+        output = reverse("collection_items_list", args=[product.output_collection_id])
+        menu.append((_("Open its output"), "folder-open-inverse", output))
+
+    page = ProductPage(
+        product=product,
+        name=product.name,
+        icon=ICON,
+        kind_label=_("Derived product"),
+        status=status,
+        inactive=status is PAUSED,
+        tabs=tabs(product),
+        url=reverse("products_page", args=[product.pk]),
+        facts=facts,
+        reason=reason,
+        reason_tone=tone,
+        primary=primary,
+        menu=menu,
+        menu_template="georivaprocessing/products/_menu.html" if menu else "",
+    )
+    return page.activate(active)
+
+
+def shell_context(request, product, active, *, trail=(), title=None) -> dict:
+    """What a template extending ``georivaprocessing/products/base.html`` needs."""
+    page = product_page(request, product, active)
+    parents = [
+        {"url": reverse("wagtailadmin_home"), "label": _("Home")},
+        {"url": reverse("products_list"), "label": _("Derived products")},
+    ]
+    context = object_shell_context(page, parents=parents, trail=trail, title=title)
+    context["product"] = product
+    context["may_change"] = may(request.user, "change")
+    context["may_publish"] = may(request.user, "publish")
+    return context
+
+
+# ---- the tabs ----------------------------------------------------------------------
+
+
+def overview(request, pk):
+    product = get_product(request, pk)
+    latest = ProductOutputPublished.objects.filter(product=product).order_by("-occurred_at").first()
+    template = template_catalogue.get(product.template) if product.template else None
+    return render(
+        request,
+        "georivaprocessing/products/overview.html",
+        {
+            **shell_context(request, product, OVERVIEW),
+            "template": template,
+            "template_label": template_name(product),
+            "run_mode": run_mode_text(product),
+            "latest": latest,
+            "output_catalog": products.output_catalog(product) if not product.output_collection_id else None,
+        },
+    )
+
+
+def workflow(request, pk):
+    product = get_product(request, pk)
+    return render(
+        request,
+        "georivaprocessing/products/workflow.html",
+        {
+            **shell_context(request, product, WORKFLOW),
+            "steps": step_cards(product.graph, product.arguments, products.inputs(product)),
+            "graph_json": json.dumps(product.graph, indent=2) if may(request.user, "view_json") else "",
+        },
+    )
+
+
+def neighbours(request, pk):
+    """Inputs & outputs: what it is derived from, what it makes, and which products read that."""
+    product = get_product(request, pk)
+    inputs = products.inputs(product)
+    for entry in inputs:
+        maker = getattr(entry.collection, "producing_product", None) if entry.collection is not None else None
+        entry.made_by = maker if maker is not None and maker.organisation_id == product.organisation_id else None
+    used_by = []
+    if product.output_collection_id:
+        used_by = [p for p in products.readers_of(product.output_collection, product.organisation) if p != product]
+    return render(
+        request,
+        "georivaprocessing/products/neighbours.html",
+        {
+            **shell_context(request, product, NEIGHBOURS),
+            "inputs": inputs,
+            "used_by": used_by,
+            "output_catalog": products.output_catalog(product) if not product.output_collection_id else None,
+        },
+    )
+
+
+#: Each unit run's outcome on the Runs tab, and its colour.
+RUN_OUTCOMES = [
+    (DerivationRun.Status.FAILED, gettext_lazy("Failed"), "critical"),
+    (DerivationRun.Status.NOT_READY, gettext_lazy("Not ready"), "warning"),
+    (DerivationRun.Status.RUNNING, gettext_lazy("Running"), "info"),
+    (DerivationRun.Status.PENDING, gettext_lazy("Waiting"), "info"),
+    (DerivationRun.Status.COMPLETED, gettext_lazy("Completed"), "positive"),
+    (DerivationRun.Status.SKIPPED, gettext_lazy("Up to date"), "grey"),
+]
+
+
+def runs(request, pk):
+    """Each unit's state and, for a failure, why (ADR 0066 §23)."""
+    product = get_product(request, pk)
+    labels = {value: (label, colour) for value, label, colour in RUN_OUTCOMES}
+    here = reverse("products_runs", args=[product.pk])
+
+    def row(found):
+        label, colour = labels.get(found.status, (found.get_status_display(), "grey"))
+        details = [found.error] if found.error else []
+        links = []
+        if found.produced_item_id:
+            trace = reverse("item_trace", args=[found.produced_item_id])
+            links.append((_("Its output and what it was made from"), trace))
+        return ActivityRow(
+            when=found.completed_at or found.modified,
+            url=reverse("item_trace", args=[found.produced_item_id]) if found.produced_item_id else here,
+            outcome=found.status,
+            outcome_label=label,
+            colour=colour,
+            summary=_("Unit %(unit)s") % {"unit": products.unit_label(found.unit_key)},
+            details=details,
+            links=links,
+            number=str(found.attempts),
+        )
+
+    records = DerivationRun.objects.filter(recipe_type=product.engine_type).order_by("-modified", "-pk")
+    return render(
+        request,
+        "georivaprocessing/products/runs.html",
+        {
+            **shell_context(request, product, RUNS),
+            "activity": activity(
+                request,
+                records,
+                outcome_field="status",
+                outcomes=[(value, label) for value, label, _colour in RUN_OUTCOMES],
+                row=row,
+                number_heading=_("Attempts"),
+                date_field="modified",
+            ),
+        },
+    )
+
+
+# ---- publishing, pausing, resuming ---------------------------------------------------------
+
+
+def publish(request, pk):
+    """Validate the product, say how many outputs it will make, and publish it on confirmation (ADR 0066 §12).
+
+    A fixed product runs as it is published (§9)."""
+    product = get_product(request, pk, "publish")
+    errors = []
+    try:
+        products.validate(product)
+    except ValidationError as e:
+        errors = e.messages
+    count = len(products.units(product)) if not errors else 0
+    needs_confirming = count > CONFIRM_ABOVE
+
+    if request.method == "POST" and not errors:
+        if needs_confirming and not request.POST.get("confirm"):
+            messages.error(request, _("Confirm that %(count)s outputs should be made.") % {"count": count})
+        else:
+            try:
+                products.start(product)
+            except (ValidationError, ValueError) as e:
+                errors = getattr(e, "messages", [str(e)])
+            else:
+                messages.success(request, _("%(name)s is published and running.") % {"name": product.name})
+                return redirect("products_page", product.pk)
+
+    return render(
+        request,
+        "georivaprocessing/products/publish.html",
+        {
+            **shell_context(
+                request, product, OVERVIEW, trail=[{"url": None, "label": _("Publish")}], title=_("Publish")
+            ),
+            "errors": errors,
+            "count": count,
+            "needs_confirming": needs_confirming,
+            "republishing": bool(product.published_digest),
+        },
+    )
+
+
+def pause(request, pk):
+    """Stop the product running, its outputs kept; confirmed first."""
+    product = get_product(request, pk, "publish")
+    if request.method == "POST":
+        try:
+            products.pause(product)
+        except ValueError as e:
+            messages.error(request, str(e))
+        else:
+            messages.success(request, _("%(name)s is paused.") % {"name": product.name})
+        return redirect("products_page", product.pk)
+    return render(
+        request,
+        "georivaprocessing/products/pause.html",
+        shell_context(request, product, OVERVIEW, trail=[{"url": None, "label": _("Pause")}], title=_("Pause")),
+    )
+
+
+@require_POST
+def resume(request, pk):
+    product = get_product(request, pk, "publish")
+    try:
+        products.resume(product)
+    except ValueError as e:
+        messages.error(request, str(e))
+    else:
+        messages.success(request, _("%(name)s is live again.") % {"name": product.name})
+    return redirect("products_page", product.pk)

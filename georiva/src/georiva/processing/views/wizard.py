@@ -1,0 +1,242 @@
+"""The product wizard: a derived product from a template, step by step (ADR 0066 §21).
+
+Template → Inputs → Steps → When it runs → Outputs → Publish. The template's
+workflow is shown, not changed (the editable step list is later work); the user
+chooses the data it reads, its arguments and where its output goes. Nothing is
+created until the last step, which creates the product — as a draft, or
+published and running — together or not at all. Every question here has a place
+on the product's Settings (``settings.py``), asked with the same form.
+
+What was answered is kept in the session until then, so Back and reloading
+lose nothing.
+"""
+
+from django.contrib import messages
+from django.core.exceptions import PermissionDenied, ValidationError
+from django.db import transaction
+from django.http import Http404
+from django.shortcuts import redirect, render
+from django.urls import reverse
+from django.utils.text import slugify
+from django.utils.translation import gettext as _
+from django.utils.translation import gettext_lazy
+
+from georiva.core.models import Catalog
+from georiva.organisations.access import require_active_org
+from georiva.processing import products
+from georiva.processing.workflows.templates import template_catalogue
+
+from .forms import InputsForm, OutputsForm, RangeForm, readable_variables
+from .product_page import ICON, may, require
+from .steps import step_cards
+
+_SESSION_KEY = "georiva_product_wizard"
+
+TEMPLATE, INPUTS, STEPS, SCHEDULE, OUTPUTS, PUBLISH = "template", "inputs", "steps", "schedule", "outputs", "publish"
+
+#: The steps, in order, with the pill each shows.
+STEP_LABELS = {
+    TEMPLATE: gettext_lazy("Template"),
+    INPUTS: gettext_lazy("Inputs"),
+    STEPS: gettext_lazy("Steps"),
+    SCHEDULE: gettext_lazy("When it runs"),
+    OUTPUTS: gettext_lazy("Outputs"),
+    PUBLISH: gettext_lazy("Publish"),
+}
+ORDER = list(STEP_LABELS)
+
+
+def _state(request) -> dict:
+    return request.session.get(_SESSION_KEY) or {}
+
+
+def _save_state(request, **changes) -> None:
+    request.session[_SESSION_KEY] = {**_state(request), **changes}
+
+
+def _template(state):
+    return template_catalogue.get(state.get("template") or "")
+
+
+def _missing(state) -> str | None:
+    """The first step not yet answered, or None when every one is."""
+    if _template(state) is None:
+        return TEMPLATE
+    if not state.get("inputs"):
+        return INPUTS
+    if not state.get("arguments"):
+        return SCHEDULE
+    if not state.get("name"):
+        return OUTPUTS
+    return None
+
+
+def _step_url(step) -> str:
+    return reverse("products_new") if step == TEMPLATE else reverse("products_wizard", args=[step])
+
+
+def _chrome(step, template=None) -> dict:
+    label = STEP_LABELS[step]
+    title = _("New derived product — %s") % label
+    return {
+        "breadcrumbs_items": [
+            {"url": reverse("wagtailadmin_home"), "label": _("Home")},
+            {"url": reverse("products_list"), "label": _("Derived products")},
+            {"url": None, "label": title},
+        ],
+        "header_title": title,
+        "header_icon": ICON,
+        "step": ORDER.index(step) + 1,
+        "step_labels": list(STEP_LABELS.values()),
+        "back_url": _step_url(ORDER[ORDER.index(step) - 1]) if step != TEMPLATE else reverse("products_list"),
+        "template": template,
+    }
+
+
+def _variables(organisation, state) -> dict:
+    """The chosen Variable of each input, by its step's id; one no longer readable is left out."""
+    readable = {v.pk: v for v in readable_variables(organisation).filter(pk__in=(state.get("inputs") or {}).values())}
+    return {node: readable[pk] for node, pk in (state.get("inputs") or {}).items() if pk in readable}
+
+
+def _slots(template):
+    return [(i.node, i.label, i.help) for i in template.inputs]
+
+
+def _preview(template, organisation, state):
+    """The template's steps as the product would have them: its inputs and arguments filled."""
+    graph = template.graph()
+    variables = _variables(organisation, state)
+    for node, variable in variables.items():
+        graph = products.read_variable(graph, node, organisation, variable)
+    arguments = {**template.arguments, **(state.get("arguments") or {})}
+    inputs = [
+        products.ProductInput(node, template.input(node).label, {}, variable.collection, variable)
+        for node, variable in variables.items()
+    ]
+    return step_cards(graph, arguments, inputs)
+
+
+def new(request):
+    """The first step: which template to start from."""
+    require(request, "add")
+    require_active_org(request)
+    if request.method == "POST":
+        template = template_catalogue.get(request.POST.get("template", ""))
+        if template is not None:
+            request.session[_SESSION_KEY] = {"template": template.id}
+            return redirect(_step_url(INPUTS))
+        messages.error(request, _("Choose a template to start from."))
+    return render(
+        request,
+        "georivaprocessing/products/wizard/template.html",
+        {**_chrome(TEMPLATE), "templates": template_catalogue.all(), "chosen": _state(request).get("template")},
+    )
+
+
+def step(request, step):
+    require(request, "add")
+    organisation = require_active_org(request)
+    if step not in ORDER or step == TEMPLATE:
+        raise Http404
+    state = _state(request)
+    missing = _missing(state)
+    if missing is not None and ORDER.index(missing) < ORDER.index(step):
+        return redirect(_step_url(missing))
+    template = _template(state)
+    data = request.POST if request.method == "POST" else None
+    context = _chrome(step, template)
+    next_url = _step_url(ORDER[ORDER.index(step) + 1]) if step != PUBLISH else None
+
+    if step == INPUTS:
+        form = InputsForm(data, organisation=organisation, slots=_slots(template), initial=state.get("inputs") or {})
+        if data is not None and form.is_valid():
+            _save_state(request, inputs={node: v.pk for node, v in form.variables().items()})
+            return redirect(next_url)
+        context["form"] = form
+    elif step == STEPS:
+        if data is not None:
+            # Shown, not answered: nothing to keep.
+            return redirect(next_url)
+        context["steps"] = _preview(template, organisation, state)
+    elif step == SCHEDULE:
+        arguments = {**template.arguments, **(state.get("arguments") or {})}
+        form = RangeForm(data, initial=RangeForm.initial_from(arguments))
+        if data is not None and form.is_valid():
+            _save_state(request, arguments=form.arguments())
+            return redirect(next_url)
+        context["form"] = form
+    elif step == OUTPUTS:
+        form = OutputsForm(data, organisation=organisation, initial=_output_initial(organisation, template, state))
+        if data is not None and form.is_valid():
+            _save_state(
+                request,
+                name=form.cleaned_data["name"],
+                slug=form.cleaned_data["slug"],
+                catalog=form.cleaned_data["catalog"].pk,
+            )
+            return redirect(next_url)
+        context["form"] = form
+    else:
+        return _publish(request, organisation, template, state, context)
+    return render(request, f"georivaprocessing/products/wizard/{step}.html", context)
+
+
+def _output_initial(organisation, template, state) -> dict:
+    if state.get("name"):
+        return {"name": state["name"], "slug": state["slug"], "catalog": state.get("catalog")}
+    variables = _variables(organisation, state)
+    first = variables.get(template.inputs[0].node) if template.inputs else None
+    name = f"{template.name}: {first.collection.name}" if first else template.name
+    own = first is not None and first.collection.catalog.organisation_id == organisation.pk
+    catalog = first.collection.catalog if own else None
+    return {"name": name, "slug": slugify(name)[:100], "catalog": catalog.pk if catalog else None}
+
+
+def _publish(request, organisation, template, state, context):
+    """The last step: what will be created, created as a draft or published, together or not at all."""
+    may_publish = may(request.user, "publish")
+    catalog = Catalog.objects.filter(organisation=organisation, pk=state.get("catalog")).first()
+    variables = _variables(organisation, state)
+    errors = []
+    if request.method == "POST":
+        publishing = request.POST.get("action") == "publish"
+        if publishing and not may_publish:
+            raise PermissionDenied
+        try:
+            with transaction.atomic():
+                product = products.from_template(
+                    template,
+                    organisation=organisation,
+                    name=state["name"],
+                    slug=state["slug"],
+                    inputs=variables,
+                    arguments=state.get("arguments"),
+                    output_catalog=catalog,
+                )
+                if publishing:
+                    products.publish(product)
+        except (ValidationError, ValueError) as e:
+            errors = getattr(e, "messages", [str(e)])
+        else:
+            request.session.pop(_SESSION_KEY, None)
+            if publishing:
+                # After the commit, so the units' tasks find the product.
+                products.run(product, reason="initial")
+                messages.success(request, _("%(name)s is published and running.") % {"name": product.name})
+            else:
+                messages.success(request, _("%(name)s is saved as a draft.") % {"name": product.name})
+            return redirect("products_page", product.pk)
+
+    context.update(
+        {
+            "errors": errors,
+            "may_publish": may_publish,
+            "name": state.get("name"),
+            "slug": state.get("slug"),
+            "catalog": catalog,
+            "inputs": [(template.input(node).label, variable) for node, variable in variables.items()],
+            "range": RangeForm.initial_from(state.get("arguments") or {}),
+        }
+    )
+    return render(request, "georivaprocessing/products/wizard/publish.html", context)

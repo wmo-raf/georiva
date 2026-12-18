@@ -1,0 +1,138 @@
+"""The questions a product is set up with: asked by the wizard, asked again on its Settings (ADR 0066 §21).
+
+One form per question, used in both places, so the wizard and Settings cannot
+disagree on what is asked or how an answer is checked.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+
+from django import forms
+from django.utils.translation import gettext_lazy as _
+
+from georiva.core.models import Catalog, Variable
+from georiva.processing.workflows import load
+
+
+def readable_variables(organisation):
+    """The Variables a product of ``organisation`` may read, by catalog, collection and name."""
+    return (
+        Variable.objects.filter(collection__in=load.readable_collections(organisation))
+        .select_related("collection__catalog__organisation", "unit")
+        .order_by("collection__catalog__name", "collection__name", "name")
+    )
+
+
+def variable_label(variable, organisation) -> str:
+    collection = variable.collection
+    where = f"{collection.catalog.name} › {collection.name} › {variable.name}"
+    if collection.catalog.organisation_id != organisation.pk:
+        where = f"{collection.catalog.organisation.name} › {where}"
+    return f"{where} ({variable.unit.symbol})"
+
+
+class InputsForm(forms.Form):
+    """Which Variable each input reads: one choice per ``load_collection`` step."""
+
+    def __init__(self, *args, organisation, slots, **kwargs):
+        """``slots``: ``(node_id, label, help)`` of each input, in order."""
+        super().__init__(*args, **kwargs)
+        self.organisation = organisation
+        self._variables = {v.pk: v for v in readable_variables(organisation)}
+        choices = [("", "---------")] + [(pk, variable_label(v, organisation)) for pk, v in self._variables.items()]
+        for node_id, label, help_text in slots:
+            self.fields[node_id] = forms.TypedChoiceField(label=label, help_text=help_text, choices=choices, coerce=int)
+
+    def variables(self) -> dict:
+        """The chosen Variable of each input, by its step's id."""
+        return {node_id: self._variables[pk] for node_id, pk in self.cleaned_data.items()}
+
+
+def _midnight(day) -> str:
+    return datetime(day.year, day.month, day.day, tzinfo=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class RangeForm(forms.Form):
+    """When a fixed product runs: once, over a range (ADR 0066 §9)."""
+
+    start = forms.DateField(label=_("From"), widget=forms.DateInput(attrs={"type": "date"}))
+    end = forms.DateField(
+        label=_("Up to"),
+        help_text=_("Not included: a range of January is from 1 January up to 1 February."),
+        widget=forms.DateInput(attrs={"type": "date"}),
+    )
+
+    def clean(self):
+        cleaned = super().clean()
+        start, end = cleaned.get("start"), cleaned.get("end")
+        if start and end and not start < end:
+            raise forms.ValidationError(_("The range ends before it starts."))
+        return cleaned
+
+    def arguments(self) -> dict:
+        return {"range": [_midnight(self.cleaned_data["start"]), _midnight(self.cleaned_data["end"])]}
+
+    @staticmethod
+    def initial_from(arguments: dict) -> dict:
+        value = (arguments or {}).get("range") or []
+        if len(value) != 2:
+            return {}
+        try:
+            start, end = (datetime.fromisoformat(str(v).replace("Z", "+00:00")).date() for v in value)
+        except ValueError:
+            return {}
+        return {"start": start, "end": end}
+
+
+class OutputsForm(forms.Form):
+    """What the product is called, and where its output collection is made (ADR 0066 §14).
+
+    Once its output collection exists, where it is and its address name are fixed:
+    only the name is asked.
+    """
+
+    name = forms.CharField(label=_("Name"), max_length=255)
+    slug = forms.SlugField(
+        label=_("Address name"),
+        max_length=100,
+        help_text=_("Names the product and its output collection in addresses. Letters, numbers and hyphens."),
+    )
+    catalog = forms.ModelChoiceField(
+        label=_("Catalog"),
+        queryset=Catalog.objects.none(),
+        help_text=_("Where its output collection is made, private until you share it."),
+    )
+
+    def __init__(self, *args, organisation, product=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.organisation = organisation
+        self.product = product
+        self.fixed = product is not None and product.output_collection_id is not None
+        if self.fixed:
+            del self.fields["slug"]
+            del self.fields["catalog"]
+        else:
+            self.fields["catalog"].queryset = Catalog.objects.filter(organisation=organisation).order_by("name")
+
+    def clean_slug(self):
+        from georiva.processing.models import DerivedProduct
+
+        slug = self.cleaned_data["slug"]
+        taken = DerivedProduct.objects.filter(organisation=self.organisation, slug=slug)
+        if self.product is not None:
+            taken = taken.exclude(pk=self.product.pk)
+        if taken.exists():
+            raise forms.ValidationError(_("Another product is already called this."))
+        return slug
+
+    def clean(self):
+        cleaned = super().clean()
+        catalog, slug = cleaned.get("catalog"), cleaned.get("slug")
+        if catalog is not None and slug and catalog.collections.filter(slug=slug).exists():
+            self.add_error(
+                "slug",
+                _("%(catalog)s already has a collection called %(slug)s: choose another address name.")
+                % {"catalog": catalog.name, "slug": slug},
+            )
+        return cleaned

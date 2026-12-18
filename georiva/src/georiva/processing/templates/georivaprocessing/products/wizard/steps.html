@@ -1,0 +1,14 @@
+{% extends "georivaprocessing/products/wizard/base.html" %}
+{% load i18n %}
+{% comment %}
+    Step 3: the template's steps, shown with the data and arguments chosen so far. Read-only.
+{% endcomment %}
+
+{% block wizard_content %}
+    <p class="gr-object-tab__intro">{% trans "What the product computes, one step after another. The steps come from the template; you choose their data and range." %}</p>
+    {% include "georivaprocessing/products/_steps.html" %}
+    <form method="post">
+        {% csrf_token %}
+        {% include "georivaprocessing/products/wizard/_actions.html" %}
+    </form>
+{% endblock %}

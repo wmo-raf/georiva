@@ -1,0 +1,17 @@
+{% extends "georivaprocessing/products/base.html" %}
+{% load i18n %}
+{% comment %}
+    A product's Workflow: its steps as a list of cards, read-only, with their arguments bound
+    (ADR 0066 §24); its JSON only for who may see it (§26).
+{% endcomment %}
+
+{% block tab_content %}
+    <p class="gr-object-tab__intro">{% trans "What the product computes, one step after another. The last step is its output." %}</p>
+    {% include "georivaprocessing/products/_steps.html" %}
+    {% if graph_json %}
+        <details class="gr-product-json">
+            <summary>{% trans "The workflow as JSON (openEO process graph)" %}</summary>
+            <pre>{{ graph_json }}</pre>
+        </details>
+    {% endif %}
+{% endblock %}

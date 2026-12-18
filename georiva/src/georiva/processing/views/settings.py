@@ -1,0 +1,140 @@
+"""A product's Settings: every question its wizard asked, asked again (ADR 0066 §21, as ADR 0061 for a feed).
+
+A strip of steps following the wizard — Inputs, Steps, When it runs, Outputs —
+each with its own address and Save, inside the product's page with Settings
+current. Steps are shown, not changed: a product's workflow is fixed when it is
+made (the editable step list is later work). Where the output collection is and
+its address name are fixed once it exists, and say so.
+
+A user who may view but not change a product reads its Settings with the fields
+disabled. A change to a live product does not reach what it makes until it is
+published again: its page says so.
+"""
+
+from dataclasses import dataclass
+
+from django.contrib import messages
+from django.core.exceptions import PermissionDenied
+from django.db import transaction
+from django.http import Http404
+from django.shortcuts import redirect, render
+from django.urls import reverse
+from django.utils.translation import gettext as _
+from django.utils.translation import gettext_lazy
+
+from georiva.processing import products
+
+from .forms import InputsForm, OutputsForm, RangeForm
+from .product_page import SETTINGS, get_product, may, shell_context
+from .steps import step_cards
+
+INPUTS, STEPS, SCHEDULE, OUTPUTS = "inputs", "steps", "schedule", "outputs"
+
+
+@dataclass
+class Step:
+    slug: str
+    label: str
+
+
+#: The wizard's steps, in its words and order, but its last (publishing is the page's own action).
+STEP_LIST = [
+    Step(INPUTS, gettext_lazy("Inputs")),
+    Step(STEPS, gettext_lazy("Steps")),
+    Step(SCHEDULE, gettext_lazy("When it runs")),
+    Step(OUTPUTS, gettext_lazy("Outputs")),
+]
+
+
+def step_url(product, slug) -> str:
+    return reverse("products_settings_step", args=[product.pk, slug])
+
+
+def home(request, pk):
+    product = get_product(request, pk)
+    return redirect(step_url(product, STEP_LIST[0].slug))
+
+
+def input_slots(product) -> list[tuple[str, str, str]]:
+    """``(node_id, label, help)`` of each dataset the product reads."""
+    slots = []
+    for i, entry in enumerate(products.inputs(product), 1):
+        slots.append((entry.node_id, entry.description or _("Dataset %(n)s") % {"n": i}, ""))
+    return slots
+
+
+def _form(product, slug, data):
+    organisation = product.organisation
+    if slug == INPUTS:
+        initial = {e.node_id: e.variable.pk for e in products.inputs(product) if e.variable is not None}
+        return InputsForm(data, organisation=organisation, slots=input_slots(product), initial=initial)
+    if slug == SCHEDULE:
+        return RangeForm(data, initial=RangeForm.initial_from(product.arguments))
+    if slug == OUTPUTS:
+        initial = {"name": product.name, "slug": product.slug, "catalog": products.output_catalog(product)}
+        return OutputsForm(data, organisation=organisation, product=product, initial=initial)
+    return None
+
+
+def _save(product, slug, form) -> None:
+    if slug == INPUTS:
+        graph = product.graph
+        for node_id, variable in form.variables().items():
+            graph = products.read_variable(graph, node_id, product.organisation, variable)
+        product.graph = graph
+        product.save(update_fields=["graph", "modified"])
+    elif slug == SCHEDULE:
+        product.arguments = {**(product.arguments or {}), **form.arguments()}
+        product.save(update_fields=["arguments", "modified"])
+    elif slug == OUTPUTS:
+        product.name = form.cleaned_data["name"]
+        fields = ["name", "modified"]
+        if not form.fixed:
+            product.slug = form.cleaned_data["slug"]
+            product.output_catalog = form.cleaned_data["catalog"]
+            fields += ["slug", "output_catalog"]
+        product.save(update_fields=fields)
+
+
+def step(request, pk, slug):
+    product = get_product(request, pk)
+    current = next((s for s in STEP_LIST if s.slug == slug), None)
+    if current is None:
+        raise Http404
+    editable = may(request.user, "change")
+    if request.method == "POST" and not editable:
+        raise PermissionDenied
+
+    form = _form(product, slug, request.POST if request.method == "POST" else None)
+    if form is not None and not editable:
+        for field in form.fields.values():
+            field.disabled = True
+    if request.method == "POST" and form is not None and form.is_valid():
+        with transaction.atomic():
+            _save(product, slug, form)
+        messages.success(request, _("%(step)s of %(name)s saved.") % {"step": current.label, "name": product.name})
+        return redirect(step_url(product, slug))
+
+    context = shell_context(
+        request,
+        product,
+        SETTINGS,
+        trail=[{"url": None, "label": _("Settings — %s") % current.label}],
+        title=str(current.label),
+    )
+    context.update(
+        {
+            "settings_steps": [
+                {"label": s.label, "url": step_url(product, s.slug), "active": s.slug == slug} for s in STEP_LIST
+            ],
+            "step": current,
+            "form": form,
+            "editable": editable,
+            "live": product.published_digest != "",
+        }
+    )
+    if slug == STEPS:
+        context["steps"] = step_cards(product.graph, product.arguments, products.inputs(product))
+    if slug == OUTPUTS and product.output_collection_id:
+        context["output_collection"] = product.output_collection
+    return render(request, "georivaprocessing/products/settings.html", context)

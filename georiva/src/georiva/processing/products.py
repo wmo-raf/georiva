@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import copy
 import logging
+from dataclasses import dataclass
 from datetime import datetime
 
 import numpy as np
@@ -289,6 +290,90 @@ def _retract_unmade(product) -> None:
         for item in gone:
             record_retracted(product, {}, item)
             Item.objects.filter(pk=item.pk).delete_locked()
+
+
+def changed_since_published(product) -> bool:
+    """Whether ``product`` as it stands is not what was published: publishing it again applies the change."""
+    if not product.published_digest:
+        return False
+    try:
+        return product.digest() != product.published_digest
+    except workflow.UnknownProcess:
+        return True
+
+
+def start(product, *, reason="manual_rerun"):
+    """Publish ``product`` and run its units, one task each on ``georiva-processing``.
+
+    A fixed product runs when it is published (ADR 0066 §9). Raises ``ValidationError``
+    when it cannot be published.
+    """
+    publish(product)
+    return run(product, reason=reason)
+
+
+def pause(product) -> None:
+    """Stop ``product`` running, its outputs kept (ADR 0066 §12). Only a live product pauses."""
+    from .models import DerivedProduct
+
+    if product.state != DerivedProduct.State.LIVE:
+        raise ValueError(f"{product.name} is not live")
+    product.state = DerivedProduct.State.PAUSED
+    product.save(update_fields=["state", "modified"])
+
+
+def resume(product) -> None:
+    """Make a paused ``product`` live again, at the digest it was published at."""
+    from .models import DerivedProduct
+
+    if product.state != DerivedProduct.State.PAUSED:
+        raise ValueError(f"{product.name} is not paused")
+    product.state = DerivedProduct.State.LIVE
+    product.save(update_fields=["state", "modified"])
+
+
+# ---- what a product reads, and who reads what it makes ------------------------------
+
+
+@dataclass
+class ProductInput:
+    """One dataset a product reads: its ``load_collection`` step, and what that step finds."""
+
+    node_id: str
+    #: What the step says it reads, from the workflow ("The data to average"); may be "".
+    description: str
+    arguments: dict
+    #: ``None`` when the organisation can no longer read it.
+    collection: object = None
+    variable: object = None
+    problem: str = ""
+
+
+def inputs(product) -> list[ProductInput]:
+    """The datasets ``product`` reads, in its workflow's order."""
+    found = []
+    graph_nodes = workflow.nodes(product.graph)
+    loads = workflow.load_nodes(product.graph, _parameters_known(product.graph, product.arguments))
+    for node_id, arguments in loads.items():
+        entry = ProductInput(node_id, graph_nodes[node_id].get("description", ""), arguments)
+        try:
+            entry.collection = load.find_collection(product.organisation, arguments.get("id"))
+            entry.variable = load.find_variable(entry.collection, arguments.get("bands"))
+        except (load.CollectionNotFound, ValueError) as e:
+            entry.problem = str(e)
+        found.append(entry)
+    return found
+
+
+def readers_of(collection, organisation) -> list:
+    """The products of ``organisation`` that read ``collection``: its direct neighbours downstream."""
+    from .models import DerivedProduct
+
+    readers = []
+    for product in DerivedProduct.objects.filter(organisation=organisation).select_related("organisation"):
+        if any(entry.collection == collection for entry in inputs(product)):
+            readers.append(product)
+    return readers
 
 
 # ---- units -------------------------------------------------------------------
