@@ -317,7 +317,11 @@ class VariantAsker:
         choices.append((products.VARIANT_COLLECTIONS, _("A collection for each of several values")))
         found = {
             f"{self.key}{VARIANT}": forms.ChoiceField(
-                label=_("One value or several"), choices=choices, required=False, initial=becomes or ""
+                label=_("One value or several"),
+                choices=choices,
+                required=False,
+                initial=becomes or "",
+                widget=forms.Select(attrs={"data-gr-variant-of": self.key}),
             )
         }
         values = values if isinstance(values, list) else []
@@ -329,7 +333,12 @@ class VariantAsker:
                 groups.append((heading, every))
             initial = [_slot_value(v) for v in values if slots.is_slot(v)]
             found[f"{self.key}{VALUES}"] = forms.MultipleChoiceField(
-                label=_("The slots"), choices=groups, required=False, initial=initial
+                label=_("The slots"),
+                choices=groups,
+                required=False,
+                initial=initial,
+                # Tall enough to see a month's slots and choose among them without scrolling a sliver.
+                widget=forms.SelectMultiple(attrs={"size": 16}),
             )
         else:
             text = ", ".join("yes" if v is True else "no" if v is False else str(v) for v in values)
@@ -419,6 +428,19 @@ def _ordered(graph: dict) -> list[str]:
         return _order(workflow.nodes(graph))
 
 
+def _may_vary(entry, node: dict, variants: dict) -> set:
+    """The arguments of a step that are offered as several values: one per step — its calendar slot if
+    it has one (a normal varies by slot), else its first that may vary — and any already a variant."""
+    names = [p["name"] for p in entry.parameters if entry.field(p["name"]) in VARYING]
+    slot = next((n for n in names if entry.field(n) == Field.SLOT), None)
+    chosen = {slot} if slot else set(names[:1])
+    for name in names:
+        bound = refs.parameter_of(node.get("arguments", {}).get(name))
+        if bound is not None and bound in variants:
+            chosen.add(name)
+    return chosen
+
+
 def _free(name: str, node_id: str, taken: set) -> str:
     """A parameter name for a step's own value made a variant: the argument's, unless another has it."""
     for candidate in (name, f"{node_id}_{name}"):
@@ -453,7 +475,7 @@ class StepsForm(forms.Form):
         super().__init__(*args, **kwargs)
         self.graph, self.arguments = graph, dict(arguments or {})
         self.variants = dict(variants or {})
-        taken = workflow.parameters_named(workflow.nodes(graph)) | set(self.arguments)
+        taken = workflow.parameters_named(workflow.nodes(graph)) | set(self.arguments) | set(step_list.GIVEN_PARAMETERS)
         self.asked: dict[str, Asked] = {}
         self._names: dict[str, list[str]] = {}
         self.by_node: dict[str, list[str]] = {}
@@ -469,6 +491,7 @@ class StepsForm(forms.Form):
             entry = process_registry.get(node.get("process_id", ""))
             if entry is None:
                 continue
+            may_vary = _may_vary(entry, node, self.variants)
             for parameter in entry.parameters:
                 name = parameter["name"]
                 kind = entry.field(name)
@@ -518,9 +541,12 @@ class StepsForm(forms.Form):
                 )
                 made = asker.fields(current)
                 varying = None
-                if kind in VARYING:
+                if kind in VARYING and name in may_vary:
                     varying = VariantAsker(key, kind, parameter.get("schema"))
                     becomes = self.variants.get(parameter_name, "") if parameter_name else ""
+                    for single in made.values():
+                        # Shown only while "One value" is chosen (products.js).
+                        single.widget.attrs["data-gr-single-of"] = key
                     made.update(varying.fields(becomes, self.arguments.get(parameter_name) if becomes else None))
                     if self.is_bound and self.data.get(self.add_prefix(f"{key}{VARIANT}")):
                         # Several values: the one value is not needed.

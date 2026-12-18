@@ -278,3 +278,12 @@
     min-width: 0;
     max-width: 100%;
 }
+
+/* "Several values" opens like what it is: a fold, its marker shown. */
+.gr-product-step__variants > summary {
+    display: list-item;
+    list-style: disclosure-closed inside;
+    width: fit-content;
+}
+.gr-product-step__variants[open] > summary { list-style-type: disclosure-open; }
+.gr-product-step__variants > summary:hover { color: var(--w-color-text-link-default); }

@@ -345,3 +345,10 @@ class PermissionTests(AdminTestCase):
         self.assertRefused(self.client.get(reverse("products_steps_add", args=[self.made.pk])))
         self.made.refresh_from_db()
         self.assertIn("season", workflow.nodes(self.made.graph))
+
+
+class WordsTests(AdminTestCase):
+    def test_a_yes_or_no_is_said_in_words_on_a_card(self):
+        from georiva.processing.views.steps import text
+
+        self.assertEqual((text(True, {}), text(False, {}), text([False, True], {})), ("yes", "no", "no, yes"))

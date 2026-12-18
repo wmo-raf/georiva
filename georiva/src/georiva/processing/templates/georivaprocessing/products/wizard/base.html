@@ -119,6 +119,7 @@
 
 {% block extra_js %}
     {{ block.super }}
+    <script src="{% static 'georivaprocessing/products.js' %}" defer></script>
     <script>
         document.addEventListener('DOMContentLoaded', function () {
             const header = document.querySelector('.w-slim-header');

@@ -10,3 +10,8 @@
     {{ block.super }}
     <link rel="stylesheet" href="{% static 'georivaprocessing/products.css' %}">
 {% endblock %}
+
+{% block extra_js %}
+    {{ block.super }}
+    <script src="{% static 'georivaprocessing/products.js' %}" defer></script>
+{% endblock %}

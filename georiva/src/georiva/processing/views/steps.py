@@ -102,6 +102,8 @@ def _instant(value) -> str:
 
 def text(value, numbers: dict) -> str:
     """One argument's value, in words."""
+    if value is True or value is False:
+        return _("yes") if value else _("no")
     if slots.is_slot(value):
         return slots.label(value)
     if isinstance(value, list) and value and all(slots.is_slot(v) for v in value):

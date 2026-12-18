@@ -89,23 +89,66 @@ class SettingsVariantTests(VariantTestCase):
         self.assertEqual(product.variants, {})
         self.assertEqual(product.arguments["slot"], DEKAD_17)
 
-    def test_a_value_becomes_a_collection_for_each_of_several(self):
+    def test_a_calendar_normal_offers_several_values_of_its_slot_only(self):
         product = self.normal()
+        soup = self.soup(self.url(product))
+        offered = [s["name"] for s in soup.select("#step-normal select[name$='__variant']")]
+        self.assertEqual(offered, ["normal__slot__variant"])
+        self.assertEqual(len(soup.select("#step-normal .gr-product-step__variants")), 1)
+
+    def aggregating(self):
+        product = self.product()
+        add = reverse("products_steps_add", args=[product.pk])
+        self.client.post(add, {"key": "aggregate_period", "lane": "", "at": "1"})
+        return product
+
+    def test_a_value_becomes_a_collection_for_each_of_several(self):
+        product = self.aggregating()
+        soup = self.soup(self.url(product))
+        offered = [s["name"] for s in soup.select("#step-aggregate_period select[name$='__variant']")]
+        self.assertEqual(offered, ["aggregate_period__period__variant"])
         self.client.post(
-            self.url(product), {"normal__min_count__variant": "collections", "normal__min_count__values": "1, 25"}
+            self.url(product),
+            {
+                "aggregate_period__period__variant": "collections",
+                "aggregate_period__period__values": "month, dekad",
+                "aggregate_period__reducer": "sum",
+            },
         )
         product.refresh_from_db()
-        self.assertEqual(product.variants, {"min_count": "collections"})
-        self.assertEqual(product.arguments["min_count"], [1, 25])
+        # Named after the argument, but not the period a product run per arrival is given.
+        self.assertEqual(product.variants, {"aggregate_period_period": "collections"})
+        self.assertEqual(product.arguments["aggregate_period_period"], ["month", "dekad"])
 
     def test_values_that_are_not_of_the_steps_kind_are_refused(self):
-        product = self.normal()
+        product = self.aggregating()
         response = self.client.post(
-            self.url(product), {"normal__min_count__variant": "collections", "normal__min_count__values": "1, many"}
+            self.url(product),
+            {"aggregate_period__period__variant": "collections", "aggregate_period__period__values": "month, often"},
         )
         self.assertEqual(response.status_code, 200)
         product.refresh_from_db()
         self.assertEqual(product.variants, {})
+
+    def test_the_one_value_and_the_several_are_tied_for_the_page_to_show_one(self):
+        product = self.normal()
+        soup = self.soup(self.url(product))
+        choice = soup.select_one('select[name="normal__slot__variant"]')
+        self.assertEqual(choice["data-gr-variant-of"], "normal__slot")
+        self.assertEqual(soup.select_one('select[name="normal__slot"]')["data-gr-single-of"], "normal__slot")
+        self.assertIn("Make several values", soup.select_one("#step-normal .gr-product-step__variants summary").text)
+
+    def test_a_variants_values_are_said_in_words(self):
+        product = self.aggregating()
+        product.refresh_from_db()
+        node = workflow.nodes(product.graph)["aggregate_period"]
+        node["arguments"]["reducer"] = {"from_parameter": "reducer"}
+        product.arguments = {**product.arguments, "reducer": ["sum", "mean"]}
+        product.variants = {"reducer": "collections"}
+        product.save()
+        soup = self.soup(self.url(product))
+        summary = soup.select_one("#step-aggregate_period .gr-product-step__variants summary").get_text(" ", strip=True)
+        self.assertIn("sum, mean", summary)
 
 
 class PublishedVariantTests(VariantTestCase):
