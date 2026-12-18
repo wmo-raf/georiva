@@ -6,11 +6,12 @@
     the form that publishes.
 {% endcomment %}
 <p class="gr-product-plan">
+    {% if plan.changed %}{% for what in plan.changed %}{% if forloop.first %}{{ what }}{% else %}{{ what|lower }}{% endif %}{% if not forloop.last %}{% if forloop.revcounter == 2 %} {% trans "and" %} {% else %}, {% endif %}{% endif %}{% endfor %} {% trans "changed." %}{% endif %}
     {% if plan.rebuild %}
         {% blocktrans trimmed count counter=count %}
-            Its workflow or fixed arguments changed: publishing makes its {{ counter }} output again.
+            Publishing makes its {{ counter }} output again.
         {% plural %}
-            Its workflow or fixed arguments changed: publishing makes all {{ counter }} outputs again.
+            Publishing makes all {{ counter }} outputs again.
         {% endblocktrans %}
     {% elif count %}
         {% blocktrans trimmed count counter=count %}

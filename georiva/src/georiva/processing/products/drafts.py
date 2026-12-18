@@ -79,3 +79,36 @@ def _only_versions_changed(product) -> bool:
     return current != product.published_digest and (
         product.digest(versions=product.published_versions) == product.published_digest
     )
+
+
+#: The arguments saying when a product runs, and over how many periods each output reads.
+_SCHEDULE = ("range", "days")
+_LOOKBACK = "lookback"
+
+
+def what_changed(product) -> list[str]:
+    """What differs between ``product``'s live version and its draft, in words, in the order a product is set
+    up: "Its steps", "When it runs", "The periods each output reads", "Its several values", "The values its
+    steps take". With no draft, and a digest changed by a later version of a process it calls only, that."""
+    if not has_draft(product):
+        if _only_versions_changed(product):
+            return ["A process it uses has a later version"]
+        return []
+    draft = edited(product)
+    live_arguments, draft_arguments = product.arguments or {}, draft.arguments or {}
+    found = []
+    if draft.graph != product.graph:
+        found.append("Its steps")
+    if any(live_arguments.get(k) != draft_arguments.get(k) for k in _SCHEDULE):
+        found.append("When it runs")
+    if live_arguments.get(_LOOKBACK) != draft_arguments.get(_LOOKBACK):
+        found.append("The periods each output reads")
+    variants = set(product.variants or {}) | set(draft.variants or {})
+    if (product.variants or {}) != (draft.variants or {}) or any(
+        live_arguments.get(k) != draft_arguments.get(k) for k in variants
+    ):
+        found.append("Its several values")
+    others = (set(live_arguments) | set(draft_arguments)) - set(_SCHEDULE) - {_LOOKBACK} - variants
+    if any(live_arguments.get(k) != draft_arguments.get(k) for k in others):
+        found.append("The values its steps take")
+    return found

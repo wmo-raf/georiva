@@ -58,12 +58,21 @@ class DraftAdminTests(AdminTestCase):
         product.refresh_from_db()
         self.assertFalse(products.has_draft(product))
 
+    def test_the_publish_page_says_the_steps_changed_when_they_did(self):
+        product = self.live()
+        products.edit(product, graph=reduce_over_t("max", units="degC"))
+        text = self.soup(reverse("products_publish", args=[product.pk])).get_text(" ", strip=True)
+        self.assertIn("Its steps changed", text)
+
     def test_publishing_a_draft_whose_digest_changed_says_every_output_is_made_again(self):
         product = self.live()
         self.change_range(product)
 
         soup = self.soup(reverse("products_publish", args=[product.pk]))
-        self.assertIn("makes its 1 output again", soup.get_text(" ", strip=True))
+        text = soup.get_text(" ", strip=True)
+        self.assertIn("makes its 1 output again", text)
+        self.assertIn("When it runs changed", text)
+        self.assertNotIn("workflow or fixed arguments", text)
         self.client.post(reverse("products_publish", args=[product.pk]))
 
         product.refresh_from_db()
