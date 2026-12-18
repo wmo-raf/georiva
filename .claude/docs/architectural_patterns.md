@@ -67,18 +67,18 @@ Access via import: `from georiva.core.storage import storage`
 
 `core/storage/manager.py` — `StorageManager` wraps Django's storage backends with named bucket accessors.
 
-**Bucket types** (`BucketType`): `INCOMING`, `SOURCES`, `STAGING`, `ARCHIVE`, `ASSETS`, `ZARR`, `PUBLICATIONS`,
+**Bucket types** (`BucketType`): `INCOMING`, `SOURCES`, `ARCHIVE`, `ASSETS`, `ZARR`, `PUBLICATIONS`,
 `QUARANTINE`
 
 - `INCOMING` (`georiva-incoming`) and `SOURCES` (`georiva-sources`) carry `s3:ObjectCreated:*`
-  notifications that trigger ingestion; `STAGING` (`georiva-staging`) carries its own, to a separate Redis list
-  read by `staging-consumer`.
+  notifications that trigger ingestion. There is no staging bucket: every feed ingests straight to published
+  (ADR 0066 §8).
 - `ARCHIVE` (`georiva-archive`) preserves raw inputs; `ASSETS` (`georiva-assets`) serves processed COGs and is
   public-read except under Restricted prefixes (ADR 0057); `ZARR` (`georiva-zarr`) holds Timeseries stores
   (ADR 0058); `PUBLICATIONS` holds what publisher plugins write through `PublicationSink` (ADR 0027);
   `QUARANTINE` holds refused push deliveries (ADR 0034).
 
-**Flow**: `incoming`/`sources` → process → `assets` (with raw copy to `archive`); `staging` → derivation → `assets`
+**Flow**: `incoming`/`sources` → process → `assets` (with raw copy to `archive`); published Items → derivation → `assets`
 
 **Key patterns**:
 

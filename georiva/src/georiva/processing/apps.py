@@ -16,5 +16,4 @@ class ProcessingConfig(AppConfig):
 
         # A derived item follows its inputs out (ADR 0041): read the lineage
         # before the cascade removes it.
-        for sender in ("georivacore.Item", "georivastaging.StagingItem"):
-            pre_delete.connect(on_input_deleting, sender=sender, dispatch_uid=f"input_deleting:{sender}")
+        pre_delete.connect(on_input_deleting, sender="georivacore.Item", dispatch_uid="input_deleting:georivacore.Item")

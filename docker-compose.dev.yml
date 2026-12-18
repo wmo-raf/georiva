@@ -84,12 +84,6 @@ services:
     volumes:
       - ./georiva:/georiva/app
 
-  georiva-staging-consumer:
-    environment:
-      <<: *dev-env
-    volumes:
-      - ./georiva:/georiva/app
-
   # The dev image does not install core (the source mount is on PYTHONPATH), so
   # the one-shot plugin installer needs the source mount like every other service.
   georiva-plugins:

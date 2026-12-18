@@ -74,8 +74,8 @@ def build_chain(feed):
 
     Card keys: ``definition``, ``product``, ``enabled``, ``is_new``,
     ``orphaned``, ``display_label`` / ``display_description``, ``needs``
-    (dependency chip labels), ``status`` / ``last_activity``, ``readiness`` /
-    ``readiness_hint``, ``output_collections``, ``can_run``, ``run_label``.
+    (dependency chip labels), ``status`` / ``last_activity``, ``readiness``,
+    ``output_collections``, ``can_run``, ``run_label``.
     """
     from georiva.core.derived_products.chain import product_dependencies, topological_stages
     from georiva.sources.derivation_tracking import product_readiness, product_status
@@ -107,7 +107,6 @@ def build_chain(feed):
                 "status": None,
                 "last_activity": None,
                 "readiness": None,
-                "readiness_hint": None,
                 "output_collections": [],
                 "can_run": False,
                 "run_label": None,
@@ -127,7 +126,6 @@ def build_chain(feed):
             "status": status.status,
             "last_activity": status.last_completed_at,
             "readiness": readiness,
-            "readiness_hint": _readiness_hint(definition, readiness),
             # Output collections are read from the pinned DerivedProductOutput
             # rows (ADR-0010 §2), so an operator slug rename can't drop them.
             "output_collections": [b.collection for b in product.output_bindings.select_related("collection")],
@@ -156,7 +154,6 @@ def build_chain(feed):
             "status": product_status(row).status,
             "last_activity": None,
             "readiness": None,
-            "readiness_hint": None,
             "output_collections": [],
             "can_run": False,
             "run_label": None,
@@ -165,19 +162,6 @@ def build_chain(feed):
         if row.definition_key not in declared_keys
     ]
     return {"stages": stages, "orphans": orphans}
-
-
-def _readiness_hint(definition, readiness):
-    """A human nudge when a product is blocked. If the empty required input is a
-    staging-tier one, the data was likely fetched while the product was disabled
-    (so it went to sources, not staging) — point the operator at re-running the
-    feed to backfill."""
-    if readiness.ready or not readiness.blocked_by:
-        return None
-    blocked_ref = next((r for r in definition.inputs if r.role == readiness.blocked_by), None)
-    if blocked_ref is not None and blocked_ref.tier == "staging":
-        return _("No staged data yet — re-run the feed to backfill this product's input.")
-    return None
 
 
 def materialise_output_collections(feed, definition):
@@ -216,7 +200,7 @@ def materialise_output_collections(feed, definition):
 def _derivation_provenance(definition) -> str:
     """The ``derived_by_recipe`` a product's new output collection is created
     with: its recipe type when that recipe creates the output's Variables, else
-    blank — a promotion output holds the feed's file-read Variables (#711). An
+    blank — an output that holds file-read Variables (#711). An
     unregistered recipe stamps nothing: unmarked is file-read, the strict side."""
     from georiva.processing.registry import recipe_registry
 
@@ -448,7 +432,6 @@ def pin_bindings(product, definition, feed, output_collections):
             product=product,
             role=ref.role,
             defaults={
-                "tier": ref.tier,
                 "required": ref.required,
                 "source_key": ref.collection,
                 "collection": collection,

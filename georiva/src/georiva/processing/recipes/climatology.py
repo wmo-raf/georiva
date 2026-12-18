@@ -1,8 +1,8 @@
 """
 Climatology & Indices recipe family.
 
-Turns a staging series (one long multi-temporal raster file per
-``variable × experiment``) into Published climatology products across the
+Turns a published series (the Items of one collection, one field per time)
+into Published climatology products across the
 dimensions ``period × season × quantity``, where
 ``quantity ∈ {value, anomaly, relative_anomaly, trend}``. Anomaly quantities add
 a ``baseline`` window.
@@ -11,15 +11,14 @@ The engine owns the run loop; this recipe only *declares* what to produce:
 
 - ``enumerate_units`` — the cartesian product over the selector's declared
   dimensions (baseline attached only to the anomaly quantities).
-- ``resolve_inputs`` — a ``value`` selector over the source staging series, plus
+- ``resolve_inputs`` — a ``value`` selector over the source series, plus
   a required ``baseline`` selector for the anomaly quantities.
-- ``transform`` — slices the series to the period (and baseline) window **by
-  year taken from the file's own time axis** (authoritative + calendar-safe),
-  then computes the quantity via the pure ``geoprocessing`` library.
+- ``transform`` — slices the series to the period (and baseline) window by
+  year, then computes the quantity via the pure ``geoprocessing`` library.
 - ``outputs`` — maps the categorical coordinates (season, quantity, baseline)
   onto a Published Collection slug and the period onto the Item time key.
 
-The actual numerical I/O (opening the staging file into an xarray DataArray) is
+The actual numerical I/O (reading the series into an xarray DataArray) is
 isolated in :meth:`read_series` so the declarative pieces and the transform are
 testable with that one seam mocked. The quantity math is covered by the
 ``geoprocessing`` unit tests.
@@ -103,8 +102,8 @@ class ClimatologyRecipe(BaseRecipe):
     # ---- input resolution ---------------------------------------------------
 
     def resolve_inputs(self, unit: ProductionUnit) -> dict[str, ResolvedInput]:
-        items = self._staging_items(unit)
-        assets = [a for si in items for a in si.assets.all()]
+        items = self._source_items(unit)
+        assets = [a for it in items for a in it.assets.all()]
         resolved = {
             "value": ResolvedInput("value", required=True, items=items, assets=assets),
         }
@@ -117,16 +116,16 @@ class ClimatologyRecipe(BaseRecipe):
     # ---- outputs mapping ----------------------------------------------------
 
     def outputs(self, unit: ProductionUnit) -> OutputItem:
-        si = self._staging_items(unit)[0]
-        collection = self._published_collection(unit, si.collection.catalog)
+        first = self._source_items(unit)[0]
+        collection = self._published_collection(unit, first.collection.catalog)
         start = unit["period"][0]
         return OutputItem(
             collection=collection,
             time=datetime(start, 1, 1, tzinfo=UTC),
-            bounds=si.bounds,
-            crs=si.crs,
-            width=si.width,
-            height=si.height,
+            bounds=first.bounds,
+            crs=first.crs,
+            width=first.width,
+            height=first.height,
             properties={
                 "climatology": {
                     "season": unit["season"],
@@ -159,7 +158,7 @@ class ClimatologyRecipe(BaseRecipe):
         else:
             raise ValueError(f"unknown quantity: {quantity!r}")
 
-        si = resolved["value"].items[0]
+        first = resolved["value"].items[0]
         out_var = self._output_variable(unit, resolved)
         # The AssetWriter writes a 2D numpy array; the quantity ops return a
         # (y, x) DataArray once time is reduced out.
@@ -172,10 +171,10 @@ class ClimatologyRecipe(BaseRecipe):
                 roles=["data"],
                 format="cog",
                 array=array,
-                bounds=si.bounds,
-                crs=si.crs,
-                width=si.width,
-                height=si.height,
+                bounds=first.bounds,
+                crs=first.crs,
+                width=first.width,
+                height=first.height,
                 stats=self._array_stats(array),
             )
         ]
@@ -198,24 +197,25 @@ class ClimatologyRecipe(BaseRecipe):
 
     def read_series(self, source: ResolvedInput):
         """
-        The input's staged series as an xarray DataArray with a ``time`` dim,
-        read in the input's declared unit through the production unit's
-        reading session (``ResolvedInput.series``). Multiple assets are
-        concatenated along time.
+        The input's series as an xarray DataArray with a ``time`` dim: each
+        asset's field, read in the input's declared unit through the production
+        unit's reading session, stacked in the time order of its Item.
 
         This is the recipe's only real I/O and its single seam: unit tests patch
         it to return an in-memory array, so the declarative pieces and the
         transform math stay storage-free.
         """
+        import numpy as np
+        import pandas as pd
         import xarray as xr
 
         if not source.assets:
             raise ValueError("ClimatologyRecipe: no source assets to read")
 
-        arrays = [source.series(asset) for asset in source.assets]
-        if len(arrays) == 1:
-            return arrays[0]
-        return xr.concat(arrays, dim="time").sortby("time")
+        assets = sorted(source.assets, key=lambda asset: asset.item.time)
+        times = pd.DatetimeIndex([asset.item.time for asset in assets]).tz_localize(None)
+        data = np.stack([source.field(asset).data for asset in assets], axis=0)
+        return xr.DataArray(data, coords={"time": times}, dims=["time", "y", "x"])
 
     def output_unit(self, unit: ProductionUnit, resolved) -> str:
         """The series' source unit for a ``value``; its difference unit for an
@@ -235,8 +235,7 @@ class ClimatologyRecipe(BaseRecipe):
 
     @staticmethod
     def _slice_years(da, window, time_dim: str = "time"):
-        """Restrict a series to calendar years in ``[start, end]`` (inclusive),
-        using the year from the file's own time axis (authoritative, any calendar)."""
+        """Restrict a series to calendar years in ``[start, end]`` (inclusive)."""
         start, end = window
         years = da[time_dim].dt.year
         return da.sel({time_dim: (years >= start) & (years <= end)})
@@ -262,13 +261,13 @@ class ClimatologyRecipe(BaseRecipe):
         return collection
 
     @staticmethod
-    def _staging_items(unit) -> list:
-        from georiva.staging.models import StagingItem
+    def _source_items(unit) -> list:
+        from georiva.core.models import Item
 
         return list(
-            StagingItem.objects.filter(collection__slug=unit["source_collection"])
+            Item.objects.filter(collection__slug=unit["source_collection"])
             .select_related("collection__catalog")
-            .prefetch_related("assets")
+            .prefetch_related("assets__item")
         )
 
     def _output_variable(self, unit, resolved):
@@ -282,8 +281,8 @@ class ClimatologyRecipe(BaseRecipe):
         from georiva.core.models import Variable
 
         src = self._source_variable(resolved)
-        si = resolved["value"].items[0]
-        collection = self._published_collection(unit, si.collection.catalog)
+        first = resolved["value"].items[0]
+        collection = self._published_collection(unit, first.collection.catalog)
         spec = self._variable_spec(src, unit["quantity"])
         # Its values are in the declared output unit, and are served in it too
         # until an operator chooses another.
@@ -299,7 +298,7 @@ class ClimatologyRecipe(BaseRecipe):
     def _source_variable(resolved):
         src = next((a.variable for a in resolved["value"].assets if a.variable), None)
         if src is None:
-            raise ValueError("ClimatologyRecipe: source staging asset has no Variable to mirror")
+            raise ValueError("ClimatologyRecipe: source asset has no Variable to mirror")
         return src
 
     @staticmethod

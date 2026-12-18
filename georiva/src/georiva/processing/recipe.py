@@ -49,15 +49,15 @@ def compute_input_hash(resolved: dict[str, ResolvedInput], recipe_version: str) 
 class ResolvedInput:
     """The catalog items + their data assets resolved for one named selector.
 
-    Its values are read with :meth:`field` / :meth:`series`, in the unit the
+    Its values are read with :meth:`field`, in the unit the
     recipe declares for the input (``BaseRecipe.input_units``, ADR 0046 §13), in
     the reading session the engine opens for the production unit.
     """
 
     name: str
     required: bool
-    items: list = field(default_factory=list)  # StagingItem | core.Item
-    assets: list = field(default_factory=list)  # their data/source assets
+    items: list = field(default_factory=list)  # core.Item
+    assets: list = field(default_factory=list)  # their data assets
     #: The unit this input's values are read in; set by the engine.
     in_unit: str | None = None
     #: The production unit's reading session; set by the engine.
@@ -70,11 +70,6 @@ class ResolvedInput:
     def field(self, asset):
         """One of this input's assets as a whole field (``values.Field``), in its declared unit."""
         return self._read(lambda s: s.field(asset, in_unit=self._unit()))
-
-    def series(self, asset):
-        """One of this input's multi-temporal files over time (an xarray
-        DataArray), in its declared unit."""
-        return self._read(lambda s: s.series(asset, in_unit=self._unit()))
 
     def _unit(self) -> str:
         if not self.in_unit:
@@ -100,18 +95,14 @@ class ResolvedInput:
 def resolve_declared_inputs(inputs, *, unit=None) -> dict[str, ResolvedInput]:
     """
     Resolve a product's declared inputs into ``ResolvedInput``s by querying the
-    catalog — the StagingItem tier for ``tier="staging"`` inputs, the Published
-    Item tier for ``tier="published"``.
+    published Items of each input's collection.
 
     Each input is resolved by its **collection identity** when it carries a
-    ``collection_id`` (the pinned binding rows do — ADR-0010 §5): the staging
-    tier through the ``StagingCollection -> core Collection`` link
-    (``collection__collection_id``), the published tier directly
-    (``collection_id``). This scopes resolution to one catalog's collection, so
-    two catalogs sharing a slug never cross-contaminate, and an operator slug
-    rename can't misroute it. An input without a ``collection_id`` (a bare
-    ``InputRef`` from the generic declaration contract) falls back to a slug
-    match.
+    ``collection_id`` (the pinned binding rows do — ADR-0010 §5). This scopes
+    resolution to one catalog's collection, so two catalogs sharing a slug never
+    cross-contaminate, and an operator slug rename can't misroute it. An input
+    without a ``collection_id`` (a bare ``InputRef`` from the generic declaration
+    contract) falls back to a slug match.
 
     An input whose collection has no rows resolves to an absent
     (``present=False``) ``ResolvedInput`` keyed by its role, which is how product
@@ -119,33 +110,27 @@ def resolve_declared_inputs(inputs, *, unit=None) -> dict[str, ResolvedInput]:
     compatibility and is unused here.
     """
     from georiva.core.models import Item
-    from georiva.staging.models import StagingItem
 
     resolved: dict[str, ResolvedInput] = {}
     for ref in inputs:
-        staging = ref.tier == "staging"
-        model = StagingItem if staging else Item
         collection_id = getattr(ref, "collection_id", None)
         if collection_id is not None:
-            # Resolve by identity (FK), not slug. Staging items reach the core
-            # Collection through their StagingCollection's link.
-            field = "collection__collection_id" if staging else "collection_id"
-            qs = model.objects.filter(**{field: collection_id})
+            qs = Item.objects.filter(collection_id=collection_id)
         else:
-            qs = model.objects.filter(collection__slug=ref.collection)
+            qs = Item.objects.filter(collection__slug=ref.collection)
         items = list(qs.prefetch_related("assets"))
         assets = [a for it in items for a in it.assets.all()]
         resolved[ref.role] = ResolvedInput(ref.role, required=ref.required, items=items, assets=assets)
     return resolved
 
 
-def binding_input_collection_id(selector, tier):
-    """The pinned ``collection_id`` of the first selector-binding input at
-    ``tier`` (ADR-0010 §5), or ``None``. Recipes query the catalog by this FK
-    instead of the declared slug, so resolution is catalog-scoped and rename-safe.
+def binding_input_collection_id(selector, role):
+    """The pinned ``collection_id`` of the selector-binding input with ``role``
+    (ADR-0010 §5), or ``None``. Recipes query the catalog by this FK instead of
+    the declared slug, so resolution is catalog-scoped and rename-safe.
     """
     for ref in (selector or {}).get("inputs", []):
-        if ref.get("tier") == tier:
+        if ref.get("role") == role:
             return ref.get("collection_id")
     return None
 
@@ -213,7 +198,7 @@ class BaseRecipe(ABC):
     #: into. Only then is an output collection stamped with Provenance
     #: (``Collection.derived_by_recipe``, #711) and its Variables exempt from
     #: needing sources; a recipe that copies into a collection of file-read
-    #: Variables (promotion) says False.
+    #: Variables says False.
     creates_output_variables: bool = True
     #: The unit each input is read in, by role (ADR 0046 §13): a unit symbol, or
     #: :data:`SOURCE_UNIT` to read it as it is held, for arithmetic that holds in
@@ -244,8 +229,7 @@ class BaseRecipe(ABC):
         """
         Resolve the named input selectors for one unit. The default consumes the
         recipe's ``declared_inputs`` (no hardcoded slugs); recipes whose
-        per-unit selection needs more than a collection/tier lookup (e.g.
-        Promotion's per-``staging_item_id`` resolution) override this.
+        per-unit selection needs more than a collection lookup override this.
         """
         return resolve_declared_inputs(self.declared_inputs(unit), unit=unit)
 

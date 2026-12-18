@@ -2,11 +2,9 @@
 Pure product-dependency chain (ADR-0008/0009).
 
 The product-level DAG over a feed's declared derived products: product P depends
-on product Q iff a **required** input of P at **published** tier names a
-collection among Q's outputs, unioned with P's explicit ``depends_on``. Tier
-awareness is essential — a staging-tier input is fed by the loader, not by
-another product, so a tier-blind rule would fabricate edges (e.g. anomaly ->
-promotion in CHIRPS).
+on product Q iff a **required** input of P names a collection among Q's
+outputs, unioned with P's explicit ``depends_on``. A feed collection no product
+outputs is fed by the loader and adds no edge.
 
 Everything here is pure over a ``Sequence[DerivedProductDefinition]``: no DB, no
 recipe execution, so the module is importable from both the feed layer
@@ -28,8 +26,7 @@ class ChainCycleError(ChainError):
 
 def _raw_dependencies(defs) -> dict:
     """Dependency map *including* any self-edge — used for cycle detection so a
-    product that (nonsensically) consumes its own output at required published
-    tier surfaces as a self-loop rather than being silently dropped."""
+    product that (nonsensically) requires its own output surfaces as a self-loop rather than being silently dropped."""
     outputs_to_producers: dict[str, set[str]] = {}
     for defn in defs:
         for ref in defn.outputs:
@@ -39,7 +36,7 @@ def _raw_dependencies(defs) -> dict:
     for defn in defs:
         result: set[str] = set()
         for ref in defn.inputs:
-            if not ref.required or ref.tier != "published":
+            if not ref.required:
                 continue
             result |= outputs_to_producers.get(ref.collection, set())
         result |= set(defn.depends_on)
@@ -51,7 +48,7 @@ def product_dependencies(defs) -> dict:
     """
     Map each product key to the set of product keys it depends on.
 
-    An edge P -> Q exists iff a *required*, *published*-tier input of P names a
+    An edge P -> Q exists iff a *required* input of P names a
     collection among Q's outputs, or Q is listed in P's ``depends_on``. A
     product never lists itself (a self-edge is dropped here; it is caught as a
     cycle by ``validate_chain``).
@@ -129,8 +126,7 @@ def validate_chain(defs, collection_keys=None) -> None:
     keys), every input is additionally required to resolve within the feed-local
     namespace — a raw collection key or a sibling product's output key (ADR-0010
     §1) — else ``ChainError``. Omitting ``collection_keys`` skips only this input
-    check; an output key that *equals* a raw collection key is always allowed (a
-    promotion serving the raw collection 1:1 reuses its key by design).
+    check; an output key that *equals* a raw collection key is always allowed.
     """
     seen: set[str] = set()
     for defn in defs:

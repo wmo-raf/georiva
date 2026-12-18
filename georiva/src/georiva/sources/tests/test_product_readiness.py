@@ -17,7 +17,7 @@ from georiva.core.derived_products import (
     InputRef,
     OutputRef,
 )
-from georiva.core.models import Catalog, Collection
+from georiva.core.models import Asset, Catalog, Collection, Item, Unit, Variable
 from georiva.organisations.testing import make_organisation
 from georiva.sources.derivation_tracking import product_readiness
 from georiva.sources.models import (
@@ -25,7 +25,6 @@ from georiva.sources.models import (
     DerivedProduct,
     DerivedProductInput,
 )
-from georiva.staging.models import StagingAsset, StagingCollection, StagingItem
 
 _TIME = datetime(2020, 1, 1, tzinfo=UTC)
 
@@ -37,7 +36,7 @@ def _definition(**overrides):
         label="Rainfall anomaly",
         description="",
         config_schema=(),
-        inputs=(InputRef(role="value", collection="rainfall", tier="staging"),),
+        inputs=(InputRef(role="value", collection="rainfall"),),
         outputs=(OutputRef(role="anomaly", collection="rainfall-anomaly"),),
         trigger_mode="scheduled",
     )
@@ -61,25 +60,31 @@ class ProductReadinessTests(TestCase):
         col, _ = Collection.objects.get_or_create(catalog=self.catalog, slug=slug, defaults={"name": slug})
         return col
 
-    def _add_staging(self, slug="rainfall"):
-        """A staged item in a staging collection linked to its core Collection."""
-        scol = StagingCollection.objects.create(catalog=self.catalog, slug=slug, name=slug, collection=self._core(slug))
-        si = StagingItem.objects.create(
-            collection=scol,
-            datetime=_TIME,
+    def _add_item(self, slug="rainfall"):
+        """A published item, with its asset, in the collection ``slug``."""
+        item = Item.objects.create(
+            collection=self._core(slug),
+            time=_TIME,
             bounds=[0, 0, 1, 1],
             crs="EPSG:4326",
             width=4,
             height=4,
         )
-        StagingAsset.objects.create(
-            item=si,
+        mm, _ = Unit.objects.get_or_create(symbol="mm", defaults={"name": "millimetre"})
+        variable, _ = Variable.objects.get_or_create(
+            collection=item.collection,
+            slug="precip",
+            defaults={"name": "Rainfall", "source_unit": mm, "unit": mm, "value_min": 0, "value_max": 2000},
+        )
+        Asset.objects.create(
+            item=item,
+            variable=variable,
             href=f"chirps/{slug}/f.tif",
-            roles=["source"],
-            format="geotiff",
+            roles=["data"],
+            format=Asset.Format.COG,
             checksum=f"{slug}-1",
         )
-        return si
+        return item
 
     def _pin(self, definition):
         """Pin the product's input bindings to core Collections, as the enable
@@ -89,7 +94,6 @@ class ProductReadinessTests(TestCase):
                 product=self.product,
                 role=ref.role,
                 defaults={
-                    "tier": ref.tier,
                     "required": ref.required,
                     "source_key": ref.collection,
                     "collection": self._core(ref.collection),
@@ -102,7 +106,7 @@ class ProductReadinessTests(TestCase):
             return product_readiness(self.product)
 
     def test_ready_when_all_required_inputs_present(self):
-        self._add_staging("rainfall")
+        self._add_item("rainfall")
 
         verdict = self._readiness(_definition())
 
@@ -110,11 +114,11 @@ class ProductReadinessTests(TestCase):
 
     def test_blocked_when_a_required_input_is_empty(self):
         # The anomaly needs both raw rainfall (present) and normals (absent).
-        self._add_staging("rainfall")
+        self._add_item("rainfall")
         definition = _definition(
             inputs=(
-                InputRef(role="value", collection="rainfall", tier="staging"),
-                InputRef(role="normals", collection="rainfall-normals", tier="published"),
+                InputRef(role="value", collection="rainfall"),
+                InputRef(role="normals", collection="rainfall-normals"),
             )
         )
 
@@ -125,11 +129,11 @@ class ProductReadinessTests(TestCase):
         self.assertIn("normals", verdict.reason)
 
     def test_an_empty_optional_input_does_not_block(self):
-        self._add_staging("rainfall")
+        self._add_item("rainfall")
         definition = _definition(
             inputs=(
-                InputRef(role="value", collection="rainfall", tier="staging"),
-                InputRef(role="pet", collection="pet", tier="published", required=False),
+                InputRef(role="value", collection="rainfall"),
+                InputRef(role="pet", collection="pet", required=False),
             )
         )
 
@@ -145,17 +149,7 @@ class ProductReadinessTests(TestCase):
             organisation=make_organisation(), name="Other", slug="other", file_format="geotiff"
         )
         other_core = Collection.objects.create(catalog=other_cat, slug="rainfall", name="Rainfall")
-        other_staging = StagingCollection.objects.create(
-            catalog=other_cat, slug="rainfall", name="Rainfall", collection=other_core
-        )
-        StagingItem.objects.create(
-            collection=other_staging,
-            datetime=_TIME,
-            bounds=[0, 0, 1, 1],
-            crs="EPSG:4326",
-            width=4,
-            height=4,
-        )
+        Item.objects.create(collection=other_core, time=_TIME)
         # This product's own 'rainfall' core Collection exists but has no items.
         self._core("rainfall")
 
@@ -167,7 +161,7 @@ class ProductReadinessTests(TestCase):
     def test_unbound_required_input_blocks(self):
         # An enabled product whose required input was never pinned (no binding
         # row) is blocked — there is no collection to resolve.
-        self._add_staging("rainfall")
+        self._add_item("rainfall")
         with patch.object(DataFeed, "get_derived_products", return_value=[_definition()]):
             verdict = product_readiness(self.product)  # note: no _pin()
 

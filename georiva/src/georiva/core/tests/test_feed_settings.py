@@ -217,7 +217,7 @@ class CollectionUnderAFeedTests(_FeedSettings):
         feed, collection, _ = self.pull()
         other = DataFeed.objects.create(name="Climatology", catalog=_catalog("clim"))
         product = DerivedProduct.objects.create(data_feed=other, definition_key="clim", recipe_type="climatology")
-        DerivedProductInput.objects.create(product=product, collection=collection, role="input", tier="canonical")
+        DerivedProductInput.objects.create(product=product, collection=collection, role="input")
         response = self.client.get(
             self.url("feed_settings_collection_tab", feed, collection_pk=collection.pk, tab="describe")
         )

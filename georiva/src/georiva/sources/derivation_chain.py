@@ -129,16 +129,8 @@ def build_chain_graph(data_feed) -> ChainGraph:
 
 def item_lineage(item) -> list:
     """The input items a produced item was derived from (ADR-0008) — the
-    item-level provenance drill-down, read from DerivationLink. Returns the
-    source StagingItems/Items recorded for ``item``."""
-    from georiva.staging.models import DerivationLink
+    item-level provenance drill-down, read from DerivationLink."""
+    from georiva.processing.models import DerivationLink
 
-    links = DerivationLink.objects.filter(derived_item=item).select_related(
-        "source_staging_item", "source_published_item"
-    )
-    sources = []
-    for link in links:
-        src = link.source_staging_item or link.source_published_item
-        if src is not None:
-            sources.append(src)
-    return sources
+    links = DerivationLink.objects.filter(derived_item=item).select_related("source_item")
+    return [link.source_item for link in links]

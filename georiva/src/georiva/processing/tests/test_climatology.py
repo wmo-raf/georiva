@@ -14,16 +14,12 @@ import pandas as pd
 import xarray as xr
 from django.test import TestCase
 
-from georiva.core.models import Catalog, Collection, Item, Unit, Variable
+from georiva.core.models import Asset, Catalog, Collection, Item, Unit, Variable
 from georiva.organisations.testing import make_organisation
 from georiva.processing.engine import run, run_unit
+from georiva.processing.models import DerivationLink
+from georiva.processing.recipe import ResolvedInput
 from georiva.processing.recipes.climatology import ClimatologyRecipe
-from georiva.staging.models import (
-    DerivationLink,
-    StagingAsset,
-    StagingCollection,
-    StagingItem,
-)
 
 
 def _mock_writer():
@@ -48,19 +44,10 @@ class _ClimatologyFixture(TestCase):
         self.catalog = Catalog.objects.create(
             organisation=make_organisation(), name="CMIP6", slug="cmip6", file_format="netcdf"
         )
-        self.scol = StagingCollection.objects.create(catalog=self.catalog, slug="tas", name="tas")
-        self.sitem = StagingItem.objects.create(
-            collection=self.scol,
-            start_datetime=datetime(2011, 1, 1, tzinfo=UTC),
-            end_datetime=datetime(2012, 12, 31, tzinfo=UTC),
-            bounds=[0, 0, 1, 1],
-            crs="EPSG:4326",
-            width=2,
-            height=3,
-        )
-        # The source variable the recipe mirrors onto its output products.
+        # The published source series the recipe reads, and the Variable it
+        # mirrors onto its output products.
         self.unit_c = Unit.objects.create(name="Celsius", symbol="C")
-        self.src_col = Collection.objects.create(catalog=self.catalog, slug="tas-src", name="tas src")
+        self.src_col = Collection.objects.create(catalog=self.catalog, slug="tas", name="tas")
         self.src_var = Variable.objects.create(
             collection=self.src_col,
             slug="tas",
@@ -70,13 +57,21 @@ class _ClimatologyFixture(TestCase):
             value_min=0,
             value_max=50,
         )
-        self.sasset = StagingAsset.objects.create(
-            item=self.sitem,
-            href="cmip6/tas/series.nc",
-            roles=["source"],
-            format="netcdf",
-            checksum="abc123",
+        self.item = Item.objects.create(
+            collection=self.src_col,
+            time=datetime(2011, 1, 1, tzinfo=UTC),
+            bounds=[0, 0, 1, 1],
+            crs="EPSG:4326",
+            width=2,
+            height=3,
+        )
+        self.asset = Asset.objects.create(
+            item=self.item,
             variable=self.src_var,
+            href="cmip6/tas/2011/01/01/tas.tif",
+            roles=["data"],
+            format=Asset.Format.COG,
+            checksum="abc123",
         )
 
     def _unit(self, **over):
@@ -124,7 +119,7 @@ class ValueQuantityTests(_ClimatologyFixture):
         self.assertIn("data", asset.roles)
 
         link = DerivationLink.objects.get(derived_item=item)
-        self.assertEqual(link.source_staging_item, self.sitem)
+        self.assertEqual(link.source_item, self.item)
         self.assertEqual(link.recipe_id, "climatology")
 
 
@@ -269,32 +264,6 @@ class EnumerateUnitsTests(_ClimatologyFixture):
         )
 
 
-class CalendarFromFileContentTests(_ClimatologyFixture):
-    def test_slices_by_year_from_file_axis_not_staging_bounds(self):
-        # Staging index bounds lie (say 2099); the authoritative time is the
-        # file's own 360-day axis spanning 2011-2013.
-        self.sitem.start_datetime = datetime(2099, 1, 1, tzinfo=UTC)
-        self.sitem.end_datetime = datetime(2099, 12, 31, tzinfo=UTC)
-        self.sitem.save()
-
-        time = xr.date_range(
-            "2011-01-01",
-            periods=36,
-            freq="MS",
-            calendar="360_day",
-            use_cftime=True,
-        )
-        months = [{2011: 10.0, 2012: 12.0, 2013: 14.0}[int(t.year)] if t.month in (6, 7, 8) else 999.0 for t in time]
-        data = np.broadcast_to(np.asarray(months, dtype="float32")[:, None, None], (36, 3, 2))
-        cube = xr.DataArray(data, coords={"time": time}, dims=["time", "y", "x"])
-
-        unit = self._unit(season="JJA", quantity="trend", period=[2011, 2013])
-        result = self._run(unit, cube)
-
-        self.assertEqual(result.status, "completed")
-        np.testing.assert_array_almost_equal(self._written_array(), np.full((3, 2), 2.0))
-
-
 class RunThroughEngineTests(_ClimatologyFixture):
     def test_selector_produces_multiple_products_with_lineage(self):
         cube = self._yearly_jja_cube({2011: 10.0, 2012: 13.0})
@@ -329,4 +298,24 @@ class RunThroughEngineTests(_ClimatologyFixture):
 
         self.assertEqual(Item.objects.filter(collection__slug__startswith="tas_").count(), 4)
         self.assertEqual(DerivationLink.objects.count(), 4)
-        self.assertTrue(all(link.source_staging_item_id == self.sitem.pk for link in DerivationLink.objects.all()))
+        self.assertTrue(all(link.source_item_id == self.item.pk for link in DerivationLink.objects.all()))
+
+
+class ReadSeriesTests(_ClimatologyFixture):
+    def test_the_series_stacks_each_published_items_field_in_time_order(self):
+        later = Item.objects.create(collection=self.src_col, time=datetime(2011, 2, 1, tzinfo=UTC))
+        later_asset = Asset.objects.create(
+            item=later, variable=self.src_var, href="cmip6/tas/2011/02/01/tas.tif", format=Asset.Format.COG
+        )
+        fields = {
+            self.asset.pk: MagicMock(data=np.full((3, 2), 1.0, dtype="float32")),
+            later_asset.pk: MagicMock(data=np.full((3, 2), 2.0, dtype="float32")),
+        }
+        source = ResolvedInput("value", required=True, items=[later, self.item], assets=[later_asset, self.asset])
+
+        with patch.object(ResolvedInput, "field", side_effect=lambda asset: fields[asset.pk]):
+            series = ClimatologyRecipe().read_series(source)
+
+        self.assertEqual(series.dims, ("time", "y", "x"))
+        self.assertEqual(list(series["time"].dt.month.values), [1, 2])
+        np.testing.assert_array_equal(series.isel(time=1).values, np.full((3, 2), 2.0))

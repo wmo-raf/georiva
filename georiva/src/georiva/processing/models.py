@@ -15,6 +15,7 @@ from datetime import timedelta
 
 from django.db import models, transaction
 from django.utils import timezone as dj_timezone
+from django.utils.translation import gettext_lazy as _
 from django_extensions.db.models import TimeStampedModel
 
 from georiva.events.context import ensure_context
@@ -379,3 +380,43 @@ class DerivationAttemptFinished(DomainEvent):
         if self.error:
             text += f" — {self.error.splitlines()[0][:150]}"
         return text
+
+
+class DerivationLink(models.Model):
+    """
+    Lineage edge: an Item was derived from one input Item.
+
+    One row per (output, input) edge, tagged with the recipe id/version and the
+    input hash that produced the output. Item-level granularity. Written by the
+    engine; a derived Item follows its inputs out through it (ADR 0041).
+    """
+
+    ORGANISATION_LOOKUP = "derived_item__collection__catalog__organisation"
+
+    derived_item = models.ForeignKey(
+        "georivacore.Item",
+        on_delete=models.CASCADE,
+        related_name="derivation_links",
+        help_text=_("The item this lineage edge describes"),
+    )
+    source_item = models.ForeignKey(
+        "georivacore.Item",
+        on_delete=models.CASCADE,
+        related_name="derived_into",
+        help_text=_("The input item it was derived from"),
+    )
+
+    recipe_id = models.CharField(max_length=100)
+    recipe_version = models.CharField(max_length=50)
+    input_hash = models.CharField(max_length=64)
+
+    created = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=["derived_item"], name="derivationlink_derived_idx"),
+            models.Index(fields=["source_item"], name="derivationlink_source_idx"),
+        ]
+
+    def __str__(self):
+        return f"{self.derived_item} ⟵ {self.source_item} ({self.recipe_id}@{self.recipe_version})"

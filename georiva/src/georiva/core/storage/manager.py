@@ -80,14 +80,13 @@ class BucketType:
 
     INCOMING = "incoming"
     SOURCES = "sources"
-    STAGING = "staging"
     ARCHIVE = "archive"
     ASSETS = "assets"
     ZARR = "zarr"
     PUBLICATIONS = "publications"
     QUARANTINE = "quarantine"
 
-    ALL = [INCOMING, SOURCES, STAGING, ARCHIVE, ASSETS, ZARR, PUBLICATIONS, QUARANTINE]
+    ALL = [INCOMING, SOURCES, ARCHIVE, ASSETS, ZARR, PUBLICATIONS, QUARANTINE]
 
 
 def get_bucket_config() -> dict[str, str]:
@@ -606,11 +605,6 @@ class StorageManager:
     def sources(self) -> Bucket:
         """Plugin-collected data."""
         return self._get_bucket(BucketType.SOURCES)
-
-    @property
-    def staging(self) -> Bucket:
-        """Raw inputs held for derivation (not served, not auto-materialized)."""
-        return self._get_bucket(BucketType.STAGING)
 
     @property
     def archive(self) -> Bucket:

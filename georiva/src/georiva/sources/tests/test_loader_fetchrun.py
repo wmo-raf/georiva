@@ -268,7 +268,7 @@ class LoaderFetchPlanTests(TestCase):
         requests = self._requests("shared.grib")
         loader = self._loader(requests)
 
-        with patch.object(Loader, "_tier_bucket", new_callable=PropertyMock) as bucket:
+        with patch.object(Loader, "_bucket", new_callable=PropertyMock) as bucket:
             bucket.return_value.copy.side_effect = OSError("copy refused")
             self._run(loader, existing_path="sibling/shared.grib")
 
@@ -300,7 +300,7 @@ class LoaderFetchPlanTests(TestCase):
         requests = self._requests("shared.grib")
         loader = self._loader(requests)
 
-        with patch.object(Loader, "_tier_bucket", new_callable=PropertyMock), self._mark_stored_fails_once():
+        with patch.object(Loader, "_bucket", new_callable=PropertyMock), self._mark_stored_fails_once():
             self._run(loader, existing_path="sibling/shared.grib")
 
         run = FetchRun.objects.get()
@@ -420,7 +420,7 @@ class LoaderFailureScopeTests(TestCase):
             stack.enter_context(patch.object(loader.fetch_strategy, "connect"))
             stack.enter_context(patch.object(loader.fetch_strategy, "disconnect"))
             stack.enter_context(patch.object(loader.fetch_strategy, "fetch", side_effect=strategy_fetch))
-            bucket = stack.enter_context(patch.object(Loader, "_tier_bucket", new_callable=PropertyMock))
+            bucket = stack.enter_context(patch.object(Loader, "_bucket", new_callable=PropertyMock))
             bucket.return_value.save.side_effect = bucket_error
             return loader.run()
 

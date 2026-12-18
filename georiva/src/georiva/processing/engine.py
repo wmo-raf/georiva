@@ -195,8 +195,7 @@ def _register_asset(item, oa, writer, materializer, clipper=None):
 
 def _write_links(item, resolved, recipe: BaseRecipe, input_hash: str):
     """Record DerivationLink edges from the new Item to each input item."""
-    from georiva.core.models import Item as PublishedItem
-    from georiva.staging.models import DerivationLink, StagingItem
+    from georiva.processing.models import DerivationLink
 
     # Replace this item's lineage (overwrite-in-place semantics).
     DerivationLink.objects.filter(derived_item=item).delete()
@@ -204,23 +203,16 @@ def _write_links(item, resolved, recipe: BaseRecipe, input_hash: str):
     seen = set()
     for ri in resolved.values():
         for src in ri.items:
-            key = (type(src).__name__, src.pk)
-            if key in seen:
+            if src.pk in seen:
                 continue
-            seen.add(key)
-            kwargs = {
-                "derived_item": item,
-                "recipe_id": recipe.type,
-                "recipe_version": recipe.version,
-                "input_hash": input_hash,
-            }
-            if isinstance(src, StagingItem):
-                kwargs["source_staging_item"] = src
-            elif isinstance(src, PublishedItem):
-                kwargs["source_published_item"] = src
-            else:
-                continue
-            DerivationLink.objects.create(**kwargs)
+            seen.add(src.pk)
+            DerivationLink.objects.create(
+                derived_item=item,
+                source_item=src,
+                recipe_id=recipe.type,
+                recipe_version=recipe.version,
+                input_hash=input_hash,
+            )
 
 
 def _is_current(out_item, recipe: BaseRecipe, input_hash: str) -> bool:

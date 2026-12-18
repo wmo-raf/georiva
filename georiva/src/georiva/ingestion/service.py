@@ -1,7 +1,9 @@
 import logging
 from datetime import datetime
+from functools import partial
 
 import pytz
+from django.db import transaction
 from django.db.models import Prefetch
 
 from georiva.core.models import Catalog, Collection, ProductPublished, Variable
@@ -13,6 +15,7 @@ from georiva.events.recording import record
 from georiva.formats.registry import format_registry
 from georiva.ingestion.asset_writer import AssetWriter
 from georiva.ingestion.clipper import BoundaryClipper
+from georiva.ingestion.domain_signals import items_published
 from georiva.ingestion.extractor import VariableExtractor
 from georiva.ingestion.handlers import (
     IngestionContext,
@@ -255,6 +258,7 @@ class IngestionService:
                         loop = progress.create_child(represents=70, total=max(1, len(timestamps)))
 
                         published_times = []
+                        published_items = []
                         active = [v for v in collection.variables.all() if v.is_active]
                         for ts in timestamps:
                             ts_slot = loop.create_child(represents=1, total=max(1, n_vars))
@@ -284,6 +288,7 @@ class IngestionService:
                                 result.items_created.append(str(item.pk))
                                 result.assets_created.extend([str(a.pk) for a in assets])
                                 published_times.append(ts)
+                                published_items.append(item)
 
                                 if clip_info and result.original_size is None:
                                     result.original_size = clip_info.get("original_size")
@@ -293,6 +298,7 @@ class IngestionService:
                                 result.add_error(f"Failed {collection.slug} @ {ts}: {e}")
 
                         self._record_published(collection, f"{origin_bucket}:{file_path}", published_times)
+                        self._announce_published(collection, published_items)
 
                 # A file whose every step does not exist — a running total's
                 # lead 0 alone — wrote nothing and failed nothing.
@@ -331,6 +337,12 @@ class IngestionService:
     # =========================================================================
     # Collection Resolution
     # =========================================================================
+
+    def _announce_published(self, collection, items: list) -> None:
+        """Tell whoever listens which Items this file published, once committed."""
+        if not items:
+            return
+        transaction.on_commit(partial(items_published.send, sender=type(self), collection=collection, items=items))
 
     def _record_published(self, collection, source_file: str, valid_times: list) -> None:
         """One ``ProductPublished`` per file-and-collection — never one per Item.

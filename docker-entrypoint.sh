@@ -282,9 +282,6 @@ celery-beat)
 minio-consumer)
       exec python /georiva/app/src/georiva/manage.py minio_event_consumer "${@:2}"
     ;;
-staging-consumer)
-      exec python /georiva/app/src/georiva/manage.py staging_event_consumer "${@:2}"
-    ;;
 install-plugins)
     exec python -m georiva.site_plugins "${@:2}"
     ;;

@@ -21,22 +21,14 @@ from georiva.core.derived_products import (
 
 
 class InputRefTests(SimpleTestCase):
-    def test_staging_and_published_tiers_are_accepted(self):
-        for tier in ("staging", "published"):
-            self.assertEqual(InputRef(role="value", collection="rainfall", tier=tier).tier, tier)
-
-    def test_unknown_tier_is_rejected(self):
-        with self.assertRaises(ValueError):
-            InputRef(role="value", collection="rainfall", tier="archive")
-
     def test_required_defaults_to_true(self):
-        self.assertTrue(InputRef(role="value", collection="rainfall", tier="staging").required)
+        self.assertTrue(InputRef(role="value", collection="rainfall").required)
 
     def test_empty_role_or_collection_is_rejected(self):
         with self.assertRaises(ValueError):
-            InputRef(role="", collection="rainfall", tier="staging")
+            InputRef(role="", collection="rainfall")
         with self.assertRaises(ValueError):
-            InputRef(role="value", collection="", tier="staging")
+            InputRef(role="value", collection="")
 
 
 class OutputRefTests(SimpleTestCase):
@@ -83,7 +75,7 @@ def _definition(**overrides):
         label="Rainfall anomaly",
         description="Anomaly vs a baseline climatology.",
         config_schema=(),
-        inputs=(InputRef(role="value", collection="rainfall", tier="staging"),),
+        inputs=(InputRef(role="value", collection="rainfall"),),
         outputs=(OutputRef(role="anomaly", collection="rainfall-anomaly"),),
         trigger_mode="scheduled",
     )
@@ -129,7 +121,7 @@ class DerivedProductDefinitionTests(SimpleTestCase):
         self.assertEqual(_definition().depends_on, ())
 
     def test_depends_on_accepts_declared_extras(self):
-        # Non-data-flow dependencies the tier-aware rule can't infer are declared
+        # Non-data-flow dependencies the data-flow rule can't infer are declared
         # explicitly; the chain module unions them with the inferred edges.
         self.assertEqual(_definition(depends_on=("climatology",)).depends_on, ("climatology",))
 
@@ -147,16 +139,16 @@ class DerivedProductDefinitionTests(SimpleTestCase):
         # of any run.
         definition = _definition(
             inputs=(
-                InputRef(role="value", collection="rainfall", tier="staging"),
-                InputRef(role="normals", collection="rainfall-normals", tier="published", required=False),
+                InputRef(role="value", collection="rainfall"),
+                InputRef(role="normals", collection="rainfall-normals", required=False),
             )
         )
 
         self.assertEqual(
             definition.dependency_edges(),
             [
-                ("rainfall", "staging", True),
-                ("rainfall-normals", "published", False),
+                ("rainfall", True),
+                ("rainfall-normals", False),
             ],
         )
 

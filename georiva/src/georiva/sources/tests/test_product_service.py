@@ -66,25 +66,25 @@ def _product(
 
 def _chirps_defs():
     """CHIRPS 'monthly' resolution: anomaly depends on climatology (its required
-    published baseline); promotion is independent."""
+    baseline); the rolling total is independent."""
     raw = "chirps-monthly"
     clim = "chirps-monthly-climatology"
     return [
         _product(
-            "promotion",
-            inputs=(InputRef(role="source", collection=raw, tier="staging"),),
-            outputs=(OutputRef(role="served", collection=raw),),
+            "rolling",
+            inputs=(InputRef(role="value", collection=raw),),
+            outputs=(OutputRef(role="rolling", collection="chirps-monthly-rolling"),),
         ),
         _product(
             "climatology",
-            inputs=(InputRef(role="value", collection=raw, tier="staging"),),
+            inputs=(InputRef(role="value", collection=raw),),
             outputs=(OutputRef(role="climatology", collection=clim),),
         ),
         _product(
             "anomaly",
             inputs=(
-                InputRef(role="value", collection=raw, tier="staging"),
-                InputRef(role="baseline", collection=clim, tier="published"),
+                InputRef(role="value", collection=raw),
+                InputRef(role="baseline", collection=clim),
             ),
             outputs=(OutputRef(role="anomaly", collection="chirps-monthly-anomaly"),),
         ),
@@ -97,6 +97,12 @@ class ProductServiceBase(TestCase):
             organisation=make_organisation(), name="CHIRPS", slug="chirps", file_format="geotiff"
         )
         self.feed = DataFeed.objects.create(name="Rain Feed", catalog=self.catalog)
+        # The feed provides the raw collection every product reads.
+        DataFeedCollectionLink.objects.create(
+            data_feed=self.feed,
+            collection=Collection.objects.create(catalog=self.catalog, slug="chirps-monthly", name="CHIRPS Monthly"),
+            definition_key="chirps-monthly",
+        )
         self.rows = {}
         for defn in _chirps_defs():
             self.rows[defn.key] = DerivedProduct.objects.create(
@@ -140,14 +146,14 @@ class EnableGateTests(ProductServiceBase):
         self.assertTrue(self.rows["anomaly"].is_enabled)
 
     def test_independent_product_enables_without_dependencies(self):
-        self.rows["promotion"].is_enabled = False
-        self.rows["promotion"].save(update_fields=["is_enabled"])
+        self.rows["rolling"].is_enabled = False
+        self.rows["rolling"].save(update_fields=["is_enabled"])
 
         with self._patch_defs():
-            enable_product(self.rows["promotion"])
+            enable_product(self.rows["rolling"])
 
-        self.rows["promotion"].refresh_from_db()
-        self.assertTrue(self.rows["promotion"].is_enabled)
+        self.rows["rolling"].refresh_from_db()
+        self.assertTrue(self.rows["rolling"].is_enabled)
 
     def test_enable_is_refused_when_an_input_key_does_not_resolve(self):
         # A product whose declared input names a collection the feed neither
@@ -156,7 +162,7 @@ class EnableGateTests(ProductServiceBase):
         # and leaves the row disabled (ADR-0010 §2).
         broken = _product(
             "broken",
-            inputs=(InputRef(role="value", collection="ghost-raw", tier="staging"),),
+            inputs=(InputRef(role="value", collection="ghost-raw"),),
             outputs=(OutputRef(role="o", collection="broken-out"),),
         )
         row = DerivedProduct.objects.create(
@@ -212,7 +218,7 @@ class DisableCascadeTests(ProductServiceBase):
         self.assertFalse(self.rows["climatology"].is_enabled)
         self.assertFalse(self.rows["anomaly"].is_enabled)
         # An unrelated product is untouched.
-        self.assertTrue(self.rows["promotion"].is_enabled)
+        self.assertTrue(self.rows["rolling"].is_enabled)
 
     def test_disable_of_a_leaf_touches_only_itself(self):
         with self._patch_defs():
@@ -321,8 +327,8 @@ class BuildChainTests(ProductServiceBase):
             chain = build_chain(self.feed)
 
         keys_by_stage = [[c["product"].definition_key for c in lane] for lane in chain["stages"]]
-        # promotion + climatology have no dependencies -> stage 1; anomaly -> 2.
-        self.assertEqual(keys_by_stage, [["promotion", "climatology"], ["anomaly"]])
+        # rolling + climatology have no dependencies -> stage 1; anomaly -> 2.
+        self.assertEqual(keys_by_stage, [["rolling", "climatology"], ["anomaly"]])
 
         cards = self._cards_by_key(chain)
         self.assertEqual(cards["anomaly"]["needs"], ["Climatology"])
@@ -424,18 +430,18 @@ class UpgradeLifecycleServiceTests(ProductServiceBase):
         self.assertFalse(cards["climatology"]["is_new"])
 
     def test_row_without_a_declaration_is_an_orphan_lane(self):
-        # A plugin update removed 'promotion' from the declaration; its row
+        # A plugin update removed 'rolling' from the declaration; its row
         # survives as an orphan.
         clim = _product(
             "climatology",
-            inputs=(InputRef(role="value", collection="chirps-monthly", tier="staging"),),
+            inputs=(InputRef(role="value", collection="chirps-monthly"),),
             outputs=(OutputRef(role="climatology", collection="chirps-monthly-climatology"),),
         )
         anomaly = _product(
             "anomaly",
             inputs=(
-                InputRef(role="value", collection="chirps-monthly", tier="staging"),
-                InputRef(role="baseline", collection="chirps-monthly-climatology", tier="published"),
+                InputRef(role="value", collection="chirps-monthly"),
+                InputRef(role="baseline", collection="chirps-monthly-climatology"),
             ),
             outputs=(OutputRef(role="anomaly", collection="chirps-monthly-anomaly"),),
         )
@@ -443,16 +449,16 @@ class UpgradeLifecycleServiceTests(ProductServiceBase):
             chain = build_chain(self.feed)
 
         orphan_keys = [c["product"].definition_key for c in chain["orphans"]]
-        self.assertEqual(orphan_keys, ["promotion"])
+        self.assertEqual(orphan_keys, ["rolling"])
         self.assertTrue(chain["orphans"][0]["orphaned"])
         # The orphan does not leak into the topological stages.
-        self.assertNotIn("promotion", self._cards(chain))
+        self.assertNotIn("rolling", self._cards(chain))
 
     def test_is_orphaned_reflects_a_missing_declaration(self):
         with patch.object(DataFeed, "get_derived_products", return_value=[]):
-            self.assertTrue(is_orphaned(self.rows["promotion"]))
+            self.assertTrue(is_orphaned(self.rows["rolling"]))
         with self._patch_defs():
-            self.assertFalse(is_orphaned(self.rows["promotion"]))
+            self.assertFalse(is_orphaned(self.rows["rolling"]))
 
 
 class EnableNewDefinitionTests(ProductServiceBase):
@@ -486,56 +492,23 @@ class EnableNewDefinitionTests(ProductServiceBase):
 
 class DeleteOrphanTests(ProductServiceBase):
     def test_deletes_only_the_row_keeping_collections(self):
-        # 'promotion' orphaned; its output collection already published.
-        Collection.objects.create(catalog=self.catalog, slug="chirps-monthly", name="CHIRPS Monthly")
-        promotion = self.rows["promotion"]
+        # 'rolling' orphaned; its output collection already published.
+        Collection.objects.create(catalog=self.catalog, slug="chirps-monthly-rolling", name="Rolling")
+        rolling = self.rows["rolling"]
 
         with patch.object(DataFeed, "get_derived_products", return_value=[]):
-            delete_orphan(promotion)
+            delete_orphan(rolling)
 
-        self.assertFalse(DerivedProduct.objects.filter(pk=promotion.pk).exists())
+        self.assertFalse(DerivedProduct.objects.filter(pk=rolling.pk).exists())
         # The published collection and its data are untouched.
-        self.assertTrue(Collection.objects.filter(slug="chirps-monthly").exists())
+        self.assertTrue(Collection.objects.filter(slug="chirps-monthly-rolling").exists())
 
     def test_refuses_to_delete_a_still_declared_product(self):
         with self._patch_defs():
             with self.assertRaises(ProductActionError):
-                delete_orphan(self.rows["promotion"])
+                delete_orphan(self.rows["rolling"])
 
-        self.assertTrue(DerivedProduct.objects.filter(pk=self.rows["promotion"].pk).exists())
-
-
-class BuildChainReadinessTests(TestCase):
-    """Readiness reason + the staging-gap hint on a blocked card."""
-
-    def setUp(self):
-        self.catalog = Catalog.objects.create(
-            organisation=make_organisation(), name="CHIRPS", slug="chirps", file_format="geotiff"
-        )
-        self.feed = DataFeed.objects.create(name="Rain Feed", catalog=self.catalog)
-        self.definition = _product(
-            "climatology",
-            inputs=(InputRef(role="value", collection="chirps-monthly", tier="staging"),),
-            outputs=(OutputRef(role="climatology", collection="chirps-monthly-climatology"),),
-        )
-        self.product = DerivedProduct.objects.create(
-            data_feed=self.feed,
-            definition_key="climatology",
-            recipe_type="recipe",
-            is_enabled=True,
-        )
-
-    def test_blocked_on_staging_input_shows_the_backfill_hint(self):
-        # No staging data for the required staging input -> blocked, and because
-        # the empty input is a staging-tier one, the hint points at re-running the
-        # feed (data fetched while disabled went to sources, not staging).
-        with patch.object(DataFeed, "get_derived_products", return_value=[self.definition]):
-            cards = [c for lane in build_chain(self.feed)["stages"] for c in lane]
-
-        card = cards[0]
-        self.assertFalse(card["readiness"].ready)
-        self.assertTrue(card["readiness_hint"])
-        self.assertIn("re-run", card["readiness_hint"].lower())
+        self.assertTrue(DerivedProduct.objects.filter(pk=self.rows["rolling"].pk).exists())
 
 
 class ProductChainPartialTests(ProductServiceBase):
@@ -570,15 +543,14 @@ class ProductChainPartialTests(ProductServiceBase):
             collection=collection,
         )
         # Fully bind anomaly's inputs so it renders as a normal (not unbound) card.
-        for role, slug, tier in (
-            ("value", "chirps-monthly", "staging"),
-            ("baseline", "chirps-monthly-climatology", "published"),
+        for role, slug in (
+            ("value", "chirps-monthly"),
+            ("baseline", "chirps-monthly-climatology"),
         ):
             col, _ = Collection.objects.get_or_create(catalog=self.catalog, slug=slug, defaults={"name": slug})
             DerivedProductInput.objects.create(
                 product=self.rows["anomaly"],
                 role=role,
-                tier=tier,
                 required=True,
                 source_key=slug,
                 collection=col,
@@ -599,20 +571,20 @@ class ProductChainPartialTests(ProductServiceBase):
         self.assertIn(f"/products/{self.rows['climatology'].pk}/run/", html)
 
     def test_renders_new_card_and_orphan_lane(self):
-        # anomaly's row deleted -> "new"; promotion dropped from the declaration
+        # anomaly's row deleted -> "new"; rolling dropped from the declaration
         # -> orphan.
-        promotion_pk = self.rows["promotion"].pk
+        rolling_pk = self.rows["rolling"].pk
         self.rows["anomaly"].delete()
         clim = _product(
             "climatology",
-            inputs=(InputRef(role="value", collection="chirps-monthly", tier="staging"),),
+            inputs=(InputRef(role="value", collection="chirps-monthly"),),
             outputs=(OutputRef(role="climatology", collection="chirps-monthly-climatology"),),
         )
         anomaly = _product(
             "anomaly",
             inputs=(
-                InputRef(role="value", collection="chirps-monthly", tier="staging"),
-                InputRef(role="baseline", collection="chirps-monthly-climatology", tier="published"),
+                InputRef(role="value", collection="chirps-monthly"),
+                InputRef(role="baseline", collection="chirps-monthly-climatology"),
             ),
             outputs=(OutputRef(role="anomaly", collection="chirps-monthly-anomaly"),),
         )
@@ -626,7 +598,7 @@ class ProductChainPartialTests(ProductServiceBase):
         self.assertIn("New — not enabled", html)
         self.assertIn("/products/enable/anomaly/", html)  # inline enable link
         self.assertIn("No longer provided", html)
-        self.assertIn(f"/products/{promotion_pk}/delete/", html)  # orphan delete link
+        self.assertIn(f"/products/{rolling_pk}/delete/", html)  # orphan delete link
 
 
 class SemanticSurvivalTests(ProductServiceBase):
@@ -686,7 +658,7 @@ class ProductEditViewTests(ProductServiceBase):
         clim = _product(
             "climatology",
             config_schema=config_schema,
-            inputs=(InputRef(role="value", collection="chirps-monthly", tier="staging"),),
+            inputs=(InputRef(role="value", collection="chirps-monthly"),),
             outputs=(OutputRef(role="climatology", collection="chirps-monthly-climatology"),),
         )
         return patch.object(DataFeed, "get_derived_products", return_value=[clim])
@@ -824,7 +796,7 @@ class UpgradeLifecycleEndpointTests(ProductServiceBase):
 
     def test_delete_orphan_get_shows_data_kept_confirmation(self):
         url = reverse(
-            "feed_product_delete_orphan", kwargs={"feed_pk": self.feed.pk, "product_pk": self.rows["promotion"].pk}
+            "feed_product_delete_orphan", kwargs={"feed_pk": self.feed.pk, "product_pk": self.rows["rolling"].pk}
         )
 
         with patch.object(DataFeed, "get_derived_products", return_value=[]):
@@ -835,26 +807,26 @@ class UpgradeLifecycleEndpointTests(ProductServiceBase):
         self.assertContains(response, "kept")
 
     def test_delete_orphan_post_removes_only_the_row(self):
-        Collection.objects.create(catalog=self.catalog, slug="chirps-monthly", name="CHIRPS Monthly")
-        promotion_pk = self.rows["promotion"].pk
-        url = reverse("feed_product_delete_orphan", kwargs={"feed_pk": self.feed.pk, "product_pk": promotion_pk})
+        Collection.objects.create(catalog=self.catalog, slug="chirps-monthly-rolling", name="Rolling")
+        rolling_pk = self.rows["rolling"].pk
+        url = reverse("feed_product_delete_orphan", kwargs={"feed_pk": self.feed.pk, "product_pk": rolling_pk})
 
         with patch.object(DataFeed, "get_derived_products", return_value=[]):
             self.client.post(url)
 
-        self.assertFalse(DerivedProduct.objects.filter(pk=promotion_pk).exists())
-        self.assertTrue(Collection.objects.filter(slug="chirps-monthly").exists())
+        self.assertFalse(DerivedProduct.objects.filter(pk=rolling_pk).exists())
+        self.assertTrue(Collection.objects.filter(slug="chirps-monthly-rolling").exists())
 
     def test_delete_orphan_refuses_a_still_declared_product(self):
         url = reverse(
-            "feed_product_delete_orphan", kwargs={"feed_pk": self.feed.pk, "product_pk": self.rows["promotion"].pk}
+            "feed_product_delete_orphan", kwargs={"feed_pk": self.feed.pk, "product_pk": self.rows["rolling"].pk}
         )
 
         with self._patch_defs():
             self.client.post(url)
 
         # Still declared -> not deleted.
-        self.assertTrue(DerivedProduct.objects.filter(pk=self.rows["promotion"].pk).exists())
+        self.assertTrue(DerivedProduct.objects.filter(pk=self.rows["rolling"].pk).exists())
 
 
 class FeedProductEndpointTests(ProductServiceBase):
@@ -947,8 +919,8 @@ class FeedProductEndpointTests(ProductServiceBase):
 class PinBindingsBase(TestCase):
     """A properly provisioned feed: the raw collection exists with a
     DataFeedCollectionLink (as the collections wizard step would create), so a
-    product's declared input/output keys resolve to real Collections. The bare
-    gate fixtures above deliberately skip this — here we exercise the pinning."""
+    product's declared input/output keys resolve to real Collections — here we
+    exercise the pinning."""
 
     def setUp(self):
         self.catalog = Catalog.objects.create(
@@ -993,8 +965,8 @@ class PinOutputBindingsTests(PinBindingsBase):
 
 
 class PinInputBindingsTests(PinBindingsBase):
-    def test_enable_pins_a_raw_staging_input_to_the_linked_collection(self):
-        # climatology's staging input resolves through the DataFeedCollectionLink
+    def test_enable_pins_a_raw_input_to_the_linked_collection(self):
+        # climatology's raw input resolves through the DataFeedCollectionLink
         # to the raw collection (ADR-0010 §2).
         clim = self.rows["climatology"]
         clim.is_enabled = False
@@ -1004,13 +976,12 @@ class PinInputBindingsTests(PinBindingsBase):
             enable_product(clim)
 
         binding = DerivedProductInput.objects.get(product=clim, role="value")
-        self.assertEqual(binding.tier, "staging")
         self.assertEqual(binding.source_key, "chirps-monthly")
         self.assertEqual(binding.collection, self.raw)
         self.assertTrue(binding.required)
 
     def test_enable_pins_a_published_input_to_the_sibling_output_collection(self):
-        # anomaly's published baseline resolves to the climatology product's
+        # anomaly's baseline resolves to the climatology product's
         # materialised output collection. The dependency gate enables climatology
         # first (materialising its output), so anomaly's binding resolves.
         anomaly = self.rows["anomaly"]
@@ -1023,7 +994,6 @@ class PinInputBindingsTests(PinBindingsBase):
 
         clim_collection = Collection.objects.get(catalog=self.catalog, slug="chirps-monthly-climatology")
         baseline = DerivedProductInput.objects.get(product=anomaly, role="baseline")
-        self.assertEqual(baseline.tier, "published")
         self.assertEqual(baseline.collection, clim_collection)
 
 
@@ -1046,7 +1016,7 @@ class PinBindingsIdempotencyTests(PinBindingsBase):
         # A plugin upgrade re-keys climatology's output collection.
         upgraded = _product(
             "climatology",
-            inputs=(InputRef(role="value", collection="chirps-monthly", tier="staging"),),
+            inputs=(InputRef(role="value", collection="chirps-monthly"),),
             outputs=(OutputRef(role="climatology", collection="chirps-monthly-climatology-v2"),),
         )
         with patch.object(DataFeed, "get_derived_products", return_value=[upgraded]):
@@ -1096,7 +1066,7 @@ class BindingCascadeTests(PinBindingsBase):
     def test_feed_deletion_still_works_with_bindings_present(self):
         with self._patch_defs():
             enable_product(self.rows["climatology"])
-            enable_product(self.rows["promotion"])
+            enable_product(self.rows["rolling"])
         feed_pk = self.feed.pk
         self.assertTrue(DerivedProductInput.objects.filter(product__data_feed_id=feed_pk).exists())
 
@@ -1177,7 +1147,7 @@ class EnableFailureLeavesNoBindingsTests(PinBindingsBase):
         # binding rows behind.
         broken = _product(
             "broken",
-            inputs=(InputRef(role="value", collection="ghost-raw", tier="staging"),),
+            inputs=(InputRef(role="value", collection="ghost-raw"),),
             outputs=(OutputRef(role="o", collection="broken-out"),),
         )
         row = DerivedProduct.objects.create(
@@ -1255,7 +1225,7 @@ class UnboundStateTests(PinBindingsBase):
         self.raw.delete()  # deletes the raw collection + its input binding + link
 
         trigger = {
-            "staging_item_id": 1,
+            "published_item_id": 1,
             "collection_id": self.raw.pk,
             "collection_slug": "chirps-monthly",
         }

@@ -45,8 +45,8 @@
     - [5.5 WMTS for OGC Clients](#55-wmts-for-ogc-clients)
     - [5.6 Vector Tiles with Martin](#56-vector-tiles-with-martin)
     - [5.7 Downloads](#57-downloads)
-- [6. Staging & Derivation](#6-staging--derivation)
-    - [6.1 The Two Tiers](#61-the-two-tiers)
+- [6. Derivation](#6-derivation)
+    - [6.1 Published Only](#61-published-only)
     - [6.2 The Derivation Engine](#62-the-derivation-engine)
     - [6.3 Recipes](#63-recipes)
     - [6.4 Derived Products & Pinned Bindings](#64-derived-products--pinned-bindings)
@@ -158,8 +158,8 @@ them and cannot be opted out of:
 
 - **Tenancy** (§8) — every row belongs to an organisation, every storage key begins with its slug, and every serving
   path is authorized before it reaches data.
-- **The two tiers** (§6.1) — data is either *Staging* (source-grained, never served) or *Published* (product-grained,
-  served). Which one a file lands in is computed from configuration, not chosen by hand.
+- **Published only** (§6.1) — every feed ingests straight to Published, raw data included, and a derived product reads
+  its inputs from Published too. There is no staging tier.
 
 ### 2.1 Layer Responsibilities
 
@@ -167,8 +167,8 @@ them and cannot be opted out of:
 |--------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------|--------------------------------|
 | **Data Ingestion**       | Source plugins fetch on a schedule; push feeds accept files from machine senders and from people uploading in the admin. Both land in object storage and raise the same event. A harvest indexes upstream data in place. | `sources/`, `ingestion/`, `harvest/` |
 | **Ingestion Pipeline**   | Celery workers validate, extract, clip to boundaries, write COGs, and index STAC Items. Values are stored in the source unit; nothing is converted on the way in. Runs on `georiva-ingestion`. | `ingestion/`                   |
-| **Storage & Data Core**  | The STAC-aligned models across two tiers, plus lineage and feed/product configuration. PostgreSQL + TimescaleDB + PostGIS; MinIO for binary assets.      | `core/`, `staging/`            |
-| **Derivation**           | The generic engine that turns Staging (and Published) inputs into new Published products via declarative recipes. Runs on `georiva-processing`.          | `processing/`, `geoprocessing/`|
+| **Storage & Data Core**  | The STAC-aligned models, plus feed/product configuration. PostgreSQL + TimescaleDB + PostGIS; MinIO for binary assets.                                    | `core/`                        |
+| **Derivation**           | The generic engine that turns Published inputs into new Published products via declarative recipes, and their lineage. Runs on `georiva-processing`.      | `processing/`, `geoprocessing/`|
 | **Data Serving**         | STAC API and EDR for discovery, Titiler for raster tiles and on-demand textures, Martin for vector tiles, WMTS for OGC clients, the Download gate, and the Wagtail frontend. | `stac/`, `edr/`, `wmts/`, `downloads/` |
 | **Analysis**             | Compute-on-read: point and area time-series, read through `core/values`. Zonal statistics are computed when viewed, or per asset as it is saved where a Collection asks for it.                                      | `analysis/`, `core/values/`, `timeseries_store/` |
 | **Tenancy & Access**     | Cuts across all of the above: org-scoped rows, org-first storage paths, visibility tiers, download access, and proxy-level authorization for the machine plane. | `organisations/`, `accounts/`, `downloads/` |
@@ -197,7 +197,6 @@ flowchart LR
     end
 
     loader --> sources[("sources bucket")]
-    loader -. "an input to a derived product" .-> staging[("staging bucket<br/>held for derivation")]
     sources -- "bucket event" --> consumer["Consumer<br/>admits the file or rejects it"]
     incoming -- "bucket event" --> consumer
     consumer -. "rejected" .-> quarantine[("quarantine bucket")]
@@ -207,8 +206,7 @@ flowchart LR
     harvester -- "rows only: assets point upstream" --> catalog
 ```
 
-*Figure 2: Data ingestion flow. Dotted lines are the two side exits: a rejected file is quarantined (§3.2), and a
-file some derived product needs is held in the staging tier instead of being ingested (§6.1).*
+*Figure 2: Data ingestion flow. The dotted line is the side exit: a rejected file is quarantined (§3.2).*
 
 ### 3.1 Path A: Source Plugins
 
@@ -262,8 +260,8 @@ run, or it is refused ([ADR-0056](../adr/0056-a-forecast-push-states-its-run-or-
 
 **The event path** is shared with source plugins. MinIO publishes an `s3:ObjectCreated:*` event to a **Redis list**
 using its built-in Redis notification target (`arn:minio:sqs::primary:redis`, list key `georiva:minio:events`).
-Notifications are configured by the `setup_minio` management command on three buckets: `incoming` and `sources` feed
-that list, and `staging` feeds a list of its own, drained by `georiva-staging-consumer` (§6.1). A dedicated consumer
+Notifications are configured by the `setup_minio` management command on two buckets, `incoming` and `sources`, which
+feed that list. A dedicated consumer
 process (`georiva-minio-consumer`, the `minio_event_consumer` command) blocks on the list (`BLPOP`), validates the
 object key, registers a `FileIngestion`, and enqueues the `process_incoming_file` Celery task on the
 `georiva-ingestion` queue.
@@ -289,8 +287,8 @@ Visualization textures are *not* produced here. Encoded PNGs used to be baked at
 existing PNG numerically wrong the moment an operator edited a variable's render range; Titiler now derives them on
 demand instead (see [ADR-0021](../adr/0021-on-demand-encoded-textures.md) and §5.3).
 
-A file routed to the staging tier (§6.1) skips this pipeline: it is registered as a `StagingItem` and held as a
-derivation input.
+Once a file's Items are published, ingestion sends `items_published` after the commit, and the derived products that
+read that collection are dispatched for each new Item (§6.4).
 
 ### 3.4 Path C: Harvest
 
@@ -535,39 +533,25 @@ drawing. `downloads/access.py` is the one resolver; nothing else reads the `down
 
 ---
 
-## 6. Staging & Derivation
+## 6. Derivation
 
-Not every file that arrives is ready to serve. A raw CHIRPS series is an *input* to a monthly anomaly, not a layer
-anyone should see on a map; a climatological baseline is consumed by an index and never rendered on its own. GeoRiva
-separates those two populations into **tiers**, and the act of turning one into the other is **Derivation**.
+Not every layer is a file that arrives. A monthly rainfall anomaly is computed from the raw CHIRPS series; a
+climatological baseline is consumed by an index and never rendered on its own. The act of computing one published
+layer from others is **Derivation**.
 
 This is the write-side counterpart of §3's ingestion. It has its own app (`processing/`), its own Celery queue
 (`georiva-processing`), and its own decision record ([ADR-0005](../adr/0005-generic-derivation-engine.md)).
 
-### 6.1 The Two Tiers
+### 6.1 Published Only
 
-| Tier          | Grain            | Served? | Model                                   |
-|---------------|------------------|---------|-----------------------------------------|
-| **Staging**   | source / acquisition — one Item per raw file | No  | `staging/` — `StagingCollection`, `StagingItem`, `StagingAsset` |
-| **Published** | product — one Item per timestep              | Yes | `core/` — `Collection`, `Item`, `Asset` |
+Every feed ingests straight to **Published** — `core/`'s `Collection`, `Item`, `Asset`, one Item per timestep — raw
+data included, and a derivation reads its inputs from Published too. There is no staging tier: an earlier design held
+a product's raw inputs in a separate, unserved tier, and it was removed
+([ADR-0066](../adr/0066-products-are-workflows.md) §8).
 
-Both mirror the STAC spec (Collection / Item / Asset) and share abstract base models, but they answer different
-questions. A `StagingItem` follows the shape of the *file that arrived*: one row per raw artifact, a flexible temporal
-extent (nullable `datetime` plus optional `start_datetime`/`end_datetime`), and assets carrying the `source` role. It is
-one item per file, not per timestep. A Published `Item` is one row per timestep, because that is the access pattern
-serving needs ([ADR-0004](../adr/0004-staging-tier-and-abstract-stac-models.md); both are plain tables since
-[ADR-0047](../adr/0047-item-is-a-plain-table-only-zonal-stats-is-a-hypertable.md)).
-
-"Raw" is expressed as an asset *role*, not as a tier name. And "Published" does not mean "public": a Published
-Collection carries a `visibility` of `public`, `private`, or `internal` (§8). **Intermediate products** — a climatology
-that only exists to feed an index — live in Published with `visibility=internal`: they are product-shaped and derived,
-so Staging would be the wrong tier, but nothing should ever serve them.
-
-Which tier a file lands in is **computed, not configured**. The Loader routes a fetched file to the staging bucket if
-and only if some enabled derived product of that feed declares a staging-tier input on that collection; otherwise it
-goes straight to Published. There is no operator toggle, because a toggle produces a drift class — "configured to
-publish, but a product needs staging, so the product silently never runs" ([ADR-0008](../adr/0008-configurable-derivation-products.md)).
-The rule is: *no derivation, no staging.*
+"Published" does not mean "public": a Published Collection carries a `visibility` of `public`, `private`, or
+`internal` (§8). **Intermediate products** — a climatology that only exists to feed an index — live in Published with
+`visibility=internal`: the engine reads them, but nothing ever serves them.
 
 ### 6.2 The Derivation Engine
 
@@ -595,13 +579,12 @@ derivation. It declares, and does not execute:
 | Hook                | Declares                                                          |
 |---------------------|-------------------------------------------------------------------|
 | `enumerate_units`   | the production units this run should cover                        |
-| `declared_inputs` / `resolve_inputs` | named selectors over Staging and/or Published        |
+| `declared_inputs` / `resolve_inputs` | named selectors over Published Items                 |
 | `readiness`         | whether a unit's inputs are complete enough to compute            |
 | `transform`         | the pure computation                                              |
 | `outputs`           | the Published Collection slug and Item time key to write into     |
 
-Two recipes ship today: **promotion** (Direct → Published, for ready products needing only inline normalization) and
-**climatology** (a staging series → climatologies, anomalies, relative anomalies and trends across
+One recipe ships in core today: **climatology** (a published series → climatologies, anomalies, relative anomalies and trends across
 `period × season × quantity`). Recipe families for ML/forecast post-processing and impact-based analysis register the
 same way, without editing the engine.
 
@@ -617,7 +600,7 @@ Recipes describe *how*. What decides **which** recipe runs, on what, and when, i
   to actual catalog `Collection` FKs, **once**, at enable time ([ADR-0010](../adr/0010-pinned-collection-bindings-for-derived-products.md)).
 
 Pinning is what makes dispatch cheap and safe. When an input lands,
-`sources.derivation_invocation.dispatch_for_input` matches the trigger's `(collection_id, tier)` against the pinned rows
+`sources.derivation_invocation.dispatch_for_input` matches the trigger's `collection_id` against the pinned rows
 in one indexed query, then calls the engine's generic `run(recipe, selector)`. Because the match is by foreign key,
 catalog scoping falls out for free — an Item in one catalog cannot trigger another catalog's products even under a
 shared slug — and renaming a collection cannot break a binding. This module is the *only* place that joins product
@@ -626,12 +609,10 @@ configuration to the engine, which is what keeps the engine free of any import f
 ### 6.5 Lineage
 
 Every derived Item records where it came from. A **`DerivationLink`** is one row per (output, input) edge, tagged with
-the recipe id, recipe version, and an input hash. Inputs may be Staging or Published Items — exactly one of the two
-source FKs is set, enforced by a check constraint.
+the recipe id, recipe version, and an input hash; its `source_item` is the Published Item read.
 
 Lineage is **descriptive, not an execution plan**: it records what happened, and is not consulted to decide what to run
-next. It lives in the `staging` app so the data-layer dependency direction stays `staging → core`, leaving `core`
-dependency-free.
+next. It lives in the `processing` app beside the engine that writes it, leaving `core` dependency-free.
 
 ### 6.6 Shared Geoprocessing
 
@@ -860,13 +841,12 @@ slug:
 This makes ownership legible from a path alone, and makes per-org bucket policies or exports possible without a
 database lookup.
 
-There are eight buckets (`BucketType`, `core/storage/manager.py`), each named `georiva-<type>`:
+There are seven buckets (`BucketType`, `core/storage/manager.py`), each named `georiva-<type>`:
 
 | Bucket         | Holds                                                                                     |
 |----------------|-------------------------------------------------------------------------------------------|
 | `incoming`     | Files delivered to a push feed (§3.2). Notifies; versioned.                                |
 | `sources`      | Files a source plugin fetched for the Published path. Notifies.                            |
-| `staging`      | Fetched files held as derivation inputs (§6.1). Notifies, on its own list.                 |
 | `archive`      | Raw files kept after ingestion, where a catalog asks for that.                             |
 | `assets`       | The COGs ingestion and derivation write. Anonymous read, except restricted prefixes (§5.7). |
 | `zarr`         | Timeseries stores (§7.4).                                                                  |
@@ -900,7 +880,6 @@ flowchart TB
         wProcessing["georiva-celery-processing-worker"]
         wBookkeeping["georiva-celery-bookkeeping-worker"]
         cMinio["georiva-minio-consumer"]
-        cStaging["georiva-staging-consumer"]
     end
     subgraph STATE["State"]
         redis[("georiva-redis")]
@@ -929,9 +908,7 @@ flowchart TB
     redis -- "tasks" --> wBookkeeping
     minio -- "bucket events" --> redis
     redis -- "bucket events" --> cMinio
-    redis -- "bucket events" --> cStaging
     cMinio -- "tasks" --> redis
-    cStaging -- "tasks" --> redis
 
     titiler -- "reads COGs" --> minio
     wIngestion -- "writes COGs" --> minio
@@ -941,7 +918,7 @@ flowchart TB
     plugins -. "shared plugin volume" .-> app
 ```
 
-*Figure 4: The Docker Compose stack: all 17 services, grouped by role. Only the request, bucket-event and task flows
+*Figure 4: The Docker Compose stack: all 16 services, grouped by role. Only the request, bucket-event and task flows
 are drawn; every worker and consumer also reads and writes the database and object storage.*
 
 ### 9.1 Service Inventory
@@ -955,7 +932,6 @@ are drawn; every worker and consumer also reads and writes the database and obje
 | Bookkeeping Worker (`...-bookkeeping-worker`) | Celery                            | Bookkeeping nothing waits on: zonal stats and Timeseries store updates — `georiva-bookkeeping` queue |
 | Scheduler (`...-celery-beat`)             | Celery Beat                           | Schedules periodic tasks (source polling, sweeps, maintenance)            |
 | MinIO Consumer (`...-minio-consumer`)     | App process (BLPOP)                   | Consumes Bucket notifications for `incoming` and `sources` from a Redis list and enqueues ingestion |
-| Staging Consumer (`...-staging-consumer`) | App process (BLPOP)                   | Same, for files landing in the staging bucket ahead of derivation         |
 | Tile Server (`...-titiler-app`)           | Titiler (FastAPI)                     | Serves raster map tiles from COGs in MinIO, Remote COGs and upstream stores |
 | Vector Tiles (`...-martin`)               | Martin                                | Serves boundary/vector MVT tiles from PostGIS                             |
 | STAC Browser (`...-stac-browser`)         | stac-browser                          | Standalone STAC catalog browsing UI                                       |
@@ -1000,8 +976,7 @@ proxy and `provider = Minio`.
   TimescaleDB hypertable. Item is not; it is read by collection
   ([ADR-0047](../adr/0047-item-is-a-plain-table-only-zonal-stats-is-a-hypertable.md)).
 - **Redis-based event ingestion:** MinIO publishes bucket notifications to a Redis list via its native Redis target; a
-  dedicated consumer (`georiva-minio-consumer`) drains the list and enqueues Celery tasks for arriving files (a second
-  consumer does the same for the staging bucket). This replaced the originally-planned MQTT/Mosquitto broker, removing
+  dedicated consumer (`georiva-minio-consumer`) drains the list and enqueues Celery tasks for arriving files. This replaced the originally-planned MQTT/Mosquitto broker, removing
   an infrastructure component and reusing Redis.
 - **Split Celery workers:** Four queues and four worker services, split by *what waits on the task* rather than by
   how heavy it is ([ADR-0025](../adr/0025-the-ingestion-queue-admits-only-fetch-and-extraction.md),
@@ -1103,7 +1078,7 @@ Questions this document used to carry, and where their answers now live:
 | Titiler: encoded or styled tiles? | Both. Styled via admin-configured ramps; encoded textures derived on demand.     | [0021](../adr/0021-on-demand-encoded-textures.md), [0022](../adr/0022-two-layer-styling-ramps-and-variable-styles.md), [0023](../adr/0023-style-multiplicity-on-the-machine-plane.md) |
 | At what level is Zarr generated?  | A time-chunked Timeseries store per **Collection**, only where an admin turns it on. | [0058](../adr/0058-timeseries-are-read-directly-by-default-a-collection-may-keep-a-time-chunked-store.md) |
 | How are plugins distributed?      | Standalone PEP 621 packages: build-time, runtime, or editable local dev.          | [installation.md](../plugins/installation.md) |
-| Where does raw-but-unserved data live? | A **Staging** tier, source-grained, mirroring STAC, one item per raw file.   | [0004](../adr/0004-staging-tier-and-abstract-stac-models.md) |
+| Where does raw-but-unserved data live? | Nowhere: every feed ingests straight to Published; the staging tier of 0004 was removed. | [0066](../adr/0066-products-are-workflows.md) |
 | Who orchestrates derivation?      | A generic engine owns the run loop; recipes only declare.                        | [0005](../adr/0005-generic-derivation-engine.md) |
 | How is a derived product configured and triggered? | Declared blueprints, saved per feed, bound to collections by FK at enable time. | [0008](../adr/0008-configurable-derivation-products.md), [0009](../adr/0009-derived-product-chain-and-lifecycle.md), [0010](../adr/0010-pinned-collection-bindings-for-derived-products.md) |
 | Should the STAC API be public? Are catalogs access-controlled? | Three visibility tiers per collection; org membership, or a download grant, decides `private`. | [0014](../adr/0014-private-tier-and-per-user-api-keys.md), [0057](../adr/0057-downloads-can-be-restricted-to-grantees-without-hiding-the-data.md) |

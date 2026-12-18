@@ -178,7 +178,7 @@ class ManagementCommandContextTests(TestCase):
             patch("georiva.processing.management.commands.run_recipe.recipe_registry") as registry,
         ):
             registry.get.return_value = MagicMock()
-            call_command("run_recipe", "promotion", "--sync", stdout=StringIO())
+            call_command("run_recipe", "climatology", "--sync", stdout=StringIO())
 
         self.assertEqual(seen[0].actor, "system:run_recipe")
 
@@ -193,7 +193,7 @@ class ManagementCommandContextTests(TestCase):
             patch("georiva.processing.management.commands.run_recipe.recipe_registry") as registry,
         ):
             registry.get.return_value = MagicMock()
-            call_command("run_recipe", "promotion", "--sync", "--organisation", "kenya", stdout=StringIO())
+            call_command("run_recipe", "climatology", "--sync", "--organisation", "kenya", stdout=StringIO())
 
         self.assertEqual(seen[0].organisation_id, organisation.pk)
 

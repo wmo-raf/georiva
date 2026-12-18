@@ -16,7 +16,7 @@ from pathlib import Path
 from django.conf import settings
 from django.utils import timezone
 
-from georiva.core.storage import storage
+from georiva.core.storage import BucketType, storage
 from georiva.sources.fetch.base import FailureScope, FetchResult, FileRequest
 from georiva.sources.fetch_run_spine import RunResult, RunStopped, record_not_attempted, run_tracked
 
@@ -193,32 +193,10 @@ class Loader:
         self.logger = logging.getLogger(f"georiva.loader.{data_source.name.replace(' ', '_').lower()}")
         self._temp_dir: str | None = None
 
-    # =========================================================================
-    # Target tier routing
-    # =========================================================================
     @property
-    def _tier_bucket_type(self) -> str:
-        """
-        Storage bucket for this collection's auto-derived tier (ADR-0008).
-
-        A collection lands in the STAGING bucket — held as a raw input for
-        derivation, not auto-materialized — iff some enabled DerivedProduct of
-        this feed consumes it at the staging tier. Otherwise it lands in SOURCES
-        (the published path). Tier is computed from the product declarations, not
-        a stored field, so "publish vs products" can no longer drift.
-        """
-        from georiva.core.storage import BucketType
-        from georiva.sources.derivation_invocation import collection_routes_to_staging
-
-        feed = self.data_feed
-        collection = self.collection
-        if feed is not None and collection is not None and collection_routes_to_staging(feed, collection.slug):
-            return BucketType.STAGING
-        return BucketType.SOURCES
-
-    @property
-    def _tier_bucket(self):
-        return storage.bucket(self._tier_bucket_type)
+    def _bucket(self):
+        """Where fetched files land: the sources bucket, ingested to published."""
+        return storage.bucket(BucketType.SOURCES)
 
     # =========================================================================
     # Main Run Method
@@ -455,7 +433,7 @@ class Loader:
                         ff.mark_fetching()
                         walk.in_flight = ff
                     try:
-                        self._tier_bucket.copy(existing_path, dest_path)
+                        self._bucket.copy(existing_path, dest_path)
                         # Counted only once its row says so: a row that cannot be
                         # marked goes to the re-download, which counts it there.
                         if ff:
@@ -580,7 +558,7 @@ class Loader:
     def _already_exists(self, request) -> bool:
         """Check if file already exists in storage for this collection."""
         storage_path = self._get_storage_path(request)
-        return self._tier_bucket.exists(storage_path)
+        return self._bucket.exists(storage_path)
 
     def _find_existing_catalog_path(self, request) -> str | None:
         """
@@ -608,7 +586,7 @@ class Loader:
         # ── 1. FileIngestion check ─────────────────────────────────────────────
         log_path = (
             FileIngestion.objects.filter(
-                bucket=self._tier_bucket_type,
+                bucket=BucketType.SOURCES,
                 file_path__startswith=f"{catalog_prefix}/",
                 file_path__endswith=f"/{filename}",
                 status__in=[
@@ -632,7 +610,7 @@ class Loader:
             ):
                 sibling = link.collection
                 candidate = f"{sibling.catalog.storage_prefix}/{sibling.slug}/{filename}"
-                if self._tier_bucket.exists(candidate):
+                if self._bucket.exists(candidate):
                     return candidate
 
         return None
@@ -746,9 +724,9 @@ class Loader:
         return f"{self.collection.catalog.storage_prefix}/{self.collection.slug}/{filename}"
 
     def _store_file(self, local_path: Path, storage_path: str):
-        """Store file in permanent storage for this feed's target tier."""
+        """Store file in the sources bucket."""
         with open(local_path, "rb") as f:
-            self._tier_bucket.save(storage_path, f)
+            self._bucket.save(storage_path, f)
 
     # =========================================================================
     # Temp Directory Management

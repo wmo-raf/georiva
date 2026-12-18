@@ -19,7 +19,6 @@ from georiva.core.tests.test_values_units import KELVIN, IngestedInSourceUnit, u
 from georiva.processing.engine import run_unit
 from georiva.processing.recipe import SOURCE_UNIT, BaseRecipe, OutputAsset, OutputItem, ResolvedInput
 from georiva.processing.recipes.climatology import ClimatologyRecipe
-from georiva.processing.recipes.promotion import PromotionRecipe
 from georiva.processing.registry import RecipeRegistry, UndeclaredRecipeUnits
 
 
@@ -103,9 +102,7 @@ class RegistrationTests(SimpleTestCase):
         self.assertIn("units-test", RecipeRegistry.all_types())
 
     def test_the_core_recipes_declare_their_units(self):
-        self.assertEqual(PromotionRecipe.input_units, {"source": SOURCE_UNIT})
         self.assertEqual(ClimatologyRecipe.input_units, {"value": SOURCE_UNIT, "baseline": SOURCE_UNIT})
-        self.assertIn("promotion", RecipeRegistry.all_types())
         self.assertIn("climatology", RecipeRegistry.all_types())
 
 
@@ -206,30 +203,23 @@ class ProductionUnitReadsInDeclaredUnitTests(IngestedInSourceUnit):
         self.assertEqual(recipe.sessions, [])
 
 
+def _give_the_series_its_grid(item):
+    """The grid ingestion stamps on a published Item; the climatology writes its output on it."""
+    Item.objects.filter(pk=item.pk).update(bounds=[30, -4, 38, 4], crs="EPSG:4326", width=8, height=8)
+
+
 class _ClimatologyOverKelvin(IngestedInSourceUnit):
     """A climatology over the Kelvin input, read in its source unit."""
 
     def _run(self, quantity, *, source_unit="K", served_unit="degC"):
-        from georiva.staging.models import StagingAsset, StagingCollection, StagingItem
-
         self.variable.unit = unit(served_unit)
         self.variable.correct_source_unit(unit(source_unit))
         self.variable.save()
-        catalog = self.variable.collection.catalog
-        scol = StagingCollection.objects.create(catalog=catalog, slug="t2m-series", name="t2m")
-        sitem = StagingItem.objects.create(
-            collection=scol,
-            start_datetime=datetime(2011, 1, 1, tzinfo=UTC),
-            bounds=[30, -4, 38, 4],
-            crs="EPSG:4326",
-            width=8,
-            height=8,
-        )
-        StagingAsset.objects.create(item=sitem, href="t2m.nc", roles=["source"], variable=self.variable)
+        _give_the_series_its_grid(self.asset.item)
         series = self._series()
         writer = _writer()
         unit_ = {
-            "source_collection": "t2m-series",
+            "source_collection": "surface",
             "variable": "t2m",
             "period": [2011, 2011],
             "season": "annual",
@@ -274,41 +264,22 @@ class ClimatologyOutputUnitTests(_ClimatologyOverKelvin):
 
 
 class ClimatologyReadsItsSeriesInItsSourceUnitTests(IngestedInSourceUnit):
-    """The staged series is a NetCDF file in K, served in °C, read through the session."""
+    """The series is the published Kelvin COG, served in °C, read through the session."""
 
     def test_the_series_is_read_as_stored_whatever_it_is_served_in(self):
-        import os
-
-        import pandas as pd
-        import xarray as xr
-
-        from georiva.core.storage import Bucket, BucketType
-        from georiva.staging.models import StagingAsset, StagingCollection, StagingItem
-
-        time = pd.date_range("2011-01-01", periods=12, freq="MS")
-        data = np.broadcast_to(KELVIN, (12, 8, 8)).astype("float32")
-        path = self.bucket.storage.path("staged/t2m.nc")
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        xr.Dataset({"t2m": (("time", "y", "x"), data)}, coords={"time": time}).to_netcdf(path)
-
-        catalog = self.variable.collection.catalog
-        scol = StagingCollection.objects.create(catalog=catalog, slug="t2m-series", name="t2m")
-        sitem = StagingItem.objects.create(
-            collection=scol, start_datetime=datetime(2011, 1, 1, tzinfo=UTC), bounds=[30, -4, 38, 4], width=8, height=8
-        )
-        StagingAsset.objects.create(item=sitem, href="staged/t2m.nc", roles=["source"], variable=self.variable)
-        staging = Bucket(BucketType.STAGING, "georiva-assets")  # the same temporary directory
+        _give_the_series_its_grid(self.asset.item)
+        year = self.asset.item.time.year
         writer = _writer()
         production_unit = {
-            "source_collection": "t2m-series",
+            "source_collection": "surface",
             "variable": "t2m",
-            "period": [2011, 2011],
+            "period": [year, year],
             "season": "annual",
             "quantity": "value",
             "baseline": None,
         }
-        with mock.patch("georiva.core.values.session.storage.bucket", return_value=staging):
-            result = run_unit(ClimatologyRecipe(), production_unit, writer=writer)
+
+        result = run_unit(ClimatologyRecipe(), production_unit, writer=writer)
 
         self.assertEqual(result.status, "completed")
         np.testing.assert_allclose(_written(writer), KELVIN, rtol=1e-6)

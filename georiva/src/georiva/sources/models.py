@@ -667,7 +667,7 @@ class DerivedProductInput(models.Model):
     The declaration's `InputRef` names a *key* (a raw `CollectionDefinition` key
     or a sibling product's output key); this row is that key resolved once — at
     enable/provision time — to the actual `Collection`, so every runtime joint
-    (tier routing, dispatch, input resolution) matches by FK rather than
+    (dispatch, input resolution) matches by FK rather than
     re-matching a slug on each event. `source_key` keeps the declared key for
     re-resolution across upgrades and for diagnostics. Deleting the bound
     `Collection` cascades this row away (surfaced as an *unbound* product in a
@@ -677,7 +677,6 @@ class DerivedProductInput(models.Model):
 
     product = models.ForeignKey(DerivedProduct, on_delete=models.CASCADE, related_name="input_bindings")
     role = models.CharField(max_length=100)
-    tier = models.CharField(max_length=20)
     required = models.BooleanField(default=True)
     source_key = models.CharField(
         max_length=100,
@@ -694,7 +693,7 @@ class DerivedProductInput(models.Model):
         ordering = ["id"]
 
     def __str__(self):
-        return f"{self.product_id}:{self.role} ← {self.collection_id} ({self.tier})"
+        return f"{self.product_id}:{self.role} ← {self.collection_id}"
 
 
 class DerivedProductOutput(models.Model):

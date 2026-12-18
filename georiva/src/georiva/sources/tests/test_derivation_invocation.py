@@ -2,13 +2,12 @@
 Product-driven invocation (ADR-0008, issue #147).
 
 An arriving input finds the enabled DerivedProducts whose declared inputs match
-its collection/tier, builds a selector from each product's config, and calls the
+its collection, builds a selector from each product's config, and calls the
 engine's run(recipe, selector) — stamping the run with the product origin. This
 application-layer dispatcher is the only place that knows about DerivedProduct;
 the engine stays generic.
 """
 
-from datetime import UTC, datetime
 from unittest.mock import MagicMock, patch
 
 from django.test import TestCase
@@ -18,19 +17,16 @@ from georiva.core.derived_products import (
     InputRef,
     OutputRef,
 )
-from georiva.core.models import Catalog, Collection, Item, Unit, Variable
-from georiva.events.testing import event_context
+from georiva.core.models import Catalog, Collection
 from georiva.organisations.testing import make_organisation
 from georiva.processing.models import DerivationRun
 from georiva.sources.derivation_invocation import (
-    collection_routes_to_staging,
     dispatch_due_scheduled_products,
     dispatch_for_input,
     product_origin,
     run_product_now,
 )
 from georiva.sources.models import DataFeed, DerivedProduct
-from georiva.staging.models import StagingAsset, StagingCollection, StagingItem
 
 
 def _mock_writer():
@@ -42,22 +38,22 @@ def _mock_writer():
 
 def _definition(**overrides):
     kwargs = dict(
-        key="serve-raw",
-        recipe_type="promotion",
-        label="Serve raw",
+        key="rain-normals",
+        recipe_type="climatology",
+        label="Rainfall normals",
         description="",
         config_schema=(),
-        inputs=(InputRef(role="source", collection="rainfall", tier="staging"),),
-        outputs=(OutputRef(role="served", collection="rainfall"),),
+        inputs=(InputRef(role="source", collection="rainfall"),),
+        outputs=(OutputRef(role="served", collection="rainfall-normals"),),
         trigger_mode="event",
     )
     kwargs.update(overrides)
     return DerivedProductDefinition(**kwargs)
 
 
-def _staging_trigger(collection_slug="rainfall", staging_item_id=5, collection_id=None):
+def _published_trigger(collection_slug="rainfall", published_item_id=5, collection_id=None):
     return {
-        "staging_item_id": staging_item_id,
+        "published_item_id": published_item_id,
         "collection_id": collection_id,
         "collection_slug": collection_slug,
     }
@@ -80,7 +76,6 @@ def _pin(product, definition, catalog):
             product=product,
             role=ref.role,
             defaults={
-                "tier": ref.tier,
                 "required": ref.required,
                 "source_key": ref.collection,
                 "collection": _col(ref.collection),
@@ -112,13 +107,13 @@ class DispatchForInputTests(TestCase):
         _pin(product, definition, self.catalog)
         return product
 
-    def _trigger(self, collection_slug="rainfall", staging_item_id=5):
+    def _trigger(self, collection_slug="rainfall", published_item_id=5):
         col, _ = Collection.objects.get_or_create(
             catalog=self.catalog, slug=collection_slug, defaults={"name": collection_slug}
         )
-        return _staging_trigger(
+        return _published_trigger(
             collection_slug=collection_slug,
-            staging_item_id=staging_item_id,
+            published_item_id=published_item_id,
             collection_id=col.pk,
         )
 
@@ -133,13 +128,13 @@ class DispatchForInputTests(TestCase):
         selector = run.call_args.args[1]
         # Selector carries the product's config merged with the event coordinates.
         self.assertEqual(selector["baseline"], "1991-2020")
-        self.assertEqual(selector["staging_item_id"], 5)
+        self.assertEqual(selector["published_item_id"], 5)
         self.assertEqual(run.call_args.kwargs["origin"], f"derived_product:{product.pk}")
 
     def test_selector_carries_declared_inputs_and_outputs(self):
         # The recipe reads the product's collections from the selector — now from
         # the pinned binding rows, so each entry also carries a resolved
-        # collection_id (ADR-0010 §4) alongside the declared key + tier.
+        # collection_id (ADR-0010 §4) alongside the declared key.
         definition = _definition()
         self._product(definition)
 
@@ -147,14 +142,15 @@ class DispatchForInputTests(TestCase):
             dispatch_for_input(self._trigger(), dispatch=False)
 
         rain = Collection.objects.get(catalog=self.catalog, slug="rainfall")
+        normals = Collection.objects.get(catalog=self.catalog, slug="rainfall-normals")
         selector = run.call_args.args[1]
         self.assertEqual(
             selector["inputs"],
-            [{"role": "source", "collection": "rainfall", "tier": "staging", "collection_id": rain.pk}],
+            [{"role": "source", "collection": "rainfall", "collection_id": rain.pk}],
         )
         self.assertEqual(
             selector["outputs"],
-            [{"role": "served", "collection": "rainfall", "collection_id": rain.pk}],
+            [{"role": "served", "collection": "rainfall-normals", "collection_id": normals.pk}],
         )
 
     def test_selector_binding_omits_output_display_metadata(self):
@@ -165,9 +161,9 @@ class DispatchForInputTests(TestCase):
             outputs=(
                 OutputRef(
                     role="served",
-                    collection="rainfall",
-                    title="Served rainfall",
-                    description="Raw, promoted.",
+                    collection="rainfall-normals",
+                    title="Rainfall normals",
+                    description="The normal.",
                     visibility="internal",
                 ),
             )
@@ -177,16 +173,16 @@ class DispatchForInputTests(TestCase):
         with patch("georiva.processing.engine.run") as run:
             dispatch_for_input(self._trigger(), dispatch=False)
 
-        rain = Collection.objects.get(catalog=self.catalog, slug="rainfall")
+        normals = Collection.objects.get(catalog=self.catalog, slug="rainfall-normals")
         self.assertEqual(
             run.call_args.args[1]["outputs"],
-            [{"role": "served", "collection": "rainfall", "collection_id": rain.pk}],
+            [{"role": "served", "collection": "rainfall-normals", "collection_id": normals.pk}],
         )
 
     def test_product_on_a_different_collection_is_not_dispatched(self):
         # The product consumes 'temperature'; a 'rainfall' arrival (a distinct,
         # existing collection) must not match its binding.
-        definition = _definition(inputs=(InputRef(role="source", collection="temperature", tier="staging"),))
+        definition = _definition(inputs=(InputRef(role="source", collection="temperature"),))
         self._product(definition)
 
         with patch("georiva.processing.engine.run") as run:
@@ -203,159 +199,6 @@ class DispatchForInputTests(TestCase):
 
         run.assert_not_called()
 
-    def test_product_consuming_a_different_tier_is_not_dispatched(self):
-        # The product wants rainfall at the published tier; a staging arrival
-        # must not trigger it.
-        definition = _definition(inputs=(InputRef(role="source", collection="rainfall", tier="published"),))
-        self._product(definition)
-
-        with patch("georiva.processing.engine.run") as run:
-            dispatch_for_input(self._trigger(), dispatch=False)
-
-        run.assert_not_called()
-
-
-class EndToEndPromotionTests(TestCase):
-    """The mechanism end to end on a core recipe: a staging arrival routed
-    through an enabled promotion product produces a Published item, and the run
-    carries the product origin."""
-
-    def setUp(self):
-        self.catalog = Catalog.objects.create(
-            organisation=make_organisation(), name="CHIRPS", slug="chirps", file_format="geotiff"
-        )
-        self.pub_col = Collection.objects.create(catalog=self.catalog, slug="rainfall", name="Rainfall")
-        self.unit_dim, _ = Unit.objects.get_or_create(symbol="mm", defaults={"name": "millimetre"})
-        self.variable = Variable.objects.create(
-            collection=self.pub_col,
-            slug="precip",
-            name="Precipitation",
-            source_unit=self.unit_dim,
-            unit=self.unit_dim,
-            value_min=0,
-            value_max=2000,
-        )
-        self.scol = StagingCollection.objects.create(
-            catalog=self.catalog,
-            slug="rainfall",
-            name="Rainfall",
-            collection=self.pub_col,
-        )
-        self.sitem = StagingItem.objects.create(
-            collection=self.scol,
-            datetime=datetime(2020, 1, 1, tzinfo=UTC),
-            bounds=[0, 0, 1, 1],
-            crs="EPSG:4326",
-            width=10,
-            height=10,
-        )
-        StagingAsset.objects.create(
-            item=self.sitem,
-            href="chirps/rainfall/f.tif",
-            roles=["source"],
-            format="geotiff",
-            checksum="abc123",
-            variable=self.variable,
-        )
-        self.feed = DataFeed.objects.create(name="Feed", catalog=self.catalog)
-        self.definition = _definition()
-        self.product = DerivedProduct.objects.create(
-            data_feed=self.feed,
-            definition_key=self.definition.key,
-            recipe_type="promotion",
-            config={},
-            is_enabled=True,
-        )
-        _pin(self.product, self.definition, self.catalog)
-
-    def test_staging_arrival_promotes_and_stamps_product_origin(self):
-        trigger = {
-            "staging_item_id": self.sitem.pk,
-            "collection_id": self.pub_col.pk,
-            "collection_slug": "rainfall",
-        }
-
-        import numpy as np
-
-        from georiva.processing.recipes.promotion import PromotionRecipe
-
-        data = np.full((10, 10), 5.0, dtype="float32")
-        with (
-            patch("georiva.ingestion.asset_writer.AssetWriter", return_value=_mock_writer()),
-            patch.object(
-                PromotionRecipe,
-                "read_raster",
-                return_value=(data, [0, 0, 1, 1], "EPSG:4326", 10, 10),
-            ),
-        ):
-            dispatch_for_input(trigger, dispatch=False)
-
-        item = Item.objects.get(collection=self.pub_col)
-        self.assertEqual(item.time, datetime(2020, 1, 1, tzinfo=UTC))
-        # Promotion emits a served COG under the shared ingestion path
-        # scheme ({variable}_{HHMMSS}); visuals are on demand (ADR 0021).
-        cog = item.assets.get(format="cog")
-        self.assertTrue(cog.href.endswith("/precip_000000.tif"), cog.href)
-        self.assertFalse(item.assets.filter(format="png").exists())
-
-        run_rec = DerivationRun.objects.get(recipe_type="promotion")
-        self.assertEqual(run_rec.status, DerivationRun.Status.COMPLETED)
-        self.assertEqual(run_rec.origin, product_origin(self.product))
-
-
-class StagingArrivalRoutesToProductsTests(TestCase):
-    """The staging-arrival entry point is product-driven: registering a staging
-    file dispatches the input to its consuming products."""
-
-    def setUp(self):
-        self.catalog = Catalog.objects.create(
-            organisation=make_organisation(), name="CHIRPS", slug="chirps", file_format="geotiff"
-        )
-        self.scol = StagingCollection.objects.create(catalog=self.catalog, slug="rainfall", name="Rainfall")
-        self.sitem = StagingItem.objects.create(
-            collection=self.scol,
-            datetime=datetime(2020, 1, 1, tzinfo=UTC),
-            bounds=[0, 0, 1, 1],
-            crs="EPSG:4326",
-            width=10,
-            height=10,
-        )
-
-    def test_process_staging_file_dispatches_input_to_products(self):
-        from georiva.core.storage import BucketType
-        from georiva.ingestion.tasks import process_staging_file
-
-        with (
-            patch(
-                "georiva.ingestion.staging_consumer.register_staging_file",
-                return_value=self.sitem,
-            ),
-            patch("georiva.sources.derivation_invocation.dispatch_for_input") as dispatch,
-        ):
-            with event_context():
-                process_staging_file.apply(kwargs={"bucket": BucketType.STAGING, "key": "chirps/rainfall/f.tif"})
-
-        dispatch.assert_called_once()
-        trigger = dispatch.call_args.args[0]
-        self.assertEqual(trigger["staging_item_id"], self.sitem.pk)
-        self.assertEqual(trigger["collection_slug"], "rainfall")
-
-    def test_no_dispatch_when_registration_is_skipped(self):
-        from georiva.core.storage import BucketType
-        from georiva.ingestion.tasks import process_staging_file
-
-        with (
-            patch(
-                "georiva.ingestion.staging_consumer.register_staging_file",
-                return_value=None,
-            ),
-            patch("georiva.sources.derivation_invocation.dispatch_for_input") as dispatch,
-        ):
-            with event_context():
-                process_staging_file.apply(kwargs={"bucket": BucketType.STAGING, "key": "bad/path.tif"})
-
-        dispatch.assert_not_called()
-
 
 class RunProductNowTests(TestCase):
     """The manual / backfill overlay: run a product on demand with a wide
@@ -369,8 +212,8 @@ class RunProductNowTests(TestCase):
         self.definition = _definition()
         self.product = DerivedProduct.objects.create(
             data_feed=self.feed,
-            definition_key="serve-raw",
-            recipe_type="promotion",
+            definition_key="rain-normals",
+            recipe_type="climatology",
             config={"baseline": "1991-2020"},
             is_enabled=True,
         )
@@ -386,16 +229,17 @@ class RunProductNowTests(TestCase):
         run.assert_called_once()
         selector = run.call_args.args[1]
         rain = Collection.objects.get(catalog=self.catalog, slug="rainfall")
+        normals = Collection.objects.get(catalog=self.catalog, slug="rainfall-normals")
         # Wide selector = the product's config + pinned binding (no event
         # trigger) -> backfill that can still read its collections, now by FK.
         self.assertEqual(selector["baseline"], "1991-2020")
         self.assertEqual(
             selector["inputs"],
-            [{"role": "source", "collection": "rainfall", "tier": "staging", "collection_id": rain.pk}],
+            [{"role": "source", "collection": "rainfall", "collection_id": rain.pk}],
         )
         self.assertEqual(
             selector["outputs"],
-            [{"role": "served", "collection": "rainfall", "collection_id": rain.pk}],
+            [{"role": "served", "collection": "rainfall-normals", "collection_id": normals.pk}],
         )
         self.assertEqual(run.call_args.kwargs["origin"], product_origin(self.product))
 
@@ -441,8 +285,8 @@ class OrphanExclusionTests(TestCase):
         # An enabled row for a definition the (patched-empty) declaration omits.
         self.orphan = DerivedProduct.objects.create(
             data_feed=self.feed,
-            definition_key="serve-raw",
-            recipe_type="promotion",
+            definition_key="rain-normals",
+            recipe_type="climatology",
             is_enabled=True,
         )
 
@@ -453,7 +297,7 @@ class OrphanExclusionTests(TestCase):
         # A real, existing collection — the orphan is skipped because it has no
         # binding row on it (unbound), not because the trigger is empty.
         col = Collection.objects.create(catalog=self.catalog, slug="rainfall", name="Rainfall")
-        trigger = _staging_trigger(collection_id=col.pk)
+        trigger = _published_trigger(collection_id=col.pk)
         with self._orphaned(), patch("georiva.processing.engine.run") as run:
             result = dispatch_for_input(trigger, dispatch=False)
         run.assert_not_called()
@@ -470,11 +314,6 @@ class OrphanExclusionTests(TestCase):
             result = run_product_now(self.orphan, dispatch=False)
         run.assert_not_called()
         self.assertEqual(result, [])
-
-    def test_orphan_does_not_route_its_collection_to_staging(self):
-        # Its (absent) declaration can't opt any collection into staging.
-        with self._orphaned():
-            self.assertFalse(collection_routes_to_staging(self.feed, "rainfall"))
 
 
 class CrossCatalogIsolationTests(TestCase):
@@ -503,7 +342,7 @@ class CrossCatalogIsolationTests(TestCase):
         product_b, rainfall_b = self._feed_with_product("cat-b")
 
         # An arrival for catalog A's rainfall collection (same slug as B's).
-        trigger = _staging_trigger(collection_id=rainfall_a.pk)
+        trigger = _published_trigger(collection_id=rainfall_a.pk)
         with patch("georiva.processing.engine.run") as run:
             dispatch_for_input(trigger, dispatch=False)
 
@@ -533,7 +372,7 @@ class UnboundProductSkippedTests(TestCase):
             is_enabled=True,
         )
 
-        trigger = _staging_trigger(collection_id=self.rainfall.pk)
+        trigger = _published_trigger(collection_id=self.rainfall.pk)
         with (
             patch.object(DataFeed, "get_derived_products", return_value=[definition]),
             patch("georiva.processing.engine.run") as run,
@@ -546,8 +385,8 @@ class UnboundProductSkippedTests(TestCase):
 
 class NotReadyWakeupTests(TestCase):
     """Completion wake-up (ADR-0020): a derived Published item revives the
-    parked not_ready runs of enabled products with a pinned *published*-tier
-    input on its collection — through the engine's resurrection primitive,
+    parked not_ready runs of enabled products with a pinned input on its
+    collection — through the engine's resurrection primitive,
     never through candidate_units (the double-fire guard stays untouched)."""
 
     def setUp(self):
@@ -561,8 +400,8 @@ class NotReadyWakeupTests(TestCase):
             key="anomaly",
             recipe_type="chirps-anomaly",
             inputs=(
-                InputRef(role="value", collection="rainfall", tier="staging"),
-                InputRef(role="baseline", collection="climatology", tier="published"),
+                InputRef(role="value", collection="rainfall"),
+                InputRef(role="baseline", collection="climatology"),
             ),
             outputs=(OutputRef(role="anomaly", collection="anomaly"),),
         )
@@ -600,18 +439,6 @@ class NotReadyWakeupTests(TestCase):
         kwargs = revive.call_args.kwargs
         self.assertEqual(kwargs["origins"], [product_origin(product)])
         self.assertEqual(kwargs["reason"], DerivationRun.RetryReason.INPUT_ARRIVED)
-
-    def test_a_staging_tier_binding_on_the_collection_does_not_match(self):
-        from georiva.sources.derivation_invocation import resurrect_dependents
-
-        self._anomaly_product()
-        # 'rainfall' is bound at staging tier — the loader feeds it, not a
-        # derived item, so a published arrival there wakes nothing.
-        item = self._completed_item("rainfall")
-
-        with patch("georiva.processing.invocation.resurrect_not_ready_units") as revive:
-            self.assertEqual(resurrect_dependents(item), 0)
-        revive.assert_not_called()
 
     def test_a_disabled_product_is_not_woken(self):
         from georiva.sources.derivation_invocation import resurrect_dependents

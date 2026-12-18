@@ -20,8 +20,7 @@ nothing anywhere (ADR 0043 §8).
 
 Whatever this misses — a chunk that exhausted its retries, a key spared by the
 margin that turns out to be an orphan after all — is what
-``cleanup_asset_orphans`` sweeps. Raw inputs on the staging tier are not
-covered: they are evidence of what was received, and keep their files.
+``cleanup_asset_orphans`` sweeps.
 """
 
 from __future__ import annotations

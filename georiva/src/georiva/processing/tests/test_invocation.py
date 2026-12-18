@@ -151,77 +151,6 @@ class DispatchForTriggerTests(_RegistryIsolationMixin, TestCase):
         self.assertEqual(task.delay.call_count, 0)
 
 
-class _StagingFixture(TestCase):
-    def setUp(self):
-        from datetime import datetime
-
-        from georiva.core.models import Catalog
-        from georiva.staging.models import (
-            StagingAsset,
-            StagingCollection,
-            StagingItem,
-        )
-
-        self.catalog = Catalog.objects.create(
-            organisation=make_organisation(), name="CMIP6", slug="cmip6", file_format="geotiff"
-        )
-        self.scol = StagingCollection.objects.create(catalog=self.catalog, slug="tas", name="tas")
-        self.sitem = StagingItem.objects.create(
-            collection=self.scol,
-            datetime=datetime(2020, 1, 1, tzinfo=UTC),
-            bounds=[0, 0, 1, 1],
-            crs="EPSG:4326",
-            width=10,
-            height=10,
-        )
-        StagingAsset.objects.create(
-            item=self.sitem,
-            href="cmip6/tas/f.tif",
-            roles=["source"],
-            format="geotiff",
-            checksum="abc123",
-        )
-
-
-class PromotionCandidateUnitsTests(_StagingFixture):
-    """Promotion is the naturally event-driven recipe: an arriving staging
-    item maps 1:1 to its promotion unit; a wide selector still enumerates."""
-
-    def test_staging_trigger_maps_to_single_unit(self):
-        from datetime import datetime
-
-        from georiva.processing.recipes.promotion import PromotionRecipe
-        from georiva.staging.models import StagingItem
-
-        # A second staging item that must NOT be triggered by the first's event.
-        StagingItem.objects.create(
-            collection=self.scol,
-            datetime=datetime(2020, 1, 2, tzinfo=UTC),
-            bounds=[0, 0, 1, 1],
-            crs="EPSG:4326",
-            width=10,
-            height=10,
-        )
-
-        units = list(PromotionRecipe().candidate_units({"staging_item_id": self.sitem.pk}))
-        self.assertEqual(units, [{"staging_item_id": self.sitem.pk}])
-
-    def test_selector_without_trigger_still_enumerates(self):
-        from georiva.processing.recipes.promotion import PromotionRecipe
-
-        units = list(PromotionRecipe().candidate_units({"collection_slug": "tas"}))
-        self.assertIn({"staging_item_id": self.sitem.pk}, units)
-
-    def test_ignores_published_item_trigger(self):
-        # Promotion consumes Staging inputs only. A completion-chaining trigger
-        # for a Published item (carrying a collection_slug) must NOT make it
-        # fire for same-named staging items.
-        from georiva.processing.recipes.promotion import PromotionRecipe
-
-        units = list(PromotionRecipe().candidate_units({"published_item_id": 99, "collection_slug": "tas"}))
-        self.assertEqual(units, [])
-
-
 class CompletionChainingTests(_RegistryIsolationMixin, TestCase):
     """When a unit completes producing a Published item, that item is itself an
     input — the streaming task chains a downstream trigger so internal
@@ -362,10 +291,9 @@ class SweepStalenessTests(_RegistryIsolationMixin, TestCase):
         from datetime import datetime
 
         from georiva.core.models import Catalog, Collection, Item
-        from georiva.processing.models import DerivationRun
+        from georiva.processing.models import DerivationLink, DerivationRun
         from georiva.processing.recipe import unit_hash
         from georiva.processing.tasks import sweep_derivations
-        from georiva.staging.models import DerivationLink
 
         t = datetime(2020, 1, 1, tzinfo=UTC)
         catalog = Catalog.objects.create(organisation=make_organisation(), name="C2", slug="c2", file_format="geotiff")
@@ -400,7 +328,7 @@ class SweepStalenessTests(_RegistryIsolationMixin, TestCase):
         )
         DerivationLink.objects.create(
             derived_item=c,
-            source_published_item=b,
+            source_item=b,
             recipe_id="recipe_c",
             recipe_version="1",
             input_hash="hc",
@@ -482,20 +410,15 @@ class ForwardInvalidationTests(TestCase):
         from datetime import datetime
 
         from georiva.core.models import Catalog, Collection, Item
-        from georiva.processing.models import DerivationRun
+        from georiva.processing.models import DerivationLink, DerivationRun
         from georiva.processing.recipe import unit_hash
-        from georiva.staging.models import (
-            DerivationLink,
-            StagingCollection,
-            StagingItem,
-        )
 
         t = datetime(2020, 1, 1, tzinfo=UTC)
         catalog = Catalog.objects.create(organisation=make_organisation(), name="C", slug="c", file_format="geotiff")
 
-        # A: staging input.
-        scol = StagingCollection.objects.create(catalog=catalog, slug="a", name="a")
-        self.A = StagingItem.objects.create(collection=scol, datetime=t)
+        # A: a raw input.
+        acol = Collection.objects.create(catalog=catalog, slug="a", name="a")
+        self.A = Item.objects.create(collection=acol, time=t)
 
         # B: internal intermediate derived from A.
         bcol = Collection.objects.create(
@@ -515,7 +438,7 @@ class ForwardInvalidationTests(TestCase):
         )
         DerivationLink.objects.create(
             derived_item=self.B,
-            source_staging_item=self.A,
+            source_item=self.A,
             recipe_id="recipe_b",
             recipe_version="1",
             input_hash="hb",
@@ -534,7 +457,7 @@ class ForwardInvalidationTests(TestCase):
         )
         DerivationLink.objects.create(
             derived_item=self.C,
-            source_published_item=self.B,
+            source_item=self.B,
             recipe_id="recipe_c",
             recipe_version="1",
             input_hash="hc",
@@ -568,7 +491,7 @@ class ClimatologyCandidateUnitsTests(TestCase):
     def test_ignores_event_trigger(self):
         from georiva.processing.recipes.climatology import ClimatologyRecipe
 
-        units = list(ClimatologyRecipe().candidate_units({"staging_item_id": 5}))
+        units = list(ClimatologyRecipe().candidate_units({"published_item_id": 5, "collection_slug": "tas"}))
         self.assertEqual(units, [])
 
     def test_full_selector_still_enumerates(self):
@@ -605,36 +528,3 @@ class TriggerBuilderTests(TestCase):
         self.assertEqual(trigger["collection_id"], col.pk)
         self.assertEqual(trigger["collection_slug"], "anom")
         self.assertEqual(trigger["published_item_id"], item.pk)
-
-    def test_staging_item_trigger_carries_the_linked_core_collection_id(self):
-        from georiva.core.models import Catalog, Collection
-        from georiva.processing.invocation import staging_item_trigger
-        from georiva.staging.models import StagingCollection, StagingItem
-
-        catalog = Catalog.objects.create(organisation=make_organisation(), name="C", slug="c", file_format="geotiff")
-        core = Collection.objects.create(catalog=catalog, slug="rain", name="Rain")
-        sc = StagingCollection.objects.create(catalog=catalog, slug="rain", name="Rain", collection=core)
-        item = StagingItem.objects.create(collection=sc)
-
-        trigger = staging_item_trigger(item)
-
-        self.assertEqual(trigger["collection_id"], core.pk)
-        self.assertEqual(trigger["collection_slug"], "rain")
-        self.assertEqual(trigger["staging_item_id"], item.pk)
-
-    def test_staging_item_trigger_collection_id_is_none_when_unlinked(self):
-        # A staging collection registered before its core Collection existed has
-        # a null link — the trigger carries collection_id=None, and dispatch
-        # simply matches nothing (inert, not an error).
-        from georiva.core.models import Catalog
-        from georiva.processing.invocation import staging_item_trigger
-        from georiva.staging.models import StagingCollection, StagingItem
-
-        catalog = Catalog.objects.create(organisation=make_organisation(), name="C", slug="c", file_format="geotiff")
-        sc = StagingCollection.objects.create(catalog=catalog, slug="rain", name="Rain")
-        item = StagingItem.objects.create(collection=sc)
-
-        trigger = staging_item_trigger(item)
-
-        self.assertIsNone(trigger["collection_id"])
-        self.assertEqual(trigger["collection_slug"], "rain")

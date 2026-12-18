@@ -6,8 +6,8 @@ The contract core owns and the feed layer consumes (ADR 0008/0009):
                  ``DataFeed.get_derived_products()`` — the single source of
                  truth the wizard, invocation, tracking and chain UI all read
 ``chain``        the pure product-level DAG over those declarations. No DB, no
-                 run: product P depends on Q iff a *required* input of P at
-                 *published* tier names a collection among Q's outputs, unioned
+                 run: product P depends on Q iff a *required* input of P names
+                 a collection among Q's outputs, unioned
                  with P's explicit ``depends_on``
 
 Both are pure — no ORM, no recipe execution — which is what lets the feed layer
@@ -24,7 +24,6 @@ The chain is imported by its own path, ``core.derived_products.chain``.
 
 from .definitions import (  # noqa: F401
     CONFIG_FIELD_TYPES,
-    TIERS,
     TRIGGER_MODES,
     VISIBILITIES,
     ConfigField,

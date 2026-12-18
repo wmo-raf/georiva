@@ -7,13 +7,12 @@ and the AssetWriter mocked. Mirrors sources/tests/test_loader_fetchrun.py
 from datetime import UTC, datetime
 from unittest.mock import MagicMock, patch
 
-from django.db import IntegrityError, transaction
 from django.test import TestCase
 
 from georiva.core.models import Asset, Catalog, Collection, Item, Unit, Variable
 from georiva.organisations.testing import make_organisation
 from georiva.processing.engine import run, run_unit
-from georiva.processing.models import DerivationRun
+from georiva.processing.models import DerivationLink, DerivationRun
 from georiva.processing.recipe import (
     SOURCE_UNIT,
     BaseRecipe,
@@ -21,13 +20,7 @@ from georiva.processing.recipe import (
     OutputItem,
     ResolvedInput,
 )
-from georiva.processing.recipes.promotion import PromotionRecipe
-from georiva.staging.models import (
-    DerivationLink,
-    StagingAsset,
-    StagingCollection,
-    StagingItem,
-)
+from georiva.processing.tests.recipes import CopyRecipe
 
 
 def _mock_writer():
@@ -37,7 +30,7 @@ def _mock_writer():
     return w
 
 
-class _PromotionFixture(TestCase):
+class _CopyFixture(TestCase):
     def setUp(self):
         self.catalog = Catalog.objects.create(
             organisation=make_organisation(), name="CMIP6", slug="cmip6", file_format="geotiff"
@@ -53,44 +46,52 @@ class _PromotionFixture(TestCase):
             value_min=0,
             value_max=50,
         )
-        self.scol = StagingCollection.objects.create(catalog=self.catalog, slug="tas", name="tas")
-        self.sitem = StagingItem.objects.create(
-            collection=self.scol,
-            datetime=datetime(2020, 1, 1, tzinfo=UTC),
+        self.src_col = Collection.objects.create(catalog=self.catalog, slug="tas-raw", name="tas raw")
+        self.src_var = Variable.objects.create(
+            collection=self.src_col,
+            slug="tas",
+            name="tas",
+            source_unit=self.unit,
+            unit=self.unit,
+            value_min=0,
+            value_max=50,
+        )
+        self.src_item = Item.objects.create(
+            collection=self.src_col,
+            time=datetime(2020, 1, 1, tzinfo=UTC),
             bounds=[0, 0, 1, 1],
             crs="EPSG:4326",
             width=10,
             height=10,
         )
-        self.sasset = StagingAsset.objects.create(
-            item=self.sitem,
-            href="cmip6/tas/f.tif",
-            roles=["source"],
-            format="geotiff",
+        self.src_asset = Asset.objects.create(
+            item=self.src_item,
+            variable=self.src_var,
+            href="test-org/cmip6/tas-raw/tas/2020/01/01/tas_000000.tif",
+            roles=["data"],
+            format=Asset.Format.COG,
             checksum="abc123",
-            variable=self.variable,
         )
 
     def _unit(self):
-        return {"staging_item_id": self.sitem.pk}
+        return {"item_id": self.src_item.pk}
 
-    def _run_promotion(self):
+    def _run_copy(self):
         import numpy as np
 
-        recipe = PromotionRecipe()
         data = np.full((10, 10), 5.0, dtype="float32")
         with patch.object(
-            PromotionRecipe,
+            CopyRecipe,
             "read_raster",
             return_value=(data, [0, 0, 1, 1], "EPSG:4326", 10, 10),
         ):
-            return run_unit(recipe, self._unit(), writer=_mock_writer())
+            return run_unit(CopyRecipe(), self._unit(), writer=_mock_writer())
 
 
-class PromotionThroughEngineTests(_PromotionFixture):
-    def test_promotion_produces_cog_asset_and_link(self):
+class CopyThroughEngineTests(_CopyFixture):
+    def test_a_unit_produces_a_cog_asset_and_a_link(self):
 
-        result = self._run_promotion()
+        result = self._run_copy()
 
         self.assertEqual(result.status, "completed")
         item = Item.objects.get(pk=result.item_id)
@@ -104,15 +105,14 @@ class PromotionThroughEngineTests(_PromotionFixture):
         self.assertFalse(item.assets.filter(format=Asset.Format.PNG).exists())
 
         link = DerivationLink.objects.get(derived_item=item)
-        self.assertEqual(link.source_staging_item, self.sitem)
-        self.assertIsNone(link.source_published_item)
-        self.assertEqual(link.recipe_id, "promotion")
+        self.assertEqual(link.source_item, self.src_item)
+        self.assertEqual(link.recipe_id, "copy")
         self.assertEqual(link.recipe_version, "4")
         self.assertEqual(link.input_hash, result.input_hash)
 
     def test_derivation_run_records_lifecycle(self):
-        result = self._run_promotion()
-        run_rec = DerivationRun.objects.get(recipe_type="promotion")
+        result = self._run_copy()
+        run_rec = DerivationRun.objects.get(recipe_type="copy")
         self.assertEqual(run_rec.status, DerivationRun.Status.COMPLETED)
         self.assertEqual(run_rec.produced_item_id, result.item_id)
         self.assertEqual(run_rec.input_hash, result.input_hash)
@@ -123,14 +123,14 @@ class PromotionThroughEngineTests(_PromotionFixture):
 
         uhash = unit_hash(self._unit())
         first = DerivationRun.acquire(
-            recipe_type="promotion",
+            recipe_type="copy",
             recipe_version="1",
             unit_key=self._unit(),
             unit_hash=uhash,
         )
         self.assertIsNotNone(first)
         second = DerivationRun.acquire(
-            recipe_type="promotion",
+            recipe_type="copy",
             recipe_version="1",
             unit_key=self._unit(),
             unit_hash=uhash,
@@ -138,22 +138,22 @@ class PromotionThroughEngineTests(_PromotionFixture):
         self.assertIsNone(second)
 
     def test_rerun_unchanged_inputs_is_noop(self):
-        first = self._run_promotion()
+        first = self._run_copy()
         self.assertEqual(first.status, "completed")
 
-        second = self._run_promotion()
+        second = self._run_copy()
         self.assertEqual(second.status, "skipped")
 
         self.assertEqual(Item.objects.filter(collection=self.pub_col).count(), 1)
         self.assertEqual(DerivationLink.objects.count(), 1)
 
     def test_changed_checksum_recomputes_in_place(self):
-        first = self._run_promotion()
+        first = self._run_copy()
 
-        self.sasset.checksum = "DIFFERENT"
-        self.sasset.save(update_fields=["checksum"])
+        self.src_asset.checksum = "DIFFERENT"
+        self.src_asset.save(update_fields=["checksum"])
 
-        second = self._run_promotion()
+        second = self._run_copy()
         self.assertEqual(second.status, "completed")
         self.assertNotEqual(second.input_hash, first.input_hash)
 
@@ -164,75 +164,23 @@ class PromotionThroughEngineTests(_PromotionFixture):
         self.assertEqual(item.properties["derivation"]["input_hash"], second.input_hash)
 
     def test_dispatch_fans_out_one_task_per_unit(self):
-        StagingItem.objects.create(
-            collection=self.scol,
-            datetime=datetime(2020, 1, 2, tzinfo=UTC),
-            bounds=[0, 0, 1, 1],
-            crs="EPSG:4326",
-            width=10,
-            height=10,
-        )
+        Item.objects.create(collection=self.src_col, time=datetime(2020, 1, 2, tzinfo=UTC))
         with patch("georiva.processing.tasks.run_unit_task") as task:
-            run(PromotionRecipe(), {"collection_slug": "tas"}, dispatch=True)
+            run(CopyRecipe(), {"collection_slug": "tas-raw"}, dispatch=True)
         self.assertEqual(task.delay.call_count, 2)
         _, kwargs = task.delay.call_args
-        self.assertEqual(kwargs["recipe_type"], "promotion")
-
-    def test_promotion_targets_the_linked_core_collection_after_a_slug_rename(self):
-        # The staging collection is linked to its core Collection (ADR-0010 §3).
-        # Promotion resolves the output by that FK, so renaming the core
-        # collection's slug afterwards doesn't spawn a second collection (§5 AC4).
-        self.scol.collection = self.pub_col
-        self.scol.save(update_fields=["collection"])
-        self.pub_col.slug = "tas-renamed-by-operator"
-        self.pub_col.save(update_fields=["slug"])
-
-        result = self._run_promotion()
-
-        item = Item.objects.get(pk=result.item_id)
-        self.assertEqual(item.collection, self.pub_col)
-        # No stray collection created from the old slug.
-        self.assertEqual(Collection.objects.filter(catalog=self.catalog).count(), 1)
-
-
-class DerivationLinkConstraintTests(_PromotionFixture):
-    def _item(self):
-        return Item.objects.create(
-            collection=self.pub_col,
-            time=datetime(2021, 1, 1, tzinfo=UTC),
-        )
-
-    def test_rejects_zero_sources(self):
-        with self.assertRaises(IntegrityError), transaction.atomic():
-            DerivationLink.objects.create(
-                derived_item=self._item(),
-                recipe_id="promotion",
-                recipe_version="1",
-                input_hash="x",
-            )
-
-    def test_rejects_two_sources(self):
-        item = self._item()
-        with self.assertRaises(IntegrityError), transaction.atomic():
-            DerivationLink.objects.create(
-                derived_item=item,
-                source_staging_item=self.sitem,
-                source_published_item=item,
-                recipe_id="promotion",
-                recipe_version="1",
-                input_hash="x",
-            )
+        self.assertEqual(kwargs["recipe_type"], "copy")
 
 
 class _FakeRecipe(BaseRecipe):
-    """A trivial non-Promotion recipe — proves the engine is recipe-agnostic."""
+    """A trivial recipe of fixed inputs — proves the engine is recipe-agnostic."""
 
     type = "fake"
     input_units = {"src": SOURCE_UNIT}
     version = "1"
 
-    def __init__(self, collection, variable, staging_item, staging_asset):
-        self._c, self._v, self._si, self._sa = (collection, variable, staging_item, staging_asset)
+    def __init__(self, collection, variable, source_item, source_asset):
+        self._c, self._v, self._si, self._sa = (collection, variable, source_item, source_asset)
 
     def enumerate_units(self, selector):
         return [{"n": 1}]
@@ -267,9 +215,9 @@ class _FakeRecipe(BaseRecipe):
         ]
 
 
-class EngineIsRecipeAgnosticTests(_PromotionFixture):
+class EngineIsRecipeAgnosticTests(_CopyFixture):
     def test_fake_recipe_runs_through_engine(self):
-        recipe = _FakeRecipe(self.pub_col, self.variable, self.sitem, self.sasset)
+        recipe = _FakeRecipe(self.pub_col, self.variable, self.src_item, self.src_asset)
         result = run_unit(recipe, {"n": 1}, writer=_mock_writer())
 
         self.assertEqual(result.status, "completed")
@@ -287,7 +235,7 @@ class EngineIsRecipeAgnosticTests(_PromotionFixture):
         )
 
 
-class RegisterAssetMaterializationTests(_PromotionFixture):
+class RegisterAssetMaterializationTests(_CopyFixture):
     """An array OutputAsset materializes the served COG through the shared
     AssetMaterializer; an explicit format='png' OutputAsset addresses
     nothing and is skipped."""
@@ -376,7 +324,7 @@ class RegisterAssetMaterializationTests(_PromotionFixture):
     def test_run_unit_expands_the_derived_collections_extent(self):
         self.assertIsNone(self.pub_col.bounds)
 
-        result = self._run_promotion()
+        result = self._run_copy()
 
         self.assertEqual(result.status, "completed")
         self.pub_col.refresh_from_db()
@@ -387,7 +335,7 @@ class RegisterAssetMaterializationTests(_PromotionFixture):
         )
 
 
-class AssetOutputPathTests(_PromotionFixture):
+class AssetOutputPathTests(_CopyFixture):
     """Derived assets use the SAME path scheme as ingestion (ADR follow-up):
     {cat}/{coll}/{var}/{Y}/{MM}/{DD}/{var}_{HHMMSS}[__ref{...}].{ext} — the date
     lives in the path, the filename carries only the time (plus a forecast ref).
@@ -425,7 +373,7 @@ class AssetOutputPathTests(_PromotionFixture):
         self.assertEqual(path, "test-org/cmip6/tas/tas/2026/05/01/tas_060000__ref20260501T000000.tif")
 
 
-class SoftTimeLimitReleasesLockTests(_PromotionFixture):
+class SoftTimeLimitReleasesLockTests(_CopyFixture):
     """When a unit hits the Celery soft time limit, SoftTimeLimitExceeded is
     raised inside run_unit; it's caught, the run is marked FAILED, and the lock
     is released immediately — so a slow/hung unit recovers at once rather than
@@ -437,13 +385,13 @@ class SoftTimeLimitReleasesLockTests(_PromotionFixture):
         from georiva.processing.engine import run_unit
         from georiva.processing.models import DerivationRun
 
-        recipe = PromotionRecipe()
+        recipe = CopyRecipe()
         # The soft limit fires mid-read; run_unit's `except Exception` catches it.
-        with patch.object(PromotionRecipe, "read_raster", side_effect=SoftTimeLimitExceeded()):
+        with patch.object(CopyRecipe, "read_raster", side_effect=SoftTimeLimitExceeded()):
             with self.assertRaises(SoftTimeLimitExceeded):
                 run_unit(recipe, self._unit(), writer=_mock_writer())
 
-        run = DerivationRun.objects.get(recipe_type="promotion")
+        run = DerivationRun.objects.get(recipe_type="copy")
         self.assertEqual(run.status, DerivationRun.Status.FAILED)
         # FAILED is immediately reclaimable — the lock isn't held to LOCK_TIMEOUT
         # (it's not RUNNING; is_stale is a property, False for a non-RUNNING run).

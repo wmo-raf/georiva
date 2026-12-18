@@ -23,18 +23,6 @@ import logging
 logger = logging.getLogger(__name__)
 
 
-def staging_item_trigger(staging_item) -> dict:
-    """The arriving-input trigger for a newly registered StagingItem. Carries the
-    linked published-tier ``collection_id`` (the StagingCollection's core
-    Collection FK) alongside the slug (ADR-0010 §3); ``collection_id`` is ``None``
-    when the staging collection isn't linked yet, so dispatch matches nothing."""
-    return {
-        "staging_item_id": staging_item.pk,
-        "collection_id": staging_item.collection.collection_id,
-        "collection_slug": staging_item.collection.slug,
-    }
-
-
 def published_item_trigger(item) -> dict:
     """The arriving-input trigger for a Published item produced by a derivation
     (an intermediate that may itself feed a further derivation). Carries the
@@ -339,23 +327,18 @@ def invalidate_downstream(changed_item, *, dispatch: bool = True, sweep=None) ->
     Walk ``DerivationLink`` forward from a changed input and recompute every
     item derived from it — transitively, through internal intermediates.
 
-    ``changed_item`` is a StagingItem or a Published Item. Each derived item is
+    ``changed_item`` is an Item. Each derived item is
     re-run via its recorded ``DerivationRun`` (recipe_type + unit_key). Returns
     the number of downstream units re-dispatched.
     """
-    from georiva.staging.models import DerivationLink, StagingItem
-
-    from .models import DerivationRun
+    from .models import DerivationLink, DerivationRun
 
     count = 0
     seen: set[tuple[str, int]] = set()
     frontier = [changed_item]
     while frontier:
         node = frontier.pop()
-        if isinstance(node, StagingItem):
-            links = DerivationLink.objects.filter(source_staging_item=node)
-        else:  # a Published item that is itself an input to further derivations
-            links = DerivationLink.objects.filter(source_published_item=node)
+        links = DerivationLink.objects.filter(source_item=node)
 
         for link in links.select_related("derived_item__collection"):
             derived = link.derived_item

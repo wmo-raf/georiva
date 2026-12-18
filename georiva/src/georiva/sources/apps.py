@@ -23,6 +23,14 @@ class SourcesConfig(AppConfig):
 
         unit_completed.connect(on_unit_completed, dispatch_uid="sources.not_ready_wakeup")
 
+        # A product runs on the Items ingestion publishes into a collection it reads
+        # (ADR 0066 §8). Ingestion emits, sources listens.
+        from georiva.ingestion.domain_signals import items_published
+
+        from .derivation_invocation import on_items_published
+
+        items_published.connect(on_items_published, dispatch_uid="sources.published_arrivals")
+
         # A sweep reviving a run with no event of its own yet needs to know whose it is.
         from georiva.processing.invocation import register_origin_organisation_resolver
 

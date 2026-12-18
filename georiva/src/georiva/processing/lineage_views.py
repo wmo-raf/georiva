@@ -11,8 +11,7 @@ from django.urls import reverse
 from django.utils.translation import gettext as _
 
 from georiva.organisations.ownership import scope_rows
-from georiva.processing.models import DerivationAttemptFinished
-from georiva.staging.models import DerivationLink
+from georiva.processing.models import DerivationAttemptFinished, DerivationLink
 
 
 def attempt_inputs(request, event_id):
@@ -20,27 +19,12 @@ def attempt_inputs(request, event_id):
     if attempt is None:
         raise Http404("No such attempt.")
 
-    links = []
-    if attempt.produced_item_id is not None:
-        links = list(
-            DerivationLink.objects.filter(derived_item_id=attempt.produced_item_id).select_related(
-                "source_staging_item__collection", "source_published_item__collection"
-            )
-        )
     inputs = []
-    for link in links:
-        if link.source_staging_item_id:
-            item = link.source_staging_item
-            inputs.append(
-                {
-                    "tier": "staging",
-                    "collection": item.collection.slug,
-                    "time": item.datetime or item.start_datetime,
-                }
-            )
-        elif link.source_published_item_id:
-            item = link.source_published_item
-            inputs.append({"tier": "published", "collection": item.collection.slug, "time": item.time})
+    if attempt.produced_item_id is not None:
+        links = DerivationLink.objects.filter(derived_item_id=attempt.produced_item_id).select_related(
+            "source_item__collection"
+        )
+        inputs = [{"collection": link.source_item.collection.slug, "time": link.source_item.time} for link in links]
 
     return render(
         request,

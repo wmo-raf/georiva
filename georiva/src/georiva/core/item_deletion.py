@@ -187,12 +187,9 @@ def _producing_runs(item_ids) -> list[tuple[int, str]]:
 
 def _runs_fed_by(item_ids, *, exclude) -> list[tuple[int, str]]:
     """``(item pk, product label)`` for each derived item one of ``item_ids`` fed."""
-    from georiva.processing.models import DerivationRun
-    from georiva.staging.models import DerivationLink
+    from georiva.processing.models import DerivationLink, DerivationRun
 
-    derived = set(
-        DerivationLink.objects.filter(source_published_item_id__in=item_ids).values_list("derived_item_id", flat=True)
-    )
+    derived = set(DerivationLink.objects.filter(source_item_id__in=item_ids).values_list("derived_item_id", flat=True))
     derived -= exclude
     if not derived:
         return []

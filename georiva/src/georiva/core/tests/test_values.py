@@ -270,15 +270,15 @@ class WhatCanBeReadTests(AssetsBucketTestCase):
         np.testing.assert_array_equal(values.field(asset).data, EXPECTED)
 
     def test_an_object_in_another_bucket_is_read_by_its_key(self):
-        staging = Bucket(BucketType.STAGING, "georiva-assets")  # the same temporary directory
+        sources = Bucket(BucketType.SOURCES, "georiva-assets")  # the same temporary directory
         path = self.bucket.storage.path(KEY)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         Path(path).write_bytes(cog_bytes(south_up=True))
 
-        with mock.patch("georiva.core.values.session.storage.bucket", return_value=staging) as bucket:
-            field = values.field(values.Stored(BucketType.STAGING, KEY))
+        with mock.patch("georiva.core.values.session.storage.bucket", return_value=sources) as bucket:
+            field = values.field(values.Stored(BucketType.SOURCES, KEY))
 
-        bucket.assert_called_with(BucketType.STAGING)
+        bucket.assert_called_with(BucketType.SOURCES)
         np.testing.assert_array_equal(field.data, EXPECTED)
 
 

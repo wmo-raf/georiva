@@ -1,15 +1,15 @@
 # Derived products — plugin developer guide
 
 A **derived product** is a layer a feed computes from its own collections by
-running a registered recipe: a promotion that serves raw data 1:1, a climatology
-normal, an anomaly against that normal, and so on. This guide is the contract for
+running a registered recipe: a climatology normal, an anomaly against that normal, and so on. This guide is the contract for
 declaring them. See ADR-0008 for the original design and ADR-0009 for the chain,
 gates, and lifecycle decisions.
 
 Vocabulary (used throughout): in the chain DAG **products are edges** and
-**collections are nodes**. A collection lives at a **tier** — `staging`
-(loader-fed, pre-publish, never served) or `published` (served via
-STAC/EDR/tiles). One product may emit several output collections.
+**collections are nodes**. Every collection is published: a feed ingests its raw
+data straight to published, and a product reads its inputs from published
+collections (there is no staging tier, ADR-0066 §8). One product may emit
+several output collections.
 
 ## Declaring products
 
@@ -35,9 +35,8 @@ def get_derived_products(self):
                 ConfigField(key="min_years", type="int", default=30),
             ),
             inputs=(
-                InputRef(role="value", collection="rainfall", tier="staging"),
-                InputRef(role="baseline", collection="rainfall-climatology",
-                         tier="published"),
+                InputRef(role="value", collection="rainfall"),
+                InputRef(role="baseline", collection="rainfall-climatology"),
             ),
             outputs=(
                 OutputRef(role="anomaly", collection="rainfall-anomaly",
@@ -70,7 +69,7 @@ items it points at lives in the engine layer, not in your declaration.
 | `outputs` | tuple[`OutputRef`] | — | The collections this product produces. |
 | `trigger_mode` | str | — | `event` (fire on each arriving input), `scheduled` (per-interval), or `manual` (operator-triggered only). |
 | `default_enabled` | bool | `True` | Whether the product is pre-ticked in the wizard's opt-in step. |
-| `depends_on` | tuple[str] | `()` | Extra product keys this one depends on, for a non-data-flow dependency the tier rule can't infer (see below). |
+| `depends_on` | tuple[str] | `()` | Extra product keys this one depends on, for a non-data-flow dependency the edge rule can't infer (see below). |
 
 `validate_config(config)` (called by the wizard and the setup service) coerces
 each supplied option to its declared type, fills missing options from their
@@ -82,8 +81,7 @@ is caught before any row is written.
 > one of your `CollectionDefinition.key`s (a raw collection) or an output key of
 > one of your own products (a sibling output). It is **not** a global catalog
 > slug. `validate_chain` rejects an input key that resolves to neither, and two
-> products may not declare the same output key (a promotion serving the raw
-> collection 1:1 may reuse the raw key as its output). At enable time each key is
+> products may not declare the same output key. At enable time each key is
 > resolved once to a `Collection` and **pinned** as a binding row; every runtime
 > joint then matches by FK, so an operator renaming a collection's slug never
 > breaks routing, dispatch, or resolution.
@@ -94,7 +92,6 @@ is caught before any row is written.
 |---|---|---|---|
 | `role` | str | — | The recipe's name for this input (e.g. `value`, `baseline`). |
 | `collection` | str | — | Feed-local collection **key** consumed: a `CollectionDefinition.key` or a sibling product's output key (not a catalog slug). |
-| `tier` | str | — | `staging` or `published`. Determines both routing and dependency edges (below). |
 | `required` | bool | `True` | An optional input never blocks readiness and never creates a dependency edge. |
 
 ### `OutputRef`
@@ -121,11 +118,9 @@ is caught before any row is written.
 The chain is a **computed DAG**, pure over your declarations
 (`core/derived_products/chain.py`) — no DB, no run needed to draw it.
 
-- **Edge rule:** product **P depends on Q** iff a **required** input of P at the
-  **published** tier names a collection among Q's outputs, unioned with P's
-  `depends_on`. Tier awareness is essential: a staging input is fed by the
-  loader, so a required *staging* input never creates a product edge; only a
-  required *published* input (another product's served output) does.
+- **Edge rule:** product **P depends on Q** iff a **required** input of P names
+  a collection among Q's outputs, unioned with P's `depends_on`. An input naming
+  a raw collection is fed by the feed itself and creates no product edge.
 - **Stages:** products are laid out in topological stages (Kahn layering, stable
   in declaration order) — the lanes the wizard step and feed panel render. A
   product sits one stage after its dependencies.
@@ -148,7 +143,7 @@ Draw a clear line between the two:
   carries for each input/output (catalog-scoped, rename-safe, ADR-0010); any lazy
   `get_or_create` should be a bare fallback (`defaults={"name": slug}` at most)
   that normally finds the collection core already materialised. The binding
-  carries `role`/`collection`/`tier`/`collection_id` — never the display fields —
+  carries `role`/`collection`/`collection_id` — never the display fields —
   so a title edit can't change a recipe's unit identity.
 
 ## `default_enabled` and `depends_on`
@@ -159,7 +154,7 @@ Draw a clear line between the two:
   row is always provisioned — the opt-out lives in `is_enabled`, so an unticked
   product stays visible (disabled) and is one toggle from running.
 - **`depends_on`** is almost always unnecessary. If product P consumes product
-  Q's output at the published tier (the normal case — an anomaly reading a
+  Q's output (the normal case — an anomaly reading a
   climatology baseline), the edge is inferred for free; do **not** also list it.
   Reach for `depends_on` only for a genuine dependency with no data-flow edge
   (P needs Q to have run for a side effect, not for its output collection).
@@ -168,26 +163,24 @@ Draw a clear line between the two:
 ## Worked example: CHIRPS
 
 CHIRPS (`georiva-source-chirps`) is the reference implementation. Per selected
-resolution (e.g. `monthly`) it declares three products:
+resolution (e.g. `monthly`) it publishes the raw rainfall as it arrives and
+declares two products:
 
-- **Promotion** — `recipe_type="promotion"`, `trigger_mode="event"`. Input: the
-  raw slice at **staging**. Output: the same slug at **published** (title
-  "CHIRPS monthly rainfall"). Serves each staged slice 1:1.
 - **Climatology** — `recipe_type="chirps-climatology"`, `trigger_mode="manual"`.
-  Input: the raw slice at **staging**. Output:
+  Input: the published raw rainfall (role `value`). Output:
   `chirps-monthly-climatology`, declared **`visibility="internal"`** (a baseline
   the anomaly reads, never served). Config: `baseline_start`, `baseline_end`,
   `min_count`.
 - **Anomaly** — `recipe_type="chirps-anomaly"`, `trigger_mode="event"`. Inputs:
-  the raw slice at **staging** *and* the climatology at **published** (role
-  `baseline`, required). Outputs: `chirps-monthly-anomaly` and
+  the published raw rainfall (role `value`) *and* the climatology (role
+  `baseline`, required). Each raw Item published into the `value` collection
+  dispatches the anomaly for that slice. Outputs: `chirps-monthly-anomaly` and
   `chirps-monthly-relative-anomaly`, both public.
 
 From these declarations alone the chain computes exactly **anomaly →
-climatology** (the anomaly's required published baseline is climatology's
-output) and **no** edge to promotion (the anomaly's raw input is staging-tier).
-Promotion and climatology land in stage 1, anomaly in stage 2. CHIRPS needs no
-`depends_on` — the published baseline gives the edge — and its climatology
+climatology** (the anomaly's required baseline is climatology's output).
+Climatology lands in stage 1, anomaly in stage 2. CHIRPS needs no
+`depends_on` — the baseline gives the edge — and its climatology
 recipe no longer sets visibility: the `OutputRef` owns it, materialised on
 enable.
 
