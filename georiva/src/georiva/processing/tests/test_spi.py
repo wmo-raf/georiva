@@ -265,12 +265,13 @@ class SpiFitOnChirpsFailingCellsTests(SimpleTestCase):
         alpha, beta, dry = (fit.sel({BANDS: name}).values[0] for name in SPI_PARAMETERS)
         values = totals.values[:, 0, :]
         observed = np.isfinite(values).any(axis=0)
-        # Every place whose wet totals vary by more than a percent has a distribution, ocean has nothing.
+        # Every place wet in ten years or more whose wet totals vary by more than a tenth of themselves has a
+        # distribution (a shape below MAX_SHAPE); ocean has nothing.
         with np.errstate(all="ignore"):
             wet = np.where(values > 0, values.astype("float64"), np.nan)
-            varied = np.nanstd(wet, axis=0) / np.nanmean(wet, axis=0) > 0.01
-        gamma_like = ~failing & varied
-        self.assertGreater(gamma_like.sum(), 40)
+            varied = np.nanstd(wet, axis=0) / np.nanmean(wet, axis=0) > 0.12
+        gamma_like = ~failing & varied & (np.isfinite(wet).sum(axis=0) >= 10)
+        self.assertGreater(gamma_like.sum(), 30)
         self.assertTrue(np.isfinite(alpha[gamma_like]).all() and np.isfinite(beta[gamma_like]).all())
         self.assertTrue(np.isnan(dry[~observed]).all() and np.isnan(alpha[~observed]).all())
         # A distribution given is a distribution: both parameters finite and above nothing, or neither.
@@ -290,3 +291,89 @@ class SpiFitOnChirpsFailingCellsTests(SimpleTestCase):
         totals, failing = self.totals("m7", 7)
         alpha = spi_fit(totals, month(7)).sel({BANDS: "alpha"}).values[0]
         self.assertTrue(np.isnan(alpha[failing]).all())
+
+
+class SpiOnChirpsDrySeasonTests(SimpleTestCase):
+    """Real CHIRPS monthly June–August totals (fixtures/chirps_spi_dry_season_cells.npz): calibrated on
+    1991–2005, the years the dev data holds of the template's baseline, and August 1984 measured against it.
+
+    In the dry season, southern Africa's totals are a trickle a few hundredths of a millimetre to a
+    millimetre, nearly the same every year: their gamma fit had a shape near half a million, and every
+    1984 total off by a hair read ±8.21 — "below -1.5" swelled to 8.7 million km². ``kind``: 0 such a
+    trickle, 1 a place where it rains, 3 ocean."""
+
+    FIXTURE = Path(__file__).parent / "fixtures" / "chirps_spi_dry_season_cells.npz"
+
+    def setUp(self):
+        fixture = np.load(self.FIXTURE)
+        times = [pd.Timestamp(int(year), 8, 1) for year in fixture["years"]]
+        self.totals = cube(fixture["totals"][:, np.newaxis, :], times)
+        self.kind = fixture["kind"]
+
+    def index_1984(self, method="ML"):
+        calibration = self.totals.isel(t=slice(1, None))
+        fit = spi_fit(calibration, month(8), method=method)
+        time = [slots.start(month(8), 1991).replace(tzinfo=None)]
+
+        def band(name):
+            values = np.asarray(fit.sel({BANDS: name}).values)[np.newaxis]
+            return (
+                cube(values, time, fit.attrs["band_units"][name])
+                .assign_coords(slot=("t", [8]))
+                .assign_attrs(slot_resolution="month")
+            )
+
+        parameters = {name: band(name) for name in SPI_PARAMETERS}
+        return fit, spi(self.totals.isel(t=[0]), **parameters).values[0, 0]
+
+    def test_a_trickle_nearly_the_same_every_year_has_no_distribution(self):
+        for method in ("ML", "APP"):
+            with self.subTest(method=method):
+                fit, index = self.index_1984(method)
+                alpha = fit.sel({BANDS: "alpha"}).values[0]
+                self.assertTrue(np.isnan(alpha[self.kind == 0]).all())
+                self.assertTrue(np.isnan(index[self.kind == 0]).all())
+
+    def test_where_it_rains_the_index_is_a_plausible_one(self):
+        for method in ("ML", "APP"):
+            with self.subTest(method=method):
+                fit, index = self.index_1984(method)
+                alpha = fit.sel({BANDS: "alpha"}).values[0]
+                rain = self.kind == 1
+                self.assertTrue(np.isfinite(alpha[rain]).all())
+                self.assertTrue(np.isfinite(index[rain]).all())
+                # A drought year outside the calibration reads far out, but never at the end of the scale.
+                self.assertLess(np.abs(index[rain]).max(), 7)
+                self.assertTrue(np.isnan(index[self.kind == 3]).all())
+
+    def test_no_shape_of_a_fit_is_beyond_a_rainfall_record(self):
+        from georiva.processing.workflows.climate import MAX_SHAPE
+
+        fit, _index = self.index_1984()
+        alpha = fit.sel({BANDS: "alpha"}).values
+        self.assertLessEqual(np.nanmax(alpha), MAX_SHAPE)
+
+
+class SpiFitFewestWetTotalsTests(SimpleTestCase):
+    """A place whose slot was wet in too few calibration years has no distribution: a gamma fitted to a
+    handful of totals is no reference to measure a new one against."""
+
+    def totals(self, wet_years):
+        rng = np.random.default_rng(3)
+        times = pd.date_range("1991-07-01", periods=30, freq="12MS")
+        data = np.zeros((30, 1, 3), dtype="float32")
+        for place, wet in enumerate(wet_years):
+            data[:wet, 0, place] = rng.gamma(4.0, 30.0, size=wet)
+        return cube(data, times)
+
+    def test_fewer_wet_totals_than_ten_by_default_have_no_distribution(self):
+        fit = spi_fit(self.totals((9, 10, 30)), month(7))
+        alpha, dry = fit.sel({BANDS: "alpha"}).values[0], fit.sel({BANDS: "prob_zero"}).values[0]
+        self.assertTrue(np.isnan(alpha[0]))
+        self.assertTrue(np.isfinite(alpha[1:]).all())
+        self.assertAlmostEqual(float(dry[0]), 21 / 30)
+
+    def test_the_fewest_is_an_argument(self):
+        fit = spi_fit(self.totals((5, 4, 30)), month(7), min_wet=5)
+        alpha = fit.sel({BANDS: "alpha"}).values[0]
+        self.assertTrue(np.isfinite(alpha[0]) and np.isnan(alpha[1]))

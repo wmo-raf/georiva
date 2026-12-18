@@ -447,7 +447,13 @@ def spi_fit_graph(collection_id="climate/rain-monthly"):
             },
             "fit": {
                 "process_id": "spi_fit",
-                "arguments": {"data": {"from_node": "total"}, "slot": {"from_parameter": "slot"}, "method": "ML"},
+                # As few wet totals as xclim fits, the parity reference: ten calibration years here.
+                "arguments": {
+                    "data": {"from_node": "total"},
+                    "slot": {"from_parameter": "slot"},
+                    "method": "ML",
+                    "min_wet": 2,
+                },
                 "result": True,
             },
         }
