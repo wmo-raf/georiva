@@ -17,6 +17,7 @@ served unit: it reads in the unit the product names, filled with the served unit
 #1024 adds to §9 what a `per_run` window holds: the run's steps after its start up to and including its end,
 each holding the interval ending at it; the graph reads the unit's run and window as the parameters `run` and
 `window`.
+#1027 adds to §9 how a lookback window is declared and counted, and to §13 what is made again.
 
 ## Context
 
@@ -115,6 +116,12 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
      interval ending at it); the graph reads the run as `run` and the window as `window`.
    - A `per_arrival` input may declare a **lookback window** of N periods. The unit is ready when the whole window is
      present. An arriving period creates or refreshes every unit whose window includes it.
+     The product's `lookback` argument is N (1 when it names none), so it is in the digest; the arriving load reads
+     the window's first period up to the unit's own. Periods are counted in the arriving collection's
+     `time_resolution`: a month, dekad or pentad as a calendar period, a year from 1 January, a step of hours or
+     days from the period's own time; a resolution with no period of fixed length (seasonal, a climatology) takes no
+     window above 1. A step that totals the window (`rolling_sum`) reads its size from `lookback` too. The output is
+     the result's step at the unit's period.
    - Readiness stays generic: the required inputs are present. Conditions on the data (a minimum count of years)
      belong to the process.
    - A `per_arrival` product's arriving input is the `load_collection` whose temporal extent is the graph parameter
@@ -140,6 +147,9 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
 
 13. **Recompute follows lineage.** When an input Item is replaced, the outputs linked to it by `DerivationLink` are
     stale and rebuilt through the same path as a digest change. This is what makes lookback windows safe.
+    An Item is replaced when it is published again (ingestion re-publishing a period, or a product making an output
+    again), whatever the run mode of the products made from it; the outputs made again are published in turn, so a
+    correction runs down a chain. A product paused, or changed since it was published, is left as it is.
 
 14. **Outputs are provisioned on publish.** The output Collections and Variables are created in the catalog chosen
     in the wizard (by default, the first input's catalog), `private` by default, with name, unit and styling from the
