@@ -11,6 +11,7 @@ from django.shortcuts import render
 from django.utils.translation import gettext as _
 
 from georiva.organisations.access import get_org_object_or_404, require_active_org
+from georiva.organisations.ownership import scope_rows
 from georiva.processing import products
 from georiva.processing.models import DerivedProduct
 from georiva.processing.suggestions import suggestions
@@ -28,11 +29,11 @@ class UsingRow:
     reads: list
 
 
-def using(collections, organisation) -> list[UsingRow]:
-    """The products of ``organisation`` reading any of ``collections``, by name."""
+def using(request, collections) -> list[UsingRow]:
+    """The products of the organisation serving ``request`` reading any of ``collections``, by name."""
     wanted = {collection.pk for collection in collections}
     found = []
-    for product in DerivedProduct.objects.filter(organisation=organisation).order_by("name", "pk"):
+    for product in scope_rows(request, DerivedProduct.objects.all()).order_by("name", "pk"):
         reads = [entry.collection for entry in products.inputs(product) if entry.collection is not None]
         if any(collection.pk in wanted for collection in reads):
             found.append((product, reads))
@@ -75,7 +76,7 @@ def context(request, collections, organisation) -> dict:
     products), ``suggestions``, and ``may_add_product`` — whether each suggestion offers to create it."""
     collections = list(collections)
     return {
-        "using_products": using(collections, organisation) if may(request.user, "view") else [],
+        "using_products": using(request, collections) if may(request.user, "view") else [],
         "suggestions": suggestions(collections, organisation),
         "may_add_product": may(request.user, "add"),
     }

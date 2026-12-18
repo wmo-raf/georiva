@@ -44,6 +44,7 @@ from django.utils.translation import gettext_lazy
 
 from georiva.core.models import Catalog
 from georiva.organisations.access import require_active_org
+from georiva.organisations.ownership import scope_rows
 from georiva.processing import products
 from georiva.processing.models import DerivedProduct
 from georiva.processing.workflows import run as workflow
@@ -189,14 +190,14 @@ def _slots(template, graph=None):
     return found
 
 
-def _makers(organisation, template) -> dict:
+def _makers(request, template) -> dict:
     """For each input another product makes: the name of what makes it, and the organisation's such products."""
     makers = {}
     for slot in template.inputs:
         if not slot.made_by:
             continue
         needed = template_catalogue.get(slot.made_by)
-        found = DerivedProduct.objects.filter(organisation=organisation, template=slot.made_by).order_by("name")
+        found = scope_rows(request, DerivedProduct.objects.filter(template=slot.made_by)).order_by("name")
         makers[slot.node] = (needed.name if needed else slot.made_by, list(found))
     return makers
 
@@ -371,7 +372,7 @@ def step(request, step):
             data,
             organisation=organisation,
             slots=_slots(template, built),
-            makers=_makers(organisation, template),
+            makers=_makers(request, template),
             initial=_inputs_initial(state) if built is None else _built_initial(template, organisation, state),
         )
         if data is not None and form.is_valid():
@@ -416,7 +417,7 @@ def step(request, step):
         form = OutputsForm(
             data,
             organisation=organisation,
-            product=_draft(organisation, state),
+            product=_draft(request, state),
             initial=_output_initial(organisation, template, state),
         )
         if data is not None and form.is_valid():
@@ -499,12 +500,11 @@ class DraftRefused(ValueError):
     """The answers so far make no product, in words."""
 
 
-def _draft(organisation, state):
+def _draft(request, state):
     """The draft the wizard saved, if it did and it is still a draft of the organisation never published."""
     if not state.get("draft"):
         return None
-    found = DerivedProduct.objects.filter(organisation=organisation, pk=state["draft"], published_digest="")
-    return found.first()
+    return scope_rows(request, DerivedProduct.objects.filter(pk=state["draft"], published_digest="")).first()
 
 
 def _save_draft(request, organisation, template):
@@ -512,7 +512,7 @@ def _save_draft(request, organisation, template):
     there is one — and keep which in the session. Raises :class:`DraftRefused`, saying why it cannot be."""
     state = _state(request)
     graph, _arguments, inputs = _workflow(template, organisation, state)
-    catalog = Catalog.objects.filter(organisation=organisation, pk=state.get("catalog")).first()
+    catalog = scope_rows(request, Catalog.objects.filter(pk=state.get("catalog"))).first()
     try:
         with transaction.atomic():
             product = products.from_template(
@@ -525,7 +525,7 @@ def _save_draft(request, organisation, template):
                 output_catalog=catalog,
                 graph=graph,
                 variants=_variants_of(template, state),
-                into=_draft(organisation, state),
+                into=_draft(request, state),
             )
     except IntegrityError as e:
         raise DraftRefused(_("Another product is already called this.")) from e
@@ -537,7 +537,7 @@ def _save_draft(request, organisation, template):
 
 def _discard(request, organisation, state):
     """Delete the draft the wizard saved, and start again: from the product it was needed by, if any."""
-    product = _draft(organisation, state)
+    product = _draft(request, state)
     if product is not None:
         products.delete(product, keep_outputs=False)
     messages.success(request, _("The new product is discarded."))
