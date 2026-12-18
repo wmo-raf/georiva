@@ -144,7 +144,7 @@ def preview_key(product, unit: dict, step: str | None = None, *, width: int | No
     target = edited(product)
     payload = {
         "organisation": target.organisation_id,
-        "graph": workflow.digest(preview_graph(target.graph, step), target.fixed_arguments()),
+        "graph": workflow.digest(preview_graph(target.graph, step), target.fixed_arguments(), variants=target.variants),
         "unit": unit_hash(unit),
         "max_width": width or max_width(),
     }

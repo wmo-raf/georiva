@@ -129,6 +129,18 @@ class DescribeTabTests(_Settings):
         self.assertFalse(saved.is_active)
         self.assertFalse(saved.in_timeseries_store)
 
+    def test_it_saves_what_the_variable_measures(self):
+        self.client.post(self.tab_url("describe"), {**DESCRIBE, "standard_name": "air_temperature"})
+
+        self.assertEqual(self.saved().standard_name, "air_temperature")
+
+    def test_a_standard_name_that_is_not_one_is_refused(self):
+        response = self.client.post(self.tab_url("describe"), {**DESCRIBE, "standard_name": "Air Temperature"})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "A CF standard name")
+        self.assertEqual(self.saved().standard_name, "")
+
     def test_it_says_what_was_saved(self):
         response = self.client.post(self.tab_url("describe"), DESCRIBE, follow=True)
 

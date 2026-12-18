@@ -1,0 +1,30 @@
+{% load i18n %}
+{% comment %}
+    Products suggested for some collections' data (ADR 0066 §22), a dashed card each: the
+    template's name, what it shows in plain words, the Variable it would read, and — to someone
+    who may add products — a button starting the product wizard with that Variable chosen.
+    Takes `suggestions` (processing.suggestions.Suggestion), `may_add_product` and `empty_text`.
+    Needs core/css/object_page.css.
+{% endcomment %}
+{% if suggestions %}
+    <ul class="gr-object-cards gr-suggested-products">
+        {% for suggestion in suggestions %}
+            <li class="gr-object-card gr-object-card--available">
+                <div class="gr-object-card__head">
+                    <h3 class="gr-object-card__name">{{ suggestion.template.name }}</h3>
+                </div>
+                {% if suggestion.template.summary %}<p class="gr-object-card__meta">{{ suggestion.template.summary }}</p>{% endif %}
+                <p class="gr-object-card__meta">
+                    {% blocktrans with variable=suggestion.variable.name collection=suggestion.collection.name %}From {{ variable }} of {{ collection }}{% endblocktrans %}
+                </p>
+                {% if may_add_product %}
+                    <div class="gr-object-card__actions">
+                        <a href="{{ suggestion.create_url }}" class="button button-small">{% trans "Create this product" %}</a>
+                    </div>
+                {% endif %}
+            </li>
+        {% endfor %}
+    </ul>
+{% elif empty_text %}
+    <p class="gr-object-empty">{{ empty_text }}</p>
+{% endif %}

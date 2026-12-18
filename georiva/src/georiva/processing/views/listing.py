@@ -14,11 +14,13 @@ from django.utils.translation import gettext_lazy
 from wagtail.admin.views.generic.base import BaseListingView
 from wagtail.admin.widgets import HeaderButton
 
+from georiva.core.models import Collection
 from georiva.core.views.cards import CardListingMixin, CardRow, ChipGroup, ChipOption, SortOption
 from georiva.organisations.ownership import scope_rows
 from georiva.processing import products
 from georiva.processing.models import DerivedProduct
 
+from . import suggested
 from .product_page import ICON, STATUSES, last_runs, may, require, run_mode_text, status_of
 
 
@@ -92,6 +94,19 @@ class ProductIndexView(CardListingMixin, BaseListingView):
 
     def get_rows(self):
         return _rows(self.request)
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        # A first visit is not a dead end: with no product yet, what could be made from the
+        # organisation's data is suggested (ADR 0066 §22).
+        if not context["rows"] and not (self.is_searching or self.has_filters):
+            organisation = getattr(self.request, "active_org", None)
+            if organisation is not None and not DerivedProduct.objects.filter(organisation=organisation).exists():
+                collections = Collection.objects.filter(catalog__organisation=organisation).order_by(
+                    "catalog__name", "sort_order", "name"
+                )
+                context.update(suggested.context(self.request, collections, organisation))
+        return context
 
     def get_add_url(self):
         return reverse("products_new") if may(self.request.user, "add") else None

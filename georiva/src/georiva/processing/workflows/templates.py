@@ -14,6 +14,9 @@ or whose template takes an id already taken, loses that template only, and is lo
 **Inputs.** A template names the ``load_collection`` steps a user fills with a dataset
 (:class:`TemplateInput`): accepting it writes the chosen collection and Variable into
 that step, and the unit it reads in.
+
+**Suggestions.** An input may say what data it fits (:class:`Match`); the templates a
+collection's data fits are listed by ``processing.suggestions`` (ADR 0066 §22).
 """
 
 from __future__ import annotations
@@ -37,6 +40,61 @@ TEMPLATES_ATTRIBUTE = "TEMPLATES"
 
 
 @dataclass(frozen=True)
+class Match:
+    """What data a template's input is suggested for (ADR 0066 §19, §22).
+
+    Each field given must hold, and holds when the Variable or its collection has one of
+    its values; a field left empty asks nothing. A Match asking nothing matches nothing:
+    a template is suggested only for data it says it fits.
+
+    Core's templates match on what the data is — ``standard_names`` with
+    ``time_statistics``, ``statistic_windows`` and ``cadences`` — so a pushed or harvested
+    collection is offered them as a plugin's is. A plugin's own template may instead name
+    the collections its feed declares, as ``"<feed app label>/<definition key>"``.
+    """
+
+    #: CF standard names, any of (``Variable.standard_name``).
+    standard_names: tuple = ()
+    #: ``Variable.time_statistic`` values, any of (ADR 0051).
+    time_statistics: tuple = ()
+    #: ``Variable.statistic_window`` values, any of; ``""`` is an instantaneous value's.
+    statistic_windows: tuple = ()
+    #: ``Collection.time_resolution`` values, any of.
+    cadences: tuple = ()
+    #: Whether the collection holds forecasts; ``None`` asks nothing.
+    forecast: bool | None = None
+    #: A plugin's own collections: ``"<app label of its feed model>/<definition key>"``, any of.
+    collections: tuple = ()
+
+    def asks(self) -> bool:
+        return bool(
+            self.standard_names
+            or self.time_statistics
+            or self.statistic_windows
+            or self.cadences
+            or self.forecast is not None
+            or self.collections
+        )
+
+    def fits(self, variable, collection, collection_keys=()) -> bool:
+        """Whether ``variable`` of ``collection`` is data this input may read. ``collection_keys``:
+        the collection's ``"<app label>/<definition key>"`` of each feed that declared it."""
+        if not self.asks():
+            return False
+        checks = [
+            (self.standard_names, variable.standard_name),
+            (self.time_statistics, variable.time_statistic),
+            (self.statistic_windows, variable.statistic_window),
+            (self.cadences, collection.time_resolution),
+        ]
+        if any(wanted and value not in wanted for wanted, value in checks):
+            return False
+        if self.forecast is not None and collection.is_forecast != self.forecast:
+            return False
+        return not self.collections or bool(set(self.collections) & set(collection_keys))
+
+
+@dataclass(frozen=True)
 class TemplateInput:
     """A dataset the user chooses: which ``load_collection`` step of the workflow reads it."""
 
@@ -45,6 +103,8 @@ class TemplateInput:
     #: What the wizard calls it ("Daily rainfall").
     label: str
     help: str = ""
+    #: What data it is suggested for; ``None``: it is never suggested, only chosen.
+    match: Match | None = None
 
 
 @dataclass(frozen=True)
@@ -62,7 +122,11 @@ class ProductTemplate:
     #: Suggested values of the workflow's parameters, changed in the wizard.
     arguments: dict = field(default_factory=dict)
     run_mode: str = "fixed"
+    #: Which list-valued arguments are variants, and what each becomes (``DerivedProduct.variants``):
+    #: the template decides, not the user (ADR 0066 §10).
+    variants: dict = field(default_factory=dict)
     #: How the output is shown: ``output_variable`` (its slug; the first input's when absent),
+    #: ``slug`` (the address name the wizard suggests; from the product's name when absent),
     #: and later its name, unit and styling (ADR 0066 §14).
     display: dict = field(default_factory=dict)
     #: The ids of templates this one needs a product of (an anomaly needs a normal).

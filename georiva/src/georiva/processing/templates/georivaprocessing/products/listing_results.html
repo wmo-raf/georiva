@@ -7,6 +7,22 @@
     the collection it makes.
 {% endcomment %}
 
+{% block no_results_message %}
+    {{ block.super }}
+    {% if suggestions %}
+        {% comment %}
+            With no product yet, what the organisation's data could make (ADR 0066 §22).
+        {% endcomment %}
+        <section class="gr-panel gr-products-suggested" aria-labelledby="gr-products-suggested-title">
+            <div class="gr-panel__head">
+                <h2 class="gr-panel__title" id="gr-products-suggested-title">{% trans "Suggested for your data" %}</h2>
+                <span class="gr-panel__note">{% trans "Matched by what each dataset measures and how it is aggregated" %}</span>
+            </div>
+            <div class="gr-panel__body">{% include "georivaprocessing/suggestions/_suggested.html" %}</div>
+        </section>
+    {% endif %}
+{% endblock %}
+
 {% block card_facts %}
     {{ row.run_mode }}
     {% if row.reads %}&middot; {% blocktrans with names=row.reads|join:", " %}reads {{ names }}{% endblocktrans %}{% endif %}

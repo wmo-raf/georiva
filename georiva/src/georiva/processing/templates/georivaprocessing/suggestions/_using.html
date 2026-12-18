@@ -1,0 +1,23 @@
+{% load i18n %}
+{% comment %}
+    Products reading some collections (ADR 0066 §22, §23), a card each: its name linked to its
+    page, its status, when it runs and what it reads. Takes `using_products`
+    (processing.views.suggested.UsingRow) and `empty_text`. Needs core/css/object_page.css and
+    core/css/status.css.
+{% endcomment %}
+{% if using_products %}
+    <ul class="gr-object-cards gr-using-products">
+        {% for row in using_products %}
+            <li class="gr-object-card">
+                <div class="gr-object-card__head">
+                    <h3 class="gr-object-card__name"><a href="{% url 'products_page' row.product.pk %}">{{ row.product.name }}</a></h3>
+                    {% include "core/status/_chip.html" with status=row.status inactive=False %}
+                </div>
+                <p class="gr-object-card__meta">{{ row.run_mode }}</p>
+                {% if row.reads %}<p class="gr-object-card__meta">{% blocktrans with names=row.reads|join:", " %}Reads {{ names }}{% endblocktrans %}</p>{% endif %}
+            </li>
+        {% endfor %}
+    </ul>
+{% elif empty_text %}
+    <p class="gr-object-empty">{{ empty_text }}</p>
+{% endif %}

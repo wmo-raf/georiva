@@ -36,11 +36,11 @@ from .views import (
     feed_product_toggle,
     item_lineage,
     setup_wizard_select,
+    wizard_done,
     wizard_provision,
     wizard_step1_catalog,
     wizard_step2_feed,
     wizard_step3_collections,
-    wizard_step4_products,
 )
 from .viewsets import (
     DataFeedCreateView,
@@ -128,8 +128,8 @@ def urlconf_georivasources():
             wizard_step3_collections,
             name="wizard_step3_collections",
         ),
-        path("data-feeds/setup-wizard/<str:model_name>/products/", wizard_step4_products, name="wizard_step4_products"),
         path("data-feeds/setup-wizard/<str:model_name>/provision/", wizard_provision, name="wizard_provision"),
+        path("data-feeds/setup-wizard/done/<int:feed_pk>/", wizard_done, name="wizard_done"),
         path(
             "data-feeds/<int:feed_pk>/collections/add/<str:definition_key>/",
             definition_collection_add,

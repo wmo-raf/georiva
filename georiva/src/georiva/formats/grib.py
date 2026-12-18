@@ -94,6 +94,7 @@ class GRIBFormatPlugin(BaseFormatPlugin):
             - short_name: GRIB shortName
             - long_name: human-readable name
             - units: variable units
+            - standard_name: CF standard name, where cfgrib knows one ("" otherwise)
             - dimensions: list of dimension names
             - shape: tuple of dimension sizes
         """
@@ -120,6 +121,8 @@ class GRIBFormatPlugin(BaseFormatPlugin):
                         "short_name": key.short_name,
                         "long_name": attrs.get("long_name", var_name),
                         "units": attrs.get("units", ""),
+                        # What it measures (ADR 0066 §19); cfgrib says "unknown" for a parameter it has none for.
+                        "standard_name": _standard_name(attrs.get("standard_name")),
                         "dimensions": list(var.dims),
                         "shape": tuple(var.shape),
                         # What the message declares of its time statistic (ADR 0051).
@@ -443,3 +446,8 @@ class GRIBFormatPlugin(BaseFormatPlugin):
             float(np.nanmax(lats) + lat_res / 2),
         )
         return bounds, (lon_res, lat_res)
+
+
+def _standard_name(said) -> str:
+    """A CF standard name cfgrib gave a field, or "" where it gave none."""
+    return "" if not said or said == "unknown" else str(said)

@@ -90,7 +90,8 @@ def _pull_tabs(feed, real_feed):
     if real_feed.fetches_files:
         tabs.append(Tab(INGESTIONS, _("Ingestions"), reverse("data_feed_ingestions", kwargs={"feed_pk": feed.pk})))
     tabs += [
-        Tab(PRODUCTS, _("Products"), reverse("derived_product_chain", kwargs={"feed_pk": feed.pk})),
+        # The products reading its collections, and those suggested for them (ADR 0066 §22).
+        Tab(PRODUCTS, _("Derived products"), reverse("feed_derived_products", args=[feed.pk])),
         # Its Collections are a step of its Settings (ADR 0061 §2).
         Tab(SETTINGS, _("Settings"), settings_url(feed)),
     ]
@@ -102,6 +103,7 @@ def _push_tabs(feed):
         Tab(DELIVERIES, _("Deliveries"), reverse("push_feed_page", args=[feed.pk])),
         Tab(UPLOAD, _("Upload"), reverse("push_feed_upload", args=[feed.pk])),
         Tab(SENDERS, _("Senders"), reverse("push_feed_senders", args=[feed.pk])),
+        Tab(PRODUCTS, _("Derived products"), reverse("push_feed_derived_products", args=[feed.pk])),
         Tab(SETTINGS, _("Settings"), settings_url(feed)),
     ]
 

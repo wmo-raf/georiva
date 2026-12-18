@@ -20,11 +20,7 @@ from georiva.core.models import Catalog, Collection
 from georiva.organisations.testing import make_organisation
 from georiva.sources.models import DataFeed, DataFeedCollectionLink, DerivedProduct
 from georiva.sources.setup_service import SourceSetupService
-from georiva.sources.views import (
-    _transient_feed_for_products,
-    build_product_config_form,
-    selected_products_from_session,
-)
+from georiva.sources.views import build_product_config_form
 
 
 def _definition(**overrides):
@@ -289,34 +285,10 @@ class BuildProductConfigFormTests(TestCase):
         self.assertIsNone(build_product_config_form(_definition(config_schema=())))
 
 
-class TransientFeedForProductsTests(TestCase):
-    """The wizard's step 4 declares products on an unsaved feed (no
-    collection_links yet), so the selected resolutions are stashed on the
-    transient instance for an instance get_derived_products() to read."""
-
-    def test_stashes_selected_collection_keys_from_the_session(self):
-        session = {
-            "catalog_mode": "create",
-            "new_catalog_slug": "chirps",
-            "new_catalog_name": "CHIRPS",
-            "selected_collection_keys": ["chirps-monthly", "chirps-dekadal"],
-        }
-
-        feed = _transient_feed_for_products(DataFeed, session)
-
-        self.assertIsNone(feed.pk)
-        self.assertEqual(feed._wizard_selected_keys, ["chirps-monthly", "chirps-dekadal"])
-
-    def test_no_selection_stashes_an_empty_list(self):
-        feed = _transient_feed_for_products(DataFeed, {"catalog_mode": "create"})
-
-        self.assertEqual(feed._wizard_selected_keys, [])
-
-
 class SelectedDefinitionKeysTests(TestCase):
     """A feed's active definition keys — what an instance get_derived_products()
-    binds its products to — come from collection_links once saved, or the
-    wizard's stash while still transient, and must agree across the two."""
+    binds its products to — come from collection_links once saved, or a stash
+    on a transient feed, and must agree across the two."""
 
     def setUp(self):
         self.catalog = Catalog.objects.create(
@@ -330,7 +302,7 @@ class SelectedDefinitionKeysTests(TestCase):
 
         self.assertEqual(feed.selected_definition_keys(), ["chirps-monthly"])
 
-    def test_transient_feed_reads_keys_from_the_wizard_stash(self):
+    def test_transient_feed_reads_keys_from_its_stash(self):
         feed = DataFeed(name="Feed", catalog=self.catalog)
         feed._wizard_selected_keys = ["chirps-monthly"]
 
@@ -338,71 +310,3 @@ class SelectedDefinitionKeysTests(TestCase):
 
     def test_transient_feed_without_a_stash_has_no_keys(self):
         self.assertEqual(DataFeed(name="Feed").selected_definition_keys(), [])
-
-
-class SelectedProductsFromSessionTests(TestCase):
-    """The wizard hands provisioning a triple for *every* declared definition —
-    enablement from the operator's tick selection, config from the step-4 form —
-    so provisioning always writes a full row set with the opt-out in is_enabled."""
-
-    def setUp(self):
-        self.catalog = Catalog.objects.create(
-            organisation=make_organisation(), name="CHIRPS", slug="chirps", file_format="geotiff"
-        )
-        self.feed = DataFeed.objects.create(name="Feed", catalog=self.catalog)
-
-    def test_yields_a_triple_for_every_declared_definition(self):
-        anomaly = _definition(key="anomaly")
-        rolling = _definition(key="rolling")
-        session = {
-            "derived_products_config": {"anomaly": {"min_years": 25}},
-            "selected_product_keys": ["anomaly"],
-        }
-
-        with patch.object(DataFeed, "get_derived_products", return_value=[anomaly, rolling]):
-            triples = selected_products_from_session(self.feed, session)
-
-        # A triple per declared definition; enabled reflects the tick selection,
-        # config comes from the step-4 form (or {} for an unticked product).
-        self.assertEqual(
-            triples,
-            [(anomaly, {"min_years": 25}, True), (rolling, {}, False)],
-        )
-
-    def test_empty_selection_disables_every_product(self):
-        # Unticking all is a real choice — an empty list is honoured, not
-        # treated as "no selection made".
-        defn = _definition()
-        session = {"selected_product_keys": []}
-
-        with patch.object(DataFeed, "get_derived_products", return_value=[defn]):
-            triples = selected_products_from_session(self.feed, session)
-
-        self.assertEqual(triples, [(defn, {}, False)])
-
-    def test_absent_selection_falls_back_to_default_enabled(self):
-        # No selection stored (e.g. a stale/short-circuit path) → the plugin's
-        # declared default_enabled decides, so nothing regresses to disabled.
-        on = _definition(key="on", default_enabled=True)
-        off = _definition(key="off", default_enabled=False)
-
-        with patch.object(DataFeed, "get_derived_products", return_value=[on, off]):
-            triples = selected_products_from_session(self.feed, {})
-
-        self.assertEqual(triples, [(on, {}, True), (off, {}, False)])
-
-    def test_ignores_config_for_undeclared_products(self):
-        defn = _definition()
-        session = {
-            "derived_products_config": {"anomaly": {}, "ghost": {"x": 1}},
-            "selected_product_keys": ["anomaly", "ghost"],
-        }
-
-        with patch.object(DataFeed, "get_derived_products", return_value=[defn]):
-            triples = selected_products_from_session(self.feed, session)
-
-        self.assertEqual(triples, [(defn, {}, True)])
-
-    def test_no_declared_products_yields_nothing(self):
-        with patch.object(DataFeed, "get_derived_products", return_value=[]):
-            self.assertEqual(selected_products_from_session(self.feed, {}), [])

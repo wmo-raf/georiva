@@ -208,11 +208,10 @@ class DataFeed(PolymorphicModel, TimeStampedModel, ClusterableModel):
     def selected_definition_keys(self) -> list[str]:
         """The collection-definition keys this feed is bound to.
 
-        Read from collection_links once the feed is saved, else from the
-        wizard's transient stash (``_wizard_selected_keys``, set by
-        ``_transient_feed_for_products`` at step 4 before any link exists). An
-        instance ``get_derived_products()`` calls this so it declares the same
-        per-resolution products at the wizard step and at provisioning (ADR-0008).
+        Read from collection_links once the feed is saved, else from a transient
+        stash (``_wizard_selected_keys``), which a plugin's tests of its declarations
+        set on an unsaved feed. An instance ``get_derived_products()`` calls this to
+        declare its per-resolution products (ADR-0008).
         """
         if self.pk:
             return [link.definition_key for link in self.collection_links.all() if link.definition_key]
@@ -225,9 +224,9 @@ class DataFeed(PolymorphicModel, TimeStampedModel, ClusterableModel):
         An instance method (unlike get_collection_definitions): a product's
         declared inputs/outputs bind to this feed's actual collections, which is
         instance state. Override in subclasses to declare every
-        DerivedProductDefinition the plugin produces. The wizard's "Derived
-        Products" step presents these; invocation, tracking, and the chain UI
-        all read from the same declarations.
+        DerivedProductDefinition the plugin produces. Invocation, tracking, and
+        the chain UI read from these declarations; the setup wizard does not
+        (ADR 0066 §22: setting up a feed creates no product).
         """
         return []
 

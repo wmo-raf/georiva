@@ -226,6 +226,8 @@ def collection_items_list(request, collection_pk):
         "paginator": paginator,
         "elided_page_range": elided_page_range,
         "feeders": collection_feeders(collection),
+        # The products reading it and those suggested for its data (ADR 0066 §22).
+        "derived_products": collection_products(request, collection),
         "history": build_history(
             request,
             _collection_history_sources(collection),
@@ -270,6 +272,13 @@ def collection_history(request, collection_pk):
         title=collection.name,
         icon="folder-open-inverse",
     )
+
+
+def collection_products(request, collection) -> dict:
+    """What the Derived products panel draws: the products reading ``collection``, and those suggested for it."""
+    from georiva.processing.views import suggested
+
+    return suggested.context(request, [collection], collection.catalog.organisation)
 
 
 def collection_feeders(collection) -> list[dict]:

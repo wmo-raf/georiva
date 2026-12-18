@@ -466,16 +466,16 @@ class DerivedProduct(TimeStampedModel):
         blank=True,
         help_text=_("Values of the graph's parameters. A fixed product's range is its 'range': [start, end)."),
     )
-    run_mode = models.CharField(max_length=20, choices=RunMode.choices, default=RunMode.FIXED)
-    state = models.CharField(max_length=10, choices=State.choices, default=State.DRAFT, db_index=True)
     variants = models.JSONField(
         default=dict,
         blank=True,
         help_text=_(
-            "The arguments that are variants, each a list whose values multiply the units: "
-            "{argument: 'items' | 'collections'} (ADR 0066 §10). Their values are not in the digest."
+            "The list-valued arguments that multiply its units, and what each becomes: 'items' in its one "
+            "output collection (a calendar slot), or separate 'collections'."
         ),
     )
+    run_mode = models.CharField(max_length=20, choices=RunMode.choices, default=RunMode.FIXED)
+    state = models.CharField(max_length=10, choices=State.choices, default=State.DRAFT, db_index=True)
     published_digest = models.CharField(max_length=VERSION_LENGTH, blank=True, default="")
     published_at = models.DateTimeField(null=True, blank=True)
     draft = models.JSONField(
@@ -538,19 +538,18 @@ class DerivedProduct(TimeStampedModel):
         return cls.objects.filter(pk=int(pk)).first()
 
     def digest(self) -> str:
-        """The digest of the product as it stands (ADR 0066 §11)."""
+        """The digest of the product as it stands (ADR 0066 §11).
+
+        A variant's values are not in it: changing them adds and retracts units, and
+        rebuilds no other (§12). Which arguments are variants is.
+        """
         from georiva.processing.workflows.run import digest
 
-        return digest(self.graph, self.fixed_arguments())
+        return digest(self.graph, self.fixed_arguments(), variants=self.variants)
 
     def fixed_arguments(self) -> dict:
-        """The arguments in the digest: every one but a variant's values, and which arguments are variants."""
-        variants = self.variants or {}
-        fixed = {name: value for name, value in (self.arguments or {}).items() if name not in variants}
-        if variants:
-            # Not a parameter name openEO allows (letters, digits and _), so it never meets one.
-            fixed["georiva:variants"] = variants
-        return fixed
+        """Its arguments but its variants' values, which each unit has one of."""
+        return {name: value for name, value in (self.arguments or {}).items() if name not in (self.variants or {})}
 
 
 class _ProductOutputEvent(DomainEvent):

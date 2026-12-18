@@ -464,6 +464,8 @@ def scan_sample(uploaded, *, file_format: str = "") -> dict:
                 "name": v.get("name", ""),
                 "long_name": v.get("long_name", ""),
                 "units": v.get("units", ""),
+                # What it measures, where the file says: its Variable's, when created (ADR 0066 §19).
+                "standard_name": v.get("standard_name") or "",
                 # What the file declares of the field's time statistic: its Variable's, when created (ADR 0051).
                 **_declared_fields(v),
             }
@@ -1010,6 +1012,8 @@ def provision_variables(collections, assignments, scanned_variables, *, fresh_sl
             "value_min": seeding.value_min,
             "value_max": seeding.value_max,
             "sources": sources,
+            # A vector computed from two fields measures neither of them.
+            "standard_name": "" if derived else (scanned.get(variable_name) or {}).get("standard_name") or "",
             # A vector computed from two fields is instant, whatever they are.
             **(INSTANT.fields() if derived else _declared_fields(scanned.get(variable_name))),
         }

@@ -144,24 +144,30 @@ class PublishPlanTests(DraftTestCase):
         self.assertEqual(products.plan(product).run, [])
 
 
+def dekad(index):
+    return {"resolution": "dekad", "index": index}
+
+
 class VariantTests(DraftTestCase):
     """A variant's values are not in the digest: changing them adds and retracts units only."""
 
     def setUp(self):
         super().setUp()
-        self.product.variants = {"member": "items"}
-        self.product.arguments = {"range": RANGE, "member": [1, 2]}
+        self.product.variants = {"slot": products.VARIANT_ITEMS}
+        self.product.arguments = {"range": RANGE, "slot": [dekad(1), dekad(2)]}
         self.product.save()
         products.publish(self.product)
         self.collection = Collection.objects.create(catalog=self.catalog, name="Out", slug="out")
         DerivedProduct.objects.filter(pk=self.product.pk).update(output_collection=self.collection)
         self.product.refresh_from_db()
-        pk = self.product.pk
-        self.made = {member: self.made_by({"product": pk, "member": member}, day) for member, day in ((1, 5), (2, 6))}
+        self.made = {index: self.made_by(self.unit(index)) for index in (1, 2)}
 
-    def made_by(self, unit, day):
+    def unit(self, index):
+        return {"product": self.product.pk, "slot": dekad(index)}
+
+    def made_by(self, unit):
         """An output Item of ``unit``, as the engine leaves one: a completed run naming it."""
-        item = Item.objects.create(collection=self.collection, time=datetime(2026, 1, day, tzinfo=UTC))
+        item = Item.objects.create(collection=self.collection, time=products._output_time(self.product, unit))
         DerivationRun.objects.create(
             recipe_type=self.product.engine_type,
             recipe_version=self.product.published_digest,
@@ -174,39 +180,35 @@ class VariantTests(DraftTestCase):
         return item
 
     def test_each_variant_value_is_a_unit(self):
-        self.assertEqual(
-            products.units(self.product),
-            [{"product": self.product.pk, "member": 1}, {"product": self.product.pk, "member": 2}],
-        )
+        self.assertEqual(products.units(self.product), [self.unit(1), self.unit(2)])
 
     def test_a_variants_values_are_not_in_the_digest(self):
         before = self.product.digest()
-        self.product.arguments = {"range": RANGE, "member": [2, 3]}
+        self.product.arguments = {"range": RANGE, "slot": [dekad(2), dekad(3)]}
 
         self.assertEqual(self.product.digest(), before)
 
     def test_changing_a_variants_values_adds_the_new_units_and_retracts_the_removed(self):
-        products.edit(self.product, arguments={"range": RANGE, "member": [2, 3]})
+        products.edit(self.product, arguments={"range": RANGE, "slot": [dekad(2), dekad(3)]})
 
         plan = products.plan(self.product)
         self.assertEqual(plan.rebuild, False)
-        self.assertEqual(plan.run, [{"product": self.product.pk, "member": 3}])
-        self.assertEqual(plan.retract, [{"product": self.product.pk, "member": 1}])
+        self.assertEqual(plan.run, [self.unit(3)])
+        self.assertEqual(plan.retract, [self.unit(1)])
 
         with mock.patch("georiva.processing.tasks.run_unit_task.delay") as delay:
             products.start(self.product)
 
-        self.assertEqual([c.kwargs["unit"] for c in delay.call_args_list], [{"product": self.product.pk, "member": 3}])
+        self.assertEqual([c.kwargs["unit"] for c in delay.call_args_list], [self.unit(3)])
         self.assertFalse(Item.objects.filter(pk=self.made[1].pk).exists())
         self.assertTrue(Item.objects.filter(pk=self.made[2].pk).exists())
-        self.assertEqual(ProductOutputRetracted.objects.get().unit_key, {"product": self.product.pk, "member": 1})
-        gone = unit_hash({"product": self.product.pk, "member": 1})
-        self.assertFalse(DerivationRun.objects.filter(unit_hash=gone).exists())
+        self.assertEqual(ProductOutputRetracted.objects.get().unit_key, self.unit(1))
+        self.assertFalse(DerivationRun.objects.filter(unit_hash=unit_hash(self.unit(1))).exists())
 
     def test_a_variant_with_no_values_is_not_published(self):
-        products.edit(self.product, arguments={"range": RANGE, "member": []})
+        products.edit(self.product, arguments={"range": RANGE, "slot": []})
 
-        with self.assertRaisesMessage(Exception, "member"):
+        with self.assertRaisesMessage(Exception, "slot"):
             products.plan(self.product)
 
 
