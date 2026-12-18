@@ -279,7 +279,9 @@
 }
 /* A form's controls are as wide as what they hold, from the left, never the whole page: a line of
    text or a choice up to 40rem, a number or a year 12rem, an address name 16rem. On a narrow screen,
-   no wider than it. Every derived-product form: the wizard, Settings, the steps, Publish, Delete. */
+   no wider than it. Every derived-product form: the wizard, Settings, the steps, Publish, Delete. The
+   width includes the padding: a control in the "Several values" fold is otherwise sized without it. */
+.w-field__input :is(input, select, textarea) { box-sizing: border-box; }
 .w-field__input :is(input[type="text"], input:not([type]), input[type="email"], input[type="url"], textarea, select) {
     width: 100%;
     max-width: min(40rem, 100%);
@@ -302,3 +304,16 @@
 .gr-product-step__variants[open] > summary { list-style-type: disclosure-open; }
 .gr-product-step__variants > summary:hover { color: var(--w-color-text-link-default); }
 .gr-preview-choice select { max-width: min(40rem, 100%); }
+
+/* Wagtail's legacy help blocks are light-theme colours (critical-50 behind grey-600 text): bright pink
+   in dark mode. On a product's pages and the wizard they follow the theme, tinted by their state. */
+.help-block.help-critical,
+.help-block.help-warning,
+.help-block.help-info {
+    color: var(--w-color-text-context);
+    border: 1px solid var(--gr-help-tint);
+    background: color-mix(in srgb, var(--gr-help-tint) 12%, transparent);
+}
+.help-block.help-critical { --gr-help-tint: var(--w-color-critical-200); }
+.help-block.help-warning { --gr-help-tint: var(--w-color-warning-100); }
+.help-block.help-info { --gr-help-tint: var(--w-color-info-100); }
