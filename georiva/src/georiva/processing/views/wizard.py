@@ -200,7 +200,7 @@ def _read_inputs(graph, template, organisation, variables, made) -> dict:
     """``graph`` with each chosen dataset read where it is asked: a Variable, or what a product makes."""
     for node, variable in template.filled(variables).items():
         graph = products.read_variable(graph, node, organisation, variable)
-    for node, product in made.items():
+    for node, product in template.filled(made).items():
         graph = products.read_product(graph, node, organisation, product)
     return graph
 

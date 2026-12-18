@@ -18,6 +18,8 @@ served unit: it reads in the unit the product names, filled with the served unit
 each holding the interval ending at it; the graph reads the unit's run and window as the parameters `run` and
 `window`.
 #1027 adds to §9 how a lookback window is declared and counted, and to §13 what is made again.
+#1028 adds to §14 a result of several fields (`bands`), and to §17 the SPI processes, which read their
+parameters by slot.
 
 ## Context
 
@@ -156,6 +158,12 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
     template's display hints, then changed on their usual settings tabs. A collection is written by one product only.
     Deleting a product asks whether to keep its outputs as plain data or retract them.
 
+    A result may hold several fields along openEO's `bands` dimension — a fitted distribution's parameters, which
+    are only useful together. Its process declares each band with its own unit rule; each band is a Variable of the
+    one output collection, named by the band, and each output Item holds an asset per band. A product reading it
+    loads one band per `load_collection` step (`bands: ["alpha"]`); the template asks for the product once and
+    fills the other steps with it (`TemplateInput.also`).
+
 15. **Publishing and retracting an output are domain events** (ADR 0030): `ProductOutputPublished` and
     `ProductOutputRetracted`, with the product, the unit, the Item and a summary computed from the result. A raster:
     min, max, mean and the count of valid cells. Areas: per level, the polygon count, total area, the maximum inside
@@ -180,6 +188,15 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
     (`{"resolution": "dekad", "index": 14}`) and `properties["georiva:baseline"]` (`[1991, 2020]`). STAC serves it
     with `datetime: null` and `start_datetime` / `end_datetime` spanning the baseline. Every reader matches on the
     slot, never on the year.
+
+    SPI is two products (#1028). `spi_fit` is a `fixed` product with a slot variant: for each slot, a gamma
+    distribution fitted to each place's totals above nothing over the calibration range (maximum likelihood or
+    Thom's approximation, by xclim), and the share of totals that are nothing — the bands `alpha`, `beta` (in the
+    totals' unit) and `prob_zero`. `spi` is `per_arrival`, its lookback the time scale: it totals the window with
+    `rolling_sum`, as the fit did over the calibration range, and turns the period's total into a normal deviate
+    from its slot's parameters, matched by slot as an anomaly matches its normal, clipped to ±8.21 as xclim clips
+    it. It matches xclim's standardized index computed directly, but for one choice: where the calibration held no
+    rain at all, there is no index (xclim gives every period the top of the scale).
 
 18. **Vector outputs are GeoJSON assets** (`format=GEOJSON`) in the assets bucket, under the usual org-first,
     time-partitioned key. They are clipped to the catalog boundary as vectors, not by the raster clipper, deleted with

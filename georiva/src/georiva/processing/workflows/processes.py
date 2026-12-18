@@ -151,6 +151,9 @@ class ProcessEntry:
     fields: dict = field(default_factory=dict, compare=False)
     #: A parameter's name in words, where its own name is not enough, by name.
     labels: dict = field(default_factory=dict, compare=False)
+    #: A result of several fields along ``bands`` (a fitted distribution's parameters): each band's name
+    #: and how its unit follows the input's. Each is written as a Variable of its own; empty for one field.
+    bands: dict = field(default_factory=dict, compare=False)
 
     @property
     def summary(self) -> str:
@@ -310,6 +313,7 @@ def process(
     fields: dict | None = None,
     labels: dict | None = None,
     effects: Iterable[str] = (),
+    bands: dict | None = None,
 ):
     """Mark ``func`` as a process. It is registered where it is discovered, not here.
 
@@ -318,7 +322,8 @@ def process(
     ``fields`` says how the step list asks a parameter its schema does not describe
     well enough (:class:`Field`), ``labels`` a parameter's name in words.
     ``effects`` is anything the process would do besides compute — and declaring one
-    refuses it (ADR 0066 §3).
+    refuses it (ADR 0066 §3). ``bands`` names the fields of a result of several, along
+    its ``bands`` dimension, each with its unit rule.
     """
 
     def mark(function):
@@ -335,6 +340,7 @@ def process(
             rule = UnitRule(units)
             in_group = Group(group)
             asked = {name: Field(kind) for name, kind in (fields or {}).items()}
+            band_rules = {str(name): UnitRule(r) for name, r in (bands or {}).items()}
         except ValueError as e:
             raise ProcessRefused(f"Process {process_id}: {e}") from e
         if standard:
@@ -357,6 +363,7 @@ def process(
             takes_run=takes_run,
             fields=asked,
             labels=dict(labels or {}),
+            bands=band_rules,
         )
         return function
 

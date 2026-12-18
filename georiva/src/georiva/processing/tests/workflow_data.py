@@ -428,3 +428,57 @@ class PublishedMonthlyRainfall(PublishedDailyTemperature):
             organisation=self.organisation, name="Climate", slug="climate", file_format="geotiff"
         )
         self.monthly, self.rain = publish_monthly(self.materializer, self.climate)
+
+
+# ---- SPI-3 from parameters fitted once (#1028) ----
+
+
+def spi_fit_graph(collection_id="climate/rain-monthly"):
+    """Each place's 3-month totals over the range, fitted per calendar slot."""
+    return {
+        "process_graph": {
+            "load": {
+                "process_id": "load_collection",
+                "arguments": {"id": collection_id, "bands": ["rain"], "temporal_extent": {"from_parameter": "range"}},
+            },
+            "total": {
+                "process_id": "rolling_sum",
+                "arguments": {"data": {"from_node": "load"}, "size": {"from_parameter": "lookback"}},
+            },
+            "fit": {
+                "process_id": "spi_fit",
+                "arguments": {"data": {"from_node": "total"}, "slot": {"from_parameter": "slot"}, "method": "ML"},
+                "result": True,
+            },
+        }
+    }
+
+
+def spi_graph(collection_id="climate/rain-monthly"):
+    """Each arriving month's 3-month total against the fit of its month; the fit's loads are wired in."""
+    fit = {"process_id": "load_collection", "arguments": {"id": "", "bands": []}}
+    return {
+        "process_graph": {
+            "value": {
+                "process_id": "load_collection",
+                "arguments": {"id": collection_id, "bands": ["rain"], "temporal_extent": {"from_parameter": "period"}},
+            },
+            "total": {
+                "process_id": "rolling_sum",
+                "arguments": {"data": {"from_node": "value"}, "size": {"from_parameter": "lookback"}},
+            },
+            "alpha": {**fit, "arguments": {"id": "", "bands": ["alpha"]}},
+            "beta": {**fit, "arguments": {"id": "", "bands": ["beta"]}},
+            "prob_zero": {**fit, "arguments": {"id": "", "bands": ["prob_zero"]}},
+            "spi": {
+                "process_id": "spi",
+                "arguments": {
+                    "data": {"from_node": "total"},
+                    "alpha": {"from_node": "alpha"},
+                    "beta": {"from_node": "beta"},
+                    "prob_zero": {"from_node": "prob_zero"},
+                },
+                "result": True,
+            },
+        }
+    }
