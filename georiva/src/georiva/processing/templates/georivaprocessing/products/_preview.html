@@ -22,7 +22,7 @@
                         </a>
                         {% if step.state == "done" %}{% status label=_("Previewed") classname="w-status--primary" %}
                         {% elif step.state == "running" %}{% icon name="spinner" classname="gr-inline-spinner" %}{% status label=_("Computing") %}
-                        {% elif step.state == "failed" %}{% status label=_("Failed") classname="w-status--critical" %}{% endif %}
+                        {% elif step.state == "failed" %}<span class="gr-status gr-status--critical">{% trans "Failed" %}</span>{% endif %}
                     </li>
                 {% endfor %}
             </ol>

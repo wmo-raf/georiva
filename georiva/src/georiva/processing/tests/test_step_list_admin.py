@@ -278,8 +278,11 @@ class GridTests(AdminTestCase, PublishedForecastRainfall):
             self.text(soup, f"#step-{subtract} .gr-product-step__problems"),
         )
         # Said by a status chip in its header, and its lane under a quiet heading: no coloured border.
-        chip = soup.select_one(f"#step-{subtract} > .gr-product-step__head .w-status--critical")
+        # Core's critical status (core/css/status.css): Wagtail defines no w-status--critical, it drew grey.
+        chip = soup.select_one(f"#step-{subtract} > .gr-product-step__head .gr-status.gr-status--critical")
         self.assertEqual(chip.get_text(strip=True), "Does not fit")
+        self.assertIsNone(soup.select_one(".w-status--critical"))
+        self.assertIsNotNone(soup.select_one('link[href$="core/css/status.css"]'))
         self.assertEqual(self.text(soup, f"#step-{subtract} .gr-product-step__lane-intro"), "Combined with")
 
 
