@@ -1,0 +1,9 @@
+{% load i18n %}
+{% comment %}
+    The wizard's Steps buttons: Back, and Next, which keeps the values and goes on once every
+    step fits. Takes `back_url`.
+{% endcomment %}
+<div class="pwiz-actions">
+    <a class="button button-secondary" href="{{ back_url }}">{% trans "Back" %}</a>
+    <button type="submit" name="action" value="next" class="button">{% trans "Next" %}</button>
+</div>

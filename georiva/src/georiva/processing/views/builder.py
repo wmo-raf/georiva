@@ -1,0 +1,250 @@
+"""The Steps page, where a workflow is built as a list of steps (ADR 0066 §24): the wizard's and Settings'.
+
+Both pages are the same page over a different place to keep what is built: the
+wizard's session, or the product (its draft once published, ``products.edit``).
+:class:`Editing` is that place; :func:`page_context`, :func:`post` and the palette's
+:func:`add_context` / :func:`add` are the page.
+
+A workflow that is a list (``workflows.step_list``) is drawn as cards, each with its
+own values to choose (``step_forms.StepsForm``), buttons to move it up or down,
+remove it, or add a step after it, and what does not fit about it in words. One
+that is not a list is drawn read-only, saying why; the values its template left to
+choose may still be changed. Every button posts the page's values with it, so
+nothing typed is lost to a move.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable
+from dataclasses import dataclass
+from urllib.parse import urlencode
+
+from django.contrib import messages
+from django.core.exceptions import PermissionDenied
+from django.http import HttpResponseRedirect
+from django.utils.translation import gettext as _
+
+from georiva.processing import products
+from georiva.processing.workflows import step_list
+from georiva.processing.workflows.processes import Group
+
+from .step_forms import StepsForm
+from .steps import list_cards, step_cards
+
+
+@dataclass
+class Editing:
+    """A workflow being built, and where it is kept."""
+
+    organisation: object
+    graph: dict
+    arguments: dict
+    variants: dict
+    run_mode: str
+    #: What each load reads, for a graph and its arguments: ``ProductInput``s.
+    inputs_of: Callable
+    #: Keeps a changed graph and arguments.
+    save: Callable
+    #: The Steps page, and the palette's page.
+    page_url: str
+    add_url: str
+    editable: bool = True
+    may_view_json: bool = False
+
+    @property
+    def inputs(self) -> list:
+        return self.inputs_of(self.graph, self.arguments)
+
+    def form(self, data=None, *, listed=True) -> StepsForm:
+        return StepsForm(
+            data,
+            graph=self.graph,
+            arguments=self.arguments,
+            variants=self.variants or {},
+            run_mode=self.run_mode,
+            organisation=self.organisation,
+            inputs=self.inputs,
+            own_values=listed,
+        )
+
+
+def _parsed(graph):
+    """``(steps, why it is not a list)``: one of them is ``None``."""
+    try:
+        return step_list.parse(graph), None
+    except step_list.NotAList as e:
+        return None, str(e)
+
+
+def problems(editing: Editing, graph=None, arguments=None) -> list:
+    """What in the workflow does not fit, in words; nothing for one that is not a list."""
+    graph = editing.graph if graph is None else graph
+    arguments = editing.arguments if arguments is None else arguments
+    steps, _why = _parsed(graph)
+    if steps is None:
+        return []
+    found = step_list.problems(
+        steps, arguments=arguments, variants=editing.variants, inputs=editing.inputs_of(graph, arguments)
+    )
+    return found
+
+
+def page_context(editing: Editing, form: StepsForm | None = None) -> dict:
+    """What the Steps page draws: the list's cards with their fields, or the steps read-only."""
+    steps, why = _parsed(editing.graph)
+    inputs = editing.inputs
+    form = form if form is not None else editing.form(listed=steps is not None)
+    if not editing.editable:
+        for found in form.fields.values():
+            found.disabled = True
+    context = {
+        "form": form,
+        "listed": steps is not None,
+        "not_a_list": why,
+        "editable": editing.editable,
+        "running_totals": products.running_totals(editing.graph, inputs),
+        "add_url": editing.add_url,
+        "graph_json": json.dumps(editing.graph, indent=2) if editing.may_view_json else "",
+    }
+    if steps is None:
+        context["steps"] = step_cards(editing.graph, editing.arguments, inputs)
+        return context
+    found = step_list.problems(steps, arguments=editing.arguments, variants=editing.variants, inputs=inputs)
+    context.update(
+        {
+            "steps": list_cards(steps, editing.arguments, inputs, form=form, problems=found),
+            "problems": found,
+            "list_problems": [p.message for p in found if not p.node_id],
+            "main_needs_data": not (steps and steps[0].loads),
+        }
+    )
+    return context
+
+
+def _redirect(url, anchor=""):
+    return HttpResponseRedirect(f"{url}#{anchor}" if anchor else url)
+
+
+def post(request, editing: Editing, *, next_url: str | None = None):
+    """Handle the Steps page's form: its values, and the button pressed.
+
+    ``action`` is ``save`` or ``next`` (the wizard's Next, refused while a step does not
+    fit; the default when there is a ``next_url``), ``up:<step>``, ``down:<step>``,
+    ``remove:<step>``, ``add:<list>:<position>`` (to the palette), or ``undo`` with
+    ``node`` (a running total undone). Returns the response, or the form when its values
+    do not validate, to draw the page again with what is wrong.
+    """
+    if not editing.editable:
+        raise PermissionDenied
+    data = request.POST
+    action = data.get("action") or ("next" if next_url else "save")
+    if action == "undo":
+        node = data.get("node", "")
+        if node in {entry.node_id for entry in products.running_totals(editing.graph, editing.inputs)}:
+            graph, arguments = products.undo_running_total(editing.graph, editing.arguments, node)
+            editing.save(graph, arguments)
+            messages.success(request, _("Undo running total is added."))
+        return _redirect(editing.page_url)
+    steps, _why = _parsed(editing.graph)
+    form = editing.form(data, listed=steps is not None)
+    if not form.is_valid():
+        return form
+    graph, arguments = form.apply(editing.graph, editing.arguments, organisation=editing.organisation)
+    kind, _sep, target = action.partition(":")
+    anchor = ""
+    if kind in ("up", "down", "remove", "add") and steps is None:
+        messages.error(request, _("These steps cannot be changed here: the workflow is not a list."))
+        kind = "save"
+    try:
+        if kind in ("up", "down"):
+            graph = step_list.move(graph, target, up=kind == "up")
+            anchor = f"step-{target}"
+        elif kind == "remove":
+            graph = step_list.remove(graph, target)
+    except step_list.StepRefused as e:
+        messages.error(request, str(e))
+    if (graph, arguments) != (editing.graph, editing.arguments):
+        editing.save(graph, arguments)
+    if kind == "add":
+        lane_key, _sep, at = target.rpartition(":")
+        return HttpResponseRedirect(f"{editing.add_url}?{urlencode({'lane': lane_key, 'at': at})}")
+    if kind == "next":
+        found = problems(editing, graph, arguments)
+        if found:
+            messages.error(request, _("Some steps do not fit yet: see what each says."))
+            return _redirect(editing.page_url)
+        return HttpResponseRedirect(next_url)
+    if kind == "save" and editing.editable:
+        messages.success(request, _("The steps are saved."))
+    return _redirect(editing.page_url, anchor)
+
+
+# ---- the palette ------------------------------------------------------------------------------
+
+
+def _where(steps, lane_key: str, at: int) -> str:
+    """Where a step is being added, in words."""
+    numbers = step_list.numbers(steps)
+    held = step_list.lane(steps, lane_key)
+    if lane_key:
+        holder, i = step_list.find(steps, lane_key)
+        owner = _("the second dataset of step %(n)s, %(label)s") % {
+            "n": numbers[lane_key],
+            "label": holder[i].label,
+        }
+    else:
+        owner = _("the list")
+    if at <= 0:
+        return _("At the start of %(owner)s") % {"owner": owner}
+    if at >= len(held):
+        return _("At the end of %(owner)s, after %(label)s") % {"owner": owner, "label": held[-1].label}
+    return _("In %(owner)s, after step %(n)s, %(label)s") % {
+        "owner": owner,
+        "n": numbers[held[at - 1].node_id],
+        "label": held[at - 1].label,
+    }
+
+
+def _position(request) -> tuple[str, int | None]:
+    source = request.POST if request.method == "POST" else request.GET
+    lane_key = source.get("lane", "")
+    at = source.get("at", "")
+    return lane_key, int(at) if at.lstrip("-").isdigit() else None
+
+
+def add_context(request, editing: Editing) -> dict | None:
+    """The palette for one place in the list: each step offered, by group, with why one does not fit
+    there; ``None`` when the workflow is not a list or the place is not in it."""
+    steps, _why = _parsed(editing.graph)
+    if steps is None:
+        return None
+    lane_key, at = _position(request)
+    try:
+        held = step_list.lane(steps, lane_key)
+    except step_list.StepRefused:
+        return None
+    at = len(held) if at is None else max(0, min(at, len(held)))
+    groups = []
+    for group in Group:
+        offered = [e for e in step_list.palette() if e.group == group]
+        if offered:
+            rows = [(e, step_list.where_it_fits(steps, lane_key, at, e)) for e in offered]
+            groups.append({"label": group.label, "entries": rows})
+    return {"groups": groups, "where": _where(steps, lane_key, at), "lane": lane_key, "at": at}
+
+
+def add(request, editing: Editing):
+    """Add the palette's chosen step where asked, and go back to the list at it."""
+    if not editing.editable:
+        raise PermissionDenied
+    lane_key, at = _position(request)
+    try:
+        graph, node_id = step_list.add(
+            editing.graph, request.POST.get("key", ""), lane_key=lane_key, at=at, run_mode=editing.run_mode
+        )
+    except (step_list.StepRefused, step_list.NotAList) as e:
+        messages.error(request, str(e))
+        return _redirect(editing.page_url)
+    editing.save(graph, editing.arguments)
+    return _redirect(editing.page_url, f"step-{node_id}")

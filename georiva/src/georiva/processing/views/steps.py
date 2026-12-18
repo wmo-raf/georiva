@@ -1,9 +1,13 @@
-"""A workflow as a list of steps, read-only (ADR 0066 §24): what the Workflow tab and the wizard's
-Steps step show.
+"""A workflow as a list of step cards (ADR 0066 §24): what the Workflow tab, the wizard's Steps step
+and Settings show.
 
 Each top-level node of the graph is one step card, in the order the graph runs
 them; its arguments are shown bound — a parameter by its value, another step by
 its number, a dataset by its name, a callback (a reducer) by its process's label.
+
+:func:`step_cards` draws any graph, read-only. :func:`list_cards` draws one that is a
+list (``workflows.step_list``) to be changed: each card with its own fields, what
+does not fit about it in words, and whether it may move.
 """
 
 from __future__ import annotations
@@ -17,6 +21,7 @@ from django.utils.translation import gettext as _
 from georiva.geoprocessing import slots
 from georiva.processing.products import PERIOD
 from georiva.processing.workflows import run as workflow
+from georiva.processing.workflows import step_list
 from georiva.processing.workflows.processes import process_registry
 
 
@@ -40,6 +45,14 @@ class StepCard:
     result: bool = False
     #: The steps of a second dataset this step combines with, shown inside it.
     lane: list = field(default_factory=list)
+    #: Being changed: its form's fields, what does not fit about it, where it may go.
+    fields: list = field(default_factory=list)
+    problems: list = field(default_factory=list)
+    can_up: bool = False
+    can_down: bool = False
+    #: It combines with a second dataset: its lane may be added to, from its first step when it needs one.
+    combines: bool = False
+    lane_needs_data: bool = False
 
 
 def _order(nodes: dict) -> list[str]:
@@ -73,6 +86,14 @@ def _order(nodes: dict) -> list[str]:
 def _label(process_id: str) -> str:
     entry = process_registry.get(process_id)
     return entry.label if entry and entry.label else process_id
+
+
+def _description(node: dict) -> str:
+    """What the step is for: as the workflow says, else as its process does."""
+    if node.get("description"):
+        return node["description"]
+    entry = process_registry.get(node.get("process_id", ""))
+    return entry.summary if entry is not None else ""
 
 
 def _instant(value) -> str:
@@ -178,40 +199,85 @@ def step_cards(graph: dict, arguments: dict | None, inputs=()) -> list[StepCard]
 
     def card(node_id) -> StepCard:
         node = nodes[node_id]
-        process_id = node.get("process_id", "")
-        found = by_node.get(node_id)
-        shown = []
-        for name, value in node.get("arguments", {}).items():
-            note = ""
-            if value == {"from_parameter": PERIOD} and PERIOD not in arguments:
-                shown.append(StepArgument(name, _("each period, as it arrives")))
-                continue
-            if isinstance(value, dict) and set(value) == {"from_parameter"}:
-                note = _("the product's %(name)s") % {"name": value["from_parameter"]}
-                value = arguments.get(value["from_parameter"])
-            argument = StepArgument(name, text(value, numbers), note=note)
-            if found is not None and found.collection is not None and name == "id":
-                argument.value = f"{found.collection.catalog.name} › {found.collection.name}"
-                argument.url = reverse("collection_items_list", args=[found.collection.pk])
-            elif found is not None and found.collection is None and found.maker is not None and name == "id":
-                argument.value = _("what %(product)s makes") % {"product": found.maker.name}
-                argument.url = reverse("products_page", args=[found.maker.pk])
-                argument.note = _("made when it first runs")
-            elif found is not None and found.variable is not None and name == "bands":
-                argument.value = found.variable.name
-            shown.append(argument)
         return StepCard(
             number=numbers[node_id],
             node_id=node_id,
-            process_id=process_id,
-            label=_label(process_id),
-            description=node.get("description", ""),
-            arguments=shown,
+            process_id=node.get("process_id", ""),
+            label=step_list.step_label(node),
+            description=_description(node),
+            arguments=_shown(node, arguments, numbers, by_node.get(node_id)),
             result=bool(node.get("result")),
             lane=[card(inner) for inner in lanes.get(node_id, [])],
         )
 
     return [card(node_id) for node_id in main]
+
+
+def _shown(node: dict, arguments: dict, numbers: dict, found=None, *, leave_out=()) -> list[StepArgument]:
+    """A step's arguments as a card shows them, but those in ``leave_out``."""
+    shown = []
+    for name, value in node.get("arguments", {}).items():
+        if name in leave_out:
+            continue
+        note = ""
+        if value == {"from_parameter": PERIOD} and PERIOD not in arguments:
+            shown.append(StepArgument(name, _("each period, as it arrives")))
+            continue
+        if isinstance(value, dict) and set(value) == {"from_parameter"}:
+            note = _("the product's %(name)s") % {"name": value["from_parameter"]}
+            value = arguments.get(value["from_parameter"])
+        argument = StepArgument(name, text(value, numbers), note=note)
+        if found is not None and found.collection is not None and name == "id":
+            argument.value = f"{found.collection.catalog.name} › {found.collection.name}"
+            argument.url = reverse("collection_items_list", args=[found.collection.pk])
+        elif found is not None and found.collection is None and found.maker is not None and name == "id":
+            argument.value = _("what %(product)s makes") % {"product": found.maker.name}
+            argument.url = reverse("products_page", args=[found.maker.pk])
+            argument.note = _("made when it first runs")
+        elif found is not None and found.variable is not None and name == "bands":
+            argument.value = found.variable.name
+        shown.append(argument)
+    return shown
+
+
+def list_cards(steps, arguments: dict | None, inputs=(), *, form=None, problems=()) -> list[StepCard]:
+    """The cards of ``steps``, a list (``step_list.parse``) being changed: each with its fields from
+    ``form`` (a ``StepsForm``), its ``problems`` in words, and whether it may move up or down."""
+    numbers = step_list.numbers(steps)
+    by_node = {entry.node_id: entry for entry in inputs}
+    arguments = arguments or {}
+    about = {}
+    for problem in problems:
+        about.setdefault(problem.node_id, []).append(problem.message)
+
+    def cards(held) -> list[StepCard]:
+        found = []
+        for i, step in enumerate(held):
+            answered = form.answers.get(step.node_id, set()) if form is not None else set()
+            # Another step's output is said by the list itself; a reduction's callback by its label.
+            leave_out = set(answered) | set(step.entry.step_inputs) | {"reducer", "dimension"}
+            loads_first = bool(held) and held[0].loads
+            found.append(
+                StepCard(
+                    number=numbers[step.node_id],
+                    node_id=step.node_id,
+                    process_id=step.process_id,
+                    label=step.label,
+                    description=_description(step.node),
+                    arguments=_shown(step.node, arguments, numbers, by_node.get(step.node_id), leave_out=leave_out),
+                    result=bool(step.node.get("result")),
+                    lane=cards(step.lane),
+                    fields=form.fields_of(step.node_id) if form is not None else [],
+                    problems=about.get(step.node_id, []),
+                    can_up=i > 0 and not step.loads and not (i == 1 and loads_first),
+                    can_down=i < len(held) - 1 and not step.loads,
+                    combines=step.lane_input is not None,
+                    lane_needs_data=step.lane_input is not None and not (step.lane and step.lane[0].loads),
+                )
+            )
+        return found
+
+    return cards(steps)
 
 
 def every_card(cards: list[StepCard]) -> list[StepCard]:

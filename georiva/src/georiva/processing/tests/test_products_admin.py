@@ -218,7 +218,7 @@ class ProductPageTests(AdminTestCase):
         steps = soup.select(".gr-product-step")
         self.assertEqual(
             [self.text(step, ".gr-product-step__label") for step in steps],
-            ["Load dataset", "Select months or season", "Reduce a dimension"],
+            ["Load dataset", "Select months or season", "Mean over time"],
         )
         load, season, reduce = (step.get_text(" ", strip=True) for step in steps)
         self.assertIn("Daily", load)
@@ -346,13 +346,13 @@ class WizardTests(AdminTestCase):
         self.assertEqual(len(options), 1)
         self.assertIn("Daily", options[0])
 
-    def test_the_steps_are_shown_read_only(self):
+    def test_the_templates_steps_are_listed_to_be_changed(self):
         self.start()
         self.client.post(reverse("products_wizard", args=["inputs"]), {"load": self.variable.pk})
         soup = self.soup(reverse("products_wizard", args=["steps"]))
         labels = [s.get_text(strip=True) for s in soup.select(".gr-product-step__label")]
-        self.assertEqual(labels, ["Load dataset", "Select months or season", "Reduce a dimension"])
-        self.assertIsNone(soup.select_one(".gr-product-step input"))
+        self.assertEqual(labels, ["Load dataset", "Select months or season", "Mean over time"])
+        self.assertIsNotNone(soup.select_one('.gr-product-step button[value="remove:season"]'))
 
     def test_the_output_catalog_defaults_to_the_first_inputs(self):
         Catalog.objects.create(organisation=self.organisation, name="Another", slug="another", file_format="geotiff")

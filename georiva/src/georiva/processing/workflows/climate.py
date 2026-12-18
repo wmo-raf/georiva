@@ -16,10 +16,18 @@ import numpy as np
 
 from georiva.geoprocessing import slots
 
-from .processes import Group, Kind, UnitRule, process
+from .processes import Field, Group, Kind, UnitRule, process
 
 
-@process(label="Calendar normal", group=Group.CLIMATE, palette=True, units=UnitRule.SAME, version="1")
+@process(
+    label="Calendar normal",
+    group=Group.CLIMATE,
+    palette=True,
+    units=UnitRule.SAME,
+    version="1",
+    fields={"slot": Field.SLOT},
+    labels={"slot": "Calendar slot", "min_count": "Fewest values for a normal"},
+)
 def slot_normal(data, slot: dict, min_count: int = 1):
     """The mean of each place over the time steps of one calendar slot.
 
@@ -50,6 +58,8 @@ SLOT_RESOLUTION = "slot_resolution"
     accepts=Kind.RASTER,
     units=UnitRule.DIFFERENCE,
     version="1",
+    fields={"normal": Field.STEP},
+    labels={"relative": "Relative: a fraction of the normal"},
 )
 def slot_anomaly(data, normal, relative: bool = False):
     """Each period's departure from the normal of its own calendar slot.
