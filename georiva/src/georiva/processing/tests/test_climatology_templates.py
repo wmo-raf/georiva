@@ -98,6 +98,7 @@ class ClimatologyTemplateTests(PublishedMonthlyRainfall):
             sorted(offered),
             [
                 ("core:anomaly", "load"),
+                ("core:areas-above-or-below-thresholds-per-period", "load"),
                 ("core:linear-trend", "load"),
                 ("core:mean-over-range", "load"),
                 ("core:relative-anomaly", "load"),

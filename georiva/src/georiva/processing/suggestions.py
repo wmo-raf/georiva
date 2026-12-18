@@ -2,11 +2,14 @@
 
 A template's inputs say what data they fit (:class:`~.workflows.templates.Match`); a
 collection is offered each template one of its active Variables fits, for that
-Variable. One list, read wherever the data is shown: the end of the feed wizard, a
-feed's Derived products tab, the Collection page and the empty products listing.
+Variable (:func:`suggestions`). Wherever the data is shown — the end of the feed wizard,
+a feed's Derived products tab, the Collection page and the empty products listing — they
+are shown a card per template (:func:`by_template`): what it fits there, and the
+products already made from it.
 
 A template is not offered again for a Variable a product made from it already reads
-in that input: that product is listed as using the collection instead.
+in that input: that product is listed as using the collection instead, and the
+template's card stays while another Variable there fits it.
 """
 
 from __future__ import annotations
@@ -36,6 +39,40 @@ class Suggestion:
         return f"{reverse('products_new')}?{query}"
 
 
+@dataclass(frozen=True)
+class SuggestedTemplate:
+    """A template, suggested once for some collections: the Variables there it fits and no product made
+    from it reads yet, best fit first, and the products already made from it for their data."""
+
+    template: object
+    input: object
+    fits: tuple
+    used_by: tuple = ()
+    #: The collections it is suggested for: the wizard offers what fits them first.
+    scope: tuple = ()
+
+    #: How many of its fits the card names; the rest are counted.
+    NAMED = 2
+
+    @property
+    def create_url(self) -> str:
+        """The product wizard, started from the template, its input offering only the data that fits it."""
+        query = {"template": self.template.id, "input": self.input.node, "fitting": "1"}
+        if self.scope:
+            query["scope"] = ",".join(str(pk) for pk in self.scope)
+        return f"{reverse('products_new')}?{urlencode(query)}"
+
+    @property
+    def named(self) -> tuple:
+        """The fits the card names, each starting the wizard with its Variable chosen."""
+        return self.fits[: self.NAMED]
+
+    @property
+    def more(self) -> int:
+        """How many fits it names none of."""
+        return max(0, len(self.fits) - self.NAMED)
+
+
 def collection_keys(collections) -> dict:
     """Each collection's ``"<feed app label>/<definition key>"``, of every feed that declared it."""
     from georiva.sources.models import DataFeedCollectionLink
@@ -52,17 +89,23 @@ def collection_keys(collections) -> dict:
     return keys
 
 
-def _made(organisation) -> set:
-    """``(template id, input node, Variable pk)`` of each product of ``organisation`` made from a template."""
+def _made_by_product(organisation) -> list:
+    """``(product, template id, input node, Variable)`` of each input of each product of ``organisation``
+    made from a template."""
     from georiva.processing import products
     from georiva.processing.models import DerivedProduct
 
-    made = set()
-    for product in DerivedProduct.objects.filter(organisation=organisation).exclude(template=""):
+    made = []
+    for product in DerivedProduct.objects.filter(organisation=organisation).exclude(template="").order_by("name"):
         for entry in products.inputs(product):
             if entry.variable is not None:
-                made.add((product.template, entry.node_id, entry.variable.pk))
+                made.append((product, product.template, entry.node_id, entry.variable))
     return made
+
+
+def _made(organisation) -> set:
+    """``(template id, input node, Variable pk)`` of each product of ``organisation`` made from a template."""
+    return {(template, node, variable.pk) for _product, template, node, variable in _made_by_product(organisation)}
 
 
 def suggestions(collections, organisation, *, templates=None) -> list[Suggestion]:
@@ -101,6 +144,36 @@ def suggestions(collections, organisation, *, templates=None) -> list[Suggestion
                 if slot.match.fits(variable, collection, keys.get(collection.pk, ())):
                     found.append(Suggestion(template, slot, variable))
     return found
+
+
+def by_template(collections, organisation, *, templates=None) -> list[SuggestedTemplate]:
+    """:func:`suggestions` for ``collections``, a card per template: each Variable there it fits, in the
+    order of ``collections``, and the products already made from it reading their data. A template
+    every fitting Variable of which a product already reads is not suggested."""
+    collections = list(collections)
+    flat = suggestions(collections, organisation, templates=templates)
+    if not flat:
+        return []
+    scope = tuple(collection.pk for collection in collections)
+    held = {collection.pk for collection in collections}
+    used: dict[str, list] = {}
+    for product, template, _node, variable in _made_by_product(organisation):
+        if variable.collection_id in held and product not in used.setdefault(template, []):
+            used[template].append(product)
+    grouped: dict[str, list] = {}
+    for suggestion in flat:
+        grouped.setdefault(suggestion.template.id, []).append(suggestion)
+    found = [
+        SuggestedTemplate(
+            template=fits[0].template,
+            input=fits[0].input,
+            fits=tuple(fits),
+            used_by=tuple(used.get(template_id, ())),
+            scope=scope,
+        )
+        for template_id, fits in grouped.items()
+    ]
+    return sorted(found, key=lambda card: (card.template.name.lower(), card.template.id))
 
 
 def fitting(slot, variable) -> bool:

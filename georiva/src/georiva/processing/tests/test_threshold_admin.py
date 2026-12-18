@@ -36,9 +36,36 @@ class SuggestionTests(ThresholdAdminTestCase):
         }
         self.assertIn((TEMPLATE, "tp"), found)
         self.assertNotIn((TEMPLATE, "t2m"), found)
+        # The template for every new period of data that is not a forecast is not offered a forecast.
+        self.assertNotIn(("core:areas-above-or-below-thresholds-per-period", "tp"), found)
+
+    def test_a_wind_component_is_not_suggested(self):
+        from georiva.core.models import Variable
+
+        from .workflow_data import unit
+
+        Variable.objects.create(
+            collection=self.forecast,
+            name="10 m u wind",
+            slug="10u",
+            source_unit=unit("m/s"),
+            unit=unit("m/s"),
+            standard_name="eastward_wind",
+        )
+        found = {(s.template.id, s.variable.slug) for s in suggestions.suggestions([self.forecast], self.organisation)}
+        self.assertNotIn((TEMPLATE, "10u"), found)
 
 
 class WizardTests(ThresholdAdminTestCase):
+    def test_the_clean_up_is_sized_by_the_forecasts_cells(self):
+        """AIFS-like here: 0.05° cells, about 5.6 km. Shown on Steps, and changed there."""
+        self.begin()
+        sized = {"close_km": 11, "min_area_km2": 120, "simplify_km": 2.8}
+        self.assertEqual(self.client.session["georiva_product_wizard"]["sized"], sized)
+        soup = self.soup(reverse("products_wizard", args=["steps"]))
+        shown = {name: soup.select_one(f"input[name$='{name}']")["value"] for name in sized}
+        self.assertEqual(shown, {"close_km": "11", "min_area_km2": "120", "simplify_km": "2.8"})
+
     def test_a_running_total_is_offered_undo_running_total(self):
         self.begin()
         steps = reverse("products_wizard", args=["steps"])

@@ -268,7 +268,12 @@ def _workflow(template, organisation, state) -> tuple[dict, dict, list]:
         graph = _read_inputs(
             template.graph(), template, organisation, _variables(organisation, state), _products(organisation, state)
         )
-    arguments = {**template.arguments, **(state.get("step_arguments") or {}), **(state.get("arguments") or {})}
+    arguments = {
+        **template.arguments,
+        **(state.get("sized") or {}),
+        **(state.get("step_arguments") or {}),
+        **(state.get("arguments") or {}),
+    }
     return graph, arguments, _inputs_of(organisation, template, _variants_of(template, state))(graph, arguments)
 
 
@@ -326,6 +331,8 @@ def new(request):
 
     A suggestion (ADR 0066 §22) opens it with ``template``, ``input`` and ``variable``: the
     template is chosen, that input reads the Variable, and the wizard goes on to its Inputs.
+    With ``fitting``, its inputs offer only the data that fits them, that of the collections
+    ``scope`` names (pks, comma separated) first.
     """
     require(request, "add")
     organisation = require_active_org(request)
@@ -337,6 +344,11 @@ def new(request):
         if slot is not None and variable.isdigit():
             if readable_variables(organisation).filter(pk=int(variable)).exists():
                 state["inputs"] = {slot.node: int(variable)}
+        if request.GET.get("fitting"):
+            state["fitting"] = True
+            scope = [int(pk) for pk in request.GET.get("scope", "").split(",") if pk.isdigit()]
+            if scope:
+                state["scope"] = scope
         request.session[_SESSION_KEY] = state
         return redirect(_step_url(INPUTS))
     if request.method == "POST":
@@ -390,6 +402,8 @@ def step(request, step):
             matches={i.node: i.match for i in template.inputs},
             run_mode=template.run_mode,
             own_origin=draft.engine_type if draft is not None else "",
+            only_fitting=bool(state.get("fitting")),
+            scope=state.get("scope") or (),
             initial=_inputs_initial(state) if built is None else _built_initial(template, organisation, state),
         )
         if data is not None and form.is_valid():
@@ -401,6 +415,10 @@ def step(request, step):
                 "inputs": {node: v.pk for node, v in form.variables().items()},
                 "products": {node: p.pk for node, p in form.products().items()},
             }
+            if template.per_cell and template.inputs:
+                # Sized by the grid of the data chosen (ADR 0066 §22): its defaults, still changed on Steps.
+                first = form.variables().get(template.inputs[0].node)
+                changes["sized"] = products.cell_arguments(template, first) if first is not None else {}
             if "graph" in state:
                 changes["graph"] = _read_inputs(
                     copy.deepcopy(state["graph"]), template, organisation, form.variables(), form.products()
@@ -548,7 +566,11 @@ def _save_draft(request, organisation, template):
                 name=state["name"],
                 slug=state["slug"],
                 inputs={**_chosen(organisation, state), **{e.node_id: e.variable for e in inputs if e.variable}},
-                arguments={**(state.get("step_arguments") or {}), **(state.get("arguments") or {})},
+                arguments={
+                    **(state.get("sized") or {}),
+                    **(state.get("step_arguments") or {}),
+                    **(state.get("arguments") or {}),
+                },
                 output_catalog=catalog,
                 graph=graph,
                 variants=_variants_of(template, state),

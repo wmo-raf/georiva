@@ -62,9 +62,10 @@ def input_match(match, run_mode: str):
     return match if match.forecast is not None else dataclasses.replace(match, forecast=forecast)
 
 
-def grouped_choices(variables, organisation, match=None) -> list:
-    """The choices of a dataset: what fits the input's ``match`` first, under its own heading, then the rest;
-    one list where the input says nothing of what it fits."""
+def grouped_choices(variables, organisation, match=None, *, only_fitting=False, scope=()) -> list:
+    """The choices of a dataset: what fits the input's ``match`` first, under its own heading — that of the
+    collections ``scope`` names (pks) first of it — then the rest, unless ``only_fitting``; one list where the
+    input says nothing of what it fits."""
     from georiva.processing.suggestions import collection_keys
 
     if match is None or not match.asks():
@@ -72,10 +73,12 @@ def grouped_choices(variables, organisation, match=None) -> list:
     keys = collection_keys({v.collection for v in variables})
     fitting = [v for v in variables if match.fits(v, v.collection, keys.get(v.collection_id, ()))]
     others = [v for v in variables if v not in fitting]
+    if scope:
+        fitting.sort(key=lambda v: v.collection_id not in scope)
     groups = []
     if fitting:
         groups.append((_("Fits this input"), variable_choices(fitting, organisation)))
-    if others:
+    if others and not (only_fitting and fitting):
         groups.append((_("Other data") if fitting else _("Data"), variable_choices(others, organisation)))
     return groups
 
@@ -144,12 +147,15 @@ class InputsForm(forms.Form):
         matches=None,
         own_origin="",
         run_mode="",
+        only_fitting=False,
+        scope=(),
         **kwargs,
     ):
         """``slots``: ``(node_id, label, help)`` of each input, in order. ``makers``: for an input another
         product makes, ``(the name of what makes it, the organisation's products that do)``, by its step's id.
         ``matches``: what each input fits (a template's ``Match``), by its step's id; ``own_origin``: the
-        product's engine type, whose outputs it never reads."""
+        product's engine type, whose outputs it never reads. ``only_fitting``: an input that says what it
+        fits offers nothing else (a suggestion started it), the data of the collections ``scope`` names first."""
         super().__init__(*args, **kwargs)
         self.organisation = organisation
         self.makers = makers or {}
@@ -161,7 +167,8 @@ class InputsForm(forms.Form):
             if node_id not in self.makers:
                 match = input_match(matches.get(node_id), run_mode) if run_mode else matches.get(node_id)
                 offered = suitable(readable, match=match)
-                choices = [("", "---------"), *grouped_choices(offered, organisation, match)]
+                grouped = grouped_choices(offered, organisation, match, only_fitting=only_fitting, scope=scope)
+                choices = [("", "---------"), *grouped]
                 self.fields[node_id] = forms.TypedChoiceField(
                     label=label, help_text=help_text, choices=choices, coerce=int
                 )

@@ -35,6 +35,7 @@ class CatalogueTests(PublishedDailyTemperature):
             [
                 "core:anomaly",
                 "core:areas-above-or-below-thresholds",
+                "core:areas-above-or-below-thresholds-per-period",
                 "core:mean-over-range",
                 "core:relative-anomaly",
                 "core:linear-trend",

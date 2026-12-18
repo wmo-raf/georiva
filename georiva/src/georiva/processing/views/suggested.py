@@ -14,7 +14,7 @@ from georiva.organisations.access import get_org_object_or_404, require_active_o
 from georiva.organisations.ownership import scope_rows
 from georiva.processing import products
 from georiva.processing.models import DerivedProduct
-from georiva.processing.suggestions import suggestions
+from georiva.processing.suggestions import by_template
 
 from .product_page import last_runs, may, run_mode_text, status_of
 
@@ -73,11 +73,12 @@ def maker(request, collection) -> MakerRow | None:
 
 def context(request, collections, organisation) -> dict:
     """What the partials draw for ``collections``: ``using_products`` (to someone who may see
-    products), ``suggestions``, and ``may_add_product`` — whether each suggestion offers to create it."""
+    products), ``suggestions`` — a card per template (``SuggestedTemplate``), its fits spanning every one
+    of ``collections`` — and ``may_add_product`` — whether each suggestion offers to create it."""
     collections = list(collections)
     return {
         "using_products": using(request, collections) if may(request.user, "view") else [],
-        "suggestions": suggestions(collections, organisation),
+        "suggestions": by_template(collections, organisation),
         "may_add_product": may(request.user, "add"),
     }
 
