@@ -1326,7 +1326,8 @@
 
             function showAreasLegend(assetElement, features) {
                 document.getElementById('layerTitle').textContent = assetElement.dataset.assetName || 'Areas';
-                document.getElementById('layerUnits').textContent = assetElement.dataset.assetUnits || '';
+                // Each level says its unit (or none, for an index): none is printed again beneath.
+                document.getElementById('layerUnits').textContent = '';
                 const scale = document.getElementById('legendScale');
                 scale.replaceChildren();
                 const list = document.createElement('ul');

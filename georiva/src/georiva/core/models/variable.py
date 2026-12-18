@@ -393,6 +393,13 @@ class Variable(TimeStampedModel, ClusterableModel, Orderable):
     def units(self):
         return self.unit.symbol
 
+    @property
+    def shown_unit(self) -> str:
+        """The served unit as a page prints it beside a value: nothing for a quantity with none."""
+        from georiva.core.unit_utils import shown_unit
+
+        return shown_unit(self.unit.symbol)
+
     # ── Area statistic (#991) ───────────────────────────────────────────────
 
     @property

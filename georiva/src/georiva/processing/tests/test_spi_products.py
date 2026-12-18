@@ -216,6 +216,41 @@ class OutputStyleTests(SpiTestCase):
         self.assertIsNone(display.first_range(np.array([np.nan])))
 
 
+class SpiPreviewTests(SpiTestCase):
+    """A preview of the output is drawn as the output is once published: SPI dry to wet over ±3, not over
+    whatever its values span (ADR 0066 §14, §25)."""
+
+    def setUp(self):
+        super().setUp()
+        from .test_product_previews import use_previews_bucket
+
+        use_previews_bucket(self)
+        products.start(self.fit)
+        self.spi = self.spi_product()
+        self.unit = products.units(self.spi)[-1]
+
+    def preview(self, step=None):
+        from .test_product_previews import made
+
+        return made(self.spi, self.unit, step)
+
+    def test_the_index_is_previewed_dry_to_wet_over_plus_and_minus_three(self):
+        found = self.preview()
+
+        self.assertEqual(found.state, "done", found.facts)
+        self.assertEqual(found.facts["drawn"], [-3.0, 3.0])
+        self.assertEqual(found.facts["ramp"][0], [0.0, "#7f2704"])
+        self.assertEqual(found.facts["ramp"][3], [0.5, "#f7f7f7"])
+        self.assertEqual(found.facts["ramp"][-1], [1.0, "#2166ac"])
+
+    def test_a_step_before_the_output_is_drawn_over_its_own_values(self):
+        found = self.preview(step="total")
+
+        self.assertEqual(found.state, "done", found.facts)
+        self.assertEqual(found.facts["drawn"], [found.facts["min"], found.facts["max"]])
+        self.assertEqual(found.facts["ramp"][0], [0.0, "#440154"])
+
+
 class LookbackTests(SpiTestCase):
     def test_the_index_totals_over_the_window_its_fit_was_fitted_to(self):
         spi = self.spi_product()

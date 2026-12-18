@@ -34,7 +34,7 @@
     {% if not area %}
         <p class="vs-chooser-current">
             {% trans "This variable's range and curve:" %}
-            <strong>{{ variable.served_range.0 }} – {{ variable.served_range.1 }}{% if variable.units %} {{ variable.units }}{% endif %}, {{ variable.get_scale_type_display|lower }}</strong>
+            <strong>{{ variable.served_range.0 }} – {{ variable.served_range.1 }}{% if variable.shown_unit %} {{ variable.shown_unit }}{% endif %}, {{ variable.get_scale_type_display|lower }}</strong>
         </p>
     {% endif %}
 

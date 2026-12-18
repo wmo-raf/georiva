@@ -182,8 +182,8 @@
                                                    {% if not variable.has_coverage %}disabled{% endif %}>
                                             <span class="gr-items-var-label">{{ variable.name }}</span>
 {% include "datasets/includes/app_marks.html" %}
-                                            {% if variable.units %}
-                                                <small class="gr-mono gr-items-var-unit">{{ variable.units }}</small>
+                                            {% if variable.shown_unit %}
+                                                <small class="gr-mono gr-items-var-unit">{{ variable.shown_unit }}</small>
                                             {% endif %}
                                         </label>
                                     {% endfor %}
@@ -205,8 +205,8 @@
                                                                {% if not variable.has_coverage %}disabled{% endif %}>
                                                         <span class="gr-items-var-label">{{ variable.name }}</span>
 {% include "datasets/includes/app_marks.html" %}
-                                                        {% if variable.units %}
-                                                            <small class="gr-mono gr-items-var-unit">{{ variable.units }}</small>
+                                                        {% if variable.shown_unit %}
+                                                            <small class="gr-mono gr-items-var-unit">{{ variable.shown_unit }}</small>
                                                         {% endif %}
                                                     </label>
                                                 {% endfor %}

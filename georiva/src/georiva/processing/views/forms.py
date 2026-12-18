@@ -30,7 +30,7 @@ def variable_label(variable, organisation) -> str:
     where = f"{collection.catalog.name} › {collection.name} › {variable.name}"
     if collection.catalog.organisation_id != organisation.pk:
         where = f"{collection.catalog.organisation.name} › {where}"
-    return f"{where} ({variable.unit.symbol})"
+    return f"{where} ({variable.shown_unit})" if variable.shown_unit else where
 
 
 def suitable(variables, *, match=None, own_origin: str = "") -> list:

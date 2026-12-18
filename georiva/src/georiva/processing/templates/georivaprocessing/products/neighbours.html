@@ -1,5 +1,5 @@
 {% extends "georivaprocessing/products/base.html" %}
-{% load i18n %}
+{% load i18n georiva_tags %}
 {% comment %}
     A product's Inputs & outputs: its direct neighbours both ways (ADR 0066 §23) — the
     collections it is derived from, and the product making each when one does; the collection
@@ -24,7 +24,7 @@
                             </h3>
                         </div>
                         {% if entry.description %}<p class="gr-object-card__meta">{{ entry.description }}</p>{% endif %}
-                        {% if entry.variable %}<p class="gr-object-card__meta">{{ entry.variable.name }} · {% blocktrans with unit=entry.arguments.units %}read in {{ unit }}{% endblocktrans %}</p>{% endif %}
+                        {% if entry.variable %}<p class="gr-object-card__meta">{{ entry.variable.name }}{% with unit=entry.arguments.units|shown_unit %}{% if unit %} · {% blocktrans %}read in {{ unit }}{% endblocktrans %}{% endif %}{% endwith %}</p>{% endif %}
                         {% if entry.made_by %}
                             <p class="gr-object-card__meta">{% trans "Made by" %} <a href="{% url 'products_page' entry.made_by.pk %}">{{ entry.made_by.name }}</a></p>
                         {% endif %}

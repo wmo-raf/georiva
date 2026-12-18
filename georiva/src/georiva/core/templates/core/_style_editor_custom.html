@@ -35,7 +35,7 @@
 <table class="vs-stops-table" id="{{ ids }}-stops-table">
     <thead>
     <tr>
-        <th>{% trans "Value" %}{% if variable.units %} ({{ variable.units }}){% endif %}</th>
+        <th>{% trans "Value" %}{% if variable.shown_unit %} ({{ variable.shown_unit }}){% endif %}</th>
         <th>{% trans "Color" %}</th>
         <th></th>
         <th></th>
@@ -56,8 +56,8 @@
     <table class="vs-stops-table vs-classes-table">
         <thead>
         <tr>
-            <th>{% trans "From" %}{% if variable.units %} ({{ variable.units }}){% endif %}</th>
-            <th>{% trans "To" %}{% if variable.units %} ({{ variable.units }}){% endif %}</th>
+            <th>{% trans "From" %}{% if variable.shown_unit %} ({{ variable.shown_unit }}){% endif %}</th>
+            <th>{% trans "To" %}{% if variable.shown_unit %} ({{ variable.shown_unit }}){% endif %}</th>
             <th>{% trans "Color" %}</th>
             <th></th>
             <th></th>

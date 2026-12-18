@@ -184,7 +184,9 @@ def sweep_derivations():
     soft_time_limit=RUN_UNIT_SOFT_TIME_LIMIT_SECONDS,
     time_limit=RUN_UNIT_HARD_TIME_LIMIT_SECONDS,
 )
-def preview_task(self, organisation_id: int, graph: dict, parameters: dict, key: str, width: int):
+def preview_task(
+    self, organisation_id: int, graph: dict, parameters: dict, key: str, width: int, display: dict | None = None
+):
     """Compute one unit of a derived product, up to a step, as a preview (ADR 0066 §25).
 
     Given the graph and its parameters as they were when it was asked for, so a
@@ -198,4 +200,4 @@ def preview_task(self, organisation_id: int, graph: dict, parameters: dict, key:
     if organisation is None:
         logger.info("preview_task: organisation %s is gone", organisation_id)
         return None
-    return make(organisation=organisation, graph=graph, parameters=parameters, key=key, width=width)
+    return make(organisation=organisation, graph=graph, parameters=parameters, key=key, width=width, display=display)

@@ -11,11 +11,11 @@
 {% endcomment %}
 <div class="vs-field-row vs-area-range">
     <div class="vs-field">
-        <label for="{{ form.area_min.id_for_label }}">{{ form.area_min.label }}{% if variable.units %} ({{ variable.units }}){% endif %}</label>
+        <label for="{{ form.area_min.id_for_label }}">{{ form.area_min.label }}{% if variable.shown_unit %} ({{ variable.shown_unit }}){% endif %}</label>
         {{ form.area_min }}
     </div>
     <div class="vs-field">
-        <label for="{{ form.area_max.id_for_label }}">{{ form.area_max.label }}{% if variable.units %} ({{ variable.units }}){% endif %}</label>
+        <label for="{{ form.area_max.id_for_label }}">{{ form.area_max.label }}{% if variable.shown_unit %} ({{ variable.shown_unit }}){% endif %}</label>
         {{ form.area_max }}
     </div>
     <button type="button" class="button button-secondary" data-area-fit data-url="{{ fit_url }}">{% if fits_latest %}{% trans "Fit to latest item" %}{% else %}{% trans "Fit to this item" %}{% endif %}</button>

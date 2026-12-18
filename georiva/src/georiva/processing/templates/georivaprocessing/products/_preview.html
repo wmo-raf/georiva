@@ -51,6 +51,9 @@
                         {% else %}
                             <span class="gr-preview-range">{{ preview.facts.min|floatformat:"-3" }} – {{ preview.facts.max|floatformat:"-3" }}</span> {{ preview.facts.unit|shown_unit }}
                             <span class="gr-preview-legend" data-preview-legend></span>
+                            {% if preview.facts.drawn.0 != preview.facts.min or preview.facts.drawn.1 != preview.facts.max %}
+                                <span class="gr-preview-drawn">{% blocktrans trimmed with low=preview.facts.drawn.0|floatformat:"-3" high=preview.facts.drawn.1|floatformat:"-3" %}coloured as published, from {{ low }} to {{ high }}{% endblocktrans %}</span>
+                            {% endif %}
                         {% endif %}
                     </dd>
                     <dt>{% trans "Resolution" %}</dt>
@@ -83,7 +86,7 @@
                     <dd>{{ preview.facts.computed_at|slice:":16" }} UTC — {% trans "kept for 24 hours, then computed again when asked for" %}</dd>
                 </dl>
             {% elif preview.state == "running" %}
-                <p class="gr-preview-waiting" data-preview-state="{{ state_url }}">{% icon name="spinner" classname="gr-inline-spinner" %} {% trans "Computing one unit on the processing queue…" %}</p>
+                <p class="gr-preview-waiting" data-preview-state="{{ state_url }}">{% icon name="spinner" classname="gr-inline-spinner" %} {% trans "Computing one unit…" %}</p>
             {% else %}
                 {% if preview.state == "failed" %}
                     <p class="help-block help-critical">{% blocktrans with error=preview.facts.error %}The preview failed: {{ error }}{% endblocktrans %}{% if preview.facts.empty_why %} {{ preview.facts.empty_why }}{% endif %}</p>

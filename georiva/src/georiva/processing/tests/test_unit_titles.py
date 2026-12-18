@@ -1,6 +1,6 @@
 """A unit said in words: what the Preview's unit picker and each Runs tab row call it (ADR 0066 §23, §25)."""
 
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, TestCase
 from django.urls import reverse
 
 from georiva.processing import products
@@ -76,3 +76,27 @@ class RangeTitleTests(SimpleTestCase):
     def test_a_range_of_days_is_said_by_days(self):
         product = _product(arguments={"range": ["2026-01-01T00:00:00Z", "2026-01-04T00:00:00Z"]})
         self.assertEqual(products.unit_title(product, {"product": 1}), "2026-01-01–2026-01-03")
+
+
+class InputLabelTests(TestCase):
+    """An input's choice, the wizard's Inputs and its Publish summary, names a unit only where there is one."""
+
+    def setUp(self):
+        from georiva.core.models import Unit
+        from georiva.organisations.testing import make_org_tree, make_organisation
+
+        self.organisation = make_organisation()
+        self.variable = make_org_tree(self.organisation)["variable"]
+        self.dimensionless, _ = Unit.objects.get_or_create(symbol="dimensionless", defaults={"name": "dimensionless"})
+
+    def label(self):
+        from georiva.processing.views.forms import variable_choices
+
+        return variable_choices([self.variable], self.organisation)[0][1]
+
+    def test_a_variable_with_a_unit_names_it(self):
+        self.assertTrue(self.label().endswith(f"{self.variable.name} (C)"))
+
+    def test_a_variable_with_no_unit_names_none(self):
+        self.variable.unit = self.dimensionless
+        self.assertTrue(self.label().endswith(self.variable.name))
