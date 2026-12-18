@@ -298,6 +298,14 @@ class ProductPageTests(AdminTestCase):
         failed = self.soup(reverse("products_runs", args=[product.pk]), outcome="failed")
         self.assertEqual(len(failed.select("table.gr-object-activity tbody tr")), 1)
 
+    def test_a_runs_output_links_to_its_items_page_with_what_it_was_made_from(self):
+        product = self.live()
+        item = Item.objects.get(collection=product.output_collection)
+        soup = self.soup(reverse("products_runs", args=[product.pk]))
+        links = {a.get_text(strip=True): a["href"] for a in soup.select("table.gr-object-activity a")}
+        self.assertEqual(links["Its output and what it was made from"], reverse("item_preview", args=[item.pk]))
+        self.assertEqual(links["Its history"], reverse("item_trace", args=[item.pk]))
+
     def test_a_draft_offers_publish_and_says_it_is_not_running(self):
         product = self.product()
         soup = self.soup(reverse("products_page", args=[product.pk]))

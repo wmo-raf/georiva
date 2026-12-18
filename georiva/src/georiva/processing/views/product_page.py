@@ -336,12 +336,14 @@ def runs(request, pk):
         label, colour = labels.get(found.status, (found.get_status_display(), "grey"))
         details = [found.error] if found.error else []
         links = []
-        if found.produced_item_id:
-            trace = reverse("item_trace", args=[found.produced_item_id])
-            links.append((_("Its output and what it was made from"), trace))
+        output = reverse("item_preview", args=[found.produced_item_id]) if found.produced_item_id else ""
+        if output:
+            # The Item's own page: the output drawn, the product that made it and what it was made from.
+            links.append((_("Its output and what it was made from"), output))
+            links.append((_("Its history"), reverse("item_trace", args=[found.produced_item_id])))
         return ActivityRow(
             when=found.completed_at or found.modified,
-            url=reverse("item_trace", args=[found.produced_item_id]) if found.produced_item_id else here,
+            url=output or here,
             outcome=found.status,
             outcome_label=label,
             colour=colour,
