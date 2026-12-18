@@ -14,6 +14,7 @@ from datetime import datetime
 from django.urls import reverse
 from django.utils.translation import gettext as _
 
+from georiva.geoprocessing import slots
 from georiva.processing.workflows import run as workflow
 from georiva.processing.workflows.processes import process_registry
 
@@ -83,6 +84,13 @@ def _instant(value) -> str:
 
 def text(value, numbers: dict) -> str:
     """One argument's value, in words."""
+    if slots.is_slot(value):
+        return slots.label(value)
+    if isinstance(value, list) and value and all(slots.is_slot(v) for v in value):
+        resolution = value[0]["resolution"]
+        if value == slots.every(resolution):
+            return _("each %(slot)s of the year, %(count)s Items") % {"slot": resolution, "count": len(value)}
+        return "; ".join(slots.label(v) for v in value)
     if isinstance(value, dict):
         if set(value) == {"from_node"}:
             return _("the result of step %(n)s") % {"n": numbers.get(value["from_node"], value["from_node"])}

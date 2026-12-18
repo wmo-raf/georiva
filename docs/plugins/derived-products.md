@@ -164,25 +164,19 @@ Draw a clear line between the two:
 
 CHIRPS (`georiva-source-chirps`) is the reference implementation. Per selected
 resolution (e.g. `monthly`) it publishes the raw rainfall as it arrives and
-declares two products:
+declares one product:
 
-- **Climatology** — `recipe_type="chirps-climatology"`, `trigger_mode="manual"`.
-  Input: the published raw rainfall (role `value`). Output:
-  `chirps-monthly-climatology`, declared **`visibility="internal"`** (a baseline
-  the anomaly reads, never served). Config: `baseline_start`, `baseline_end`,
-  `min_count`.
-- **Anomaly** — `recipe_type="chirps-anomaly"`, `trigger_mode="event"`. Inputs:
-  the published raw rainfall (role `value`) *and* the climatology (role
-  `baseline`, required). Each raw Item published into the `value` collection
-  dispatches the anomaly for that slice. Outputs: `chirps-monthly-anomaly` and
+- **Anomaly** — `recipe_type="chirps-anomaly"`, `trigger_mode="event"`. Input:
+  the published raw rainfall (role `value`). Each raw Item published into the
+  `value` collection dispatches the anomaly for that slice. It reads the normal
+  for the slice's calendar slot from the collection its `normal` setting names
+  (`chirps-monthly-climatology` by default), matching the Item whose
+  `georiva:slot` is the slice's. Outputs: `chirps-monthly-anomaly` and
   `chirps-monthly-relative-anomaly`, both public.
 
-From these declarations alone the chain computes exactly **anomaly →
-climatology** (the anomaly's required baseline is climatology's output).
-Climatology lands in stage 1, anomaly in stage 2. CHIRPS needs no
-`depends_on` — the baseline gives the edge — and its climatology
-recipe no longer sets visibility: the `OutputRef` owns it, materialised on
-enable.
+The normal itself is no longer a recipe: it is a derived product made from the
+plugin's `CHIRPS <resolution> normal` templates (its `product_templates` module;
+ADR 0066), a `slot_normal` per calendar slot over a baseline.
 
 ## Lifecycle, in brief
 
