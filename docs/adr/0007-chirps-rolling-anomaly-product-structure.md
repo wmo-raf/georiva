@@ -2,7 +2,7 @@
 
 ## Status
 
-accepted
+superseded by [ADR 0066](0066-products-are-workflows.md): the CHIRPS normal and anomaly become product templates over core processes, and a calendar slot is a property of an Item, not a sentinel year.
 
 ## Context
 

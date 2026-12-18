@@ -12,7 +12,7 @@
 
 ## Status
 
-accepted. Superseded in part by ADR-0047 and amended by ADR-0010, as the notes above say. Also since:
+superseded by [ADR 0066](0066-products-are-workflows.md): products read published data only, and the staging tier is removed. Before that, superseded in part by ADR-0047 and amended by ADR-0010, as the notes above say. Also since:
 [ADR 0014](0014-private-tier-and-per-user-api-keys.md) adds a `private` visibility tier beside `public` and `internal`, and [ADR 0041](0041-derived-items-follow-their-inputs-out.md) extends this ADR (a
 derived item follows its inputs out).
 
