@@ -282,9 +282,7 @@ class OutputsForm(forms.Form):
             taken = taken.exclude(pk=self.product.pk)
         if taken.exists():
             free = free_slug(self.organisation, None, slug, product=self.product)
-            raise forms.ValidationError(
-                _("Another product is already called this: %(free)s is free.") % {"free": free}
-            )
+            raise forms.ValidationError(_("Another product is already called this: %(free)s is free.") % {"free": free})
         return slug
 
     def clean(self):
@@ -294,7 +292,10 @@ class OutputsForm(forms.Form):
             free = free_slug(self.organisation, catalog, slug, product=self.product)
             self.add_error(
                 "slug",
-                _("%(catalog)s already has a collection called %(slug)s: choose another address name, such as %(free)s.")
+                _(
+                    "%(catalog)s already has a collection called %(slug)s: choose another address name, "
+                    "such as %(free)s."
+                )
                 % {"catalog": catalog.name, "slug": slug, "free": free},
             )
         return cleaned
