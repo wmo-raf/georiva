@@ -148,3 +148,49 @@ class PreviewKeyTests(PreviewTestCase):
         self.assertNotEqual(previews.preview_key(self.product, {**self.unit, "member": 2}), key)
         products.edit(self.product, arguments={"range": ["2026-01-02T00:00:00Z", "2026-01-04T00:00:00Z"]})
         self.assertNotEqual(previews.preview_key(self.product, self.unit), key)
+
+    def test_a_step_keeps_its_preview_when_only_a_later_step_changes(self):
+        graph = reduce_over_t("mean")
+        graph["process_graph"]["reduce"].pop("result")
+        graph["process_graph"]["less"] = {
+            "process_id": "subtract",
+            "arguments": {"x": {"from_node": "reduce"}, "y": {"from_parameter": "offset"}},
+            "result": True,
+        }
+        product = products.new_product(
+            organisation=self.organisation,
+            name="Offset mean",
+            slug="t2m-offset",
+            graph=graph,
+            arguments={"range": RANGE, "offset": 1},
+            output_variable="t2m",
+        )
+        unit = products.units(product)[0]
+        before = {step: previews.preview_key(product, unit, step) for step in ("load", "reduce", None)}
+
+        products.edit(product, arguments={"range": RANGE, "offset": 2})
+
+        self.assertEqual(previews.preview_key(product, unit, "load"), before["load"])
+        self.assertEqual(previews.preview_key(product, unit, "reduce"), before["reduce"])
+        self.assertNotEqual(previews.preview_key(product, unit), before[None])
+
+
+class MovingBetweenStepsTests(PreviewTestCase):
+    def test_moving_between_steps_already_previewed_computes_nothing(self):
+        self.preview(step="load")
+        self.preview()
+
+        with mock.patch.object(preview_task, "delay") as delay:
+            found = [previews.request(self.product, self.unit, step) for step in ("load", None, "load")]
+
+        delay.assert_not_called()
+        self.assertEqual([f.state for f in found], [previews.DONE] * 3)
+        self.assertEqual(found[0].facts["times"], 3)
+        self.assertNotIn("times", found[1].facts)
+
+    def test_each_step_says_whether_it_has_a_preview_yet(self):
+        self.preview(step="load")
+
+        states = previews.states(self.product, self.unit, ["load", "reduce"])
+
+        self.assertEqual(states, {"load": previews.DONE, "reduce": previews.MISSING})

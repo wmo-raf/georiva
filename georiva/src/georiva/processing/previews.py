@@ -11,9 +11,11 @@ objects expire a day after they are written:
 - ``{org}/derived-products/{key}.png`` — the field, coloured over its range and
   laid out in Web Mercator for MapLibre to place by its corners.
 
-``key`` is the cache key: the digest of the graph up to the step, the product's
-arguments and variants, the unit, the organisation and the width read at. Asking
-again for the same is answered from the bucket, without computing anything.
+``key`` is the cache key: the digest of the graph up to the step and of those of
+the product's arguments and variants it reads, the unit, the organisation and the
+width read at. Asking again for the same is answered from the bucket, without
+computing anything — moving back to a step already previewed among them, even after
+a later step changed (:func:`states` says which steps have one).
 
 Each field is read at most :func:`max_width` cells wide (512 by default,
 ``GEORIVA_PREVIEW_MAX_WIDTH``), and the preview says when that reduced it.
@@ -142,9 +144,14 @@ def preview_key(product, unit: dict, step: str | None = None, *, width: int | No
     from .products import edited
 
     target = edited(product)
+    graph = preview_graph(target.graph, step)
+    # Only what the steps up to ``step`` read: a later step's argument changing keeps this preview.
+    named = workflow.parameters_named(graph)
+    arguments = {name: value for name, value in target.fixed_arguments().items() if name in named}
+    variants = {name: kind for name, kind in (target.variants or {}).items() if name in named}
     payload = {
         "organisation": target.organisation_id,
-        "graph": workflow.digest(preview_graph(target.graph, step), target.fixed_arguments(), variants=target.variants),
+        "graph": workflow.digest(graph, arguments, variants=variants),
         "unit": unit_hash(unit),
         "max_width": width or max_width(),
     }
@@ -154,6 +161,12 @@ def preview_key(product, unit: dict, step: str | None = None, *, width: int | No
 def find(product, unit: dict, step: str | None = None) -> Preview:
     """The preview of ``unit`` up to ``step``, as the bucket has it."""
     return read(product.organisation.slug, preview_key(product, unit, step))
+
+
+def states(product, unit: dict, steps) -> dict[str, str]:
+    """For each of ``steps`` (``None``: the output), whether its preview of ``unit`` is made,
+    being made, failed or missing: what may be moved to without computing anything."""
+    return {step: find(product, unit, step).state for step in steps}
 
 
 def read(organisation_slug: str, key: str) -> Preview:
