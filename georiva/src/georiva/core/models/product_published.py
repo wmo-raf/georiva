@@ -21,7 +21,7 @@ class ProductPublished(DomainEvent):
 
     class Origin(models.TextChoices):
         INGESTED = "ingested", "Ingested from a file"
-        DERIVED = "derived", "Derived by a recipe"
+        DERIVED = "derived", "Derived by a product"
 
     collection = models.ForeignKey(
         "georivacore.Collection", null=True, blank=True, on_delete=models.SET_NULL, related_name="+"

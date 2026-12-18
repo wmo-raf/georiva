@@ -45,7 +45,7 @@ def _revival_context(run_rec, sweep: str):
 
 
 def _dispatch_unit(
-    recipe_type: str, unit: dict, *, dispatch: bool = True, reason="initial", run_rec=None, sweep=None, why=""
+    engine_type: str, unit: dict, *, dispatch: bool = True, reason="initial", run_rec=None, sweep=None, why=""
 ) -> None:
     """Re-run one known ProductionUnit via the same per-unit primitive ``run``
     fans out to — no enumeration/orchestration is duplicated. ``reason`` records
@@ -70,16 +70,16 @@ def _dispatch_unit(
                 target_label=str(run_rec),
             )
             with caused_by(intervention):
-                _dispatch_unit(recipe_type, unit, dispatch=dispatch, reason=reason)
+                _dispatch_unit(engine_type, unit, dispatch=dispatch, reason=reason)
         return
     if dispatch:
         from .tasks import run_unit_task
 
-        run_unit_task.delay(recipe_type=recipe_type, unit=unit, reason=reason)
+        run_unit_task.delay(engine_type=engine_type, unit=unit, reason=reason)
     else:
         from .engine import run_unit
 
-        product = _product_for(recipe_type)
+        product = _product_for(engine_type)
         if product is not None:
             run_unit(product, unit, reason=reason)
 
@@ -103,7 +103,7 @@ def sweep_stale_units(*, dispatch: bool = True, sweep=None) -> int:
     terminal = [DerivationRun.Status.COMPLETED, DerivationRun.Status.SKIPPED]
     stale = 0
     for run_rec in DerivationRun.objects.filter(status__in=terminal):
-        product = _product_for(run_rec.recipe_type)
+        product = _product_for(run_rec.engine_type)
         if product is None:
             continue
         try:
@@ -113,7 +113,7 @@ def sweep_stale_units(*, dispatch: bool = True, sweep=None) -> int:
             continue
         if current != run_rec.input_hash:
             _dispatch_unit(
-                run_rec.recipe_type,
+                run_rec.engine_type,
                 run_rec.unit_key,
                 dispatch=dispatch,
                 reason=DerivationRun.RetryReason.INPUT_STALE,
@@ -148,7 +148,7 @@ def _redispatch_failed_orphans(*, dispatch: bool, sweep) -> int:
     count = 0
     failed = DerivationRun.objects.filter(status=DerivationRun.Status.FAILED, produced_item__isnull=False)
     for run_rec in failed:
-        product = _product_for(run_rec.recipe_type)
+        product = _product_for(run_rec.engine_type)
         if product is None:
             continue
         try:
@@ -158,7 +158,7 @@ def _redispatch_failed_orphans(*, dispatch: bool, sweep) -> int:
             logger.warning("Sweep: cannot resolve %s: %s", run_rec, e)
             continue
         _dispatch_unit(
-            run_rec.recipe_type,
+            run_rec.engine_type,
             run_rec.unit_key,
             dispatch=dispatch,
             reason=DerivationRun.RetryReason.INPUT_DELETED,
@@ -201,7 +201,7 @@ def resurrect_not_ready_units(*, dispatch: bool = True, origins=None, reason=Non
 
     revived = 0
     for run_rec in qs:
-        product = _product_for(run_rec.recipe_type)
+        product = _product_for(run_rec.engine_type)
         if product is None:
             continue
         try:
@@ -212,7 +212,7 @@ def resurrect_not_ready_units(*, dispatch: bool = True, origins=None, reason=Non
         if not product.readiness(run_rec.unit_key, resolved):
             continue
         _dispatch_unit(
-            run_rec.recipe_type,
+            run_rec.engine_type,
             run_rec.unit_key,
             dispatch=dispatch,
             reason=reason,
@@ -254,11 +254,11 @@ def reclaim_stale_running(*, dispatch: bool = True, sweep=None) -> int:
     )
     reclaimed = 0
     for run_rec in stale_runs:
-        if _product_for(run_rec.recipe_type) is None:
+        if _product_for(run_rec.engine_type) is None:
             logger.warning(
                 "Sweep: stale RUNNING unit %s names no live product '%s' — leaving as-is",
                 run_rec,
-                run_rec.recipe_type,
+                run_rec.engine_type,
             )
             continue
         logger.warning(
@@ -269,7 +269,7 @@ def reclaim_stale_running(*, dispatch: bool = True, sweep=None) -> int:
             DerivationRun.LOCK_TIMEOUT,
         )
         _dispatch_unit(
-            run_rec.recipe_type,
+            run_rec.engine_type,
             run_rec.unit_key,
             dispatch=dispatch,
             reason=DerivationRun.RetryReason.STALE_RUNNING_RECLAIM,
@@ -296,7 +296,7 @@ def invalidate_downstream(changed_item, *, dispatch: bool = True, sweep=None) ->
     item derived from it — transitively, through internal intermediates.
 
     ``changed_item`` is an Item. Each derived item is
-    re-run via its recorded ``DerivationRun`` (recipe_type + unit_key). Returns
+    re-run via its recorded ``DerivationRun`` (engine_type + unit_key). Returns
     the number of downstream units re-dispatched.
     """
     from .models import DerivationLink, DerivationRun
@@ -316,7 +316,7 @@ def invalidate_downstream(changed_item, *, dispatch: bool = True, sweep=None) ->
             seen.add(key)
             for run_rec in DerivationRun.objects.filter(produced_item=derived):
                 _dispatch_unit(
-                    run_rec.recipe_type,
+                    run_rec.engine_type,
                     run_rec.unit_key,
                     dispatch=dispatch,
                     reason=DerivationRun.RetryReason.INPUT_STALE,

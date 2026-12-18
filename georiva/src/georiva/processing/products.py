@@ -727,7 +727,7 @@ def _made_units(product) -> list[dict]:
     """The units of ``product`` with an output, as the engine recorded them."""
     from .models import DerivationRun
 
-    runs = DerivationRun.objects.filter(recipe_type=product.engine_type, produced_item__isnull=False)
+    runs = DerivationRun.objects.filter(engine_type=product.engine_type, produced_item__isnull=False)
     return [run.unit_key for run in runs.order_by("pk")]
 
 
@@ -852,7 +852,7 @@ def _retract_units(product, gone: list) -> None:
     hashes = [unit_hash(unit) for unit in gone]
     if not hashes:
         return
-    runs = DerivationRun.objects.filter(recipe_type=product.engine_type, unit_hash__in=hashes)
+    runs = DerivationRun.objects.filter(engine_type=product.engine_type, unit_hash__in=hashes)
     with ensure_context(actor="system:products", organisation_id=product.organisation_id):
         for found in runs.select_related("produced_item__collection__catalog"):
             item = found.produced_item
@@ -949,13 +949,13 @@ def delete(product, *, keep_outputs: bool) -> None:
     with transaction.atomic(), ensure_context(actor="system:products", organisation_id=product.organisation_id):
         for collection in output_collections(product):
             if keep_outputs:
-                type(collection).objects.filter(pk=collection.pk).update(derived_by_recipe="")
+                type(collection).objects.filter(pk=collection.pk).update(derived_by="")
                 continue
             for item in Item.objects.filter(collection=collection).select_related("collection__catalog"):
                 record_retracted(product, {}, item)
                 Item.objects.filter(pk=item.pk).delete_locked()
             collection.delete()
-        DerivationRun.objects.filter(recipe_type=product.engine_type).delete()
+        DerivationRun.objects.filter(engine_type=product.engine_type).delete()
         product.delete()
 
 
@@ -1036,7 +1036,7 @@ def output_collections(product):
     """The collections ``product`` writes: one, or one per value of a variant making collections."""
     from georiva.core.models import Collection
 
-    return Collection.objects.filter(derived_by_recipe=product.engine_type).select_related("catalog").order_by("pk")
+    return Collection.objects.filter(derived_by=product.engine_type).select_related("catalog").order_by("pk")
 
 
 def producer_of(collection):
@@ -1045,7 +1045,7 @@ def producer_of(collection):
 
     if collection is None:
         return None
-    return DerivedProduct.for_origin(collection.derived_by_recipe or "")
+    return DerivedProduct.for_origin(collection.derived_by or "")
 
 
 def maker_of(organisation, collection_id):
@@ -1411,15 +1411,15 @@ def mark_linked_outputs_stale(items) -> list[tuple]:
 
     prefix = DerivedProduct.ORIGIN_PREFIX
     derived = DerivationLink.objects.filter(
-        source_item__in=[item.pk for item in items], recipe_id__startswith=prefix
+        source_item__in=[item.pk for item in items], engine_type__startswith=prefix
     ).values("derived_item")
-    runs = DerivationRun.objects.filter(produced_item__in=derived, recipe_type__startswith=prefix)
+    runs = DerivationRun.objects.filter(produced_item__in=derived, engine_type__startswith=prefix)
     found = {}
-    for engine_type in sorted(set(runs.values_list("recipe_type", flat=True))):
+    for engine_type in sorted(set(runs.values_list("engine_type", flat=True))):
         product = DerivedProduct.for_origin(engine_type)
         if product is None or not _runnable(product):
             continue
-        chosen = list(runs.filter(recipe_type=engine_type).order_by("pk"))
+        chosen = list(runs.filter(engine_type=engine_type).order_by("pk"))
         for made in Item.objects.filter(pk__in=[r.produced_item_id for r in chosen]):
             properties = dict(made.properties or {})
             properties["derivation"] = {**(properties.get("derivation") or {}), "input_hash": ""}
@@ -1637,12 +1637,12 @@ class ProductUnits:
                     "name": name,
                     "description": product.description,
                     "visibility": Collection.Visibility.PRIVATE,
-                    "derived_by_recipe": product.engine_type,
+                    "derived_by": product.engine_type,
                     # A run's windows are forecasts: retention prunes them as it does the run.
                     "is_forecast": _per_run(product),
                 },
             )
-            if collection.derived_by_recipe != product.engine_type:
+            if collection.derived_by != product.engine_type:
                 raise ValueError(f"Collection {catalog.slug}/{collection.slug} is written by another product")
             if one:
                 type(product).objects.filter(pk=product.pk).update(output_collection=collection)

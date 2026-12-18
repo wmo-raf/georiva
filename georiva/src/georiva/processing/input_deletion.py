@@ -87,7 +87,7 @@ def redispatch(run_ids) -> int:
     runs = DerivationRun.objects.filter(pk__in=run_ids, produced_item__isnull=False)
     count = 0
     for run_rec in runs:
-        _dispatch_unit(run_rec.recipe_type, run_rec.unit_key, reason=DerivationRun.RetryReason.INPUT_DELETED)
+        _dispatch_unit(run_rec.engine_type, run_rec.unit_key, reason=DerivationRun.RetryReason.INPUT_DELETED)
         count += 1
     if count:
         logger.info("Input deleted: re-dispatched %d derived unit(s)", count)
@@ -117,7 +117,7 @@ def recompute_deleted(run_ids) -> int:
 
     count = 0
     for run_rec in DerivationRun.objects.filter(pk__in=list(run_ids)):
-        _dispatch_unit(run_rec.recipe_type, run_rec.unit_key, reason=DerivationRun.RetryReason.ITEM_DELETED)
+        _dispatch_unit(run_rec.engine_type, run_rec.unit_key, reason=DerivationRun.RetryReason.ITEM_DELETED)
         count += 1
     if count:
         logger.info("Item deleted: re-dispatched %d derived unit(s)", count)

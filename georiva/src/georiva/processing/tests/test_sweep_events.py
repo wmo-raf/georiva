@@ -24,8 +24,8 @@ class DerivationSweepTests(LiveMeanTemperature):
     def _bare_run(self, **fields):
         """A unit's run with no event of its own yet."""
         return DerivationRun.objects.create(
-            recipe_type=self.engine_type,
-            recipe_version=self.product.published_digest,
+            engine_type=self.engine_type,
+            digest=self.product.published_digest,
             unit_key=self.unit,
             unit_hash=unit_hash(self.unit),
             status=DerivationRun.Status.COMPLETED,

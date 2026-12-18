@@ -29,10 +29,10 @@ MEAN = "core:mean-over-range"
 
 def _run_inline(**kwargs):
     """A product's unit task, run where it is queued: the admin dispatches, the test waits for nothing.
-    Another recipe's (an installed plugin's, reacting to the output) is not run."""
+    Anything but a product's unit is not run."""
     from georiva.processing.tasks import run_unit_task
 
-    if kwargs["recipe_type"].startswith(DerivedProduct.ORIGIN_PREFIX):
+    if kwargs["engine_type"].startswith(DerivedProduct.ORIGIN_PREFIX):
         return run_unit_task.apply(kwargs=kwargs)
     return None
 
@@ -279,8 +279,8 @@ class ProductPageTests(AdminTestCase):
     def test_runs_shows_each_units_state_and_why_one_failed(self):
         product = self.live()
         DerivationRun.objects.create(
-            recipe_type=product.engine_type,
-            recipe_version=product.published_digest,
+            engine_type=product.engine_type,
+            digest=product.published_digest,
             unit_key={"product": product.pk, "try": 2},
             unit_hash="f" * 64,
             origin=product.engine_type,

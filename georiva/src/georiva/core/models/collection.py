@@ -265,12 +265,12 @@ class Collection(AbstractCollection, HarvestProvenance, TimeStampedModel, Cluste
     # this collection is (``product:<pk>``), set once, when the product creates the
     # row, and never rewritten — the derivation counterpart of ``harvested_by``.
     # Blank: no product made it.
-    derived_by_recipe = models.CharField(
+    derived_by = models.CharField(
         max_length=100,
         blank=True,
         default="",
         editable=False,
-        help_text="The type of the recipe that created this collection to hold its output, if one did.",
+        help_text="The engine type of the derived product writing this collection (product:<id>), if one does.",
     )
 
     # When area statistics are computed (ADR 0065): the first time someone
@@ -353,13 +353,13 @@ class Collection(AbstractCollection, HarvestProvenance, TimeStampedModel, Cluste
 
         - a harvested collection (``harvested_by``, ADR 0042 §7): each Variable
           is reached through the feed's Variable mapping, not a band;
-        - a derived product's output (``derived_by_recipe``, ADR 0066 §14): its
+        - a derived product's output (``derived_by``, ADR 0066 §14): its
           Variables are written by the product.
 
         Both are Provenance, set when the row is created — a new way of feeding a
         collection that is not file reading adds its mark here.
         """
-        return self.harvested_by_id is None and not self.derived_by_recipe
+        return self.harvested_by_id is None and not self.derived_by
 
     def store_mapping(self) -> dict | None:
         """The fields of its Upstream store that its harvest feed maps, each to

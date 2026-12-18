@@ -40,11 +40,11 @@ class _Fixture(LiveMeanTemperature):
         """A unit of another product derived from ``item``: its run."""
         downstream = Item.objects.create(collection=item.collection, time=self.items[2].time)
         DerivationLink.objects.create(
-            derived_item=downstream, source_item=item, recipe_id=DOWNSTREAM, recipe_version="1", input_hash="h"
+            derived_item=downstream, source_item=item, engine_type=DOWNSTREAM, digest="1", input_hash="h"
         )
         return DerivationRun.objects.create(
-            recipe_type=DOWNSTREAM,
-            recipe_version="1",
+            engine_type=DOWNSTREAM,
+            digest="1",
             unit_key={"product": 0},
             unit_hash="u",
             status=DerivationRun.Status.COMPLETED,
@@ -69,7 +69,7 @@ class DeletingAnInputRedispatchesItsDerivedUnitsTests(_Fixture):
 
         delay = self.delete_inputs(self.items[0])
 
-        delay.assert_called_once_with(recipe_type=self.engine_type, unit=self.unit, reason="input_deleted")
+        delay.assert_called_once_with(engine_type=self.engine_type, unit=self.unit, reason="input_deleted")
 
     def test_deleting_a_derived_input_redispatches_the_units_derived_from_it(self):
         output = self.made()
@@ -77,14 +77,14 @@ class DeletingAnInputRedispatchesItsDerivedUnitsTests(_Fixture):
 
         delay = self.delete_inputs(output)
 
-        delay.assert_called_once_with(recipe_type=DOWNSTREAM, unit=run_rec.unit_key, reason="input_deleted")
+        delay.assert_called_once_with(engine_type=DOWNSTREAM, unit=run_rec.unit_key, reason="input_deleted")
 
     def test_one_unit_fed_by_several_deleted_inputs_is_dispatched_once(self):
         self.made()
 
         delay = self.delete_inputs()
 
-        delay.assert_called_once_with(recipe_type=self.engine_type, unit=self.unit, reason="input_deleted")
+        delay.assert_called_once_with(engine_type=self.engine_type, unit=self.unit, reason="input_deleted")
 
     def test_an_input_with_no_dependents_dispatches_nothing(self):
         delay = self.delete_inputs(self.items[0])
@@ -129,7 +129,7 @@ class TheEngineRetractsWhatIsNoLongerReadyTests(_Fixture):
 
         self.assertEqual(outcome.status, "retracted")
         self.assertFalse(Item.objects.filter(pk=output.pk).exists())
-        run_rec = DerivationRun.objects.get(recipe_type=self.engine_type)
+        run_rec = DerivationRun.objects.get(engine_type=self.engine_type)
         self.assertEqual(run_rec.status, DerivationRun.Status.NOT_READY)
         self.assertIsNone(run_rec.produced_item_id)
         self.assertEqual(run_rec.last_retry_reason, "input_deleted")
@@ -168,10 +168,10 @@ class RetractionCascadesForwardTests(_Fixture):
         self.built_on(output)
         dispatched = []
 
-        def inline(recipe_type, unit, reason):
-            dispatched.append(recipe_type)
-            if recipe_type == self.engine_type:
-                run_unit(product_units(recipe_type), unit, reason=reason)
+        def inline(engine_type, unit, reason):
+            dispatched.append(engine_type)
+            if engine_type == self.engine_type:
+                run_unit(product_units(engine_type), unit, reason=reason)
 
         with patch("georiva.processing.tasks.run_unit_task") as task:
             task.delay.side_effect = inline
@@ -205,20 +205,20 @@ class TheSweepCatchesARedispatchThatLostTheLockTests(_Fixture):
 
         output = self.made()
         self.delete_inputs()
-        DerivationRun.objects.filter(recipe_type=self.engine_type).update(status=DerivationRun.Status.FAILED)
+        DerivationRun.objects.filter(engine_type=self.engine_type).update(status=DerivationRun.Status.FAILED)
 
         swept = sweep_stale_units(dispatch=False)
 
         self.assertEqual(swept, 1)
         self.assertFalse(Item.objects.filter(pk=output.pk).exists())
-        run_rec = DerivationRun.objects.get(recipe_type=self.engine_type)
+        run_rec = DerivationRun.objects.get(engine_type=self.engine_type)
         self.assertEqual((run_rec.status, run_rec.last_retry_reason), ("not_ready", "input_deleted"))
 
     def test_a_failed_run_whose_inputs_still_resolve_is_left_to_its_retries(self):
         from georiva.processing.invocation import sweep_stale_units
 
         self.made()
-        DerivationRun.objects.filter(recipe_type=self.engine_type).update(status=DerivationRun.Status.FAILED)
+        DerivationRun.objects.filter(engine_type=self.engine_type).update(status=DerivationRun.Status.FAILED)
 
         with patch("georiva.processing.tasks.run_unit_task") as task:
             swept = sweep_stale_units()

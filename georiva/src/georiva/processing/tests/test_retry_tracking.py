@@ -22,8 +22,8 @@ from .workflow_data import LiveMeanTemperature
 
 def _acquire(**overrides):
     kwargs = dict(
-        recipe_type="climatology",
-        recipe_version="1",
+        engine_type="climatology",
+        digest="1",
         unit_key={"period": "1991-2020"},
         unit_hash="a" * 64,
     )
@@ -64,8 +64,8 @@ class ReclaimReasonTests(LiveMeanTemperature):
         from georiva.processing.invocation import reclaim_stale_running
 
         DerivationRun.objects.create(
-            recipe_type=self.engine_type,
-            recipe_version=self.product.published_digest,
+            engine_type=self.engine_type,
+            digest=self.product.published_digest,
             unit_key=self.unit,
             unit_hash=unit_hash(self.unit),
             status=DerivationRun.Status.RUNNING,
@@ -86,8 +86,8 @@ class InputStaleReasonTests(LiveMeanTemperature):
 
         # A completed run whose recorded input_hash no longer matches its inputs.
         DerivationRun.objects.create(
-            recipe_type=self.engine_type,
-            recipe_version=self.product.published_digest,
+            engine_type=self.engine_type,
+            digest=self.product.published_digest,
             unit_key=self.unit,
             unit_hash=unit_hash(self.unit),
             input_hash="STALE",
@@ -118,7 +118,7 @@ class CeleryRetryReasonTests(TestCase):
             # retries=1 → this is a Celery-driven retry, not the first attempt.
             with event_context():
                 run_unit_task.apply(
-                    kwargs={"recipe_type": "x", "unit": {"n": 1}, "reason": "input_stale"},
+                    kwargs={"engine_type": "x", "unit": {"n": 1}, "reason": "input_stale"},
                     retries=1,
                 )
 

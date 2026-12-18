@@ -149,7 +149,7 @@ class RunProductTests(ProductTestCase):
 
         self.product.refresh_from_db()
         output = self.product.output_collection
-        self.assertEqual(output.derived_by_recipe, self.product.engine_type)
+        self.assertEqual(output.derived_by, self.product.engine_type)
         self.assertFalse(output.reads_variables_from_files)
         self.assertEqual(products.producer_of(output), self.product)
 
@@ -256,7 +256,7 @@ class RunProductTests(ProductTestCase):
             call_command("run_product", "kenya/t2m-mean", stdout=StringIO())
 
         (call,) = delay.call_args_list
-        self.assertEqual(call.kwargs["recipe_type"], products.engine_type(self.product))
+        self.assertEqual(call.kwargs["engine_type"], products.engine_type(self.product))
 
     def test_all_rebuilds_every_live_product_and_no_other(self):
         self.run_product("--publish")
@@ -282,9 +282,9 @@ class RunProductTests(ProductTestCase):
         call_command("run_product", "--all", "--rebuild", "--sync", stdout=out)
 
         completed = DerivationAttemptFinished.objects.filter(outcome="completed")
-        self.assertEqual(completed.filter(recipe_type=self.product.engine_type).count(), 2)
-        self.assertEqual(completed.filter(recipe_type=other.engine_type).count(), 2)
-        self.assertFalse(DerivationRun.objects.filter(recipe_type=draft.engine_type).exists())
+        self.assertEqual(completed.filter(engine_type=self.product.engine_type).count(), 2)
+        self.assertEqual(completed.filter(engine_type=other.engine_type).count(), 2)
+        self.assertFalse(DerivationRun.objects.filter(engine_type=draft.engine_type).exists())
 
     def test_a_product_or_all_is_named(self):
         with self.assertRaisesMessage(CommandError, "--all"):

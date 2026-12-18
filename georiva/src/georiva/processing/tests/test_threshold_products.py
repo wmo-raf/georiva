@@ -35,11 +35,11 @@ TEMPLATE = "core:areas-above-or-below-thresholds"
 
 def inline_unit_tasks():
     """Run each product unit task where it is queued, as the processing worker would; the
-    installed plugins' recipes are left out."""
+    units of anything but a product are left out."""
     from georiva.processing.tasks import run_unit_task
 
     def run_now(**kwargs):
-        if kwargs["recipe_type"].startswith(DerivedProduct.ORIGIN_PREFIX):
+        if kwargs["engine_type"].startswith(DerivedProduct.ORIGIN_PREFIX):
             with ensure_context(actor="test:worker"):
                 run_unit_task.apply(kwargs=kwargs)
 

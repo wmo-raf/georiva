@@ -40,7 +40,7 @@ class TimelineTests(TestCase):
         with event_context(actor="system:bucket", organisation_id=cls.kenya.pk, correlation_id=cls.chain):
             cls.kenya_run.close(RunIngestion.Closer.MANUAL)
             cls.attempt = DerivationRun.acquire(
-                recipe_type="promotion", recipe_version="1", unit_key={}, unit_hash="k" * 64
+                engine_type="promotion", digest="1", unit_key={}, unit_hash="k" * 64
             ).mark_failed("boom")
         with event_context(actor="system:bucket", organisation_id=cls.uganda.pk, correlation_id=cls.chain):
             cls.uganda_run.close(RunIngestion.Closer.MANUAL)
@@ -81,8 +81,8 @@ class TimelineTests(TestCase):
             attempt = record(
                 DerivationAttemptFinished,
                 outcome="completed",
-                recipe_type="promotion",
-                recipe_version="1",
+                engine_type="promotion",
+                digest="1",
                 unit_hash="c" * 64,
                 attempt_number=1,
                 retry_reason="initial",
@@ -436,11 +436,11 @@ class AttemptInputsTests(TestCase):
         cls.uganda = provision_organisation(name="Uganda Met", slug="uganda")
         with event_context(organisation_id=cls.kenya.pk):
             cls.kenya_attempt = DerivationRun.acquire(
-                recipe_type="promotion", recipe_version="1", unit_key={}, unit_hash="a" * 64
+                engine_type="promotion", digest="1", unit_key={}, unit_hash="a" * 64
             ).mark_failed("x")
         with event_context(organisation_id=cls.uganda.pk):
             cls.uganda_attempt = DerivationRun.acquire(
-                recipe_type="promotion", recipe_version="1", unit_key={}, unit_hash="b" * 64
+                engine_type="promotion", digest="1", unit_key={}, unit_hash="b" * 64
             ).mark_failed("x")
 
     def setUp(self):

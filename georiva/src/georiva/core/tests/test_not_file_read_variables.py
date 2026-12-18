@@ -6,7 +6,7 @@ Variables are reached through the feed's Variable mapping (ADR 0042 §7), and a
 derived product's output Variables are written by the product (ADR 0066 §14) — so neither
 must be refused for having no source, and no Settings tab offers those fields
 (ADR 0059). Each says so by its Provenance: ``harvested_by``, or
-``derived_by_recipe`` (#711).
+``derived_by`` (#711).
 """
 
 from django.core.exceptions import ValidationError
@@ -38,7 +38,7 @@ class NotFileReadFixture:
             catalog=cls.catalog, name="Harvested", slug="harvested", harvested_by=cls.feed
         )
         cls.derived = Collection.objects.create(
-            catalog=cls.catalog, name="Derived", slug="derived", derived_by_recipe="product:1"
+            catalog=cls.catalog, name="Derived", slug="derived", derived_by="product:1"
         )
 
     def sourceless(self, collection, slug="tas"):

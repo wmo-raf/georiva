@@ -25,8 +25,8 @@ class AttemptEventTests(LiveMeanTemperature):
         attempt = DerivationAttemptFinished.objects.get()
         self.assertEqual(result.event_id, attempt.pk)
         self.assertEqual(attempt.outcome, "completed")
-        self.assertEqual(attempt.recipe_type, self.engine_type)
-        self.assertEqual(attempt.recipe_version, self.product.published_digest)
+        self.assertEqual(attempt.engine_type, self.engine_type)
+        self.assertEqual(attempt.digest, self.product.published_digest)
         self.assertEqual(attempt.attempt_number, 1)
         self.assertEqual(attempt.retry_reason, "initial")
         self.assertEqual(attempt.unit_key, self.unit)
@@ -71,8 +71,8 @@ class AttemptEventTests(LiveMeanTemperature):
 
     def test_a_worker_refused_the_lock_writes_no_event(self):
         DerivationRun.acquire(
-            recipe_type=self.engine_type,
-            recipe_version=self.product.published_digest,
+            engine_type=self.engine_type,
+            digest=self.product.published_digest,
             unit_key=self.unit,
             unit_hash=unit_hash(self.unit),
         )
@@ -89,7 +89,7 @@ class AttemptEventTests(LiveMeanTemperature):
         headers = context_to_headers(
             new_context(actor="system:bucket", organisation_id=self.organisation.pk, caused_by=trigger)
         )
-        run_unit_task.apply(kwargs={"recipe_type": self.engine_type, "unit": self.unit}, headers=headers)
+        run_unit_task.apply(kwargs={"engine_type": self.engine_type, "unit": self.unit}, headers=headers)
 
         attempt = DerivationAttemptFinished.objects.get()
         self.assertEqual(attempt.correlation_id, uuid.UUID(headers["georiva_correlation_id"]))
@@ -109,7 +109,7 @@ class AttemptEventTests(LiveMeanTemperature):
             event_context(organisation_id=self.organisation.pk) as ctx,
             self.captureOnCommitCallbacks(execute=False) as callbacks,
         ):
-            run_unit_task.apply(kwargs={"recipe_type": self.engine_type, "unit": self.unit})
+            run_unit_task.apply(kwargs={"engine_type": self.engine_type, "unit": self.unit})
             self.assertEqual(received, [])  # not yet: waiting for the commit
 
         # What it made is an arrival: the products reading it run, caused by the attempt. Outside a
@@ -134,10 +134,10 @@ class AttemptEventTests(LiveMeanTemperature):
 
         products.pause(self.product)
         with event_context(organisation_id=self.organisation.pk):
-            run_unit_task.apply(kwargs={"recipe_type": self.engine_type, "unit": self.unit})
+            run_unit_task.apply(kwargs={"engine_type": self.engine_type, "unit": self.unit})
 
         self.assertFalse(DerivationRun.objects.exists())
-        self.assertFalse(Asset.objects.filter(item__collection__derived_by_recipe=self.engine_type).exists())
+        self.assertFalse(Asset.objects.filter(item__collection__derived_by=self.engine_type).exists())
 
     def test_the_engine_imports_nothing_from_the_feed_layer_or_organisations(self):
         source = (Path(__file__).resolve().parents[1] / "engine.py").read_text()

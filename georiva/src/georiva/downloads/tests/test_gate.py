@@ -383,7 +383,7 @@ class InheritanceTests(GateTestCase):
 
     def test_a_derived_variable_does_not_inherit_from_its_inputs(self):
         """A product computed from restricted data is governed by where it sits."""
-        derived = build_collection(self.catalog, "rainfall-climatology", derived_by_recipe="climatology")
+        derived = build_collection(self.catalog, "rainfall-climatology", derived_by="climatology")
         asset = build_asset(derived, "rainfall-mean")
         self.assertAnonymousGets(asset, 200)
 

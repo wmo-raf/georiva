@@ -121,9 +121,8 @@ The per-Production-Unit tracking record for one engine execution — the write-s
 three roles: distributed **lock** (prevents two workers computing the same unit), **state machine** (`pending → running
 → completed / failed / skipped / not_ready`, the only record of a failed/in-progress unit since those produce no
 Published item; `skipped` is an idempotent no-op, `not_ready` a unit whose inputs are not there yet), and **monitoring**
-surface. Carries the product's engine type and digest (in the `recipe_type` / `recipe_version` columns, named before
-recipes were removed), serialized `unit_key`, `input_hash`, timing, error, and an FK to the produced item. Lives in the
-`processing` (engine) app, **not** the data layer — it is engine bookkeeping, while `DerivationLink` and Items survive.
+surface. Carries the product's engine type and digest (`engine_type`, `digest`), serialized `unit_key`, `input_hash`,
+timing, error, and an FK to the produced item. Lives in the `processing` (engine) app, **not** the data layer — it is engine bookkeeping, while `DerivationLink` and Items survive.
 _Avoid_: DerivationLog, RecipeRun, ProcessingRun
 
 ### Pipeline phases
@@ -551,7 +550,7 @@ _Avoid_: source tag, origin, lineage (that is Derivation's)
 
 **Provenance** (derivation):
 The durable mark on a Collection naming the **Derived product** whose output it was created to hold
-(`derived_by_recipe`, holding the product's `product:<pk>`), set once when the product's outputs are provisioned.
+(`derived_by`, holding the product's `product:<pk>`), set once when the product's outputs are provisioned.
 With harvest Provenance, it is how a collection says its Variables are not read from files, so they need no sources.
 _Avoid_: lineage (per-Item, that is the DerivationLink's), derived flag
 

@@ -33,7 +33,7 @@ def changed(process_id):
 
 def made(product) -> int:
     """How many times an output of ``product`` was computed."""
-    return DerivationAttemptFinished.objects.filter(recipe_type=product.engine_type, outcome="completed").count()
+    return DerivationAttemptFinished.objects.filter(engine_type=product.engine_type, outcome="completed").count()
 
 
 class FollowsProcessVersions:
@@ -46,7 +46,7 @@ class FollowsProcessVersions:
 
     def test_a_changed_process_rebuilds_every_output_by_itself(self):
         before = made(self.product)
-        outputs = DerivationRun.objects.filter(recipe_type=self.product.engine_type, produced_item__isnull=False)
+        outputs = DerivationRun.objects.filter(engine_type=self.product.engine_type, produced_item__isnull=False)
         outputs = outputs.count()
         self.assertTrue(outputs)
         with changed(self.process):

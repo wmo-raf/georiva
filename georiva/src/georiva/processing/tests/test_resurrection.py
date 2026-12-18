@@ -24,8 +24,8 @@ class _Parked(LiveMeanTemperature):
     def parked(self, n=1, *, engine_type=None, origin="", status=DerivationRun.Status.NOT_READY):
         unit = {**self.unit, "n": n}
         DerivationRun.objects.create(
-            recipe_type=engine_type or self.engine_type,
-            recipe_version=self.product.published_digest,
+            engine_type=engine_type or self.engine_type,
+            digest=self.product.published_digest,
             unit_key=unit,
             unit_hash=unit_hash(unit),
             status=status,

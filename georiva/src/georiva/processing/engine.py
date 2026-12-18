@@ -210,8 +210,8 @@ def _write_links(item, resolved, product, input_hash: str):
             DerivationLink.objects.create(
                 derived_item=item,
                 source_item=src,
-                recipe_id=product.type,
-                recipe_version=product.version,
+                engine_type=product.type,
+                digest=product.version,
                 input_hash=input_hash,
             )
 
@@ -348,8 +348,8 @@ def _run_unit(
     )
 
     run = DerivationRun.acquire(
-        recipe_type=product.type,
-        recipe_version=product.version,
+        engine_type=product.type,
+        digest=product.version,
         unit_key=unit,
         unit_hash=uhash,
         worker_id=worker_id,
@@ -631,7 +631,7 @@ def run(product, selector, *, dispatch: bool = True, worker_id="", origin=None, 
                 unit_hash(unit)[:8],
             )
             run_unit_task.delay(
-                recipe_type=product.type,
+                engine_type=product.type,
                 unit=unit,
                 origin=origin,
                 unit_index=i,

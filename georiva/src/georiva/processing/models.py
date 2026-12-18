@@ -64,8 +64,8 @@ class DerivationRun(TimeStampedModel):
         INPUT_DELETED = "input_deleted", "Input deleted"
         ITEM_DELETED = "item_deleted", "Item deleted (recompute)"
 
-    recipe_type = models.CharField(max_length=100, db_index=True)
-    recipe_version = models.CharField(max_length=VERSION_LENGTH)
+    engine_type = models.CharField(max_length=100, db_index=True)
+    digest = models.CharField(max_length=VERSION_LENGTH)
 
     # Opaque ProductionUnit: the canonical JSON plus a stable hash used as the
     # lock/identity key (JSON itself is awkward to unique-index).
@@ -118,17 +118,17 @@ class DerivationRun(TimeStampedModel):
     class Meta:
         constraints = [
             models.UniqueConstraint(
-                fields=["recipe_type", "unit_hash"],
-                name="unique_run_per_recipe_unit",
+                fields=["engine_type", "unit_hash"],
+                name="unique_run_per_product_unit",
             ),
         ]
         indexes = [
-            models.Index(fields=["recipe_type", "status"]),
+            models.Index(fields=["engine_type", "status"], name="derivationrun_type_status_idx"),
             models.Index(fields=["status", "locked_at"]),
         ]
 
     def __str__(self):
-        return f"{self.recipe_type}[{self.unit_hash[:8]}] {self.status}"
+        return f"{self.engine_type}[{self.unit_hash[:8]}] {self.status}"
 
     @property
     def is_stale(self) -> bool:
@@ -138,10 +138,10 @@ class DerivationRun(TimeStampedModel):
 
     @classmethod
     def acquire(
-        cls, *, recipe_type, recipe_version, unit_key, unit_hash, worker_id="", origin=None, reason=RetryReason.INITIAL
+        cls, *, engine_type, digest, unit_key, unit_hash, worker_id="", origin=None, reason=RetryReason.INITIAL
     ) -> "DerivationRun | None":
         """
-        Atomically take the lock for (recipe_type, unit_hash).
+        Atomically take the lock for (engine_type, unit_hash).
 
         Returns the locked, RUNNING DerivationRun on success, or None if another
         worker already holds a live lock on this unit.
@@ -153,10 +153,10 @@ class DerivationRun(TimeStampedModel):
         """
         now = dj_timezone.now()
         run, _ = cls.objects.get_or_create(
-            recipe_type=recipe_type,
+            engine_type=engine_type,
             unit_hash=unit_hash,
             defaults={
-                "recipe_version": recipe_version,
+                "digest": digest,
                 "unit_key": unit_key,
                 "status": cls.Status.PENDING,
                 "origin": origin,
@@ -170,7 +170,7 @@ class DerivationRun(TimeStampedModel):
         # UPDATE, so they land iff the claim wins — a refused lock never counts.
         claim_values = dict(
             status=cls.Status.RUNNING,
-            recipe_version=recipe_version,
+            digest=digest,
             unit_key=unit_key,
             locked_at=now,
             locked_by=worker_id,
@@ -226,8 +226,8 @@ class DerivationRun(TimeStampedModel):
                     DerivationAttemptFinished,
                     derivation_run=self,
                     outcome=outcome,
-                    recipe_type=self.recipe_type,
-                    recipe_version=self.recipe_version,
+                    engine_type=self.engine_type,
+                    digest=self.digest,
                     unit_hash=self.unit_hash,
                     unit_key=self.unit_key,
                     attempt_number=self.attempts,
@@ -321,8 +321,8 @@ class DerivationAttemptFinished(DomainEvent):
         DerivationRun, null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
     )
     outcome = models.CharField(max_length=10, choices=Outcome.choices)
-    recipe_type = models.CharField(max_length=100)
-    recipe_version = models.CharField(max_length=VERSION_LENGTH)
+    engine_type = models.CharField(max_length=100)
+    digest = models.CharField(max_length=VERSION_LENGTH)
     unit_hash = models.CharField(max_length=64)
     unit_key = models.JSONField(default=dict)
     attempt_number = models.PositiveIntegerField()
@@ -351,13 +351,13 @@ class DerivationAttemptFinished(DomainEvent):
         return reverse("products_runs", args=[product.pk])
 
     def failure_group_key(self):
-        return self.origin or self.recipe_type
+        return self.origin or self.engine_type
 
     def failure_group(self):
         from georiva.events.models import FailureGroup
 
         product = self._product()
-        label = product.name if product else self.recipe_type
+        label = product.name if product else self.engine_type
         return FailureGroup(key=self.failure_group_key(), label=label, url=self.subject_url() if product else None)
 
     def extra_links(self):
@@ -373,7 +373,7 @@ class DerivationAttemptFinished(DomainEvent):
         return "failed" if self.outcome == self.Outcome.FAILED else "ok"
 
     def summary(self):
-        text = f"{self.recipe_type} v{self.recipe_version} attempt {self.attempt_number}: {self.get_outcome_display()}"
+        text = f"{self.engine_type} v{self.digest} attempt {self.attempt_number}: {self.get_outcome_display()}"
         if self.error:
             text += f" — {self.error.splitlines()[0][:150]}"
         return text
@@ -403,8 +403,8 @@ class DerivationLink(models.Model):
         help_text=_("The input item it was derived from"),
     )
 
-    recipe_id = models.CharField(max_length=100)
-    recipe_version = models.CharField(max_length=VERSION_LENGTH)
+    engine_type = models.CharField(max_length=100)
+    digest = models.CharField(max_length=VERSION_LENGTH)
     input_hash = models.CharField(max_length=64)
 
     created = models.DateTimeField(auto_now_add=True)
@@ -416,7 +416,7 @@ class DerivationLink(models.Model):
         ]
 
     def __str__(self):
-        return f"{self.derived_item} ⟵ {self.source_item} ({self.recipe_id}@{self.recipe_version})"
+        return f"{self.derived_item} ⟵ {self.source_item} ({self.engine_type}@{self.digest})"
 
 
 class DerivedProduct(TimeStampedModel):

@@ -44,7 +44,7 @@ class DraftTestCase(PublishedDailyTemperature):
         from georiva.processing.tasks import run_unit_task
 
         def inline_products_only(**kwargs):
-            if kwargs["recipe_type"].startswith(DerivedProduct.ORIGIN_PREFIX):
+            if kwargs["engine_type"].startswith(DerivedProduct.ORIGIN_PREFIX):
                 run_unit_task.apply(kwargs=kwargs)
 
         inline = mock.patch.object(run_unit_task, "delay", side_effect=inline_products_only)
@@ -169,8 +169,8 @@ class VariantTests(DraftTestCase):
         """An output Item of ``unit``, as the engine leaves one: a completed run naming it."""
         item = Item.objects.create(collection=self.collection, time=products._output_time(self.product, unit))
         DerivationRun.objects.create(
-            recipe_type=self.product.engine_type,
-            recipe_version=self.product.published_digest,
+            engine_type=self.product.engine_type,
+            digest=self.product.published_digest,
             unit_key=unit,
             unit_hash=unit_hash(unit),
             status=DerivationRun.Status.COMPLETED,
@@ -221,9 +221,9 @@ class DeleteTests(DraftTestCase):
 
         self.assertFalse(DerivedProduct.objects.filter(pk=product.pk).exists())
         collection.refresh_from_db()
-        self.assertEqual(collection.derived_by_recipe, "")
+        self.assertEqual(collection.derived_by, "")
         self.assertTrue(Item.objects.filter(pk=item.pk).exists())
-        self.assertFalse(DerivationRun.objects.filter(recipe_type=f"product:{product.pk}").exists())
+        self.assertFalse(DerivationRun.objects.filter(engine_type=f"product:{product.pk}").exists())
 
     def test_retracted_outputs_are_withdrawn_with_their_collection(self):
         product = self.make_live()

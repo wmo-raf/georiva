@@ -69,14 +69,12 @@ class ConstraintsRejectAMissingParentTests(TestCase):
             name_0="Testland", gid_0="TST", level=1, geom=MultiPolygon(Polygon.from_bbox((-10, -10, 10, 10)))
         )
         link = DerivationLink.objects.create(
-            derived_item=item, source_item=source, recipe_id="r", recipe_version="1", input_hash="h"
+            derived_item=item, source_item=source, engine_type="r", digest="1", input_hash="h"
         )
         self.rows = {
             Asset: tree["asset"],
             DerivationLink: link,
-            DerivationRun: DerivationRun.objects.create(
-                recipe_type="r", recipe_version="1", unit_hash="u", produced_item=item
-            ),
+            DerivationRun: DerivationRun.objects.create(engine_type="r", digest="1", unit_hash="u", produced_item=item),
             BoundaryZonalStats: BoundaryZonalStats.objects.create(
                 time=item.time, item=item, variable=variable, boundary=boundary, mean=1.0
             ),

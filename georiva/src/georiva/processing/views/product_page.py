@@ -93,8 +93,8 @@ def last_runs(product_list) -> dict:
     """The latest unit run of each product, by its engine type, in one query."""
     types = [p.engine_type for p in product_list]
     latest = {}
-    for found in DerivationRun.objects.filter(recipe_type__in=types).order_by("recipe_type", "-modified"):
-        latest.setdefault(found.recipe_type, found)
+    for found in DerivationRun.objects.filter(engine_type__in=types).order_by("engine_type", "-modified"):
+        latest.setdefault(found.engine_type, found)
     return latest
 
 
@@ -349,7 +349,7 @@ def runs(request, pk):
             number=str(found.attempts),
         )
 
-    records = DerivationRun.objects.filter(recipe_type=product.engine_type).order_by("-modified", "-pk")
+    records = DerivationRun.objects.filter(engine_type=product.engine_type).order_by("-modified", "-pk")
     return render(
         request,
         "georivaprocessing/products/runs.html",

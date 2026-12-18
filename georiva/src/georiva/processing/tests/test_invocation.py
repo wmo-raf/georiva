@@ -24,8 +24,8 @@ from .workflow_data import LiveMeanTemperature
 class SweepStalenessTests(LiveMeanTemperature):
     def _completed_run(self, recorded_hash, **fields):
         return DerivationRun.objects.create(
-            recipe_type=self.engine_type,
-            recipe_version=self.product.published_digest,
+            engine_type=self.engine_type,
+            digest=self.product.published_digest,
             unit_key=self.unit,
             unit_hash=unit_hash(self.unit),
             input_hash=recorded_hash,
@@ -43,7 +43,7 @@ class SweepStalenessTests(LiveMeanTemperature):
             sweep_derivations.apply()
 
         task.delay.assert_called_once()
-        self.assertEqual(task.delay.call_args.kwargs["recipe_type"], self.engine_type)
+        self.assertEqual(task.delay.call_args.kwargs["engine_type"], self.engine_type)
         self.assertEqual(task.delay.call_args.kwargs["unit"], self.unit)
 
     def test_current_unit_is_not_recomputed(self):
@@ -73,7 +73,7 @@ class SweepStalenessTests(LiveMeanTemperature):
         """A stale unit's recompute also invalidates items derived from its
         output — in one pass, before it has recomputed."""
         b = self.run_unit().item_id
-        DerivationRun.objects.filter(recipe_type=self.engine_type).update(input_hash="STALE")
+        DerivationRun.objects.filter(engine_type=self.engine_type).update(input_hash="STALE")
         from georiva.processing.tasks import sweep_derivations
 
         # C is derived from B (a further product). Its own input (B) hasn't
@@ -81,8 +81,8 @@ class SweepStalenessTests(LiveMeanTemperature):
         c = Item.objects.create(collection=self.collection, time=datetime(2020, 1, 1, tzinfo=UTC))
         c_unit = {"id": "C"}
         DerivationRun.objects.create(
-            recipe_type="product:0",
-            recipe_version="1",
+            engine_type="product:0",
+            digest="1",
             unit_key=c_unit,
             unit_hash=unit_hash(c_unit),
             input_hash="hc",
@@ -90,13 +90,13 @@ class SweepStalenessTests(LiveMeanTemperature):
             produced_item=c,
         )
         DerivationLink.objects.create(
-            derived_item=c, source_item_id=b, recipe_id="product:0", recipe_version="1", input_hash="hc"
+            derived_item=c, source_item_id=b, engine_type="product:0", digest="1", input_hash="hc"
         )
 
         with patch("georiva.processing.tasks.run_unit_task") as task:
             sweep_derivations.apply()
 
-        dispatched = [(call.kwargs["recipe_type"], call.kwargs["unit"]) for call in task.delay.call_args_list]
+        dispatched = [(call.kwargs["engine_type"], call.kwargs["unit"]) for call in task.delay.call_args_list]
         self.assertIn((self.engine_type, self.unit), dispatched)  # the stale unit
         self.assertIn(("product:0", c_unit), dispatched)  # propagated downstream
 
@@ -108,8 +108,8 @@ class ReclaimStaleRunningTests(LiveMeanTemperature):
 
     def _running_run(self, *, age):
         return DerivationRun.objects.create(
-            recipe_type=self.engine_type,
-            recipe_version=self.product.published_digest,
+            engine_type=self.engine_type,
+            digest=self.product.published_digest,
             unit_key=self.unit,
             unit_hash=unit_hash(self.unit),
             status=DerivationRun.Status.RUNNING,
@@ -126,7 +126,7 @@ class ReclaimStaleRunningTests(LiveMeanTemperature):
             result = sweep_derivations.apply().get()
 
         task.delay.assert_called_once()
-        self.assertEqual(task.delay.call_args.kwargs["recipe_type"], self.engine_type)
+        self.assertEqual(task.delay.call_args.kwargs["engine_type"], self.engine_type)
         self.assertEqual(task.delay.call_args.kwargs["unit"], self.unit)
         self.assertEqual(result["reclaimed"], 1)
 
@@ -163,8 +163,8 @@ class ForwardInvalidationTests(TestCase):
         )
         self.B = Item.objects.create(collection=bcol, time=t)
         DerivationRun.objects.create(
-            recipe_type="product:2",
-            recipe_version="1",
+            engine_type="product:2",
+            digest="1",
             unit_key={"id": "B"},
             unit_hash=unit_hash({"id": "B"}),
             status=DerivationRun.Status.COMPLETED,
@@ -173,8 +173,8 @@ class ForwardInvalidationTests(TestCase):
         DerivationLink.objects.create(
             derived_item=self.B,
             source_item=self.A,
-            recipe_id="product:2",
-            recipe_version="1",
+            engine_type="product:2",
+            digest="1",
             input_hash="hb",
         )
 
@@ -182,8 +182,8 @@ class ForwardInvalidationTests(TestCase):
         ccol = Collection.objects.create(catalog=catalog, slug="cc", name="cc")
         self.C = Item.objects.create(collection=ccol, time=t)
         DerivationRun.objects.create(
-            recipe_type="product:3",
-            recipe_version="1",
+            engine_type="product:3",
+            digest="1",
             unit_key={"id": "C"},
             unit_hash=unit_hash({"id": "C"}),
             status=DerivationRun.Status.COMPLETED,
@@ -192,8 +192,8 @@ class ForwardInvalidationTests(TestCase):
         DerivationLink.objects.create(
             derived_item=self.C,
             source_item=self.B,
-            recipe_id="product:3",
-            recipe_version="1",
+            engine_type="product:3",
+            digest="1",
             input_hash="hc",
         )
 
@@ -203,7 +203,7 @@ class ForwardInvalidationTests(TestCase):
         with patch("georiva.processing.tasks.run_unit_task") as task:
             invalidate_downstream(self.A)
 
-        dispatched = {(c.kwargs["recipe_type"], c.kwargs["unit"]["id"]) for c in task.delay.call_args_list}
+        dispatched = {(c.kwargs["engine_type"], c.kwargs["unit"]["id"]) for c in task.delay.call_args_list}
         self.assertEqual(dispatched, {("product:2", "B"), ("product:3", "C")})
 
     def test_invalidating_intermediate_recomputes_only_below_it(self):
@@ -213,5 +213,5 @@ class ForwardInvalidationTests(TestCase):
         with patch("georiva.processing.tasks.run_unit_task") as task:
             invalidate_downstream(self.B)
 
-        dispatched = {(c.kwargs["recipe_type"], c.kwargs["unit"]["id"]) for c in task.delay.call_args_list}
+        dispatched = {(c.kwargs["engine_type"], c.kwargs["unit"]["id"]) for c in task.delay.call_args_list}
         self.assertEqual(dispatched, {("product:3", "C")})
