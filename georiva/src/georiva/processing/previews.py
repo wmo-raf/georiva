@@ -225,12 +225,18 @@ def make(*, organisation, graph: dict, parameters: dict, key: str, width: int) -
 
     preview = Preview(key, organisation.slug)
     try:
+        widths_read = []
         with values.session() as reading:
             result = workflow.run_graph(
-                graph, organisation=organisation, session=reading, parameters=parameters, max_width=width
+                graph,
+                organisation=organisation,
+                session=reading,
+                parameters=parameters,
+                max_width=width,
+                widths_read=widths_read,
             )
         facts, picture = draw(result)
-        facts.update(_read_width(organisation, graph, parameters, width))
+        facts.update(_read_width(widths_read, width))
         if facts.get("min") is None:
             facts["empty_why"] = why_empty(organisation, graph, parameters)
     except Exception as e:  # a preview's failure is said on its page, not raised
@@ -305,17 +311,10 @@ def why_empty(organisation, graph: dict, parameters: dict) -> str:
     return ""
 
 
-def _read_width(organisation, graph: dict, parameters: dict, width: int) -> dict:
-    """How wide the widest input is, and whether the preview read it narrower."""
-    widest = 0
-    for arguments in workflow.load_nodes(graph, parameters).values():
-        collection = load.find_collection(organisation, arguments["id"])
-        variable = load.find_variable(collection, arguments.get("bands"))
-        pairs = load.load_inputs(
-            collection, variable, arguments.get("temporal_extent"), arguments.get("reference_time")
-        )
-        if pairs:
-            widest = max(widest, pairs[0][0].width or 0)
+def _read_width(widths_read: list, width: int) -> dict:
+    """How wide the widest field read was — the grid its values are on, whatever its Item says — and
+    whether the preview read it narrower."""
+    widest = max(widths_read, default=0)
     return {"full_width": widest, "max_width": width, "reduced": widest > width}
 
 

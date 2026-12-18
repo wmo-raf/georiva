@@ -326,3 +326,5 @@ class StoreHarvestedForecastTests(PublishedForecastRainfall):
             )
         self.assertEqual(facts["state"], previews.DONE, facts.get("error"))
         self.assertEqual([level["level"] for level in facts["areas"]["levels"]], [30, 50])
+        # The store's grid is 8 cells wide, though its Items say no width.
+        self.assertEqual((facts["full_width"], facts["reduced"]), (8, False))

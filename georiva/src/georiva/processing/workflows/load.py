@@ -265,6 +265,9 @@ def load_collection(
         grid = _field_grid(first)
     y, x = grid
     full = (len(y), len(x))
+    widths_read = getattr(run, "widths_read", None)
+    if widths_read is not None:
+        widths_read.append(len(x))
     # A preview reads every ``step``-th cell, at most ``max_width`` wide (ADR 0066 §25).
     step = reduction(len(x), getattr(run, "max_width", None))
     y, x = y[::step], x[::step]
