@@ -13,6 +13,7 @@ from django import forms
 from django.utils.translation import gettext_lazy as _
 
 from georiva.core.models import Catalog, Collection, Variable
+from georiva.organisations.ownership import rows_of
 from georiva.processing import products
 from georiva.processing.products import run_modes
 
@@ -100,7 +101,7 @@ def free_slug(organisation, catalog, slug: str, *, product=None) -> str:
     from georiva.processing.models import DerivedProduct
 
     def taken(candidate):
-        products_named = DerivedProduct.objects.filter(organisation=organisation, slug=candidate)
+        products_named = rows_of(organisation, DerivedProduct.objects.filter(slug=candidate))
         if product is not None:
             products_named = products_named.exclude(pk=product.pk)
         in_catalog = catalog is not None and catalog.collections.filter(slug=candidate).exists()
@@ -118,7 +119,7 @@ def name_taken(organisation, name: str, *, product=None) -> bool:
     """Whether another product of ``organisation`` is named ``name`` (case aside)."""
     from georiva.processing.models import DerivedProduct
 
-    found = DerivedProduct.objects.filter(organisation=organisation, name__iexact=name.strip())
+    found = rows_of(organisation, DerivedProduct.objects.filter(name__iexact=name.strip()))
     if product is not None:
         found = found.exclude(pk=product.pk)
     return found.exists()
@@ -340,7 +341,7 @@ class OutputsForm(forms.Form):
             del self.fields["slug"]
             del self.fields["catalog"]
         else:
-            self.fields["catalog"].queryset = Catalog.objects.filter(organisation=organisation).order_by("name")
+            self.fields["catalog"].queryset = rows_of(organisation, Catalog.objects.all()).order_by("name")
 
     def clean_name(self):
         name = self.cleaned_data["name"].strip()
@@ -352,7 +353,7 @@ class OutputsForm(forms.Form):
         from georiva.processing.models import DerivedProduct
 
         slug = self.cleaned_data["slug"]
-        taken = DerivedProduct.objects.filter(organisation=self.organisation, slug=slug)
+        taken = rows_of(self.organisation, DerivedProduct.objects.filter(slug=slug))
         if self.product is not None:
             taken = taken.exclude(pk=self.product.pk)
         if taken.exists():

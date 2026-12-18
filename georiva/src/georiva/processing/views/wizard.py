@@ -45,7 +45,7 @@ from django.utils.translation import gettext_lazy
 from georiva.core.models import Catalog
 from georiva.core.views.variable_settings import variable_settings
 from georiva.organisations.access import require_active_org
-from georiva.organisations.ownership import scope_rows
+from georiva.organisations.ownership import rows_of, scope_rows
 from georiva.processing import products
 from georiva.processing.models import DerivedProduct
 from georiva.processing.products import run_modes
@@ -168,7 +168,7 @@ def _variables(organisation, state) -> dict:
 def _products(organisation, state) -> dict:
     """The chosen product of each input another product makes, by its step's id."""
     chosen = (state.get("products") or {}).items()
-    found = {p.pk: p for p in DerivedProduct.objects.filter(organisation=organisation, pk__in=[pk for _, pk in chosen])}
+    found = {p.pk: p for p in rows_of(organisation, DerivedProduct.objects.filter(pk__in=[pk for _, pk in chosen]))}
     return {node: found[pk] for node, pk in chosen if pk in found}
 
 

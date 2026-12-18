@@ -136,7 +136,12 @@ def scoped_queryset(request, queryset):
     institution draws on alongside its own. Reading is where the two tiers meet;
     writing is not, and :func:`require_writable_org_object` keeps them apart.
     """
-    organisation = require_active_org(request)
+    return organisation_rows(require_active_org(request), queryset)
+
+
+def organisation_rows(organisation, queryset):
+    """``queryset`` narrowed to ``organisation``'s rows, by the same rule as :func:`scoped_queryset` —
+    for code that has an organisation but no request. Reached through ``ownership.rows_of``."""
     model = queryset.model
     if declared_lookup(model) == ORGANISATION_SELF:
         return queryset.filter(pk=organisation.pk)

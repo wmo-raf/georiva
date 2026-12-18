@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from georiva.organisations.ownership import rows_of
+
 
 def _makers(product) -> list:
     """The products of ``product``'s organisation whose output it reads, in its workflow's order,
@@ -34,7 +36,7 @@ class _Edges:
         from .models import DerivedProduct
 
         self.products = {}
-        for product in DerivedProduct.objects.filter(organisation=organisation).order_by("name", "pk"):
+        for product in rows_of(organisation, DerivedProduct.objects.all()).order_by("name", "pk"):
             self.products[product.pk] = instead if instead is not None and instead.pk == product.pk else product
         self.reads = {pk: [maker.pk for maker in _makers(product)] for pk, product in self.products.items()}
 

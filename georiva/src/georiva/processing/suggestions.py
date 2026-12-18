@@ -19,6 +19,8 @@ from urllib.parse import urlencode
 
 from django.urls import reverse
 
+from georiva.organisations.ownership import rows_of
+
 
 @dataclass(frozen=True)
 class Suggestion:
@@ -119,7 +121,7 @@ def _made_by_product(organisation) -> list:
     from georiva.processing.models import DerivedProduct
 
     made = []
-    for product in DerivedProduct.objects.filter(organisation=organisation).exclude(template="").order_by("name"):
+    for product in rows_of(organisation, DerivedProduct.objects.all()).exclude(template="").order_by("name"):
         for entry in products.inputs(product):
             if entry.variable is not None:
                 made.append((product, product.template, entry.node_id, entry.variable))

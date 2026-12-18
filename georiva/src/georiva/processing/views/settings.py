@@ -26,6 +26,7 @@ from django.utils.translation import gettext as _
 from django.utils.translation import gettext_lazy
 
 from georiva.core.views.variable_settings import variable_settings
+from georiva.organisations.ownership import rows_of
 from georiva.processing import products
 from georiva.processing.models import DerivedProduct
 from georiva.processing.products import run_modes
@@ -116,7 +117,7 @@ def _makers(product, entries) -> dict:
             continue
         found = [entry.maker]
         if entry.maker.template:
-            others = DerivedProduct.objects.filter(organisation=product.organisation, template=entry.maker.template)
+            others = rows_of(product.organisation, DerivedProduct.objects.filter(template=entry.maker.template))
             found = list(others.exclude(pk=product.pk).order_by("name"))
         makers[entry.node_id] = (entry.maker.name, found)
     return makers
