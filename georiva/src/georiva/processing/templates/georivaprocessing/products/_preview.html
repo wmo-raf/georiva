@@ -32,7 +32,7 @@
                     <label>
                         {% trans "Unit" %}
                         <select name="unit">
-                            {% for label in unit_labels %}<option value="{{ label }}"{% if label == unit_label %} selected{% endif %}>{{ label }}</option>{% endfor %}
+                            {% for label, title in unit_choices %}<option value="{{ label }}"{% if label == unit_label %} selected{% endif %}>{{ title }}</option>{% endfor %}
                         </select>
                     </label>
                     <button type="submit" class="button button-small button-secondary">{% trans "Show" %}</button>
@@ -47,7 +47,7 @@
                     <dt>{% trans "Values" %}</dt>
                     <dd>
                         {% if preview.facts.min is None %}
-                            {% trans "No cell has a value" %}
+                            {% trans "No cell has a value." %}{% if preview.facts.empty_why %} <span class="gr-preview-empty-why">{{ preview.facts.empty_why }}</span>{% endif %}
                         {% else %}
                             <span class="gr-preview-range">{{ preview.facts.min|floatformat:"-3" }} – {{ preview.facts.max|floatformat:"-3" }}</span> {{ preview.facts.unit }}
                             <span class="gr-preview-legend" data-preview-legend></span>
@@ -78,7 +78,7 @@
                 <p class="gr-preview-waiting" data-preview-state="{{ state_url }}">{% icon name="spinner" %} {% trans "Computing one unit on the processing queue…" %}</p>
             {% else %}
                 {% if preview.state == "failed" %}
-                    <p class="help-block help-critical">{% blocktrans with error=preview.facts.error %}The preview failed: {{ error }}{% endblocktrans %}</p>
+                    <p class="help-block help-critical">{% blocktrans with error=preview.facts.error %}The preview failed: {{ error }}{% endblocktrans %}{% if preview.facts.empty_why %} {{ preview.facts.empty_why }}{% endif %}</p>
                 {% endif %}
                 <p>
                     {% blocktrans trimmed %}

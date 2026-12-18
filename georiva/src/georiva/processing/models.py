@@ -588,6 +588,17 @@ class _ProductOutputEvent(DomainEvent):
     def failure_group_key(self):
         return f"{DerivedProduct.ORIGIN_PREFIX}{self.product_id}" if self.product_id else ""
 
+    #: What happened to the outputs, for a fold of several: "published", "retracted".
+    done = ""
+
+    @classmethod
+    def fold_heading(cls, events):
+        """Several together are one act of their product: ``"36 outputs of Dekadal normal published"``."""
+        names = list(dict.fromkeys(event.product_name for event in events))
+        noun = "output" if len(events) == 1 else "outputs"
+        of = names[0] if len(names) == 1 else f"{len(names)} products"
+        return f"{len(events)} {noun} of {of} {cls.done}"
+
 
 class ProductOutputPublished(_ProductOutputEvent):
     """A product's unit wrote its output Item (ADR 0066 §15).
@@ -598,6 +609,7 @@ class ProductOutputPublished(_ProductOutputEvent):
     """
 
     label = "Product output published"
+    done = "published"
 
     class Meta(_ProductOutputEvent.Meta):
         indexes = [models.Index(fields=["product", "-occurred_at"], name="idx_prodout_pub_product")]
@@ -614,6 +626,7 @@ class ProductOutputRetracted(_ProductOutputEvent):
     """
 
     label = "Product output retracted"
+    done = "retracted"
 
     class Meta(_ProductOutputEvent.Meta):
         indexes = [models.Index(fields=["product", "-occurred_at"], name="idx_prodout_ret_product")]

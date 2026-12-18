@@ -51,6 +51,8 @@ class Editing:
     add_url: str
     editable: bool = True
     may_view_json: bool = False
+    #: The engine type of the product being built, once it is saved: what it writes is never offered to read.
+    own_origin: str = ""
 
     @property
     def inputs(self) -> list:
@@ -66,6 +68,7 @@ class Editing:
             organisation=self.organisation,
             inputs=self.inputs,
             own_values=listed,
+            own_origin=self.own_origin,
         )
 
 
@@ -128,6 +131,19 @@ def page_context(editing: Editing, form: StepsForm | None = None) -> dict:
     return context
 
 
+#: The buttons that change the list itself; the values of its steps are checked on Save and Next only.
+STRUCTURAL = ("up", "down", "remove", "add")
+
+
+def _wrong(form: StepsForm) -> str:
+    """The values a form refused, in words: each field's label and why."""
+    said = []
+    for name, errors in form.errors.items():
+        label = form.fields[name].label if name in form.fields else ""
+        said.append(f"{label}: {' '.join(errors)}" if label else " ".join(errors))
+    return "; ".join(said)
+
+
 def _redirect(url, anchor=""):
     return HttpResponseRedirect(f"{url}#{anchor}" if anchor else url)
 
@@ -154,14 +170,18 @@ def post(request, editing: Editing, *, next_url: str | None = None):
         return _redirect(editing.page_url)
     steps, _why = _parsed(editing.graph)
     form = editing.form(data, listed=steps is not None)
+    kind, _sep, target = action.partition(":")
     if not form.is_valid():
-        return form
+        if kind not in STRUCTURAL:
+            return form
+        # Moving, removing or adding a step never waits on another step's values: those that are
+        # right are kept, the rest said, and asked again when the steps are saved.
+        messages.warning(request, _("Some values were not kept: %(what)s") % {"what": _wrong(form)})
     graph, arguments, variants = form.apply(
         editing.graph, editing.arguments, editing.variants, organisation=editing.organisation
     )
-    kind, _sep, target = action.partition(":")
     anchor = ""
-    if kind in ("up", "down", "remove", "add") and steps is None:
+    if kind in STRUCTURAL and steps is None:
         messages.error(request, _("These steps cannot be changed here: the workflow is not a list."))
         kind = "save"
     try:

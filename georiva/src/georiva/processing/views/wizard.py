@@ -51,7 +51,16 @@ from georiva.processing.workflows import run as workflow
 from georiva.processing.workflows.templates import ProductTemplate, template_catalogue
 
 from . import builder, publishing
-from .forms import InputsForm, OutputsForm, RangeForm, asks_lookback, readable_variables, schedule_form
+from .forms import (
+    InputsForm,
+    OutputsForm,
+    RangeForm,
+    asks_lookback,
+    free_slug,
+    name_taken,
+    readable_variables,
+    schedule_form,
+)
 from .forms import variable_label as _variable_label
 from .preview import preview_context
 from .product_page import ICON, may, require
@@ -190,14 +199,17 @@ def _slots(template, graph=None):
     return found
 
 
-def _makers(request, template) -> dict:
-    """For each input another product makes: the name of what makes it, and the organisation's such products."""
+def _makers(request, template, draft=None) -> dict:
+    """For each input another product makes: the name of what makes it, and the organisation's such products
+    — never the product being made (``draft``, the wizard's saved draft)."""
     makers = {}
     for slot in template.inputs:
         if not slot.made_by:
             continue
         needed = template_catalogue.get(slot.made_by)
         found = scope_rows(request, DerivedProduct.objects.filter(template=slot.made_by)).order_by("name")
+        if draft is not None:
+            found = found.exclude(pk=draft.pk)
         makers[slot.node] = (needed.name if needed else slot.made_by, list(found))
     return makers
 
@@ -368,11 +380,14 @@ def step(request, step):
 
     if step == INPUTS:
         built = state.get("graph") if "graph" in state else (template.graph() if not template.inputs else None)
+        draft = _draft(request, state)
         form = InputsForm(
             data,
             organisation=organisation,
             slots=_slots(template, built),
-            makers=_makers(request, template),
+            makers=_makers(request, template, draft),
+            matches={i.node: i.match for i in template.inputs},
+            own_origin=draft.engine_type if draft is not None else "",
             initial=_inputs_initial(state) if built is None else _built_initial(template, organisation, state),
         )
         if data is not None and form.is_valid():
@@ -492,8 +507,18 @@ def _output_initial(organisation, template, state) -> dict:
     name = f"{template.name}: {first.collection.name}" if first else template.name
     own = first is not None and first.collection.catalog.organisation_id == organisation.pk
     catalog = first.collection.catalog if own else None
-    slug = template.display.get("slug") or slugify(name)[:100]
-    return {"name": name, "slug": slug, "catalog": catalog.pk if catalog else None}
+    slug = free_slug(organisation, catalog, template.display.get("slug") or slugify(name)[:100])
+    return {"name": _free_name(organisation, name), "slug": slug, "catalog": catalog.pk if catalog else None}
+
+
+def _free_name(organisation, name: str) -> str:
+    """``name``, or ``name (2)``, ``name (3)``…: the first no other product of ``organisation`` has."""
+    if not name_taken(organisation, name):
+        return name
+    n = 2
+    while name_taken(organisation, f"{name} ({n})"):
+        n += 1
+    return f"{name} ({n})"
 
 
 class DraftRefused(ValueError):
@@ -539,7 +564,11 @@ def _discard(request, organisation, state):
     """Delete the draft the wizard saved, and start again: from the product it was needed by, if any."""
     product = _draft(request, state)
     if product is not None:
-        products.delete(product, keep_outputs=False)
+        try:
+            products.delete(product, keep_outputs=False)
+        except ValueError as e:
+            messages.error(request, str(e))
+            return redirect(_step_url(PUBLISH))
     messages.success(request, _("The new product is discarded."))
     parent = state.get("parent")
     if parent:

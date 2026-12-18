@@ -46,6 +46,15 @@ class ProductPublished(DomainEvent):
 
         return reverse("collection_items_list", args=[self.collection_id])
 
+    @classmethod
+    def fold_heading(cls, events):
+        """Several published together are one act: the items they published, and where."""
+        total = sum(event.item_count for event in events)
+        places = list(dict.fromkeys(f"{event.catalog_slug}/{event.collection_slug}" for event in events))
+        noun = "item" if total == 1 else "items"
+        where = places[0] if len(places) == 1 else f"{len(places)} collections"
+        return f"{total} {noun} published to {where}"
+
     def summary(self):
         noun = "item" if self.item_count == 1 else "items"
         return f"{self.item_count} {noun} published to {self.catalog_slug}/{self.collection_slug}"

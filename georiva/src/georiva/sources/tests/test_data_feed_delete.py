@@ -9,6 +9,7 @@ doomed collections, and only delete after an explicit POST. The cascade semantic
 
 from datetime import UTC, datetime
 
+from bs4 import BeautifulSoup
 from django.contrib.auth import get_user_model
 from django.test import TestCase
 from django.urls import reverse
@@ -86,6 +87,24 @@ class ConfirmationPageTests(DataFeedDeleteBase):
 
         self.assertContains(response, "Drought index")
 
+    def test_a_product_whose_outputs_are_in_it_is_said_to_lose_them(self):
+        maker = _product("Rainfall anomaly", "other/rain", organisation=self.catalog.organisation)
+        Collection.objects.filter(pk=self.anomaly_col.pk).update(derived_by=maker.engine_type)
+        reader = _product("Drought index", "chirps/rainfall-monthly", organisation=self.catalog.organisation)
+
+        soup = BeautifulSoup(self.client.get(self._url()).content, "html.parser")
+
+        losing = soup.select_one(".dfd-products-outputs").get_text(" ", strip=True)
+        self.assertIn("Rainfall anomaly", losing)
+        self.assertIn("Rainfall Anomaly", losing)
+        self.assertNotIn("Drought index", losing)
+        inputs = soup.select_one(".dfd-products-inputs").get_text(" ", strip=True)
+        self.assertIn("Drought index", inputs)
+        self.assertIn("Rainfall Monthly", inputs)
+        self.assertNotIn("will not be removed, but they will stop updating", soup.get_text(" ", strip=True))
+        self.assertIn("paused", soup.get_text(" ", strip=True))
+        self.assertTrue(reader.pk)
+
     def test_unrelated_products_are_not_listed(self):
         other_catalog = Catalog.objects.create(
             organisation=make_organisation(), name="Other", slug="other", file_format="geotiff"
@@ -140,6 +159,21 @@ class DeletionTests(DataFeedDeleteBase):
         self.client.post(self._url())
 
         self.assertTrue(DerivedProduct.objects.filter(pk=product.pk).exists())
+
+    def test_a_live_product_reading_it_or_writing_into_it_is_paused(self):
+        organisation = self.catalog.organisation
+        reader = _product("Drought index", "chirps/rainfall-monthly", organisation=organisation)
+        maker = _product("Rainfall anomaly", "other/rain", organisation=organisation)
+        unrelated = _product("Unrelated", "other/rain", organisation=organisation)
+        Collection.objects.filter(pk=self.anomaly_col.pk).update(derived_by=maker.engine_type)
+        DerivedProduct.objects.update(state=DerivedProduct.State.LIVE)
+
+        self.client.post(self._url())
+
+        states = dict(DerivedProduct.objects.values_list("pk", "state"))
+        self.assertEqual(states[reader.pk], DerivedProduct.State.PAUSED)
+        self.assertEqual(states[maker.pk], DerivedProduct.State.PAUSED)
+        self.assertEqual(states[unrelated.pk], DerivedProduct.State.LIVE)
 
 
 class PermissionTests(DataFeedDeleteBase):

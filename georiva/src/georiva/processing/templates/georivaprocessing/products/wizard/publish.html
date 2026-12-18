@@ -21,7 +21,7 @@
                 {% elif per_run %}
                     <dd>{% blocktrans count days=days %}As each forecast run closes, for its first day{% plural %}As each forecast run closes, for each of its first {{ days }} days{% endblocktrans %}</dd>
                 {% else %}
-                    <dd>{% blocktrans with start=range.start end=range.end %}Once over {{ start }} → {{ end }}{% endblocktrans %}</dd>
+                    <dd>{% blocktrans with start=range.start|date:"Y-m-d" end=range.end|date:"Y-m-d" %}Once over {{ start }} → {{ end }}{% endblocktrans %}</dd>
                 {% endif %}
                 {% if lookback %}
                     <dt>{% trans "Periods each output reads" %}</dt>

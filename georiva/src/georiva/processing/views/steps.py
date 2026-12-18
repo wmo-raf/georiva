@@ -22,7 +22,7 @@ from georiva.geoprocessing import slots
 from georiva.processing.products import PERIOD
 from georiva.processing.workflows import refs, step_list
 from georiva.processing.workflows import run as workflow
-from georiva.processing.workflows.processes import process_registry
+from georiva.processing.workflows.processes import plain, process_registry
 
 
 @dataclass
@@ -85,7 +85,7 @@ def _label(process_id: str) -> str:
 def _description(node: dict) -> str:
     """What the step is for: as the workflow says, else as its process does."""
     if node.get("description"):
-        return node["description"]
+        return plain(node["description"])
     entry = process_registry.get(node.get("process_id", ""))
     return entry.summary if entry is not None else ""
 
@@ -102,6 +102,8 @@ def _instant(value) -> str:
 
 def text(value, numbers: dict) -> str:
     """One argument's value, in words."""
+    if value is True or value is False:
+        return _("yes") if value else _("no")
     if slots.is_slot(value):
         return slots.label(value)
     if isinstance(value, list) and value and all(slots.is_slot(v) for v in value):
@@ -197,17 +199,19 @@ def step_cards(graph: dict, arguments: dict | None, inputs=()) -> list[StepCard]
 def _shown(node: dict, arguments: dict, numbers: dict, found=None, *, leave_out=()) -> list[StepArgument]:
     """A step's arguments as a card shows them, but those in ``leave_out``."""
     shown = []
+    entry = process_registry.get(node.get("process_id", ""))
     for name, value in node.get("arguments", {}).items():
         if name in leave_out:
             continue
+        label = entry.label_of(name) if entry is not None else name.replace("_", " ").capitalize()
         note = ""
         if refs.is_parameter_ref(value, PERIOD) and PERIOD not in arguments:
-            shown.append(StepArgument(name, _("each period, as it arrives")))
+            shown.append(StepArgument(label, _("each period, as it arrives")))
             continue
         if refs.is_parameter_ref(value):
-            note = _("the product's %(name)s") % {"name": value["from_parameter"]}
+            note = _("the product's %(name)s") % {"name": value["from_parameter"].replace("_", " ")}
             value = arguments.get(value["from_parameter"])
-        argument = StepArgument(name, text(value, numbers), note=note)
+        argument = StepArgument(label, text(value, numbers), note=note)
         if found is not None and found.collection is not None and name == "id":
             argument.value = f"{found.collection.catalog.name} › {found.collection.name}"
             argument.url = reverse("collection_items_list", args=[found.collection.pk])

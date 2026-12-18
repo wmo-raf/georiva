@@ -20,7 +20,7 @@ from georiva.processing.models import DerivationRun, DerivedProduct
 from georiva.processing.workflows import run as workflow
 from georiva.processing.workflows.templates import template_catalogue
 
-from .workflow_data import RANGE, PublishedDailyTemperature, publish_daily, reduce_over_t
+from .workflow_data import RANGE, PublishedDailyTemperature, PublishedForecastRainfall, publish_daily, reduce_over_t
 
 User = get_user_model()
 
@@ -298,6 +298,14 @@ class ProductPageTests(AdminTestCase):
         failed = self.soup(reverse("products_runs", args=[product.pk]), outcome="failed")
         self.assertEqual(len(failed.select("table.gr-object-activity tbody tr")), 1)
 
+    def test_a_runs_output_links_to_its_items_page_with_what_it_was_made_from(self):
+        product = self.live()
+        item = Item.objects.get(collection=product.output_collection)
+        soup = self.soup(reverse("products_runs", args=[product.pk]))
+        links = {a.get_text(strip=True): a["href"] for a in soup.select("table.gr-object-activity a")}
+        self.assertEqual(links["Its output and what it was made from"], reverse("item_preview", args=[item.pk]))
+        self.assertEqual(links["Its history"], reverse("item_trace", args=[item.pk]))
+
     def test_a_draft_offers_publish_and_says_it_is_not_running(self):
         product = self.product()
         soup = self.soup(reverse("products_page", args=[product.pk]))
@@ -380,6 +388,46 @@ class WizardTests(AdminTestCase):
         )
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "already has a collection")
+
+    def test_a_clashing_address_name_is_refused_with_a_free_one_suggested(self):
+        self.walk_to_publish()
+        response = self.client.post(
+            reverse("products_wizard", args=["outputs"]),
+            {"name": "Daily again", "slug": "daily", "catalog": self.catalog.pk},
+        )
+        self.assertContains(response, "daily-2")
+
+    def test_the_address_name_offered_is_free(self):
+        self.product(slug="t2m-mean", name="Something else")
+        self.start()
+        self.client.post(reverse("products_wizard", args=["inputs"]), {"load": self.variable.pk})
+        self.client.post(reverse("products_wizard", args=["steps"]))
+        self.client.post(reverse("products_wizard", args=["schedule"]), {"start": "2026-01-01", "end": "2026-01-04"})
+        soup = self.soup(reverse("products_wizard", args=["outputs"]))
+        self.assertNotEqual(soup.select_one('input[name="slug"]')["value"], "t2m-mean")
+
+    def test_two_products_of_one_name_are_refused(self):
+        self.product(slug="other", name="Mean temperature")
+        self.start()
+        self.client.post(reverse("products_wizard", args=["inputs"]), {"load": self.variable.pk})
+        self.client.post(reverse("products_wizard", args=["steps"]))
+        self.client.post(reverse("products_wizard", args=["schedule"]), {"start": "2026-01-01", "end": "2026-01-04"})
+        response = self.client.post(
+            reverse("products_wizard", args=["outputs"]),
+            {"name": "Mean temperature", "slug": "t2m-mean-2", "catalog": self.catalog.pk},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Another product is already named this")
+
+    def test_inputs_offered_are_told_apart(self):
+        from .workflow_data import publish_daily
+
+        other = publish_daily(self.materializer, self.catalog, slug="daily-two")[1]
+        Collection.objects.filter(pk=other.collection_id).update(name=self.variable.collection.name)
+        self.start()
+        soup = self.soup(reverse("products_wizard", args=["inputs"]))
+        labels = [o.get_text(strip=True) for o in soup.select('select[name="load"] option') if o["value"]]
+        self.assertEqual(len(labels), len(set(labels)), labels)
 
     def test_creating_a_draft_creates_it_and_nothing_runs(self):
         self.walk_to_publish()
@@ -573,3 +621,73 @@ class PermissionTests(AdminTestCase):
             }
             <= offered
         )
+
+
+class WordsOnPagesTests(AdminTestCase):
+    """Words where machine text was: a latest output's summary, a step's arguments, one date format."""
+
+    def test_the_latest_output_is_summarised_in_words(self):
+        product = self.live()
+        soup = self.soup(reverse("products_page", args=[product.pk]))
+        facts = soup.select_one(".gr-product-latest").get_text(" ", strip=True)
+        self.assertIn("Lowest", facts)
+        self.assertIn("Cells with a value", facts)
+        self.assertNotIn("valid_cells", facts)
+
+    def test_an_output_with_no_values_says_so(self):
+        from georiva.events.context import ensure_context
+        from georiva.processing.products import events
+
+        product = self.live()
+        item = Item.objects.get(collection=product.output_collection)
+        with (
+            ensure_context(actor="test", organisation_id=product.organisation_id),
+            mock.patch.object(
+                events, "raster_summary", return_value={"min": None, "max": None, "mean": None, "valid_cells": 0}
+            ),
+        ):
+            events.record_published(product, {}, item, [])
+        soup = self.soup(reverse("products_page", args=[product.pk]))
+        facts = soup.select_one(".gr-product-latest").get_text(" ", strip=True)
+        self.assertIn("It holds no values", facts)
+        self.assertNotIn("Lowest", facts)
+
+    def test_a_steps_arguments_are_named_in_words(self):
+        product = self.live()
+        soup = self.soup(reverse("products_workflow", args=[product.pk]))
+        names = [dt.get_text(strip=True) for dt in soup.select(".gr-product-step__arguments dt")]
+        for raw in ("id", "temporal_extent", "bands", "units"):
+            self.assertNotIn(raw, names)
+        self.assertIn("Dataset", names)
+        self.assertNotIn("_", " ".join(names))
+        notes = " ".join(n.get_text(" ", strip=True) for n in soup.select(".gr-product-step__note"))
+        self.assertNotIn("_", notes)
+
+    def test_the_publish_step_writes_dates_as_the_others_do(self):
+        self.walk_to_publish()
+        text = self.soup(reverse("products_wizard", args=["publish"])).get_text(" ", strip=True)
+        self.assertIn("2026-01-01 → 2026-01-04", text)
+
+
+class SuitableInputsTests(AdminTestCase, PublishedForecastRainfall):
+    def offered(self, soup, name="load"):
+        return [o.get_text(strip=True) for o in soup.select(f'select[name="{name}"] option') if o["value"]]
+
+    def test_a_forecast_input_offers_forecasts_only(self):
+        self.client.post(reverse("products_new"), {"template": "core:areas-above-or-below-thresholds"})
+        offered = self.offered(self.soup(reverse("products_wizard", args=["inputs"])))
+        self.assertTrue(offered)
+        self.assertTrue(all("AIFS" in label for label in offered), offered)
+
+    def test_an_analysed_input_offers_no_forecast(self):
+        self.start()
+        offered = self.offered(self.soup(reverse("products_wizard", args=["inputs"])))
+        self.assertFalse(any("AIFS" in label for label in offered), offered)
+
+    def test_a_products_own_output_is_never_its_input(self):
+        product = self.live()
+        own = product.output_collection.name
+        soup = self.soup(reverse("products_settings_step", args=[product.pk, "inputs"]))
+        self.assertFalse(any(own in label for label in self.offered(soup)), self.offered(soup))
+        steps = self.soup(reverse("products_settings_step", args=[product.pk, "steps"]))
+        self.assertFalse(any(own in label for label in self.offered(steps, "load__id")))

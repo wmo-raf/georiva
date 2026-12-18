@@ -6,6 +6,7 @@ disagree on what is asked or how an answer is checked.
 
 from __future__ import annotations
 
+from collections import Counter
 from datetime import UTC, datetime
 
 from django import forms
@@ -32,6 +33,80 @@ def variable_label(variable, organisation) -> str:
     return f"{where} ({variable.unit.symbol})"
 
 
+def suitable(variables, *, match=None, own_origin: str = "") -> list:
+    """Those of ``variables`` an input may read: never what the product itself writes (``own_origin``,
+    its engine type), and, where the input says whether it reads a forecast (``match.forecast``), only
+    data that is or is not one."""
+    found = []
+    for variable in variables:
+        collection = variable.collection
+        if own_origin and collection.derived_by == own_origin:
+            continue
+        if match is not None and match.forecast is not None and collection.is_forecast != match.forecast:
+            continue
+        found.append(variable)
+    return found
+
+
+def grouped_choices(variables, organisation, match=None) -> list:
+    """The choices of a dataset: what fits the input's ``match`` first, under its own heading, then the rest;
+    one list where the input says nothing of what it fits."""
+    from georiva.processing.suggestions import collection_keys
+
+    if match is None or not match.asks():
+        return variable_choices(variables, organisation)
+    keys = collection_keys({v.collection for v in variables})
+    fitting = [v for v in variables if match.fits(v, v.collection, keys.get(v.collection_id, ()))]
+    others = [v for v in variables if v not in fitting]
+    groups = []
+    if fitting:
+        groups.append((_("Fits this input"), variable_choices(fitting, organisation)))
+    if others:
+        groups.append((_("Other data") if fitting else _("Data"), variable_choices(others, organisation)))
+    return groups
+
+
+def variable_choices(variables, organisation) -> list[tuple[int, str]]:
+    """``(pk, label)`` of each of ``variables``: :func:`variable_label`, with the collection's address name
+    added where two would read the same."""
+    labelled = [(v, variable_label(v, organisation)) for v in variables]
+    seen = Counter(label for _v, label in labelled)
+    return [
+        (v.pk, f"{label} — {v.collection.catalog.slug}/{v.collection.slug}" if seen[label] > 1 else label)
+        for v, label in labelled
+    ]
+
+
+def free_slug(organisation, catalog, slug: str, *, product=None) -> str:
+    """``slug``, or the first of ``slug-2``, ``slug-3``… that no other product of ``organisation`` is called
+    and no collection of ``catalog`` has: an address name the output can take."""
+    from georiva.processing.models import DerivedProduct
+
+    def taken(candidate):
+        products_named = DerivedProduct.objects.filter(organisation=organisation, slug=candidate)
+        if product is not None:
+            products_named = products_named.exclude(pk=product.pk)
+        in_catalog = catalog is not None and catalog.collections.filter(slug=candidate).exists()
+        return products_named.exists() or in_catalog
+
+    if not taken(slug):
+        return slug
+    n = 2
+    while taken(f"{slug[:95]}-{n}"):
+        n += 1
+    return f"{slug[:95]}-{n}"
+
+
+def name_taken(organisation, name: str, *, product=None) -> bool:
+    """Whether another product of ``organisation`` is named ``name`` (case aside)."""
+    from georiva.processing.models import DerivedProduct
+
+    found = DerivedProduct.objects.filter(organisation=organisation, name__iexact=name.strip())
+    if product is not None:
+        found = found.exclude(pk=product.pk)
+    return found.exists()
+
+
 #: The answer to an input another product makes: make that product first.
 MAKE_FIRST = "new"
 PRODUCT_CHOICE = "product:"
@@ -45,17 +120,23 @@ class InputsForm(forms.Form):
     or :data:`MAKE_FIRST`, to make one first (ADR 0066 §22).
     """
 
-    def __init__(self, *args, organisation, slots, makers=None, make_first=True, **kwargs):
+    def __init__(self, *args, organisation, slots, makers=None, make_first=True, matches=None, own_origin="", **kwargs):
         """``slots``: ``(node_id, label, help)`` of each input, in order. ``makers``: for an input another
-        product makes, ``(the name of what makes it, the organisation's products that do)``, by its step's id."""
+        product makes, ``(the name of what makes it, the organisation's products that do)``, by its step's id.
+        ``matches``: what each input fits (a template's ``Match``), by its step's id; ``own_origin``: the
+        product's engine type, whose outputs it never reads."""
         super().__init__(*args, **kwargs)
         self.organisation = organisation
         self.makers = makers or {}
-        self._variables = {v.pk: v for v in readable_variables(organisation)}
+        matches = matches or {}
+        readable = suitable(readable_variables(organisation), own_origin=own_origin)
+        self._variables = {v.pk: v for v in readable}
         self._products = {}
-        choices = [("", "---------")] + [(pk, variable_label(v, organisation)) for pk, v in self._variables.items()]
         for node_id, label, help_text in slots:
             if node_id not in self.makers:
+                match = matches.get(node_id)
+                offered = suitable(readable, match=match)
+                choices = [("", "---------"), *grouped_choices(offered, organisation, match)]
                 self.fields[node_id] = forms.TypedChoiceField(
                     label=label, help_text=help_text, choices=choices, coerce=int
                 )
@@ -225,6 +306,12 @@ class OutputsForm(forms.Form):
         else:
             self.fields["catalog"].queryset = Catalog.objects.filter(organisation=organisation).order_by("name")
 
+    def clean_name(self):
+        name = self.cleaned_data["name"].strip()
+        if name_taken(self.organisation, name, product=self.product):
+            raise forms.ValidationError(_("Another product is already named this: choose another name."))
+        return name
+
     def clean_slug(self):
         from georiva.processing.models import DerivedProduct
 
@@ -233,16 +320,21 @@ class OutputsForm(forms.Form):
         if self.product is not None:
             taken = taken.exclude(pk=self.product.pk)
         if taken.exists():
-            raise forms.ValidationError(_("Another product is already called this."))
+            free = free_slug(self.organisation, None, slug, product=self.product)
+            raise forms.ValidationError(_("Another product is already called this: %(free)s is free.") % {"free": free})
         return slug
 
     def clean(self):
         cleaned = super().clean()
         catalog, slug = cleaned.get("catalog"), cleaned.get("slug")
         if catalog is not None and slug and catalog.collections.filter(slug=slug).exists():
+            free = free_slug(self.organisation, catalog, slug, product=self.product)
             self.add_error(
                 "slug",
-                _("%(catalog)s already has a collection called %(slug)s: choose another address name.")
-                % {"catalog": catalog.name, "slug": slug},
+                _(
+                    "%(catalog)s already has a collection called %(slug)s: choose another address name, "
+                    "such as %(free)s."
+                )
+                % {"catalog": catalog.name, "slug": slug, "free": free},
             )
         return cleaned

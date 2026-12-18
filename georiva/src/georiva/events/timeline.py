@@ -125,6 +125,16 @@ class Group:
         return _label(self.event_type)
 
     @property
+    def heading(self):
+        """``"N × label"``, or what the type says of several of its events folded together, once each
+        member's event is read (``Entry.row``)."""
+        model = model_for(self.event_type)
+        events = [getattr(member.row, "event", None) for member in self.members]
+        if model is None or not all(events):
+            return f"{len(self.members)} × {self.label}"
+        return model.fold_heading(events)
+
+    @property
     def outcome_class(self):
         for outcome in (OutcomeClass.FAILED, OutcomeClass.REFUSED):
             if self.counts.get(outcome):

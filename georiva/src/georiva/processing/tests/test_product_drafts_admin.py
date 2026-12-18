@@ -58,12 +58,21 @@ class DraftAdminTests(AdminTestCase):
         product.refresh_from_db()
         self.assertFalse(products.has_draft(product))
 
+    def test_the_publish_page_says_the_steps_changed_when_they_did(self):
+        product = self.live()
+        products.edit(product, graph=reduce_over_t("max", units="degC"))
+        text = self.soup(reverse("products_publish", args=[product.pk])).get_text(" ", strip=True)
+        self.assertIn("Its steps changed", text)
+
     def test_publishing_a_draft_whose_digest_changed_says_every_output_is_made_again(self):
         product = self.live()
         self.change_range(product)
 
         soup = self.soup(reverse("products_publish", args=[product.pk]))
-        self.assertIn("makes its 1 output again", soup.get_text(" ", strip=True))
+        text = soup.get_text(" ", strip=True)
+        self.assertIn("makes its 1 output again", text)
+        self.assertIn("When it runs changed", text)
+        self.assertNotIn("workflow or fixed arguments", text)
         self.client.post(reverse("products_publish", args=[product.pk]))
 
         product.refresh_from_db()
@@ -81,6 +90,14 @@ class DraftAdminTests(AdminTestCase):
         product.refresh_from_db()
         self.assertEqual(product.state, DerivedProduct.State.LIVE)
         self.assertEqual(len(run.call_args.kwargs["only"]), 101)
+
+
+class DiscardAdminTests(AdminTestCase):
+    def test_discarding_a_draft_is_offered_as_the_destructive_action_it_is(self):
+        product = self.live()
+        products.edit(product, graph=reduce_over_t("max", units="degC"))
+        button = self.soup(reverse("products_discard", args=[product.pk])).select_one('form button[type="submit"]')
+        self.assertIn("no", button["class"])
 
 
 class DeleteAdminTests(AdminTestCase):
@@ -110,6 +127,28 @@ class DeleteAdminTests(AdminTestCase):
         self.client.post(reverse("products_delete", args=[product.pk]), {"outputs": "retract"})
 
         self.assertFalse(Collection.objects.filter(pk=collection.pk).exists())
+
+    def test_a_product_another_reads_is_not_deleted_and_the_page_names_its_readers(self):
+        first = self.live()
+        second = products.new_product(
+            organisation=self.organisation,
+            name="Max of mean",
+            slug="max-of-mean",
+            graph=reduce_over_t("max", collection_id=f"models/{first.output_collection.slug}"),
+            arguments={"range": ["2026-01-01T00:00:00Z", "2026-01-04T00:00:00Z"]},
+            output_variable="t2m",
+        )
+        url = reverse("products_delete", args=[first.pk])
+
+        soup = self.soup(url)
+        readers = soup.select_one(".gr-product-readers")
+        self.assertIsNotNone(readers.select_one(f'a[href="{reverse("products_page", args=[second.pk])}"]'))
+        self.assertIsNone(soup.select_one('button[type="submit"]'))
+        response = self.client.post(url, {"outputs": "keep"})
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(DerivedProduct.objects.filter(pk=first.pk).exists())
+        with self.assertRaises(ValueError):
+            products.delete(first, keep_outputs=True)
 
     def test_deleting_needs_the_delete_permission(self):
         product = self.product()

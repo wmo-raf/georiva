@@ -29,6 +29,8 @@ class PublishPlan:
     run: list
     #: The units whose outputs are withdrawn: no longer made.
     retract: list
+    #: What changed since it was published, in words (``drafts.what_changed``).
+    changed: list = None
 
 
 def plan(product) -> PublishPlan:
@@ -44,11 +46,12 @@ def plan(product) -> PublishPlan:
     kept = {unit_hash(unit) for unit in wanted}
     made = _made_units(product)
     retract = [unit for unit in made if unit_hash(unit) not in kept]
+    changed = drafts.what_changed(product)
     if rebuild:
-        return PublishPlan(digest, first=False, rebuild=True, run=wanted, retract=retract)
+        return PublishPlan(digest, first=False, rebuild=True, run=wanted, retract=retract, changed=changed)
     live = {unit_hash(unit) for unit in unit_list.units(product)}
     added = [unit for unit in wanted if unit_hash(unit) not in live]
-    return PublishPlan(digest, first=False, rebuild=False, run=added, retract=retract)
+    return PublishPlan(digest, first=False, rebuild=False, run=added, retract=retract, changed=changed)
 
 
 def _made_units(product) -> list[dict]:
@@ -191,7 +194,17 @@ def delete(product, *, keep_outputs: bool) -> None:
     ``keep_outputs`` keeps its output collection and Items as plain data, written by
     no product; otherwise each output is retracted, recorded as such, and the
     collection goes with them. Its runs go either way.
+
+    Refused (``ValueError``) while another product reads what it makes: that one would
+    lose its input, kept or not. Those are deleted, or changed to read something
+    else, first (``lineage.downstream``).
     """
+    from .. import lineage
+
+    readers = lineage.downstream(product)
+    if readers:
+        names = ", ".join(reader.name for reader in readers)
+        raise ValueError(f"{product.name} is read by {names}: delete those or change what they read first")
     from georiva.core.models import Item
     from georiva.events.context import ensure_context
 

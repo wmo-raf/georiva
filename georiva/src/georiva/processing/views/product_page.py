@@ -258,9 +258,45 @@ def _output_catalog(product):
     return products.output_catalog(product)
 
 
+def _number(value) -> str:
+    return "—" if value is None else f"{value:,.3f}".rstrip("0").rstrip(".")
+
+
+def output_facts(summary: dict) -> tuple[list[tuple[str, str]], str]:
+    """``(facts, empty)``: an output's summary (ADR 0066 §15) as ``(label, value)`` pairs in words, and,
+    when it holds nothing — no cell with a value, or no area at any level — that, in words."""
+    summary = summary or {}
+    if "levels" in summary:
+        facts = []
+        direction = _("Above") if summary.get("direction", "above") == "above" else _("Below")
+        for level in summary.get("levels") or []:
+            label = f"{direction} {_number(level.get('level'))} {summary.get('units') or ''}".strip()
+            if level.get("empty"):
+                facts.append((label, _("no area")))
+                continue
+            value = _("%(n)s areas, %(km2)s km²") % {
+                "n": level.get("polygons", 0),
+                "km2": _number(level.get("area_km2")),
+            }
+            facts.append((label, value))
+        return facts, _("It holds no areas: no place is beyond any level.") if summary.get("empty") else ""
+    if not summary:
+        return [], ""
+    if not summary.get("valid_cells"):
+        return [], _("It holds no values: no cell of it has one.")
+    facts = [
+        (_("Lowest"), _number(summary.get("min"))),
+        (_("Highest"), _number(summary.get("max"))),
+        (_("Mean"), _number(summary.get("mean"))),
+        (_("Cells with a value"), f"{summary['valid_cells']:,}"),
+    ]
+    return facts, ""
+
+
 def overview(request, pk):
     product = get_product(request, pk)
     latest = ProductOutputPublished.objects.filter(product=product).order_by("-occurred_at").first()
+    facts, empty = output_facts(latest.output_summary if latest else {})
     template = template_catalogue.get(product.template) if product.template else None
     return render(
         request,
@@ -271,6 +307,8 @@ def overview(request, pk):
             "template_label": template_name(product),
             "run_mode": run_mode_text(product),
             "latest": latest,
+            "latest_facts": facts,
+            "latest_empty": empty,
             "output_catalog": _output_catalog(product),
         },
     )
@@ -330,20 +368,24 @@ def runs(request, pk):
     labels = {value: (label, colour) for value, label, colour in RUN_OUTCOMES}
     here = reverse("products_runs", args=[product.pk])
 
+    titles = products.unit_titler(product)
+
     def row(found):
         label, colour = labels.get(found.status, (found.get_status_display(), "grey"))
         details = [found.error] if found.error else []
         links = []
-        if found.produced_item_id:
-            trace = reverse("item_trace", args=[found.produced_item_id])
-            links.append((_("Its output and what it was made from"), trace))
+        output = reverse("item_preview", args=[found.produced_item_id]) if found.produced_item_id else ""
+        if output:
+            # The Item's own page: the output drawn, the product that made it and what it was made from.
+            links.append((_("Its output and what it was made from"), output))
+            links.append((_("Its history"), reverse("item_trace", args=[found.produced_item_id])))
         return ActivityRow(
             when=found.completed_at or found.modified,
-            url=reverse("item_trace", args=[found.produced_item_id]) if found.produced_item_id else here,
+            url=output or here,
             outcome=found.status,
             outcome_label=label,
             colour=colour,
-            summary=_("Unit %(unit)s") % {"unit": products.unit_label(found.unit_key)},
+            summary=titles(found.unit_key),
             details=details,
             links=links,
             number=str(found.attempts),
@@ -421,7 +463,10 @@ def delete(request, pk):
     """Delete the product, asking whether its outputs are kept as plain data or retracted (ADR 0066 §14)."""
     product = get_product(request, pk, "delete")
     error = ""
-    if request.method == "POST":
+    readers = lineage.downstream(product)
+    if request.method == "POST" and readers:
+        error = _("It cannot be deleted while other products read what it makes.")
+    elif request.method == "POST":
         choice = request.POST.get("outputs")
         if products.output_collections(product).exists() and choice not in (KEEP, RETRACT):
             error = _("Choose what happens to what it made.")
@@ -436,6 +481,7 @@ def delete(request, pk):
         {
             **shell_context(request, product, OVERVIEW, trail=[{"url": None, "label": _("Delete")}], title=_("Delete")),
             "error": error,
+            "readers": readers,
             "output_names": ", ".join(c.name for c in products.output_collections(product)),
             "output_count": Item.objects.filter(collection__in=products.output_collections(product)).count(),
             "keep": KEEP,

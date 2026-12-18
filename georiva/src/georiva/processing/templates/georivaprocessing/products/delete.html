@@ -2,13 +2,22 @@
 {% load i18n %}
 {% comment %}
     Deleting a product (ADR 0066 §14): what it made is kept as plain data or retracted, the user's
-    choice, asked only when it has made something.
+    choice, asked only when it has made something. Refused while other products read what it makes:
+    they are listed instead.
 {% endcomment %}
 
 {% block tab_content %}
     <section class="gr-panel">
         <div class="gr-panel__head"><h2 class="gr-panel__title">{% trans "Delete" %}</h2></div>
         <div class="gr-panel__body">
+            {% if readers %}
+                {% if error %}<p class="help-block help-critical">{{ error }}</p>{% endif %}
+                <p>{% trans "This product cannot be deleted: these products read what it makes, and would lose their input. Delete them, or change what they read, first." %}</p>
+                <ul class="gr-product-readers">
+                    {% for reader in readers %}<li><a href="{% url 'products_page' reader.pk %}">{{ reader.name }}</a></li>{% endfor %}
+                </ul>
+                <a class="button button-secondary" href="{% url 'products_page' product.pk %}">{% trans "Back" %}</a>
+            {% else %}
             <form method="post">
                 {% csrf_token %}
                 {% if outputs %}
@@ -31,6 +40,7 @@
                 <button type="submit" class="button no">{% trans "Delete" %}</button>
                 <a class="button button-secondary" href="{% url 'products_page' product.pk %}">{% trans "Cancel" %}</a>
             </form>
+            {% endif %}
         </div>
     </section>
 {% endblock %}

@@ -23,7 +23,7 @@ class StepLaneTests(SimpleTestCase):
     def test_the_combine_step_names_its_lane_step(self):
         anomaly = self.cards(slot_anomaly_graph())[1]
         shown = {argument.name: argument.value for argument in anomaly.arguments}
-        self.assertEqual((shown["data"], shown["normal"]), ("the result of step 1", "the result of step 2.1"))
+        self.assertEqual((shown["Data"], shown["Normal"]), ("the result of step 1", "the result of step 2.1"))
 
     def test_a_chain_has_no_lane(self):
         self.assertEqual([c.lane for c in steps.step_cards(slot_normal_graph(), {})], [[], []])

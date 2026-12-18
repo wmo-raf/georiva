@@ -5,6 +5,8 @@ from __future__ import annotations
 import itertools
 from datetime import UTC, datetime, timedelta
 
+from django.core.exceptions import ValidationError
+
 from georiva.geoprocessing import slots
 
 from ..units import unit_hash
@@ -165,8 +167,90 @@ def unit_parameters(product, unit: dict) -> dict:
 
 
 def unit_label(unit: dict) -> str:
-    """How an operator names a unit: the first eight characters of its hash."""
+    """How a unit is named where it must be typed (``run_product --units``, an address): the first eight
+    characters of its hash. Shown to an operator, a unit is :func:`unit_title`."""
     return unit_hash(unit)[:8]
+
+
+def unit_title(product, unit: dict, *, time_resolution=None) -> str:
+    """A unit in words, as the Preview's unit picker and the Runs tab show it: what it is an output of
+    — a run's day, an arriving period, a calendar slot or the range — then each variant's value making
+    a collection of its own. ``"Run 2026-12-17 00Z · day 2"``, ``"2026 dekad 14 · relative"``,
+    ``"Dekad 1 (Jan 1)"``, ``"Jan 1991–Dec 2020"``.
+
+    ``time_resolution`` is the arriving collection's, when the caller has it (else it is looked up for
+    a unit of an arriving period)."""
+    parts = []
+    slot_names = set(checks._slot_variants(product))
+    if WINDOW in unit and RUN in unit:
+        run = load._instant(unit[RUN])
+        day = int((load._instant(unit[WINDOW][0]) - run) / timedelta(hours=WINDOW_HOURS)) + 1
+        parts.append(f"Run {run.astimezone(UTC):%Y-%m-%d %H}Z · day {day}")
+    elif unit.get(PERIOD):
+        if time_resolution is None:
+            collection, _variable = arrival_collection(product)
+            time_resolution = collection.time_resolution if collection is not None else ""
+        parts.append(_period_title(load._instant(unit[PERIOD]), time_resolution))
+    else:
+        slot = next((unit[n] for n in sorted(slot_names) if slots.is_slot(unit.get(n))), None)
+        if slot is not None:
+            parts.append(slots.label(slot))
+        else:
+            try:
+                start, end = create._range(product)
+                parts.append(_range_title(start, end))
+            except ValidationError:
+                parts.append(unit_label(unit))
+    for name in sorted(product.variants or {}):
+        if name in slot_names or name not in unit:
+            continue
+        parts.append(_variant_words(name, unit[name]))
+    return " · ".join(parts)
+
+
+def unit_titler(product):
+    """:func:`unit_title` for many units of ``product``: its arriving collection looked up once."""
+    time_resolution = None
+    if product.run_mode == "per_arrival":
+        collection, _variable = arrival_collection(product)
+        time_resolution = collection.time_resolution if collection is not None else ""
+
+    def title(unit: dict) -> str:
+        return unit_title(product, unit or {}, time_resolution=time_resolution)
+
+    return title
+
+
+def _range_title(start: datetime, end: datetime) -> str:
+    """A range ``[start, end)`` in words: by months when it is whole months, else by days."""
+    last = end - timedelta(microseconds=1)
+    if (start.day, start.hour, end.day, end.hour, end.minute) == (1, 0, 1, 0, 0):
+        return f"{start:%b %Y}–{last:%b %Y}"
+    return f"{start:%Y-%m-%d}–{last:%Y-%m-%d}"
+
+
+def _period_title(moment: datetime, time_resolution: str) -> str:
+    """An arriving period in words, by its collection's time resolution."""
+    resolution = slots.of_time_resolution(time_resolution or "")
+    if resolution == "month":
+        return f"{moment:%b %Y}"
+    if resolution:
+        return f"{moment.year} {resolution} {slots.index(moment, resolution)}"
+    if time_resolution in ("daily", ""):
+        return f"{moment:%Y-%m-%d}"
+    return f"{moment.astimezone(UTC):%Y-%m-%d %H:%M}Z"
+
+
+def _variant_words(name: str, value) -> str:
+    """A variant's value in words: ``relative`` for ``relative: true``, ``not relative`` for false."""
+    words = name.replace("_", " ")
+    if value is True:
+        return words
+    if value is False:
+        return f"not {words}"
+    if slots.is_slot(value):
+        return slots.label(value)
+    return f"{words} {value}"
 
 
 def _output_key(product, unit) -> tuple[datetime, datetime | None]:
