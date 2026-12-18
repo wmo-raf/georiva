@@ -12,7 +12,8 @@
 ## Status
 
 accepted, amended by the spike (#1018) where §2 said which parts of `openeo-processes-dask` are taken: its
-process descriptions only, not its implementations.
+process descriptions only, not its implementations; and by #1019 where §16 said `load_collection` reads in the
+served unit: it reads in the unit the product names, filled with the served unit when the product is created.
 
 ## Context
 
@@ -144,8 +145,13 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
 ### Data
 
 16. **`load_collection` is GeoRiva's.** It reads through `core.values` and returns a lazy DataArray with dimensions
-    `t, y, x`, `units` set to the Variable's served unit (ADR 0046), and the Variable's `time_statistic` and
-    `statistic_window` as attributes. A forecast is loaded one run at a time. A slot collection carries a `slot`
+    `t, y, x`, read in the unit its `units` argument names, and the Variable's `time_statistic` and
+    `statistic_window` as attributes. When a product is created (from a template or by hand), each
+    `load_collection` is given the Variable's served unit (ADR 0046) at that moment, kept in the product's graph and
+    so in its digest. It is never inferred as the product runs: an admin changing the served unit later changes no
+    product's output, as ADR 0046 §13 requires of anything written down for good. A product reads every collection
+    of its own organisation, whatever its visibility, and the `public` collections of others, named
+    `<organisation>/<catalog>/<collection>`. A forecast is loaded one run at a time. A slot collection carries a `slot`
     coordinate. openEO's dimension names are used throughout; wrappers around xclim and earthkit rename `t` to `time`
     at their boundary. Tasks run on `georiva-processing` with dask's synchronous scheduler.
 

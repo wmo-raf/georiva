@@ -49,6 +49,11 @@ def register_origin_organisation_resolver(resolver) -> None:
 
 
 def _organisation_for_origin(origin):
+    from .products import organisation_for_origin
+
+    owner = organisation_for_origin(origin or "")
+    if owner is not None:
+        return owner
     if not origin or _origin_organisation_resolver is None:
         return None
     try:

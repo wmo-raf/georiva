@@ -403,7 +403,7 @@ def _run_unit(
                     event = run.mark_skipped(input_hash=ihash)
                     _log_progress(origin, unit_total)
                     return UnitResult(status="skipped", input_hash=ihash, event_id=event.pk)
-                return _retract(run, pos, tag, missing, origin, unit_total)
+                return _retract(recipe, unit, run, pos, tag, missing, origin, unit_total)
             logger.info(
                 "[unit %s] %s NOT READY — required input(s) absent: %s "
                 "(parked; revived when the input is derived, or by the periodic sweep)",
@@ -461,6 +461,7 @@ def _run_unit(
         with transaction.atomic():
             item = _register_item(out_item, recipe, ihash)
             item_grid = None
+            written = []
             for j, oa in enumerate(out_assets, 1):
                 logger.info(
                     "[unit %s] %s   asset %d/%d — variable=%s format=%s roles=%s",
@@ -472,7 +473,8 @@ def _run_unit(
                     oa.format,
                     ",".join(oa.roles),
                 )
-                _, grid = _register_asset(item, oa, writer, materializer, clipper)
+                assets, grid = _register_asset(item, oa, writer, materializer, clipper)
+                written.extend(assets)
                 if item_grid is None and grid is not None:
                     item_grid = grid
             if item_grid is not None:
@@ -483,6 +485,10 @@ def _run_unit(
             _write_links(item, resolved, recipe, ihash)
             event = run.mark_completed(produced_item=item, input_hash=ihash)
             _record_published(out_item, item, event)
+            from georiva.events.context import caused_by
+
+            with caused_by(event):
+                recipe.published(unit, item, written)
         logger.info(
             "[unit %s] %s registered item id=%s + %d asset(s), lineage links written",
             pos,
@@ -517,7 +523,7 @@ def _run_unit(
         raise
 
 
-def _retract(run, pos, tag, missing, origin, unit_total) -> UnitResult:
+def _retract(recipe, unit, run, pos, tag, missing, origin, unit_total) -> UnitResult:
     """Withdraw the item a unit produced once it is no longer ready (ADR 0041).
 
     A derived item exists only while its unit is ready. Deleting the item lets
@@ -538,9 +544,15 @@ def _retract(run, pos, tag, missing, origin, unit_total) -> UnitResult:
         ", ".join(missing) or "unknown",
         item_id,
     )
+    from georiva.events.context import caused_by
+
     with transaction.atomic():
-        Item.objects.filter(pk=item_id).delete_locked()
+        item = Item.objects.filter(pk=item_id).select_related("collection__catalog").first()
         event = run.mark_retracted()
+        if item is not None:
+            with caused_by(event):
+                recipe.retracted(unit, item)
+        Item.objects.filter(pk=item_id).delete_locked()
     _log_progress(origin, unit_total)
     return UnitResult(status="retracted", item_id=item_id, event_id=event.pk)
 

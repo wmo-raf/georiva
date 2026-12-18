@@ -148,8 +148,15 @@ georiva/src/georiva/          # Main Django application
 ├── processing/               # Derivation engine — the write-side counterpart of the Loader (ADR 0005)
 │   ├── engine.py             # Generic run loop: enumerate → resolve → readiness → compute → register
 │   ├── recipe.py             # BaseRecipe ABC (input selectors, units, transform, outputs)
-│   ├── registry.py           # RecipeRegistry (decorator-based registration)
-│   ├── models.py             # DerivationRun, DerivationLink (lineage: derived Item ← source Item)
+│   ├── registry.py           # RecipeRegistry (decorator-based registration); also finds a live product by its
+│   │                         #   engine type (`product:<pk>`), so the task, sweeps and redispatch reach it
+│   ├── models.py             # DerivationRun, DerivationLink (lineage: derived Item ← source Item),
+│   │                         #   DerivedProduct, ProductOutputPublished / ProductOutputRetracted (ADR 0066)
+│   ├── products.py           # Derived products: new_product (fills each load's unit), publish (validate,
+│   │                         #   digest), run (`run_product`); `ProductUnits` is a product as the engine sees it
+│   ├── workflows/            # openEO graphs: processes.py (`@process`, `process_registry`, its catalogue;
+│   │                         #   plugins' `processes` modules discovered), standard.py, load.py
+│   │                         #   (`load_collection`), run.py (`run_graph`, `digest`)
 │   └── recipes/              # climatology.py — a recipe reads its inputs from published Items;
 │                             #   there is no staging tier (ADR 0066 §8)
 ├── geoprocessing/            # Pure compute library — no Django, no storage, no request layer

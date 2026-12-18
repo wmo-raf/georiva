@@ -24,6 +24,9 @@ from georiva.events.recording import record
 from georiva.organisations.lookups import NOT_ORM_SCOPABLE
 from georiva.processing.constants import DERIVATION_LOCK_TIMEOUT_SECONDS
 
+#: Long enough for a product's digest (a sha256 in hex), which is a product's engine version (ADR 0066 §11).
+VERSION_LENGTH = 64
+
 
 class DerivationRun(TimeStampedModel):
     # Its only link to the data tree is ``produced_item``, which is null until a
@@ -62,7 +65,7 @@ class DerivationRun(TimeStampedModel):
         ITEM_DELETED = "item_deleted", "Item deleted (recompute)"
 
     recipe_type = models.CharField(max_length=100, db_index=True)
-    recipe_version = models.CharField(max_length=50)
+    recipe_version = models.CharField(max_length=VERSION_LENGTH)
 
     # Opaque ProductionUnit: the canonical JSON plus a stable hash used as the
     # lock/identity key (JSON itself is awkward to unique-index).
@@ -319,7 +322,7 @@ class DerivationAttemptFinished(DomainEvent):
     )
     outcome = models.CharField(max_length=10, choices=Outcome.choices)
     recipe_type = models.CharField(max_length=100)
-    recipe_version = models.CharField(max_length=50)
+    recipe_version = models.CharField(max_length=VERSION_LENGTH)
     unit_hash = models.CharField(max_length=64)
     unit_key = models.JSONField(default=dict)
     attempt_number = models.PositiveIntegerField()
@@ -357,6 +360,10 @@ class DerivationAttemptFinished(DomainEvent):
         from django.apps import apps
 
         from georiva.events.models import FailureGroup
+
+        if self.origin.startswith(DerivedProduct.ORIGIN_PREFIX):
+            product = DerivedProduct.for_origin(self.origin)
+            return FailureGroup(key=self.failure_group_key(), label=product.name if product else self.recipe_type)
 
         pk = self._product_pk()
         product = apps.get_model("georivasources", "DerivedProduct").objects.filter(pk=pk).first() if pk else None
@@ -407,7 +414,7 @@ class DerivationLink(models.Model):
     )
 
     recipe_id = models.CharField(max_length=100)
-    recipe_version = models.CharField(max_length=50)
+    recipe_version = models.CharField(max_length=VERSION_LENGTH)
     input_hash = models.CharField(max_length=64)
 
     created = models.DateTimeField(auto_now_add=True)
@@ -420,3 +427,161 @@ class DerivationLink(models.Model):
 
     def __str__(self):
         return f"{self.derived_item} ⟵ {self.source_item} ({self.recipe_id}@{self.recipe_version})"
+
+
+class DerivedProduct(TimeStampedModel):
+    """A workflow an organisation runs to make data from its data (ADR 0066 §1, §7).
+
+    An openEO process graph — the product's own copy, so changing one product never
+    changes another — with its fixed arguments, a run mode, a state and the
+    collection it writes. It belongs to its organisation, not to a feed or a
+    catalog, and may read any collection its organisation can see.
+
+    ``published_digest`` is the digest (``workflows.run.digest``) of what was
+    published: the engine runs a live product at that digest, and every output
+    records it, so a changed digest rebuilds them.
+    """
+
+    ORGANISATION_LOOKUP = "organisation"
+    #: A product's units run in the engine as this, followed by its pk: its engine type and its runs' origin.
+    ORIGIN_PREFIX = "product:"
+
+    class RunMode(models.TextChoices):
+        FIXED = "fixed", _("Once over a fixed range")
+
+    class State(models.TextChoices):
+        DRAFT = "draft", _("Draft")
+        LIVE = "live", _("Live")
+        PAUSED = "paused", _("Paused")
+
+    organisation = models.ForeignKey(
+        "organisations.Organisation", on_delete=models.CASCADE, related_name="derived_products"
+    )
+    name = models.CharField(max_length=255)
+    slug = models.SlugField(max_length=100)
+    description = models.TextField(blank=True, default="")
+    graph = models.JSONField(help_text=_("The openEO process graph, the product's own copy."))
+    arguments = models.JSONField(
+        default=dict,
+        blank=True,
+        help_text=_("Values of the graph's parameters. A fixed product's range is its 'range': [start, end)."),
+    )
+    run_mode = models.CharField(max_length=20, choices=RunMode.choices, default=RunMode.FIXED)
+    state = models.CharField(max_length=10, choices=State.choices, default=State.DRAFT, db_index=True)
+    published_digest = models.CharField(max_length=VERSION_LENGTH, blank=True, default="")
+    published_at = models.DateTimeField(null=True, blank=True)
+
+    output_catalog = models.ForeignKey(
+        "georivacore.Catalog",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="+",
+        help_text=_("Where the output collection is created; blank for the first input's, if it is this one's."),
+    )
+    output_collection = models.OneToOneField(
+        "georivacore.Collection",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="producing_product",
+        help_text=_("The collection this product writes, created when it first runs. No other product writes it."),
+    )
+    output_variable = models.SlugField(max_length=100, help_text=_("The slug of the Variable the output is in."))
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["organisation", "slug"], name="unique_derived_product_slug_per_org"),
+        ]
+        ordering = ["name"]
+
+    def __str__(self):
+        return self.name
+
+    @property
+    def engine_type(self) -> str:
+        return f"{self.ORIGIN_PREFIX}{self.pk}"
+
+    @classmethod
+    def for_origin(cls, origin: str):
+        """The product an engine type or origin (``product:<pk>``) names, or ``None``."""
+        pk = (origin or "").removeprefix(cls.ORIGIN_PREFIX)
+        if not origin or not origin.startswith(cls.ORIGIN_PREFIX) or not pk.isdigit():
+            return None
+        return cls.objects.filter(pk=int(pk)).first()
+
+    def digest(self) -> str:
+        """The digest of the product as it stands (ADR 0066 §11)."""
+        from georiva.processing.workflows.run import digest
+
+        return digest(self.graph, self.arguments)
+
+
+class _ProductOutputEvent(DomainEvent):
+    """What a product output event snapshots: the product, its unit, the Item and its summary."""
+
+    product = models.ForeignKey(DerivedProduct, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    product_slug = models.CharField(max_length=100)
+    product_name = models.CharField(max_length=255)
+    unit_hash = models.CharField(max_length=64)
+    unit_key = models.JSONField(default=dict)
+    collection = models.ForeignKey(
+        "georivacore.Collection", null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
+    )
+    collection_slug = models.CharField(max_length=255)
+    catalog_slug = models.CharField(max_length=255)
+    produced_item_id = models.BigIntegerField(null=True, blank=True)
+    item_time = models.DateTimeField(null=True, blank=True)
+    #: Not ``summary``, which is every event's one line for the History panel.
+    output_summary = models.JSONField(
+        default=dict,
+        blank=True,
+        help_text=_("Computed from the output. A raster: min, max, mean and valid_cells."),
+    )
+
+    class Meta(DomainEvent.Meta):
+        abstract = True
+
+    def subject_url(self):
+        if self.collection_id is None:
+            return None
+        from django.urls import reverse
+
+        return reverse("collection_items_list", args=[self.collection_id])
+
+    def failure_group_key(self):
+        return f"{DerivedProduct.ORIGIN_PREFIX}{self.product_id}" if self.product_id else ""
+
+
+class ProductOutputPublished(_ProductOutputEvent):
+    """A product's unit wrote its output Item (ADR 0066 §15).
+
+    Its summary lets a later step act on the output without reading it again.
+    ``DerivationAttemptFinished`` is the record of the build; this is the record of
+    what the build published.
+    """
+
+    label = "Product output published"
+
+    class Meta(_ProductOutputEvent.Meta):
+        indexes = [models.Index(fields=["product", "-occurred_at"], name="idx_prodout_pub_product")]
+
+    def summary(self):
+        where = f"{self.catalog_slug}/{self.collection_slug}"
+        return f"{self.product_name}: item {self.produced_item_id} published to {where}"
+
+
+class ProductOutputRetracted(_ProductOutputEvent):
+    """A product's output Item was withdrawn (ADR 0066 §15, ADR 0041).
+
+    The summary is the one it was published with: what was withdrawn, not read again.
+    """
+
+    label = "Product output retracted"
+
+    class Meta(_ProductOutputEvent.Meta):
+        indexes = [models.Index(fields=["product", "-occurred_at"], name="idx_prodout_ret_product")]
+
+    def summary(self):
+        where = f"{self.catalog_slug}/{self.collection_slug}"
+        return f"{self.product_name}: item {self.produced_item_id} retracted from {where}"
