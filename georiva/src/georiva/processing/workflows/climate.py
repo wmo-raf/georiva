@@ -161,7 +161,7 @@ SPI_LIMIT = 8.21
     fields={"slot": Field.SLOT},
     labels={"slot": "Calendar slot", "method": "How the distribution is fitted", **SPI_PARAMETER_LABELS},
     choices={"method": {"ML": "Maximum likelihood", "APP": "Thom's approximation (quicker)"}},
-    version="1",
+    version="2",
 )
 def spi_fit(data, slot: dict, method: Literal["ML", "APP"] = "ML"):
     """The distribution of each place's totals in one calendar slot, over a calibration period: what SPI
@@ -178,7 +178,6 @@ def spi_fit(data, slot: dict, method: Literal["ML", "APP"] = "ML"):
     """
     import xarray as xr
 
-    fit = xclim_stats().fit
     resolution, _ = slots.parse(slot)
     chosen = np.flatnonzero(slots.indices(data.indexes["t"], resolution) == slot["index"])
     if not len(chosen):
@@ -186,13 +185,22 @@ def spi_fit(data, slot: dict, method: Literal["ML", "APP"] = "ML"):
     totals = data.isel(t=chosen)
     if totals.chunks is not None:
         totals = totals.chunk({"t": -1})
-    wet = totals.where(totals > 0)
-    gamma = fit(wet.where(_fittable(wet)), dist="gamma", method=method, dim="t", floc=0)
+    gamma = xr.apply_ufunc(
+        _gamma_fit,
+        totals,
+        kwargs={"method": method},
+        input_core_dims=[["t"]],
+        output_core_dims=[["dparams"]],
+        vectorize=True,
+        dask="parallelized",
+        output_dtypes=[float],
+        dask_gufunc_kwargs={"output_sizes": {"dparams": 2}},
+    )
     observed = totals.notnull().sum("t")
     dry = (totals <= 0).sum("t")
     fields = [
-        gamma.sel(dparams="a", drop=True),
-        gamma.sel(dparams="scale", drop=True),
+        gamma.isel(dparams=0),
+        gamma.isel(dparams=1),
         (dry / observed).where(observed > 0),
     ]
     result = xr.concat(fields, dim=xr.DataArray(list(SPI_PARAMETERS), dims=BANDS, name=BANDS))
@@ -208,19 +216,46 @@ def spi_fit(data, slot: dict, method: Literal["ML", "APP"] = "ML"):
     return result
 
 
-#: How far apart a place's wet totals must be, as ``log(mean) - mean(log)``, for a gamma distribution to
-#: fit them: totals all alike (or a hair apart, as a sum of the same rain comes out) have a shape without
-#: end, and a fit of them never finishes.
-SPREAD_FLOOR = 1e-9
+#: How far apart a place's wet totals must be, as ``log(mean) - mean(log)`` (about half the square of their
+#: spread over their mean), for a gamma distribution to fit them: totals differing by less than about a
+#: thousandth of themselves are no rainfall record — CHIRPS holds such places over the Sahara, a few
+#: hundredths of a millimetre that barely change — and their fit has a shape in the millions, or never
+#: finishes. Rain anywhere has a shape below a few hundred.
+SPREAD_FLOOR = 1e-6
 
 
-def _fittable(wet):
-    """Where ``wet`` (the totals above nothing, NaN elsewhere) can be fitted: two wet totals or more, not
-    all alike. Ocean, desert and a place whose totals never change are left without a distribution
-    rather than stopping the fit of every other place."""
-    count = wet.notnull().sum("t")
-    spread = np.log(wet.mean("t", skipna=True)) - np.log(wet).mean("t", skipna=True)
-    return (count >= 2) & (spread > SPREAD_FLOOR)
+def _gamma_fit(totals, method="ML"):
+    """``(shape, scale)`` of a gamma distribution fitted to one place's totals above nothing, NaN for a
+    place without one.
+
+    Computed in float64 whatever the data's type: in float32, ``log(mean) - mean(log)`` of totals a hair
+    apart comes out nothing or below it, and the fit's starting shape with it is endless or negative. The
+    start is Thom's approximation (1958), which ``APP`` keeps; ``ML`` refines it by maximum likelihood,
+    and keeps Thom's where that finds none. No place stops the fit of the others.
+    """
+    from scipy import stats
+
+    values = np.asarray(totals, dtype="float64")
+    wet = values[np.isfinite(values) & (values > 0)]
+    if len(wet) < 2:
+        return np.array([np.nan, np.nan])
+    mean = wet.mean()
+    spread = np.log(mean) - np.log(wet).mean()
+    if not spread > SPREAD_FLOOR:
+        return np.array([np.nan, np.nan])
+    shape = (1 + np.sqrt(1 + 4 * spread / 3)) / (4 * spread)
+    scale = mean / shape
+    if method == "ML":
+        try:
+            with np.errstate(all="ignore"):
+                fitted, _, fitted_scale = stats.gamma.fit(wet, shape, floc=0, scale=scale, method="MLE")
+        except (ValueError, RuntimeError, FloatingPointError, OverflowError):
+            fitted = fitted_scale = np.nan
+        if np.isfinite(fitted) and np.isfinite(fitted_scale) and fitted > 0 and fitted_scale > 0:
+            shape, scale = fitted, fitted_scale
+    if not (np.isfinite(shape) and np.isfinite(scale) and shape > 0 and scale > 0):
+        return np.array([np.nan, np.nan])
+    return np.array([shape, scale])
 
 
 @process(

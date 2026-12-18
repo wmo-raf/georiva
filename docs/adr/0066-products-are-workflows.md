@@ -212,12 +212,16 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
 
     SPI is two products (#1028). `spi_fit` is a `fixed` product with a slot variant: for each slot, a gamma
     distribution fitted to each place's totals above nothing over the calibration range (maximum likelihood or
-    Thom's approximation, by xclim), and the share of totals that are nothing — the bands `alpha`, `beta` (in the
+    Thom's approximation), and the share of totals that are nothing — the bands `alpha`, `beta` (in the
     totals' unit) and `prob_zero`. `spi` is `per_arrival`, its lookback the time scale: it totals the window with
     `rolling_sum`, as the fit did over the calibration range, and turns the period's total into a normal deviate
     from its slot's parameters, matched by slot as an anomaly matches its normal, clipped to ±8.21 as xclim clips
     it. It matches xclim's standardized index computed directly, but for one choice: where the calibration held no
-    rain at all, there is no index (xclim gives every period the top of the scale).
+    rain at all, there is no index (xclim gives every period the top of the scale). The fit is GeoRiva's own, place
+    by place in float64, and checked against xclim's: on real CHIRPS totals xclim's fit stops the whole field at
+    one place whose totals are a hair apart (its starting shape, computed in float32, is endless or negative).
+    Such a place — totals within about a thousandth of each other — has no distribution, and a place where
+    maximum likelihood finds none keeps Thom's approximation: no place stops another's fit.
 
 18. **Vector outputs are GeoJSON assets** (`format=GEOJSON`) in the assets bucket, under the usual org-first,
     time-partitioned key. They are clipped to the catalog boundary as vectors, not by the raster clipper, deleted with
