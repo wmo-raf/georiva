@@ -117,9 +117,6 @@
                     {% if not card.readiness.ready %}
                         <p class="gprod-readiness">
                             {% trans "Blocked" %}: {{ card.readiness.reason }}
-                            {% if card.readiness_hint %}
-                                <span class="gprod-readiness__hint">{{ card.readiness_hint }}</span>
-                            {% endif %}
                         </p>
                     {% endif %}
                     <div class="gprod-actions">

@@ -69,25 +69,12 @@ ingestion, derivation and harvests do.
 (unique on item, variable and format). An ingested asset is a COG in GeoRiva's storage; a harvested one may point at
 the upstream's file or store instead.
 
-### Two tiers: Staging and Published
+### Everything is Published
 
-The hierarchy above describes the **Published** tier — product-grained data that GeoRiva serves. There is a second,
-parallel tier for data that arrives but is not yet servable.
-
-| Tier          | Grain                                | Served? | Typical case                                              |
-|---------------|--------------------------------------|---------|-----------------------------------------------------------|
-| **Staging**   | one Item per raw file, as it arrived | No      | a long multi-year series that a derived product will slice |
-| **Published** | one Item per timestep                | Yes     | everything users see on a map                              |
-
-You do not choose the tier. It is computed: a collection's files land in Staging **only** if some enabled derived
-product of that feed declares a staging-tier input on it. Configure no derived products and everything goes straight to
-Published. The rule is *no derivation, no staging* — see
-[Derived Products](plugins/derived-products.md) and [Architecture §6](architecture/README.md#6-staging--derivation).
-
-The practical consequence for this guide: **everything below is about Published collections.** If you are structuring
-raw inputs that exist only to feed a derivation, the same file-alignment principle applies, but its files are
-registered as `StagingItem`s under a parallel `StagingCollection` rather than as the per-timestep `Item`s described
-here.
+The hierarchy above is the **Published** data GeoRiva serves, and it is the only kind there is. Every feed ingests
+straight to Published, raw data included, and a derived product reads its inputs from Published collections too
+(there is no staging tier — ADR 0066 §8). See [Derived Products](plugins/derived-products.md) and
+[Architecture §6](architecture/README.md#6-derivation).
 
 ### Visibility
 

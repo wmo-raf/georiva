@@ -30,7 +30,7 @@ def _definition(key="anomaly", inputs=None, outputs=None, **overrides):
         label="Rainfall anomaly",
         description="",
         config_schema=(),
-        inputs=inputs or (InputRef(role="value", collection="rainfall", tier="staging"),),
+        inputs=inputs or (InputRef(role="value", collection="rainfall"),),
         outputs=outputs or (OutputRef(role="anomaly", collection="rainfall-anomaly"),),
         trigger_mode="scheduled",
     )
@@ -73,8 +73,8 @@ class BuildChainGraphTests(TestCase):
         # {raw, normals} -> anomaly
         definition = _definition(
             inputs=(
-                InputRef(role="value", collection="rainfall", tier="staging"),
-                InputRef(role="normals", collection="rainfall-normals", tier="published"),
+                InputRef(role="value", collection="rainfall"),
+                InputRef(role="normals", collection="rainfall-normals"),
             )
         )
         self._product(definition)
@@ -159,11 +159,7 @@ class ItemLineageTests(TestCase):
         from datetime import datetime
 
         from georiva.core.models import Collection, Item
-        from georiva.staging.models import (
-            DerivationLink,
-            StagingCollection,
-            StagingItem,
-        )
+        from georiva.processing.models import DerivationLink
 
         t = datetime(2020, 1, 1, tzinfo=UTC)
         catalog = Catalog.objects.create(organisation=make_organisation(), name="C", slug="c", file_format="geotiff")
@@ -172,22 +168,22 @@ class ItemLineageTests(TestCase):
         out_col = Collection.objects.create(catalog=catalog, slug="anomaly", name="Anomaly")
         derived = Item.objects.create(collection=out_col, time=t)
 
-        # A staging input and a published input.
-        scol = StagingCollection.objects.create(catalog=catalog, slug="rainfall", name="Rainfall")
-        staging_src = StagingItem.objects.create(collection=scol, datetime=t)
+        # A raw input and a derived one.
+        raw_col = Collection.objects.create(catalog=catalog, slug="rainfall", name="Rainfall")
+        raw_src = Item.objects.create(collection=raw_col, time=t)
         pub_col = Collection.objects.create(catalog=catalog, slug="normals", name="Normals")
         published_src = Item.objects.create(collection=pub_col, time=t)
 
         DerivationLink.objects.create(
             derived_item=derived,
-            source_staging_item=staging_src,
+            source_item=raw_src,
             recipe_id="climatology",
             recipe_version="1",
             input_hash="h",
         )
         DerivationLink.objects.create(
             derived_item=derived,
-            source_published_item=published_src,
+            source_item=published_src,
             recipe_id="climatology",
             recipe_version="1",
             input_hash="h",
@@ -196,7 +192,7 @@ class ItemLineageTests(TestCase):
         sources = item_lineage(derived)
 
         self.assertEqual(len(sources), 2)
-        self.assertIn(staging_src, sources)
+        self.assertIn(raw_src, sources)
         self.assertIn(published_src, sources)
 
 
@@ -232,15 +228,15 @@ class ChainViewTests(TestCase):
     def test_chain_page_labels_the_product_states(self):
         from django.urls import reverse
 
-        # anomaly has a row (enabled); a second declared 'promotion' has no row
+        # anomaly has a row (enabled); a second declared 'rolling' has no row
         # (new); the diagram should label both, consistent with the panel.
-        promotion = _definition(
-            key="promotion",
-            label="Serve raw",
-            inputs=(InputRef(role="source", collection="rainfall", tier="staging"),),
-            outputs=(OutputRef(role="served", collection="rainfall"),),
+        rolling = _definition(
+            key="rolling",
+            label="Rolling total",
+            inputs=(InputRef(role="value", collection="rainfall"),),
+            outputs=(OutputRef(role="rolling", collection="rainfall-rolling"),),
         )
-        with patch.object(DataFeed, "get_derived_products", return_value=[_definition(), promotion]):
+        with patch.object(DataFeed, "get_derived_products", return_value=[_definition(), rolling]):
             response = self.client.get(reverse("derived_product_chain", kwargs={"feed_pk": self.feed.pk}))
 
         self.assertContains(response, "Enabled")
@@ -262,21 +258,17 @@ class ItemLineageViewTests(TestCase):
         from django.urls import reverse
 
         from georiva.core.models import Collection, Item
-        from georiva.staging.models import (
-            DerivationLink,
-            StagingCollection,
-            StagingItem,
-        )
+        from georiva.processing.models import DerivationLink
 
         t = datetime(2020, 1, 1, tzinfo=UTC)
         catalog = Catalog.objects.create(organisation=make_organisation(), name="C", slug="c", file_format="geotiff")
         out_col = Collection.objects.create(catalog=catalog, slug="anomaly", name="Anomaly")
         derived = Item.objects.create(collection=out_col, time=t)
-        scol = StagingCollection.objects.create(catalog=catalog, slug="rainfall", name="Rainfall")
-        staging_src = StagingItem.objects.create(collection=scol, datetime=t)
+        raw_col = Collection.objects.create(catalog=catalog, slug="rainfall", name="Rainfall")
+        raw_src = Item.objects.create(collection=raw_col, time=t)
         DerivationLink.objects.create(
             derived_item=derived,
-            source_staging_item=staging_src,
+            source_item=raw_src,
             recipe_id="climatology",
             recipe_version="1",
             input_hash="h",

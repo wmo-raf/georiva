@@ -3,7 +3,7 @@ Product-driven derivation invocation (ADR-0008).
 
 The application-layer flip of derivation from *recipe-driven* to
 *DerivedProduct-driven*: an arriving input finds the enabled DerivedProducts
-whose declared inputs match its collection/tier, builds a selector from each
+whose declared inputs match its collection, builds a selector from each
 product's config, and calls the engine's generic run(recipe, selector), stamping
 the run with the product origin.
 
@@ -66,11 +66,6 @@ def organisation_for_origin(origin: str):
     )
 
 
-def _trigger_tier(trigger: dict) -> str:
-    """The tier of the arriving input: staging items vs published items."""
-    return "staging" if trigger.get("staging_item_id") else "published"
-
-
 def definition_for(product):
     """The product's DerivedProductDefinition, looked up on its feed by key.
 
@@ -95,15 +90,15 @@ def _binding(product) -> dict:
     """The product's *pinned* collections, flattened into selector keys (ADR-0008/
     0010 §4). Read from the ``DerivedProductInput`` / ``DerivedProductOutput``
     binding rows — so every entry carries a resolved ``collection_id`` (an FK,
-    rename-safe) alongside the declared ``collection`` key and ``tier`` a recipe
-    reads. Injected into every selector so a recipe can read its source/baseline/
-    output collections without reconstructing slugs — the only way a scheduled/
+    rename-safe) alongside the declared ``collection`` key a recipe reads.
+    Injected into every selector so a recipe can read its source/baseline/output
+    collections without reconstructing slugs — the only way a scheduled/
     manual product (no trigger to learn from) knows which collections it operates
     on. The engine still treats the selector as opaque; only recipes interpret it.
     """
     return {
         "inputs": [
-            {"role": b.role, "collection": b.source_key, "tier": b.tier, "collection_id": b.collection_id}
+            {"role": b.role, "collection": b.source_key, "collection_id": b.collection_id}
             for b in product.input_bindings.all()
         ],
         "outputs": [
@@ -113,36 +108,11 @@ def _binding(product) -> dict:
     }
 
 
-def collection_routes_to_staging(data_feed, collection_slug: str) -> bool:
-    """
-    Auto-derived target tier (ADR-0008; ADR-0010 §4): a collection routes to
-    staging iff some enabled DerivedProduct of this feed has a *pinned* staging
-    input on it. Otherwise it publishes directly (no StagingItems) — "no
-    derivation, no staging". Matched by the input binding's ``Collection`` FK
-    (resolved from this feed's catalog + slug), not by re-matching declarations,
-    so there are no ``get_derived_products()`` calls on this path.
-    """
-    from georiva.core.models import Collection
-    from georiva.sources.models import DerivedProductInput
-
-    if data_feed.catalog_id is None:
-        return False
-    collection = Collection.objects.filter(catalog_id=data_feed.catalog_id, slug=collection_slug).first()
-    if collection is None:
-        return False
-    return DerivedProductInput.objects.filter(
-        product__data_feed=data_feed,
-        product__is_enabled=True,
-        tier="staging",
-        collection=collection,
-    ).exists()
-
-
 def dispatch_for_input(trigger: dict, *, dispatch: bool = True) -> list:
     """
     Route an arriving-input ``trigger`` to every enabled DerivedProduct with a
-    *pinned* input on the trigger's collection at its tier (ADR-0010 §4). Matched
-    by ``collection_id`` + tier against ``DerivedProductInput`` rows in one
+    *pinned* input on the trigger's collection (ADR-0010 §4). Matched
+    by ``collection_id`` against ``DerivedProductInput`` rows in one
     indexed query — feed/catalog scoping falls out of the FK, so an item in one
     catalog can't trigger another catalog's products even with a shared slug, and
     an unbound product (no rows) simply never matches. For each match, build
@@ -156,12 +126,11 @@ def dispatch_for_input(trigger: dict, *, dispatch: bool = True) -> list:
     from georiva.sources.models import DerivedProduct, DerivedProductInput
 
     collection_id = trigger.get("collection_id")
-    tier = _trigger_tier(trigger)
     if collection_id is None:
         return []
 
     product_ids = (
-        DerivedProductInput.objects.filter(collection_id=collection_id, tier=tier, product__is_enabled=True)
+        DerivedProductInput.objects.filter(collection_id=collection_id, product__is_enabled=True)
         .values_list("product_id", flat=True)
         .distinct()
     )
@@ -235,11 +204,11 @@ def resurrect_dependents(item, *, dispatch: bool = True) -> int:
     input that parked units of dependent products were waiting for (e.g. a
     climatology normal the anomaly's units need). Recipes deliberately ignore
     published triggers (the double-fire guard), so this revives those units
-    directly: match the item's collection against pinned *published*-tier input
-    bindings — the same indexed join ``dispatch_for_input`` uses — then
-    re-dispatch only the matching products' existing NOT_READY runs, readiness-
-    gated. No enumeration, no recipe involvement, so it cannot double-fire: a
-    run row is either parked or nothing happens. Returns the number revived.
+    directly: match the item's collection against pinned input bindings — the
+    same indexed join ``dispatch_for_input`` uses — then re-dispatch only the
+    matching products' existing NOT_READY runs, readiness-gated. No enumeration,
+    no recipe involvement, so it cannot double-fire: a run row is either parked
+    or nothing happens. Returns the number revived.
     """
     from georiva.processing.invocation import resurrect_not_ready_units
     from georiva.processing.models import DerivationRun
@@ -248,7 +217,6 @@ def resurrect_dependents(item, *, dispatch: bool = True) -> int:
     product_ids = (
         DerivedProductInput.objects.filter(
             collection_id=item.collection_id,
-            tier="published",
             product__is_enabled=True,
         )
         .values_list("product_id", flat=True)
@@ -281,6 +249,24 @@ def on_unit_completed(sender, *, item=None, event=None, **kwargs):
             resurrect_dependents(item)
     except Exception:
         logger.exception("not-ready wake-up failed for item %s", item.pk)
+
+
+def on_items_published(sender, *, collection, items, **kwargs):
+    """Receiver for ingestion's ``items_published`` (connected in
+    ``SourcesConfig.ready``): each published Item is an arriving input for the
+    enabled products reading its collection (ADR 0066 §8). One query decides
+    whether any does; best-effort, like the wake-up — a dispatch failure never
+    fails the ingestion."""
+    from georiva.processing.invocation import published_item_trigger
+    from georiva.sources.models import DerivedProductInput
+
+    try:
+        if not DerivedProductInput.objects.filter(collection_id=collection.pk, product__is_enabled=True).exists():
+            return
+        for item in items:
+            dispatch_for_input(published_item_trigger(item))
+    except Exception:
+        logger.exception("Dispatching products for items published into %s failed", collection.pk)
 
 
 def dispatch_due_scheduled_products(*, dispatch: bool = True) -> int:

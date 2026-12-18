@@ -2,8 +2,6 @@
 Manually invoke a derivation recipe over a selector.
 
 Usage:
-    georiva run_recipe promotion --collection tas-ssp245 --sync
-    georiva run_recipe promotion --staging-item-id 12 --staging-item-id 13
     georiva run_recipe climatology --sync --selector-json '{
         "source_collection": "tas", "variable": "tas",
         "periods": [[2011, 2040]], "seasons": ["DJF", "JJA"],
@@ -27,18 +25,10 @@ class Command(BaseCommand):
         parser.add_argument("recipe_type")
         parser.add_argument("--collection", dest="collection_slug", default=None)
         parser.add_argument(
-            "--staging-item-id",
-            dest="staging_item_ids",
-            type=int,
-            action="append",
-            default=None,
-        )
-        parser.add_argument(
             "--selector-json",
             dest="selector_json",
             default=None,
-            help="A full selector as a JSON object (for richer recipes like "
-            "climatology). Merged over --collection/--staging-item-id.",
+            help="A full selector as a JSON object (for richer recipes like climatology). Merged over --collection.",
         )
         parser.add_argument(
             "--organisation",
@@ -63,8 +53,6 @@ class Command(BaseCommand):
         selector = {}
         if options.get("collection_slug"):
             selector["collection_slug"] = options["collection_slug"]
-        if options.get("staging_item_ids"):
-            selector["staging_item_ids"] = options["staging_item_ids"]
         if options.get("selector_json"):
             try:
                 selector.update(json.loads(options["selector_json"]))

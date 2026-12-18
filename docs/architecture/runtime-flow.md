@@ -20,7 +20,7 @@ data in place and writes no file, so Phases 2–4 do not apply to it).
 
 Related reading: [writing-a-source-plugin.md](../plugins/writing-a-source-plugin.md),
 [download-dedup.md](download-dedup.md), ADR-0003 (acquisition model),
-ADR-0004 (staging tier), ADR-0008 (configurable derivation products),
+ADR-0008 (configurable derivation products), ADR-0066 (no staging tier),
 ADR-0031 (fetch runs stop on source failures and retry their own plan).
 
 ---
@@ -45,18 +45,17 @@ ADR-0031 (fetch runs stop on source failures and retry their own plan).
         ╔═══════════════▼═══════════════╗
         ║   MinIO notification → Redis  ║             PHASE 3  handoff
         ╚═══════════════╤═══════════════╝
+                        ▼
+                SOURCES / INCOMING                    PHASE 4
+               process_incoming_file
                         │
-          ┌─────────────┴──────────────┐
-          ▼                            ▼
-   SOURCES / INCOMING              STAGING                PHASE 4
-   process_incoming_file      process_staging_file
-          │                            │
-   IngestionService            StagingItem (store-only)
-   COG assets                          │
-   STAC Item + Assets          dispatch_for_input
-          │                            │
-          ▼                            ▼
-     served layer              derivation recipe → outputs
+                 IngestionService
+                 COG assets, STAC Item + Assets  →  served layer
+                        │
+              items_published → dispatch_for_input
+                        │
+                        ▼
+           derivation recipe → outputs, also served
 ```
 
 ---
@@ -115,7 +114,7 @@ Loader.run()
        │    │                                         generate_requests_for_collection()
        │    ├─ one PENDING FetchedFile per request  ← the whole plan, before any fetch
        │    ├─ triage each request:
-       │    │    ├─ already in this collection's tier bucket? → FetchedFile.mark_skipped()
+       │    │    ├─ already in this collection's sources path? → FetchedFile.mark_skipped()
        │    │    ├─ exists under a sibling collection?        → bucket.copy(), no download
        │    │    └─ otherwise                                 → queue for fetch
        │    └─ for each queued request:  _fetch_and_store()
@@ -141,12 +140,8 @@ failed requests (ADR-0031). A running run beats a heartbeat, and
 `sweep_stale_fetch_runs` interrupts one that has gone quiet. The loop names its
 stages (planning, fetching) on `result.progress`, shown on the run's page.
 
-**Tier routing happens here, and it is computed rather than stored**
-(`Loader._tier_bucket_type`). A collection lands in the **STAGING** bucket iff some enabled
-`DerivedProduct` of this feed consumes it at the staging tier; otherwise it lands
-in **SOURCES**. See `collection_routes_to_staging()`. This is the fork that
-decides everything downstream — and because it is derived from the product
-declarations, "publish vs. products" cannot drift out of sync.
+Every fetched file lands in the **SOURCES** bucket, whatever products read its
+collection: there is no staging tier (ADR-0066 §8).
 
 Storage path is `{org}/{catalog}/{collection}/{filename}` — built from
 `catalog.storage_prefix`, never from anything the plugin or the remote server
@@ -160,18 +155,17 @@ by ingestion.
 ## Phase 3 — The handoff
 
 The object write raises a MinIO bucket notification, which is pushed onto a Redis
-list. Two independent consumers watch two separate lists:
+list:
 
 | Bucket | Redis key | Consumer | Task dispatched |
 |---|---|---|---|
 | `incoming`, `sources` | `georiva:minio:events` | `minio-consumer` | `process_incoming_file` |
-| `staging` | `georiva:minio:staging-events` | `staging-consumer` | `process_staging_file` |
 
-Both are `blpop` loops run as management commands (`ingestion/consumer.py`,
-`ingestion/staging_consumer.py`). There is **no HTTP webhook endpoint** — the
+The consumer is a `blpop` loop run as a management command
+(`ingestion/consumer.py`). There is **no HTTP webhook endpoint** — the
 transport is Redis, not MQTT and not HTTP.
 
-Plugin fetches land in `sources` or `staging`, never in `incoming`. `incoming`
+Plugin fetches land in `sources`, never in `incoming`. `incoming`
 is where a push feed's files arrive, and it is not an open drop zone: the
 consumer admits a file only when one of that feed's senders wrote it, or
 GeoRiva wrote it for a person uploading in the admin. Anything else is moved
@@ -180,7 +174,7 @@ any other.
 
 ---
 
-## Phase 4a — Published path (SOURCES → served layers)
+## Phase 4a — Publishing (SOURCES → served layers)
 
 ```
 process_incoming_file(file_path, origin_bucket)     queue: georiva-ingestion
@@ -202,20 +196,20 @@ ADR-0024).
 
 ---
 
-## Phase 4b — Staging path (STAGING → derivation)
+## Phase 4b — Derivations an arrival triggers
 
 ```
-process_staging_file(bucket, key)                   queue: georiva-ingestion
-  ├─ register_staging_file()  → one StagingItem     (store-only; materializes nothing)
-  └─ dispatch_for_input(staging_item_trigger(item))            ADR-0008
-       └─ route the arriving input to the enabled DerivedProducts
-          that declare it → recipe runs → outputs published as served collections
+IngestionService.process_file()
+  └─ on commit: items_published(collection, items)       ingestion/domain_signals.py
+       └─ sources.derivation_invocation.on_items_published
+            └─ dispatch_for_input(published_item_trigger(item))   per new Item
+                 └─ route the arriving input to the enabled DerivedProducts
+                    whose pinned inputs read that collection → recipe runs
+                    on georiva-processing → outputs published
 ```
 
-Note the consequence: a raw collection consumed by a derived product routes to
-staging and is therefore **not** served automatically. Publishing it requires an
-explicit product — CHIRPS declares a `promotion` product that copies each staged
-slice 1:1 to its served collection for exactly this reason.
+The raw collection is served whether or not a product reads it; a product's
+outputs land in collections of their own.
 
 ---
 
@@ -233,9 +227,6 @@ rather than Celery retry:
 | `record_overdue_push_feeds`, `reject_abandoned_deliveries` | `georiva-default` | Push-feed housekeeping |
 | `cleanup_archives` | `georiva-default` | Age out archived files |
 | `prune_ingestion_logs` | `georiva-default` | Trim ingestion history |
-
-`sweep_staging` is the staging tier's counterpart of `sweep_unprocessed`, on the same five-minute schedule: it
-registers a staged object whose bucket notification was missed.
 
 This also explains why the loader's time window is derived from **ingested items**
 (`Collection.get_latest_item_date()`) rather than from fetched files: a file that
@@ -257,7 +248,7 @@ It holds the three collaborators and owns the loop between them:
 Loader(
     data_source = feed.get_data_source(collection),  # WHAT to fetch  (plugin)
     collection  = collection,                        # WHERE it belongs
-    data_feed   = feed,                              # audit trail + tier routing
+    data_feed   = feed,                              # audit trail
 )
 self.fetch_strategy = self.data_source.fetch_strategy()   # HOW to fetch
 ```
@@ -270,7 +261,7 @@ What the Loader owns, and a plugin therefore does not:
 - **Temp directory** — `mkdtemp` under `GEORIVA_TEMP_DIR`, removed when the
   run settles.
 - **Storage paths** and the `GR--` reference-time filename prefix.
-- **Tier routing** — the `_tier_bucket` property.
+- **Where files land** — the `_bucket` property: the sources bucket.
 - **Dedup** — `_already_exists` (same collection) and
   `_find_existing_catalog_path` (sibling collections, satisfied with a
   server-side `bucket.copy()`).

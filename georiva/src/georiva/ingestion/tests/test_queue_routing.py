@@ -5,7 +5,7 @@ a strict FIFO: whatever is on it delays every file behind it. One ECMWF IFS
 fetch (2 collections x 81 variables x 16 steps) fans out ~1,300 follow-up tasks
 at ~1.5s each — per COG asset for zonal statistics, per variable for the
 index builds of the time — and while those shared the ingestion queue the *next*
-feed's ``process_staging_file`` waited 30-40 minutes behind bookkeeping nobody
+feed's ``process_incoming_file`` waited 30-40 minutes behind bookkeeping nobody
 was waiting on. Not a stall — new COGs simply appeared half an hour late
 because derived bookkeeping held the line.
 
@@ -34,10 +34,9 @@ PROCESSING_QUEUE = "georiva-processing"
 BOOKKEEPING_QUEUE = "georiva-bookkeeping"
 
 #: Tasks whose latency is data availability: until these run, a fetched file is
-#: not fetched and a staged file is not extracted. These, and only these.
+#: not fetched or not extracted. These, and only these.
 TIME_CRITICAL = {
     "georiva.ingestion.tasks.process_incoming_file",
-    "georiva.ingestion.tasks.process_staging_file",
     "georiva.sources.tasks.run_data_feed_loader",
     "georiva.sources.tasks.retry_fetched_file",
     # A Harvest feed's materialization window: one Remote COG fetched and

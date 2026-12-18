@@ -164,14 +164,6 @@ class DerivationProvenanceTests(NotFileReadFixture, TestCase):
         self.assertEqual(collection.derived_by_recipe, "climatology")
         self.assertFalse(collection.reads_variables_from_files)
 
-    def test_a_promotion_output_is_not_stamped(self):
-        """Promotion copies into the feed's published collection, whose
-        Variables are file-read and keep their sources — the #710 regression."""
-        (collection,) = materialise_output_collections(self.feed, self.definition("published", "promotion"))
-
-        self.assertEqual(collection.derived_by_recipe, "")
-        self.assertTrue(collection.reads_variables_from_files)
-
     def test_an_unregistered_recipes_output_is_not_stamped(self):
         (collection,) = materialise_output_collections(self.feed, self.definition("orphan", "no-such-recipe"))
 

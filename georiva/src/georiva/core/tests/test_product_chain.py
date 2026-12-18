@@ -2,19 +2,17 @@
 Tests for the pure product-dependency chain (ADR-0008/0009, issue #166).
 
 The chain is the product-level DAG: product P depends on product Q iff a
-*required* input of P at *published* tier names a collection among Q's outputs
-(tier-awareness is essential — staging inputs come from the loader, not another
-product), unioned with each definition's explicit ``depends_on``. All functions
+*required* input of P names a collection among Q's outputs, unioned with each
+definition's explicit ``depends_on``. All functions
 are pure over a sequence of DerivedProductDefinitions: no DB, no recipe
 execution, so the module is importable from both the feed layer and the engine
 (ADR-0005). The DB-backed resolution lives elsewhere; these tests assert the
 graph math only.
 
-The fixture is CHIRPS-shaped (one resolution): a promotion that serves raw
-staging data at published tier, a climatology built from staging, and an anomaly
-that consumes staging value + the *published* climatology baseline. The one true
-edge is anomaly -> climatology; a tier-blind rule would fabricate
-anomaly -> promotion, which these tests guard against.
+The fixture is CHIRPS-shaped (one resolution): a climatology built from the raw
+collection, and an anomaly that consumes the raw value + the climatology
+baseline. The one edge is anomaly -> climatology; the raw collection is fed by
+the loader, not by a product, so it adds none.
 """
 
 from django.test import SimpleTestCase
@@ -51,44 +49,37 @@ def _product(key, *, inputs=(), outputs=(), recipe_type="recipe", depends_on=())
 
 
 def _chirps_defs():
-    """CHIRPS 'monthly' resolution: promotion, climatology, anomaly."""
+    """CHIRPS 'monthly' resolution: climatology, anomaly."""
     raw = "chirps-monthly"
     clim = "chirps-monthly-climatology"
-    promotion = _product(
-        "promotion",
-        inputs=(InputRef(role="source", collection=raw, tier="staging"),),
-        outputs=(OutputRef(role="served", collection=raw),),
-    )
     climatology = _product(
         "climatology",
-        inputs=(InputRef(role="value", collection=raw, tier="staging"),),
+        inputs=(InputRef(role="value", collection=raw),),
         outputs=(OutputRef(role="climatology", collection=clim),),
     )
     anomaly = _product(
         "anomaly",
         inputs=(
-            InputRef(role="value", collection=raw, tier="staging"),
-            InputRef(role="baseline", collection=clim, tier="published"),
+            InputRef(role="value", collection=raw),
+            InputRef(role="baseline", collection=clim),
         ),
         outputs=(OutputRef(role="anomaly", collection="chirps-monthly-anomaly"),),
     )
     # Declaration order matters for stable topological output.
-    return [promotion, climatology, anomaly]
+    return [climatology, anomaly]
 
 
 class ProductDependenciesTests(SimpleTestCase):
-    def test_anomaly_depends_on_climatology_and_not_promotion(self):
-        # anomaly's required published baseline names climatology's output -> an
-        # edge; its raw input is staging-tier, so no edge to promotion despite
-        # promotion also outputting the raw collection at published tier.
+    def test_anomaly_depends_on_climatology(self):
+        # anomaly's required baseline names climatology's output -> an edge; its
+        # raw input is no product's output, so it adds none.
         deps = product_dependencies(_chirps_defs())
 
         self.assertEqual(deps["anomaly"], {"climatology"})
         self.assertEqual(deps["climatology"], set())
-        self.assertEqual(deps["promotion"], set())
 
     def test_explicit_depends_on_is_unioned_with_inferred_edges(self):
-        # A non-data-flow dependency the tier rule can't see is declared
+        # A non-data-flow dependency the data-flow rule can't see is declared
         # explicitly and joins the inferred set.
         defs = [
             _product("a", outputs=(OutputRef(role="o", collection="a-out"),)),
@@ -97,15 +88,13 @@ class ProductDependenciesTests(SimpleTestCase):
 
         self.assertEqual(product_dependencies(defs)["b"], {"a"})
 
-    def test_optional_or_staging_inputs_never_create_edges(self):
-        # Only required + published inputs infer a dependency.
+    def test_optional_inputs_never_create_edges(self):
+        # Only required inputs infer a dependency.
         producer = _product("p", outputs=(OutputRef(role="o", collection="shared"),))
-        optional = _product("opt", inputs=(InputRef(role="x", collection="shared", tier="published", required=False),))
-        staging = _product("stg", inputs=(InputRef(role="x", collection="shared", tier="staging"),))
+        optional = _product("opt", inputs=(InputRef(role="x", collection="shared", required=False),))
 
-        deps = product_dependencies([producer, optional, staging])
+        deps = product_dependencies([producer, optional])
         self.assertEqual(deps["opt"], set())
-        self.assertEqual(deps["stg"], set())
 
 
 class ProductDependentsTests(SimpleTestCase):
@@ -115,7 +104,6 @@ class ProductDependentsTests(SimpleTestCase):
         # climatology is depended on by anomaly; nothing depends on anomaly.
         self.assertEqual(deps["climatology"], {"anomaly"})
         self.assertEqual(deps["anomaly"], set())
-        self.assertEqual(deps["promotion"], set())
 
 
 def _three_tier_chain():
@@ -123,12 +111,12 @@ def _three_tier_chain():
     a = _product("a", outputs=(OutputRef(role="o", collection="a-out"),))
     b = _product(
         "b",
-        inputs=(InputRef(role="i", collection="a-out", tier="published"),),
+        inputs=(InputRef(role="i", collection="a-out"),),
         outputs=(OutputRef(role="o", collection="b-out"),),
     )
     c = _product(
         "c",
-        inputs=(InputRef(role="i", collection="b-out", tier="published"),),
+        inputs=(InputRef(role="i", collection="b-out"),),
         outputs=(OutputRef(role="o", collection="c-out"),),
     )
     return [a, b, c]
@@ -172,26 +160,26 @@ class ValidateChainTests(SimpleTestCase):
             validate_chain([a, b])
 
     def test_data_flow_cycle_is_rejected(self):
-        # a consumes b's published output and b consumes a's -> a real cycle the
-        # tier-aware rule infers, caught before any run.
+        # a consumes b's output and b consumes a's -> a real cycle the data-flow
+        # rule infers, caught before any run.
         a = _product(
             "a",
-            inputs=(InputRef(role="i", collection="b-out", tier="published"),),
+            inputs=(InputRef(role="i", collection="b-out"),),
             outputs=(OutputRef(role="o", collection="a-out"),),
         )
         b = _product(
             "b",
-            inputs=(InputRef(role="i", collection="a-out", tier="published"),),
+            inputs=(InputRef(role="i", collection="a-out"),),
             outputs=(OutputRef(role="o", collection="b-out"),),
         )
         with self.assertRaises(ChainCycleError):
             validate_chain([a, b])
 
     def test_self_loop_via_data_flow_is_rejected(self):
-        # A product consuming its own published output at required tier.
+        # A product requiring its own output.
         loop = _product(
             "loop",
-            inputs=(InputRef(role="i", collection="loop-out", tier="published"),),
+            inputs=(InputRef(role="i", collection="loop-out"),),
             outputs=(OutputRef(role="o", collection="loop-out"),),
         )
         with self.assertRaises(ChainCycleError):
@@ -212,7 +200,7 @@ class ValidateChainTests(SimpleTestCase):
         # (ADR-0010 §1). A key that is neither is a plugin bug.
         product = _product(
             "clim",
-            inputs=(InputRef(role="value", collection="ghost-raw", tier="staging"),),
+            inputs=(InputRef(role="value", collection="ghost-raw"),),
             outputs=(OutputRef(role="o", collection="clim-out"),),
         )
         with self.assertRaises(ChainError) as ctx:
@@ -220,27 +208,14 @@ class ValidateChainTests(SimpleTestCase):
         self.assertIn("ghost-raw", str(ctx.exception))
 
     def test_raw_input_resolving_only_via_a_collection_key_validates(self):
-        # A staging input whose collection is a raw definition key (not any
-        # product's output — e.g. a feed with no promotion) resolves through the
-        # collection namespace and validates silently.
+        # An input whose collection is a raw definition key (not any product's
+        # output) resolves through the collection namespace and validates silently.
         product = _product(
             "clim",
-            inputs=(InputRef(role="value", collection="chirps-monthly", tier="staging"),),
+            inputs=(InputRef(role="value", collection="chirps-monthly"),),
             outputs=(OutputRef(role="o", collection="chirps-monthly-climatology"),),
         )
         self.assertIsNone(validate_chain([product], collection_keys={"chirps-monthly"}))
-
-    def test_promotion_output_may_reuse_the_raw_collection_key(self):
-        # A promotion serves the raw collection 1:1, so its output key *equals*
-        # the raw collection-definition key by design (ADR-0010 §1, softened).
-        # This must validate even with the raw collection namespace supplied —
-        # the collision rule is output-vs-output only, never output-vs-raw-key.
-        promotion = _product(
-            "promotion",
-            inputs=(InputRef(role="source", collection="chirps-monthly", tier="staging"),),
-            outputs=(OutputRef(role="served", collection="chirps-monthly"),),
-        )
-        self.assertIsNone(validate_chain([promotion], collection_keys={"chirps-monthly"}))
 
 
 class TopologicalStagesTests(SimpleTestCase):
@@ -248,9 +223,8 @@ class TopologicalStagesTests(SimpleTestCase):
         stages = topological_stages(_chirps_defs())
         keys_by_stage = [[d.key for d in stage] for stage in stages]
 
-        # climatology (and promotion, independent) come before anomaly; order
-        # within a stage follows declaration order.
-        self.assertEqual(keys_by_stage, [["promotion", "climatology"], ["anomaly"]])
+        # climatology comes before anomaly.
+        self.assertEqual(keys_by_stage, [["climatology"], ["anomaly"]])
 
     def test_stage_order_is_stable_by_declaration(self):
         stages = topological_stages(_three_tier_chain())

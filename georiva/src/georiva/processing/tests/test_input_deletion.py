@@ -3,7 +3,7 @@ A derived item follows its inputs out (ADR 0041, issue #495).
 
 Two seams:
 
-- **Deleting an input** (a StagingItem or a published Item) re-dispatches, once
+- **Deleting an input Item** re-dispatches, once
   the delete commits, every unit whose produced item was derived from it — with
   the ``input_deleted`` reason. The lineage is read *before* the cascade removes
   the ``DerivationLink`` rows that name it.
@@ -19,15 +19,14 @@ import numpy as np
 from django.db import transaction
 from django.test import TestCase
 
-from georiva.core.models import Catalog, Collection, Item, Unit, Variable
+from georiva.core.models import Asset, Catalog, Collection, Item, Unit, Variable
 from georiva.events.testing import event_context
 from georiva.organisations.testing import make_organisation
 from georiva.processing.engine import run_unit
-from georiva.processing.models import DerivationAttemptFinished, DerivationRun
+from georiva.processing.models import DerivationAttemptFinished, DerivationLink, DerivationRun
 from georiva.processing.recipe import SOURCE_UNIT, BaseRecipe, OutputAsset, OutputItem, ResolvedInput
-from georiva.processing.recipes.promotion import PromotionRecipe
 from georiva.processing.registry import RecipeRegistry
-from georiva.staging.models import DerivationLink, StagingAsset, StagingCollection, StagingItem
+from georiva.processing.tests.recipes import CopyRecipe
 
 _TIME = datetime(2020, 1, 1, tzinfo=UTC)
 
@@ -40,15 +39,15 @@ def _mock_writer():
 
 
 class _SumRecipe(BaseRecipe):
-    """Sums every StagingItem of one staging collection into a single published
-    item — a many-input unit that tolerates losing one of its inputs."""
+    """Sums every Item of one source collection into a single item — a
+    many-input unit that tolerates losing one of its inputs."""
 
     type = "sum_fake"
     input_units = {"days": SOURCE_UNIT}
     version = "1"
 
-    def __init__(self, *, staging_collection=None, output_collection=None, output_variable=None):
-        self.scol = staging_collection
+    def __init__(self, *, source_collection=None, output_collection=None, output_variable=None):
+        self.src_col = source_collection
         self.out_col = output_collection
         self.out_var = output_variable
 
@@ -56,7 +55,7 @@ class _SumRecipe(BaseRecipe):
         return [{"sum": "all"}]
 
     def resolve_inputs(self, unit):
-        items = list(StagingItem.objects.filter(collection=self.scol).prefetch_related("assets"))
+        items = list(Item.objects.filter(collection=self.src_col).prefetch_related("assets"))
         assets = [a for it in items for a in it.assets.all()]
         return {"days": ResolvedInput("days", required=True, items=items, assets=assets)}
 
@@ -84,8 +83,9 @@ class _Fixture(TestCase):
         self.unit_c = Unit.objects.create(name="Celsius", symbol="C")
         self.pub_col = Collection.objects.create(catalog=self.catalog, slug="tas", name="tas")
         self.variable = self._variable(self.pub_col, "tas")
-        self.scol = StagingCollection.objects.create(catalog=self.catalog, slug="tas", name="tas")
-        self.sitem = self._staging_item(_TIME, "abc")
+        self.src_col = Collection.objects.create(catalog=self.catalog, slug="tas-raw", name="tas raw")
+        self.src_var = self._variable(self.src_col, "tas")
+        self.sitem = self._source_item(_TIME, "abc")
 
         self.sum_col = Collection.objects.create(catalog=self.catalog, slug="tas-sum", name="tas-sum")
         self.sum_var = self._variable(self.sum_col, "tas-sum")
@@ -107,27 +107,27 @@ class _Fixture(TestCase):
             value_max=50,
         )
 
-    def _staging_item(self, when, checksum):
-        si = StagingItem.objects.create(
-            collection=self.scol, datetime=when, bounds=[0, 0, 1, 1], crs="EPSG:4326", width=10, height=10
+    def _source_item(self, when, checksum):
+        item = Item.objects.create(
+            collection=self.src_col, time=when, bounds=[0, 0, 1, 1], crs="EPSG:4326", width=10, height=10
         )
-        StagingAsset.objects.create(
-            item=si,
-            href=f"cmip6/tas/{checksum}.tif",
-            roles=["source"],
-            format="geotiff",
+        Asset.objects.create(
+            item=item,
+            href=f"test-org/cmip6/tas-raw/{checksum}.tif",
+            roles=["data"],
+            format=Asset.Format.COG,
             checksum=checksum,
-            variable=self.variable,
+            variable=self.src_var,
         )
-        return si
+        return item
 
-    def _promote(self, staging_item):
+    def _promote(self, source_item):
         data = np.full((10, 10), 5.0, dtype="float32")
-        with patch.object(PromotionRecipe, "read_raster", return_value=(data, [0, 0, 1, 1], "EPSG:4326", 10, 10)):
-            return run_unit(PromotionRecipe(), {"staging_item_id": staging_item.pk}, writer=_mock_writer())
+        with patch.object(CopyRecipe, "read_raster", return_value=(data, [0, 0, 1, 1], "EPSG:4326", 10, 10)):
+            return run_unit(CopyRecipe(), {"item_id": source_item.pk}, writer=_mock_writer())
 
     def _sum_recipe(self):
-        return _SumRecipe(staging_collection=self.scol, output_collection=self.sum_col, output_variable=self.sum_var)
+        return _SumRecipe(source_collection=self.src_col, output_collection=self.sum_col, output_variable=self.sum_var)
 
     def _sum(self, **kwargs):
         return run_unit(self._sum_recipe(), {"sum": "all"}, writer=_mock_writer(), **kwargs)
@@ -140,21 +140,21 @@ class DeletingAnInputRedispatchesItsDerivedUnitsTests(_Fixture):
                 obj.delete()
         return task.delay
 
-    def test_deleting_a_staging_input_redispatches_the_unit_with_input_deleted(self):
+    def test_deleting_an_input_redispatches_the_unit_with_input_deleted(self):
         self._promote(self.sitem)
-        unit = {"staging_item_id": self.sitem.pk}
+        unit = {"item_id": self.sitem.pk}
 
         delay = self._delete(self.sitem)
 
-        delay.assert_called_once_with(recipe_type="promotion", unit=unit, reason="input_deleted")
+        delay.assert_called_once_with(recipe_type="copy", unit=unit, reason="input_deleted")
 
-    def test_deleting_a_published_input_redispatches_the_units_derived_from_it(self):
+    def test_deleting_a_derived_input_redispatches_the_units_derived_from_it(self):
         promoted = Item.objects.get(pk=self._promote(self.sitem).item_id)
         # A further unit consumed the promoted item.
         downstream = Item.objects.create(collection=self.sum_col, time=_TIME)
         DerivationLink.objects.create(
             derived_item=downstream,
-            source_published_item=promoted,
+            source_item=promoted,
             recipe_id="sum_fake",
             recipe_version="1",
             input_hash="h",
@@ -173,12 +173,12 @@ class DeletingAnInputRedispatchesItsDerivedUnitsTests(_Fixture):
         delay.assert_called_once_with(recipe_type="sum_fake", unit=run_rec.unit_key, reason="input_deleted")
 
     def test_one_unit_fed_by_several_deleted_inputs_is_dispatched_once(self):
-        self._staging_item(datetime(2020, 1, 2, tzinfo=UTC), "def")
+        self._source_item(datetime(2020, 1, 2, tzinfo=UTC), "def")
         self._sum()
 
         with patch("georiva.processing.tasks.run_unit_task") as task:
             with self.captureOnCommitCallbacks(execute=True):
-                StagingItem.objects.filter(collection=self.scol).delete()
+                Item.objects.filter(collection=self.src_col).delete()
 
         task.delay.assert_called_once_with(recipe_type="sum_fake", unit={"sum": "all"}, reason="input_deleted")
 
@@ -201,7 +201,7 @@ class DeletingAnInputRedispatchesItsDerivedUnitsTests(_Fixture):
                     pass
 
         task.delay.assert_not_called()
-        self.assertTrue(DerivationLink.objects.filter(source_staging_item_id=sitem_pk).exists())
+        self.assertTrue(DerivationLink.objects.filter(source_item_id=sitem_pk).exists())
 
     def test_a_derived_item_deleted_with_its_input_is_not_redispatched(self):
         promoted = Item.objects.get(pk=self._promote(self.sitem).item_id)
@@ -218,15 +218,15 @@ class DeletingAnInputRedispatchesItsDerivedUnitsTests(_Fixture):
 class TheEngineRetractsWhatIsNoLongerReadyTests(_Fixture):
     def test_a_unit_whose_only_input_is_gone_retracts_its_item(self):
         result = self._promote(self.sitem)
-        unit = {"staging_item_id": self.sitem.pk}
-        StagingItem.objects.filter(pk=self.sitem.pk).delete()
+        unit = {"item_id": self.sitem.pk}
+        Item.objects.filter(pk=self.sitem.pk).delete()
 
         with event_context():
-            outcome = run_unit(PromotionRecipe(), unit, reason="input_deleted")
+            outcome = run_unit(CopyRecipe(), unit, reason="input_deleted")
 
         self.assertEqual(outcome.status, "retracted")
         self.assertFalse(Item.objects.filter(pk=result.item_id).exists())
-        run_rec = DerivationRun.objects.get(recipe_type="promotion")
+        run_rec = DerivationRun.objects.get(recipe_type="copy")
         self.assertEqual(run_rec.status, DerivationRun.Status.NOT_READY)
         self.assertIsNone(run_rec.produced_item_id)
         self.assertEqual(run_rec.last_retry_reason, "input_deleted")
@@ -236,9 +236,9 @@ class TheEngineRetractsWhatIsNoLongerReadyTests(_Fixture):
         self.assertEqual(attempt.produced_item_id, result.item_id)  # names what was withdrawn
 
     def test_a_unit_that_tolerates_the_loss_recomputes_on_what_remains(self):
-        second = self._staging_item(datetime(2020, 1, 2, tzinfo=UTC), "def")
+        second = self._source_item(datetime(2020, 1, 2, tzinfo=UTC), "def")
         first_run = self._sum()
-        StagingItem.objects.filter(pk=second.pk).delete()
+        Item.objects.filter(pk=second.pk).delete()
 
         outcome = self._sum(reason="input_deleted")
 
@@ -246,12 +246,12 @@ class TheEngineRetractsWhatIsNoLongerReadyTests(_Fixture):
         self.assertEqual(outcome.item_id, first_run.item_id)  # overwritten in place
         self.assertNotEqual(outcome.input_hash, first_run.input_hash)
         links = DerivationLink.objects.filter(derived_item_id=outcome.item_id)
-        self.assertEqual([link.source_staging_item_id for link in links], [self.sitem.pk])
+        self.assertEqual([link.source_item_id for link in links], [self.sitem.pk])
 
     def test_a_unit_never_produced_parks_as_not_ready(self):
-        unit = {"staging_item_id": self.sitem.pk + 999}
+        unit = {"item_id": self.sitem.pk + 999}
 
-        outcome = run_unit(PromotionRecipe(), unit)
+        outcome = run_unit(CopyRecipe(), unit)
 
         self.assertEqual(outcome.status, "not_ready")
         self.assertEqual(DerivationRun.objects.get().status, DerivationRun.Status.NOT_READY)
@@ -261,13 +261,13 @@ class RetractionCascadesForwardTests(_Fixture):
     """Retracting an intermediate is itself the deletion of an input, so the
     units built on it are re-dispatched in turn."""
 
-    def test_deleting_a_source_retracts_its_promotion_then_reaches_the_next_unit(self):
-        RecipeRegistry._recipes["promotion"] = PromotionRecipe
+    def test_deleting_a_source_retracts_its_copy_then_reaches_the_next_unit(self):
+        RecipeRegistry._recipes["copy"] = CopyRecipe
         promoted = Item.objects.get(pk=self._promote(self.sitem).item_id)
         downstream = Item.objects.create(collection=self.sum_col, time=_TIME)
         DerivationLink.objects.create(
             derived_item=downstream,
-            source_published_item=promoted,
+            source_item=promoted,
             recipe_id="sum_fake",
             recipe_version="1",
             input_hash="h",
@@ -285,7 +285,7 @@ class RetractionCascadesForwardTests(_Fixture):
 
         def inline(recipe_type, unit, reason):
             dispatched.append(recipe_type)
-            if recipe_type == "promotion":
+            if recipe_type == "copy":
                 run_unit(RecipeRegistry.get(recipe_type), unit, reason=reason)
 
         with patch("georiva.processing.tasks.run_unit_task") as task:
@@ -294,7 +294,7 @@ class RetractionCascadesForwardTests(_Fixture):
                 self.sitem.delete()
 
         self.assertFalse(Item.objects.filter(pk=promoted.pk).exists())
-        self.assertEqual(dispatched, ["promotion", "sum_fake"])
+        self.assertEqual(dispatched, ["copy", "sum_fake"])
 
 
 class RetractionNeedsChangedInputsTests(_Fixture):
@@ -319,25 +319,25 @@ class TheSweepCatchesARedispatchThatLostTheLockTests(_Fixture):
     def test_a_failed_run_whose_item_lost_its_inputs_is_retracted_by_the_sweep(self):
         from georiva.processing.invocation import sweep_stale_units
 
-        RecipeRegistry._recipes["promotion"] = PromotionRecipe
+        RecipeRegistry._recipes["copy"] = CopyRecipe
         promoted_id = self._promote(self.sitem).item_id
         with patch("georiva.processing.tasks.run_unit_task"):
             with self.captureOnCommitCallbacks(execute=True):
                 self.sitem.delete()
-        DerivationRun.objects.filter(recipe_type="promotion").update(status=DerivationRun.Status.FAILED)
+        DerivationRun.objects.filter(recipe_type="copy").update(status=DerivationRun.Status.FAILED)
 
         swept = sweep_stale_units(dispatch=False)
 
         self.assertEqual(swept, 1)
         self.assertFalse(Item.objects.filter(pk=promoted_id).exists())
-        run_rec = DerivationRun.objects.get(recipe_type="promotion")
+        run_rec = DerivationRun.objects.get(recipe_type="copy")
         self.assertEqual((run_rec.status, run_rec.last_retry_reason), ("not_ready", "input_deleted"))
 
     def test_a_failed_run_whose_inputs_still_resolve_is_left_to_its_retries(self):
         from georiva.processing.invocation import sweep_stale_units
 
         self._promote(self.sitem)
-        DerivationRun.objects.filter(recipe_type="promotion").update(status=DerivationRun.Status.FAILED)
+        DerivationRun.objects.filter(recipe_type="copy").update(status=DerivationRun.Status.FAILED)
 
         with patch("georiva.processing.tasks.run_unit_task") as task:
             swept = sweep_stale_units()

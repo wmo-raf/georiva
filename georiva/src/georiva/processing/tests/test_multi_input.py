@@ -1,12 +1,12 @@
 """
-Multi-input / cross-collection / cross-tier capability — proven through the
-engine's ``run()`` seam with a *synthetic* fixture recipe and mocked I/O. This
-is a capability slice, not a real product: the fixture recipe combines three
-required inputs spanning a Staging collection, an ``internal`` Published
-collection, and a ``public`` Published collection, plus one ``optional`` input.
+Multi-input / cross-collection capability — proven through the engine's
+``run()`` seam with a *synthetic* fixture recipe and mocked I/O. This is a
+capability slice, not a real product: the fixture recipe combines three required
+inputs spanning a raw collection, an ``internal`` collection, and a ``public``
+collection, plus one ``optional`` input.
 
 The engine is generic — these tests assert it already handles the multi-input
-join, optional-as-absent, cross-tier lineage, and recipe-side harmonization,
+join, optional-as-absent, cross-collection lineage, and recipe-side harmonization,
 without any climate-specific knowledge. Mirrors ``test_engine.py`` (mock the
 AssetWriter, assert produced records).
 
@@ -24,18 +24,13 @@ from georiva.core.models import Asset, Catalog, Collection, Item, Unit, Variable
 from georiva.geoprocessing import regrid_array
 from georiva.organisations.testing import make_organisation
 from georiva.processing.engine import run, run_unit
+from georiva.processing.models import DerivationLink
 from georiva.processing.recipe import (
     SOURCE_UNIT,
     BaseRecipe,
     OutputAsset,
     OutputItem,
     ResolvedInput,
-)
-from georiva.staging.models import (
-    DerivationLink,
-    StagingAsset,
-    StagingCollection,
-    StagingItem,
 )
 
 _TIME = datetime(2020, 1, 1, tzinfo=UTC)
@@ -51,7 +46,7 @@ def _mock_writer():
 class _MultiInputFixtureRecipe(BaseRecipe):
     """
     A synthetic multi-input recipe: combine three required inputs spanning
-    collections/tiers (+ one optional) onto a declared **target grid**.
+    collections (+ one optional) onto a declared **target grid**.
 
     Declares only the engine's surface — selectors, enumeration, outputs, a
     pure transform. The transform harmonizes every input onto the target grid
@@ -79,10 +74,10 @@ class _MultiInputFixtureRecipe(BaseRecipe):
 
     def resolve_inputs(self, unit):
         return {
-            "precip": self._select(StagingItem, "precip-staging", required=True),
-            "soil": self._select(Item, "soil-internal", required=True),
-            "veg": self._select(Item, "veg", required=True),
-            "pet": self._select(Item, "pet", required=False),
+            "precip": self._select("precip-raw", required=True),
+            "soil": self._select("soil-internal", required=True),
+            "veg": self._select("veg", required=True),
+            "pet": self._select("pet", required=False),
         }
 
     def outputs(self, unit):
@@ -157,8 +152,8 @@ class _MultiInputFixtureRecipe(BaseRecipe):
     # ---- helpers ------------------------------------------------------------
 
     @staticmethod
-    def _select(model, collection_slug, *, required):
-        items = list(model.objects.filter(collection__slug=collection_slug).prefetch_related("assets"))
+    def _select(collection_slug, *, required):
+        items = list(Item.objects.filter(collection__slug=collection_slug).prefetch_related("assets"))
         assets = [a for it in items for a in it.assets.all()]
         name = collection_slug.split("-")[0]
         return ResolvedInput(name, required=required, items=items, assets=assets)
@@ -188,8 +183,8 @@ class _MultiInputFixture(TestCase):
             value_max=3,
         )
 
-        # precip — Staging tier.
-        self.precip_scol = StagingCollection.objects.create(catalog=self.catalog, slug="precip-staging", name="Precip")
+        # precip — a raw collection.
+        self.precip_col = Collection.objects.create(catalog=self.catalog, slug="precip-raw", name="Precip")
         # soil — Published, INTERNAL (harmonized intermediate, read as input).
         self.soil_col = Collection.objects.create(
             catalog=self.catalog,
@@ -215,22 +210,7 @@ class _MultiInputFixture(TestCase):
     # -- fixture builders (each input on a *different* grid) ------------------
 
     def _add_precip(self, checksum="precip-1"):
-        si = StagingItem.objects.create(
-            collection=self.precip_scol,
-            datetime=_TIME,
-            bounds=[0, 0, 8, 8],
-            crs="EPSG:4326",
-            width=4,
-            height=4,
-        )
-        StagingAsset.objects.create(
-            item=si,
-            href="climate/precip/p.tif",
-            roles=["source"],
-            format="geotiff",
-            checksum=checksum,
-        )
-        return si
+        return self._add_published(self.precip_col, "climate/precip/p.tif", checksum, w=4, h=4)
 
     def _add_published(self, collection, href, checksum, *, w, h):
         item = Item.objects.create(
@@ -318,26 +298,17 @@ class OptionalInputTests(_MultiInputFixture):
         self.assertEqual(DerivationLink.objects.filter(derived_item_id=result.item_id).count(), 4)
 
 
-class CrossTierLineageTests(_MultiInputFixture):
-    def test_links_span_collections_and_tiers(self):
-        precip = self._add_precip()  # Staging tier
-        soil = self._add_soil()  # Published, internal
-        veg = self._add_veg()  # Published, public
+class CrossCollectionLineageTests(_MultiInputFixture):
+    def test_links_span_collections(self):
+        precip = self._add_precip()  # raw
+        soil = self._add_soil()  # internal
+        veg = self._add_veg()  # public
 
         result = self._run()
         self.assertEqual(result.status, "completed")
 
         links = DerivationLink.objects.filter(derived_item_id=result.item_id)
-        self.assertEqual(links.count(), 3)
-
-        # One edge from the Staging tier…
-        staging_links = links.filter(source_staging_item__isnull=False)
-        self.assertEqual(staging_links.count(), 1)
-        self.assertEqual(staging_links.get().source_staging_item, precip)
-
-        # …two from the Published tier, spanning different collections.
-        published = links.filter(source_published_item__isnull=False)
-        self.assertEqual({link.source_published_item_id for link in published}, {soil.pk, veg.pk})
+        self.assertEqual({link.source_item_id for link in links}, {precip.pk, soil.pk, veg.pk})
 
     def test_internal_collection_is_read_as_an_input(self):
         self._add_precip()
@@ -349,9 +320,7 @@ class CrossTierLineageTests(_MultiInputFixture):
 
         # The internal intermediate is consumed as an input and recorded in
         # lineage, even though it is never served.
-        self.assertTrue(
-            DerivationLink.objects.filter(derived_item_id=result.item_id, source_published_item=soil).exists()
-        )
+        self.assertTrue(DerivationLink.objects.filter(derived_item_id=result.item_id, source_item=soil).exists())
 
 
 class RunPrimitiveTests(_MultiInputFixture):

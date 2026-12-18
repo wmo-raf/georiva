@@ -15,7 +15,7 @@ shared declaration in ``core`` keeps the contract reachable from both.
 
 The DB-backed resolution of a declared ``InputRef`` into the catalog items it
 points at lives in ``processing`` (``resolve_declared_inputs``), not here, so
-``core`` stays free of ``staging``/``processing`` imports.
+``core`` stays free of ``processing`` imports.
 """
 
 from __future__ import annotations
@@ -24,7 +24,6 @@ from dataclasses import dataclass
 
 TRIGGER_MODES = ("event", "scheduled", "manual")
 CONFIG_FIELD_TYPES = ("str", "int", "float", "bool", "choice")
-TIERS = ("staging", "published")
 # Output-collection visibility (mirrors core.Collection.Visibility): a "public"
 # output is served via STAC/EDR/tiles to anyone; a "private" one only to members
 # of the owning organisation; an "internal" one is a derivation intermediate —
@@ -48,11 +47,10 @@ def _coerce(field, value):
 
 @dataclass(frozen=True)
 class InputRef:
-    """One declared input a product consumes: a collection at a tier."""
+    """One declared input a product consumes: a published collection."""
 
     role: str
     collection: str
-    tier: str
     required: bool = True
 
     def __post_init__(self):
@@ -60,8 +58,6 @@ class InputRef:
             raise ValueError("InputRef: 'role' is required and must be non-empty")
         if not self.collection:
             raise ValueError("InputRef: 'collection' is required and must be non-empty")
-        if self.tier not in TIERS:
-            raise ValueError(f"InputRef '{self.role}': tier must be one of {TIERS}, got '{self.tier}'")
 
 
 @dataclass(frozen=True)
@@ -126,7 +122,7 @@ class DerivedProductDefinition:
     outputs: tuple
     trigger_mode: str
     default_enabled: bool = True
-    # Explicit product-level dependencies the tier-aware data-flow rule can't
+    # Explicit product-level dependencies the data-flow rule can't
     # infer (a product needing another's side effect, not its output collection).
     # The chain module unions these with the inferred edges; unknown targets are
     # caught there, where the full definition set is available.
@@ -173,7 +169,7 @@ class DerivedProductDefinition:
 
     def dependency_edges(self) -> list:
         """The input collections this product consumes, as
-        ``(collection, tier, required)`` tuples — the product's incoming edges
+        ``(collection, required)`` tuples — the product's incoming edges
         in the chain DAG. Pure: derived from the declaration with no DB access
         or recipe execution."""
-        return [(ref.collection, ref.tier, ref.required) for ref in self.inputs]
+        return [(ref.collection, ref.required) for ref in self.inputs]

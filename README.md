@@ -10,7 +10,7 @@
 GeoRiva is a geospatial backend for automated ingestion, processing, visualization, and analysis of gridded raster
 data, built on Django/Wagtail with a plugin-driven architecture.
 
-> **Status:** Active development — core ingestion, the two-tier STAC data model, the derivation engine, multi-tenancy,
+> **Status:** Active development — core ingestion, the STAC data model, the derivation engine, multi-tenancy,
 > STAC API, tile serving (Titiler + Martin), WMTS, and the analysis modules are built; some areas (EDR data-retrieval
 > plane, generic analysis-plugin framework) are still in progress. See
 > the [Architecture Design Document](docs/architecture/README.md) for the as-built design and open discussion points.
@@ -25,7 +25,7 @@ data, built on Django/Wagtail with a plugin-driven architecture.
 - **Index** everything as STAC-compliant Catalogs, Collections, and Items with time-series optimized storage
 - **Serve** tiles and data through a STAC API, Titiler and Martin tile servers, and on-demand encoded textures for
   browser-side rendering
-- **Derive** new products from ingested data — climatologies, anomalies, promotions — with declarative recipes run by
+- **Derive** new products from ingested data — climatologies, anomalies — with declarative recipes run by
   a generic derivation engine
 - **Analyze** data with the built-in time-series and zonal-statistics modules, on the Xarray-compatible scientific
   Python ecosystem
@@ -225,7 +225,6 @@ docker compose build georiva
 georiva/src/georiva/      # Main Django/Wagtail application
 ├── config/               # Settings (base/dev/production), URLs, Celery, WSGI/ASGI
 ├── core/                 # Published STAC data models, multi-bucket storage, machine plane
-├── staging/              # Staging tier — source-grained STAC models + DerivationLink lineage
 ├── organisations/        # Multi-tenancy: row-level scoping, membership, per-org page trees
 ├── accounts/             # Per-user API keys (grv_…) + DRF authentication
 ├── ingestion/            # Async ingestion pipeline, FileIngestion, push feeds, MinIO event consumer

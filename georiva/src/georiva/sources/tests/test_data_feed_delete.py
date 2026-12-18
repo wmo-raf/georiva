@@ -99,7 +99,6 @@ class ConfirmationPageTests(DataFeedDeleteBase):
         DerivedProductInput.objects.create(
             product=external,
             role="value",
-            tier="published",
             source_key="rainfall-monthly",
             collection=self.rainfall,
         )
@@ -176,7 +175,6 @@ class DeletionTests(DataFeedDeleteBase):
         DerivedProductInput.objects.create(
             product=external,
             role="value",
-            tier="published",
             source_key="rainfall-monthly",
             collection=self.rainfall,
         )

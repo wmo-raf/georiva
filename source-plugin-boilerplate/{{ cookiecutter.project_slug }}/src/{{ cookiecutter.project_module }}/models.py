@@ -13,7 +13,7 @@ The plugin contract a DataFeed must satisfy:
   * get_loader_config() — feed-wide settings merged into the source's config.
 
 Optionally, a feed can declare **derived products** — layers computed from its
-collections by a registered recipe (anomaly, climatology, promotion, …):
+collections by a registered recipe (anomaly, climatology, …):
   * get_derived_products() — the list of DerivedProductDefinitions this feed
     offers (ADR-0008/0009). It is an *instance* method (a product's inputs bind
     to this feed's actual collections). See the commented skeleton at the bottom
@@ -144,14 +144,14 @@ class {{ cookiecutter.project_module|replace('_', ' ')|title|replace(' ', '') }}
     #             ),
     #             # Declared inputs (not buried in the recipe). `collection` is a
     #             # feed-local key (a CollectionDefinition key or a sibling output
-    #             # key), not a catalog slug. tier is "staging" (loader-fed,
-    #             # pre-publish) or "published". A required input at the *published*
-    #             # tier naming another product's output key creates a dependency
-    #             # edge (anomaly -> climatology).
+    #             # key), not a catalog slug. Every input is read from its
+    #             # published collection; a required input naming another
+    #             # product's output key creates a dependency edge
+    #             # (anomaly -> climatology).
     #             inputs=(
-    #                 InputRef(role="value", collection="example-collection", tier="staging"),
+    #                 InputRef(role="value", collection="example-collection"),
     #                 InputRef(role="baseline", collection="example-collection-climatology",
-    #                          tier="published", required=True),
+    #                          required=True),
     #             ),
     #             # Output collections this product materialises. title/description/
     #             # visibility drive the catalog Collection created on enable

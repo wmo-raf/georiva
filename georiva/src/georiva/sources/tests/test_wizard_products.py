@@ -46,7 +46,7 @@ def _definition(**overrides):
             ConfigField(key="quantity", type="choice", choices=("anomaly", "value"), default="anomaly"),
             ConfigField(key="min_years", type="int", default=30),
         ),
-        inputs=(InputRef(role="value", collection="rainfall", tier="staging"),),
+        inputs=(InputRef(role="value", collection="rainfall"),),
         outputs=(OutputRef(role="anomaly", collection="rainfall-anomaly"),),
         trigger_mode="scheduled",
     )
@@ -61,7 +61,7 @@ def _chain_defs():
         key="climatology",
         label="Climatology",
         config_schema=(),
-        inputs=(InputRef(role="value", collection="chirps-monthly", tier="staging"),),
+        inputs=(InputRef(role="value", collection="chirps-monthly"),),
         outputs=(OutputRef(role="climatology", collection="chirps-monthly-climatology"),),
     )
     anomaly = _definition(
@@ -69,8 +69,8 @@ def _chain_defs():
         label="Rainfall anomaly",
         config_schema=(),
         inputs=(
-            InputRef(role="value", collection="chirps-monthly", tier="staging"),
-            InputRef(role="baseline", collection="chirps-monthly-climatology", tier="published"),
+            InputRef(role="value", collection="chirps-monthly"),
+            InputRef(role="baseline", collection="chirps-monthly-climatology"),
         ),
         outputs=(OutputRef(role="anomaly", collection="chirps-monthly-anomaly"),),
     )
@@ -288,44 +288,44 @@ class WizardProvisionSeamTests(WizardStepBase):
 
     def test_provision_creates_a_row_per_definition_with_selected_enablement(self):
         anomaly = _definition(key="anomaly", config_schema=())
-        promotion = _definition(key="promotion", recipe_type="promotion", config_schema=())
+        rolling = _definition(key="rolling", recipe_type="climatology", config_schema=())
         self._complete_session(
-            selected_product_keys=["anomaly"],  # promotion unticked
-            derived_products_config={"anomaly": {}, "promotion": {}},
+            selected_product_keys=["anomaly"],  # rolling unticked
+            derived_products_config={"anomaly": {}, "rolling": {}},
         )
 
         with (
             patch("georiva.sources.views.get_child_model_by_name", return_value=DataFeed),
-            patch.object(DataFeed, "get_derived_products", return_value=[anomaly, promotion]),
+            patch.object(DataFeed, "get_derived_products", return_value=[anomaly, rolling]),
         ):
             response = self.client.get(reverse("wizard_provision", kwargs={"model_name": MODEL_NAME}))
 
         self.assertEqual(response.status_code, 302)
         rows = {p.definition_key: p for p in DerivedProduct.objects.all()}
-        self.assertEqual(set(rows), {"anomaly", "promotion"})
+        self.assertEqual(set(rows), {"anomaly", "rolling"})
         self.assertTrue(rows["anomaly"].is_enabled)
-        self.assertFalse(rows["promotion"].is_enabled)
+        self.assertFalse(rows["rolling"].is_enabled)
 
     def test_disabled_product_appears_on_the_feeds_products_tab(self):
         anomaly = _definition(key="anomaly", config_schema=())
-        promotion = _definition(key="promotion", recipe_type="promotion", config_schema=())
+        rolling = _definition(key="rolling", recipe_type="climatology", config_schema=())
         self._complete_session(
             selected_product_keys=["anomaly"],
-            derived_products_config={"anomaly": {}, "promotion": {}},
+            derived_products_config={"anomaly": {}, "rolling": {}},
         )
 
         with (
             patch("georiva.sources.views.get_child_model_by_name", return_value=DataFeed),
-            patch.object(DataFeed, "get_derived_products", return_value=[anomaly, promotion]),
+            patch.object(DataFeed, "get_derived_products", return_value=[anomaly, rolling]),
         ):
             self.client.get(reverse("wizard_provision", kwargs={"model_name": MODEL_NAME}))
-            feed = DerivedProduct.objects.get(definition_key="promotion").data_feed
+            feed = DerivedProduct.objects.get(definition_key="rolling").data_feed
             response = self.client.get(reverse("derived_product_chain", kwargs={"feed_pk": feed.pk}))
 
         # The opted-out product is inert but still listed (disabled), ready to be
         # enabled later with one toggle.
-        self.assertContains(response, "promotion")
-        self.assertFalse(DerivedProduct.objects.get(definition_key="promotion").is_enabled)
+        self.assertContains(response, "rolling")
+        self.assertFalse(DerivedProduct.objects.get(definition_key="rolling").is_enabled)
 
 
 class WizardCatalogScopingTests(WizardStepBase):

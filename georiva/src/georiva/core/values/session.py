@@ -41,8 +41,8 @@ class SessionClosed(RuntimeError):
 
 @dataclass(frozen=True)
 class Stored:
-    """An object in one of our buckets, named by its key: what a staging asset, or
-    an asset bucket key without a row, is read as."""
+    """An object in one of our buckets, named by its key: what an asset bucket key
+    without a row is read as."""
 
     bucket_type: BucketType
     key: str
@@ -205,26 +205,6 @@ class Session:
 
         return self._stitched(assets, from_store, lambda asset: self.area(asset, geometry, aggregation))
 
-    def series(self, asset, *, in_unit=_SESSION):
-        """A multi-temporal file's values over its own time axis — a staged
-        NetCDF series — as a loaded xarray DataArray. The asset's Variable is the
-        file's data variable named by its slug, or the file's only one."""
-        import tempfile
-
-        import xarray as xr
-
-        to = self._conversion(asset, in_unit)
-        location = _location(asset)
-        if not isinstance(location, Stored):
-            raise TypeError(f"A series is read from a file in one of our buckets, not {asset!r}")
-        data = storage.bucket(location.bucket_type).read_bytes(location.key)
-        with tempfile.NamedTemporaryFile(suffix=".nc") as fh:
-            fh.write(data)
-            fh.flush()
-            with xr.open_dataset(fh.name) as dataset:
-                array = _data_variable(dataset, asset).load()
-        return to.apply(array)
-
     # ---- helpers -------------------------------------------------------------
 
     def _stitched(self, assets: Sequence, from_store, read) -> list[float]:
@@ -366,22 +346,7 @@ def _location(asset):
     location = getattr(type(asset), "location", None)
     if location is not None:
         return store_slice(asset) if asset.location.is_store else asset.location
-    href = getattr(asset, "href", None)
-    if href:
-        # A StagingAsset: its href is always a key on the staging bucket.
-        return Stored(BucketType.STAGING, href)
     raise TypeError(f"Cannot read values from {asset!r}")
-
-
-def _data_variable(dataset, asset):
-    """The data variable of ``dataset`` that ``asset``'s Variable names, or its only one."""
-    variable = getattr(asset, "variable", None)
-    if variable is not None and variable.slug in dataset.data_vars:
-        return dataset[variable.slug]
-    names = list(dataset.data_vars)
-    if len(names) != 1:
-        raise ValueError(f"Cannot tell which of {names} holds the values of {asset!r}")
-    return dataset[names[0]]
 
 
 def _values(src, raw: np.ndarray, to: Conversion) -> np.ndarray:

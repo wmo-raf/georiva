@@ -31,7 +31,7 @@ def _definition(trigger_mode="scheduled", **overrides):
         label="Rainfall anomaly",
         description="",
         config_schema=(),
-        inputs=(InputRef(role="value", collection="rainfall", tier="staging"),),
+        inputs=(InputRef(role="value", collection="rainfall"),),
         outputs=(OutputRef(role="anomaly", collection="rainfall-anomaly"),),
         trigger_mode=trigger_mode,
     )

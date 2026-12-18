@@ -11,15 +11,15 @@ Meteorological Services.
 
 - **Framework**: Django 6.x + Wagtail 7.x (CMS/admin)
 - **Database**: PostgreSQL 18 + TimescaleDB + PostGIS (TimescaleDB HA image), fronted by PgBouncer
-- **Object Storage**: MinIO (S3-compatible), multi-bucket (incoming, sources, staging, archive, assets, zarr,
-  publications, quarantine)
+- **Object Storage**: MinIO (S3-compatible), multi-bucket (incoming, sources, archive, assets, zarr, publications,
+  quarantine)
 - **Task Queue**: Celery + Redis (four queues: `georiva-default`, `georiva-ingestion`, `georiva-processing`, `georiva-bookkeeping`)
-- **Event Bus**: MinIO bucket notifications → Redis list → `minio-consumer` / `staging-consumer` (no MQTT/Mosquitto)
+- **Event Bus**: MinIO bucket notifications → Redis list → `minio-consumer` (no MQTT/Mosquitto)
 - **Tile Servers**: Titiler (raster, FastAPI, `titiler-app/`); Martin (vector/MVT from PostGIS)
 - **Data Libraries**: xarray, rasterio, cfgrib, dask, geopandas; icechunk + zarr
 - **API**: Django REST Framework + drf-spectacular (OpenAPI)
 - **Frontend**: STAC Browser (Radiant Earth); core ships no Vue — a plugin's web app brings its own bundle
-- **Container**: Docker Compose (17 services: 16 long-running + the one-shot `georiva-plugins` installer), Nginx
+- **Container**: Docker Compose (16 services: 15 long-running + the one-shot `georiva-plugins` installer), Nginx
   reverse proxy + tile auth gateway (`georiva-web-proxy`)
 - **Package Manager**: uv — core is a standalone project (`georiva/pyproject.toml` + `georiva/uv.lock`), and so is
   the tile server (`titiler-app/pyproject.toml` + `titiler-app/uv.lock`); repo-root `pyproject.toml` is a dev
@@ -145,12 +145,13 @@ georiva/src/georiva/          # Main Django application
 │                             #   and `hold` / `release` say which steps it holds. LocalStore — a real Icechunk store
 │                             #   on disk that `core.values` reads in place of a store's address, and `harvest()`
 │                             #   indexes as a store feed's rows, for a test that needs values (ADR 0042 §13)
-├── staging/                  # Staging tier — source-grained STAC models + DerivationLink (ADR 0004)
 ├── processing/               # Derivation engine — the write-side counterpart of the Loader (ADR 0005)
 │   ├── engine.py             # Generic run loop: enumerate → resolve → readiness → compute → register
 │   ├── recipe.py             # BaseRecipe ABC (input selectors, units, transform, outputs)
 │   ├── registry.py           # RecipeRegistry (decorator-based registration)
-│   └── recipes/              # climatology.py, promotion.py
+│   ├── models.py             # DerivationRun, DerivationLink (lineage: derived Item ← source Item)
+│   └── recipes/              # climatology.py — a recipe reads its inputs from published Items;
+│                             #   there is no staging tier (ADR 0066 §8)
 ├── geoprocessing/            # Pure compute library — no Django, no storage, no request layer
 │                             #   algebra.py, calendar.py, regrid.py, temporal.py, wind.py, zonal.py
 ├── organisations/            # Multi-tenancy (ADR 0011–0018)
@@ -236,7 +237,7 @@ only.
 
 - `django-dev` — Dev server with auto-setup
 - `celery-{default,ingestion,processing,bookkeeping}-worker-dev` — Workers with auto-reload (drop `-dev` for production)
-- `celery-beat`, `minio-consumer`, `staging-consumer` — Scheduler and the two bucket-event consumers
+- `celery-beat`, `minio-consumer` — Scheduler and the bucket-event consumer
 - `gunicorn` (ASGI) / `gunicorn-wsgi` — Production servers
 - `install-plugins` — The one-shot plugin installer (`georiva-plugins` service)
 

@@ -18,8 +18,8 @@ reading order. If you're new, start at the top and work down.
    event-driven pipeline (MinIO → Redis list → `minio-consumer` → Celery), the `FileIngestion` state machine and
    crash recovery, and the storage APIs.
 4. **[Runtime Flow — from schedule to served layer](architecture/runtime-flow.md)** — the end-to-end trace of one
-   run: scheduling, acquisition (`Loader.run()`), the handoff, the two post-handoff paths (published vs staging →
-   derivation), and crash recovery. The best single answer to "what actually happens when a feed fires?".
+   run: scheduling, acquisition (`Loader.run()`), the handoff, publishing, the derivations an arrival triggers,
+   and crash recovery. The best single answer to "what actually happens when a feed fires?".
 5. **[Download Deduplication & Multi-Collection Feeds](architecture/download-dedup.md)** — how a single source plugin
    feeds multiple collections without re-downloading, and how to organize plugin collections.
 
@@ -34,8 +34,8 @@ reading order. If you're new, start at the top and work down.
    `CollectionDefinition` / `get_collection_definitions()` contract, and the wizard that turns it into a provisioned
    Catalog/Collection/Variable hierarchy. (Supersedes the v0.1 `describe_parameters()` RFC.)
 9. **[Derived Products](plugins/derived-products.md)** — the contract for declaring layers a feed computes from its own
-   collections (anomaly, climatology, promotion…): `get_derived_products()`, the full `DerivedProductDefinition` /
-   `InputRef` / `OutputRef` / `ConfigField` reference, how the tier-aware chain and stages are computed, what core
+   collections (anomaly, climatology, …): `get_derived_products()`, the full `DerivedProductDefinition` /
+   `InputRef` / `OutputRef` / `ConfigField` reference, how the chain and stages are computed, what core
    materialises versus what recipes create, and a worked CHIRPS example. A product's collection references are
    **feed-local keys** resolved once to catalog `Collection`s and **pinned** as binding rows, so routing, dispatch, and
    resolution match by FK (catalog-scoped, rename-safe). Decisions recorded in
@@ -187,10 +187,10 @@ thing — the named services, buckets, queues and Redis keys you can actually gr
 ```
 Source plugin (sources/)              Push feed (georiva-incoming)
         │  the Loader saves the file to       │  a sender's PUT / a person's UploadSession;
-        ▼  georiva-sources | georiva-staging  ▼  anything else goes to quarantine
+        ▼  georiva-sources                    ▼  anything else goes to quarantine
         └──────────────► MinIO s3:ObjectCreated:* ──► Redis list (georiva:minio:events)
                                                             │
-                                    georiva-minio-consumer / georiva-staging-consumer
+                                                 georiva-minio-consumer
                                                             │  registers FileIngestion,
                                                             ▼  enqueues Celery task
                                           IngestionService.process_file()  ── formats/ plugins
@@ -198,22 +198,19 @@ Source plugin (sources/)              Push feed (georiva-incoming)
                                                             │
                                         extract → clip → write COG (values stay in the source unit)
                                                             ▼
-                                              ┌─────────────┴─────────────┐
-                                              ▼                           ▼
-                                   Published (core/)              Staging (staging/)
-                                   Collection→Item→Asset          StagingCollection→StagingItem
-                                   served                         not served, awaits derivation
-                                              ▲                           │
-                                              │   sources.derivation_invocation
-                                              │   .dispatch_for_input(trigger)
-                                              │          matches pinned bindings by FK
-                                              │                           ▼
-                                              └───── processing/engine.py run(recipe, selector)
-                                                     on georiva-processing, writes DerivationLinks
+                                              ▼
+                                   Published (core/) Collection→Item→Asset, served
+                                              │  items_published (ingestion.domain_signals)
+                                              ▼
+                                   sources.derivation_invocation.dispatch_for_input(trigger)
+                                              │  matches pinned bindings by FK
+                                              ▼
+                                   processing/engine.py run(recipe, selector)
+                                   on georiva-processing, writes DerivationLinks, publishes its outputs
 ```
 
-Which branch a file takes is computed, not configured: it goes to Staging only if some enabled derived product
-declares a staging-tier input on that collection. No derivation, no staging.
+Every file is published as it arrives, raw data included; a derived product reads its inputs from Published. There is
+no staging tier (ADR 0066 §8).
 
 A third way in is not on this diagram: a **harvest feed** (`harvest/`) indexes an upstream STAC catalog or store as
 Items whose assets point upstream. It runs on `georiva-default` and creates no `FetchedFile` or `FileIngestion` rows

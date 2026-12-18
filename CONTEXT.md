@@ -7,47 +7,38 @@ formats, and indexes it as STAC-compliant catalogs for African National Meteorol
 
 ### Data tiers
 
-**Staging**:
-Fetched or uploaded raw artifacts held as STAC-shaped, **source-grained**, **not-served** data — inputs that still
-require a transform before they can be served. Mirrors the STAC *spec* (Collection/Item/Asset) but follows the
-**source/acquisition** shape, not the product shape. Lives in a dedicated `staging` data app. Raw-ness is expressed
-as the asset role `source`, not by the tier name. A `StagingItem` carries a
-flexible STAC temporal extent (nullable `datetime` plus optional `start_datetime`/`end_datetime`).
-_Avoid_: Raw (as a tier name), Raw tier
-
 **Published**:
-Product-grained, **served** STAC data — the existing `core` `Collection`/`Item`/`Asset`. "Served" always means
-Published. A published `Item` is one row per timestep, in a plain table (ADR 0047). Reached either directly
-(Direct → Published, for ready products needing only inline normalization) or via Derivation from Staging.
+Product-grained, **served** STAC data — the `core` `Collection`/`Item`/`Asset`. "Served" always means
+Published. A published `Item` is one row per timestep, in a plain table (ADR 0047). Every feed ingests straight to
+Published, raw data included; a Derivation reads its inputs from Published too. There is no staging tier (ADR 0066 §8).
 A Published `Collection` carries a `visibility` (`public | private | internal`) — see **Visibility tier**.
-_Avoid_: Processed tier, Analysis-ready (as a tier name — those are MinIO buckets, not tiers)
+_Avoid_: Processed tier, Analysis-ready (as a tier name — those are MinIO buckets, not tiers); Staging (removed)
 
 **Orphan object**:
 An object in the assets bucket that no live `Asset.href` names. Published asset objects follow their rows out once
 the delete commits (ADR 0032), so orphans come only from what that misses: a deletion chunk that ran out of retries, a key
 spared by the guard's 60s margin, an href rewritten in place by re-derivation, or objects left behind before ADR 0032.
-`cleanup_asset_orphans` sweeps them by hand. Raw staging inputs are never orphan objects: they keep their files by design.
+`cleanup_asset_orphans` sweeps them by hand.
 _Avoid_: orphaned (for an object — that is a `DerivedProduct` whose definition is gone), stale asset
 
 **Intermediate product**:
 A derived product that is itself an input to a further Derivation (e.g. an anomaly feeding the Combined Drought
-Indicator). Lives in **Published** as a normal `core.Item`/`Collection` with `visibility=internal` — **not** in
-Staging (it is product-shaped and derived, not raw acquisition). Internal collections are read freely by the engine
+Indicator). Lives in **Published** as a normal `core.Item`/`Collection` with `visibility=internal`. Internal collections are read freely by the engine
 but never served — on any plane, to anyone, signed in or not.
 _Avoid_: pre-final artifact, internal staging
 
 ### Derivation & lineage
 
 **Derivation**:
-The **write-side** act of transforming Staging (and/or Published) inputs into Published products and persisting the
+The **write-side** act of transforming Published inputs into Published products and persisting the
 result. "Derivation = analysis you persist." Distinct from read-side **Analysis** (compute-on-read, not persisted).
 Performed by the Derivation Engine in the `processing` app, never in `analysis`.
 _Avoid_: processing (as a synonym for the phase), import, analysis (for the write-side act)
 
 **DerivationLink**:
-A lineage edge recording that one Published `Item` was derived from one input Item (Staging or Published). One row
-per (output, input) edge, tagged with recipe id/version and an input hash. Item-level granularity. Lives in the
-`staging` data app, written by the engine. Cross-tier and descriptive provenance — **not** an execution plan.
+A lineage edge recording that one Published `Item` (`derived_item`) was derived from one input `Item` (`source_item`).
+One row per (output, input) edge, tagged with recipe id/version and an input hash. Item-level granularity. Lives in
+the `processing` app, written by the engine. Descriptive provenance — **not** an execution plan.
 _Avoid_: provenance link, lineage record (as model names), derived_from (as a model name)
 
 **Retraction**:
@@ -68,7 +59,7 @@ _Avoid_: processing engine, pipeline engine
 
 **Recipe**:
 A declarative plugin registered against the engine that describes a single family of derivation. Declares: named
-**input selectors** (over Staging/Published, parameterized by a unit's coordinates), how to **enumerate units**,
+**input selectors** (over Published, parameterized by a unit's coordinates), how to **enumerate units**,
 a **readiness** predicate, a **pure transform**, and an **outputs** descriptor. Does **not** own its run loop (the
 engine does), but may override individual steps via hooks. Recipe families (Climatology & Indices, ML/Forecast
 post-processing, Impact-based) register without editing the engine.
@@ -100,17 +91,16 @@ _Avoid_: DerivedCollection; treating it as the blueprint (that is the Derived Pr
 The namespace a Derived Product Definition's `InputRef`/`OutputRef` `collection` names live in (ADR-0010): a raw
 `CollectionDefinition.key` of the feed **or** an output key of one of the feed's own products — *not* a global catalog
 slug. `core.derived_products.chain.validate_chain` rejects an input key outside this namespace, and two distinct
-products may not declare the same output key (a promotion serving the raw collection 1:1 may reuse the raw key as its
-output). Products are feed-local: every input a product declares resolves within its own feed. The provisioned
+products may not declare the same output key. Products are feed-local: every input a product declares resolves within its own feed. The provisioned
 `Collection.slug` is `slugify(definition.key)` (no catalog prefix), so the key and the slug coincide for a raw
 collection.
 _Avoid_: catalog slug (as the reference); cross-feed inputs (deferred)
 
 **Pinned binding** (`DerivedProductInput` / `DerivedProductOutput`):
 The resolved, persisted link from a `DerivedProduct` to the catalog `Collection`s it consumes and produces (ADR-0010) —
-each a row with a `collection` FK, the declared `source_key`/`output_key`, `role`, and (inputs) `tier` and `required`.
-Written by `product_service.pin_bindings` inside the enable transaction, once, so every runtime joint (auto-derived
-tier, dispatch, input resolution, readiness) matches by **FK** rather than re-matching a slug on each event —
+each a row with a `collection` FK, the declared `source_key`/`output_key`, `role`, and (inputs) `required`.
+Written by `product_service.pin_bindings` inside the enable transaction, once, so every runtime joint (dispatch,
+input resolution, readiness) matches by **FK** rather than re-matching a slug on each event —
 catalog-scoped and rename-safe. Deleting a bound `Collection` cascades the row away. Replaces the per-event slug
 reconstruction of ADR-0008.
 _Avoid_: re-resolving the declared slug at dispatch time; treating the slug as identity
@@ -118,22 +108,13 @@ _Avoid_: re-resolving the declared slug at dispatch time; treating the slug as i
 **Product-driven invocation**:
 The application-layer flip (ADR-0008; FK-matched in ADR-0010) where an arriving input is routed to the enabled
 `DerivedProduct`s that consume it. `sources.derivation_invocation.dispatch_for_input(trigger)` matches the trigger's
-`(collection_id, tier)` against the pinned `DerivedProductInput` rows in one indexed query — feed/catalog scoping falls
+`collection_id` against the pinned `DerivedProductInput` rows in one indexed query — feed/catalog scoping falls
 out of the FK, so an item in one catalog can't trigger another's products even under a shared slug. It builds
 `selector = {**config, **binding, **trigger}` (binding = the pinned rows, each carrying a `collection_id`) and calls the
 engine's generic `run(recipe, selector)`. It is the **only** place that joins `DerivedProduct` to the engine, so the
 engine never imports the feed layer (ADR-0005). No `get_derived_products()` on this path.
 _Avoid_: recipe-driven dispatch (the pre-ADR-0008 fan-out); slug matching (the pre-ADR-0010 dispatch); putting product
 routing in `processing`
-
-**Auto-derived tier**:
-A collection's storage tier is a **computed** consequence of the configured products (ADR-0008), not a stored field. The
-Loader routes a fetched file to the STAGING bucket iff `sources.derivation_invocation.collection_routes_to_staging(feed,
-slug)` — some enabled `DerivedProduct` of the feed has a **pinned** staging-tier input on that collection (an indexed
-`DerivedProductInput` query, ADR-0010); otherwise it lands in SOURCES (published, no `StagingItem`s — "no derivation, no
-staging"). Replaces the manual `DataFeed.target_tier` field and the per-plugin `get_wizard_defaults` tier override,
-removing the "configured to publish but a product needs staging → silently skipped" drift class.
-_Avoid_: `target_tier` (removed); a manual publish/staging toggle
 
 **Unbound**:
 An enabled, still-declared `DerivedProduct` whose pinned bindings no longer cover its declaration (ADR-0010) — usually a
@@ -185,7 +166,7 @@ _Avoid_: a bespoke backfill path (it is just a wide selector through the same `r
 **Production Unit**:
 The atomic, opaque, hashable coordinate the engine iterates over — one unit produces one output slice. Its
 **semantics are owned by the Recipe**, not the engine (e.g. climatology = `(variable, period, season, quantity,
-baseline)`; CDI = `(region, month)`; promotion = the staging item, 1:1). The recipe's `outputs(unit)` maps a unit
+baseline)`; CDI = `(region, month)`). The recipe's `outputs(unit)` maps a unit
 onto the Published schema (Collection slug + Item key); the engine treats it only as an idempotency key.
 _Avoid_: target slice, slice, tile (as the model name)
 
@@ -198,12 +179,6 @@ surface. Carries `recipe_type`, `recipe_version`, serialized `unit_key`, `input_
 produced item. Lives in the `processing` (engine) app, **not** the data layer — it is engine bookkeeping and is removed
 with the engine, while `DerivationLink` and Items survive.
 _Avoid_: DerivationLog, RecipeRun, ProcessingRun
-
-**Promotion**:
-The degenerate identity Derivation — a ready Staging item normalized (clip/COG/register; units stay as produced,
-ADR 0046) into a
-Published item with no real transform. The base case proving the engine handles the 1:1 path.
-_Avoid_: copy, publish (as a verb for this), passthrough
 
 ### Pipeline phases
 
@@ -389,8 +364,7 @@ An ephemeral message published to the Redis channel behind the SSE activity stre
 _Avoid_: event, SSE event, ingestion event
 
 **Bucket notification**:
-The object-storage message MinIO pushes onto a Redis list when an object lands, consumed by `minio-consumer` /
-`staging-consumer`.
+The object-storage message MinIO pushes onto a Redis list when an object lands, consumed by `minio-consumer`.
 _Avoid_: MinIO event, webhook, event (bare)
 
 The Derived Product Definition's `event` trigger mode keeps its value; it means "on arrival", not a Domain event.
@@ -1229,7 +1203,7 @@ organisation's prefix and cannot resolve outside it. A reader built to serve sev
 process is rooted instead at an **instance-wide** `{root}/` shared by every organisation, in which case the root
 is not a boundary and whatever answers requests owns that check. Written through `core.publishing.PublicationSink`;
 what a publication contains belongs to the plugin that publishes it, never to core. See ADR 0027 and its amendment.
-_Avoid_: export (as a model name), Published (that is the served STAC tier), publish (as a verb for Promotion)
+_Avoid_: export (as a model name), Published (that is the served STAC tier), publish (as a verb for a Derivation)
 
 **Area key**:
 The name one publication answers to under an instance-wide publication root: `{org}.{slug}`, **one path segment**,

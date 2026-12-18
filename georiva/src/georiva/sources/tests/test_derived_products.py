@@ -37,7 +37,7 @@ def _definition(**overrides):
             ConfigField(key="quantity", type="choice", choices=("anomaly", "value"), default="anomaly"),
             ConfigField(key="min_years", type="int", default=30),
         ),
-        inputs=(InputRef(role="value", collection="rainfall", tier="staging"),),
+        inputs=(InputRef(role="value", collection="rainfall"),),
         outputs=(OutputRef(role="anomaly", collection="rainfall-anomaly"),),
         trigger_mode="scheduled",
     )
@@ -149,7 +149,7 @@ class ProvisionDerivedProductsTests(TestCase):
         self.assertFalse(product.is_enabled)
 
     def test_invalid_config_rejects_the_batch_without_writing_any_rows(self):
-        good = _definition(key="promotion", recipe_type="promotion", config_schema=())
+        good = _definition(key="rolling", recipe_type="climatology", config_schema=())
         bad = _definition()  # has a 'quantity' choice field
 
         with self.assertRaises(ValueError):
@@ -176,17 +176,17 @@ class ProvisionDerivedProductsTests(TestCase):
         # Provisioning is "a row per declared definition", not "rows for what's
         # ticked" — the opt-out lives in is_enabled, not in row presence.
         anomaly = _definition(key="anomaly")
-        promotion = _definition(key="promotion", recipe_type="promotion", config_schema=())
+        rolling = _definition(key="rolling", recipe_type="climatology", config_schema=())
 
         self.service.provision_derived_products(
             self.feed,
-            [(anomaly, {}, True), (promotion, {}, False)],
+            [(anomaly, {}, True), (rolling, {}, False)],
         )
 
         rows = DerivedProduct.objects.filter(data_feed=self.feed).order_by("definition_key")
         self.assertEqual(
             [(r.definition_key, r.is_enabled) for r in rows],
-            [("anomaly", True), ("promotion", False)],
+            [("anomaly", True), ("rolling", False)],
         )
 
     def test_reprovisioning_never_flips_an_existing_is_enabled(self):
@@ -353,20 +353,20 @@ class SelectedProductsFromSessionTests(TestCase):
 
     def test_yields_a_triple_for_every_declared_definition(self):
         anomaly = _definition(key="anomaly")
-        promotion = _definition(key="promotion")
+        rolling = _definition(key="rolling")
         session = {
             "derived_products_config": {"anomaly": {"min_years": 25}},
             "selected_product_keys": ["anomaly"],
         }
 
-        with patch.object(DataFeed, "get_derived_products", return_value=[anomaly, promotion]):
+        with patch.object(DataFeed, "get_derived_products", return_value=[anomaly, rolling]):
             triples = selected_products_from_session(self.feed, session)
 
         # A triple per declared definition; enabled reflects the tick selection,
         # config comes from the step-4 form (or {} for an unticked product).
         self.assertEqual(
             triples,
-            [(anomaly, {"min_years": 25}, True), (promotion, {}, False)],
+            [(anomaly, {"min_years": 25}, True), (rolling, {}, False)],
         )
 
     def test_empty_selection_disables_every_product(self):

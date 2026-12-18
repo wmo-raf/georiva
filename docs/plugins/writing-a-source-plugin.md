@@ -233,9 +233,9 @@ queued APIs there is `FetchMode.ASYNC` with `check_status(job_id)`; look at
 ### 5. Derived products — optional
 
 Only relevant if your plugin produces outputs beyond raw ingestion. CHIRPS
-declares three products per resolution (promotion, climatology, anomaly) via
+declares two products per resolution (climatology, anomaly) via
 `DerivedProductDefinition`, with `InputRef` / `OutputRef` bound to collection
-slugs and tiers (`staging` / `published`), plus recipes under `recipes/`
+keys — every input is read from its published collection — plus recipes under `recipes/`
 registered in `AppConfig.ready()`.
 
 > `ready()` must run in **every** process — web *and* the processing worker — or
@@ -258,8 +258,7 @@ product declarations and the recipes can never disagree about a name.
    collections, so a shared file isn't downloaded twice).
 2. Fetch to a temp path via the fetch strategy.
 3. Call your `post_process_fetched_file()`.
-4. Store at the tier bucket path: the sources bucket, or the staging bucket
-   when a derived product consumes the collection at the staging tier.
+4. Store it in the sources bucket.
 5. The MinIO-event → ingestion pipeline takes over from there.
 
 You never write storage paths, STAC items, or Celery tasks.
@@ -281,8 +280,8 @@ Four things the Loader does that shape what you yield:
   you put in `params` must be JSON-safe. A request that cannot be serialised
   is still fetched, but cannot be retried on its own.
 
-For the full picture — scheduling, tier routing, the MinIO/Redis handoff, the
-staging vs. published split, and recovery sweeps — see
+For the full picture — scheduling, the MinIO/Redis handoff, publishing, the
+derivations an arrival triggers, and recovery sweeps — see
 [architecture/runtime-flow.md](../architecture/runtime-flow.md).
 
 ---

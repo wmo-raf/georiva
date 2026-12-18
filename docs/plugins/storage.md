@@ -17,7 +17,6 @@ There is no HTTP webhook and no MQTT broker.
 push feed senders, uploads ─→ georiva-incoming ──┐
                                                  ├─→ ingestion ─→ georiva-assets (one COG per variable per timestep)
 source plugins (the Loader) ─→ georiva-sources ──┘        │
-                              georiva-staging ─→ held for derivation, not materialised
                                                           └─→ georiva-archive (raw copy, if the catalog asks for it)
 ```
 
@@ -31,19 +30,15 @@ The set is defined by `GEORIVA_BUCKETS` in `config/settings/base.py` and `Bucket
 |------------------------|----------------------------------------------------------|-----------------------------------------------|------------------------------------------|--------------------------------|
 | `georiva-incoming`     | Files sent to a push feed, or uploaded by a person       | A push feed's senders; GeoRiva for an upload  | Private                                  | Yes → `georiva:minio:events`   |
 | `georiva-sources`      | Files a pull feed fetched, for publishing                | The Loader                                    | Private                                  | Yes → `georiva:minio:events`   |
-| `georiva-staging`      | Files a pull feed fetched as inputs to a derived product | The Loader                                    | Private                                  | Yes → `georiva:minio:staging-events` |
 | `georiva-archive`      | Raw files kept after ingestion                           | Ingestion                                     | Private                                  | No                             |
 | `georiva-assets`       | Processed COGs                                           | Ingestion, derivation                         | Public read, except Restricted prefixes  | No                             |
 | `georiva-zarr`         | Timeseries stores (ADR 0058)                             | GeoRiva itself                                | Private                                  | No                             |
 | `georiva-publications` | Data re-exported in a foreign reader's own format        | Publisher plugins, through `PublicationSink`  | Private                                  | No                             |
 | `georiva-quarantine`   | Deliveries refused out of `incoming` (ADR 0034)          | The consumer and the sweep                    | Private; objects expire after 30 days    | No                             |
 
-Three buckets carry `s3:ObjectCreated:*` notifications. `incoming` and `sources` share one Redis list; `staging` has
-a notification target and list of its own, drained by a separate consumer, so the two never take each other's events.
-
-Which of `sources` and `staging` a fetched file lands in is not the plugin's choice. The Loader computes it per
-collection: a collection that an enabled derived product consumes at the staging tier goes to `staging`, and
-everything else goes to `sources` ([ADR 0008](../adr/0008-configurable-derivation-products.md)).
+Two buckets carry `s3:ObjectCreated:*` notifications, sharing one Redis list. Every file a pull feed fetches lands in
+`sources` and is published as it arrives, whether or not a derived product reads it; there is no staging bucket
+([ADR 0066](../adr/0066-products-are-workflows.md) §8).
 
 `georiva-incoming` is not an open drop zone. A file there is ingested only if it was written by one of a push feed's
 senders, or by GeoRiva on behalf of a person uploading; anything else is moved to `georiva-quarantine`
@@ -67,7 +62,7 @@ on, at the next app start.
 
 The first segment of every key, on every bucket, is the owning organisation's slug.
 
-### Raw files (incoming, sources, staging)
+### Raw files (incoming, sources)
 
 ```
 {org}/{catalog}/{collection}/{filename}
@@ -194,10 +189,8 @@ itself, or the feed states where else its run time is found
 `minio_event_consumer` management command, `ingestion/consumer.py` — blocks on that list. It acts only on events
 from `incoming` and `sources`, and does not resolve collections; that is the ingestion service's job.
 
-A file in `georiva-staging` takes the other path. The `georiva-staging-consumer` service drains
-`georiva:minio:staging-events` and enqueues `process_staging_file`, also on `georiva-ingestion`, which registers the
-file as a `StagingItem` and hands it to whichever derived product consumes it. A staged file is **not** materialised
-into assets ([ADR 0004](../adr/0004-staging-tier-and-abstract-stac-models.md)).
+Once a file's Items are published, ingestion sends `items_published` (`ingestion/domain_signals.py`) after the commit,
+and the derived products that read that collection are dispatched for each new Item.
 
 ### What happens to the raw file
 
@@ -337,7 +330,7 @@ sink.publish_markers(
 ```python
 from georiva.core.storage import storage
 
-storage.incoming, storage.sources, storage.staging, storage.archive
+storage.incoming, storage.sources, storage.archive
 storage.assets, storage.zarr, storage.publications, storage.quarantine
 
 # The same on every bucket

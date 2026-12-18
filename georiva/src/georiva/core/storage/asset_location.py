@@ -10,8 +10,7 @@ This module is the one place that tells the two apart. Everything that reads an
 Zarr, timeseries, the handoff of a Remote asset's href to Titiler
 (``machine_plane.remote_assets``), the delete that follows a row out and the
 orphan sweep — asks it, rather than looking at the string itself.
-``StagingAsset`` hrefs are always keys on the staging bucket and are not its
-concern. "Still points upstream" in
+"Still points upstream" in
 ADR 0042's jurisdiction rule is :attr:`AssetLocation.is_remote`, not a second
 definition.
 
