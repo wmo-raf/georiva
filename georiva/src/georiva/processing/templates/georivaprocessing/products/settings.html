@@ -16,8 +16,14 @@
     </nav>
 
     <div class="gr-settings-tab">
-        {% if live and editable %}
-            <p class="gr-settings-tab__intro">{% trans "A change here reaches what the product makes once you publish it again." %}</p>
+        {% if has_draft %}
+            <p class="gr-settings-tab__intro">
+                {% trans "You are changing its draft. The live version runs as it was published until you publish the draft or discard it." %}
+                {% if may_publish %}<a href="{% url 'products_publish' product.pk %}">{% trans "Publish the draft" %}</a>{% endif %}
+                {% if editable %}· <a href="{% url 'products_discard' product.pk %}">{% trans "Discard it" %}</a>{% endif %}
+            </p>
+        {% elif live and editable %}
+            <p class="gr-settings-tab__intro">{% trans "A change to its inputs or when it runs makes a draft: the live version keeps running until you publish it." %}</p>
         {% endif %}
 
         {% if step.slug == "steps" %}

@@ -1,31 +1,50 @@
 {% extends "georivaprocessing/products/base.html" %}
 {% load i18n %}
 {% comment %}
-    Publishing a product (ADR 0066 §12): why it cannot be, or how many outputs it will make,
-    confirmed when more than a hundred.
+    Publishing a product (ADR 0066 §12): why it cannot be, or what publishing does — how many units
+    run and how many outputs are withdrawn — confirmed when more than a hundred units run.
 {% endcomment %}
 
 {% block tab_content %}
     <section class="gr-panel">
-        <div class="gr-panel__head"><h2 class="gr-panel__title">{% trans "Publish" %}</h2></div>
+        <div class="gr-panel__head"><h2 class="gr-panel__title">{% if has_draft %}{% trans "Publish the draft" %}{% else %}{% trans "Publish" %}{% endif %}</h2></div>
         <div class="gr-panel__body">
             {% if errors %}
                 <p>{% trans "It cannot be published yet:" %}</p>
                 <ul class="help-block help-critical">{% for error in errors %}<li>{{ error }}</li>{% endfor %}</ul>
                 <p><a href="{% url 'products_settings' product.pk %}">{% trans "Change its Settings" %}</a></p>
             {% else %}
-                <p>
-                    {% blocktrans trimmed count counter=count %}
-                        Publishing runs it now, making {{ counter }} output.
-                    {% plural %}
-                        Publishing runs it now, making {{ counter }} outputs.
-                    {% endblocktrans %}
-                    {% if republishing %}{% trans "Every output it already made is computed again." %}{% endif %}
+                <p class="gr-product-plan">
+                    {% if plan.rebuild %}
+                        {% blocktrans trimmed count counter=count %}
+                            Its workflow or fixed arguments changed: publishing makes its {{ counter }} output again.
+                        {% plural %}
+                            Its workflow or fixed arguments changed: publishing makes all {{ counter }} outputs again.
+                        {% endblocktrans %}
+                    {% elif count %}
+                        {% blocktrans trimmed count counter=count %}
+                            Publishing runs {{ counter }} unit, making its output.
+                        {% plural %}
+                            Publishing runs {{ counter }} units, each making one output.
+                        {% endblocktrans %}
+                    {% else %}
+                        {% trans "Publishing runs nothing: every output it makes is already made." %}
+                    {% endif %}
                 </p>
+                {% if retract_count %}
+                    <p class="gr-product-plan">
+                        {% blocktrans trimmed count counter=retract_count %}
+                            {{ counter }} output it no longer makes is withdrawn.
+                        {% plural %}
+                            {{ counter }} outputs it no longer makes are withdrawn.
+                        {% endblocktrans %}
+                    </p>
+                {% endif %}
                 <form method="post">
                     {% csrf_token %}
                     {% if needs_confirming %}
-                        <label class="gr-product-confirm"><input type="checkbox" name="confirm" value="1"> {% blocktrans %}Yes, make {{ count }} outputs.{% endblocktrans %}</label>
+                        <p class="help-block help-warning">{% blocktrans %}That is more than {{ confirm_above }} units.{% endblocktrans %}</p>
+                        <label class="gr-product-confirm"><input type="checkbox" name="confirm" value="1"> {% blocktrans %}Yes, run {{ count }} units.{% endblocktrans %}</label>
                     {% endif %}
                     <button type="submit" class="button">{% trans "Publish" %}</button>
                     <a class="button button-secondary" href="{% url 'products_page' product.pk %}">{% trans "Cancel" %}</a>

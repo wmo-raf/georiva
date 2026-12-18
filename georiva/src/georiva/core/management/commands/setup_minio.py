@@ -10,6 +10,7 @@ Sets up:
                          every restricted prefix (ADR 0057 §6)
     georiva-publications → no notifications, private (re-exported for foreign readers)
     georiva-quarantine   → no notifications, private, objects expire after 30 days
+    georiva-previews     → no notifications, private, objects expire after a day
 
 A step that fails is reported and the rest carry on, except versioning and the
 lifecycle rules of a versioned bucket: if any of those fails, the command exits
@@ -78,6 +79,13 @@ BUCKET_CONFIGS = {
         "notify_on_create": False,
         "expiry_days": 30,
         "description": "Rejected deliveries awaiting Retry (private, expires)",
+    },
+    # A derived product's previews (ADR 0066 §25): computed again when asked after they expire.
+    "previews": {
+        "public_read": False,
+        "notify_on_create": False,
+        "expiry_days": 1,
+        "description": "Derived product previews (private, expire after a day)",
     },
 }
 

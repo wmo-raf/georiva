@@ -412,7 +412,7 @@ class LifecycleTests(AdminTestCase):
     def test_the_publish_page_says_how_many_units_will_run(self):
         product = self.product()
         soup = self.soup(reverse("products_publish", args=[product.pk]))
-        self.assertIn("1 output", soup.get_text(" ", strip=True))
+        self.assertIn("runs 1 unit", soup.get_text(" ", strip=True))
 
     def test_the_publish_page_says_why_it_cannot_be_published(self):
         product = self.product()
@@ -510,7 +510,8 @@ class SettingsTests(AdminTestCase):
         self.client.post(self.step_url(product, "schedule"), {"start": "2026-01-02", "end": "2026-01-04"})
         product.refresh_from_db()
         self.assertEqual(product.state, DerivedProduct.State.LIVE)
-        self.assertNotEqual(product.digest(), product.published_digest)
+        self.assertEqual(product.digest(), product.published_digest)
+        self.assertNotEqual(products.edited(product).digest(), product.published_digest)
 
 
 # ---- permissions --------------------------------------------------------------------

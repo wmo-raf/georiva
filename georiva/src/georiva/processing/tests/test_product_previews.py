@@ -1,0 +1,150 @@
+"""A derived product's preview: one unit, up to any step, drawn for a map (ADR 0066 §25; #1022).
+
+It runs on ``georiva-processing``, writes to the ``previews`` bucket only — no Item,
+no lineage, no run — at most 512 cells wide unless told otherwise, saying so, and
+is cached by the graph's digest up to the step, the arguments and the unit.
+"""
+
+import shutil
+import tempfile
+from unittest import mock
+
+import numpy as np
+from django.conf import settings
+from django.test import override_settings
+
+from georiva.core.models import Collection, Item
+from georiva.core.storage import storage
+from georiva.processing import previews, products
+from georiva.processing.models import DerivationLink, DerivationRun
+from georiva.processing.tasks import preview_task
+
+from .workflow_data import MAX_DEGC, MEAN_DEGC, RANGE, PublishedDailyTemperature, reduce_over_t
+
+
+class PreviewTestCase(PublishedDailyTemperature):
+    def setUp(self):
+        super().setUp()
+        self.previews_dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.previews_dir, ignore_errors=True)
+        override = override_settings(
+            STORAGES={
+                **settings.STORAGES,
+                "georiva-previews": {
+                    "BACKEND": "django.core.files.storage.FileSystemStorage",
+                    "OPTIONS": {"location": self.previews_dir},
+                },
+            }
+        )
+        override.enable()
+        self.addCleanup(override.disable)
+        storage.forget_buckets()
+        self.product = products.new_product(
+            organisation=self.organisation,
+            name="Mean temperature",
+            slug="t2m-mean",
+            graph=reduce_over_t("mean"),
+            arguments={"range": RANGE},
+            output_variable="t2m",
+        )
+        self.unit = products.units(self.product)[0]
+
+    def preview(self, product=None, step=None):
+        """The preview, asked for and made where it is queued."""
+        product = product or self.product
+        made = mock.patch.object(preview_task, "delay", side_effect=lambda **kw: preview_task.apply(kwargs=kw))
+        with made:
+            previews.request(product, self.unit, step)
+        return previews.find(product, self.unit, step)
+
+
+class PreviewTests(PreviewTestCase):
+    def test_it_draws_one_unit_with_its_value_range_and_unit(self):
+        found = self.preview()
+
+        self.assertEqual(found.state, previews.DONE)
+        self.assertAlmostEqual(found.facts["min"], float(MEAN_DEGC[0, 0]), places=4)
+        self.assertAlmostEqual(found.facts["max"], float(MEAN_DEGC[0, 0]), places=4)
+        self.assertEqual(found.facts["unit"], "degC")
+        self.assertTrue(previews.read_image("kenya", found.key).startswith(b"\x89PNG"))
+        (west, north), _, (east, south), _ = found.facts["corners"]
+        self.assertAlmostEqual(west, 30.0, places=3)
+        self.assertAlmostEqual(east, 35.0, places=3)
+        self.assertAlmostEqual(north, 2.0, places=2)
+        self.assertAlmostEqual(south, -2.0, places=2)
+
+    def test_it_creates_no_item_no_lineage_and_no_run(self):
+        items = Item.objects.count()
+
+        self.preview()
+
+        self.assertEqual(Item.objects.count(), items)
+        self.assertFalse(DerivationRun.objects.exists())
+        self.assertFalse(DerivationLink.objects.exists())
+        self.assertFalse(Collection.objects.filter(slug="t2m-mean").exists())
+
+    def test_it_is_kept_under_the_organisation_in_the_previews_bucket(self):
+        found = self.preview()
+
+        self.assertEqual(found.image_path, f"kenya/derived-products/{found.key}.png")
+        self.assertTrue(storage.previews.exists(found.image_path))
+
+    def test_it_is_made_once_and_then_found(self):
+        self.preview()
+
+        with mock.patch.object(preview_task, "delay") as delay:
+            found = previews.request(self.product, self.unit)
+
+        delay.assert_not_called()
+        self.assertEqual(found.state, previews.DONE)
+
+    def test_it_runs_on_the_processing_queue(self):
+        self.assertEqual(preview_task.queue, "georiva-processing")
+
+    def test_it_reads_at_most_512_cells_wide_by_default_and_says_whether_that_reduced_it(self):
+        found = self.preview()
+
+        self.assertEqual((found.facts["max_width"], found.facts["full_width"], found.facts["reduced"]), (512, 5, False))
+
+    @override_settings(GEORIVA_PREVIEW_MAX_WIDTH=2)
+    def test_a_wider_field_is_read_reduced_and_it_says_so(self):
+        found = self.preview()
+
+        self.assertEqual((found.facts["full_width"], found.facts["reduced"]), (5, True))
+        self.assertLessEqual(found.facts["width"], 2)
+        self.assertAlmostEqual(found.facts["min"], float(MEAN_DEGC[0, 0]), places=4)
+
+    def test_it_previews_up_to_a_step(self):
+        found = self.preview(step="load")
+
+        self.assertEqual(found.state, previews.DONE)
+        self.assertEqual(found.facts["times"], 3)
+
+    def test_a_live_product_is_previewed_as_its_draft(self):
+        products.publish(self.product)
+        products.edit(self.product, graph=reduce_over_t("max", units="degC"))
+
+        found = self.preview()
+
+        self.assertAlmostEqual(found.facts["max"], float(np.nanmax(MAX_DEGC)), places=4)
+
+    def test_a_preview_that_fails_says_why(self):
+        products.edit(self.product, arguments={"range": ["2027-01-01T00:00:00Z", "2027-02-01T00:00:00Z"]})
+
+        found = self.preview()
+
+        self.assertEqual(found.state, previews.FAILED)
+        self.assertIn("Nothing to load", found.facts["error"])
+
+
+class PreviewKeyTests(PreviewTestCase):
+    def test_the_same_graph_arguments_and_unit_are_the_same_preview(self):
+        self.assertEqual(previews.preview_key(self.product, self.unit), previews.preview_key(self.product, self.unit))
+
+    def test_another_step_unit_or_argument_is_another_preview(self):
+        key = previews.preview_key(self.product, self.unit)
+
+        self.assertNotEqual(previews.preview_key(self.product, self.unit, "load"), key)
+        self.assertNotEqual(previews.preview_key(self.product, {**self.unit, "member": 2}), key)
+        products.edit(self.product, arguments={"range": ["2026-01-02T00:00:00Z", "2026-01-04T00:00:00Z"]})
+        self.assertNotEqual(previews.preview_key(self.product, self.unit), key)
