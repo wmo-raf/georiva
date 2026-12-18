@@ -18,7 +18,11 @@
                     <dd>{{ variable.collection.catalog.name }} › {{ variable.collection.name }} › {{ variable.name }}</dd>
                 {% endfor %}
                 <dt>{% trans "When it runs" %}</dt>
-                <dd>{% blocktrans with start=range.start end=range.end %}Once over {{ start }} → {{ end }}{% endblocktrans %}</dd>
+                {% if per_run %}
+                    <dd>{% blocktrans count days=days %}As each forecast run closes, for its first day{% plural %}As each forecast run closes, for each of its first {{ days }} days{% endblocktrans %}</dd>
+                {% else %}
+                    <dd>{% blocktrans with start=range.start end=range.end %}Once over {{ start }} → {{ end }}{% endblocktrans %}</dd>
+                {% endif %}
                 <dt>{% trans "Output" %}</dt>
                 <dd>{% if catalog %}{{ catalog.name }} › <code>{{ slug }}</code>{% endif %}</dd>
             </dl>

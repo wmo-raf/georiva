@@ -26,7 +26,7 @@ from georiva.organisations.access import require_active_org
 from georiva.processing import products
 from georiva.processing.workflows.templates import template_catalogue
 
-from .forms import InputsForm, OutputsForm, RangeForm, readable_variables
+from .forms import InputsForm, OutputsForm, RangeForm, StepArgumentsForm, readable_variables, schedule_form
 from .product_page import ICON, may, require
 from .steps import step_cards
 
@@ -103,17 +103,27 @@ def _slots(template):
     return [(i.node, i.label, i.help) for i in template.inputs]
 
 
-def _preview(template, organisation, state):
-    """The template's steps as the product would have them: its inputs and arguments filled."""
+def _workflow(template, organisation, state) -> tuple[dict, dict, list]:
+    """``(graph, arguments, inputs)`` of the product as it would be made: the template's workflow with
+    its inputs, its steps' arguments, any running total undone, and the arguments chosen so far."""
     graph = template.graph()
     variables = _variables(organisation, state)
     for node, variable in variables.items():
         graph = products.read_variable(graph, node, organisation, variable)
-    arguments = {**template.arguments, **(state.get("arguments") or {})}
+    arguments = {**template.arguments, **(state.get("step_arguments") or {}), **(state.get("arguments") or {})}
+    for node in state.get("undo") or []:
+        if node in variables:
+            graph, arguments = products.undo_running_total(graph, arguments, node)
     inputs = [
         products.ProductInput(node, template.input(node).label, {}, variable.collection, variable)
         for node, variable in variables.items()
     ]
+    return graph, arguments, inputs
+
+
+def _preview(template, organisation, state):
+    """The template's steps as the product would have them: its inputs and arguments filled."""
+    graph, arguments, inputs = _workflow(template, organisation, state)
     return step_cards(graph, arguments, inputs)
 
 
@@ -169,13 +179,28 @@ def step(request, step):
             return redirect(next_url)
         context["form"] = form
     elif step == STEPS:
-        if data is not None:
-            # Shown, not answered: nothing to keep.
+        graph, arguments, inputs = _workflow(template, organisation, state)
+        if data is not None and data.get("action") == "undo":
+            # Suggested for a running total (ADR 0066 §24): the step is added, and shown.
+            node = data.get("node", "")
+            if node in {entry.node_id for entry in products.running_totals(graph, inputs)}:
+                _save_state(request, undo=[*(state.get("undo") or []), node])
+            return redirect(_step_url(STEPS))
+        form = StepArgumentsForm(data, graph=graph, arguments=arguments, variants=template.variants)
+        if data is not None and form.is_valid():
+            _save_state(request, step_arguments=form.arguments())
             return redirect(next_url)
-        context["steps"] = _preview(template, organisation, state)
+        context.update(
+            {
+                "form": form,
+                "steps": step_cards(graph, arguments, inputs),
+                "running_totals": products.running_totals(graph, inputs),
+            }
+        )
     elif step == SCHEDULE:
         arguments = {**template.arguments, **(state.get("arguments") or {})}
-        form = RangeForm(data, initial=RangeForm.initial_from(arguments))
+        schedule = schedule_form(template.run_mode)
+        form = schedule(data, initial=schedule.initial_from(arguments))
         if data is not None and form.is_valid():
             _save_state(request, arguments=form.arguments())
             return redirect(next_url)
@@ -226,9 +251,13 @@ def _publish(request, organisation, template, state, context):
                     name=state["name"],
                     slug=state["slug"],
                     inputs=variables,
-                    arguments=state.get("arguments"),
+                    arguments={**(state.get("step_arguments") or {}), **(state.get("arguments") or {})},
                     output_catalog=catalog,
                 )
+                for node in state.get("undo") or []:
+                    if node in variables:
+                        graph, arguments = products.undo_running_total(product.graph, product.arguments, node)
+                        products.edit(product, graph=graph, arguments=arguments)
                 if publishing:
                     products.publish(product)
         except (ValidationError, ValueError) as e:
@@ -252,6 +281,8 @@ def _publish(request, organisation, template, state, context):
             "catalog": catalog,
             "inputs": [(template.input(node).label, variable) for node, variable in variables.items()],
             "range": RangeForm.initial_from(state.get("arguments") or {}),
+            "per_run": template.run_mode == "per_run",
+            "days": (state.get("arguments") or {}).get("days"),
         }
     )
     return render(request, "georivaprocessing/products/wizard/publish.html", context)

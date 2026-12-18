@@ -85,6 +85,129 @@ class RangeForm(forms.Form):
         return {"start": start, "end": end}
 
 
+class PerRunForm(forms.Form):
+    """When a product runs per forecast run: as each run closes, for a number of days of it (ADR 0066 §9)."""
+
+    days = forms.IntegerField(
+        label=_("Days of each run"),
+        min_value=1,
+        max_value=30,
+        help_text=_("One output a day, 24 hours from the run's start: 0–24 h, 24–48 h, and so on."),
+    )
+
+    def arguments(self) -> dict:
+        return {"days": self.cleaned_data["days"]}
+
+    @staticmethod
+    def initial_from(arguments: dict) -> dict:
+        from georiva.processing.products import DAYS, DEFAULT_DAYS
+
+        return {"days": (arguments or {}).get(DAYS) or DEFAULT_DAYS}
+
+
+def schedule_form(run_mode: str):
+    """The form asking when a product of ``run_mode`` runs."""
+    from georiva.processing.models import DerivedProduct
+
+    return PerRunForm if run_mode == DerivedProduct.RunMode.PER_RUN else RangeForm
+
+
+#: Parameters a run mode or a variant gives the graph, never asked as a step's setting.
+NOT_ASKED = frozenset({"range", "run", "window", "days"})
+
+_SUFFIXES = (("_km2", " (km²)"), ("_km", " (km)"))
+
+
+def _parameter_label(name: str) -> str:
+    for suffix, shown in _SUFFIXES:
+        if name.endswith(suffix):
+            return name.removesuffix(suffix).replace("_", " ").capitalize() + shown
+    return name.replace("_", " ").capitalize()
+
+
+def step_parameters(graph: dict, variants=()) -> list[tuple[str, dict]]:
+    """``(parameter, its schema)`` of each value the graph's steps read from the product's arguments, in step
+    order: what Settings and the wizard ask. A run mode's and a variant's are left out."""
+    from georiva.processing.views.steps import _order
+    from georiva.processing.workflows import run as workflow
+    from georiva.processing.workflows.processes import process_registry
+
+    nodes = workflow.nodes(graph)
+    found = {}
+    for node_id in _order(nodes):
+        node = nodes[node_id]
+        entry = process_registry.get(node.get("process_id", ""))
+        schemas = {p["name"]: p.get("schema", {}) for p in (entry.spec.get("parameters", []) if entry else [])}
+        for name, value in node.get("arguments", {}).items():
+            if isinstance(value, dict) and set(value) == {"from_parameter"}:
+                parameter = value["from_parameter"]
+                if parameter not in NOT_ASKED and parameter not in variants and parameter not in found:
+                    found[parameter] = schemas.get(name, {})
+    return list(found.items())
+
+
+def _numbers(text: str) -> list:
+    values = []
+    for part in str(text or "").replace(";", ",").split(","):
+        if not part.strip():
+            continue
+        number = float(part)
+        values.append(int(number) if number.is_integer() else number)
+    return values
+
+
+class StepArgumentsForm(forms.Form):
+    """The values the steps read from the product's arguments: levels, a direction, how much to clean up.
+
+    A field per parameter, made from the schema of the step argument that reads it: a
+    choice for one of a few values, a tick for yes or no, a number, or a list of numbers.
+    """
+
+    def __init__(self, *args, graph, arguments, variants=(), **kwargs):
+        super().__init__(*args, **kwargs)
+        arguments = arguments or {}
+        self.kinds = {}
+        for name, schema in step_parameters(graph, variants):
+            value = arguments.get(name)
+            schemas = schema if isinstance(schema, list) else [schema]
+            types = {s.get("type") for s in schemas if isinstance(s, dict)}
+            enum = next((s["enum"] for s in schemas if isinstance(s, dict) and s.get("enum")), None)
+            label = _parameter_label(name)
+            if enum:
+                field, kind = forms.ChoiceField(label=label, choices=[(v, v) for v in enum]), "choice"
+            elif "boolean" in types or isinstance(value, bool):
+                field, kind = forms.BooleanField(label=label, required=False), "boolean"
+            elif "array" in types or isinstance(value, list):
+                field = forms.CharField(label=label, help_text=_("Numbers, separated by commas: 30, 50, 100."))
+                kind = "numbers"
+                value = ", ".join(str(v) for v in value or [])
+            elif "integer" in types or isinstance(value, int):
+                field, kind = forms.IntegerField(label=label), "integer"
+            elif "number" in types or isinstance(value, float):
+                field, kind = forms.FloatField(label=label), "number"
+            else:
+                field, kind = forms.CharField(label=label), "text"
+            field.initial = value
+            self.fields[name] = field
+            self.kinds[name] = kind
+
+    def clean(self):
+        cleaned = super().clean()
+        for name, kind in self.kinds.items():
+            if kind == "numbers" and name in cleaned:
+                try:
+                    cleaned[name] = _numbers(cleaned[name])
+                except ValueError:
+                    self.add_error(name, _("Write numbers, separated by commas."))
+                    continue
+                if not cleaned[name]:
+                    self.add_error(name, _("Write at least one number."))
+        return cleaned
+
+    def arguments(self) -> dict:
+        return dict(self.cleaned_data)
+
+
 class OutputsForm(forms.Form):
     """What the product is called, and where its output collection is made (ADR 0066 §14).
 

@@ -8,7 +8,7 @@ asset's ``href`` in place (e.g. a filename-scheme change) while the old object
 lingers in the bucket, or when an on-commit deletion of a deleted row's object
 (ADR 0032) gave up or spared it — and from before that existed.
 
-Only object types that correspond to an ``Asset`` (COG/GeoTIFF, PNG, WebP, JPEG)
+Only object types that correspond to an ``Asset`` (COG/GeoTIFF, PNG, WebP, JPEG, GeoJSON)
 are ever selected — a non-asset object such as the legacy ``.json`` metadata
 sidecars ingestion wrote alongside each asset before ADR 0024 is deliberately
 left alone, so a sweep can never remove a legitimate file that simply isn't
@@ -34,7 +34,7 @@ from datetime import datetime, timedelta
 # mapping the engine/ingestion writers use). Anything else in the bucket — most
 # notably the legacy ``.json`` metadata sidecars written before ADR 0024 —
 # is never a deletion candidate.
-DELETABLE_EXTENSIONS = (".tif", ".tiff", ".png", ".webp", ".jpeg", ".jpg")
+DELETABLE_EXTENSIONS = (".tif", ".tiff", ".png", ".webp", ".jpeg", ".jpg", ".geojson")
 
 
 def select_orphan_objects(object_paths, live_hrefs, deletable_extensions):

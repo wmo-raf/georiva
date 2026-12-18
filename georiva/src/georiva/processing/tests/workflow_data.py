@@ -200,3 +200,85 @@ class PublishedDekadalRainfall(PublishedDailyTemperature):
             organisation=self.organisation, name="CHIRPS", slug="chirps", file_format="geotiff"
         )
         self.rainfall, self.precip, self.rain_items = publish_dekadal(self.materializer, self.chirps)
+
+
+# ---- a forecast run's running total of rain: what areas above thresholds are drawn on (#1024) ----
+
+#: A 1° square of 0.05° cells; the run at 00 UTC on 1 March 2026, six-hourly to 48 h.
+FORECAST_BOUNDS = [30.0, 0.0, 31.0, 1.0]
+FORECAST_SIZE = 20
+RUN_TIME = datetime(2026, 3, 1, tzinfo=UTC)
+LEAD_HOURS = (6, 12, 18, 24, 30, 36, 42, 48)
+
+
+def rain_blob(peak, cx=30.5, cy=0.5, radius=0.4):
+    """Rain falling off from ``peak`` mm at ``(cx, cy)`` to none ``radius`` degrees away."""
+    step = (FORECAST_BOUNDS[2] - FORECAST_BOUNDS[0]) / FORECAST_SIZE
+    x = FORECAST_BOUNDS[0] + step * (np.arange(FORECAST_SIZE) + 0.5)
+    y = FORECAST_BOUNDS[3] - step * (np.arange(FORECAST_SIZE) + 0.5)
+    xx, yy = np.meshgrid(x, y)
+    return np.clip(peak * (1 - np.hypot(xx - cx, yy - cy) / radius), 0, None).astype("float32")
+
+
+#: Six-hourly rain of the run: 40 mm at the centre in each step of the first day, none on the second.
+SIX_HOURLY = [rain_blob(40.0)] * 4 + [np.zeros((FORECAST_SIZE, FORECAST_SIZE), dtype="float32")] * 4
+
+
+def publish_forecast_run(materializer, collection, variable, run_time=RUN_TIME, six_hourly=SIX_HOURLY):
+    """One run of ``collection``: its running total since the run's start, step by step, and closed."""
+    from datetime import timedelta
+
+    from georiva.ingestion.models import RunIngestion
+
+    items = []
+    total = np.zeros((FORECAST_SIZE, FORECAST_SIZE), dtype="float32")
+    for hours, amount in zip(LEAD_HOURS, six_hourly, strict=True):
+        total = total + amount
+        moment = run_time + timedelta(hours=hours)
+        item = Item.objects.create(
+            collection=collection,
+            time=moment,
+            reference_time=run_time,
+            bounds=FORECAST_BOUNDS,
+            width=FORECAST_SIZE,
+            height=FORECAST_SIZE,
+        )
+        materializer.materialize_variable(
+            item=item,
+            variable=variable,
+            data=total.copy(),
+            bounds=FORECAST_BOUNDS,
+            crs="EPSG:4326",
+            timestamp=moment,
+            checksum=f"{collection.slug}/{run_time:%Y%m%d%H}/{hours}",
+        )
+        items.append(item)
+    run = RunIngestion.objects.create(collection=collection, reference_time=run_time)
+    return run, items
+
+
+class PublishedForecastRainfall(PublishedDailyTemperature):
+    """Organisation ``kenya`` also publishes ``ecmwf/aifs-tp``: AIFS-like total precipitation, a
+    running total since each run's start, in mm. One run, 00 UTC 1 March 2026, to 48 h."""
+
+    def setUp(self):
+        super().setUp()
+        self.ecmwf = Catalog.objects.create(
+            organisation=self.organisation, name="ECMWF", slug="ecmwf", file_format="grib2"
+        )
+        self.forecast = Collection.objects.create(
+            catalog=self.ecmwf, name="AIFS total precipitation", slug="aifs-tp", is_forecast=True
+        )
+        self.tp = Variable.objects.create(
+            collection=self.forecast,
+            name="Total precipitation",
+            slug="tp",
+            source_unit=unit("mm"),
+            unit=unit("mm"),
+            standard_name="precipitation_amount",
+            time_statistic=Variable.TimeStatistic.SUM,
+            statistic_window=Variable.StatisticWindow.RUN_START,
+            value_min=0.0,
+            value_max=1000.0,
+        )
+        self.run, self.run_items = publish_forecast_run(self.materializer, self.forecast, self.tp)

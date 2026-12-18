@@ -162,6 +162,7 @@ def build_style_renders(variable, *, with_colormap: bool, asset_key: str | None)
 _DEFAULT_MEDIA_TYPES = {
     Asset.Format.COG: "image/tiff; application=geotiff; profile=cloud-optimized",
     Asset.Format.GEOTIFF: "image/tiff; application=geotiff",
+    Asset.Format.GEOJSON: "application/geo+json",
 }
 
 

@@ -1,11 +1,16 @@
 {% extends "georivaprocessing/products/wizard/base.html" %}
 {% load i18n wagtailadmin_tags %}
 {% comment %}
-    Step 4: when it runs. A fixed product runs once, over a range, when it is published.
+    Step 4: when it runs. A fixed product runs once, over a range, when it is published; a
+    product run per forecast run, as each run closes, for some days of it.
 {% endcomment %}
 
 {% block wizard_content %}
-    <p class="gr-object-tab__intro">{% trans "It runs once, over this range, when it is published, and again whenever its data or its steps change." %}</p>
+    {% if template.run_mode == "per_run" %}
+        <p class="gr-object-tab__intro">{% trans "It runs as each run of its forecast closes, once for each day of the run, and again whenever its data or its steps change." %}</p>
+    {% else %}
+        <p class="gr-object-tab__intro">{% trans "It runs once, over this range, when it is published, and again whenever its data or its steps change." %}</p>
+    {% endif %}
     <form method="post" novalidate>
         {% csrf_token %}
         {% if form.non_field_errors %}

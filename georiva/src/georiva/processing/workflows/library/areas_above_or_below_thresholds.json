@@ -1,0 +1,40 @@
+{
+  "process_graph": {
+    "load": {
+      "process_id": "load_collection",
+      "description": "The forecast, one run at a time",
+      "arguments": {"id": "", "bands": [], "reference_time": {"from_parameter": "run"}}
+    },
+    "window": {
+      "process_id": "window_statistic",
+      "description": "Each place over the forecast window",
+      "arguments": {
+        "data": {"from_node": "load"},
+        "window": {"from_parameter": "window"},
+        "statistic": {"from_parameter": "statistic"}
+      }
+    },
+    "areas": {
+      "process_id": "contour_areas",
+      "description": "The areas above or below each level",
+      "arguments": {
+        "data": {"from_node": "window"},
+        "levels": {"from_parameter": "levels"},
+        "direction": {"from_parameter": "direction"}
+      }
+    },
+    "clean": {
+      "process_id": "clean_polygons",
+      "description": "The areas cleaned up, inside the catalog's boundary",
+      "arguments": {
+        "data": {"from_node": "areas"},
+        "close_km": {"from_parameter": "close_km"},
+        "min_area_km2": {"from_parameter": "min_area_km2"},
+        "simplify_km": {"from_parameter": "simplify_km"},
+        "holes": {"from_parameter": "holes"},
+        "clip": true
+      },
+      "result": true
+    }
+  }
+}
