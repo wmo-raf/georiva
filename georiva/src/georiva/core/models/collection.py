@@ -106,6 +106,19 @@ class CollectionQuerySet(models.QuerySet):
         """
         return self.servable().filter(visibility=Collection.Visibility.PUBLIC)
 
+    def readable_by_org(self, organisation):
+        """The collections a derived product of ``organisation`` may read (ADR 0066 §16).
+
+        Every collection of its own, whatever its visibility — an ``internal``
+        intermediate is read by the products after it — and those any caller
+        may be served from other organisations: :meth:`public`. A product reads
+        with no request behind it, so this is its audience rule, as
+        :meth:`visible_to` is a request's.
+        """
+        return self.filter(
+            models.Q(catalog__organisation=organisation) | models.Q(pk__in=self.model.objects.public().values("pk"))
+        )
+
     def visible_to(self, request):
         """The collections ``request`` may be served, by tier and by audience.
 

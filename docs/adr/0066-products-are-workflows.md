@@ -193,7 +193,8 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
     so in its digest. It is never inferred as the product runs: an admin changing the served unit later changes no
     product's output, as ADR 0046 §13 requires of anything written down for good. A product reads every collection
     of its own organisation, whatever its visibility, and the `public` collections of others, named
-    `<organisation>/<catalog>/<collection>`. A forecast is loaded one run at a time. A slot collection carries a `slot`
+    `<organisation>/<catalog>/<collection>`. Products read own-organisation and public collections, one rule:
+    `Collection.objects.readable_by_org(organisation)`. A forecast is loaded one run at a time. A slot collection carries a `slot`
     coordinate. openEO's dimension names are used throughout; wrappers around xclim and earthkit rename `t` to `time`
     at their boundary. Tasks run on `georiva-processing` with dask's synchronous scheduler.
 

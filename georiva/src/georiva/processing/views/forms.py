@@ -11,15 +11,14 @@ from datetime import UTC, datetime
 from django import forms
 from django.utils.translation import gettext_lazy as _
 
-from georiva.core.models import Catalog, Variable
+from georiva.core.models import Catalog, Collection, Variable
 from georiva.processing import products
-from georiva.processing.workflows import load
 
 
 def readable_variables(organisation):
     """The Variables a product of ``organisation`` may read, by catalog, collection and name."""
     return (
-        Variable.objects.filter(collection__in=load.readable_collections(organisation))
+        Variable.objects.filter(collection__in=Collection.objects.readable_by_org(organisation))
         .select_related("collection__catalog__organisation", "unit")
         .order_by("collection__catalog__name", "collection__name", "name")
     )
