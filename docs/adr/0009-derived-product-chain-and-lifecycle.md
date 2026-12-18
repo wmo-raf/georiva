@@ -2,7 +2,7 @@
 
 ## Status
 
-accepted — implemented, and extended by ADR-0010 as the note below says.
+superseded in its recipe parts by [ADR 0066](0066-products-are-workflows.md): products, not recipes declared by a feed, make up the chain. Before that: accepted — implemented, and extended by ADR-0010 as the note below says.
 
 > **Extended by [ADR-0010](0010-pinned-collection-bindings-for-derived-products.md).**
 > This ADR's orphan/upgrade lifecycle gains a sibling drift state — **unbound** (a

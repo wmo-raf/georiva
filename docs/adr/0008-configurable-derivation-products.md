@@ -2,7 +2,7 @@
 
 ## Status
 
-accepted — implemented, and amended by ADR-0010 as the note below says.
+superseded by [ADR 0066](0066-products-are-workflows.md): `DerivedProductDefinition` and `DataFeed.get_derived_products()` are removed; a product belongs to its organisation and is configured by a user. Before that: accepted — implemented, and amended by ADR-0010 as the note below says.
 
 > **Amended by [ADR-0010](0010-pinned-collection-bindings-for-derived-products.md).**
 > The declared-inputs-by-slug design here (an `InputRef`/`OutputRef` `collection`

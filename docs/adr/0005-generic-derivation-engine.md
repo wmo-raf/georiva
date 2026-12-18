@@ -2,7 +2,7 @@
 
 ## Status
 
-accepted. Since then: [ADR 0008](0008-configurable-derivation-products.md) adds configured, trackable products on top of the code-registered recipes;
+superseded in part by [ADR 0066](0066-products-are-workflows.md): a derived product is an openEO process graph a user configures, not a recipe registered in code. The engine around it — readiness, idempotency, lineage, retraction and the queues — stays. Before that: accepted. Since then: [ADR 0008](0008-configurable-derivation-products.md) adds configured, trackable products on top of the code-registered recipes;
 [ADR 0025](0025-the-ingestion-queue-admits-only-fetch-and-extraction.md) refines the queue split, [ADR 0037](0037-bookkeeping-has-its-own-queue-and-worker.md) moves per-asset bookkeeping to a queue of its own, and
 [ADR 0058](0058-timeseries-are-read-directly-by-default-a-collection-may-keep-a-time-chunked-store.md) removes virtual-Zarr manifests; [ADR 0041](0041-derived-items-follow-their-inputs-out.md) extends this ADR (a derived item follows its inputs out).
 

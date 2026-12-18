@@ -11,7 +11,8 @@
 
 ## Status
 
-proposed
+accepted, amended by the spike (#1018) where §2 said which parts of `openeo-processes-dask` are taken: its
+process descriptions only, not its implementations.
 
 ## Context
 
@@ -49,7 +50,10 @@ Four facts shape the decision:
   `odc-stac`).
 
 We take (C), keeping the registry ours and taking only the operators we choose. Both libraries resolve with zarr 3
-and icechunk without overrides.
+and icechunk without overrides. None of `openeo-processes-dask`'s implementation modules imports without its
+`[implementations]` extra: importing any one runs the package's `__init__`, which imports every cube module and with
+them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopandas`, `dask-geopandas` and
+`rioxarray`. Its process descriptions (`openeo_processes_dask.specs`) import on their own.
 
 ## Decision
 
@@ -62,7 +66,8 @@ and icechunk without overrides.
    `DerivedProductDefinition` and `DataFeed.get_derived_products()`. A custom transform is a custom process.
 
 2. **The graph is openEO JSON.** It is run by `openeo-pg-parser-networkx` against a process registry GeoRiva owns.
-   Standard operators are taken one by one from `openeo-processes-dask`, without its `[implementations]` extra.
+   A standard operator is registered with openEO's own description, taken from `openeo-processes-dask`'s specs
+   (installed without its `[implementations]` extra), and an implementation of GeoRiva's: a few lines of xarray each.
    `run_udf` is never registered. GeoRiva's own processes are registered with a `@process` decorator that builds their
    openEO description, and GeoRiva-only metadata, from the function: a plain-language label, a group, whether it is
    in the builder's palette, what it accepts and produces (raster or vector), unit rules and a `version`.
@@ -204,7 +209,7 @@ and icechunk without overrides.
 - The CHIRPS plugin becomes data plus templates: its normal, anomaly, rolling total and SPI are templates over core
   processes (`slot_normal`, `slot_anomaly`, `rolling_sum`, `spi_fit`, `spi`), and its slot logic (`periods.py`) moves
   into core. The core `ClimatologyRecipe` products become core templates.
-- New core dependencies: `openeo-pg-parser-networkx`, selected parts of `openeo-processes-dask`, xclim,
+- New core dependencies: `openeo-pg-parser-networkx`, `openeo-processes-dask` for its process descriptions, xclim,
   earthkit-transforms, shapely and scikit-image.
 - `run_recipe` is replaced by `run_product <product> [--units …] [--rebuild]`; `--rebuild` marks outputs stale and
   takes the digest-change path. `rematerialize_derived_assets` is deleted.
