@@ -870,3 +870,65 @@ class UpsertVariableTimeStatisticTests(TestCase):
         self.assertEqual(
             (definition.variables[0].time_statistic, definition.variables[0].statistic_window), ("sum", "run_start")
         )
+
+
+class UpsertVariableStandardNameTests(TestCase):
+    """A plugin declares what each Variable measures, as a CF standard name (ADR 0066 §19): it is
+    set on a new Variable, filled on one that has none, and an operator's value is kept."""
+
+    def setUp(self):
+        self.collection = _collection()
+
+    def _tp(self, **declared):
+        return CollectionVariable(
+            key="tp", name="Total precipitation", source_units="m", source_variable=SourceKey(name="tp"), **declared
+        )
+
+    def provision(self, var_def):
+        return SourceSetupService()._upsert_variable(self.collection, var_def)
+
+    def test_a_declared_standard_name_is_set(self):
+        variable = self.provision(self._tp(standard_name="precipitation_amount"))
+        self.assertEqual(variable.standard_name, "precipitation_amount")
+
+    def test_a_reprovision_fills_one_the_variable_does_not_have(self):
+        self.provision(self._tp())
+        variable = self.provision(self._tp(standard_name="precipitation_amount"))
+        variable.refresh_from_db()
+        self.assertEqual(variable.standard_name, "precipitation_amount")
+
+    def test_a_reprovision_keeps_the_operators_value(self):
+        variable = self.provision(self._tp(standard_name="precipitation_amount"))
+        variable.standard_name = "lwe_thickness_of_precipitation_amount"
+        variable.save()
+        self.provision(self._tp(standard_name="precipitation_amount"))
+        variable.refresh_from_db()
+        self.assertEqual(variable.standard_name, "lwe_thickness_of_precipitation_amount")
+
+    def test_parsed_specs_carry_it(self):
+        definition = parse_collection_defs(
+            {
+                "ifs": {
+                    "name": "IFS",
+                    "time_resolution": "hourly",
+                    "variables": [
+                        {
+                            "key": "tp",
+                            "name": "Total precipitation",
+                            "source_units": "m",
+                            "source_variable": "tp",
+                            "standard_name": "precipitation_amount",
+                        },
+                        {
+                            "key": "ws",
+                            "name": "Wind speed",
+                            "source_units": "m/s",
+                            "transform": "vector_magnitude",
+                            "components": {"u": "10u", "v": "10v"},
+                            "standard_name": "wind_speed",
+                        },
+                    ],
+                }
+            }
+        )[0]
+        self.assertEqual([v.standard_name for v in definition.variables], ["precipitation_amount", "wind_speed"])

@@ -430,10 +430,19 @@ class SourceSetupService:
             slug=slug,
             defaults=defaults,
             # The plugin's time statistic seeds a new Variable only (ADR 0051).
-            create_defaults={**defaults, **seed_defaults, **(declared.fields() if declared else {})},
+            create_defaults={
+                **defaults,
+                **seed_defaults,
+                **(declared.fields() if declared else {}),
+                "standard_name": var_def.standard_name,
+            },
         )
         if not created:
             variable.agrees_with(declared, source="its plugin's collection definition")
+            # What it measures fills a Variable without one; an operator's value is kept (ADR 0066 §19).
+            if var_def.standard_name and not variable.standard_name:
+                variable.standard_name = var_def.standard_name
+                variable.save(update_fields=["standard_name"])
         if created:
             # Seeding (and its degradation warnings) is create-only: a
             # re-provision neither writes styles nor nags about a declaration

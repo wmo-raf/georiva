@@ -118,9 +118,23 @@ def _preview(template, organisation, state):
 
 
 def new(request):
-    """The first step: which template to start from."""
+    """The first step: which template to start from.
+
+    A suggestion (ADR 0066 §22) opens it with ``template``, ``input`` and ``variable``: the
+    template is chosen, that input reads the Variable, and the wizard goes on to its Inputs.
+    """
     require(request, "add")
-    require_active_org(request)
+    organisation = require_active_org(request)
+    suggested = template_catalogue.get(request.GET.get("template", ""))
+    if request.method == "GET" and suggested is not None:
+        state = {"template": suggested.id}
+        variable = request.GET.get("variable", "")
+        slot = suggested.input(request.GET.get("input", ""))
+        if slot is not None and variable.isdigit():
+            if readable_variables(organisation).filter(pk=int(variable)).exists():
+                state["inputs"] = {slot.node: int(variable)}
+        request.session[_SESSION_KEY] = state
+        return redirect(_step_url(INPUTS))
     if request.method == "POST":
         template = template_catalogue.get(request.POST.get("template", ""))
         if template is not None:

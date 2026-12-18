@@ -74,20 +74,20 @@ class EveryKindHasTheShellTests(FeedPageBase):
         soup = self.soup(reverse("data_feed_detail", kwargs={"pk": feed.pk}))
         self.assertEqual(soup.select_one(".gr-object-page__name").get_text(strip=True), "IFS forecasts")
         self.assertEqual(soup.select_one(".gr-object-page__kind-label").get_text(strip=True), "Pull feed")
-        self.assertEqual(self.tabs(soup), ["Runs", "Ingestions", "Products", "Settings"])
+        self.assertEqual(self.tabs(soup), ["Runs", "Ingestions", "Derived products", "Settings"])
         self.assertEqual(self.current_tab(soup), "Runs")
 
     def test_a_harvest_feed_has_no_ingestions(self):
         feed = _harvest()
         soup = self.soup(reverse("data_feed_detail", kwargs={"pk": feed.pk}))
         self.assertEqual(soup.select_one(".gr-object-page__kind-label").get_text(strip=True), "Harvest feed")
-        self.assertEqual(self.tabs(soup), ["Runs", "Products", "Settings"])
+        self.assertEqual(self.tabs(soup), ["Runs", "Derived products", "Settings"])
 
     def test_a_push_feed_opens_on_its_deliveries(self):
         feed = _push()
         soup = self.soup(reverse("push_feed_page", args=[feed.pk]))
         self.assertEqual(soup.select_one(".gr-object-page__kind-label").get_text(strip=True), "Push feed")
-        self.assertEqual(self.tabs(soup), ["Deliveries", "Upload", "Senders", "Settings"])
+        self.assertEqual(self.tabs(soup), ["Deliveries", "Upload", "Senders", "Derived products", "Settings"])
         self.assertEqual(self.current_tab(soup), "Deliveries")
 
     def test_every_tab_of_every_kind_draws_the_shell(self):
@@ -95,6 +95,9 @@ class EveryKindHasTheShellTests(FeedPageBase):
         urls = [
             reverse("data_feed_ingestions", kwargs={"feed_pk": pull.pk}),
             reverse("derived_product_chain", kwargs={"feed_pk": pull.pk}),
+            reverse("feed_derived_products", args=[pull.pk]),
+            reverse("feed_derived_products", args=[harvest.pk]),
+            reverse("push_feed_derived_products", args=[push.pk]),
             reverse("data_feed_collections", kwargs={"pk": pull.pk}),
             reverse("data_feed_edit", kwargs={"pk": pull.pk}),
             reverse("data_feed_edit", kwargs={"pk": harvest.pk}),
