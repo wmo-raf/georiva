@@ -32,7 +32,7 @@
                     <label>
                         {% trans "Unit" %}
                         <select name="unit">
-                            {% for label in unit_labels %}<option value="{{ label }}"{% if label == unit_label %} selected{% endif %}>{{ label }}</option>{% endfor %}
+                            {% for label, title in unit_choices %}<option value="{{ label }}"{% if label == unit_label %} selected{% endif %}>{{ title }}</option>{% endfor %}
                         </select>
                     </label>
                     <button type="submit" class="button button-small button-secondary">{% trans "Show" %}</button>

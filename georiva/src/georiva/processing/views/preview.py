@@ -61,9 +61,11 @@ def preview_context(request, product, base_url):
         except (workflow.UnknownProcess, ValueError) as e:
             error = str(e)
 
+    titles = products.unit_titler(target)
     context = {
         "steps": _steps(product, target, cards, unit if not error else None, label, base_url),
         "step_id": step_id,
+        "unit_choices": [(found_label, titles(u)) for u, found_label in zip(units, labels, strict=True)],
         "unit_labels": labels,
         "unit_label": label,
         "preview": found,

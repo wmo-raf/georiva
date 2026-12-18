@@ -330,6 +330,8 @@ def runs(request, pk):
     labels = {value: (label, colour) for value, label, colour in RUN_OUTCOMES}
     here = reverse("products_runs", args=[product.pk])
 
+    titles = products.unit_titler(product)
+
     def row(found):
         label, colour = labels.get(found.status, (found.get_status_display(), "grey"))
         details = [found.error] if found.error else []
@@ -343,7 +345,7 @@ def runs(request, pk):
             outcome=found.status,
             outcome_label=label,
             colour=colour,
-            summary=_("Unit %(unit)s") % {"unit": products.unit_label(found.unit_key)},
+            summary=titles(found.unit_key),
             details=details,
             links=links,
             number=str(found.attempts),
