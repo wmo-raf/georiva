@@ -139,3 +139,46 @@
 .gr-running-total__form {
     margin: 0;
 }
+
+/* A product's chain (ADR 0066 §23): stages left to right, from the data to the last product,
+   each stage a column of cards; the product the page is about is outlined. */
+.gr-product-chain__stages {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 0.5rem 2rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+.gr-product-chain__stage { position: relative; }
+.gr-product-chain__stage + .gr-product-chain__stage::before {
+    content: "→";
+    position: absolute;
+    inset-inline-start: -1.4rem;
+    top: 0.9rem;
+    color: var(--w-color-text-meta);
+}
+.gr-product-chain__nodes {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+.gr-product-chain__node {
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+    min-width: 11rem;
+    max-width: 18rem;
+    padding: 0.5rem 0.75rem;
+    border: 1px solid var(--w-color-border-furniture);
+    border-radius: 0.5rem;
+    background: var(--w-color-surface-page);
+}
+.gr-product-chain__node[aria-current="true"] { border: 2px solid var(--w-color-secondary); }
+.gr-product-chain__kind { font-size: 0.75rem; color: var(--w-color-text-meta); text-transform: uppercase; }
+.gr-product-chain__name { font-weight: 600; }
+.gr-product-chain__reads { font-size: 0.85rem; color: var(--w-color-text-meta); }

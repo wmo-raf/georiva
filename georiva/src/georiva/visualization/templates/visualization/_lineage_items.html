@@ -1,0 +1,16 @@
+{% load i18n %}
+{% comment %}
+    Items an Item was made from, or made from it (processing.lineage.item_lineage): each its
+    collection and time, linked to its own page when it is of the same organisation. Takes
+    `items` and `count`, the number there are when more than are listed.
+{% endcomment %}
+<ul class="gr-item-lineage__list">
+    {% for other in items %}
+        <li>
+            {% if other.linked %}<a href="{% url 'item_preview' other.pk %}">{% endif %}{{ other.collection.catalog.name }} › {{ other.collection.name }} · {{ other.time|date:"Y-m-d H:i" }}{% if other.linked %}</a>{% endif %}
+        </li>
+    {% endfor %}
+</ul>
+{% if count > items|length %}
+    <p class="gr-item-lineage__more">{% blocktrans with more=count shown=items|length %}The first {{ shown }} of {{ more }}.{% endblocktrans %}</p>
+{% endif %}
