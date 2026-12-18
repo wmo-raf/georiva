@@ -1,5 +1,5 @@
 {% extends "wagtailadmin/generic/base.html" %}
-{% load static wagtailadmin_tags georiva_tags %}
+{% load i18n static wagtailadmin_tags georiva_tags %}
 
 {% block titletag %}{{ item.collection.name }} - {{ item.time|date:"Y-m-d H:i" }}{% endblock %}
 
@@ -100,6 +100,30 @@
             margin: 0;
             font-weight: 600;
             font-variant-numeric: tabular-nums;
+        }
+
+        /* Lineage (ADR 0066 §23): the product that made the item, what it was made from, what was made from it */
+        .gr-item-lineage {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.75em 3em;
+            padding: 0.9em 1.5em;
+            border-top: 1px solid var(--w-color-border-furniture);
+        }
+
+        .gr-item-lineage__list {
+            margin: 0.25em 0 0;
+            padding: 0;
+            list-style: none;
+            max-height: 9em;
+            overflow-y: auto;
+            font-size: 0.9em;
+        }
+
+        .gr-item-lineage__more {
+            margin: 0.25em 0 0;
+            font-size: 0.8em;
+            color: var(--w-color-text-meta);
         }
 
         /* Sidebar + map: a bounded height, so only the sidebar scrolls */
@@ -740,6 +764,28 @@
                     <dd class="gr-item-panel__value">{{ assets|length }}</dd>
                 </div>
             </dl>
+            {% if lineage %}
+                <div class="gr-item-lineage">
+                    {% if lineage.made_by %}
+                        <div>
+                            <div class="gr-item-panel__label">{% trans "Made by" %}</div>
+                            <a href="{% url 'products_page' lineage.made_by.pk %}">{{ lineage.made_by.name }}</a>
+                        </div>
+                    {% endif %}
+                    {% if lineage.made_from_count %}
+                        <div>
+                            <div class="gr-item-panel__label">{% blocktrans count counter=lineage.made_from_count %}Made from {{ counter }} item{% plural %}Made from {{ counter }} items{% endblocktrans %}</div>
+                            {% include "visualization/_lineage_items.html" with items=lineage.made_from count=lineage.made_from_count %}
+                        </div>
+                    {% endif %}
+                    {% if lineage.used_to_make_count %}
+                        <div>
+                            <div class="gr-item-panel__label">{% blocktrans count counter=lineage.used_to_make_count %}Used to make {{ counter }} item{% plural %}Used to make {{ counter }} items{% endblocktrans %}</div>
+                            {% include "visualization/_lineage_items.html" with items=lineage.used_to_make count=lineage.used_to_make_count %}
+                        </div>
+                    {% endif %}
+                </div>
+            {% endif %}
         </section>
 
         <!-- Sidebar + Map -->

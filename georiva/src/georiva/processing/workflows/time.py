@@ -121,6 +121,28 @@ def aggregate_period(
     return result
 
 
+@process(label="Totals over a window", group=Group.TIME, palette=True, units=UnitRule.SAME, version="1")
+def rolling_sum(data, size: int):
+    """Each time step's total with the steps before it: ``size`` consecutive steps in all.
+
+    A 3-dekad total is each dekad's rain with the two dekads before it's. A step with
+    fewer than ``size`` steps up to it has no total, nor has a place missing a value in
+    any step of the window. A product run for each arriving period reads the steps it
+    totals as its lookback window.
+    """
+    if not isinstance(size, int) or isinstance(size, bool) or size < 1:
+        raise ValueError(f"A total is over one time step or more, not {size!r}")
+    if "t" not in data.dims:
+        raise ValueError("Totals over a window take data over time (t)")
+    # The window's steps side by side, summed as they are: a moving sum that adds and takes
+    # away as it goes leaves a dry spell a hair below nothing.
+    windows = data.rolling(t=size).construct("window")
+    total = windows.sum("window", skipna=False)
+    total = total.transpose(*data.dims)
+    total.attrs = dict(data.attrs)
+    return total
+
+
 #: What ``window_statistic`` reduces a window by.
 STATISTICS = ("sum", "mean", "max", "min")
 

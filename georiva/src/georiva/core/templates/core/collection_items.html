@@ -480,14 +480,33 @@
     {# ── Timeseries (ADR 0058) ── #}
     {% timeseries_store_panel collection %}
 
-    {# ── Derived products: what reads it, what is suggested for it (ADR 0066 §22) ── #}
-    {% if derived_products.using_products or derived_products.suggestions %}
+    {# ── Derived products: what makes it, what reads it, what is suggested for it (ADR 0066 §22, §23) ── #}
+    {% if derived_products.derived_from or derived_products.using_products or derived_products.suggestions %}
         <section class="gr-panel ci-derived-products" aria-labelledby="ci-products-title">
             <div class="gr-panel__head">
                 <h2 class="gr-panel__title" id="ci-products-title">{% trans "Derived products" %}</h2>
             </div>
             <div class="gr-panel__body">
                 {% with using_products=derived_products.using_products suggestions=derived_products.suggestions may_add_product=derived_products.may_add_product %}
+                    {% if derived_products.derived_from %}
+                        {% with maker=derived_products.derived_from %}
+                            <h3 class="ci-products-heading">{% trans "Derived from" %}</h3>
+                            <ul class="gr-object-cards ci-derived-from">
+                                <li class="gr-object-card">
+                                    <div class="gr-object-card__head">
+                                        <h3 class="gr-object-card__name"><a href="{% url 'products_page' maker.product.pk %}">{{ maker.product.name }}</a></h3>
+                                        {% include "core/status/_chip.html" with status=maker.status inactive=False %}
+                                    </div>
+                                    {% if maker.reads %}
+                                        <p class="gr-object-card__meta">
+                                            {% trans "Reads" %}
+                                            {% for read in maker.reads %}<a href="{% url 'collection_items_list' read.pk %}">{{ read.catalog.name }} › {{ read.name }}</a>{% if not forloop.last %}, {% endif %}{% endfor %}
+                                        </p>
+                                    {% endif %}
+                                </li>
+                            </ul>
+                        {% endwith %}
+                    {% endif %}
                     {% if using_products %}
                         <h3 class="ci-products-heading">{% trans "Used by" %}</h3>
                         {% include "georivaprocessing/suggestions/_using.html" %}
