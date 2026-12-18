@@ -149,6 +149,25 @@ class SettingsStepsTests(AdminTestCase):
         self.client.post(self.url, {"action": "remove:season"})
         self.assertEqual(self.ids(), ["load", "aggregate_period", "reduce"])
 
+    def test_steps_move_and_are_removed_while_another_value_is_wrong(self):
+        add = reverse("products_steps_add", args=[self.made.pk])
+        self.client.post(add, {"key": "aggregate_period", "lane": "", "at": "1"})
+        wrong = {"steps_form": "1", "season": "months", "season__months": "13"}
+        response = self.client.post(
+            self.url, {**wrong, "aggregate_period__period": "month", "action": "down:aggregate_period"}
+        )
+        self.assertEqual(self.ids(), ["load", "season", "aggregate_period", "reduce"])
+        self.assertIn("Some values were not kept", " ".join(_said(response)))
+        # A good value posted beside a wrong one is kept.
+        self.made.refresh_from_db()
+        self.assertEqual(workflow.nodes(self.made.graph)["aggregate_period"]["arguments"]["period"], "month")
+        self.client.post(self.url, {**wrong, "action": "remove:aggregate_period"})
+        self.assertEqual(self.ids(), ["load", "season", "reduce"])
+        response = self.client.post(self.url, {**wrong, "action": "add::1"})
+        self.assertRedirects(response, f"{add}?lane=&at=1", fetch_redirect_response=False)
+        # Save still refuses the wrong value.
+        self.assertContains(self.client.post(self.url, {**wrong, "action": "save"}), "Write months by number, 1 to 12")
+
     def test_a_published_products_steps_change_in_its_draft(self):
         products.publish(self.made)
         self.client.post(self.url, {"action": "remove:season"})

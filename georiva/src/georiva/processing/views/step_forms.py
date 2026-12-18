@@ -610,7 +610,11 @@ class StepsForm(forms.Form):
         if not self.answered:
             return graph, arguments, variants
         graph, arguments = copy.deepcopy(graph), dict(arguments or {})
+        # A value refused is left as it was: only the right ones are written.
+        refused = {key for key, names in self._names.items() if any(n in self.errors for n in names)}
         for key, (becomes, values) in self.varied.items():
+            if key in refused:
+                continue
             asked = self.asked[key]
             parameter = asked.parameter
             if becomes:
@@ -624,7 +628,7 @@ class StepsForm(forms.Form):
                 # One value again: what was asked as one is written below.
                 del variants[parameter]
         for key, asked in self.asked.items():
-            if key not in self.values:
+            if key not in self.values or key in refused:
                 continue
             value = self.values[key]
             if asked.parameter:
