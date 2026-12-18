@@ -2,6 +2,7 @@ import json
 
 from django.contrib import messages
 from django.core.exceptions import PermissionDenied
+from django.db import transaction
 from django.db.models import Count
 from django.http import Http404
 from django.shortcuts import redirect, render
@@ -359,7 +360,7 @@ def data_feed_delete(request, pk):
     from wagtail.permissions import ModelPermissionPolicy
 
     from georiva.core.views.feed_page import shell_context
-    from georiva.processing.products import readers_of
+    from georiva.processing import products
 
     feed = get_org_object_or_404(request, DataFeed, pk=pk)
 
@@ -370,20 +371,22 @@ def data_feed_delete(request, pk):
         return permission_denied(request)
 
     catalog = feed.catalog
+    losing_outputs, losing_inputs = [], []
+    if catalog:
+        losing_outputs, losing_inputs = products.losing_with(catalog.collections.all(), catalog.organisation)
 
     if request.method == "POST":
         feed_name = feed.name
-        feed.delete()  # cascades: Catalog → Collections → Variables → Items → Assets
+        with transaction.atomic():
+            # Kept, but paused: without their outputs' collections or their inputs, every run would fail.
+            products.pause_losing([*losing_outputs, *losing_inputs])
+            feed.delete()  # cascades: Catalog → Collections → Variables → Items → Assets
         messages.success(request, _("Pull feed '%s' and all its data have been deleted.") % feed_name)
         return redirect("feed_list")
 
     collections = []
-    reading_products = {}
     if catalog:
         collections = list(catalog.collections.annotate(live_item_count=Count("items")).order_by("name"))
-        for collection in collections:
-            for product in readers_of(collection, catalog.organisation):
-                reading_products[product.pk] = product
 
     return render(
         request,
@@ -395,7 +398,8 @@ def data_feed_delete(request, pk):
             "feed": feed,
             "catalog": catalog,
             "collections": collections,
-            "reading_products": list(reading_products.values()),
+            "losing_outputs": losing_outputs,
+            "losing_inputs": losing_inputs,
         },
     )
 

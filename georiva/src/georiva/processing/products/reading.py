@@ -97,3 +97,48 @@ def readers_of(collection, organisation) -> list:
         if any(entry.collection == collection for entry in inputs(product)):
             readers.append(product)
     return readers
+
+
+@dataclass
+class Losing:
+    """A product that loses something when collections are deleted: its outputs, or what it reads."""
+
+    product: object
+    collections: list
+
+
+def losing_with(collections, organisation) -> tuple[list[Losing], list[Losing]]:
+    """``(losing outputs, losing inputs)``: the products of ``organisation`` writing any of ``collections``,
+    and those reading any, each with which. A product writing one and reading another is in both."""
+    from ..models import DerivedProduct
+
+    collections = list(collections)
+    outputs, inputs_lost = {}, {}
+    by_origin = {}
+    for collection in collections:
+        if collection.derived_by:
+            by_origin.setdefault(collection.derived_by, []).append(collection)
+    for product in DerivedProduct.objects.filter(organisation=organisation).select_related("organisation"):
+        if product.engine_type in by_origin:
+            outputs[product.pk] = Losing(product, by_origin[product.engine_type])
+        read = [entry.collection for entry in inputs(product) if entry.collection in collections]
+        read = [c for c in read if c.derived_by != product.engine_type]
+        if read:
+            inputs_lost[product.pk] = Losing(product, list(dict.fromkeys(read)))
+    return list(outputs.values()), list(inputs_lost.values())
+
+
+def pause_losing(losing: list[Losing]) -> list:
+    """Pause each live product of ``losing``: it would fail at every run without what it loses (ADR 0066 §12).
+    Returns those paused."""
+    from ..models import DerivedProduct
+
+    paused = []
+    for entry in losing:
+        product = entry.product
+        product.refresh_from_db(fields=["state"])
+        if product.state == DerivedProduct.State.LIVE:
+            product.state = DerivedProduct.State.PAUSED
+            product.save(update_fields=["state", "modified"])
+            paused.append(product)
+    return paused
