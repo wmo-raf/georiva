@@ -339,7 +339,21 @@ class DerivationAttemptFinished(DomainEvent):
         ]
 
     def _product(self):
-        return DerivedProduct.for_origin(self.origin)
+        return DerivedProduct.for_origin(self.origin or self.engine_type)
+
+    def _subject(self) -> str:
+        """What was attempted, in words: the product and its unit ("Rain normal · Dekad 1 (Jan 1)"); the
+        engine type and digest where no product says it."""
+        product = self._product()
+        if product is None:
+            return f"{self.engine_type} v{self.digest}"
+        from .products import unit_title
+
+        try:
+            unit = unit_title(product, dict(self.unit_key or {}))
+        except Exception:  # noqa: BLE001 — a unit no longer readable is named by the product alone
+            unit = ""
+        return f"{product.name} · {unit}" if unit else product.name
 
     def subject_url(self):
         """The product's runs, when this attempt came from a product that still exists."""
@@ -373,7 +387,7 @@ class DerivationAttemptFinished(DomainEvent):
         return "failed" if self.outcome == self.Outcome.FAILED else "ok"
 
     def summary(self):
-        text = f"{self.engine_type} v{self.digest} attempt {self.attempt_number}: {self.get_outcome_display()}"
+        text = f"{self._subject()} — attempt {self.attempt_number}: {self.get_outcome_display()}"
         if self.error:
             text += f" — {self.error.splitlines()[0][:150]}"
         return text

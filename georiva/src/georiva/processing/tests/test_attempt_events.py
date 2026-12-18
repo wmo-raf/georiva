@@ -42,6 +42,17 @@ class AttemptEventTests(LiveMeanTemperature):
         self.assertEqual({attempt.correlation_id, published.correlation_id}, {ctx.correlation_id})
         self.assertEqual({attempt.organisation_id, published.organisation_id}, {self.organisation.pk})
 
+    def test_its_summary_names_the_product_and_the_unit_in_words(self):
+        from georiva.processing import products
+
+        with event_context(organisation_id=self.organisation.pk):
+            self.run_unit(origin=self.engine_type)
+        summary = DerivationAttemptFinished.objects.get().summary()
+        self.assertTrue(summary.startswith(f"{self.product.name} · {products.unit_title(self.product, self.unit)}"))
+        self.assertIn("attempt 1: Completed", summary)
+        self.assertNotIn(self.engine_type, summary)
+        self.assertNotIn(self.product.published_digest[:8], summary)
+
     def test_each_outcome_yields_one_event(self):
         with event_context():
             self.run_unit()  # completed
