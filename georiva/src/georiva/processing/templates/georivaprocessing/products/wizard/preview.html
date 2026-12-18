@@ -1,0 +1,30 @@
+{% extends "georivaprocessing/products/wizard/base.html" %}
+{% load i18n static %}
+{% comment %}
+    The Preview step (ADR 0066 §21, §25): the product, saved as a draft once its outputs were named,
+    previewed up to any of its steps as on its own Preview page (the shared _preview.html). Previewing is
+    not needed to publish. Context from processing.views.wizard._preview.
+{% endcomment %}
+
+{% block extra_css %}
+    {{ block.super }}
+    <link rel="stylesheet" href="{% static 'css/vendor/maplibre-gl.css' %}">
+{% endblock %}
+
+{% block wizard_content %}
+    <p class="gr-object-tab__intro">{% trans "It is saved as a draft. Preview it up to any step before you publish it, or go on: a preview is not needed." %}</p>
+    {% include "georivaprocessing/products/_preview.html" %}
+    <form method="post" action="{{ next_url }}">
+        {% csrf_token %}
+        <div class="pwiz-actions">
+            <a class="button button-secondary" href="{{ back_url }}">{% trans "Back" %}</a>
+            <button type="submit" name="action" value="discard" class="button button-secondary no" formaction="">{% trans "Discard" %}</button>
+            <a class="button" href="{{ next_url }}">{% trans "Next" %}</a>
+        </div>
+    </form>
+{% endblock %}
+
+{% block extra_js %}
+    {{ block.super }}
+    {% include "georivaprocessing/products/_preview_js.html" %}
+{% endblock %}

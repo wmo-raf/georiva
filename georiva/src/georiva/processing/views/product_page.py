@@ -21,7 +21,7 @@ import json
 from dataclasses import dataclass
 
 from django.contrib import messages
-from django.core.exceptions import PermissionDenied, ValidationError
+from django.core.exceptions import PermissionDenied
 from django.shortcuts import redirect, render
 from django.urls import reverse
 from django.utils.translation import gettext as _
@@ -37,16 +37,13 @@ from georiva.processing import lineage, products
 from georiva.processing.models import DerivationRun, DerivedProduct, ProductOutputPublished
 from georiva.processing.workflows.templates import template_catalogue
 
+from . import publishing
 from .steps import step_cards
 
 OVERVIEW, WORKFLOW, NEIGHBOURS, RUNS, SETTINGS = "overview", "workflow", "neighbours", "runs", "settings"
 
 #: The icon of a derived product, on its card and its page.
 ICON = "cogs"
-
-#: Above this many units, publishing asks to be confirmed (ADR 0066 §12).
-CONFIRM_ABOVE = 100
-
 
 # ---- who may ----------------------------------------------------------------------
 
@@ -380,25 +377,10 @@ def publish(request, pk):
 
     A fixed product runs as it is published (§9)."""
     product = get_product(request, pk, "publish")
-    errors, planned = [], None
-    try:
-        planned = products.plan(product)
-    except ValidationError as e:
-        errors = e.messages
-    count = len(planned.run) if planned else 0
-    needs_confirming = count > CONFIRM_ABOVE
-
-    if request.method == "POST" and not errors:
-        if needs_confirming and not request.POST.get("confirm"):
-            messages.error(request, _("Confirm that %(count)s units should run.") % {"count": count})
-        else:
-            try:
-                products.start(product)
-            except (ValidationError, ValueError) as e:
-                errors = getattr(e, "messages", [str(e)])
-            else:
-                messages.success(request, _("%(name)s is published.") % {"name": product.name})
-                return redirect("products_page", product.pk)
+    planned = publishing.planned(product)
+    if request.method == "POST" and publishing.publish(request, planned):
+        messages.success(request, _("%(name)s is published.") % {"name": product.name})
+        return redirect("products_page", product.pk)
 
     return render(
         request,
@@ -407,12 +389,7 @@ def publish(request, pk):
             **shell_context(
                 request, product, OVERVIEW, trail=[{"url": None, "label": _("Publish")}], title=_("Publish")
             ),
-            "errors": errors,
-            "count": count,
-            "plan": planned,
-            "retract_count": len(planned.retract) if planned else 0,
-            "needs_confirming": needs_confirming,
-            "confirm_above": CONFIRM_ABOVE,
+            **planned.context(),
             "has_draft": products.has_draft(product),
         },
     )

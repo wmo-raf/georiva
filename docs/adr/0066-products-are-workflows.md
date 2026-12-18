@@ -234,6 +234,13 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
     A product is created by a wizard (inputs, steps, when it runs, outputs, preview, publish), from a template with
     its steps filled in, or from an empty list. Every wizard question has a place on the product's Settings, as for a
     feed (ADR 0061).
+    A preview needs a product, so the wizard saves one as a **draft** of the organisation as soon as its outputs
+    are named, and keeps it in step with the answers on each later step; the Preview step, and each step card once
+    it is saved, preview that draft. A wizard left unfinished leaves that draft in the products listing, where it
+    is deleted like any other; the wizard's Discard deletes it. Previews being keyed by digest, not by product, an
+    unsaved product could be previewed too, but saving a draft keeps one path for previews, their state and their
+    pictures (their addresses take a product). The wizard's last step publishes as the product's Publish page
+    does — one code path: the units counted, more than 100 confirmed.
 
 22. **Products are suggested where the data is.** On the feed wizard's last page, on a Derived products tab of the
     feed's page, on the Collection page, and on the empty products listing, from one list of templates matching each

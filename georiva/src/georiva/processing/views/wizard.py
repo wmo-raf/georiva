@@ -1,12 +1,18 @@
 """The product wizard: a derived product from a template, step by step (ADR 0066 §21).
 
-Template → Inputs → Steps → When it runs → Outputs → Publish. A product starts
-from a template's steps, or from an empty list and a run mode; on Steps the list is
-built (``builder.py``): steps added, removed and moved, and the values each takes.
-The user chooses the data it reads, its arguments and where its output goes.
-Nothing is created until the last step, which creates the product — as a draft, or
-published and running — together or not at all. Every question here has a place
-on the product's Settings (``settings.py``), asked with the same form.
+Template → Inputs → Steps → When it runs → Outputs → Preview → Publish. A product
+starts from a template's steps, or from an empty list and a run mode; on Steps the
+list is built (``builder.py``): steps added, removed and moved, and the values each
+takes. The user chooses the data it reads, its arguments and where its output goes.
+Every question here has place on the product's Settings (``settings.py``), asked
+with the same form.
+
+Once its outputs are named the product is saved as a **draft** of the organisation
+(the session keeps which, ``draft``), so it can be previewed (ADR 0066 §25): on the
+Preview step, and from each step card once there is one. Each later step changes
+that draft to the answers as they stand. The last step publishes it as its Publish
+page does (``publishing.py``: the units counted, more than a hundred confirmed), or
+keeps it as a draft; Discard deletes it.
 
 Once the steps are changed, the workflow as built is kept in the session
 (``graph``), and the template's is not read again: a dataset chosen on Inputs
@@ -28,7 +34,7 @@ import copy
 
 from django.contrib import messages
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.http import Http404
 from django.shortcuts import redirect, render
 from django.urls import reverse
@@ -43,14 +49,23 @@ from georiva.processing.models import DerivedProduct
 from georiva.processing.workflows import run as workflow
 from georiva.processing.workflows.templates import ProductTemplate, template_catalogue
 
-from . import builder
+from . import builder, publishing
 from .forms import InputsForm, OutputsForm, RangeForm, asks_lookback, readable_variables, schedule_form
 from .forms import variable_label as _variable_label
+from .preview import preview_context
 from .product_page import ICON, may, require
 
 _SESSION_KEY = "georiva_product_wizard"
 
-TEMPLATE, INPUTS, STEPS, SCHEDULE, OUTPUTS, PUBLISH = "template", "inputs", "steps", "schedule", "outputs", "publish"
+TEMPLATE, INPUTS, STEPS, SCHEDULE, OUTPUTS, PREVIEW, PUBLISH = (
+    "template",
+    "inputs",
+    "steps",
+    "schedule",
+    "outputs",
+    "preview",
+    "publish",
+)
 
 #: The steps, in order, with the pill each shows.
 STEP_LABELS = {
@@ -59,6 +74,7 @@ STEP_LABELS = {
     STEPS: gettext_lazy("Steps"),
     SCHEDULE: gettext_lazy("When it runs"),
     OUTPUTS: gettext_lazy("Outputs"),
+    PREVIEW: gettext_lazy("Preview"),
     PUBLISH: gettext_lazy("Publish"),
 }
 ORDER = list(STEP_LABELS)
@@ -383,6 +399,9 @@ def step(request, step):
                 return answer
             form = answer
         context.update(builder.page_context(editing, form))
+        if state.get("name"):
+            # Its outputs are named: it can be saved as a draft, and each step previewed.
+            context["preview_url"] = _step_url(PREVIEW)
     elif step == SCHEDULE:
         graph, arguments, _inputs = _workflow(template, organisation, state)
         schedule = schedule_form(template.run_mode, graph)
@@ -394,7 +413,12 @@ def step(request, step):
             return redirect(next_url)
         context["form"] = form
     elif step == OUTPUTS:
-        form = OutputsForm(data, organisation=organisation, initial=_output_initial(organisation, template, state))
+        form = OutputsForm(
+            data,
+            organisation=organisation,
+            product=_draft(organisation, state),
+            initial=_output_initial(organisation, template, state),
+        )
         if data is not None and form.is_valid():
             _save_state(
                 request,
@@ -402,8 +426,15 @@ def step(request, step):
                 slug=form.cleaned_data["slug"],
                 catalog=form.cleaned_data["catalog"].pk,
             )
-            return redirect(next_url)
+            try:
+                _save_draft(request, organisation, template)
+            except DraftRefused as e:
+                form.add_error(None, str(e))
+            else:
+                return redirect(next_url)
         context["form"] = form
+    elif step == PREVIEW:
+        return _preview(request, organisation, template, context)
     else:
         return _publish(request, organisation, template, state, context)
     return render(request, f"georivaprocessing/products/wizard/{step}.html", context)
@@ -464,58 +495,122 @@ def _output_initial(organisation, template, state) -> dict:
     return {"name": name, "slug": slug, "catalog": catalog.pk if catalog else None}
 
 
-def _publish(request, organisation, template, state, context):
-    """The last step: what will be created, created as a draft or published, together or not at all."""
-    may_publish = may(request.user, "publish")
-    catalog = Catalog.objects.filter(organisation=organisation, pk=state.get("catalog")).first()
-    chosen = _chosen(organisation, state)
-    graph, _arguments, inputs = _workflow(template, organisation, state)
-    errors = []
-    if request.method == "POST":
-        publishing = request.POST.get("action") == "publish"
-        if publishing and not may_publish:
-            raise PermissionDenied
-        try:
-            with transaction.atomic():
-                product = products.from_template(
-                    template,
-                    organisation=organisation,
-                    name=state["name"],
-                    slug=state["slug"],
-                    inputs={**chosen, **{e.node_id: e.variable for e in inputs if e.variable is not None}},
-                    arguments={**(state.get("step_arguments") or {}), **(state.get("arguments") or {})},
-                    output_catalog=catalog,
-                    graph=graph,
-                    variants=_variants_of(template, state),
-                )
-                if publishing:
-                    products.publish(product)
-        except (ValidationError, ValueError) as e:
-            errors = getattr(e, "messages", [str(e)])
-        else:
-            request.session.pop(_SESSION_KEY, None)
-            if publishing:
-                # After the commit, so the units' tasks find the product.
-                products.run(product, reason="initial")
-                messages.success(request, _("%(name)s is published and running.") % {"name": product.name})
-            else:
-                messages.success(request, _("%(name)s is saved as a draft.") % {"name": product.name})
-            parent = state.get("parent")
-            if parent:
-                # Back to the product it was made for, wired in.
-                waiting = parent.pop("waiting")
-                parent["products"] = {**(parent.get("products") or {}), waiting: product.pk}
-                request.session[_SESSION_KEY] = parent
-                return redirect(_step_url(STEPS))
-            return redirect("products_page", product.pk)
+class DraftRefused(ValueError):
+    """The answers so far make no product, in words."""
 
+
+def _draft(organisation, state):
+    """The draft the wizard saved, if it did and it is still a draft of the organisation never published."""
+    if not state.get("draft"):
+        return None
+    found = DerivedProduct.objects.filter(organisation=organisation, pk=state["draft"], published_digest="")
+    return found.first()
+
+
+def _save_draft(request, organisation, template):
+    """Save the product as the answers stand, as a draft of the organisation — the one saved before, if
+    there is one — and keep which in the session. Raises :class:`DraftRefused`, saying why it cannot be."""
+    state = _state(request)
+    graph, _arguments, inputs = _workflow(template, organisation, state)
+    catalog = Catalog.objects.filter(organisation=organisation, pk=state.get("catalog")).first()
+    try:
+        with transaction.atomic():
+            product = products.from_template(
+                template,
+                organisation=organisation,
+                name=state["name"],
+                slug=state["slug"],
+                inputs={**_chosen(organisation, state), **{e.node_id: e.variable for e in inputs if e.variable}},
+                arguments={**(state.get("step_arguments") or {}), **(state.get("arguments") or {})},
+                output_catalog=catalog,
+                graph=graph,
+                variants=_variants_of(template, state),
+                into=_draft(organisation, state),
+            )
+    except IntegrityError as e:
+        raise DraftRefused(_("Another product is already called this.")) from e
+    except (ValidationError, ValueError) as e:
+        raise DraftRefused(" ".join(getattr(e, "messages", [str(e)]))) from e
+    _save_state(request, draft=product.pk)
+    return product
+
+
+def _discard(request, organisation, state):
+    """Delete the draft the wizard saved, and start again: from the product it was needed by, if any."""
+    product = _draft(organisation, state)
+    if product is not None:
+        products.delete(product, keep_outputs=False)
+    messages.success(request, _("The new product is discarded."))
+    parent = state.get("parent")
+    if parent:
+        parent.pop("waiting", None)
+        request.session[_SESSION_KEY] = parent
+        return redirect(_step_url(INPUTS))
+    request.session.pop(_SESSION_KEY, None)
+    return redirect("products_list")
+
+
+def _finish(request, state, product):
+    """The wizard is done with ``product``: back to the product it was made for, wired in, else to its page."""
+    request.session.pop(_SESSION_KEY, None)
+    parent = state.get("parent")
+    if parent:
+        waiting = parent.pop("waiting")
+        parent["products"] = {**(parent.get("products") or {}), waiting: product.pk}
+        request.session[_SESSION_KEY] = parent
+        return redirect(_step_url(STEPS))
+    return redirect("products_page", product.pk)
+
+
+def _preview(request, organisation, template, context):
+    """The Preview step: the draft as the answers stand, previewed up to any of its steps."""
+    if request.method == "POST" and request.POST.get("action") == "discard":
+        return _discard(request, organisation, _state(request))
+    try:
+        product = _save_draft(request, organisation, template)
+    except DraftRefused as e:
+        messages.error(request, str(e))
+        return redirect(_step_url(OUTPUTS))
+    answer = preview_context(request, product, _step_url(PREVIEW))
+    if not isinstance(answer, dict):
+        return answer
+    context.update(answer)
+    context.update({"product": product, "next_url": _step_url(PUBLISH)})
+    return render(request, "georivaprocessing/products/wizard/preview.html", context)
+
+
+def _publish(request, organisation, template, state, context):
+    """The last step: what will be published, then the draft published and running — as its Publish page
+    publishes it — or kept as a draft, or discarded."""
+    may_publish = may(request.user, "publish")
+    action = request.POST.get("action") if request.method == "POST" else None
+    if action == "discard":
+        return _discard(request, organisation, state)
+    try:
+        product = _save_draft(request, organisation, template)
+    except DraftRefused as e:
+        messages.error(request, str(e))
+        return redirect(_step_url(OUTPUTS))
+    state = _state(request)
+    planned = publishing.planned(product)
+    if action == "draft":
+        messages.success(request, _("%(name)s is saved as a draft.") % {"name": product.name})
+        return _finish(request, state, product)
+    if action == "publish":
+        if not may_publish:
+            raise PermissionDenied
+        if publishing.publish(request, planned, reason="initial"):
+            messages.success(request, _("%(name)s is published and running.") % {"name": product.name})
+            return _finish(request, state, product)
+
+    graph, arguments, inputs = _workflow(template, organisation, state)
     context.update(
         {
-            "errors": errors,
+            **planned.context(),
             "may_publish": may_publish,
-            "name": state.get("name"),
-            "slug": state.get("slug"),
-            "catalog": catalog,
+            "name": product.name,
+            "slug": product.slug,
+            "catalog": product.output_catalog,
             "inputs": [
                 (
                     entry.description or _("Dataset %(n)s") % {"n": i},
@@ -527,7 +622,7 @@ def _publish(request, organisation, template, state, context):
             "range": RangeForm.initial_from(state.get("arguments") or {}),
             "per_run": template.run_mode == "per_run",
             "days": (state.get("arguments") or {}).get("days"),
-            "lookback": _arguments.get(products.LOOKBACK) if asks_lookback(template.run_mode, graph) else None,
+            "lookback": arguments.get(products.LOOKBACK) if asks_lookback(template.run_mode, graph) else None,
         }
     )
     return render(request, "georivaprocessing/products/wizard/publish.html", context)

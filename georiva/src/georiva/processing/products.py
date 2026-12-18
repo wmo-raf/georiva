@@ -173,22 +173,33 @@ def new_product(
     run_mode=None,
     variants: dict | None = None,
     description: str = "",
+    into=None,
 ):
-    """A draft product of ``organisation``, each load given the unit it reads in."""
+    """A draft product of ``organisation``, each load given the unit it reads in; or ``into``, a draft
+    never published, made that product instead (the wizard's draft, as its answers change)."""
     from .models import DerivedProduct
 
-    return DerivedProduct.objects.create(
-        organisation=organisation,
-        name=name,
-        slug=slug,
-        description=description,
-        graph=fill_load_units(graph, organisation, arguments),
-        arguments=dict(arguments or {}),
-        run_mode=run_mode or DerivedProduct.RunMode.FIXED,
-        variants=dict(variants or {}),
-        output_catalog=output_catalog,
-        output_variable=output_variable,
-    )
+    fields = {
+        "organisation": organisation,
+        "name": name,
+        "slug": slug,
+        "description": description,
+        "graph": fill_load_units(graph, organisation, arguments),
+        "arguments": dict(arguments or {}),
+        "run_mode": run_mode or DerivedProduct.RunMode.FIXED,
+        "variants": dict(variants or {}),
+        "output_catalog": output_catalog,
+        "output_variable": output_variable,
+    }
+    if into is None:
+        return DerivedProduct.objects.create(**fields)
+    if into.published_digest:
+        raise ValueError(f"{into.name} is published: it is changed through its draft")
+    for name_, value in fields.items():
+        setattr(into, name_, value)
+    into.draft = None
+    into.save()
+    return into
 
 
 def collection_id(organisation, collection) -> str:
@@ -362,6 +373,7 @@ def from_template(
     description: str = "",
     graph: dict | None = None,
     variants: dict | None = None,
+    into=None,
 ):
     """A draft product of ``organisation`` made from ``template`` (ADR 0066 §1).
 
@@ -375,6 +387,7 @@ def from_template(
     added to, moved or removed; ADR 0066 §24), its datasets already chosen. A product
     started from an empty list has a template with no workflow and no inputs.
     ``variants`` are its variants as they were changed on the way, the template's by default.
+    ``into`` is a draft never published to make it into instead of a new one (``new_product``).
     """
     from .models import DerivedProduct
 
@@ -402,6 +415,7 @@ def from_template(
         run_mode=template.run_mode,
         variants=template.variants if variants is None else variants,
         output_variable=template.display.get("output_variable") or (first.slug if first else slug),
+        into=into,
     )
     product.template = template.id
     product.save(update_fields=["template"])

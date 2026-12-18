@@ -91,7 +91,7 @@ class AdminTestCase(PublishedDailyTemperature):
                 reverse("products_wizard", args=["outputs"]),
                 {"name": "Mean temperature", "slug": slug, "catalog": self.catalog.pk},
             ),
-            reverse("products_wizard", args=["publish"]),
+            reverse("products_wizard", args=["preview"]),
         )
 
     def soup(self, url, **params):
@@ -546,9 +546,9 @@ class PermissionTests(AdminTestCase):
         self.walk_to_publish()
         soup = self.soup(reverse("products_wizard", args=["publish"]))
         actions = {button["value"] for button in soup.select('button[name="action"]')}
-        self.assertEqual(actions, {"draft"})
+        self.assertEqual(actions, {"draft", "discard"})
         self.assertRefused(self.client.post(reverse("products_wizard", args=["publish"]), {"action": "publish"}))
-        self.assertFalse(DerivedProduct.objects.exists())
+        self.assertEqual(DerivedProduct.objects.get().state, DerivedProduct.State.DRAFT)
 
     def test_publishing_and_pausing_need_the_publish_permission(self):
         product = self.live()

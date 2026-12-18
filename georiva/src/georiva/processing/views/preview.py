@@ -40,11 +40,13 @@ def _choices(request, target):
     return cards, (None if step == result else step), step, units, labels, unit, label
 
 
-def preview(request, pk):
-    product = get_product(request, pk, "change")
+def preview_context(request, product, base_url):
+    """The preview of ``product`` — as it would be published — at the step and unit ``request`` names,
+    the page at ``base_url`` (its own under the Workflow tab, or the wizard's Preview step). A POST asks for
+    it and answers with a redirect back; otherwise the page's context."""
     target = products.edited(product)
     cards, step, step_id, units, labels, unit, label = _choices(request, target)
-    here = f"{reverse('products_preview', args=[product.pk])}?{urlencode({'step': step_id, 'unit': label})}"
+    here = f"{base_url}?{urlencode({'step': step_id, 'unit': label})}"
 
     found, error = None, ""
     if unit is None:
@@ -59,22 +61,17 @@ def preview(request, pk):
         except (workflow.UnknownProcess, ValueError) as e:
             error = str(e)
 
-    context = shell_context(
-        request, product, WORKFLOW, trail=[{"url": None, "label": _("Preview")}], title=_("Preview")
-    )
-    context.update(
-        {
-            "steps": _steps(product, target, cards, unit if not error else None, label),
-            "step_id": step_id,
-            "unit_labels": labels,
-            "unit_label": label,
-            "preview": found,
-            "error": error,
-            "draft": products.has_draft(product),
-            "published": bool(product.published_digest),
-            "max_width": previews.max_width(),
-        }
-    )
+    context = {
+        "steps": _steps(product, target, cards, unit if not error else None, label, base_url),
+        "step_id": step_id,
+        "unit_labels": labels,
+        "unit_label": label,
+        "preview": found,
+        "error": error,
+        "draft": products.has_draft(product),
+        "published": bool(product.published_digest),
+        "max_width": previews.max_width(),
+    }
     if found is not None:
         context["state_url"] = reverse("products_preview_state", args=[product.pk, found.key])
         if found.done:
@@ -83,16 +80,27 @@ def preview(request, pk):
                 "corners": found.facts.get("corners"),
                 "ramp": found.facts.get("ramp"),
             }
+    return context
+
+
+def preview(request, pk):
+    product = get_product(request, pk, "change")
+    answer = preview_context(request, product, reverse("products_preview", args=[product.pk]))
+    if not isinstance(answer, dict):
+        return answer
+    context = shell_context(
+        request, product, WORKFLOW, trail=[{"url": None, "label": _("Preview")}], title=_("Preview")
+    )
+    context.update(answer)
     return render(request, "georivaprocessing/products/preview.html", context)
 
 
-def _steps(product, target, cards, unit, label) -> list[dict]:
+def _steps(product, target, cards, unit, label, base) -> list[dict]:
     """Each step to preview up to, its address and whether its preview is made yet: moving to
     one already made shows it at once, computing nothing."""
     result = workflow.result_node(target.graph)
     asked = [None if card.node_id == result else card.node_id for card in cards]
     seen = previews.states(product, unit, asked) if unit is not None else {}
-    base = reverse("products_preview", args=[product.pk])
     return [
         {
             "card": card,
