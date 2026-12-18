@@ -48,6 +48,28 @@ def using(collections, organisation) -> list[UsingRow]:
     ]
 
 
+@dataclass(frozen=True)
+class MakerRow:
+    """The product writing a collection, as the Collection page names it: what it is derived from."""
+
+    product: object
+    status: object
+    reads: list
+
+
+def maker(request, collection) -> MakerRow | None:
+    """The product of the collection's organisation writing ``collection``, with the datasets it reads —
+    to someone who may see products; ``None`` when no product writes it (ADR 0066 §23)."""
+    product = products.producer_of(collection)
+    if product is None or product.organisation_id != collection.catalog.organisation_id:
+        return None
+    if not may(request.user, "view"):
+        return None
+    reads = [entry.collection for entry in products.inputs(product) if entry.collection is not None]
+    status = status_of(product, last_runs([product]).get(product.engine_type))
+    return MakerRow(product=product, status=status, reads=reads)
+
+
 def context(request, collections, organisation) -> dict:
     """What the partials draw for ``collections``: ``using_products`` (to someone who may see
     products), ``suggestions``, and ``may_add_product`` — whether each suggestion offers to create it."""

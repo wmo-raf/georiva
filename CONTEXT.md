@@ -551,8 +551,8 @@ _Avoid_: source tag, origin, lineage (that is Derivation's)
 
 **Provenance** (derivation):
 The durable mark on a Collection naming the **Derived product** whose output it was created to hold
-(`derived_by_recipe`, holding the product's `product:<pk>`), set once when the product's outputs are provisioned. With harvest Provenance, it
-is how a collection says its Variables are not read from files, so they need no sources.
+(`derived_by_recipe`, holding the product's `product:<pk>`), set once when the product's outputs are provisioned.
+With harvest Provenance, it is how a collection says its Variables are not read from files, so they need no sources.
 _Avoid_: lineage (per-Item, that is the DerivationLink's), derived flag
 
 **Materialize**:

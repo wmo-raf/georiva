@@ -44,7 +44,16 @@ Run modes (ADR 0066 §9):
   (``unit_completed``) both reach :func:`on_published`, which queues the units of
   every live product the period arrives for, and wakes the parked units of every
   product reading what was published. Publishing such a product runs it for every
-  period already there.
+  period already there. Its ``lookback`` argument reads the arriving input over a
+  **window** of that many periods, the unit's own the last (a 3-dekad total): the
+  unit is ready once every period of its window is there, and a period arriving
+  runs every unit whose window it is in (:func:`arrival_units`).
+
+**Recompute follows lineage** (ADR 0066 §13). A published Item that outputs were
+made from — a corrected period, a normal made again — makes those outputs stale,
+found by their ``DerivationLink``, and they are made again as a changed digest makes
+them (:func:`mark_linked_outputs_stale`). What is made again is published in turn,
+so a correction runs down a chain of products.
 
 A product's result is a field, written as a COG, or areas (``workflows.areas``),
 written as one GeoJSON asset clipped as vectors to its catalog's boundary.
@@ -75,8 +84,10 @@ from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.utils import timezone
 
+from georiva.geoprocessing import periods as calendar_periods
 from georiva.geoprocessing import slots
 
+from . import lineage
 from .units import OutputAsset, OutputItem, ResolvedInput, unit_hash
 from .workflows import load
 from .workflows import run as workflow
@@ -103,6 +114,10 @@ VARIANT_COLLECTIONS = "collections"
 PERIOD = "period"
 #: How long a period's instant is: an arriving input is loaded over ``[time, time + this)``.
 PERIOD_INSTANT = timedelta(seconds=1)
+#: The argument saying how many periods a per-arrival product's arriving input is read over, its own the
+#: last (1 when it names none); and the most it may.
+LOOKBACK = "lookback"
+MAX_LOOKBACK = 120
 
 #: The process whose ``slot`` names the calendar slot it reads; its input load is read for that slot only.
 SLOT_PROCESSES = ("slot_normal",)
@@ -415,6 +430,8 @@ def validate(product) -> None:
             errors.append(str(e))
     errors.extend(_run_mode_problems(product))
     errors.extend(_variant_problems(product))
+    if problem := lineage.cycle_problem(product):
+        errors.append(problem)
     if product.output_collection_id is None and not errors:
         catalog = output_catalog(product)
         if catalog is None:
@@ -446,7 +463,35 @@ def _run_mode_problems(product) -> list[str]:
             f"A product run for each arriving period loads one dataset by the parameter '{PERIOD}' "
             f"(temporal_extent), not {len(found)}"
         ]
+    return _lookback_problems(product)
+
+
+def lookback(product) -> int:
+    """How many periods a per-arrival product reads its arriving input over, the unit's own the last."""
+    return (product.arguments or {}).get(LOOKBACK, 1)
+
+
+def _lookback_problems(product) -> list[str]:
+    count = lookback(product)
+    if not isinstance(count, int) or isinstance(count, bool) or not 1 <= count <= MAX_LOOKBACK:
+        return [f"A product reads its arriving dataset over 1 to {MAX_LOOKBACK} periods, not {count!r}"]
+    collection, _ = arrival_collection(product)
+    if count > 1 and collection is not None and not calendar_periods.steppable(collection.time_resolution):
+        return [
+            f"A product reading {count} periods of {collection.name} counts back through its periods: its time "
+            f"resolution ({collection.get_time_resolution_display() or 'none'}) has none of a fixed length"
+        ]
     return []
+
+
+def window(product, period) -> list[tuple[datetime, datetime]]:
+    """The periods a per-arrival unit for ``period`` reads, oldest first, its own the last."""
+    moment = load._instant(period)
+    count = lookback(product)
+    if count == 1:
+        return [(moment, moment + PERIOD_INSTANT)]
+    collection, _ = arrival_collection(product)
+    return calendar_periods.window(moment, count, collection.time_resolution if collection else "")
 
 
 def _period_loads(graph: dict) -> list[str]:
@@ -1005,8 +1050,11 @@ def unit_parameters(product, unit: dict) -> dict:
         if name in unit:
             parameters[name] = unit[name]
     if unit.get(PERIOD):
+        # The window's first period up to the unit's own instant: a later period of the
+        # window's last is not read.
         moment = load._instant(unit[PERIOD])
-        parameters[PERIOD] = [moment.isoformat(), (moment + PERIOD_INSTANT).isoformat()]
+        first = window(product, moment)[0][0]
+        parameters[PERIOD] = [first.isoformat(), (moment + PERIOD_INSTANT).isoformat()]
     return parameters
 
 
@@ -1091,6 +1139,11 @@ def on_published(collection, items, *, dispatch=True) -> int:
 
     queued = 0
     readers = []
+    # What was made from what was published is made again first (ADR 0066 §13).
+    stale = {}
+    for product, found in mark_linked_outputs_stale(items):
+        stale[product.pk] = {unit_hash(unit) for unit in found}
+        queued += _run_units(product, found, dispatch=dispatch, reason=DerivationRun.RetryReason.INPUT_STALE)
     for product in DerivedProduct.objects.filter(state=DerivedProduct.State.LIVE).select_related("organisation"):
         try:
             reads = any(entry.collection == collection for entry in inputs(product))
@@ -1101,7 +1154,9 @@ def on_published(collection, items, *, dispatch=True) -> int:
             continue
         readers.append(product)
         if _per_arrival(product) and arrival_collection(product)[0] == collection:
-            queued += _run_arrivals(product, items, dispatch=dispatch)
+            made_again = stale.get(product.pk, set())
+            arriving = [unit for unit in arrival_units(product, items) if unit_hash(unit) not in made_again]
+            queued += _run_units(product, arriving, dispatch=dispatch, reason=DerivationRun.RetryReason.INPUT_ARRIVED)
     if readers:
         with ensure_product_context(readers[0]):
             resurrect_not_ready_units(
@@ -1112,19 +1167,75 @@ def on_published(collection, items, *, dispatch=True) -> int:
     return queued
 
 
-def _run_arrivals(product, items, *, dispatch) -> int:
-    from .models import DerivationRun
-
-    periods = set(arrived(product, items))
-    chosen = units_for_periods(product, periods)
+def _run_units(product, chosen, *, dispatch, reason) -> int:
     if not chosen:
         return 0
-    if product.digest() != product.published_digest:
+    if not _runnable(product):
         logger.warning("%s changed since it was published: its arrivals wait for it to be published", product)
         return 0
     with ensure_product_context(product):
-        run(product, only=chosen, dispatch=dispatch, reason=DerivationRun.RetryReason.INPUT_ARRIVED)
+        run(product, only=chosen, dispatch=dispatch, reason=reason)
     return len(chosen)
+
+
+def _runnable(product) -> bool:
+    """Whether ``product`` runs as it was published: live, and nothing it calls changed since."""
+    from .models import DerivedProduct
+
+    if product.state != DerivedProduct.State.LIVE:
+        return False
+    try:
+        return product.digest() == product.published_digest
+    except workflow.UnknownProcess:
+        return False
+
+
+def arrival_units(product, items) -> list[dict]:
+    """The units of a per-arrival product that ``items`` of its arriving input reach: each one's own, and
+    those of the periods after it that are there, whose windows it is in (ADR 0066 §9)."""
+    arriving = arrived(product, items)
+    count = lookback(product)
+    if count == 1 or not arriving:
+        return units_for_periods(product, arriving)
+    collection, variable = arrival_collection(product)
+    reached = set(arriving)
+    for period in arriving:
+        after = calendar_periods.following(load._instant(period), count, collection.time_resolution)
+        pairs = load.load_inputs(collection, variable, [after[0][0], after[-1][1]])
+        reached.update(item.time.isoformat() for item, _ in pairs)
+    return units_for_periods(product, reached)
+
+
+def mark_linked_outputs_stale(items) -> list[tuple]:
+    """Make stale every output of a live product made from any of ``items`` — found by its
+    ``DerivationLink`` — and say whose units they are: ``[(product, [unit, …])]`` (ADR 0066 §13).
+
+    Stale, each is made again on its unit's next run, as after a changed digest. A
+    product paused, or changed since it was published, is left as it is: it makes
+    nothing until it is published or resumed.
+    """
+    from georiva.core.models import Item
+
+    from .models import DerivationLink, DerivationRun, DerivedProduct
+
+    prefix = DerivedProduct.ORIGIN_PREFIX
+    derived = DerivationLink.objects.filter(
+        source_item__in=[item.pk for item in items], recipe_id__startswith=prefix
+    ).values("derived_item")
+    runs = DerivationRun.objects.filter(produced_item__in=derived, recipe_type__startswith=prefix)
+    found = {}
+    for engine_type in sorted(set(runs.values_list("recipe_type", flat=True))):
+        product = DerivedProduct.for_origin(engine_type)
+        if product is None or not _runnable(product):
+            continue
+        chosen = list(runs.filter(recipe_type=engine_type).order_by("pk"))
+        for made in Item.objects.filter(pk__in=[r.produced_item_id for r in chosen]):
+            properties = dict(made.properties or {})
+            properties["derivation"] = {**(properties.get("derivation") or {}), "input_hash": ""}
+            made.properties = properties
+            made.save(update_fields=["properties"])
+        found[engine_type] = (product, [r.unit_key for r in chosen])
+    return list(found.values())
 
 
 def units_for_periods(product, periods) -> list[dict]:
@@ -1207,12 +1318,15 @@ class ProductUnits:
         self.slot_loads = _slot_loads(product.graph)
         self.slot_matched = _slot_matched_loads(product.graph)
         self.run_loads = set(_run_loads(product.graph)) if _per_run(product) else set()
+        self.period_loads = set(_period_loads(product.graph)) if _per_arrival(product) else set()
 
     def readiness(self, unit, resolved) -> bool:
-        """Every input present; and a window of a run is covered: the run holds its end, and its start
-        (unless the start is the run's own, when nothing has fallen yet)."""
+        """Every input present; a window of a run covered: the run holds its end, and its start (unless the
+        start is the run's own, when nothing has fallen yet); and every period of a lookback window there."""
         if not all(ri.present for ri in resolved.values() if ri.required):
             return False
+        if (unit or {}).get(PERIOD):
+            return self._window_present(unit, resolved)
         if WINDOW not in (unit or {}):
             return True
         begins, ends = (load._instant(end) for end in unit[WINDOW])
@@ -1220,6 +1334,16 @@ class ProductUnits:
         for node_id in self.run_loads:
             times = {item.time for item in resolved[node_id].items}
             if ends not in times or (begins != run_start and begins not in times):
+                return False
+        return True
+
+    def _window_present(self, unit, resolved) -> bool:
+        if lookback(self.product) == 1:
+            return True
+        held = window(self.product, unit[PERIOD])
+        for node_id in self.period_loads:
+            times = [item.time for item in resolved[node_id].items]
+            if not all(any(calendar_periods.holds(period, time) for time in times) for period in held):
                 return False
         return True
 
@@ -1362,8 +1486,10 @@ class ProductUnits:
         )
         if isinstance(result, Areas):
             return [self._areas_asset(result, unit)]
-        if "t" in result.dims and result.sizes["t"] == 1:
-            # The one period a unit run per arrival is for.
+        if "t" in result.dims and unit.get(PERIOD):
+            # The period a unit run per arrival is for: the last of a lookback window.
+            result = _at(result, unit[PERIOD])
+        elif "t" in result.dims and result.sizes["t"] == 1:
             result = result.isel(t=0, drop=True)
         if set(result.dims) != {"y", "x"}:
             raise ValueError(f"A product's result is one field (y, x), not {tuple(result.dims)}")
@@ -1411,6 +1537,15 @@ class ProductUnits:
 
     def retracted(self, unit, item) -> None:
         record_retracted(self.product, unit, item)
+
+
+def _at(result, period):
+    """The step of ``result`` at ``period``'s time."""
+    moment = np.datetime64(load._instant(period).astimezone(UTC).replace(tzinfo=None), "ns")
+    found = np.flatnonzero(result["t"].values == moment)
+    if not len(found):
+        raise ValueError(f"The workflow's result holds no time step at the period {period}")
+    return result.isel(t=int(found[0]), drop=True)
 
 
 def _catalog_boundary(catalog):

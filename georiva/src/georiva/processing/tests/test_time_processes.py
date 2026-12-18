@@ -1,4 +1,5 @@
-"""Time and trend processes (ADR 0066 §24): ``filter_season``, ``aggregate_period`` and ``linear_trend``."""
+"""Time and trend processes (ADR 0066 §24): ``filter_season``, ``aggregate_period``, ``rolling_sum`` and
+``linear_trend``."""
 
 import dask
 import dask.array as da
@@ -8,7 +9,7 @@ import xarray as xr
 from django.test import SimpleTestCase
 
 from georiva.processing.workflows.climate import linear_trend
-from georiva.processing.workflows.time import aggregate_period, filter_season
+from georiva.processing.workflows.time import aggregate_period, filter_season, rolling_sum
 
 
 def cube(values, times, units="mm"):
@@ -135,3 +136,39 @@ class LinearTrendTests(SimpleTestCase):
         self.assertEqual(
             (trend.dims, trend.attrs["units"], trend.attrs["crs"]), (("y", "x"), "delta_degC", "EPSG:4326")
         )
+
+
+def dekads(count=5):
+    return pd.DatetimeIndex(["2024-05-11", "2024-05-21", "2024-06-01", "2024-06-11", "2024-06-21"][:count])
+
+
+class RollingSumTests(SimpleTestCase):
+    def test_each_step_holds_the_total_of_itself_and_the_steps_before_it(self):
+        total = rolling_sum(cube([1, 2, 3, 4, 5], dekads()), 3)
+        np.testing.assert_array_equal(total.values.ravel(), [np.nan, np.nan, 6, 9, 12])
+        self.assertEqual(list(total.indexes["t"]), list(dekads()))
+
+    def test_a_step_missing_in_a_place_leaves_every_total_it_is_in_missing_there(self):
+        values = np.array([[1, 10], [2, 20], [np.nan, 30], [4, 40], [5, 50]], dtype="float32").reshape(5, 1, 2)
+        total = rolling_sum(cube(values, dekads()), 2)
+        np.testing.assert_array_equal(total.values[:, 0, 0], [np.nan, 3, np.nan, np.nan, 9])
+        np.testing.assert_array_equal(total.values[:, 0, 1], [np.nan, 30, 50, 70, 90])
+
+    def test_a_dry_spell_totals_exactly_nothing(self):
+        total = rolling_sum(cube([0.1, 0.2, 0, 0, 0], dekads()), 3)
+        self.assertEqual(total.values.ravel()[-1], 0.0)
+
+    def test_a_window_of_one_step_is_the_data(self):
+        np.testing.assert_array_equal(rolling_sum(cube([1, 2, 3], dekads(3)), 1).values.ravel(), [1, 2, 3])
+
+    def test_fewer_steps_than_the_window_total_nothing(self):
+        self.assertTrue(np.isnan(rolling_sum(cube([1, 2], dekads(2)), 3).values).all())
+
+    def test_its_attributes_and_dimensions_are_kept(self):
+        total = rolling_sum(cube(np.ones((5, 2, 3)), dekads()), 3)
+        self.assertEqual((total.dims, total.shape, total.attrs["units"]), (("t", "y", "x"), (5, 2, 3), "mm"))
+
+    def test_a_window_that_is_not_a_count_of_steps_is_refused(self):
+        for size in (0, -1, 1.5, True, "3"):
+            with self.subTest(size=size), self.assertRaises(ValueError):
+                rolling_sum(cube([1, 2, 3], dekads(3)), size)
