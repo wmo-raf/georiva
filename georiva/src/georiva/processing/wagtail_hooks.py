@@ -12,7 +12,7 @@ def register_lineage_urls():
 @hooks.register("register_admin_urls")
 def register_product_urls():
     """Derived products (ADR 0066 §21): the listing, the wizard, a product's page and its Settings."""
-    from .views import listing, product_page, settings, wizard
+    from .views import listing, product_page, settings, suggested, wizard
 
     return [
         path("derived-products/", listing.products_list, name="products_list"),
@@ -28,6 +28,9 @@ def register_product_urls():
         path("derived-products/<int:pk>/resume/", product_page.resume, name="products_resume"),
         path("derived-products/<int:pk>/settings/", settings.home, name="products_settings"),
         path("derived-products/<int:pk>/settings/<slug:slug>/", settings.step, name="products_settings_step"),
+        # A feed's Derived products tab (ADR 0066 §22), for each kind of feed.
+        path("data-feeds/<int:pk>/derived-products/", suggested.feed_tab, name="feed_derived_products"),
+        path("push-feeds/<int:pk>/derived-products/", suggested.push_feed_tab, name="push_feed_derived_products"),
     ]
 
 

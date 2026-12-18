@@ -26,11 +26,19 @@ class VariableTab(SettingsTab):
 class DescribeTab(VariableTab):
     slug = "describe"
     label = _("Describe")
-    fields = ("name", "description", "is_active", "in_timeseries_store")
-    intro = _("How this variable is named and described, and whether it is in use.")
-    labels = {"is_active": _("Active"), "in_timeseries_store": _("Keep in timeseries store")}
+    fields = ("name", "description", "standard_name", "is_active", "in_timeseries_store")
+    intro = _("How this variable is named and described, what it measures, and whether it is in use.")
+    labels = {
+        "standard_name": _("What it measures"),
+        "is_active": _("Active"),
+        "in_timeseries_store": _("Keep in timeseries store"),
+    }
     help_texts = {
         "description": _("Shown in the data catalog and the data services: the quantity, its level, how it is made."),
+        "standard_name": _(
+            "Its CF standard name, such as air_temperature or precipitation_amount. Derived products "
+            "that fit it are suggested for it; leave it empty if none applies."
+        ),
         "is_active": _(
             "Switch a variable off instead of deleting it. It is then skipped as new data arrives and "
             "offered nowhere; the data it already has, and its styling, are kept."

@@ -1,0 +1,87 @@
+{% extends "wagtailadmin/generic/base.html" %}
+{% load i18n wagtailadmin_tags static %}
+
+{% comment %}
+    The Source Setup Wizard's last page (ADR 0066 §22): the feed is set up, and these are the
+    products its data could make, each a button into the product wizard. Setting up a feed
+    creates no product. Context from sources.views.wizard_done.
+{% endcomment %}
+
+{% block titletag %}{% trans "Setup Wizard — Set up" %}{% endblock %}
+
+{% block extra_css %}
+    {{ block.super }}
+    <link rel="stylesheet" href="{% static 'core/css/panel.css' %}">
+    <link rel="stylesheet" href="{% static 'core/css/object_page.css' %}">
+    <style>
+        .gwiz-progress {
+            display: flex;
+            align-items: center;
+            gap: 0.4em;
+            margin-bottom: 1.5em;
+            font-size: 0.85em;
+            flex-wrap: wrap;
+        }
+
+        .gwiz-step {
+            padding: 0.3em 0.75em;
+            border-radius: 999px;
+            font-weight: 600;
+            border: 1px solid;
+        }
+
+        .gwiz-step--done {
+            background: color-mix(in srgb, var(--w-color-positive-100) 12%, transparent);
+            color: var(--w-color-positive-100);
+            border-color: color-mix(in srgb, var(--w-color-positive-100) 35%, transparent);
+        }
+
+        .gwiz-sep {
+            color: var(--w-color-text-meta);
+            user-select: none;
+        }
+
+        .gwiz-done__lead {
+            margin: 0 0 1.5em;
+            color: var(--w-color-text-label);
+        }
+
+        .gwiz-done__actions {
+            display: flex;
+            gap: 0.75em;
+            margin-top: 1.5em;
+        }
+    </style>
+{% endblock %}
+
+{% block main_content %}
+    <div class="gwiz-progress">
+        <span class="gwiz-step gwiz-step--done">1. {% trans "Catalog" %}</span>
+        <span class="gwiz-sep">→</span>
+        <span class="gwiz-step gwiz-step--done">2. {% trans "Feed Details" %}</span>
+        <span class="gwiz-sep">→</span>
+        <span class="gwiz-step gwiz-step--done">3. {% trans "Collections" %}</span>
+    </div>
+
+    {% for msg in messages %}
+        <div class="help-block help-block--{{ msg.tags }}">{{ msg }}</div>
+    {% endfor %}
+
+    <p class="gwiz-done__lead">
+        {% blocktrans with name=feed.name %}{{ name }} is set up. These products can be made from its data; each is created only when you go through its own steps.{% endblocktrans %}
+    </p>
+
+    <section class="gr-panel gwiz-done__suggested" aria-labelledby="gwiz-done-suggested-title">
+        <div class="gr-panel__head">
+            <h2 class="gr-panel__title" id="gwiz-done-suggested-title">{% trans "Products you can make from it" %}</h2>
+            <span class="gr-panel__note">{% trans "Also on the feed's Derived products tab" %}</span>
+        </div>
+        <div class="gr-panel__body">{% include "georivaprocessing/suggestions/_suggested.html" %}</div>
+    </section>
+
+    <div class="gwiz-done__actions">
+        <a href="{% url 'data_feed_detail' feed.pk %}" class="button bicolor button--icon">
+            {% icon name="arrow-right" wrapped=1 %}{% trans "Open the feed" %}
+        </a>
+    </div>
+{% endblock %}

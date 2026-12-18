@@ -1357,3 +1357,32 @@ class TheFilesTimeStatisticTests(TestCase):
         self.client.post(PROVISION_URL)
 
         self.assertEqual(Variable.objects.get().time_statistic, "instant")
+
+    def test_the_scan_says_what_each_field_measures(self):
+        plugin = MagicMock()
+        plugin.list_variables.return_value = [
+            {"name": "tp", "long_name": "Total precipitation", "units": "m", "standard_name": "precipitation_amount"},
+            {"name": "2t", "long_name": "2m temp", "units": "K"},
+        ]
+        plugin.open_variable.return_value.__enter__.return_value = MagicMock(
+            data=xr.DataArray(np.array([[0.0, 1.0]]), dims=("y", "x"))
+        )
+        from io import BytesIO
+
+        sample = BytesIO(b"fake")
+        sample.name = "20250115.grib2"
+        with patch("georiva.ingestion.upload_wizard_views.format_registry") as registry:
+            registry.get_for_file.return_value = plugin
+            scanned = self.client.post(UPLOAD_SAMPLE_URL, {"sample_file": sample}).json()["variables"]
+
+        self.assertEqual([v["standard_name"] for v in scanned], ["precipitation_amount", ""])
+
+    def test_provision_creates_the_variable_with_what_its_field_measures(self):
+        session = _full_session()
+        session["variables"] = [
+            {"name": "2t", "long_name": "2m temperature", "units": "K", "standard_name": "air_temperature"}
+        ]
+        _seed_session(self.client, session)
+        self.client.post(PROVISION_URL)
+
+        self.assertEqual(Variable.objects.get().standard_name, "air_temperature")

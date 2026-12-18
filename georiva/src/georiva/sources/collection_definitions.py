@@ -73,6 +73,10 @@ class CollectionVariable:
     #: wins. `None` declares nothing: the Variable is created `instant`.
     time_statistic: str | None = None
     statistic_window: str = ""
+    #: What it measures, as a CF standard name (ADR 0066 §19): product templates are
+    #: suggested on it. Set on a new Variable and filled on one without; an operator's
+    #: value is kept.
+    standard_name: str = ""
 
     def __post_init__(self):
         if self.transform == "passthrough" and self.source_variable is None:
@@ -248,6 +252,7 @@ def _parse_variable(v: dict) -> CollectionVariable:
             water=v.get("water", False),
             time_statistic=v.get("time_statistic"),
             statistic_window=v.get("statistic_window", ""),
+            standard_name=v.get("standard_name", ""),
         )
 
     # Vector-derived variable
@@ -264,6 +269,7 @@ def _parse_variable(v: dict) -> CollectionVariable:
         palette=v.get("palette"),
         palette_stops=_freeze_palette_stops(v.get("palette_stops")),
         style_template=v.get("style_template"),
+        standard_name=v.get("standard_name", ""),
     )
 
 

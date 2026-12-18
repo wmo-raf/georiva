@@ -1079,7 +1079,7 @@ def build_product_config_form(definition):
     default. The form's ``clean`` runs the values back through
     ``definition.validate_config`` — the single source of truth — and exposes
     the validated dict as ``form.cleaned_config``. Returns None when the product
-    has no options (the wizard still shows its label/description, just no form).
+    has no options.
     """
     from django import forms
 
@@ -1124,56 +1124,6 @@ def build_product_config_form(definition):
 
     attrs["clean"] = clean
     return type("ProductConfigForm", (forms.Form,), attrs)
-
-
-def selected_products_from_session(data_feed, session_data) -> list:
-    """
-    Map the wizard session onto the feed's declared DerivedProductDefinitions as
-    ``(definition, config, enabled)`` triples ready for
-    SourceSetupService.provision_derived_products.
-
-    A triple is produced for *every* declared definition — provisioning always
-    writes a full row set, with an operator's opt-out carried as ``enabled``
-    rather than a missing row. ``enabled`` comes from the step-4 tick selection
-    (``selected_product_keys``); if no selection was stored (a short-circuit or
-    stale path) each product falls back to its declared ``default_enabled``. An
-    empty selection list is honoured as "all unticked", not "no selection".
-    Config stored for a product the feed no longer declares is ignored.
-    """
-    products_config = session_data.get("derived_products_config", {})
-    selected_keys = session_data.get("selected_product_keys")
-    triples = []
-    for defn in data_feed.get_derived_products():
-        if selected_keys is None:
-            enabled = defn.default_enabled
-        else:
-            enabled = defn.key in selected_keys
-        triples.append((defn, products_config.get(defn.key, {}), enabled))
-    return triples
-
-
-def _transient_feed_for_products(model_cls, session_data):
-    """An unsaved feed instance (carrying the wizard's chosen catalog) used only
-    to ask the plugin which derived products it declares, before the feed is
-    provisioned.
-
-    The feed has no collection_links yet, so the resolutions chosen in step 3 are
-    stashed on the instance as ``_wizard_selected_keys``. An instance
-    get_derived_products() reads links when the feed is saved, else this stash —
-    so the declared product set is identical at step 4 and at provisioning."""
-    from georiva.core.models import Catalog
-
-    catalog = None
-    if session_data.get("catalog_mode") == "create":
-        catalog = Catalog(
-            slug=session_data.get("new_catalog_slug", ""),
-            name=session_data.get("new_catalog_name", ""),
-        )
-    elif session_data.get("catalog_id"):
-        catalog = Catalog.objects.filter(pk=session_data["catalog_id"]).first()
-    feed = model_cls(catalog=catalog) if catalog else model_cls()
-    feed._wizard_selected_keys = session_data.get("selected_collection_keys", [])
-    return feed
 
 
 def setup_wizard_select(request):
@@ -1471,7 +1421,7 @@ def wizard_step3_collections(request, model_name):
                 }
             )
             request.session[_wizard_session_key(model_name)] = session_data
-            return redirect("wizard_step4_products", model_name=model_name)
+            return redirect("wizard_provision", model_name=model_name)
 
         for e in errors:
             messages.error(request, e)
@@ -1491,165 +1441,6 @@ def wizard_step3_collections(request, model_name):
             "prefill_keys": prefill_keys,
             "step": 3,
             "link_form_cls": link_form_cls,
-        },
-    )
-
-
-def _product_chain_context(definitions, label_by_key):
-    """The product-chain read-model the wizard step renders from: topological
-    stage lanes, each product's direct dependencies (for "needs" chips), and the
-    transitive closures both directions (the server-side gate and the client-side
-    cascade adjacency).
-
-    A malformed declaration (duplicate keys, unknown ``depends_on``, a cycle)
-    can't be laid out into stages; rather than 500, fall back to a single lane
-    and return the error string so the step still renders and names the problem.
-    """
-    from georiva.core.derived_products.chain import (
-        ChainError,
-        dependencies_closure,
-        dependents_closure,
-        product_dependencies,
-        topological_stages,
-    )
-
-    keys = list(label_by_key)
-    try:
-        stages = topological_stages(definitions)
-        direct = {k: sorted(v) for k, v in product_dependencies(definitions).items()}
-        dep_closures = {k: dependencies_closure(definitions, k) for k in keys}
-        dependent_closures = {k: dependents_closure(definitions, k) for k in keys}
-        error = None
-    except ChainError as exc:
-        stages = [list(definitions)]
-        direct = {k: [] for k in keys}
-        dep_closures = {k: set() for k in keys}
-        dependent_closures = {k: set() for k in keys}
-        error = str(exc)
-
-    return {
-        "stages": stages,
-        "direct_deps": direct,
-        "dep_closures": dep_closures,
-        "dep_closures_json": {k: sorted(v) for k, v in dep_closures.items()},
-        "dependent_closures_json": {k: sorted(v) for k, v in dependent_closures.items()},
-        "error": error,
-    }
-
-
-def wizard_step4_products(request, model_name):
-    """Step 4: configure the derived products the feed declares (ADR-0008).
-
-    A feed that declares no products skips this step straight to provisioning.
-    """
-    model_cls, err = _get_model_or_redirect(request, model_name)
-    if err:
-        return err
-
-    session_data = request.session.get(_wizard_session_key(model_name), {})
-    if not session_data.get("selected_collection_keys"):
-        return redirect("wizard_step3_collections", model_name=model_name)
-
-    feed = _transient_feed_for_products(model_cls, session_data)
-    definitions = feed.get_derived_products()
-    if not definitions:
-        # Nothing to configure — don't show an empty step.
-        return redirect("wizard_provision", model_name=model_name)
-
-    verbose_name = model_cls._meta.verbose_name
-    saved = session_data.get("derived_products_config", {})
-    # Prior tick selection, if the operator has visited this step before (a
-    # back-navigation); None means "not chosen yet" -> fall back to default_enabled.
-    session_selected = session_data.get("selected_product_keys")
-    posted_selected = set(request.POST.getlist("products")) if request.method == "POST" else None
-
-    label_by_key = {d.key: d.label for d in definitions}
-    chain = _product_chain_context(definitions, label_by_key)
-    if chain["error"]:
-        messages.error(request, chain["error"])
-
-    entries = {}
-    for defn in definitions:
-        form_cls = build_product_config_form(defn)
-        if form_cls is None:
-            form = None
-        elif request.method == "POST":
-            form = form_cls(request.POST, prefix=defn.key)
-        else:
-            form = form_cls(initial=saved.get(defn.key, {}), prefix=defn.key)
-
-        if posted_selected is not None:
-            checked = defn.key in posted_selected
-        elif session_selected is not None:
-            checked = defn.key in session_selected
-        else:
-            checked = defn.default_enabled
-
-        entries[defn.key] = {
-            "definition": defn,
-            "config_form": form,
-            "checked": checked,
-            # Direct-dependency labels, for the card's "needs: X" chips.
-            "needs": [label_by_key[dep] for dep in chain["direct_deps"].get(defn.key, [])],
-        }
-
-    # Entries grouped into topological stage lanes (single lane on a broken chain).
-    stage_lanes = [[entries[d.key] for d in stage] for stage in chain["stages"]]
-
-    if request.method == "POST":
-        errors = []
-        products_config = {}
-        for defn in definitions:
-            entry = entries[defn.key]
-            form = entry["config_form"]
-            # Config is validated only for ticked products; an unticked product
-            # (or a ticked one with no options) provisions with schema defaults
-            # (empty config), so a bad value on a product the operator opted out
-            # of never blocks the wizard.
-            if not entry["checked"] or form is None:
-                products_config[defn.key] = {}
-            elif form.is_valid():
-                products_config[defn.key] = {k: _to_json_safe(v) for k, v in form.cleaned_config.items()}
-            else:
-                errors.append(f"{defn.label}: {'; '.join(form.errors.get('__all__', []))}".strip(": "))
-
-        # Enforce the chain server-side: every ticked product must have its whole
-        # dependency closure ticked too. JS cascade is advisory — this is the
-        # authoritative gate, so a hand-crafted POST can't smuggle in an orphan.
-        selected_keys = {k for k, e in entries.items() if e["checked"]}
-        for key in selected_keys:
-            missing = chain["dep_closures"].get(key, set()) - selected_keys
-            if missing:
-                errors.append(
-                    _("%(product)s needs %(deps)s to be enabled too.")
-                    % {
-                        "product": label_by_key[key],
-                        "deps": ", ".join(sorted(label_by_key.get(m, m) for m in missing)),
-                    }
-                )
-
-        if not errors:
-            session_data["derived_products_config"] = products_config
-            session_data["selected_product_keys"] = [k for k in label_by_key if entries[k]["checked"]]
-            request.session[_wizard_session_key(model_name)] = session_data
-            return redirect("wizard_provision", model_name=model_name)
-
-        for e in errors:
-            messages.error(request, e)
-
-    return render(
-        request,
-        "georivasources/wizard_step4_products.html",
-        {
-            "breadcrumbs_items": _wizard_breadcrumbs(model_name, verbose_name, _("Step 4 — Derived Products")),
-            "header_title": f"{verbose_name} — {_('Step 4 — Derived Products')}",
-            "header_icon": "cogs",
-            "model_name": model_name,
-            "source_verbose_name": verbose_name,
-            "stage_lanes": stage_lanes,
-            "dependencies_closure_json": chain["dep_closures_json"],
-            "dependents_closure_json": chain["dependent_closures_json"],
-            "step": 4,
         },
     )
 
@@ -1722,9 +1513,6 @@ def wizard_provision(request, model_name):
             global_config=global_config,
             selected_definitions=selected_definitions,
         )
-        # Derived products are configured against the now-saved feed's declared
-        # definitions (ADR-0008); a feed declaring none provisions nothing here.
-        service.provision_derived_products(data_feed, selected_products_from_session(data_feed, session_data))
         request.session.pop(_wizard_session_key(model_name), None)
         messages.success(
             request,
@@ -1734,11 +1522,45 @@ def wizard_provision(request, model_name):
                 "n": len(collections),
             },
         )
-        return redirect("data_feed_detail", pk=data_feed.pk)
+        return redirect("wizard_done", feed_pk=data_feed.pk)
 
     except Exception as exc:
         messages.error(request, _("Provisioning failed: %s") % exc)
         return redirect("wizard_step3_collections", model_name=model_name)
+
+
+def wizard_done(request, feed_pk):
+    """The wizard's last page: the feed is set up, and these products can be made from its data
+    (ADR 0066 §22). Setting up a feed creates no product; with none to suggest, it ends on the
+    feed's page as every wizard does (ADR 0061 §6)."""
+    from georiva.core.models import Collection
+    from georiva.organisations.access import require_active_org
+    from georiva.processing.views import suggested
+
+    feed = get_org_object_or_404(request, DataFeed, pk=feed_pk)
+    collections = list(Collection.objects.filter(feed_links__data_feed=feed).select_related("catalog").distinct())
+    context = suggested.context(request, collections, require_active_org(request))
+    if not context["suggestions"]:
+        return redirect("data_feed_detail", pk=feed.pk)
+    verbose_name = feed.get_real_instance_class()._meta.verbose_name
+    label = _("Set up")
+    return render(
+        request,
+        "georivasources/wizard_done.html",
+        {
+            **context,
+            "breadcrumbs_items": [
+                {"url": reverse("wagtailadmin_home"), "label": _("Home")},
+                {"url": reverse("feed_list"), "label": _("Feeds")},
+                {"url": reverse("data_feed_detail", kwargs={"pk": feed.pk}), "label": feed.name},
+                {"url": None, "label": label},
+            ],
+            "header_title": f"{verbose_name} — {label}",
+            "header_icon": "check",
+            "feed": feed,
+            "collections": collections,
+        },
+    )
 
 
 def derived_product_runs(request, product_pk):

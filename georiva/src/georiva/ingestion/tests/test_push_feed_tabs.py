@@ -59,7 +59,7 @@ class TabStripTests(TabBase):
             ("edit/", "Settings", settings),
         ):
             tabs = self._tabs(self.base + path)
-            self.assertEqual(set(tabs), {"Deliveries", "Upload", "Senders", "Settings"}, path)
+            self.assertEqual(set(tabs), {"Deliveries", "Upload", "Senders", "Derived products", "Settings"}, path)
             self.assertEqual([name for name, (on, _) in tabs.items() if on], [active], path)
             self.assertEqual(tabs[active][1], href)
 

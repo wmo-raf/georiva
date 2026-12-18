@@ -188,7 +188,11 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
     feed's page, on the Collection page, and on the empty products listing, from one list of templates matching each
     collection. The feed wizard's Derived Products step is removed; setting up a feed creates no product. A template
     that needs another product (an anomaly needs a normal) offers a matching existing one, or walks through creating
-    it first in the same flow.
+    it first in the same flow. A template's input declares what it matches (`Match`: standard names, time
+    statistics and windows, cadences, forecast or not, or a plugin's own collections as `<app label>/<definition
+    key>`); `processing.suggestions.suggestions(collections, organisation)` is the one list, leaving out a template
+    a product already made reads that Variable with. The pull feed wizard's last page is a "Set up" page after the
+    feed is saved, listing the suggestions; with none it ends on the feed's page as ADR 0061 §6 has it.
 
 23. **Pages link both ways.** Every Collection and product names what it is derived from and what uses it; a
     product's Inputs & outputs tab shows the whole chain; an output Item shows the Items it was made from. A product

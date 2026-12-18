@@ -8,7 +8,19 @@
     {{ block.super }}
     <link rel="stylesheet" href="{% static 'core/css/swatch.css' %}">
     <link rel="stylesheet" href="{% static 'core/css/panel.css' %}">
+    <link rel="stylesheet" href="{% static 'core/css/badges.css' %}">
+    <link rel="stylesheet" href="{% static 'core/css/status.css' %}">
+    <link rel="stylesheet" href="{% static 'core/css/object_page.css' %}">
     <style>
+        .ci-products-heading {
+            margin: 0 0 0.75rem;
+            font-size: 1rem;
+        }
+
+        .ci-products-heading:not(:first-child) {
+            margin-top: 1.5rem;
+        }
+
         .ci-variable__name .w-status {
             margin-block: 0;
         }
@@ -467,6 +479,27 @@
 
     {# ── Timeseries (ADR 0058) ── #}
     {% timeseries_store_panel collection %}
+
+    {# ── Derived products: what reads it, what is suggested for it (ADR 0066 §22) ── #}
+    {% if derived_products.using_products or derived_products.suggestions %}
+        <section class="gr-panel ci-derived-products" aria-labelledby="ci-products-title">
+            <div class="gr-panel__head">
+                <h2 class="gr-panel__title" id="ci-products-title">{% trans "Derived products" %}</h2>
+            </div>
+            <div class="gr-panel__body">
+                {% with using_products=derived_products.using_products suggestions=derived_products.suggestions may_add_product=derived_products.may_add_product %}
+                    {% if using_products %}
+                        <h3 class="ci-products-heading">{% trans "Used by" %}</h3>
+                        {% include "georivaprocessing/suggestions/_using.html" %}
+                    {% endif %}
+                    {% if suggestions %}
+                        <h3 class="ci-products-heading">{% trans "Suggested" %}</h3>
+                        {% include "georivaprocessing/suggestions/_suggested.html" %}
+                    {% endif %}
+                {% endwith %}
+            </div>
+        </section>
+    {% endif %}
 
     {# ── Items ── #}
     {% comment %}
