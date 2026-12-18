@@ -106,6 +106,7 @@ from .constants import (
     WINDOW_STATISTIC,
 )
 from .create import (
+    band_label,
     collection_id,
     fill_load_units,
     from_template,
@@ -150,6 +151,7 @@ from .lifecycle import (
 from .reading import (
     Losing,
     ProductInput,
+    distinct_inputs,
     inputs,
     losing_with,
     maker_of,

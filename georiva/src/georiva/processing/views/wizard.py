@@ -647,7 +647,7 @@ def _publish(request, organisation, template, state, context):
                     entry.description or _("Dataset %(n)s") % {"n": i},
                     _input_text(entry.variable or entry.maker, organisation),
                 )
-                for i, entry in enumerate(inputs, 1)
+                for i, entry in enumerate(products.distinct_inputs(inputs), 1)
                 if entry.variable is not None or entry.maker is not None
             ],
             "range": RangeForm.initial_from(state.get("arguments") or {}),

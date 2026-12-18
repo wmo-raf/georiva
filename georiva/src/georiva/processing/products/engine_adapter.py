@@ -151,7 +151,9 @@ class ProductUnits:
 
         found, _ = Unit.objects.get_or_create(symbol=units, defaults={"name": units})
         collection = self.provision_collection(unit)
-        name = f"{collection.name}: {band}" if band else collection.name
+        from .create import band_label
+
+        name = f"{collection.name}: {band_label(self.product, band)}" if band else collection.name
         variable, _ = Variable.objects.get_or_create(
             collection=collection,
             slug=band or self.product.output_variable,

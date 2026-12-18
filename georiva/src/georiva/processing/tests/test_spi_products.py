@@ -15,6 +15,7 @@ from unittest import mock
 import numpy as np
 import pandas as pd
 import xarray as xr
+from bs4 import BeautifulSoup
 from django.core.exceptions import ValidationError
 
 from georiva.core import values
@@ -263,6 +264,7 @@ class TemplateTests(SpiTestCase):
         products.validate(index)
 
     def test_the_wizard_asks_for_the_fit_once_and_wires_all_three(self):
+        from bs4 import BeautifulSoup
         from django.contrib.auth import get_user_model
         from django.urls import reverse
 
@@ -283,9 +285,13 @@ class TemplateTests(SpiTestCase):
         self.assertContains(schedule, 'name="lookback" value="3"')
         self.client.post(url("schedule"), {"lookback": "3"})
         self.client.post(url("outputs"), {"name": "SPI-3 (wizard)", "slug": "spi-3-w", "catalog": self.climate.pk})
+        facts = BeautifulSoup(self.client.get(url("publish")).content, "html.parser").select_one(".gr-product-facts")
+        self.assertEqual(facts.get_text(" ").count(self.template_fit.name), 1, facts.get_text(" "))
         self.client.post(url("publish"), {"action": "draft"})
         made = DerivedProduct.objects.get(slug="spi-3-w")
         self.assertEqual(made.arguments["lookback"], 3)
+        self.assertEqual(len(products.inputs(made)), 4)
+        self.assertEqual(len(products.distinct_inputs(products.inputs(made))), 2)
         self.assertEqual(self.wired(made), {band: ("climate/spi-3-fit-t", [band]) for band in SPI_BANDS})
 
 
@@ -307,6 +313,24 @@ class TemplateTests(SpiTestCase):
         self.assertIn("Months", headings)
         self.assertNotIn("Dekads", headings)
         self.assertNotIn("Pentads", headings)
+
+    def test_the_index_step_cards_name_the_fits_fields_in_words(self):
+        from django.urls import reverse
+
+        index = products.from_template(
+            self.catalogue.get(SPI),
+            organisation=self.organisation,
+            name="SPI-3 (template)",
+            slug="spi-3-t",
+            inputs={"value": self.rain, "alpha": self.template_fit},
+        )
+        self.fit_steps_page()  # signs in
+        soup = BeautifulSoup(self.client.get(reverse("products_workflow", args=[index.pk])).content, "html.parser")
+        shown = " ".join(card.get_text(" ", strip=True) for card in soup.select(".gr-product-step"))
+        self.assertIn("Shape of the distribution", shown)
+        self.assertIn("Share of dry totals", shown)
+        self.assertNotIn("Variable alpha", shown)
+        self.assertNotIn("prob_zero", shown)
 
     def test_the_fit_method_is_offered_in_words(self):
         offered = [o.get_text(strip=True) for o in self.fit_steps_page().select('select[name$="method"] option')]

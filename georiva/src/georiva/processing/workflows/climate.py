@@ -142,6 +142,12 @@ BANDS = "bands"
 #: What ``spi_fit`` fits, as its result's bands: the gamma distribution's shape and scale, fitted to the
 #: totals above nothing, and the share of totals that are nothing.
 SPI_PARAMETERS = ("alpha", "beta", "prob_zero")
+#: Each of them in words: what a list of fields or a step card shows for it.
+SPI_PARAMETER_LABELS = {
+    "alpha": "Shape of the distribution",
+    "beta": "Scale of the distribution",
+    "prob_zero": "Share of dry totals",
+}
 #: How far a standardized index goes: a probability of 0 or 1 is this far from the mean, not infinitely.
 SPI_LIMIT = 8.21
 
@@ -153,7 +159,7 @@ SPI_LIMIT = 8.21
     units=UnitRule.DIMENSIONLESS,
     bands={"alpha": UnitRule.DIMENSIONLESS, "beta": UnitRule.SAME, "prob_zero": UnitRule.DIMENSIONLESS},
     fields={"slot": Field.SLOT},
-    labels={"slot": "Calendar slot", "method": "How the distribution is fitted"},
+    labels={"slot": "Calendar slot", "method": "How the distribution is fitted", **SPI_PARAMETER_LABELS},
     choices={"method": {"ML": "Maximum likelihood", "APP": "Thom's approximation (quicker)"}},
     version="1",
 )
@@ -197,6 +203,7 @@ def spi_fit(data, slot: dict, method: Literal["ML", "APP"] = "ML"):
         **data.attrs,
         "units": "dimensionless",
         "band_units": {"alpha": "dimensionless", "beta": units, "prob_zero": "dimensionless"},
+        "band_labels": dict(SPI_PARAMETER_LABELS),
     }
     return result
 

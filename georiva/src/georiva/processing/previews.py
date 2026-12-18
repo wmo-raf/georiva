@@ -373,6 +373,8 @@ def draw(result) -> tuple[dict, bytes]:
         facts["times"] = times
     if bands is not None:
         facts["bands"] = bands
+        labels = result.attrs.get("band_labels") or {}
+        facts["band_labels"] = [str(labels.get(band, band)) for band in bands]
     return facts, picture
 
 

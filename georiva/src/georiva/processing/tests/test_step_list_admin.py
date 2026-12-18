@@ -308,6 +308,10 @@ class NotAListTests(AdminTestCase):
         self.assertIsNone(soup.select_one('button[value^="remove:"]'))
         self.assertIsNone(soup.select_one('button[value^="add:"]'))
 
+    def test_with_no_values_to_choose_it_offers_no_save(self):
+        soup = self.soup(self.url)
+        self.assertIsNone(soup.select_one(".gr-settings-tab__actions"))
+
     def test_its_steps_are_not_changed(self):
         before = self.made.graph
         response = self.client.post(self.url, {"action": "remove:twice"})

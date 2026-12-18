@@ -160,6 +160,10 @@ class ProcessEntry:
     #: A choice's values in words, by parameter name then value: ``{"method": {"ML": "Maximum likelihood"}}``.
     choices: dict = field(default_factory=dict, compare=False)
 
+    def band_label(self, band: str) -> str:
+        """One field of a result of several, in words: as its ``labels`` say, else its name."""
+        return str(self.labels.get(band, band))
+
     def choice_label(self, name: str, value) -> str:
         """One of parameter ``name``'s choices in words: as declared, else the value itself."""
         return str((self.choices.get(name) or {}).get(value, value))

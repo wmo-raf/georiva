@@ -141,6 +141,12 @@ def output_bands(product) -> list[str]:
     return [product.output_variable]
 
 
+def band_label(product, band: str) -> str:
+    """``band`` of ``product``'s output in words ("Shape of the distribution"), as its result's process says."""
+    entry = _result_process(product.graph)
+    return entry.band_label(band) if entry is not None and band in entry.bands else band
+
+
 def _result_process(graph: dict):
     """The registered process of ``graph``'s result step, or ``None``."""
     from ..workflows.processes import process_registry

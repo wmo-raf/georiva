@@ -47,7 +47,11 @@ def _rows(request):
     rows = []
     for product in found:
         status = status_of(product, latest.get(product.engine_type))
-        reads = [entry.collection.name for entry in products.inputs(product) if entry.collection is not None]
+        reads = [
+            entry.collection.name
+            for entry in products.distinct_inputs(products.inputs(product))
+            if entry.collection is not None
+        ]
         rows.append(
             ProductRow(
                 name=product.name,

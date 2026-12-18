@@ -47,6 +47,26 @@ def inputs(product) -> list[ProductInput]:
     return found
 
 
+def distinct_inputs(entries) -> list[ProductInput]:
+    """``entries`` with each dataset once: several steps reading one collection (an index reading each band
+    of a fit) are one dataset, said where it is first read."""
+    seen, found = set(), []
+    for entry in entries:
+        collection = getattr(entry, "collection", None)
+        maker = getattr(entry, "maker", None)
+        if collection is not None:
+            key = ("collection", collection.pk)
+        elif maker is not None:
+            key = ("maker", maker.pk)
+        else:
+            key = ("arguments", str(entry.arguments.get("id")))
+        if key in seen:
+            continue
+        seen.add(key)
+        found.append(entry)
+    return found
+
+
 def output_collections(product):
     """The collections ``product`` writes: one, or one per value of a variant making collections."""
     from georiva.core.models import Collection

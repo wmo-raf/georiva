@@ -20,7 +20,7 @@ from django.utils.translation import gettext as _
 from django.utils.translation import gettext_lazy as _lazy
 
 from georiva.geoprocessing import slots
-from georiva.processing.products import PERIOD
+from georiva.processing.products import PERIOD, band_label
 from georiva.processing.products.constants import RUN, WINDOW
 from georiva.processing.workflows import refs, step_list
 from georiva.processing.workflows import run as workflow
@@ -230,6 +230,8 @@ def _shown(node: dict, arguments: dict, numbers: dict, found=None, *, leave_out=
             argument.note = _("made when it first runs")
         elif found is not None and found.variable is not None and name == "bands":
             argument.value = found.variable.name
+        elif found is not None and found.maker is not None and name == "bands" and isinstance(value, list):
+            argument.value = ", ".join(band_label(found.maker, str(band)) for band in value)
         shown.append(argument)
     return shown
 

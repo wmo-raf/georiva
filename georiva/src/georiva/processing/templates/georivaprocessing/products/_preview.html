@@ -69,7 +69,7 @@
                     {% endif %}
                     {% if preview.facts.bands %}
                         <dt>{% trans "Fields" %}</dt>
-                        <dd class="gr-preview-bands">{% blocktrans trimmed with first=preview.facts.bands.0 count=preview.facts.bands|length %}This step makes {{ count }} fields ({{ first }} and the rest); {{ first }} is shown.{% endblocktrans %}</dd>
+                        <dd class="gr-preview-bands">{% blocktrans trimmed with first=preview.facts.band_labels.0|default:preview.facts.bands.0 count=preview.facts.bands|length %}This step makes {{ count }} fields ({{ first }} and the rest); {{ first }} is shown.{% endblocktrans %}</dd>
                     {% endif %}
                     <dt>{% trans "Computed" %}</dt>
                     <dd>{{ preview.facts.computed_at|slice:":16" }} UTC — {% trans "kept for 24 hours, then computed again when asked for" %}</dd>
