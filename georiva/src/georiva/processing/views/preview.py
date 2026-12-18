@@ -13,6 +13,7 @@ from django.contrib import messages
 from django.http import Http404, HttpResponse, JsonResponse
 from django.shortcuts import redirect, render
 from django.urls import reverse
+from django.utils.http import urlencode
 from django.utils.translation import gettext as _
 from django.views.decorators.http import require_GET
 
@@ -43,7 +44,7 @@ def preview(request, pk):
     product = get_product(request, pk, "change")
     target = products.edited(product)
     cards, step, step_id, units, labels, unit, label = _choices(request, target)
-    here = f"{reverse('products_preview', args=[product.pk])}?step={step_id}&unit={label}"
+    here = f"{reverse('products_preview', args=[product.pk])}?{urlencode({'step': step_id, 'unit': label})}"
 
     found, error = None, ""
     if unit is None:
@@ -51,8 +52,8 @@ def preview(request, pk):
     else:
         try:
             if request.method == "POST":
-                previews.request(product, unit, step)
-                messages.success(request, _("The preview is being computed."))
+                if previews.request(product, unit, step).state == previews.RUNNING:
+                    messages.success(request, _("The preview is being computed."))
                 return redirect(here)
             found = previews.find(product, unit, step)
         except (workflow.UnknownProcess, ValueError) as e:
@@ -63,7 +64,7 @@ def preview(request, pk):
     )
     context.update(
         {
-            "steps": cards,
+            "steps": _steps(product, target, cards, unit if not error else None, label),
             "step_id": step_id,
             "unit_labels": labels,
             "unit_label": label,
@@ -83,6 +84,23 @@ def preview(request, pk):
                 "ramp": found.facts.get("ramp"),
             }
     return render(request, "georivaprocessing/products/preview.html", context)
+
+
+def _steps(product, target, cards, unit, label) -> list[dict]:
+    """Each step to preview up to, its address and whether its preview is made yet: moving to
+    one already made shows it at once, computing nothing."""
+    result = workflow.result_node(target.graph)
+    asked = [None if card.node_id == result else card.node_id for card in cards]
+    seen = previews.states(product, unit, asked) if unit is not None else {}
+    base = reverse("products_preview", args=[product.pk])
+    return [
+        {
+            "card": card,
+            "state": seen.get(step, ""),
+            "url": f"{base}?{urlencode({'step': card.node_id, 'unit': label})}",
+        }
+        for card, step in zip(cards, asked, strict=True)
+    ]
 
 
 @require_GET

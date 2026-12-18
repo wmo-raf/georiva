@@ -120,6 +120,21 @@ def _reads(value):
             yield from _reads(inner)
 
 
+def parameters_named(value) -> set[str]:
+    """Every parameter ``value`` — a graph, a step or an argument — names, its callbacks' included.
+
+    A callback's own parameters (a reducer's ``data``) are among them: what the
+    graph's parameters are is for the caller to say.
+    """
+    if isinstance(value, dict):
+        if set(value) == {"from_parameter"}:
+            return {value["from_parameter"]}
+        return set().union(*(parameters_named(inner) for inner in value.values()))
+    if isinstance(value, list):
+        return set().union(*(parameters_named(inner) for inner in value))
+    return set()
+
+
 def result_node(graph: dict) -> str | None:
     """The id of the step whose result is the graph's."""
     return next((node_id for node_id, node in nodes(graph).items() if node.get("result")), None)
