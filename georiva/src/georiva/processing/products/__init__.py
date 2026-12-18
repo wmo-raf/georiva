@@ -107,6 +107,8 @@ from .constants import (
 )
 from .create import (
     band_label,
+    cell_arguments,
+    cell_km,
     collection_id,
     fill_load_units,
     from_template,
@@ -239,6 +241,8 @@ __all__ = [
     "follow_every_process_version",
     "follow_process_versions",
     "from_template",
+    "cell_arguments",
+    "cell_km",
     "has_draft",
     "inputs",
     "lookback",

@@ -90,10 +90,13 @@
     background: var(--w-color-surface-page);
 }
 
+/* One row down to narrow screens: the name gives way first (cut with an ellipsis, whole in its
+   title), then the facts; the status and the actions keep their size and stay on the row. */
 .gr-cards-card__head {
+    --gr-cards-head: var(--w-color-surface-header);
     display: flex;
     align-items: center;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     gap: 0.5rem 0.6rem;
     min-height: 2.75rem;
     padding: 0.35rem 0.75rem;
@@ -110,7 +113,8 @@
 
 /* The whole card is a link (see .gr-cards-card__link); say so on hover. */
 .gr-cards-card:hover .gr-cards-card__head {
-    background: color-mix(in srgb, var(--w-color-text-label) 7%, var(--w-color-surface-header));
+    --gr-cards-head: color-mix(in srgb, var(--w-color-text-label) 7%, var(--w-color-surface-header));
+    background: var(--gr-cards-head);
 }
 
 .gr-cards-card__icon { flex: none; display: inline-flex; }
@@ -120,10 +124,14 @@
    buttons inside an <a>, which would be invalid HTML and would break
    keyboard navigation. */
 .gr-cards-card__link {
+    flex: 0 1 auto;
+    min-width: 4rem;
     font-weight: 600;
     color: var(--w-color-text-label);
     text-decoration: none;
-    overflow-wrap: anywhere;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 .gr-cards-card__link::after {
     content: "";
@@ -133,14 +141,16 @@
 }
 
 .gr-cards-card__label {
+    flex: none;
     font-size: 0.8rem;
     color: var(--w-color-text-meta);
 }
 
 .gr-cards-card__status {
+    flex: none;
     display: inline-flex;
     align-items: center;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     gap: 0.4rem;
     font-size: 0.85rem;
     color: var(--w-color-text-meta);
@@ -151,11 +161,15 @@
 .gr-cards-card--inactive .gr-cards-card__link,
 .gr-cards-card--inactive .gr-cards-card__label { opacity: 0.55; }
 
-/* What it holds or does, muted, at the row's end before the actions: two lines at most, cut with an
-   ellipsis (the whole text is its title, cards.js), so a long one never pushes the actions under it. */
+/* What it holds or does, muted, at the row's end before the actions: two lines at most, so a long one
+   never pushes the actions under it. A long word (an address name) is broken rather than cut sideways.
+   Where it is cut, cards.js marks it --cut and an ellipsis ends its last line over a fade: a clamp in a
+   flex row draws none of its own. The whole text is its title (cards.js). */
 .gr-cards-card__facts {
     flex: 1 1 12rem;
     min-width: 0;
+    position: relative;
+    overflow-wrap: break-word;
     margin-inline-start: auto;
     text-align: end;
     color: var(--w-color-text-meta);
@@ -167,8 +181,18 @@
     line-clamp: 2;
     overflow: hidden;
 }
-.gr-cards-card__facts:empty { flex: 1 1 0; }
 .gr-cards-card__facts b { color: var(--w-color-text-label); font-weight: 600; }
+.gr-cards-card__facts--cut::after {
+    content: "\2026";
+    position: absolute;
+    inset-inline-end: 0;
+    bottom: 0;
+    padding-inline-start: 1.5em;
+    background: linear-gradient(to right, transparent, var(--gr-cards-head) 1.2em);
+}
+[dir="rtl"] .gr-cards-card__facts--cut::after {
+    background: linear-gradient(to left, transparent, var(--gr-cards-head) 1.2em);
+}
 
 .gr-cards-card__actions {
     flex: none;
@@ -209,6 +233,7 @@
 
 /* Narrow screens keep the name, status and actions, as the tree drops its data line. */
 @media (max-width: 50em) {
+    .gr-cards-card__head { flex-wrap: wrap; }
     .gr-cards-card__facts { display: none; }
     .gr-cards-card__actions { margin-inline-start: auto; }
 }

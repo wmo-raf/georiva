@@ -69,6 +69,9 @@ class Match:
     forecast: bool | None = None
     #: A plugin's own collections: ``"<app label of its feed model>/<definition key>"``, any of.
     collections: tuple = ()
+    #: Also the field a derived product writes, whatever its standard name (an anomaly, an SPI): one
+    #: value per place — not areas, not a fit's several parameters. Whether it is a forecast still holds.
+    products: bool = False
 
     def asks(self) -> bool:
         return bool(
@@ -78,6 +81,7 @@ class Match:
             or self.cadences
             or self.forecast is not None
             or self.collections
+            or self.products
         )
 
     def fits(self, variable, collection, collection_keys=()) -> bool:
@@ -85,6 +89,10 @@ class Match:
         the collection's ``"<app label>/<definition key>"`` of each feed that declared it."""
         if not self.asks():
             return False
+        if self.forecast is not None and collection.is_forecast != self.forecast:
+            return False
+        if self.products and collection.derived_by:
+            return writes_one_field(collection)
         checks = [
             (self.standard_names, variable.standard_name),
             (self.time_statistics, variable.time_statistic),
@@ -93,9 +101,23 @@ class Match:
         ]
         if any(wanted and value not in wanted for wanted, value in checks):
             return False
-        if self.forecast is not None and collection.is_forecast != self.forecast:
-            return False
         return not self.collections or bool(set(self.collections) & set(collection_keys))
+
+
+def writes_one_field(collection) -> bool:
+    """Whether the product writing ``collection`` writes one field per place and time: not areas (a
+    vector result), not the several parameters of a fit (a result along bands)."""
+    from georiva.processing.products import producer_of
+    from georiva.processing.workflows import run as workflow
+
+    from .processes import Kind, process_registry
+
+    product = producer_of(collection)
+    if product is None:
+        return False
+    node = workflow.nodes(product.graph).get(workflow.result_node(product.graph) or "", {})
+    entry = process_registry.get(node.get("process_id", ""))
+    return entry is not None and entry.produces == Kind.RASTER and not entry.bands
 
 
 @dataclass(frozen=True)
@@ -137,6 +159,10 @@ class ProductTemplate:
     #: Suggested values of the workflow's parameters, changed in the wizard.
     arguments: dict = field(default_factory=dict)
     run_mode: str = "fixed"
+    #: Arguments sized by the grid of the data read, filled over ``arguments`` when a product is made from it:
+    #: ``{name: (cells, power)}`` — ``cells`` cells of the first input's grid, in km (power 1) or km²
+    #: (power 2). Left as ``arguments`` says where the grid cannot be told.
+    per_cell: dict = field(default_factory=dict)
     #: Which list-valued arguments are variants, and what each becomes (``DerivedProduct.variants``):
     #: the template decides, not the user (ADR 0066 §10).
     variants: dict = field(default_factory=dict)

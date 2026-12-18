@@ -291,13 +291,17 @@ def from_template(
     first = inputs.get(template.inputs[0].node) if template.inputs else None
     if first is None:
         first = next((chosen for chosen in inputs.values() if not isinstance(chosen, DerivedProduct)), None)
+    arguments = arguments or {}
+    sized = {}
+    if template.per_cell and not set(template.per_cell) <= set(arguments) and not isinstance(first, DerivedProduct):
+        sized = cell_arguments(template, first)
     product = new_product(
         organisation=organisation,
         name=name,
         slug=slug,
         description=description or template.summary,
         graph=graph,
-        arguments={**template.arguments, **(arguments or {})},
+        arguments={**template.arguments, **sized, **arguments},
         output_catalog=output_catalog,
         run_mode=template.run_mode,
         variants=template.variants if variants is None else variants,
@@ -307,6 +311,62 @@ def from_template(
     product.template = template.id
     product.save(update_fields=["template"])
     return product
+
+
+#: Kilometres in a degree of latitude, on the sphere.
+KM_PER_DEGREE = 111.32
+
+
+def cell_km(variable) -> float | None:
+    """The side of a cell of ``variable``'s grid, in km (the root of its area at the grid's middle), or
+    ``None`` when it cannot be told: from its collection's latest Item that says its grid, else from a
+    small window of its latest field read through ``core.values`` (a harvested Item says none)."""
+    import math
+
+    from georiva.core import values
+    from georiva.core.models import Asset, Item
+
+    if variable is None:
+        return None
+    latest = Item.objects.filter(collection_id=variable.collection_id).order_by("-time", "-pk")
+    found = latest.exclude(width=None).exclude(bounds=None).values_list("width", "height", "bounds").first()
+    if found is not None and found[0] and found[1] and found[2]:
+        width, height, (west, south, east, north) = found
+        dx, dy, middle = (east - west) / width, (north - south) / height, (north + south) / 2
+    else:
+        asset = values.readable(Asset.objects.filter(variable=variable)).order_by("-item__time", "-pk").first()
+        if asset is None or not asset.item.bounds:
+            return None
+        west, south, east, north = asset.item.bounds
+        lon, lat = (west + east) / 2, (south + north) / 2
+        try:
+            field = values.window(asset, (lon - 1, lat - 1, lon + 1, lat + 1))
+        except Exception:  # noqa: BLE001 — a grid that cannot be read leaves the template's values
+            return None
+        dx, dy, middle = abs(field.transform.a), abs(field.transform.e), lat
+    if not dx or not dy:
+        return None
+    side = math.sqrt(dx * dy * math.cos(math.radians(middle))) * KM_PER_DEGREE
+    return side if math.isfinite(side) and side > 0 else None
+
+
+def _round(value: float) -> float:
+    """``value`` to two significant figures: what a default a person reads and edits needs."""
+    if value <= 0:
+        return 0
+    rounded = float(f"{value:.2g}")
+    return int(rounded) if rounded.is_integer() else rounded
+
+
+def cell_arguments(template, variable) -> dict:
+    """The arguments ``template`` sizes by the grid (``per_cell``), for data on ``variable``'s grid: none
+    when its cell size cannot be told."""
+    if not template.per_cell:
+        return {}
+    km = cell_km(variable)
+    if km is None:
+        return {}
+    return {name: _round(cells * km**power) for name, (cells, power) in template.per_cell.items()}
 
 
 def _range(product) -> tuple[datetime, datetime]:

@@ -30,7 +30,7 @@ User = get_user_model()
 
 MEAN = "Mean over a range"
 #: Core's templates a temperature fits: not the relative anomaly, which only a quantity measured from zero does.
-FOR_TEMPERATURE = ["Anomaly against a baseline", MEAN, "Trend over a range"]
+FOR_TEMPERATURE = ["Anomaly against a baseline", "Areas above or below thresholds", MEAN, "Trend over a range"]
 
 
 def _unit(symbol):
@@ -68,6 +68,18 @@ class SuggestionsAdminTestCase(TestCase):
             card.select_one(".gr-object-card__name").get_text(strip=True)
             for card in soup.select(".gr-suggested-products > li")
         ]
+
+    def card(self, soup, name):
+        found = [
+            card
+            for card in soup.select(".gr-suggested-products > li")
+            if card.select_one(".gr-object-card__name").get_text(strip=True) == name
+        ]
+        self.assertEqual(len(found), 1, name)
+        return found[0]
+
+    def fits(self, card):
+        return " ".join(card.select_one(".gr-suggested-fits").get_text().split())
 
     def create_links(self, soup):
         return [a["href"] for a in soup.select(".gr-suggested-products a.button")]
@@ -190,13 +202,27 @@ class EmptyListingTests(SuggestionsAdminTestCase):
 
 
 class SuggestionStartsTheWizardTests(SuggestionsAdminTestCase):
-    def test_a_suggestion_opens_the_product_wizard_with_its_template_and_data_chosen(self):
-        [link] = [a for a in self.create_links(self.soup(reverse("products_list"))) if "mean-over-range" in a]
+    def test_a_variable_on_its_fits_line_opens_the_product_wizard_with_it_chosen(self):
+        card = self.card(self.soup(reverse("products_list")), MEAN)
+        [link] = [a["href"] for a in card.select(".gr-suggested-fits a")]
         response = self.client.get(link)
         self.assertRedirects(response, reverse("products_wizard", args=["inputs"]))
         soup = self.soup(reverse("products_wizard", args=["inputs"]))
         chosen = soup.select_one("select[name=load] option[selected]")
         self.assertEqual(chosen["value"], str(self.variable.pk))
+
+    def test_create_opens_the_wizard_offering_only_what_fits_its_input(self):
+        Variable.objects.create(
+            collection=self.collection, name="Cloud cover", slug="tcc", source_unit=_unit("1"), unit=_unit("1")
+        )
+        card = self.card(self.soup(reverse("products_list")), MEAN)
+        self.assertRedirects(
+            self.client.get(card.select_one("a.button")["href"]), reverse("products_wizard", args=["inputs"])
+        )
+        soup = self.soup(reverse("products_wizard", args=["inputs"]))
+        self.assertEqual([g["label"] for g in soup.select("select[name=load] optgroup")], ["Fits this input"])
+        offered = [o["value"] for o in soup.select("select[name=load] option") if o["value"]]
+        self.assertEqual(offered, [str(self.variable.pk)])
 
     def test_a_variable_the_organisation_may_not_read_is_not_chosen(self):
         other = Catalog.objects.create(
@@ -278,6 +304,7 @@ class FeedWizardTests(SuggestionsAdminTestCase):
         self.assertRedirects(response, reverse("wizard_done", args=[feed.pk]))
         soup = self.soup(reverse("wizard_done", args=[feed.pk]))
         self.assertEqual(self.suggested(soup), FOR_TEMPERATURE)
+        self.assertEqual(self.fits(self.card(soup, MEAN)), "Fits: 2 m temperature")
         self.assertFalse(DerivedProduct.objects.exists())
         self.assertEqual(Variable.objects.get(collection__catalog__slug="surface").standard_name, "air_temperature")
 
@@ -288,3 +315,86 @@ class FeedWizardTests(SuggestionsAdminTestCase):
         self.assertRedirects(
             response, reverse("data_feed_detail", kwargs={"pk": feed.pk}), fetch_redirect_response=False
         )
+
+
+class OneCardPerTemplateTests(SuggestionsAdminTestCase):
+    """A template is one card wherever suggestions are shown, naming the Variables it fits there (S1–S4)."""
+
+    def setUp(self):
+        super().setUp()
+        self.feed = DataFeed.objects.create(name="Feed", catalog=self.catalog)
+        DataFeedCollectionLink.objects.create(data_feed=self.feed, collection=self.collection, definition_key="daily")
+        self.hourly = Collection.objects.create(catalog=self.catalog, name="Hourly", slug="hourly")
+        DataFeedCollectionLink.objects.create(data_feed=self.feed, collection=self.hourly, definition_key="hourly")
+        self.extra = [
+            Variable.objects.create(
+                collection=self.hourly,
+                name=name,
+                slug=slug,
+                source_unit=_unit("K"),
+                unit=_unit("K"),
+                standard_name="air_temperature",
+            )
+            for name, slug in (("Dew point", "d2m"), ("Skin temperature", "skt"), ("Soil temperature", "stl1"))
+        ]
+        self.url = reverse("feed_derived_products", args=[self.feed.pk])
+
+    def made(self, variable, slug):
+        return products.from_template(
+            template_catalogue.get("core:mean-over-range"),
+            organisation=self.organisation,
+            name=f"Mean {variable.name}",
+            slug=slug,
+            inputs={"load": variable},
+            arguments={"range": RANGE},
+        )
+
+    def test_a_feeds_tab_shows_each_template_once_for_all_its_collections(self):
+        soup = self.soup(self.url)
+        self.assertEqual(self.suggested(soup), FOR_TEMPERATURE)
+        self.assertEqual(self.fits(self.card(soup, MEAN)), "Fits: 2 m temperature, Dew point and 2 more")
+
+    def test_each_variable_named_starts_the_wizard_with_it(self):
+        links = [a["href"] for a in self.card(self.soup(self.url), MEAN).select(".gr-suggested-fits a")]
+        self.assertEqual(len(links), 2)
+        self.assertIn(f"variable={self.variable.pk}", links[0])
+        self.assertIn(f"variable={self.extra[0].pk}", links[1])
+
+    def test_create_offers_the_feeds_data_first(self):
+        other = Collection.objects.create(catalog=self.catalog, name="Elsewhere", slug="elsewhere")
+        theirs = Variable.objects.create(
+            collection=other,
+            name="Air",
+            slug="air",
+            source_unit=_unit("K"),
+            unit=_unit("K"),
+            standard_name="air_temperature",
+        )
+        self.client.get(self.card(self.soup(self.url), MEAN).select_one("a.button")["href"])
+        soup = self.soup(reverse("products_wizard", args=["inputs"]))
+        offered = [int(o["value"]) for o in soup.select("select[name=load] option") if o["value"]]
+        self.assertEqual(offered[-1], theirs.pk)
+        self.assertEqual(set(offered[:-1]), {self.variable.pk, *(v.pk for v in self.extra)})
+
+    def test_a_used_template_stays_while_a_variable_is_left_and_says_who_uses_it(self):
+        used = self.made(self.variable, "t2m-mean")
+        card = self.card(self.soup(self.url), MEAN)
+        self.assertEqual(self.fits(card), "Fits: Dew point, Skin temperature and 1 more")
+        said = card.select_one(".gr-suggested-used")
+        self.assertIn("Already used by 1 product", said.get_text(" ", strip=True))
+        self.assertEqual([a["href"] for a in said.select("a")], [reverse("products_page", args=[used.pk])])
+
+    def test_a_template_every_variable_of_which_is_used_is_not_suggested(self):
+        for index, variable in enumerate([self.variable, *self.extra]):
+            self.made(variable, f"mean-{index}")
+        self.assertNotIn(MEAN, self.suggested(self.soup(self.url)))
+
+    def test_the_collection_page_shows_each_template_once_for_that_collection(self):
+        soup = self.soup(reverse("collection_items_list", args=[self.hourly.pk]))
+        self.assertEqual(self.suggested(soup), FOR_TEMPERATURE)
+        self.assertEqual(self.fits(self.card(soup, MEAN)), "Fits: Dew point, Skin temperature and 1 more")
+
+    def test_the_empty_listing_shows_each_template_once(self):
+        soup = self.soup(reverse("products_list"))
+        self.assertEqual(self.suggested(soup), FOR_TEMPERATURE)
+        self.assertEqual(self.fits(self.card(soup, MEAN)), "Fits: 2 m temperature, Dew point and 2 more")

@@ -9,7 +9,9 @@ objects expire a day after they are written:
   ``failed``) and, once done, what the map says beside it: the value range, the
   unit, where it lies, how wide it was read and whether that was reduced;
 - ``{org}/previews/{key}.png`` — the field, coloured over its range and
-  laid out in Web Mercator for MapLibre to place by its corners.
+  laid out in Web Mercator for MapLibre to place by its corners;
+- ``{org}/previews/{key}.geojson`` — for a step drawing areas, the areas, drawn over
+  the field they were drawn on.
 
 ``key`` is the cache key: the digest of the graph up to the step and of those of
 the product's arguments and variants it reads, the unit, the organisation and the
@@ -88,6 +90,10 @@ class Preview:
         return self._path("png")
 
     @property
+    def areas_path(self) -> str:
+        return self._path("geojson")
+
+    @property
     def facts_path(self) -> str:
         return self._path("json")
 
@@ -122,6 +128,16 @@ def read_image(preview: Preview) -> bytes | None:
     """The preview's picture, or ``None`` when it is not (or no longer) there."""
     bucket = _bucket()
     path = preview.image_path
+    if not bucket.exists(path):
+        return None
+    with bucket.open(path) as f:
+        return f.read()
+
+
+def read_areas(preview: Preview) -> bytes | None:
+    """The preview's areas as a GeoJSON document, or ``None`` when its step draws none (or it is gone)."""
+    bucket = _bucket()
+    path = preview.areas_path
     if not bucket.exists(path):
         return None
     with bucket.open(path) as f:
@@ -236,6 +252,7 @@ def make(*, organisation, graph: dict, parameters: dict, key: str, width: int) -
                 widths_read=widths_read,
             )
         facts, picture = draw(result)
+        areas = _areas_document(result)
         facts.update(_read_width(widths_read, width))
         if facts.get("min") is None:
             facts["empty_why"] = why_empty(organisation, graph, parameters)
@@ -249,10 +266,22 @@ def make(*, organisation, graph: dict, parameters: dict, key: str, width: int) -
         facts = {"state": FAILED, "error": str(e) or type(e).__name__, "empty_why": why}
     else:
         _write(preview.image_path, picture)
+        if areas is not None:
+            _write(preview.areas_path, areas)
+            facts["has_areas"] = True
         facts["state"] = DONE
     facts["computed_at"] = timezone.now().isoformat()
     _write(preview.facts_path, json.dumps(facts).encode())
     return facts
+
+
+def _areas_document(result) -> bytes | None:
+    """``result``'s areas as the GeoJSON the preview's map draws over its field; ``None`` for a field."""
+    from .workflows.areas import Areas
+
+    if not isinstance(result, Areas):
+        return None
+    return json.dumps(result.feature_collection()).encode()
 
 
 def _span(extent) -> str:

@@ -5,6 +5,7 @@ wizard suggests *Undo running total* for it, and asks the levels, the direction 
 how many days of each run.
 """
 
+from django.test import SimpleTestCase
 from django.urls import reverse
 
 from georiva.processing import products, suggestions
@@ -35,9 +36,36 @@ class SuggestionTests(ThresholdAdminTestCase):
         }
         self.assertIn((TEMPLATE, "tp"), found)
         self.assertNotIn((TEMPLATE, "t2m"), found)
+        # The template for every new period of data that is not a forecast is not offered a forecast.
+        self.assertNotIn(("core:areas-above-or-below-thresholds-per-period", "tp"), found)
+
+    def test_a_wind_component_is_not_suggested(self):
+        from georiva.core.models import Variable
+
+        from .workflow_data import unit
+
+        Variable.objects.create(
+            collection=self.forecast,
+            name="10 m u wind",
+            slug="10u",
+            source_unit=unit("m/s"),
+            unit=unit("m/s"),
+            standard_name="eastward_wind",
+        )
+        found = {(s.template.id, s.variable.slug) for s in suggestions.suggestions([self.forecast], self.organisation)}
+        self.assertNotIn((TEMPLATE, "10u"), found)
 
 
 class WizardTests(ThresholdAdminTestCase):
+    def test_the_clean_up_is_sized_by_the_forecasts_cells(self):
+        """AIFS-like here: 0.05° cells, about 5.6 km. Shown on Steps, and changed there."""
+        self.begin()
+        sized = {"close_km": 11, "min_area_km2": 120, "simplify_km": 2.8}
+        self.assertEqual(self.client.session["georiva_product_wizard"]["sized"], sized)
+        soup = self.soup(reverse("products_wizard", args=["steps"]))
+        shown = {name: soup.select_one(f"input[name$='{name}']")["value"] for name in sized}
+        self.assertEqual(shown, {"close_km": "11", "min_area_km2": "120", "simplify_km": "2.8"})
+
     def test_a_running_total_is_offered_undo_running_total(self):
         self.begin()
         steps = reverse("products_wizard", args=["steps"])
@@ -181,3 +209,125 @@ class PreviewTests(ThresholdAdminTestCase):
         error = self.text(soup, ".help-critical")
         self.assertIn("No run of its forecast has closed yet", error)
         self.assertNotIn("variant", error)
+
+
+class AreasPreviewTests(ThresholdAdminTestCase):
+    """The preview of a step drawing areas draws them over its field and says what each level holds."""
+
+    def setUp(self):
+        import shutil
+        import tempfile
+
+        from django.conf import settings
+        from django.test import override_settings
+
+        from georiva.core.storage import storage
+        from georiva.ingestion.models import RunIngestion
+
+        super().setUp()
+        previews_dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, previews_dir, ignore_errors=True)
+        override = override_settings(
+            STORAGES={
+                **settings.STORAGES,
+                "georiva-previews": {
+                    "BACKEND": "django.core.files.storage.FileSystemStorage",
+                    "OPTIONS": {"location": previews_dir},
+                },
+            }
+        )
+        override.enable()
+        self.addCleanup(override.disable)
+        storage.forget_buckets()
+        self.run.close(RunIngestion.Closer.MANUAL)
+        self.made = products.from_template(
+            template_catalogue.get(TEMPLATE),
+            organisation=self.organisation,
+            name="Heavy rain",
+            slug="heavy-rain",
+            inputs={"load": self.tp},
+            arguments={"levels": [30, 500], "holes": False, "days": 1, "min_area_km2": 0, "close_km": 0},
+        )
+        self.made.graph, self.made.arguments = products.undo_running_total(self.made.graph, self.made.arguments, "load")
+        self.made.save()
+
+    def previewed(self):
+        from unittest import mock
+
+        from georiva.processing.tasks import preview_task
+
+        url = reverse("products_preview", args=[self.made.pk])
+        inline = mock.patch.object(preview_task, "delay", side_effect=lambda **kw: preview_task.apply(kwargs=kw))
+        with inline:
+            self.client.post(url)
+        return self.client.get(url)
+
+    def test_the_areas_are_drawn_on_the_map(self):
+        import json
+
+        response = self.previewed()
+        config = response.context["map"]
+        document = json.loads(self.client.get(config["areas"]).content)
+        self.assertEqual([f["properties"]["level"] for f in document["features"]], [30, 500])
+        self.assertEqual(document["features"][0]["geometry"]["type"], "MultiPolygon")
+
+    def test_each_levels_areas_are_said(self):
+        from bs4 import BeautifulSoup
+
+        soup = BeautifulSoup(self.previewed().content, "html.parser")
+        said = [li.get_text(" ", strip=True) for li in soup.select(".gr-preview-areas li")]
+        self.assertEqual(len(said), 2)
+        self.assertRegex(said[0], r"^Above 30 mm : 1 area, [\d,]+ km², highest inside [\d.]+ mm$")
+        self.assertEqual(said[1], "Above 500 mm : no area")
+
+    def test_a_field_preview_has_no_areas(self):
+        from unittest import mock
+
+        from georiva.processing.tasks import preview_task
+
+        url = reverse("products_preview", args=[self.made.pk]) + "?step=load"
+        with mock.patch.object(preview_task, "delay", side_effect=lambda **kw: preview_task.apply(kwargs=kw)):
+            self.client.post(url)
+        response = self.client.get(url)
+        self.assertIn("image", response.context["map"])
+        self.assertNotIn("areas", response.context["map"])
+        self.assertIsNone(response.context.get("preview_areas"))
+
+
+class OutputFactsTests(SimpleTestCase):
+    def test_areas_say_how_large_in_whole_square_kilometres_and_the_highest_inside(self):
+        from georiva.processing.views.product_page import output_facts
+
+        facts, _ = output_facts(
+            {
+                "direction": "above",
+                "units": "mm",
+                "empty": False,
+                "levels": [
+                    {"level": 50.0, "polygons": 3, "area_km2": 12345.678, "max": 87.2345, "min": 50.1, "empty": False},
+                    {"level": 100.0, "polygons": 1, "area_km2": 4.26, "max": 101.0, "min": 100.2, "empty": False},
+                ],
+            }
+        )
+        self.assertEqual(
+            facts,
+            [
+                ("Above 50 mm", "3 areas, 12,346 km², highest inside 87.23 mm"),
+                ("Above 100 mm", "1 area, 4.3 km², highest inside 101 mm"),
+            ],
+        )
+
+    def test_below_a_level_the_lowest_inside_is_said(self):
+        from georiva.processing.views.product_page import output_facts
+
+        facts, _ = output_facts(
+            {
+                "direction": "below",
+                "units": "dimensionless",
+                "empty": False,
+                "levels": [
+                    {"level": -1.5, "polygons": 2, "area_km2": 800.4, "max": -1.6, "min": -2.41, "empty": False}
+                ],
+            }
+        )
+        self.assertEqual(facts, [("Below -1.5", "2 areas, 800 km², lowest inside -2.41")])

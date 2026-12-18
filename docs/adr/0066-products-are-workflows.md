@@ -212,12 +212,16 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
 
     SPI is two products (#1028). `spi_fit` is a `fixed` product with a slot variant: for each slot, a gamma
     distribution fitted to each place's totals above nothing over the calibration range (maximum likelihood or
-    Thom's approximation, by xclim), and the share of totals that are nothing — the bands `alpha`, `beta` (in the
+    Thom's approximation), and the share of totals that are nothing — the bands `alpha`, `beta` (in the
     totals' unit) and `prob_zero`. `spi` is `per_arrival`, its lookback the time scale: it totals the window with
     `rolling_sum`, as the fit did over the calibration range, and turns the period's total into a normal deviate
     from its slot's parameters, matched by slot as an anomaly matches its normal, clipped to ±8.21 as xclim clips
     it. It matches xclim's standardized index computed directly, but for one choice: where the calibration held no
-    rain at all, there is no index (xclim gives every period the top of the scale).
+    rain at all, there is no index (xclim gives every period the top of the scale). The fit is GeoRiva's own, place
+    by place in float64, and checked against xclim's: on real CHIRPS totals xclim's fit stops the whole field at
+    one place whose totals are a hair apart (its starting shape, computed in float32, is endless or negative).
+    Such a place — totals within about a thousandth of each other — has no distribution, and a place where
+    maximum likelihood finds none keeps Thom's approximation: no place stops another's fit.
 
 18. **Vector outputs are GeoJSON assets** (`format=GEOJSON`) in the assets bucket, under the usual org-first,
     time-partitioned key. They are clipped to the catalog boundary as vectors, not by the raster clipper, deleted with
@@ -232,7 +236,15 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
     levels in a direction (`above` or `below`), not a mask, so edges are not staircased. `clean_polygons` closes,
     drops small parts, simplifies, optionally removes holes and clips to the catalog boundary. One Item holds one
     GeoJSON asset with a feature per level. Core offers them as the template "Areas above or below thresholds" for
-    any continuous Variable.
+    any continuous Variable — as two templates under that one name: one `per_run` for a forecast (each day of each
+    run), one `per_arrival` for anything else (each period as it arrives; a total over several periods is a
+    rolling-total product chained first). A collection is offered the one that fits it, matched on whether it is a
+    forecast. Both match quantities a threshold makes sense of on its own — an amount or intensity, a temperature —
+    not a vector component, a fraction, a category or a direction; the second also any field another product writes
+    (an anomaly, an SPI below -1.5 as drought outlines), whatever its standard name (`Match.products`), but not
+    areas or a fit's several parameters. Their clean-up (gaps closed, smallest part, simplification) is sized in
+    cells of the input's grid when a product is made (`ProductTemplate.per_cell`: about 2 cells, 4 cells², half a
+    cell), still editable; where the grid cannot be told, the template's own values stand.
 
 ### Admin
 
@@ -256,7 +268,12 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
     it first in the same flow. A template's input declares what it matches (`Match`: standard names, time
     statistics and windows, cadences, forecast or not, or a plugin's own collections as `<app label>/<definition
     key>`); `processing.suggestions.suggestions(collections, organisation)` is the one list, leaving out a template
-    a product already made reads that Variable with. The pull feed wizard's last page is a "Set up" page after the
+    a product already made reads that Variable with. Each place shows a card per template
+    (`suggestions.by_template`), not per Variable: its "Fits:" line names the Variables there it fits (each starting
+    the wizard with that one chosen), and its Create button starts the wizard offering only what fits the input, the
+    data of the place first. A feed's tab shows a template once for all its collections. A template a product
+    already uses stays while a fitting Variable there is not read by one, saying which products use it; with none
+    left it is not suggested. The pull feed wizard's last page is a "Set up" page after the
     feed is saved, listing the suggestions; with none it ends on the feed's page as ADR 0061 §6 has it.
 
 23. **Pages link both ways.** Every Collection and product names what it is derived from and what uses it; a

@@ -122,6 +122,9 @@ def contour_areas(data, levels: list, direction: Literal["above", "below"] = "ab
     cells. ``direction`` is ``above`` (at or above the level) or ``below`` (at or below
     it). A missing value is outside every area.
     """
+    if "t" in data.dims and data.sizes["t"] == 1:
+        # One period, as a product run for each arriving period reads it: that period's field.
+        data = data.isel(t=0, drop=True)
     if set(data.dims) != {"y", "x"}:
         raise ValueError(f"Areas are drawn on one field (y, x), not {tuple(data.dims)}: reduce over time first")
     if direction not in geometry.DIRECTIONS:

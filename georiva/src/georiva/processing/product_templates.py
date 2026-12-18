@@ -26,6 +26,25 @@ AVERAGEABLE = (
     "wind_speed_of_gust",
 )
 
+#: Quantities a threshold makes sense of on its own: an amount or an intensity — rain, a wind's speed — or a
+#: temperature. Not a vector component (eastward_wind: its sign is a direction), a fraction (cloud cover,
+#: humidity), a category, a code or a direction: "above 0.5" of any of those says nothing a warning needs.
+THRESHOLDABLE = (
+    "air_temperature",
+    "dew_point_temperature",
+    "lwe_thickness_of_precipitation_amount",
+    "precipitation_amount",
+    "precipitation_flux",
+    "sea_surface_temperature",
+    "wind_speed",
+    "wind_speed_of_gust",
+)
+
+#: How the areas' outlines are cleaned up, by default, in cells of the data read (filled in kilometres when a
+#: product is made, from the input's grid): gaps of about two cells closed, parts under about four cells
+#: dropped, outlines simplified within half a cell — the size of what the grid can tell apart.
+AREAS_PER_CELL = {"close_km": (2, 1), "min_area_km2": (4, 2), "simplify_km": (0.5, 1)}
+
 #: Quantities measured from zero, whose ratio to a normal means something: a season with half its usual rain.
 RATIO_SCALE = (
     "lwe_thickness_of_precipitation_amount",
@@ -52,6 +71,9 @@ def _input(label: str, help_text: str, standard_names, also=()) -> TemplateInput
 
 
 TEMPLATES = [
+    # Two templates under one name: one for forecast runs, one for every new period of anything else.
+    # A collection is offered the one that fits it — a forecast the first, observations and the outputs
+    # of other products the second — matched on whether it is a forecast (ADR 0066 §22).
     ProductTemplate(
         id="core:areas-above-or-below-thresholds",
         name="Areas above or below thresholds",
@@ -65,8 +87,7 @@ TEMPLATES = [
                 "load",
                 "Forecast",
                 help="One Variable of a forecast collection. A running total is undone first, then summed per day.",
-                # Any continuous quantity of a forecast: not a direction, a category or a code.
-                match=Match(standard_names=AVERAGEABLE, forecast=True),
+                match=Match(standard_names=THRESHOLDABLE, forecast=True),
             ),
         ],
         arguments={
@@ -79,7 +100,40 @@ TEMPLATES = [
             "simplify_km": 2,
             "holes": True,
         },
+        per_cell=AREAS_PER_CELL,
         run_mode="per_run",
+        display={"slug": "threshold-areas"},
+    ),
+    ProductTemplate(
+        id="core:areas-above-or-below-thresholds-per-period",
+        name="Areas above or below thresholds",
+        summary=(
+            "For every new period, the areas where a value is above (or below) the levels you choose: a "
+            "month's rain above a level, or drought outlines where an SPI is below -1.5."
+        ),
+        workflow=workflow_file(__file__, "workflows/library/areas_above_or_below_thresholds_per_period.json"),
+        inputs=[
+            TemplateInput(
+                "load",
+                "Data",
+                help=(
+                    "One Variable of a collection that is not a forecast — observations, or what another "
+                    "product makes. Each period is drawn as it arrives; to draw a total over several, "
+                    "make a product of the totals first."
+                ),
+                match=Match(standard_names=THRESHOLDABLE, forecast=False, products=True),
+            ),
+        ],
+        arguments={
+            "levels": [],
+            "direction": "above",
+            "close_km": 10,
+            "min_area_km2": 100,
+            "simplify_km": 2,
+            "holes": True,
+        },
+        per_cell=AREAS_PER_CELL,
+        run_mode="per_arrival",
         display={"slug": "threshold-areas"},
     ),
     ProductTemplate(

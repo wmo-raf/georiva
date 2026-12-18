@@ -6,6 +6,7 @@ gamma distribution with zeros apart (McKee et al., 1993).
 """
 
 import warnings
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -243,3 +244,49 @@ class SpiTests(SimpleTestCase):
         plain = {name: band.drop_vars("slot") for name, band in self.parameters.items()}
         with self.assertRaisesMessage(ValueError, "calendar slot"):
             spi(rolling_sum(cube(self.data), SCALE), **plain)
+
+
+class SpiFitOnChirpsFailingCellsTests(SimpleTestCase):
+    """Real CHIRPS monthly three-month totals, 1991 on, of the places whose fit stopped every place's:
+    Saharan totals a hair apart in float32 ("The function value at x=inf is NaN"), a few hundred
+    gamma-like places and some ocean (fixtures/chirps_spi_failing_cells.npz, January and July)."""
+
+    FIXTURE = Path(__file__).parent / "fixtures" / "chirps_spi_failing_cells.npz"
+
+    def totals(self, key, month_index):
+        fixture = np.load(self.FIXTURE)
+        data = fixture[key]
+        times = [pd.Timestamp(int(year), month_index, 1) for year in fixture[f"{key}_years"]]
+        return cube(data[:, np.newaxis, :], times), fixture[f"{key}_failing"].astype(bool)
+
+    def check(self, key, month_index, method):
+        totals, failing = self.totals(key, month_index)
+        fit = spi_fit(totals, month(month_index), method=method)
+        alpha, beta, dry = (fit.sel({BANDS: name}).values[0] for name in SPI_PARAMETERS)
+        values = totals.values[:, 0, :]
+        observed = np.isfinite(values).any(axis=0)
+        # Every place whose wet totals vary by more than a percent has a distribution, ocean has nothing.
+        with np.errstate(all="ignore"):
+            wet = np.where(values > 0, values.astype("float64"), np.nan)
+            varied = np.nanstd(wet, axis=0) / np.nanmean(wet, axis=0) > 0.01
+        gamma_like = ~failing & varied
+        self.assertGreater(gamma_like.sum(), 40)
+        self.assertTrue(np.isfinite(alpha[gamma_like]).all() and np.isfinite(beta[gamma_like]).all())
+        self.assertTrue(np.isnan(dry[~observed]).all() and np.isnan(alpha[~observed]).all())
+        # A distribution given is a distribution: both parameters finite and above nothing, or neither.
+        given = np.isfinite(alpha)
+        self.assertTrue(np.array_equal(given, np.isfinite(beta)))
+        self.assertTrue((alpha[given] > 0).all() and (beta[given] > 0).all())
+        self.assertTrue(np.isfinite(dry[observed]).all())
+
+    def test_january_and_july_fit_without_stopping(self):
+        for method in ("ML", "APP"):
+            for key, month_index in (("m1", 1), ("m7", 7)):
+                with self.subTest(method=method, month=month_index):
+                    self.check(key, month_index, method)
+
+    def test_totals_a_hair_apart_have_no_distribution(self):
+        """A place whose totals differ by less than a thousandth of themselves is no rainfall record."""
+        totals, failing = self.totals("m7", 7)
+        alpha = spi_fit(totals, month(7)).sel({BANDS: "alpha"}).values[0]
+        self.assertTrue(np.isnan(alpha[failing]).all())
