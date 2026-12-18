@@ -2,7 +2,7 @@
 
 ## Status
 
-accepted
+superseded in its recipe parts by [ADR 0066](0066-products-are-workflows.md): a product names the collections it reads and writes itself; there are no recipe declarations to bind. Before that: accepted.
 
 ## Context
 

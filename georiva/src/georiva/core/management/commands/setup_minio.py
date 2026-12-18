@@ -10,6 +10,7 @@ Sets up:
                          every restricted prefix (ADR 0057 §6)
     georiva-publications → no notifications, private (re-exported for foreign readers)
     georiva-quarantine   → no notifications, private, objects expire after 30 days
+    georiva-previews     → no notifications, private, objects expire after a day
 
 A step that fails is reported and the rest carry on, except versioning and the
 lifecycle rules of a versioned bucket: if any of those fails, the command exits
@@ -43,13 +44,6 @@ BUCKET_CONFIGS = {
         "public_read": False,
         "notify_on_create": True,
         "description": "Plugin-collected data",
-    },
-    "staging": {
-        "public_read": False,
-        "notify_on_create": True,
-        # Separate notification target → separate Redis list → staging consumer.
-        "notify_arn_setting": "MINIO_STAGING_REDIS_ARN",
-        "description": "Raw inputs held for derivation (not served)",
     },
     "archive": {
         "public_read": False,
@@ -85,6 +79,13 @@ BUCKET_CONFIGS = {
         "notify_on_create": False,
         "expiry_days": 30,
         "description": "Rejected deliveries awaiting Retry (private, expires)",
+    },
+    # A derived product's previews (ADR 0066 §25): computed again when asked after they expire.
+    "previews": {
+        "public_read": False,
+        "notify_on_create": False,
+        "expiry_days": 1,
+        "description": "Derived product previews (private, expire after a day)",
     },
 }
 
@@ -148,14 +149,9 @@ class Command(BaseCommand):
             else:
                 self._set_private_policy(s3, bucket_name, dry_run)
 
-            # 3. Configure notifications. A bucket may opt into a different
-            #    Redis target (e.g. staging → its own list) via notify_arn_setting.
+            # 3. Configure notifications
             if config.get("notify_on_create"):
-                arn = redis_arn
-                arn_setting = config.get("notify_arn_setting")
-                if arn_setting:
-                    arn = getattr(settings, arn_setting, redis_arn)
-                self._set_redis_notification(s3, bucket_name, arn, dry_run)
+                self._set_redis_notification(s3, bucket_name, redis_arn, dry_run)
 
             # A versioned bucket cannot do without its versioning or its lifecycle rules.
             required = config.get("versioned")

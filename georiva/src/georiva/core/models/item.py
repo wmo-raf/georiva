@@ -344,7 +344,7 @@ class Asset(AbstractAsset, HarvestProvenance, TimeStampedModel, Orderable):
     Links Item (when/where) to Variable (what) with the actual file (href).
 
     File/classification/stats fields and the Role/Format enums are inherited
-    from AbstractAsset; only the tier-specific relations live here.
+    from AbstractAsset; only the relations live here.
     """
 
     ORGANISATION_LOOKUP = "item__collection__catalog__organisation"

@@ -1,0 +1,58 @@
+{% extends "georivaprocessing/products/base.html" %}
+{% load i18n %}
+{% comment %}
+    A product's Overview: what it makes and how, and its latest output.
+{% endcomment %}
+
+{% block tab_content %}
+    <section class="gr-panel">
+        <div class="gr-panel__head"><h2 class="gr-panel__title">{% trans "What it makes" %}</h2></div>
+        <div class="gr-panel__body">
+            {% if product.description %}<p>{{ product.description }}</p>{% endif %}
+            <dl class="gr-product-facts">
+                <dt>{% trans "When it runs" %}</dt>
+                <dd>{{ run_mode }}</dd>
+                {% if template_label %}
+                    <dt>{% trans "Made from the template" %}</dt>
+                    <dd>{{ template_label }}{% if template and template.summary != product.description %} <span class="gr-product-muted">— {{ template.summary }}</span>{% endif %}</dd>
+                {% endif %}
+                <dt>{% trans "Output" %}</dt>
+                <dd>
+                    {% if outputs %}
+                        {% for output in outputs %}<a href="{% url 'collection_items_list' output.pk %}">{{ output.catalog.name }} › {{ output.name }}</a>{% if not forloop.last %}<br>{% endif %}{% endfor %}
+                    {% elif output_catalog %}
+                        {% blocktrans with catalog=output_catalog.name %}Made in {{ catalog }} when it first runs, private until you share it.{% endblocktrans %}
+                    {% else %}
+                        {% trans "No catalog chosen yet: choose one on its Settings." %}
+                    {% endif %}
+                </dd>
+                <dt>{% trans "Published" %}</dt>
+                <dd>{% if product.published_at %}{{ product.published_at|date:"Y-m-d H:i" }}{% else %}{% trans "Not yet" %}{% endif %}</dd>
+            </dl>
+        </div>
+    </section>
+
+    <section class="gr-panel">
+        <div class="gr-panel__head"><h2 class="gr-panel__title">{% trans "Latest output" %}</h2></div>
+        <div class="gr-panel__body">
+            {% if latest %}
+                <div class="gr-product-latest">
+                    <p>
+                        {% blocktrans with when=latest.occurred_at|date:"Y-m-d H:i" time=latest.item_time|date:"Y-m-d" %}Published {{ when }}, for {{ time }}.{% endblocktrans %}
+                        {% if latest.produced_item_id %}<a href="{% url 'item_preview' latest.produced_item_id %}">{% trans "The output and what it was made from" %}</a>{% endif %}
+                    </p>
+                    {% if latest_empty %}
+                        <p class="gr-product-muted">{{ latest_empty }}</p>
+                    {% endif %}
+                    {% if latest_facts %}
+                        <dl class="gr-product-facts">
+                            {% for label, value in latest_facts %}<dt>{{ label }}</dt><dd>{{ value }}</dd>{% endfor %}
+                        </dl>
+                    {% endif %}
+                </div>
+            {% else %}
+                <p class="gr-object-empty">{% trans "Nothing made yet: it makes its output once it is published and runs." %}</p>
+            {% endif %}
+        </div>
+    </section>
+{% endblock %}

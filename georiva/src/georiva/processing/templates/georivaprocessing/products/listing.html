@@ -1,0 +1,22 @@
+{% extends "wagtailadmin/generic/listing.html" %}
+{% load static %}
+
+{% comment %}
+    Outer shell of the Derived products listing (ADR 0066 §21): page chrome plus the card
+    listing's stylesheets and script. The cards are listing_results.html, which the header
+    search box re-renders on its own.
+{% endcomment %}
+
+{% block extra_css %}
+    {{ block.super }}
+    <link rel="stylesheet" href="{% static 'core/css/badges.css' %}">
+    <link rel="stylesheet" href="{% static 'core/css/status.css' %}">
+    <link rel="stylesheet" href="{% static 'core/css/cards.css' %}">
+    <link rel="stylesheet" href="{% static 'core/css/panel.css' %}">
+    <link rel="stylesheet" href="{% static 'core/css/object_page.css' %}">
+{% endblock %}
+
+{% block extra_js %}
+    {{ block.super }}
+    <script src="{% static 'core/js/cards.js' %}"></script>
+{% endblock %}

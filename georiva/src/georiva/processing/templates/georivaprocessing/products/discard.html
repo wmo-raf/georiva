@@ -1,0 +1,19 @@
+{% extends "georivaprocessing/products/base.html" %}
+{% load i18n %}
+{% comment %}
+    Discarding a product's draft (ADR 0066 §12): its edits go; the live version is untouched.
+{% endcomment %}
+
+{% block tab_content %}
+    <section class="gr-panel">
+        <div class="gr-panel__head"><h2 class="gr-panel__title">{% trans "Discard draft" %}</h2></div>
+        <div class="gr-panel__body">
+            <p>{% trans "Discard the changes waiting to be published? The live version keeps running as it is, and what it made is kept." %}</p>
+            <form method="post">
+                {% csrf_token %}
+                <button type="submit" class="button no">{% trans "Discard draft" %}</button>
+                <a class="button button-secondary" href="{% url 'products_page' product.pk %}">{% trans "Cancel" %}</a>
+            </form>
+        </div>
+    </section>
+{% endblock %}

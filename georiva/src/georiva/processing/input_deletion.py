@@ -1,10 +1,9 @@
 """A derived item follows its inputs out (ADR 0041).
 
-Deleting an input — a StagingItem, or a published Item that fed a further
-derivation — cascades its outgoing ``DerivationLink`` rows away. Nothing would
+Deleting an input — an Item that fed a derivation — cascades its outgoing ``DerivationLink`` rows away. Nothing would
 then know which derived items it fed, so the lineage is read *first*:
 
-1. ``on_input_deleting`` (a ``pre_delete`` receiver on both input models) finds
+1. ``on_input_deleting`` (a ``pre_delete`` receiver on ``Item``) finds
    the ``DerivationRun`` rows whose produced item was derived from the instance
    and adds them to a buffer held on the connection for the current
    transaction. The first one registers a single ``on_commit`` flush, so a bulk
@@ -62,12 +61,9 @@ def _pending_for(using: str) -> _PendingRedispatch:
 
 
 def _runs_derived_from(instance) -> list[int]:
-    from georiva.staging.models import DerivationLink, StagingItem
+    from .models import DerivationLink, DerivationRun
 
-    from .models import DerivationRun
-
-    source = "source_staging_item" if isinstance(instance, StagingItem) else "source_published_item"
-    derived = DerivationLink.objects.filter(**{source: instance.pk}).values("derived_item_id")
+    derived = DerivationLink.objects.filter(source_item=instance.pk).values("derived_item_id")
     return list(DerivationRun.objects.filter(produced_item_id__in=derived).values_list("pk", flat=True))
 
 
@@ -91,7 +87,7 @@ def redispatch(run_ids) -> int:
     runs = DerivationRun.objects.filter(pk__in=run_ids, produced_item__isnull=False)
     count = 0
     for run_rec in runs:
-        _dispatch_unit(run_rec.recipe_type, run_rec.unit_key, reason=DerivationRun.RetryReason.INPUT_DELETED)
+        _dispatch_unit(run_rec.engine_type, run_rec.unit_key, reason=DerivationRun.RetryReason.INPUT_DELETED)
         count += 1
     if count:
         logger.info("Input deleted: re-dispatched %d derived unit(s)", count)
@@ -121,7 +117,7 @@ def recompute_deleted(run_ids) -> int:
 
     count = 0
     for run_rec in DerivationRun.objects.filter(pk__in=list(run_ids)):
-        _dispatch_unit(run_rec.recipe_type, run_rec.unit_key, reason=DerivationRun.RetryReason.ITEM_DELETED)
+        _dispatch_unit(run_rec.engine_type, run_rec.unit_key, reason=DerivationRun.RetryReason.ITEM_DELETED)
         count += 1
     if count:
         logger.info("Item deleted: re-dispatched %d derived unit(s)", count)

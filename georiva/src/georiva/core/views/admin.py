@@ -226,6 +226,8 @@ def collection_items_list(request, collection_pk):
         "paginator": paginator,
         "elided_page_range": elided_page_range,
         "feeders": collection_feeders(collection),
+        # The products reading it and those suggested for its data (ADR 0066 §22).
+        "derived_products": collection_products(request, collection),
         "history": build_history(
             request,
             _collection_history_sources(collection),
@@ -272,6 +274,17 @@ def collection_history(request, collection_pk):
     )
 
 
+def collection_products(request, collection) -> dict:
+    """What the Derived products panel draws: the product making ``collection``, the products
+    reading it, and those suggested for it (ADR 0066 §22, §23)."""
+    from georiva.processing.views import suggested
+
+    return {
+        **suggested.context(request, [collection], collection.catalog.organisation),
+        "derived_from": suggested.maker(request, collection),
+    }
+
+
 def collection_feeders(collection) -> list[dict]:
     """What fills ``collection``, each with a link to its page: the pull and harvest
     feeds linked to it, the catalog's push feed when it reads files for this
@@ -301,14 +314,12 @@ def collection_feeders(collection) -> list[dict]:
             {"kind": _("Push feed"), "name": push_feed.name, "url": reverse("push_feed_page", args=[push_feed.pk])}
         )
 
-    products = {output.product for output in collection.derived_product_outputs.select_related("product__data_feed")}
-    for product in sorted(products, key=lambda product: product.pk):
+    from georiva.processing.products import producer_of
+
+    product = producer_of(collection)
+    if product is not None:
         feeders.append(
-            {
-                "kind": _("Derived product"),
-                "name": product.display_label,
-                "url": reverse("derived_product_runs", kwargs={"product_pk": product.pk}),
-            }
+            {"kind": _("Derived product"), "name": product.name, "url": reverse("products_page", args=[product.pk])}
         )
     return feeders
 

@@ -1,26 +1,16 @@
-{% extends "wagtailadmin/generic/base.html" %}
-{% load i18n static %}
+{% extends "core/object_page/base.html" %}
+{% load static %}
 {% comment %}
-    Every page of a feed, a tab or a page under one, whatever the feed's kind (ADR 0060).
-    A child puts its body in `tab_content`, keeps `extra_css` with {{ block.super }}, and is
-    rendered with core.views.feed_page.shell_context in its context.
+    Every page of a feed, a tab or a page under one, whatever the feed's kind (ADR 0060): an
+    Object page with the feed's header. A child puts its body in `tab_content`, keeps
+    `extra_css` with {{ block.super }}, and is rendered with core.views.feed_page.shell_context.
 {% endcomment %}
-
-{% block titletag %}{{ header_title }}{% endblock %}
 
 {% block extra_css %}
     {{ block.super }}
-    <link rel="stylesheet" href="{% static 'core/css/badges.css' %}">
-    <link rel="stylesheet" href="{% static 'core/css/panel.css' %}">
-    <link rel="stylesheet" href="{% static 'core/css/status.css' %}">
-    <link rel="stylesheet" href="{% static 'core/css/cards.css' %}">
     <link rel="stylesheet" href="{% static 'core/css/feed_rows.css' %}">
-    <link rel="stylesheet" href="{% static 'core/css/settings_tabs.css' %}">
     <link rel="stylesheet" href="{% static 'core/css/feed_page.css' %}">
     <link rel="stylesheet" href="{% static 'core/css/calendar.css' %}">
 {% endblock %}
 
-{% block main_content %}
-    {% include "core/feeds/page/_header.html" %}
-    {% block tab_content %}{% endblock %}
-{% endblock %}
+{% block object_header %}{% include "core/feeds/page/_header.html" %}{% endblock %}

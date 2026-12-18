@@ -1,0 +1,105 @@
+{% extends "georivaprocessing/products/base.html" %}
+{% load i18n georiva_tags %}
+{% comment %}
+    A product's Inputs & outputs: its direct neighbours both ways (ADR 0066 §23) — the
+    collections it is derived from, and the product making each when one does; the collection
+    it makes (one, or one per value of a variant making collections); the products reading them,
+    or waiting to read them; and the whole chain it is part of (processing.lineage.chain), as stages
+    left to right from the data it all starts from.
+{% endcomment %}
+
+{% block tab_content %}
+    <section class="gr-panel gr-product-inputs">
+        <div class="gr-panel__head"><h2 class="gr-panel__title">{% trans "Derived from" %}</h2></div>
+        <div class="gr-panel__body">
+            <ul class="gr-object-cards">
+                {% for entry in inputs %}
+                    <li class="gr-object-card">
+                        <div class="gr-object-card__head">
+                            <h3 class="gr-object-card__name">
+                                {% if entry.collection %}
+                                    <a href="{% url 'collection_items_list' entry.collection.pk %}">{{ entry.collection.catalog.name }} › {{ entry.collection.name }}</a>
+                                {% elif entry.made_by %}{% blocktrans with name=entry.made_by.name %}What {{ name }} makes{% endblocktrans %}
+                                {% else %}{{ entry.arguments.id }}{% endif %}
+                            </h3>
+                        </div>
+                        {% if entry.description %}<p class="gr-object-card__meta">{{ entry.description }}</p>{% endif %}
+                        {% if entry.variable %}<p class="gr-object-card__meta">{{ entry.variable.name }}{% with unit=entry.arguments.units|shown_unit %}{% if unit %} · {% blocktrans %}read in {{ unit }}{% endblocktrans %}{% endif %}{% endwith %}</p>{% endif %}
+                        {% if entry.made_by %}
+                            <p class="gr-object-card__meta">{% trans "Made by" %} <a href="{% url 'products_page' entry.made_by.pk %}">{{ entry.made_by.name }}</a></p>
+                        {% endif %}
+                        {% if entry.problem %}<p class="help-block help-critical">{{ entry.problem }}</p>{% endif %}
+                    </li>
+                {% empty %}
+                    <li class="gr-object-empty">{% trans "It reads no dataset." %}</li>
+                {% endfor %}
+            </ul>
+        </div>
+    </section>
+
+    <section class="gr-panel gr-product-outputs">
+        <div class="gr-panel__head"><h2 class="gr-panel__title">{% trans "Makes" %}</h2></div>
+        <div class="gr-panel__body">
+            {% if outputs %}
+                <ul class="gr-object-cards">
+                    {% for output in outputs %}
+                        <li class="gr-object-card">
+                            <h3 class="gr-object-card__name"><a href="{% url 'collection_items_list' output.pk %}">{{ output.catalog.name }} › {{ output.name }}</a></h3>
+                            <p class="gr-object-card__meta">{{ output.get_visibility_display }}</p>
+                        </li>
+                    {% endfor %}
+                </ul>
+            {% elif output_catalog %}
+                <p class="gr-object-empty">{% blocktrans with catalog=output_catalog.name %}Its collection is made in {{ catalog }} when it first runs.{% endblocktrans %}</p>
+            {% else %}
+                <p class="gr-object-empty">{% trans "Its collection is made when it first runs, once a catalog is chosen." %}</p>
+            {% endif %}
+        </div>
+    </section>
+
+    <section class="gr-panel gr-product-used-by">
+        <div class="gr-panel__head"><h2 class="gr-panel__title">{% trans "Used by" %}</h2></div>
+        <div class="gr-panel__body">
+            {% if used_by %}
+                <ul class="gr-object-cards">
+                    {% for reader in used_by %}
+                        <li class="gr-object-card"><h3 class="gr-object-card__name"><a href="{% url 'products_page' reader.pk %}">{{ reader.name }}</a></h3><p class="gr-object-card__meta">{{ reader.get_state_display }}</p></li>
+                    {% endfor %}
+                </ul>
+            {% else %}
+                <p class="gr-object-empty">{% trans "No other product reads what this one makes." %}</p>
+            {% endif %}
+        </div>
+    </section>
+
+    <section class="gr-panel gr-product-chain" aria-labelledby="gr-product-chain-title">
+        <div class="gr-panel__head">
+            <h2 class="gr-panel__title" id="gr-product-chain-title">{% trans "Chain" %}</h2>
+            <p class="gr-panel__note">{% trans "What it is built on, back to the data, and what is built on it." %}</p>
+        </div>
+        <div class="gr-panel__body">
+            <ol class="gr-product-chain__stages">
+                {% for stage in chain.stages %}
+                    <li class="gr-product-chain__stage">
+                        <ul class="gr-product-chain__nodes">
+                            {% for node in stage %}
+                                <li class="gr-product-chain__node{% if node.product %} gr-product-chain__node--product{% endif %}"{% if node.current %} aria-current="true"{% endif %}>
+                                    <span class="gr-product-chain__kind">{% if node.product %}{% trans "Derived product" %}{% else %}{% trans "Data" %}{% endif %}</span>
+                                    <span class="gr-product-chain__name">
+                                        {% if node.current %}{{ node.name }}
+                                        {% elif node.product %}<a href="{% url 'products_page' node.product.pk %}">{{ node.name }}</a>
+                                        {% elif node.collection %}<a href="{% url 'collection_items_list' node.collection.pk %}">{{ node.name }}</a>
+                                        {% else %}{{ node.name }}{% endif %}
+                                    </span>
+                                    {% if node.product %}
+                                        <span class="gr-product-chain__reads">{% blocktrans with names=node.reads|join:", " %}Reads {{ names }}{% endblocktrans %}</span>
+                                    {% endif %}
+                                </li>
+                            {% endfor %}
+                        </ul>
+                    </li>
+                {% endfor %}
+            </ol>
+        </div>
+    </section>
+{% endblock %}

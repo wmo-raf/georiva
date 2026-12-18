@@ -7,7 +7,7 @@
 <div class="gr-rail__card gr-rail__card--{{ group.outcome_class }}">
     <details{% if group.open %} open{% endif %}>
         <summary>
-            <strong>{{ group.members|length }} × {{ group.label }}</strong>
+            <strong>{{ group.heading }}</strong>
             <span class="gr-rail__counts">
                 {% blocktrans with n=group.counts.ok %}{{ n }} ok{% endblocktrans %}
                 {% if group.counts.failed %}· <span class="gr-rail__counts-failed">{% blocktrans with n=group.counts.failed %}{{ n }} failed{% endblocktrans %}</span>{% endif %}

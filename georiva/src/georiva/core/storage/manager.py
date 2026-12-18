@@ -17,6 +17,8 @@ Bucket layout:
         {org}/{catalog}/{collection}/{variable}/{year}/{month}/{day}/file.ext
     georiva-publications/  Data transposed for a reader that is not GeoRiva
         {org}/{publication-slug}/...
+    georiva-previews/  A derived product's previews, for a day
+        {org}/previews/{preview key}.json|.png
 
 Flow:
     incoming/sources → process → assets
@@ -80,14 +82,14 @@ class BucketType:
 
     INCOMING = "incoming"
     SOURCES = "sources"
-    STAGING = "staging"
     ARCHIVE = "archive"
     ASSETS = "assets"
     ZARR = "zarr"
     PUBLICATIONS = "publications"
     QUARANTINE = "quarantine"
+    PREVIEWS = "previews"
 
-    ALL = [INCOMING, SOURCES, STAGING, ARCHIVE, ASSETS, ZARR, PUBLICATIONS, QUARANTINE]
+    ALL = [INCOMING, SOURCES, ARCHIVE, ASSETS, ZARR, PUBLICATIONS, QUARANTINE, PREVIEWS]
 
 
 def get_bucket_config() -> dict[str, str]:
@@ -608,11 +610,6 @@ class StorageManager:
         return self._get_bucket(BucketType.SOURCES)
 
     @property
-    def staging(self) -> Bucket:
-        """Raw inputs held for derivation (not served, not auto-materialized)."""
-        return self._get_bucket(BucketType.STAGING)
-
-    @property
     def archive(self) -> Bucket:
         """Long-term raw data preservation."""
         return self._get_bucket(BucketType.ARCHIVE)
@@ -651,6 +648,12 @@ class StorageManager:
         rejected file stays rejected until someone sends it back. Files expire after 30 days.
         """
         return self._get_bucket(BucketType.QUARANTINE)
+
+    @property
+    def previews(self) -> Bucket:
+        """A derived product's previews (ADR 0066 §25): one unit's result drawn for the admin's map,
+        and what it says. No Item points here; every object expires a day after it is written."""
+        return self._get_bucket(BucketType.PREVIEWS)
 
     def get_zarr_fs(self):
         """

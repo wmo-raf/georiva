@@ -1,0 +1,138 @@
+"""openEO's standard processes GeoRiva runs: openEO's descriptions, GeoRiva's implementations (ADR 0066 §2).
+
+Arithmetic (``subtract``, ``divide``) takes a field or a number on each side and
+says the unit of its result (ADR 0046 §7): a difference of two fields in one unit
+is in that unit's difference unit, a ratio of them has none. Two fields are
+combined only on the same grid and in the same unit for a difference; nothing is
+regridded or converted on the way.
+
+A reducer (``mean``, ``sum``, ``min``, ``max``) is called inside
+``reduce_dimension``'s callback and reduces the dimension that callback names.
+Attributes, ``units`` among them, are kept: each is in the unit of what it reduces.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+
+from .processes import Field, Group, UnitRule, process
+
+
+@process(
+    standard=True,
+    label="Reduce a dimension",
+    group=Group.ARITHMETIC,
+    # Offered through its reducers: "Mean over time" is a reduction over t by the mean.
+    palette=False,
+    fields={"dimension": Field.HIDDEN, "context": Field.HIDDEN},
+)
+def reduce_dimension(data, reducer, dimension, context=None):
+    """``reducer`` applied along ``dimension``, which goes.
+
+    The reducer is a callback graph whose ``data`` parameter is the values along the
+    dimension; it is handed the whole cube and the dimension's name, and reduces
+    that dimension only.
+    """
+    if dimension not in data.dims:
+        raise ValueError(f"The cube has no dimension {dimension!r}; it has {list(data.dims)}")
+    reduced = reducer(named_parameters={"data": data, "context": context, "dimension": dimension})
+    reduced.attrs = dict(data.attrs)
+    return reduced
+
+
+def _reduce(data, method: str, ignore_nodata: bool, dimension):
+    if dimension is None:
+        raise ValueError(f"{method} reduces a cube along a dimension; call it inside reduce_dimension")
+    return getattr(data, method)(dim=dimension, skipna=ignore_nodata, keep_attrs=True)
+
+
+@process(standard=True, reducer=True, label="Mean", group=Group.ARITHMETIC, palette=True)
+def mean(data, ignore_nodata=True, dimension=None):
+    return _reduce(data, "mean", ignore_nodata, dimension)
+
+
+@process(id="sum", standard=True, reducer=True, label="Sum", group=Group.ARITHMETIC, palette=True)
+def sum_(data, ignore_nodata=True, dimension=None):
+    return _reduce(data, "sum", ignore_nodata, dimension)
+
+
+@process(id="min", standard=True, reducer=True, label="Minimum", group=Group.ARITHMETIC, palette=True)
+def min_(data, ignore_nodata=True, dimension=None):
+    return _reduce(data, "min", ignore_nodata, dimension)
+
+
+@process(id="max", standard=True, reducer=True, label="Maximum", group=Group.ARITHMETIC, palette=True)
+def max_(data, ignore_nodata=True, dimension=None):
+    return _reduce(data, "max", ignore_nodata, dimension)
+
+
+def _fields(x, y):
+    """``x`` and ``y``, and their units, with two fields checked to lie on one grid."""
+    import xarray as xr
+
+    x_units = x.attrs.get("units", "") if isinstance(x, xr.DataArray) else None
+    y_units = y.attrs.get("units", "") if isinstance(y, xr.DataArray) else None
+    if x_units is not None and y_units is not None:
+        try:
+            xr.align(x, y, join="exact")
+        except ValueError as e:
+            raise ValueError("The two fields are not on one grid; match one to the other's grid first") from e
+    return x_units, y_units
+
+
+def _with_attrs(result, x, y, units):
+    import xarray as xr
+
+    if not isinstance(result, xr.DataArray):
+        return result
+    source = x if isinstance(x, xr.DataArray) else y
+    result.attrs = {**source.attrs, "units": units}
+    return result
+
+
+@process(
+    standard=True,
+    label="Subtract",
+    group=Group.ARITHMETIC,
+    palette=True,
+    units=UnitRule.DIFFERENCE,
+    fields={"x": Field.STEP, "y": Field.STEP},
+)
+def subtract(x, y):
+    from georiva.core.unit_utils import difference_unit
+
+    x_units, y_units = _fields(x, y)
+    if x_units is not None and y_units is not None and x_units != y_units:
+        raise ValueError(f"A field in {y_units} cannot be subtracted from one in {x_units}")
+    result = x - y
+    if x_units is not None and y_units is not None:
+        return _with_attrs(result, x, y, difference_unit(x_units))
+    return _with_attrs(result, x, y, x_units if x_units is not None else y_units)
+
+
+@process(
+    standard=True,
+    label="Divide",
+    group=Group.ARITHMETIC,
+    palette=True,
+    units=UnitRule.DIMENSIONLESS,
+    fields={"x": Field.STEP, "y": Field.STEP},
+)
+def divide(x, y):
+    """openEO's division, but for a division by zero: a raster holds no infinity, so it is no value (null)."""
+    x_units, y_units = _fields(x, y)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        result = x / y
+    if hasattr(result, "where"):
+        result = result.where(np.isfinite(result))
+    return _with_attrs(result, x, y, _ratio_unit(x_units, y_units))
+
+
+def _ratio_unit(x_units, y_units) -> str:
+    """The unit of ``x / y``, given each side's (``None``: a number)."""
+    if y_units is None:
+        return x_units or ""
+    denominator = f"({y_units})" if "/" in y_units else y_units
+    if x_units is None:
+        return f"1/{denominator}" if y_units else ""
+    return "dimensionless" if x_units == y_units else f"{x_units}/{denominator}"

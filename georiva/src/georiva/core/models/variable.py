@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 
 from django.core.exceptions import ObjectDoesNotExist, ValidationError
+from django.core.validators import RegexValidator
 from django.db import models
 from django.utils.functional import cached_property
 from django.utils.translation import gettext_lazy as _
@@ -175,6 +176,19 @@ class Variable(TimeStampedModel, ClusterableModel, Orderable):
         help_text=(
             "The variable's own display name as the source file named it, kept when 'name' is renamed. "
             "Set once at provisioning; empty for variables provisioned before it was recorded."
+        ),
+    )
+    # What it measures (ADR 0066 §19): set by a plugin's collection spec or read from the
+    # file, changed by an operator. Product templates are suggested on it.
+    standard_name = models.CharField(
+        max_length=255,
+        blank=True,
+        validators=[
+            RegexValidator(r"^[a-z][a-z0-9_]*$", _("A CF standard name: lowercase words joined by underscores."))
+        ],
+        help_text=(
+            "What this variable measures, as a CF standard name, e.g. 'air_temperature', "
+            "'precipitation_amount'. Products are suggested for a variable by it."
         ),
     )
     description = models.TextField(
@@ -379,6 +393,13 @@ class Variable(TimeStampedModel, ClusterableModel, Orderable):
     def units(self):
         return self.unit.symbol
 
+    @property
+    def shown_unit(self) -> str:
+        """The served unit as a page prints it beside a value: nothing for a quantity with none."""
+        from georiva.core.unit_utils import shown_unit
+
+        return shown_unit(self.unit.symbol)
+
     # ── Area statistic (#991) ───────────────────────────────────────────────
 
     @property
@@ -489,7 +510,7 @@ class Variable(TimeStampedModel, ClusterableModel, Orderable):
                 errors["unit"] = str(e)
 
         # Sources / transform consistency — only for a Variable read out of
-        # ingested files; a harvested or recipe-written one has no bands to name.
+        # ingested files; a harvested or product-written one has no bands to name.
         if self._reads_from_files():
             errors.update(self._sources_errors())
         else:

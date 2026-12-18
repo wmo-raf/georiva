@@ -2,44 +2,36 @@
 
 from datetime import timedelta
 
-from django.test import TestCase
 from django.utils import timezone as dj_timezone
 
 from georiva.events.models import SweepIntervened
 from georiva.events.testing import event_context
-from georiva.organisations.testing import make_organisation
 from georiva.processing.invocation import reclaim_stale_running, resurrect_not_ready_units, sweep_stale_units
 from georiva.processing.models import DerivationAttemptFinished, DerivationRun
-from georiva.processing.recipe import unit_hash
-from georiva.processing.registry import RecipeRegistry
+from georiva.processing.units import unit_hash
 
-from .test_attempt_events import UNIT, _Recipe
+from .workflow_data import LiveMeanTemperature
 
 
-class DerivationSweepTests(TestCase):
-    def setUp(self):
-        from georiva.core.models import Catalog, Collection
-
-        self.kenya = make_organisation("kenya")
-        catalog = Catalog.objects.create(organisation=self.kenya, name="Out", slug="out", file_format="geotiff")
-        Collection.objects.create(catalog=catalog, slug="attempt-out", name="out")
-        self._saved = dict(RecipeRegistry._recipes)
-        RecipeRegistry._recipes.clear()
-        RecipeRegistry._recipes[_Recipe.type] = _Recipe
-        self.recipe = _Recipe()
-
-    def tearDown(self):
-        RecipeRegistry._recipes.clear()
-        RecipeRegistry._recipes.update(self._saved)
-
+class DerivationSweepTests(LiveMeanTemperature):
     def _run_with_history(self, status, **overrides):
         """A unit with a prior attempt event in a known chain, then forced into ``status``."""
-        from georiva.processing.engine import run_unit
-
-        with event_context(organisation_id=self.kenya.pk) as ctx:
-            run_unit(self.recipe, UNIT, origin="derived_product:1")
+        with event_context(organisation_id=self.organisation.pk) as ctx:
+            self.run_unit(origin=self.engine_type)
         DerivationRun.objects.update(status=status, **overrides)
         return ctx, DerivationRun.objects.get()
+
+    def _bare_run(self, **fields):
+        """A unit's run with no event of its own yet."""
+        return DerivationRun.objects.create(
+            engine_type=self.engine_type,
+            digest=self.product.published_digest,
+            unit_key=self.unit,
+            unit_hash=unit_hash(self.unit),
+            status=DerivationRun.Status.COMPLETED,
+            input_hash="STALE",
+            **fields,
+        )
 
     def test_input_stale_recompute_is_recorded_and_the_next_attempt_stays_in_the_chain(self):
         ctx, run = self._run_with_history(DerivationRun.Status.COMPLETED, input_hash="STALE")
@@ -50,7 +42,7 @@ class DerivationSweepTests(TestCase):
         self.assertEqual((intervention.reason, intervention.target_kind), ("inputs_changed", "derivation_run"))
         self.assertEqual(intervention.target_id, run.pk)
         self.assertEqual(intervention.correlation_id, ctx.correlation_id)
-        self.assertEqual(intervention.organisation_id, self.kenya.pk)
+        self.assertEqual(intervention.organisation_id, self.organisation.pk)
         self.assertEqual(intervention.actor, "sweep:derivations")
         latest = DerivationAttemptFinished.objects.order_by("-occurred_at").first()
         self.assertEqual(latest.correlation_id, ctx.correlation_id)
@@ -88,14 +80,7 @@ class DerivationSweepTests(TestCase):
         self.assertEqual(SweepIntervened.objects.get().reason, "not_ready_revived")
 
     def test_a_run_with_no_prior_event_starts_a_fresh_chain(self):
-        DerivationRun.objects.create(
-            recipe_type=_Recipe.type,
-            recipe_version="3",
-            unit_key=UNIT,
-            unit_hash=unit_hash(UNIT),
-            status=DerivationRun.Status.COMPLETED,
-            input_hash="STALE",
-        )
+        self._bare_run()
 
         sweep_stale_units(dispatch=False, sweep="derivations")
 
@@ -120,24 +105,9 @@ class DerivationSweepTests(TestCase):
         resurrect_not_ready_units(dispatch=False, sweep="derivations")
         self.assertFalse(SweepIntervened.objects.exists())
 
-    def test_a_run_with_no_prior_event_is_attributed_through_the_feed_layers_resolver(self):
-        from georiva.core.models import Catalog
-        from georiva.sources.models import DataFeed, DerivedProduct
-
-        catalog = Catalog.objects.get(slug="out")
-        product = DerivedProduct.objects.create(
-            data_feed=DataFeed.objects.create(name="f", catalog=catalog), definition_key="k", recipe_type="promotion"
-        )
-        DerivationRun.objects.create(
-            recipe_type=_Recipe.type,
-            recipe_version="3",
-            unit_key=UNIT,
-            unit_hash=unit_hash(UNIT),
-            status=DerivationRun.Status.COMPLETED,
-            input_hash="STALE",
-            origin=f"derived_product:{product.pk}",
-        )
+    def test_a_run_with_no_prior_event_is_attributed_to_its_products_organisation(self):
+        self._bare_run(origin=self.engine_type)
 
         sweep_stale_units(dispatch=False, sweep="derivations")
 
-        self.assertEqual(SweepIntervened.objects.get().organisation_id, self.kenya.pk)
+        self.assertEqual(SweepIntervened.objects.get().organisation_id, self.organisation.pk)

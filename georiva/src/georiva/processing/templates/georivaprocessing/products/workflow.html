@@ -1,0 +1,26 @@
+{% extends "georivaprocessing/products/base.html" %}
+{% load i18n wagtailadmin_tags %}
+{% comment %}
+    A product's Workflow: the live version's steps as a list of cards, read-only, with their
+    arguments bound (ADR 0066 §24); a preview up to any step for who may change it (§25); its
+    JSON only for who may see it (§26).
+{% endcomment %}
+
+{% block tab_content %}
+    <div class="gr-product-intro">
+        <p class="gr-object-tab__intro">
+            {% trans "What the product computes, one step after another. The last step is its output." %}
+            {% if has_draft %}{% trans "A draft is waiting: these are the live version's steps, and a preview shows the draft." %}{% endif %}
+        </p>
+        {% if preview_url %}
+            <a class="button button-small button-secondary bicolor button--icon" href="{{ preview_url }}">{% icon name="view" wrapped=1 %}{% trans "Preview" %}</a>
+        {% endif %}
+    </div>
+    {% include "georivaprocessing/products/_steps.html" %}
+    {% if graph_json %}
+        <details class="gr-product-json">
+            <summary>{% trans "The workflow as JSON (openEO process graph)" %}</summary>
+            <pre>{{ graph_json }}</pre>
+        </details>
+    {% endif %}
+{% endblock %}

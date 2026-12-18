@@ -144,6 +144,15 @@ class IngestionActivityViewTests(TestCase):
         self.assertContains(orphans_only, "orphan-bad.grib")
         self.assertNotContains(orphans_only, "linked-ok.grib")
 
+    def test_the_collection_filter_lists_no_derived_output(self):
+        Collection.objects.create(
+            name="Dekadal normal", slug="dekadal-normal", catalog=self.feed.catalog, derived_by="product:1"
+        )
+
+        response = self.client.get(self._url())
+
+        self.assertEqual([c.slug for c in response.context["collections"]], ["rainfall"])
+
     def test_list_is_paginated_at_25(self):
         for i in range(26):
             _ingestion(self.feed, f"file-{i}.grib")

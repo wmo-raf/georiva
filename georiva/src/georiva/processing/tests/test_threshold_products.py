@@ -1,0 +1,390 @@
+"""Areas above or below thresholds on a forecast run: a ``per_run`` product writing GeoJSON.
+
+ADR 0066 §9, §18, §20; #1024.
+
+``kenya``'s AIFS-like total precipitation (a running total since the run's start, mm)
+is made into 24-hour totals, and the areas above 30, 50 and 100 mm drawn for each
+day of each closed run. Its first day rains, up to 160 mm at the centre; its second
+is dry.
+"""
+
+import json
+from datetime import timedelta
+from unittest import mock
+
+import numpy as np
+from django.core.exceptions import ValidationError
+from shapely.geometry import shape
+
+from georiva.core.models import Asset, Item
+from georiva.core.storage import storage
+from georiva.events.context import ensure_context
+from georiva.ingestion.models import RunIngestion
+from georiva.processing import products
+from georiva.processing.models import (
+    DerivationLink,
+    DerivedProduct,
+    ProductOutputPublished,
+    ProductOutputRetracted,
+)
+from georiva.processing.workflows.templates import template_catalogue
+
+from .workflow_data import RUN_TIME, PublishedForecastRainfall, publish_forecast_run
+
+TEMPLATE = "core:areas-above-or-below-thresholds"
+
+
+def inline_unit_tasks():
+    """Run each product unit task where it is queued, as the processing worker would; the
+    units of anything but a product are left out."""
+    from georiva.processing.tasks import run_unit_task
+
+    def run_now(**kwargs):
+        if kwargs["engine_type"].startswith(DerivedProduct.ORIGIN_PREFIX):
+            with ensure_context(actor="test:worker"):
+                run_unit_task.apply(kwargs=kwargs)
+
+    return mock.patch.object(run_unit_task, "delay", side_effect=run_now)
+
+
+class ThresholdProductTestCase(PublishedForecastRainfall):
+    def setUp(self):
+        super().setUp()
+        template = template_catalogue.get(TEMPLATE)
+        self.product = products.from_template(
+            template,
+            organisation=self.organisation,
+            name="Heavy rain areas",
+            slug="heavy-rain-areas",
+            inputs={"load": self.tp},
+            arguments={"levels": [30, 50, 100], "holes": False, "days": 2, "min_area_km2": 0, "close_km": 0},
+        )
+
+    def start(self):
+        with inline_unit_tasks(), ensure_context(actor="test", organisation_id=self.organisation.pk):
+            products.start(self.product)
+        self.product.refresh_from_db()
+
+    def outputs(self):
+        return list(Item.objects.filter(collection=self.product.output_collection).order_by("time"))
+
+    def document(self, item):
+        asset = Asset.objects.get(item=item)
+        with storage.assets.open(asset.href) as f:
+            return asset, json.loads(f.read())
+
+
+class MadeFromTheTemplateTests(ThresholdProductTestCase):
+    """The template reads a day's amounts: a running total since the run's start is undone when the product
+    is made, and a day of an amount is its total. Summing the running totals themselves, as AIFS's total
+    precipitation was, made a day of up to 1,150 mm where at most 160 mm fell (#1015)."""
+
+    def test_a_running_total_is_undone_and_a_day_is_its_total(self):
+        from georiva.processing.workflows import run as workflow
+
+        self.assertIn("deaccumulate", workflow.process_ids(self.product.graph))
+        self.assertEqual(self.product.arguments["statistic"], "sum")
+        self.assertEqual(products.running_totals(self.product.graph, products.inputs(self.product)), [])
+        products.validate(self.product)
+
+    def test_a_temperature_day_is_its_highest_and_nothing_is_undone(self):
+        from georiva.core.models import Variable
+        from georiva.processing.workflows import run as workflow
+
+        from .workflow_data import unit
+
+        t2m = Variable.objects.create(
+            collection=self.forecast,
+            name="2 m temperature",
+            slug="t2m",
+            source_unit=unit("°C"),
+            unit=unit("°C"),
+            standard_name="air_temperature",
+        )
+        made = products.from_template(
+            template_catalogue.get(TEMPLATE),
+            organisation=self.organisation,
+            name="Hot areas",
+            slug="hot-areas",
+            inputs={"load": t2m},
+            arguments={"levels": [35]},
+        )
+        self.assertEqual(made.arguments["statistic"], "max")
+        self.assertNotIn("deaccumulate", workflow.process_ids(made.graph))
+
+    def test_what_the_person_gives_wins(self):
+        made = products.from_template(
+            template_catalogue.get(TEMPLATE),
+            organisation=self.organisation,
+            name="Wettest steps",
+            slug="wettest-steps",
+            inputs={"load": self.tp},
+            arguments={"levels": [10], "statistic": "max"},
+        )
+        self.assertEqual(made.arguments["statistic"], "max")
+
+
+class PerRunUnitTests(ThresholdProductTestCase):
+    def test_a_unit_per_closed_run_and_day(self):
+        self.run.close(RunIngestion.Closer.MANUAL)
+        self.assertEqual(
+            products.units(self.product),
+            [
+                {
+                    "product": self.product.pk,
+                    "run": "2026-03-01T00:00:00Z",
+                    "window": ["2026-03-01T00:00:00Z", "2026-03-02T00:00:00Z"],
+                },
+                {
+                    "product": self.product.pk,
+                    "run": "2026-03-01T00:00:00Z",
+                    "window": ["2026-03-02T00:00:00Z", "2026-03-03T00:00:00Z"],
+                },
+            ],
+        )
+
+    def test_an_open_run_has_no_units(self):
+        self.assertEqual(products.units(self.product), [])
+
+    def test_five_days_unless_it_says(self):
+        self.run.close(RunIngestion.Closer.MANUAL)
+        self.product.arguments.pop("days")
+        self.assertEqual(len(products.units(self.product)), 5)
+
+    def test_it_reads_a_forecast(self):
+        self.product.graph = products.read_variable(self.product.graph, "load", self.organisation, self.variable)
+        with self.assertRaises(ValidationError) as caught:
+            products.validate(self.product)
+        self.assertIn("A product run per forecast run reads a forecast", " ".join(caught.exception.messages))
+
+    def test_it_names_at_least_one_level(self):
+        self.product.arguments["levels"] = []
+        with self.assertRaises(ValidationError) as caught:
+            products.validate(self.product)
+        self.assertIn("Choose levels for Areas above or below thresholds", " ".join(caught.exception.messages))
+
+    def test_it_names_at_least_one_level_whatever_the_shape_of_its_workflow(self):
+        # A second reader of the dataset: no longer a list of steps.
+        also = {"process_id": "deaccumulate", "arguments": {"data": {"from_node": "load"}}}
+        self.product.graph["process_graph"]["also"] = also
+        self.product.arguments["levels"] = []
+        with self.assertRaises(ValidationError) as caught:
+            products.validate(self.product)
+        self.assertIn("Choose levels for Areas above or below thresholds", " ".join(caught.exception.messages))
+
+
+class PerRunOutputTests(ThresholdProductTestCase):
+    def setUp(self):
+        super().setUp()
+        self.run.close(RunIngestion.Closer.MANUAL)
+        self.start()
+
+    def test_an_item_per_day_timed_at_its_end_of_the_run(self):
+        self.assertEqual(
+            [(i.time, i.reference_time) for i in self.outputs()],
+            [(RUN_TIME + timedelta(days=1), RUN_TIME), (RUN_TIME + timedelta(days=2), RUN_TIME)],
+        )
+        self.assertTrue(self.product.output_collection.is_forecast)
+
+    def test_one_geojson_asset_with_a_feature_per_level_of_valid_polygons(self):
+        first = self.outputs()[0]
+        asset, document = self.document(first)
+        self.assertEqual(asset.format, Asset.Format.GEOJSON)
+        self.assertEqual(asset.media_type, "application/geo+json")
+        self.assertTrue(asset.href.startswith("kenya/ecmwf/heavy-rain-areas/"))
+        self.assertTrue(asset.href.endswith(".geojson"))
+        features = document["features"]
+        self.assertEqual([f["properties"]["level"] for f in features], [30, 50, 100])
+        for feature in features:
+            geometry = shape(feature["geometry"])
+            self.assertTrue(geometry.is_valid)
+            self.assertFalse(geometry.is_empty)
+            self.assertTrue(all(not p.interiors for p in geometry.geoms))
+
+    def test_the_day_total_is_what_fell_that_day(self):
+        _, document = self.document(self.outputs()[0])
+        # Four steps of up to 40 mm: 160 mm at the centre, more or less as the cells fall.
+        self.assertAlmostEqual(document["features"][2]["properties"]["max"], 160, delta=15)
+
+    def test_the_published_event_summarises_each_level(self):
+        first, dry = self.outputs()
+        summary = ProductOutputPublished.objects.get(produced_item_id=first.pk).output_summary
+        self.assertFalse(summary["empty"])
+        self.assertEqual([lv["level"] for lv in summary["levels"]], [30, 50, 100])
+        for level in summary["levels"]:
+            self.assertEqual(level["polygons"], 1)
+            self.assertGreater(level["area_km2"], 0)
+            self.assertGreaterEqual(level["max"], level["level"])
+            self.assertFalse(level["empty"])
+        self.assertGreater(summary["levels"][0]["area_km2"], summary["levels"][2]["area_km2"])
+
+    def test_a_dry_day_is_empty(self):
+        dry = self.outputs()[1]
+        summary = ProductOutputPublished.objects.get(produced_item_id=dry.pk).output_summary
+        self.assertTrue(summary["empty"])
+        self.assertTrue(all(level["empty"] and level["polygons"] == 0 for level in summary["levels"]))
+        _, document = self.document(dry)
+        self.assertEqual(len(document["features"]), 3)
+
+    def test_each_day_is_derived_from_its_steps(self):
+        first = self.outputs()[0]
+        sources = DerivationLink.objects.filter(derived_item=first).values_list("source_item__time", flat=True)
+        self.assertEqual(sorted(sources), [RUN_TIME + timedelta(hours=h) for h in (6, 12, 18, 24)])
+
+    def test_pruning_the_run_retracts_its_areas_and_their_files(self):
+        from georiva.core import retention
+
+        outputs = Asset.objects.filter(item__collection=self.product.output_collection)
+        hrefs = set(outputs.values_list("href", flat=True))
+        deleting = mock.patch("georiva.core.storage.asset_deletion.dispatch")
+        with inline_unit_tasks(), deleting as dispatch, self.captureOnCommitCallbacks(execute=True):
+            retention.prune(self.forecast, now=RUN_TIME + timedelta(days=3))
+        self.assertEqual(self.outputs(), [])
+        self.assertEqual(ProductOutputRetracted.objects.filter(product=self.product).count(), 2)
+        deleted = {href for call in dispatch.call_args_list for href in call.args[0]}
+        self.assertTrue(hrefs)
+        self.assertLessEqual(hrefs, deleted)
+
+
+class ClipTests(ThresholdProductTestCase):
+    def test_areas_are_clipped_to_the_output_catalog_boundary_as_vectors(self):
+        from django.contrib.gis.geos import GEOSGeometry
+        from shapely.geometry import box
+
+        boundary = mock.Mock(geom=GEOSGeometry(box(30.0, 0.0, 30.5, 1.0).wkt), bbox=[30.0, 0.0, 30.5, 1.0])
+        self.run.close(RunIngestion.Closer.MANUAL)
+        with mock.patch.object(products.engine_adapter, "_catalog_boundary", return_value=boundary):
+            self.start()
+        _, document = self.document(self.outputs()[0])
+        for feature in document["features"]:
+            self.assertLessEqual(shape(feature["geometry"]).bounds[2], 30.5 + 1e-9)
+
+
+class RunCloseTests(ThresholdProductTestCase):
+    def setUp(self):
+        super().setUp()
+        self.run.close(RunIngestion.Closer.MANUAL)
+        self.start()
+
+    def test_a_closing_run_makes_its_days(self):
+        later = RUN_TIME + timedelta(hours=12)
+        run, _ = publish_forecast_run(self.materializer, self.forecast, self.tp, run_time=later)
+        with inline_unit_tasks(), self.captureOnCommitCallbacks(execute=True):
+            run.close(RunIngestion.Closer.MANUAL)
+        made = {(i.reference_time, i.time) for i in self.outputs()}
+        self.assertIn((later, later + timedelta(days=1)), made)
+        self.assertIn((later, later + timedelta(days=2)), made)
+
+    def test_a_paused_product_does_not_run(self):
+        products.pause(self.product)
+        later = RUN_TIME + timedelta(hours=12)
+        run, _ = publish_forecast_run(self.materializer, self.forecast, self.tp, run_time=later)
+        with inline_unit_tasks(), self.captureOnCommitCallbacks(execute=True):
+            run.close(RunIngestion.Closer.MANUAL)
+        self.assertFalse(Item.objects.filter(collection=self.product.output_collection, reference_time=later).exists())
+
+
+class WindowReadinessTests(ThresholdProductTestCase):
+    def test_a_day_past_the_run_is_not_made(self):
+        self.product.arguments["days"] = 3
+        self.product.save()
+        self.run.close(RunIngestion.Closer.MANUAL)
+        self.start()
+        self.assertEqual(len(self.outputs()), 2)
+        self.assertEqual(DerivedProduct.objects.get(pk=self.product.pk).state, DerivedProduct.State.LIVE)
+
+
+class StoreHarvestedForecastTests(PublishedForecastRainfall):
+    """A forecast harvested from an Upstream store (ADR 0044): its Items hold Store assets and no grid of
+    their own (no width or height). The grid is the store's, read through ``core.values``."""
+
+    def setUp(self):
+        super().setUp()
+        from georiva.harvest.testing import LocalStore, StoreArray, StoreVariable
+
+        def running_total(run, step):
+            # Rain from the first day only: 0, 15, 30, 45, 60 mm over the grid's middle by 24 h.
+            field = np.zeros((4, 8), dtype="float32")
+            field[1:3, 2:6] = 15.0 * min(step, 4)
+            return field
+
+        self.store = LocalStore(
+            self,
+            runs=[RUN_TIME],
+            leads=[timedelta(hours=h) for h in range(0, 54, 6)],
+            arrays=[StoreArray("total_precipitation", values=running_total)],
+        )
+        harvested = self.store.harvest(
+            self.organisation,
+            variables={
+                "total_precipitation": StoreVariable(
+                    "tp", source_unit="mm", time_statistic="sum", statistic_window="run_start"
+                )
+            },
+            catalog_slug="gfs",
+        )
+        self.collection_harvested = harvested.collection
+        self.collection_harvested.is_forecast = True  # as a store harvest of forecast runs marks it
+        self.collection_harvested.save(update_fields=["is_forecast"])
+        tp = harvested.variables["total_precipitation"]
+        self.assertFalse(Item.objects.filter(collection=self.collection_harvested).exclude(width=None).exists())
+        self.store_run = RunIngestion.objects.create(collection=self.collection_harvested, reference_time=RUN_TIME)
+        self.store_run.close(RunIngestion.Closer.MANUAL)
+        product = products.from_template(
+            template_catalogue.get(TEMPLATE),
+            organisation=self.organisation,
+            name="Store rain areas",
+            slug="store-rain-areas",
+            inputs={"load": tp},
+            arguments={"levels": [30, 50], "holes": False, "days": 2, "min_area_km2": 0, "close_km": 0},
+        )
+        self.store_product = product
+
+    def test_a_store_harvested_forecast_makes_geojson_areas(self):
+        with inline_unit_tasks(), ensure_context(actor="test", organisation_id=self.organisation.pk):
+            products.start(self.store_product)
+        self.store_product.refresh_from_db()
+        made = list(Item.objects.filter(collection=self.store_product.output_collection).order_by("time"))
+        self.assertEqual([i.time for i in made], [RUN_TIME + timedelta(days=1), RUN_TIME + timedelta(days=2)])
+        asset = Asset.objects.get(item=made[0])
+        self.assertEqual(asset.format, Asset.Format.GEOJSON)
+        with storage.assets.open(asset.href) as f:
+            document = json.loads(f.read())
+        self.assertEqual([f["properties"]["level"] for f in document["features"]], [30, 50])
+        wet = shape(document["features"][1]["geometry"])
+        # The middle block of the store's grid (cell centres 25–55 E, -5–5 N), where 60 mm fell.
+        self.assertFalse(wet.is_empty)
+        west, south, east, north = wet.bounds
+        self.assertTrue(20 <= west < 30 and 50 < east <= 60 and -10 <= south < 0 and 0 < north <= 10)
+
+    def test_a_variable_its_store_declares_a_running_total_is_said_to_be_declared_otherwise(self):
+        """The dev stack's AIFS total precipitation: its store says a sum since the run's start, its
+        Variable says instant (ADR 0062: the Variable decides). Its days would add up running totals."""
+        from georiva.harvest.models import VariableMapping
+
+        entry = products.inputs(self.store_product)[0]
+        tp = entry.variable
+        self.assertEqual(products.declared_otherwise([entry]), [])
+        tp.time_statistic, tp.statistic_window = "instant", ""
+        tp.save(update_fields=["time_statistic", "statistic_window"])
+        VariableMapping.objects.filter(variable=tp).update(store_declared={"statistic": "sum", "window": "run_start"})
+        entry = products.inputs(self.store_product)[0]
+        ((found, declared),) = products.declared_otherwise([entry])
+        self.assertEqual((found.variable.pk, declared.window), (tp.pk, "run_start"))
+
+    def test_its_preview_draws(self):
+        from georiva.processing import previews
+
+        unit = products.units(self.store_product)[0]
+        with mock.patch.object(previews, "_write"):
+            facts = previews.make(
+                organisation=self.organisation,
+                graph=self.store_product.graph,
+                parameters=products.unit_parameters(self.store_product, unit),
+                key=previews.preview_key(self.store_product, unit),
+                width=previews.max_width(),
+            )
+        self.assertEqual(facts["state"], previews.DONE, facts.get("error"))
+        self.assertEqual([level["level"] for level in facts["areas"]["levels"]], [30, 50])
+        # The store's grid is 8 cells wide, though its Items say no width.
+        self.assertEqual((facts["full_width"], facts["reduced"]), (8, False))

@@ -1393,7 +1393,7 @@
                     <h2 class="w-label-1">{% trans "Range and curve" %}</h2>
                     <span class="vs-range-scope">{% trans "shared by every style of this variable" %}</span>
                     <span class="vs-range-current">
-                        {{ variable.served_range.0 }} – {{ variable.served_range.1 }}{% if variable.units %} {{ variable.units }}{% endif %},
+                        {{ variable.served_range.0 }} – {{ variable.served_range.1 }}{% if variable.shown_unit %} {{ variable.shown_unit }}{% endif %},
                         {{ variable.get_scale_type_display|lower }}
                     </span>
                 </summary>
@@ -1423,14 +1423,14 @@
                         <div class="vs-field">
                             <label for="{{ range_form.value_min.id_for_label }}">
                                 {% trans "Minimum" %}
-                                {% if variable.units %}({{ variable.units }}){% endif %}
+                                {% if variable.shown_unit %}({{ variable.shown_unit }}){% endif %}
                             </label>
                             {{ range_form.value_min }}
                         </div>
                         <div class="vs-field">
                             <label for="{{ range_form.value_max.id_for_label }}">
                                 {% trans "Maximum" %}
-                                {% if variable.units %}({{ variable.units }}){% endif %}
+                                {% if variable.shown_unit %}({{ variable.shown_unit }}){% endif %}
                             </label>
                             {{ range_form.value_max }}
                         </div>

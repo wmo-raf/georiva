@@ -246,6 +246,8 @@ class FieldSample:
     held_steps: tuple[int, ...] = ()
     #: What the field declares of its time statistic, where it declares one (ADR 0051).
     declared: Declared | None = None
+    #: The CF standard name its array declares; empty where it declares none (ADR 0066 §19).
+    standard_name: str = ""
 
 
 @dataclass(frozen=True)
@@ -1203,6 +1205,7 @@ def _sample(store, field: StoreField, ask: Callable[[str, tuple], str | None] | 
         value_max=high,
         held_steps=held_steps,
         declared=from_store_array(field.path, array.attrs),
+        standard_name=str(array.attrs.get("standard_name") or ""),
     )
 
 

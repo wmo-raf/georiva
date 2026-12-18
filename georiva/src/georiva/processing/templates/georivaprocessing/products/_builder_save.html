@@ -1,0 +1,18 @@
+{% load i18n %}
+{% comment %}
+    Settings › Steps' button: Save, for who may change the product. A workflow shown read-only
+    has nothing to save but the values its template left to choose: Save them, or no button.
+{% endcomment %}
+{% if editable %}
+    {% if listed %}
+        <div class="gr-settings-tab__actions">
+            <button type="submit" name="action" value="save" class="button">{% trans "Save" %}</button>
+        </div>
+    {% elif form.unasked_fields %}
+        <div class="gr-settings-tab__actions">
+            <button type="submit" name="action" value="save" class="button">{% trans "Save these values" %}</button>
+        </div>
+    {% endif %}
+{% else %}
+    <p class="gr-settings-tab__read-only">{% trans "You can read these settings but not change them." %}</p>
+{% endif %}

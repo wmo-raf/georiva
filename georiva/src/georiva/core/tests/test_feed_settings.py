@@ -15,7 +15,9 @@ from georiva.core.testing import sign_in_member
 from georiva.harvest.models import HarvestFeed, UpstreamShape, VariableMapping
 from georiva.ingestion.models import PushFeed
 from georiva.organisations.testing import dial_org, make_organisation
-from georiva.sources.models import DataFeed, DataFeedCollectionLink, DerivedProduct, DerivedProductInput
+from georiva.processing.models import DerivedProduct
+from georiva.processing.tests.workflow_data import reduce_over_t
+from georiva.sources.models import DataFeed, DataFeedCollectionLink
 
 User = get_user_model()
 
@@ -213,11 +215,14 @@ class CollectionUnderAFeedTests(_FeedSettings):
         self.assertRedirects(response, url)
         self.assertEqual(DataFeedCollectionLink.objects.get(collection=collection).interval_minutes, 180)
 
-    def test_a_shared_collection_says_who_else_uses_it(self):
+    def test_a_collection_read_by_a_product_says_so(self):
         feed, collection, _ = self.pull()
-        other = DataFeed.objects.create(name="Climatology", catalog=_catalog("clim"))
-        product = DerivedProduct.objects.create(data_feed=other, definition_key="clim", recipe_type="climatology")
-        DerivedProductInput.objects.create(product=product, collection=collection, role="input", tier="canonical")
+        DerivedProduct.objects.create(
+            organisation=feed.catalog.organisation,
+            name="Climatology",
+            slug="clim",
+            graph=reduce_over_t(collection_id=f"{feed.catalog.slug}/{collection.slug}", units="mm"),
+        )
         response = self.client.get(
             self.url("feed_settings_collection_tab", feed, collection_pk=collection.pk, tab="describe")
         )

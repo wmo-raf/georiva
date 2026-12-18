@@ -75,6 +75,7 @@ celery-default-worker   : Start the default celery worker (scheduled tasks, prun
 celery-ingestion-worker : Start the ingestion celery worker (heavy GRIB/raster processing)
 celery-processing-worker: Start the processing celery worker (derivation units, publishes)
 celery-bookkeeping-worker: Start the bookkeeping celery worker (zonal stats)
+celery-previews-worker  : Start the previews celery worker (product previews a person waits on)
 celery-default-worker-dev       : Start the default celery worker with auto-reload on code changes
                           (requires the dev build target).
 celery-ingestion-worker-dev     : Start the ingestion celery worker with auto-reload on code changes
@@ -82,6 +83,8 @@ celery-ingestion-worker-dev     : Start the ingestion celery worker with auto-re
 celery-processing-worker-dev    : Start the processing celery worker with auto-reload on code changes
                           (requires the dev build target).
 celery-bookkeeping-worker-dev   : Start the bookkeeping celery worker with auto-reload on code changes
+                          (requires the dev build target).
+celery-previews-worker-dev      : Start the previews celery worker with auto-reload on code changes
                           (requires the dev build target).
 celery-beat             : Start the celery beat service used to schedule periodic jobs
 
@@ -264,6 +267,9 @@ celery-processing-worker)
 celery-bookkeeping-worker)
     start_celery_worker georiva-bookkeeping bookkeeping-worker@%h "${@:2}"
     ;;
+celery-previews-worker)
+    start_celery_worker georiva-previews previews-worker@%h "${@:2}"
+    ;;
 celery-default-worker-dev)
     start_celery_worker_dev georiva-default default-worker@%h
     ;;
@@ -276,14 +282,14 @@ celery-processing-worker-dev)
 celery-bookkeeping-worker-dev)
     start_celery_worker_dev georiva-bookkeeping bookkeeping-worker@%h
     ;;
+celery-previews-worker-dev)
+    start_celery_worker_dev georiva-previews previews-worker@%h
+    ;;
 celery-beat)
     exec celery -A georiva beat -l "${GEORIVA_CELERY_BEAT_DEBUG_LEVEL}" -S django_celery_beat.schedulers:DatabaseScheduler "${@:2}"
     ;;
 minio-consumer)
       exec python /georiva/app/src/georiva/manage.py minio_event_consumer "${@:2}"
-    ;;
-staging-consumer)
-      exec python /georiva/app/src/georiva/manage.py staging_event_consumer "${@:2}"
     ;;
 install-plugins)
     exec python -m georiva.site_plugins "${@:2}"

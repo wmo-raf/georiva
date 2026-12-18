@@ -31,11 +31,10 @@ from georiva.organisations import access, ownership
 from georiva.organisations.access import LOOKUP_ATTR
 from georiva.organisations.models import OrganisationMembership
 from georiva.organisations.provisioning import provision_organisation
-from georiva.processing.models import DerivationRun
+from georiva.processing.models import DerivationRun, DerivedProduct
 from georiva.sources.models import (
     DataFeed,
     DataFeedCollectionLink,
-    DerivedProduct,
     FetchRun,
 )
 from georiva.sources.tests.support import ensure_base_datafeed_viewset
@@ -130,7 +129,14 @@ def build_org_tree(organisation, *, name):
     asset = Asset.objects.create(item=item, variable=variable, href="x.tif")
     feed = DataFeed.objects.create(name=name, catalog=catalog)
     link = DataFeedCollectionLink.objects.create(data_feed=feed, collection=collection, definition_key=SHARED_SLUG)
-    product = DerivedProduct.objects.create(data_feed=feed, definition_key=SHARED_SLUG, recipe_type="promotion")
+    product = DerivedProduct.objects.create(
+        organisation=organisation,
+        name=name,
+        slug=SHARED_SLUG,
+        graph={},
+        output_catalog=catalog,
+        output_variable=SHARED_SLUG,
+    )
     run = FetchRun.objects.create(data_feed=feed)
     # A catalog has one feed, so the push feed fronts a catalog of its own.
     push_catalog = Catalog.objects.create(
@@ -148,7 +154,7 @@ def build_org_tree(organisation, *, name):
     with event_context(organisation_id=organisation.pk):
         model_run.close(RunIngestion.Closer.MANUAL)
         attempt = DerivationRun.acquire(
-            recipe_type="promotion", recipe_version="1", unit_key={}, unit_hash=organisation.slug.ljust(64, "0")
+            engine_type=product.engine_type, digest="1", unit_key={}, unit_hash=organisation.slug.ljust(64, "0")
         ).mark_failed("x")
     # An Access group, named after the organisation like everything else, so the
     # sweeps reach the Download access page's group views.

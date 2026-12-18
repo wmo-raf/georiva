@@ -1,0 +1,38 @@
+{% load i18n %}
+{% comment %}
+    Products suggested for some collections' data (ADR 0066 §22), a dashed card per template: its
+    name, what it shows in plain words, the Variables there it fits ("Fits: …", each naming one starting
+    the product wizard with it chosen, its collection beside it where two share a name, in full on hover), the products already made from it for this data, and — to
+    someone who may add products — a Create button starting the wizard offering what fits.
+    Takes `suggestions` (processing.suggestions.SuggestedTemplate), `may_add_product` and `empty_text`.
+    Needs core/css/object_page.css.
+{% endcomment %}
+{% if suggestions %}
+    <ul class="gr-object-cards gr-suggested-products">
+        {% for card in suggestions %}
+            <li class="gr-object-card gr-object-card--available">
+                <div class="gr-object-card__head">
+                    <h3 class="gr-object-card__name">{{ card.template.name }}</h3>
+                </div>
+                {% if card.template.summary %}<p class="gr-object-card__meta">{{ card.template.summary }}</p>{% endif %}
+                <p class="gr-object-card__meta gr-suggested-fits">
+                    {% trans "Fits:" %}
+                    {% for fit, label, title in card.named_fits %}{% if may_add_product %}<a href="{{ fit.create_url }}" title="{{ title }}">{{ label }}</a>{% else %}<span title="{{ title }}">{{ label }}</span>{% endif %}{% if not forloop.last %}{% if forloop.revcounter == 2 and not card.more %} {% trans "and" %} {% else %}, {% endif %}{% endif %}{% endfor %}{% if card.more %} <span title="{{ card.more_title }}">{% blocktrans count counter=card.more %}and {{ counter }} more{% plural %}and {{ counter }} more{% endblocktrans %}</span>{% endif %}
+                </p>
+                {% if card.used_by %}
+                    <p class="gr-object-card__meta gr-suggested-used">
+                        {% blocktrans count counter=card.used_by|length %}Already used by {{ counter }} product:{% plural %}Already used by {{ counter }} products:{% endblocktrans %}
+                        {% for product in card.used_by %}<a href="{% url 'products_page' product.pk %}">{{ product.name }}</a>{% if not forloop.last %}, {% endif %}{% endfor %}
+                    </p>
+                {% endif %}
+                {% if may_add_product %}
+                    <div class="gr-object-card__actions">
+                        <a href="{{ card.create_url }}" class="button button-small">{% trans "Create" %}</a>
+                    </div>
+                {% endif %}
+            </li>
+        {% endfor %}
+    </ul>
+{% elif empty_text %}
+    <p class="gr-object-empty">{{ empty_text }}</p>
+{% endif %}

@@ -1,0 +1,95 @@
+"""How a product's output is drawn when its Variable is first made (ADR 0066 §14).
+
+An output Variable starts drawable: its template's ``display["styles"]`` for its band
+(``""`` for a result of one field), else what its result's process says
+(``ProcessEntry.display``) — SPI from dry browns to wet blues over ±3. A hint is fixed
+stops (``{"stops": [[value, colour], …]}``) or colours laid over the first field written
+(``{"colours": […]}``). With no hint, the Variable's range is still the first field's,
+so its grey ramp shows something. Only a Variable just made is given one: whatever is
+set on its Styling page afterwards is the operator's. A preview of the output is drawn by
+the same hint (``previews.draw``), so it looks as the output will once published.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+
+#: The share of a first field's values left out at each end of the range laid over it.
+TAIL_PERCENT = 2
+
+
+def hints(product) -> dict[str, dict]:
+    """How each of ``product``'s outputs is drawn by default, by band (``""`` for a result of one field):
+    its template's, else its result's process's. A band neither says anything about is left out."""
+    from ..workflows.templates import template_catalogue
+    from .create import _result_process
+
+    entry = _result_process(product.graph)
+    found = {str(key): dict(value) for key, value in (entry.display if entry is not None else {}).items()}
+    template = template_catalogue.get(product.template) if product.template else None
+    styles = (template.display.get("styles") or {}) if template is not None else {}
+    found.update({str(key): dict(value) for key, value in styles.items()})
+    return found
+
+
+def hint(product, band: str | None = None) -> dict:
+    """How ``product``'s output (or its ``band``) is drawn by default: its template's, else its result's
+    process's; empty when neither says."""
+    return hints(product).get(band or "", {})
+
+
+def stops(hint: dict, array=None) -> list[list] | None:
+    """The stops ``hint`` draws with, ``[[value, colour], …]``: its fixed ones, or its colours laid evenly
+    over :func:`first_range` of ``array``. ``None`` when it says neither, or lays colours over no value."""
+    fixed = [[float(value), str(colour)] for value, colour in hint.get("stops") or []]
+    if fixed:
+        return fixed
+    colours = list(hint.get("colours") or [])
+    span = first_range(array) if colours and array is not None else None
+    if span is None:
+        return None
+    low, high = span
+    step = (high - low) / max(len(colours) - 1, 1)
+    return [[low + i * step, str(colour)] for i, colour in enumerate(colours)]
+
+
+def first_range(array) -> tuple[float, float] | None:
+    """A range for the values of ``array``, the first field written: its 2nd to 98th percentiles, to two
+    significant figures; ``None`` when it holds no value."""
+    values = np.asarray(array, dtype="float64")
+    values = values[np.isfinite(values)]
+    if not values.size:
+        return None
+    low, high = (float(v) for v in np.percentile(values, [TAIL_PERCENT, 100 - TAIL_PERCENT]))
+    low, high = _round(low), _round(high)
+    if not low < high:
+        spread = abs(low) or 1.0
+        low, high = low - spread / 2, high + spread / 2
+    return low, high
+
+
+def _round(value: float) -> float:
+    return float(f"{value:.2g}") if value else 0.0
+
+
+def seed(variable, hint: dict, array=None) -> None:
+    """Give ``variable``, just made, its range and a default style from ``hint`` and the first field
+    written, ``array``. Nothing is written for a Variable with a style already."""
+    from georiva.core.models import VariableStyle
+
+    if variable.styles.exists():
+        return
+    drawn = stops(hint, array)
+    span = (drawn[0][0], drawn[-1][0]) if drawn else (first_range(array) if array is not None else None)
+    if span is None:
+        return
+    variable.set_served_range(*span)
+    variable.save(update_fields=["value_min", "value_max", "scale", "offset", "modified"])
+    if drawn:
+        VariableStyle.objects.create(
+            variable=variable,
+            name="Default",
+            slug="default",
+            is_default=True,
+            stops=variable.stored_stops([{"value": value, "color": colour} for value, colour in drawn]),
+        )

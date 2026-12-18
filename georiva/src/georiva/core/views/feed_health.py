@@ -25,7 +25,7 @@ from georiva.events.registry import type_key
 from georiva.ingestion.models import Delivery, FileIngestion, FileIngestionFinished
 from georiva.ingestion.push_health import PushHealth
 from georiva.organisations.ownership import scope_rows
-from georiva.sources.health import Health, latest_attempt_of, latest_ingestion_of
+from georiva.sources.health import Health, latest_ingestion_of
 
 from .feed_history import _ago as _ago_of
 from .feed_history import _stuck
@@ -147,14 +147,13 @@ def attach_reasons(rows, now):
 
     failing_collections = _failing_collections(by_state.get(Health.INGESTION_FAILING, []))
     failing_deliveries = _failing_deliveries(by_state.get(PushHealth.INGESTION_FAILING, []))
-    failing_products = _failing_products(by_state.get(Health.DERIVATION_FAILING, []))
     stuck = _stuck(by_state.get(Health.STUCK, []))
 
     for row in rows:
-        row.reason = _reason(row, now, failing_collections, failing_deliveries, failing_products, stuck)
+        row.reason = _reason(row, now, failing_collections, failing_deliveries, stuck)
 
 
-def _reason(row, now, failing_collections, failing_deliveries, failing_products, stuck):
+def _reason(row, now, failing_collections, failing_deliveries, stuck):
     health = row.health
     feed = row.feed
     if health in (Health.FAILED, Health.PARTIAL):
@@ -177,10 +176,6 @@ def _reason(row, now, failing_collections, failing_deliveries, failing_products,
                 "ago": _ago(found[1]),
                 "file": found[0],
             }
-    if health is Health.DERIVATION_FAILING:
-        found = failing_products.get(feed.pk)
-        if found:
-            return _("%(product)s: latest attempt failed %(ago)s ago") % {"product": found[0], "ago": _ago(found[1])}
     if health is Health.STUCK and stuck.get(feed.pk):
         return stuck[feed.pk].label
     if health is Health.GAPS:
@@ -235,29 +230,6 @@ def _failing_deliveries(rows):
         push_feed_id__in=[row.feed.pk for row in rows], pk=Subquery(latest)
     ).values_list("push_feed_id", "original_filename", "accepted_at")
     return {feed_id: (name, at) for feed_id, name, at in deliveries}
-
-
-def _failing_products(rows):
-    """Each feed's first derived product whose latest attempt failed: ``{feed pk: (label, at)}``."""
-    from georiva.processing.models import DerivationRun
-    from georiva.sources.models import DerivedProduct
-
-    if not rows:
-        return {}
-    latest = latest_attempt_of("pk")
-    products = (
-        DerivedProduct.objects.filter(data_feed_id__in=[row.feed.pk for row in rows])
-        .annotate(
-            latest_status=Subquery(latest.values("status")[:1]),
-            latest_at=Subquery(latest.values("completed_at")[:1]),
-        )
-        .filter(latest_status=DerivationRun.Status.FAILED)
-        .order_by("pk")
-    )
-    found = {}
-    for product in products:
-        found.setdefault(product.data_feed_id, (product.display_label, product.latest_at))
-    return found
 
 
 def _orphan_collections(request):

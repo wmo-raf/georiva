@@ -21,7 +21,7 @@ class ProductPublished(DomainEvent):
 
     class Origin(models.TextChoices):
         INGESTED = "ingested", "Ingested from a file"
-        DERIVED = "derived", "Derived by a recipe"
+        DERIVED = "derived", "Derived by a product"
 
     collection = models.ForeignKey(
         "georivacore.Collection", null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
@@ -45,6 +45,15 @@ class ProductPublished(DomainEvent):
         from django.urls import reverse
 
         return reverse("collection_items_list", args=[self.collection_id])
+
+    @classmethod
+    def fold_heading(cls, events):
+        """Several published together are one act: the items they published, and where."""
+        total = sum(event.item_count for event in events)
+        places = list(dict.fromkeys(f"{event.catalog_slug}/{event.collection_slug}" for event in events))
+        noun = "item" if total == 1 else "items"
+        where = places[0] if len(places) == 1 else f"{len(places)} collections"
+        return f"{total} {noun} published to {where}"
 
     def summary(self):
         noun = "item" if self.item_count == 1 else "items"

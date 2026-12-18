@@ -64,8 +64,8 @@ class ItemTraceTests(TestCase):
             attempt = record(
                 DerivationAttemptFinished,
                 outcome="completed",
-                recipe_type="promotion",
-                recipe_version="1",
+                engine_type="promotion",
+                digest="1",
                 unit_hash="a" * 64,
                 attempt_number=1,
                 retry_reason="initial",

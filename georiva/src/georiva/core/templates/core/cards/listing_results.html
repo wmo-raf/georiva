@@ -84,7 +84,7 @@
                 <li class="gr-cards-card{% if row.classname %} {{ row.classname }}{% endif %}{% if row.is_inactive %} gr-cards-card--inactive{% endif %}">
                     <div class="gr-cards-card__head">
                         <span class="gr-cards-card__icon"{% if row.label %} title="{{ row.label }}"{% endif %}>{% icon name=row.icon %}</span>
-                        <a class="gr-cards-card__link" href="{{ row.detail_url }}">{{ row.name }}</a>
+                        <a class="gr-cards-card__link" href="{{ row.detail_url }}" title="{{ row.name }}">{{ row.name }}</a>
                         {% if row.label %}<span class="gr-cards-card__label">{{ row.label }}</span>{% endif %}
 
                         <span class="gr-cards-card__status">

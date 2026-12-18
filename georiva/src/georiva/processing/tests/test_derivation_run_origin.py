@@ -33,8 +33,8 @@ def _imported_modules(module) -> set:
 
 def _run(**overrides):
     kwargs = dict(
-        recipe_type="climatology",
-        recipe_version="1",
+        engine_type="climatology",
+        digest="1",
         unit_key={"period": "1991-2020"},
         unit_hash="a" * 64,
     )

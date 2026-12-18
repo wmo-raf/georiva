@@ -19,17 +19,15 @@ from django.test import TestCase
 from georiva.analysis.zonal_stats.models import BoundaryZonalStats
 from georiva.core.models import Asset, Item
 from georiva.organisations.testing import make_org_tree, make_organisation
-from georiva.processing.models import DerivationRun
-from georiva.staging.models import DerivationLink, StagingAsset, StagingCollection, StagingItem
+from georiva.processing.models import DerivationLink, DerivationRun
 
-#: Every foreign key this change constrains: (model, field) — five to Item, one to StagingItem.
+#: Every foreign key this change constrains: (model, field), each to Item.
 CONSTRAINED = [
     (Asset, "item"),
     (DerivationLink, "derived_item"),
-    (DerivationLink, "source_published_item"),
+    (DerivationLink, "source_item"),
     (DerivationRun, "produced_item"),
     (BoundaryZonalStats, "item"),
-    (StagingAsset, "item"),
 ]
 
 
@@ -70,21 +68,15 @@ class ConstraintsRejectAMissingParentTests(TestCase):
         boundary = AdminBoundary.objects.create(
             name_0="Testland", gid_0="TST", level=1, geom=MultiPolygon(Polygon.from_bbox((-10, -10, 10, 10)))
         )
-        staging_collection = StagingCollection.objects.create(catalog=tree["catalog"], slug="raw", name="Raw")
         link = DerivationLink.objects.create(
-            derived_item=item, source_published_item=source, recipe_id="r", recipe_version="1", input_hash="h"
+            derived_item=item, source_item=source, engine_type="r", digest="1", input_hash="h"
         )
         self.rows = {
             Asset: tree["asset"],
             DerivationLink: link,
-            DerivationRun: DerivationRun.objects.create(
-                recipe_type="r", recipe_version="1", unit_hash="u", produced_item=item
-            ),
+            DerivationRun: DerivationRun.objects.create(engine_type="r", digest="1", unit_hash="u", produced_item=item),
             BoundaryZonalStats: BoundaryZonalStats.objects.create(
                 time=item.time, item=item, variable=variable, boundary=boundary, mean=1.0
-            ),
-            StagingAsset: StagingAsset.objects.create(
-                item=StagingItem.objects.create(collection=staging_collection), href="raw.tif", roles=["source"]
             ),
         }
 

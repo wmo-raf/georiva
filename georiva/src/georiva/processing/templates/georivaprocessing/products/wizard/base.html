@@ -1,0 +1,135 @@
+{% extends "wagtailadmin/generic/base.html" %}
+{% load i18n static wagtailadmin_tags %}
+{% comment %}
+    The product wizard's frame (ADR 0066 §21), copied from the Harvest Feed Wizard's as
+    ui_patterns.md asks: the step pills. Each step fills `wizard_content`; the step cards and
+    template cards are georivaprocessing/products.css.
+{% endcomment %}
+
+{% block extra_css %}
+    {{ block.super }}
+    <link rel="stylesheet" href="{% static 'core/css/badges.css' %}">
+    <link rel="stylesheet" href="{% static 'core/css/panel.css' %}">
+    <link rel="stylesheet" href="{% static 'core/css/status.css' %}">
+    <link rel="stylesheet" href="{% static 'core/css/object_page.css' %}">
+    <link rel="stylesheet" href="{% static 'georivaprocessing/products.css' %}">
+    <style>
+        .pwiz-progress {
+            display: flex;
+            align-items: center;
+            gap: 0.4em;
+            margin-bottom: 1em;
+            font-size: 0.85em;
+            flex-wrap: wrap;
+        }
+
+        .pwiz-top {
+            margin-bottom: 1.25rem;
+        }
+
+        .pwiz-top > :last-child {
+            margin-bottom: 0;
+        }
+
+        /* Pinned from where Wagtail pins its own header and footer. The offset is the
+           header's height, measured by the script below; 71px is what it measures alone. */
+        @media (min-width: 50em) {
+            .pwiz-top {
+                position: sticky;
+                top: var(--pwiz-header-height, 71px);
+                z-index: 3;
+                padding: 0.75rem 0;
+                background: var(--w-color-surface-page);
+                border-bottom: 1px solid var(--w-color-border-furniture);
+            }
+        }
+
+        .pwiz-step {
+            padding: 0.3em 0.75em;
+            border-radius: 999px;
+            font-weight: 600;
+            border: 1px solid;
+        }
+
+        .pwiz-step--done {
+            background: color-mix(in srgb, var(--w-color-positive-100) 12%, transparent);
+            color: var(--w-color-positive-100);
+            border-color: color-mix(in srgb, var(--w-color-positive-100) 35%, transparent);
+        }
+
+        .pwiz-step--active {
+            background: var(--w-color-info-100);
+            /* White text on a filled colour that does not flip with the theme. */
+            color: var(--w-color-white);
+            border-color: var(--w-color-info-100);
+        }
+
+        .pwiz-step--pending {
+            background: transparent;
+            color: var(--w-color-text-meta);
+            border-color: var(--w-color-border-furniture);
+        }
+
+        .pwiz-sep {
+            color: var(--w-color-text-meta);
+            user-select: none;
+        }
+
+        /* Room under the last of a page's content for Wagtail's footer, pinned over the window's foot. */
+        .pwiz-body {
+            padding-bottom: 4rem;
+        }
+
+        /* A secondary button on the footer's dark tab, as Wagtail's own bulk-actions footer draws one. */
+        .footer__container .button-secondary:not(:hover) {
+            background-color: var(--w-color-surface-page);
+        }
+    </style>
+{% endblock %}
+
+{% block main_content %}
+    {% comment %}
+        The top of every step: its pills, and whatever the step adds through
+        `wizard_top`. Pinned under Wagtail's header on a wide screen, as the
+        footer is pinned over the window's foot.
+    {% endcomment %}
+    <div class="pwiz-top">
+        <div class="pwiz-progress">
+            {% for label in step_labels %}
+                {% with forloop.counter as n %}
+                    {% if n < step %}
+                        <span class="pwiz-step pwiz-step--done">{{ n }}. {{ label }}</span>
+                    {% elif n == step %}
+                        <span class="pwiz-step pwiz-step--active">{{ n }}. {{ label }}</span>
+                    {% else %}
+                        <span class="pwiz-step pwiz-step--pending">{{ n }}. {{ label }}</span>
+                    {% endif %}
+                    {% if not forloop.last %}<span class="pwiz-sep">→</span>{% endif %}
+                {% endwith %}
+            {% endfor %}
+        </div>
+        {% if needed_by %}
+            <p class="gr-product-wizard-for help-block help-info">{% blocktrans with needed=template.name for=needed_by.name %}Making the {{ needed }} that {{ for }} needs. Once it is created, you go back to {{ for }} with it chosen.{% endblocktrans %}</p>
+        {% endif %}
+        {% block wizard_top %}{% endblock %}
+    </div>
+    <div class="pwiz-body">
+        {% block wizard_content %}{% endblock %}
+    </div>
+{% endblock %}
+
+{% block extra_js %}
+    {{ block.super }}
+    <script src="{% static 'georivaprocessing/products.js' %}" defer></script>
+    <script>
+        document.addEventListener('DOMContentLoaded', function () {
+            const header = document.querySelector('.w-slim-header');
+            if (!header) return;
+            const measure = function () {
+                document.documentElement.style.setProperty('--pwiz-header-height', header.offsetHeight + 'px');
+            };
+            measure();
+            new ResizeObserver(measure).observe(header);
+        });
+    </script>
+{% endblock %}

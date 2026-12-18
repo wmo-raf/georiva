@@ -69,11 +69,11 @@
         </div>
     {% endif %}
 
-    {% include "core/feeds/page/_activity_views.html" %}
+    {% include "core/object_page/_activity_views.html" %}
     {% if views.calendar %}
         {% trans "runs" as unit %}
         {% include "core/calendar/_month.html" with month=month unit=unit %}
     {% else %}
-        {% include "core/feeds/page/_activity_list.html" with activity=activity empty_text=run_words.no_runs %}
+        {% include "core/object_page/_activity_list.html" with activity=activity empty_text=run_words.no_runs %}
     {% endif %}
 {% endblock %}

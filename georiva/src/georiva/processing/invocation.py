@@ -1,19 +1,16 @@
 """
-Invocation surface for the derivation engine.
+Invocation surface for the derivation engine: the sweeps and the redispatch of known units.
 
-Event-driven, scheduled/backfill, and the periodic sweep are all thin callers of
-the one ``run(recipe, selector)`` primitive — they differ only in how wide a
-selector (or how narrow a trigger) they build. This module holds the event-side
-helpers:
+Every path re-runs a unit through the one per-unit primitive (``run_unit_task``),
+finding the live product that owns it by its engine type (``products.product_units``):
 
-- ``dispatch_for_trigger`` — an arriving input fans out to every registered
-  recipe; each recipe's ``candidate_units(trigger)`` decides whether (and which)
-  units it feeds, so irrelevant recipes contribute nothing.
-- ``invalidate_downstream`` — walk ``DerivationLink`` forward from a changed
-  input through its derived items (transitively, through internal
-  intermediates) and re-dispatch each one.
+- ``sweep_stale_units`` — recompute units whose inputs changed since they ran;
+- ``reclaim_stale_running`` — re-dispatch units a dead worker left RUNNING;
+- ``resurrect_not_ready_units`` — revive parked units whose inputs now resolve (ADR 0020);
+- ``invalidate_downstream`` — walk ``DerivationLink`` forward from a changed input
+  through its derived items (transitively) and re-dispatch each one.
 
-See issue #125 and docs/adr/0005-generic-derivation-engine.md.
+See docs/adr/0005-generic-derivation-engine.md.
 """
 
 from __future__ import annotations
@@ -23,51 +20,10 @@ import logging
 logger = logging.getLogger(__name__)
 
 
-def staging_item_trigger(staging_item) -> dict:
-    """The arriving-input trigger for a newly registered StagingItem. Carries the
-    linked published-tier ``collection_id`` (the StagingCollection's core
-    Collection FK) alongside the slug (ADR-0010 §3); ``collection_id`` is ``None``
-    when the staging collection isn't linked yet, so dispatch matches nothing."""
-    return {
-        "staging_item_id": staging_item.pk,
-        "collection_id": staging_item.collection.collection_id,
-        "collection_slug": staging_item.collection.slug,
-    }
-
-
-def published_item_trigger(item) -> dict:
-    """The arriving-input trigger for a Published item produced by a derivation
-    (an intermediate that may itself feed a further derivation). Carries the
-    collection's ``collection_id`` (its own pk) alongside the slug (ADR-0010 §3)."""
-    return {
-        "published_item_id": item.pk,
-        "collection_id": item.collection_id,
-        "collection_slug": item.collection.slug,
-    }
-
-
-_origin_organisation_resolver = None
-
-
-def register_origin_organisation_resolver(resolver) -> None:
-    """Let the feed layer say which organisation owns a run's ``origin``.
-
-    The engine never resolves tenancy or imports the feed layer, so a sweep reviving
-    a run that has no event of its own yet asks whoever registered here. ``resolver``
-    takes the opaque ``origin`` string and returns an organisation id or ``None``.
-    """
-    global _origin_organisation_resolver
-    _origin_organisation_resolver = resolver
-
-
 def _organisation_for_origin(origin):
-    if not origin or _origin_organisation_resolver is None:
-        return None
-    try:
-        return _origin_organisation_resolver(origin)
-    except Exception:  # a resolver must never break recovery
-        logger.exception("Could not resolve an organisation for origin %s", origin)
-        return None
+    from .products import organisation_for_origin
+
+    return organisation_for_origin(origin or "")
 
 
 def _revival_context(run_rec, sweep: str):
@@ -89,7 +45,7 @@ def _revival_context(run_rec, sweep: str):
 
 
 def _dispatch_unit(
-    recipe_type: str, unit: dict, *, dispatch: bool = True, reason="initial", run_rec=None, sweep=None, why=""
+    engine_type: str, unit: dict, *, dispatch: bool = True, reason="initial", run_rec=None, sweep=None, why=""
 ) -> None:
     """Re-run one known ProductionUnit via the same per-unit primitive ``run``
     fans out to — no enumeration/orchestration is duplicated. ``reason`` records
@@ -114,27 +70,26 @@ def _dispatch_unit(
                 target_label=str(run_rec),
             )
             with caused_by(intervention):
-                _dispatch_unit(recipe_type, unit, dispatch=dispatch, reason=reason)
+                _dispatch_unit(engine_type, unit, dispatch=dispatch, reason=reason)
         return
     if dispatch:
         from .tasks import run_unit_task
 
-        run_unit_task.delay(recipe_type=recipe_type, unit=unit, reason=reason)
+        run_unit_task.delay(engine_type=engine_type, unit=unit, reason=reason)
     else:
         from .engine import run_unit
-        from .registry import recipe_registry
 
-        recipe = recipe_registry.get(recipe_type)
-        if recipe is not None:
-            run_unit(recipe, unit, reason=reason)
+        product = _product_for(engine_type)
+        if product is not None:
+            run_unit(product, unit, reason=reason)
 
 
-def current_input_hash(recipe, unit: dict) -> str:
+def current_input_hash(product, unit: dict) -> str:
     """The input_hash a unit would have *now*, from its inputs' current
     checksums — compared against the recorded hash to detect staleness."""
-    from .recipe import compute_input_hash
+    from .units import compute_input_hash
 
-    return compute_input_hash(recipe.resolve_inputs(unit), recipe.version)
+    return compute_input_hash(product.resolve_inputs(unit), product.version)
 
 
 def sweep_stale_units(*, dispatch: bool = True, sweep=None) -> int:
@@ -148,17 +103,17 @@ def sweep_stale_units(*, dispatch: bool = True, sweep=None) -> int:
     terminal = [DerivationRun.Status.COMPLETED, DerivationRun.Status.SKIPPED]
     stale = 0
     for run_rec in DerivationRun.objects.filter(status__in=terminal):
-        recipe = _recipe_for(run_rec.recipe_type)
-        if recipe is None:
+        product = _product_for(run_rec.engine_type)
+        if product is None:
             continue
         try:
-            current = current_input_hash(recipe, run_rec.unit_key)
-        except Exception as e:  # a recipe that can't resolve is skipped, not fatal
+            current = current_input_hash(product, run_rec.unit_key)
+        except Exception as e:  # a product that can't resolve is skipped, not fatal
             logger.warning("Sweep: cannot hash %s: %s", run_rec, e)
             continue
         if current != run_rec.input_hash:
             _dispatch_unit(
-                run_rec.recipe_type,
+                run_rec.engine_type,
                 run_rec.unit_key,
                 dispatch=dispatch,
                 reason=DerivationRun.RetryReason.INPUT_STALE,
@@ -193,17 +148,17 @@ def _redispatch_failed_orphans(*, dispatch: bool, sweep) -> int:
     count = 0
     failed = DerivationRun.objects.filter(status=DerivationRun.Status.FAILED, produced_item__isnull=False)
     for run_rec in failed:
-        recipe = _recipe_for(run_rec.recipe_type)
-        if recipe is None:
+        product = _product_for(run_rec.engine_type)
+        if product is None:
             continue
         try:
-            if recipe.readiness(run_rec.unit_key, recipe.resolve_inputs(run_rec.unit_key)):
+            if product.readiness(run_rec.unit_key, product.resolve_inputs(run_rec.unit_key)):
                 continue
-        except Exception as e:  # a recipe that can't resolve is skipped, not fatal
+        except Exception as e:  # a product that can't resolve is skipped, not fatal
             logger.warning("Sweep: cannot resolve %s: %s", run_rec, e)
             continue
         _dispatch_unit(
-            run_rec.recipe_type,
+            run_rec.engine_type,
             run_rec.unit_key,
             dispatch=dispatch,
             reason=DerivationRun.RetryReason.INPUT_DELETED,
@@ -219,12 +174,12 @@ def resurrect_not_ready_units(*, dispatch: bool = True, origins=None, reason=Non
     """
     Re-dispatch parked ``NOT_READY`` runs whose required inputs now resolve
     (ADR-0020). A unit that went not-ready waits for an input that hadn't been
-    derived yet (e.g. an anomaly slice waiting on its climatology normal); once
-    that input exists, nothing event-shaped revives the run — its recipe never
-    re-fires on published triggers by design. This pass is the revival.
+    derived yet (e.g. an anomaly waiting on its normal); an arrival into a
+    collection a product reads wakes it (``products.on_published``), and the
+    periodic sweep catches any other.
 
     Readiness-gated: each candidate's inputs are resolved first and only units
-    whose ``recipe.readiness`` now passes are dispatched — a unit whose inputs
+    whose ``product.readiness`` now passes are dispatched — a unit whose inputs
     will never materialise stays parked as an honest ``not_ready`` row instead
     of churning the queue every sweep.
 
@@ -246,18 +201,18 @@ def resurrect_not_ready_units(*, dispatch: bool = True, origins=None, reason=Non
 
     revived = 0
     for run_rec in qs:
-        recipe = _recipe_for(run_rec.recipe_type)
-        if recipe is None:
+        product = _product_for(run_rec.engine_type)
+        if product is None:
             continue
         try:
-            resolved = recipe.resolve_inputs(run_rec.unit_key)
+            resolved = product.resolve_inputs(run_rec.unit_key)
         except Exception as e:  # a unit that can't resolve is skipped, not fatal
             logger.warning("Resurrect: cannot resolve %s: %s", run_rec, e)
             continue
-        if not recipe.readiness(run_rec.unit_key, resolved):
+        if not product.readiness(run_rec.unit_key, resolved):
             continue
         _dispatch_unit(
-            run_rec.recipe_type,
+            run_rec.engine_type,
             run_rec.unit_key,
             dispatch=dispatch,
             reason=reason,
@@ -299,11 +254,11 @@ def reclaim_stale_running(*, dispatch: bool = True, sweep=None) -> int:
     )
     reclaimed = 0
     for run_rec in stale_runs:
-        if _recipe_for(run_rec.recipe_type) is None:
+        if _product_for(run_rec.engine_type) is None:
             logger.warning(
-                "Sweep: stale RUNNING unit %s names unknown recipe '%s' — leaving as-is",
+                "Sweep: stale RUNNING unit %s names no live product '%s' — leaving as-is",
                 run_rec,
-                run_rec.recipe_type,
+                run_rec.engine_type,
             )
             continue
         logger.warning(
@@ -314,7 +269,7 @@ def reclaim_stale_running(*, dispatch: bool = True, sweep=None) -> int:
             DerivationRun.LOCK_TIMEOUT,
         )
         _dispatch_unit(
-            run_rec.recipe_type,
+            run_rec.engine_type,
             run_rec.unit_key,
             dispatch=dispatch,
             reason=DerivationRun.RetryReason.STALE_RUNNING_RECLAIM,
@@ -328,10 +283,11 @@ def reclaim_stale_running(*, dispatch: bool = True, sweep=None) -> int:
     return reclaimed
 
 
-def _recipe_for(recipe_type: str):
-    from .registry import recipe_registry
+def _product_for(engine_type: str):
+    """The live product a run's engine type names, as the engine runs it, or ``None``."""
+    from .products import product_units
 
-    return recipe_registry.get(recipe_type)
+    return product_units(engine_type)
 
 
 def invalidate_downstream(changed_item, *, dispatch: bool = True, sweep=None) -> int:
@@ -339,23 +295,18 @@ def invalidate_downstream(changed_item, *, dispatch: bool = True, sweep=None) ->
     Walk ``DerivationLink`` forward from a changed input and recompute every
     item derived from it — transitively, through internal intermediates.
 
-    ``changed_item`` is a StagingItem or a Published Item. Each derived item is
-    re-run via its recorded ``DerivationRun`` (recipe_type + unit_key). Returns
+    ``changed_item`` is an Item. Each derived item is
+    re-run via its recorded ``DerivationRun`` (engine_type + unit_key). Returns
     the number of downstream units re-dispatched.
     """
-    from georiva.staging.models import DerivationLink, StagingItem
-
-    from .models import DerivationRun
+    from .models import DerivationLink, DerivationRun
 
     count = 0
     seen: set[tuple[str, int]] = set()
     frontier = [changed_item]
     while frontier:
         node = frontier.pop()
-        if isinstance(node, StagingItem):
-            links = DerivationLink.objects.filter(source_staging_item=node)
-        else:  # a Published item that is itself an input to further derivations
-            links = DerivationLink.objects.filter(source_published_item=node)
+        links = DerivationLink.objects.filter(source_item=node)
 
         for link in links.select_related("derived_item__collection"):
             derived = link.derived_item
@@ -365,7 +316,7 @@ def invalidate_downstream(changed_item, *, dispatch: bool = True, sweep=None) ->
             seen.add(key)
             for run_rec in DerivationRun.objects.filter(produced_item=derived):
                 _dispatch_unit(
-                    run_rec.recipe_type,
+                    run_rec.engine_type,
                     run_rec.unit_key,
                     dispatch=dispatch,
                     reason=DerivationRun.RetryReason.INPUT_STALE,
@@ -376,23 +327,3 @@ def invalidate_downstream(changed_item, *, dispatch: bool = True, sweep=None) ->
                 count += 1
             frontier.append(derived)  # continue forward through intermediates
     return count
-
-
-def dispatch_for_trigger(trigger: dict, *, dispatch: bool = True) -> list:
-    """
-    Run every registered recipe against an arriving-input ``trigger``.
-
-    Each recipe's ``candidate_units(trigger)`` maps the input back to the units
-    it feeds (or ``[]`` if the recipe does not consume this input), so a single
-    arriving input auto-triggers exactly the right units across all recipes.
-    """
-    from .engine import run
-    from .registry import recipe_registry
-
-    results = []
-    for recipe_type in recipe_registry.all_types():
-        recipe = recipe_registry.get(recipe_type)
-        if recipe is None:
-            continue
-        results.extend(run(recipe, trigger, dispatch=dispatch))
-    return results

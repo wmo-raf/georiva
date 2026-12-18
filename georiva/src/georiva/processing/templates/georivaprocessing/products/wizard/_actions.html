@@ -1,0 +1,8 @@
+{% load i18n %}
+{% comment %}
+    A step's Back and Next. Takes `back_url`.
+{% endcomment %}
+<div class="pwiz-actions">
+    <a class="button button-secondary" href="{{ back_url }}">{% trans "Back" %}</a>
+    <button type="submit" class="button">{% trans "Next" %}</button>
+</div>

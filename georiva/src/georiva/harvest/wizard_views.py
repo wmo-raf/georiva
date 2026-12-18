@@ -1033,6 +1033,7 @@ def _read_samples(
                 "steps": list(sample.held_steps),
                 # What the array declares of its time statistic: its Variable's, when created (ADR 0051).
                 **(sample.declared or INSTANT).fields(),
+                "standard_name": sample.standard_name,
             }
             continue
         samples.pop(key, None)
@@ -1225,6 +1226,7 @@ def _chosen_fields(ticked: list[dict], posted, samples: dict) -> tuple[list[dict
                 "fixed": fixed,
                 "time_statistic": statistic,
                 "statistic_window": sample.get("statistic_window", INSTANT.window),
+                "standard_name": sample.get("standard_name", ""),
             }
         )
     return chosen, errors, False
@@ -1582,6 +1584,7 @@ def planned_fields(session: dict) -> list[PlannedVariable]:
             fixed_field=field.get("fixed", False),
             time_statistic=field.get("time_statistic", INSTANT.statistic),
             statistic_window=field.get("statistic_window", INSTANT.window),
+            standard_name=field.get("standard_name", ""),
         )
         for field in session["chosen"]
     ] + _planned_vectors(session)

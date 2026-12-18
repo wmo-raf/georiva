@@ -117,6 +117,14 @@ class DomainEvent(AppendOnlyModel):
         """One line for a History row; concrete types override."""
         return self.label
 
+    @classmethod
+    def fold_heading(cls, events: list) -> str:
+        """The heading of several events of this type folded together on the Timeline: ``"N × label"``.
+
+        A type whose events are parts of one act overrides it to say the act once ("36 items
+        published to chirps/normal"), not N acts."""
+        return f"{len(events)} × {cls.label}"
+
     def subject_url(self) -> str | None:
         """Where the object this event describes lives now, or ``None`` once it is gone.
 

@@ -1,0 +1,61 @@
+{% load static %}
+{% comment %}
+    A preview's script: waits for one being computed, and draws one made on a MapLibre map.
+{% endcomment %}
+    {% if map %}
+        <script src="{% static 'js/vendor/maplibre-gl.js' %}"></script>
+        <script src="{% static 'js/georiva-basemap.js' %}"></script>
+    {% endif %}
+    <script>
+        document.addEventListener('DOMContentLoaded', function () {
+            const waiting = document.querySelector('[data-preview-state]');
+            if (waiting) {
+                const poll = function () {
+                    fetch(waiting.dataset.previewState, {credentials: 'same-origin'})
+                        .then(function (response) { return response.json(); })
+                        .then(function (found) {
+                            if (found.state === 'running') {
+                                setTimeout(poll, 2000);
+                            } else {
+                                window.location.reload();
+                            }
+                        })
+                        .catch(function () { setTimeout(poll, 5000); });
+                };
+                setTimeout(poll, 2000);
+            }
+
+            const configElement = document.getElementById('gr-preview-config');
+            if (!configElement) {
+                return;
+            }
+            const config = JSON.parse(configElement.textContent);
+            const legend = document.querySelector('[data-preview-legend]');
+            if (legend) {
+                // The preview's own colours: data, the same in both themes.
+                const stops = config.ramp.map(function (entry) { return entry[1] + ' ' + (entry[0] * 100) + '%'; });
+                legend.style.backgroundImage = 'linear-gradient(to right, ' + stops.join(', ') + ')';
+            }
+            const corners = config.corners;
+            const bounds = [[corners[0][0], corners[2][1]], [corners[2][0], corners[0][1]]];
+            GeoRivaBasemap.load('{% static "basemap/georiva-basemap.json" %}', {basemap: 'light'}).then(function (style) {
+                const map = new maplibregl.Map({
+                    container: 'gr-preview-map',
+                    style: style,
+                    bounds: bounds,
+                    fitBoundsOptions: {padding: 24},
+                });
+                map.addControl(new maplibregl.NavigationControl({showCompass: false}));
+                map.on('load', function () {
+                    map.addSource('gr-preview', {type: 'image', url: config.image, coordinates: corners});
+                    map.addLayer({id: 'gr-preview', type: 'raster', source: 'gr-preview', paint: {'raster-resampling': 'nearest'}}, GeoRivaBasemap.anchorId);
+                    if (config.areas) {
+                        // The areas a step drew, over the field they were drawn on: outlined, lightly filled.
+                        map.addSource('gr-preview-areas', {type: 'geojson', data: config.areas});
+                        map.addLayer({id: 'gr-preview-areas-fill', type: 'fill', source: 'gr-preview-areas', paint: {'fill-color': '#d7301f', 'fill-opacity': 0.15}});
+                        map.addLayer({id: 'gr-preview-areas-line', type: 'line', source: 'gr-preview-areas', paint: {'line-color': '#d7301f', 'line-width': 1.5}});
+                    }
+                });
+            });
+        });
+    </script>

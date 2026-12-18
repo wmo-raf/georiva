@@ -1,0 +1,56 @@
+{% load i18n wagtailadmin_tags %}
+{% comment %}
+    The head of an Object page (ui_patterns.md): a panel (core/css/panel.css) whose grey header has
+    the kind's icon, the name, the kind in words and the status; at most one primary action and the
+    ⋯ menu. Under it, only when there is something to act on, why the status is what it is; then the
+    facts, and the kind's band if it has one. The tab strip follows the panel.
+    Takes `object_page`, a core.views.object_page.ObjectPage. Its menu and band templates are
+    included with this context.
+{% endcomment %}
+<section class="gr-panel gr-object-page__head{% if object_page.classname %} {{ object_page.classname }}{% endif %}" aria-labelledby="gr-object-page-name">
+    <div class="gr-panel__head">
+        <span class="gr-object-page__icon" title="{{ object_page.kind_label }}">{% icon name=object_page.icon %}</span>
+        <h2 class="gr-panel__title gr-object-page__name" id="gr-object-page-name">{{ object_page.name }}</h2>
+        <span class="gr-object-page__kind-label">{{ object_page.kind_label }}</span>
+        {% include "core/status/_chip.html" with status=object_page.status inactive=object_page.inactive %}
+
+        <div class="gr-panel__actions">
+            {% with primary=object_page.primary %}
+                {% if primary and primary.post %}
+                    <form method="post" action="{{ primary.url }}">
+                        {% csrf_token %}
+                        {% for name, value in primary.fields %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}
+                        <button type="submit" class="button button-small bicolor button--icon">
+                            {% icon name=primary.icon|default:"arrow-right" wrapped=1 %}{{ primary.label }}
+                        </button>
+                    </form>
+                {% elif primary %}
+                    <a class="button button-small bicolor button--icon" href="{{ primary.url }}">
+                        {% icon name=primary.icon|default:"arrow-right" wrapped=1 %}{{ primary.label }}
+                    </a>
+                {% endif %}
+            {% endwith %}
+            {% if object_page.menu_template %}{% include object_page.menu_template %}{% endif %}
+        </div>
+    </div>
+
+    {% if object_page.reason %}
+        <p class="gr-panel__alert{% if object_page.reason_tone == 'note' %} gr-panel__alert--note{% endif %} gr-object-page__reason">{{ object_page.reason }}</p>
+    {% endif %}
+
+    {% if object_page.facts %}
+        <div class="gr-panel__body">
+            <p class="gr-object-page__facts">
+                {% for fact in object_page.facts %}
+                    <span>{{ fact.label }}:
+                        {% if fact.url %}<a href="{{ fact.url }}">{{ fact.value }}</a>{% elif fact.code %}<code>{{ fact.value }}</code>{% else %}<b>{{ fact.value }}</b>{% endif %}
+                    </span>
+                {% endfor %}
+            </p>
+        </div>
+    {% endif %}
+
+    {% if object_page.band_template %}{% include object_page.band_template %}{% endif %}
+</section>
+
+{% include "core/settings/_tab_strip.html" with settings_tabs=object_page.tabs strip_label=object_page.kind_label %}

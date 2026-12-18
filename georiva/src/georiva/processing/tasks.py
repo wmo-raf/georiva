@@ -7,11 +7,10 @@ backfill cannot starve live ingestion. Recovery is via the backfill sweep
 """
 
 import logging
-from contextlib import nullcontext
 from functools import partial
 
 from georiva.config.celery import app
-from georiva.events.tasks import ChainedTask, SweepTask
+from georiva.events.tasks import ChainedTask, ReadSideTask, SweepTask
 from georiva.processing.constants import (
     RUN_UNIT_HARD_TIME_LIMIT_SECONDS,
     RUN_UNIT_SOFT_TIME_LIMIT_SECONDS,
@@ -56,14 +55,17 @@ def setup_periodic_tasks(sender, **kwargs):
 )
 def run_unit_task(
     self,
-    recipe_type: str,
+    engine_type: str,
     unit: dict,
     origin: str = None,
     unit_index: int = None,
     unit_total: int = None,
     reason: str = "initial",
 ):
-    """Run a single ProductionUnit for a recipe (one DerivationRun).
+    """Run a single ProductionUnit of a live derived product (one DerivationRun).
+
+    ``engine_type`` is the product's engine type (``product:<pk>``), the name the
+    DerivationRun keeps it under.
 
     ``unit_index``/``unit_total`` are the batch ordinal stamped at dispatch
     (``engine.run``) so each task's logs read ``[unit i/N]`` even though units
@@ -76,11 +78,11 @@ def run_unit_task(
     """
     from georiva.processing.engine import run_unit
     from georiva.processing.models import DerivationRun
-    from georiva.processing.registry import recipe_registry
+    from georiva.processing.products import product_units
 
-    recipe = recipe_registry.get(recipe_type)
-    if recipe is None:
-        logger.error("Unknown recipe '%s' — dropping unit", recipe_type)
+    product = product_units(engine_type)
+    if product is None:
+        logger.error("No live product '%s' — dropping unit", engine_type)
         return
 
     if self.request.retries:
@@ -89,15 +91,15 @@ def run_unit_task(
     worker_id = self.request.id or ""
     pos = f"{unit_index}/{unit_total}" if unit_index and unit_total else "?"
     logger.info(
-        "[task %s] run_unit_task received recipe=%s origin=%s reason=%s (celery_id=%s)",
+        "[task %s] run_unit_task received product=%s origin=%s reason=%s (celery_id=%s)",
         pos,
-        recipe_type,
+        engine_type,
         origin,
         reason,
         worker_id or "-",
     )
     result = run_unit(
-        recipe,
+        product,
         unit,
         worker_id=worker_id,
         origin=origin,
@@ -105,38 +107,24 @@ def run_unit_task(
         unit_total=unit_total,
         reason=reason,
     )
-    logger.info("[task %s] run_unit_task finished recipe=%s → %s", pos, recipe_type, result.status)
+    logger.info("[task %s] run_unit_task finished product=%s → %s", pos, engine_type, result.status)
 
-    # Completion chaining: a produced Published item is itself a derivation
-    # input, so stream a downstream trigger to its consumers (internal
-    # intermediates → their dependent products).
+    # What a unit made is an arrival too: the products reading it run, and its parked
+    # dependents wake (``products.on_unit_completed``, ADR 0020). After commit, and
+    # carrying the attempt, so a consumer never reads state that is not yet visible.
     if result.status == "completed" and result.item_id:
         from django.db import transaction
 
         from georiva.core.models import Item
-        from georiva.events.context import caused_by
-        from georiva.processing.invocation import (
-            dispatch_for_trigger,
-            published_item_trigger,
-        )
         from georiva.processing.models import DerivationAttemptFinished
         from georiva.processing.signals import unit_completed
 
         item = Item.objects.filter(pk=result.item_id).select_related("collection").first()
         event = DerivationAttemptFinished.objects.filter(pk=result.event_id).first()
         if item is not None:
-            # Everything this completion sets in motion is caused by the attempt that
-            # completed: downstream units, and the wake-up of parked dependents.
-            with caused_by(event) if event is not None else nullcontext():
-                dispatch_for_trigger(published_item_trigger(item))
-                # Wake-up for parked dependents (ADR-0020): recipes ignore
-                # published triggers by design (double-fire guard), so units that
-                # went not_ready waiting for this item are revived through the
-                # feed layer's signal receiver instead. After commit, and carrying
-                # the event, so a consumer never reads state that is not yet visible.
-                transaction.on_commit(
-                    partial(unit_completed.send, sender=None, item=item, recipe_type=recipe_type, event=event)
-                )
+            transaction.on_commit(
+                partial(unit_completed.send, sender=None, item=item, engine_type=engine_type, event=event)
+            )
 
 
 @app.task(
@@ -157,38 +145,59 @@ def sweep_derivations():
       3. ``resurrect_not_ready_units`` — re-dispatches parked NOT_READY units
          whose required inputs now resolve (ADR-0020), which passes 1–2 never
          inspect either.
+
+    Before them, every live product calling a process whose version changed since it
+    was published, and nothing else, is rebuilt (``follow_every_process_version``).
     """
     from georiva.processing.invocation import (
         reclaim_stale_running,
         resurrect_not_ready_units,
         sweep_stale_units,
     )
+    from georiva.processing.products import follow_every_process_version
 
+    # First, so a product calling a changed process is rebuilt rather than found changed (ADR 0066 §11).
+    rebuilt = follow_every_process_version()
     input_stale = sweep_stale_units(sweep="derivations")
     reclaimed = reclaim_stale_running(sweep="derivations")
     revived = resurrect_not_ready_units(sweep="derivations")
     logger.info(
-        "sweep_derivations: %d input-stale re-dispatched, %d stale-RUNNING reclaimed, %d not-ready revived",
+        "sweep_derivations: %d products rebuilt for a changed process, %d input-stale re-dispatched, "
+        "%d stale-RUNNING reclaimed, %d not-ready revived",
+        rebuilt,
         input_stale,
         reclaimed,
         revived,
     )
-    return {"input_stale": input_stale, "reclaimed": reclaimed, "revived": revived}
+    return {"rebuilt": rebuilt, "input_stale": input_stale, "reclaimed": reclaimed, "revived": revived}
 
 
 @app.task(
-    name="georiva.processing.tasks.run_recipe_task",
-    base=ChainedTask,
-    queue="georiva-default",
+    name="georiva.processing.tasks.preview_task",
+    # It records no event and changes nothing GeoRiva holds: a context is welcome, never needed.
+    base=ReadSideTask,
+    bind=True,
+    max_retries=0,
+    acks_late=True,
+    # A person waits on it: never behind a product's backfill on georiva-processing (ADR 0066 §25).
+    queue="georiva-previews",
+    soft_time_limit=RUN_UNIT_SOFT_TIME_LIMIT_SECONDS,
+    time_limit=RUN_UNIT_HARD_TIME_LIMIT_SECONDS,
 )
-def run_recipe_task(recipe_type: str, selector: dict = None):
-    """Enumerate a recipe's units for a selector and fan out per-unit tasks."""
-    from georiva.processing.engine import run
-    from georiva.processing.registry import recipe_registry
+def preview_task(
+    self, organisation_id: int, graph: dict, parameters: dict, key: str, width: int, display: dict | None = None
+):
+    """Compute one unit of a derived product, up to a step, as a preview (ADR 0066 §25).
 
-    recipe = recipe_registry.get(recipe_type)
-    if recipe is None:
-        logger.error("Unknown recipe '%s'", recipe_type)
-        return
+    Given the graph and its parameters as they were when it was asked for, so a
+    draft changed meanwhile does not change what is drawn under this key. Writes to
+    the ``previews`` bucket only. A failure is written there too, and said on the page.
+    """
+    from georiva.organisations.models import Organisation
+    from georiva.processing.previews import make
 
-    run(recipe, selector or {}, dispatch=True)
+    organisation = Organisation.objects.filter(pk=organisation_id).first()
+    if organisation is None:
+        logger.info("preview_task: organisation %s is gone", organisation_id)
+        return None
+    return make(organisation=organisation, graph=graph, parameters=parameters, key=key, width=width, display=display)

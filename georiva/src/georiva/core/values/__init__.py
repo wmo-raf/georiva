@@ -22,8 +22,7 @@ georeferencing (:class:`Field`).
 
 What is read: a core ``Asset`` or its :class:`AssetLocation` — a local COG,
 read by range from the assets bucket, or a Remote COG, read by range from its
-href — a ``StagingAsset`` (a key on the staging bucket), or any object in any
-bucket named as :class:`Stored`. A Store asset — or a :class:`StoreSlice`, the
+href — or any object in any bucket named as :class:`Stored`. A Store asset — or a :class:`StoreSlice`, the
 field it names — is read from its Upstream store, opened with its harvest feed's
 Pinned locations only, once per session and at one snapshot for the session's
 life (``store.py``).
@@ -40,7 +39,7 @@ no Variable describes (an :class:`AssetLocation`, a :class:`Stored` key, a bare
 :class:`StoreSlice`) are read as they are, and refuse an ``in_unit``.
 ``in_unit=values.SOURCE_UNIT`` reads any of them as they are held, in their
 source unit. A single read can name a unit of its own —
-``s.field(asset, in_unit="K")`` — as a recipe's inputs do (ADR 0046 §13).
+``s.field(asset, in_unit="K")`` — as a derived product's inputs do (ADR 0046 §13).
 
 What it fetched: ``s.fetched`` is the bytes a session's Store reads have pulled
 so far, and how many reads they took (:class:`Fetched`), for a build to show

@@ -41,9 +41,9 @@ class FailuresTestCase(TestCase):
         cls.feed = DataFeed.objects.create(name="CHIRPS", catalog=catalog)
         with event_context(organisation_id=cls.kenya.pk):
             FetchRun.objects.create(data_feed=cls.feed).mark_failed("source down")
-            DerivationRun.acquire(
-                recipe_type="promotion", recipe_version="1", unit_key={}, unit_hash="a" * 64
-            ).mark_failed("boom")
+            DerivationRun.acquire(engine_type="promotion", digest="1", unit_key={}, unit_hash="a" * 64).mark_failed(
+                "boom"
+            )
             # A success is not a failure.
             FileIngestion.register("sources", "kenya/chirps/rainfall/good.tif")
             FileIngestion.acquire("sources", "kenya/chirps/rainfall/good.tif", "w")
@@ -76,8 +76,8 @@ class FailureGroupKeyTests(FailuresTestCase):
     def test_a_fetch_failure_rolls_up_under_its_feed(self):
         self.assertEqual(self._key("georivasources.fetchrunfinished"), f"feed:{self.feed.pk}")
 
-    def test_a_derivation_failure_without_a_product_rolls_up_under_its_recipe(self):
-        self.assertEqual(self._key("georivaprocessing.derivationattemptfinished"), "recipe:promotion")
+    def test_a_derivation_failure_without_an_origin_rolls_up_under_its_engine_type(self):
+        self.assertEqual(self._key("georivaprocessing.derivationattemptfinished"), "promotion")
 
     def test_successes_carry_a_key_too(self):
         completed = EventIndex.objects.get(

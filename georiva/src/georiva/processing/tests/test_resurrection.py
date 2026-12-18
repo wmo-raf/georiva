@@ -10,69 +10,37 @@ parked instead of churning the queue.
 
 from unittest.mock import patch
 
-from django.test import TestCase
-
+from georiva.core.models import Item
 from georiva.processing.invocation import resurrect_not_ready_units
 from georiva.processing.models import DerivationRun
-from georiva.processing.recipe import BaseRecipe, OutputItem, ResolvedInput, unit_hash
-from georiva.processing.registry import RecipeRegistry
+from georiva.processing.units import unit_hash
+
+from .workflow_data import LiveMeanTemperature
 
 
-class _Asset:
-    def __init__(self, checksum):
-        self.checksum = checksum
+class _Parked(LiveMeanTemperature):
+    """A live product whose units are parked: its inputs are there unless a test takes them away."""
+
+    def parked(self, n=1, *, engine_type=None, origin="", status=DerivationRun.Status.NOT_READY):
+        unit = {**self.unit, "n": n}
+        DerivationRun.objects.create(
+            engine_type=engine_type or self.engine_type,
+            digest=self.product.published_digest,
+            unit_key=unit,
+            unit_hash=unit_hash(unit),
+            status=status,
+            origin=origin,
+        )
+        return unit
+
+    def take_its_inputs_away(self):
+        Item.objects.filter(collection=self.collection).delete()
 
 
-class _WaitingRecipe(BaseRecipe):
-    """A recipe whose single required input's presence is toggled per-test via
-    the class flag, standing in for 'the baseline normal now exists'."""
-
-    type = "waiting_fake"
-    version = "1"
-    input_present = False
-
-    def enumerate_units(self, selector):
-        return [{"n": 1}]
-
-    def resolve_inputs(self, unit):
-        items = [object()] if type(self).input_present else []
-        return {"baseline": ResolvedInput("baseline", required=True, items=items, assets=[_Asset("v1")])}
-
-    def outputs(self, unit):
-        return OutputItem(collection=None, time=None)
-
-    def transform(self, unit, resolved):
-        return []
-
-
-class _RegistryMixin:
-    def setUp(self):
-        super().setUp()
-        self._saved = dict(RecipeRegistry._recipes)
-        RecipeRegistry._recipes.clear()
-        RecipeRegistry._recipes[_WaitingRecipe.type] = _WaitingRecipe
-        _WaitingRecipe.input_present = False
-
-    def tearDown(self):
-        RecipeRegistry._recipes.clear()
-        RecipeRegistry._recipes.update(self._saved)
-        super().tearDown()
-
-
-def _parked(unit, *, recipe_type=_WaitingRecipe.type, origin=""):
-    return DerivationRun.objects.create(
-        recipe_type=recipe_type,
-        recipe_version="1",
-        unit_key=unit,
-        unit_hash=unit_hash(unit),
-        status=DerivationRun.Status.NOT_READY,
-        origin=origin,
-    )
-
-
-class ResurrectNotReadyTests(_RegistryMixin, TestCase):
+class ResurrectNotReadyTests(_Parked):
     def test_a_still_unready_unit_stays_parked(self):
-        _parked({"n": 1})
+        self.parked()
+        self.take_its_inputs_away()
 
         with patch("georiva.processing.tasks.run_unit_task") as task:
             revived = resurrect_not_ready_units()
@@ -81,8 +49,7 @@ class ResurrectNotReadyTests(_RegistryMixin, TestCase):
         self.assertEqual(task.delay.call_count, 0)
 
     def test_a_now_ready_unit_is_redispatched_with_the_sweep_reason(self):
-        _parked({"n": 1})
-        _WaitingRecipe.input_present = True
+        unit = self.parked()
 
         with patch("georiva.processing.tasks.run_unit_task") as task:
             revived = resurrect_not_ready_units()
@@ -90,42 +57,38 @@ class ResurrectNotReadyTests(_RegistryMixin, TestCase):
         self.assertEqual(revived, 1)
         self.assertEqual(task.delay.call_count, 1)
         kwargs = task.delay.call_args.kwargs
-        self.assertEqual(kwargs["unit"], {"n": 1})
+        self.assertEqual(kwargs["unit"], unit)
         self.assertEqual(kwargs["reason"], DerivationRun.RetryReason.NOT_READY_SWEEP)
 
     def test_origins_scopes_the_scan_to_the_named_products(self):
-        _parked({"n": 1}, origin="derived_product:1")
-        _parked({"n": 2}, origin="derived_product:2")
-        _WaitingRecipe.input_present = True
+        self.parked(1, origin="product:other")
+        unit = self.parked(2, origin=self.engine_type)
 
         with patch("georiva.processing.tasks.run_unit_task") as task:
-            revived = resurrect_not_ready_units(origins=["derived_product:2"])
+            revived = resurrect_not_ready_units(origins=[self.engine_type])
 
         self.assertEqual(revived, 1)
-        self.assertEqual(task.delay.call_args.kwargs["unit"], {"n": 2})
+        self.assertEqual(task.delay.call_args.kwargs["unit"], unit)
 
     def test_an_empty_origins_list_revives_nothing(self):
-        _parked({"n": 1})
-        _WaitingRecipe.input_present = True
+        self.parked()
 
         with patch("georiva.processing.tasks.run_unit_task") as task:
             self.assertEqual(resurrect_not_ready_units(origins=[]), 0)
         self.assertEqual(task.delay.call_count, 0)
 
-    def test_an_unknown_recipe_is_skipped_not_fatal(self):
-        _parked({"n": 1}, recipe_type="gone")
-        _parked({"n": 2})
-        _WaitingRecipe.input_present = True
+    def test_a_unit_of_no_live_product_is_skipped_not_fatal(self):
+        self.parked(1, engine_type="product:999999")
+        unit = self.parked(2)
 
         with patch("georiva.processing.tasks.run_unit_task") as task:
             revived = resurrect_not_ready_units()
 
         self.assertEqual(revived, 1)
-        self.assertEqual(task.delay.call_args.kwargs["unit"], {"n": 2})
+        self.assertEqual(task.delay.call_args.kwargs["unit"], unit)
 
     def test_a_wakeup_reason_override_is_threaded_to_dispatch(self):
-        _parked({"n": 1})
-        _WaitingRecipe.input_present = True
+        self.parked()
 
         with patch("georiva.processing.tasks.run_unit_task") as task:
             resurrect_not_ready_units(
@@ -144,14 +107,7 @@ class ResurrectNotReadyTests(_RegistryMixin, TestCase):
             DerivationRun.Status.RUNNING,
             DerivationRun.Status.PENDING,
         ):
-            DerivationRun.objects.create(
-                recipe_type=_WaitingRecipe.type,
-                recipe_version="1",
-                unit_key={"s": str(status)},
-                unit_hash=unit_hash({"s": str(status)}),
-                status=status,
-            )
-        _WaitingRecipe.input_present = True
+            self.parked(str(status), status=status)
 
         with patch("georiva.processing.tasks.run_unit_task") as task:
             self.assertEqual(resurrect_not_ready_units(), 0)

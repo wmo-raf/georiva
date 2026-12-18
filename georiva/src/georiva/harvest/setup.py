@@ -55,6 +55,8 @@ class PlannedVariable:
     #: What its array declares of its time statistic (ADR 0051); `instant` when it says nothing.
     time_statistic: str = "instant"
     statistic_window: str = ""
+    #: The CF standard name its array declares, where it declares one (ADR 0066 §19).
+    standard_name: str = ""
 
 
 @dataclass(frozen=True)
@@ -216,6 +218,7 @@ def _create_variables(
             "sort_order": position,
             "time_statistic": planned.time_statistic,
             "statistic_window": planned.statistic_window,
+            "standard_name": _standard_name(planned),
             **_vector_fields(planned),
         }
         if take_existing:
@@ -232,6 +235,23 @@ def _create_variables(
             )
         made.append(variable)
     return made
+
+
+def _standard_name(planned: PlannedVariable) -> str:
+    """What it measures: what its array declares, else what its short name says (ADR 0066 §19)."""
+    from georiva.core.models import Unit
+
+    from .standard_names import standard_name_for
+
+    unit_id = planned.source_unit_id or planned.unit_id
+    unit = Unit.objects.filter(pk=unit_id).values_list("symbol", flat=True).first() or ""
+    return standard_name_for(
+        planned.asset_key or planned.slug,
+        declared=planned.standard_name,
+        unit=unit,
+        transform=planned.transform,
+        components=planned.components or (),
+    )
 
 
 def _vector_fields(planned: PlannedVariable) -> dict:

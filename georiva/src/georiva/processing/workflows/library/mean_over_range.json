@@ -1,0 +1,51 @@
+{
+  "process_graph": {
+    "load": {
+      "process_id": "load_collection",
+      "description": "The data to average",
+      "arguments": {
+        "id": "",
+        "bands": [],
+        "temporal_extent": {
+          "from_parameter": "range"
+        }
+      }
+    },
+    "season": {
+      "process_id": "filter_season",
+      "description": "The months of the season, in every year of the range",
+      "arguments": {
+        "data": {
+          "from_node": "load"
+        },
+        "season": {
+          "from_parameter": "season"
+        }
+      }
+    },
+    "reduce": {
+      "process_id": "reduce_dimension",
+      "description": "The mean of each place over those months",
+      "arguments": {
+        "data": {
+          "from_node": "season"
+        },
+        "dimension": "t",
+        "reducer": {
+          "process_graph": {
+            "mean": {
+              "process_id": "mean",
+              "arguments": {
+                "data": {
+                  "from_parameter": "data"
+                }
+              },
+              "result": true
+            }
+          }
+        }
+      },
+      "result": true
+    }
+  }
+}

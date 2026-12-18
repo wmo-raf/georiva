@@ -1,0 +1,24 @@
+{% extends "georivaprocessing/products/base.html" %}
+{% load i18n static wagtailadmin_tags %}
+{% comment %}
+    A product's preview, under its Workflow tab (ADR 0066 §25): one unit up to a chosen step, as
+    it would be published, drawn on a MapLibre map with its value range and unit. Its steps are
+    listed above the map, each saying whether it is previewed already: moving to one that is
+    shows it at once, computing nothing. It says when
+    it was read at reduced resolution, and that it is kept for a day. Context from
+    processing.views.preview.
+{% endcomment %}
+
+{% block extra_css %}
+    {{ block.super }}
+    <link rel="stylesheet" href="{% static 'css/vendor/maplibre-gl.css' %}">
+{% endblock %}
+
+{% block tab_content %}
+    {% include "georivaprocessing/products/_preview.html" %}
+{% endblock %}
+
+{% block extra_js %}
+    {{ block.super }}
+    {% include "georivaprocessing/products/_preview_js.html" %}
+{% endblock %}

@@ -60,6 +60,13 @@ services:
     volumes:
       - ./georiva:/georiva/app
 
+  georiva-celery-previews-worker:
+    command: celery-previews-worker-dev
+    environment:
+      <<: *dev-env
+    volumes:
+      - ./georiva:/georiva/app
+
   georiva-celery-beat:
     environment:
       <<: *dev-env
@@ -79,12 +86,6 @@ services:
       - "9001:9001"   # Web Console
 
   georiva-minio-consumer:
-    environment:
-      <<: *dev-env
-    volumes:
-      - ./georiva:/georiva/app
-
-  georiva-staging-consumer:
     environment:
       <<: *dev-env
     volumes:

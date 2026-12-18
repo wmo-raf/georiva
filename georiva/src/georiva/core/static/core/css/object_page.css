@@ -1,0 +1,111 @@
+/* An Object page (ui_patterns.md), whatever the kind of thing: the header, and the pieces every
+   tab draws its body with. Panels are core's own (panel.css), and so are the status chips
+   (status.css) and filter chips (cards.css); the tab strip is the Settings tabs' own
+   (settings_tabs.css). A kind's own pieces are its own stylesheet's (a feed's rhythm:
+   feed_page.css). Colours are Wagtail admin --w-color-* tokens. */
+
+/* The header is a panel (panel.css): name, kind, status and actions in its grey head; the
+   reason, the facts and a kind's band under it. */
+.gr-object-page__head {
+    margin-bottom: 1rem;
+    /* Its "⋯" menu opens below the head: let it out of the panel. */
+    overflow: visible;
+}
+.gr-object-page__head > .gr-panel__head { border-radius: 8px 8px 0 0; }
+
+.gr-object-page__icon { flex: none; display: inline-flex; }
+.gr-object-page__icon svg { width: 1.25rem; height: 1.25rem; }
+
+.gr-object-page__name {
+    font-size: 1.25rem;
+    line-height: 1.2;
+    overflow-wrap: anywhere;
+}
+
+.gr-object-page__kind-label {
+    font-size: 0.875rem;
+    color: var(--w-color-text-meta);
+}
+
+.gr-object-page__facts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem 1.25rem;
+    margin: 0;
+    font-size: 0.875rem;
+    color: var(--w-color-text-meta);
+}
+.gr-object-page__facts span { white-space: nowrap; }
+
+.gr-object-page__facts b { font-weight: 500; color: var(--w-color-text-label); }
+
+/* A tab's own explainer line, under the strip. */
+.gr-object-tab__intro {
+    margin: 0 0 1rem;
+    color: var(--w-color-text-meta);
+}
+
+/* An activity list: a feed's Runs and Deliveries (ADR 0060 §3), a product's Runs: outcome chips, then a listing table. */
+.gr-object-activity__chips { margin-bottom: 1rem; }
+.gr-object-activity__when { white-space: nowrap; }
+.gr-object-activity__summary { color: var(--w-color-text-meta); font-size: 0.875rem; }
+.gr-object-activity__number { text-align: end; white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+/* Cards of the things a tab holds: a feed's Collections (ADR 0060 §3), a product's inputs and outputs. */
+.gr-object-cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(17.5rem, 1fr));
+    gap: 1rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.gr-object-card {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    padding: 1rem;
+    border: 1px solid var(--w-color-border-furniture);
+    border-radius: 0.5rem;
+    background: var(--w-color-surface-page);
+}
+
+/* Offered by the feed, not yet added. */
+.gr-object-card--available {
+    border-style: dashed;
+    opacity: 0.8;
+}
+
+.gr-object-card__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+}
+
+.gr-object-card__name { margin: 0; font-size: 1rem; font-weight: 600; }
+.gr-object-card__meta { margin: 0; font-size: 0.85rem; color: var(--w-color-text-meta); }
+.gr-object-card__tags { display: flex; flex-wrap: wrap; gap: 0.35rem; }
+
+.gr-object-card__actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    margin-top: auto;
+    padding-top: 0.25rem;
+}
+
+/* A card's Variables: where each comes from in what arrives. */
+.gr-object-card__variables summary {
+    cursor: pointer;
+    font-size: 0.875rem;
+    font-weight: 600;
+}
+.gr-object-card__variables table { margin-top: 0.5rem; }
+
+.gr-object-empty {
+    padding: 1.5rem;
+    color: var(--w-color-text-meta);
+    text-align: center;
+}

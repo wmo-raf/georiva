@@ -79,7 +79,12 @@ def org_root_page(request):
 
 def scope_pages(request, queryset):
     """``queryset`` narrowed to the pages under this organisation's root."""
-    return queryset.descendant_of(org_root_page(request), inclusive=True)
+    return organisation_pages(require_active_org(request), queryset)
+
+
+def organisation_pages(organisation, queryset):
+    """``queryset`` narrowed to the pages under ``organisation``'s root."""
+    return queryset.descendant_of(organisation.root_page, inclusive=True)
 
 
 #: The audit-log action a page edit is recorded under. Named because two

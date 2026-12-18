@@ -1,0 +1,17 @@
+{% extends "core/object_page/base.html" %}
+{% load static %}
+{% comment %}
+    Every page of a derived product, a tab or a page under one (ADR 0066 §21): an Object page.
+    A child puts its body in `tab_content`; context from
+    processing.views.product_page.shell_context.
+{% endcomment %}
+
+{% block extra_css %}
+    {{ block.super }}
+    <link rel="stylesheet" href="{% static 'georivaprocessing/products.css' %}">
+{% endblock %}
+
+{% block extra_js %}
+    {{ block.super }}
+    <script src="{% static 'georivaprocessing/products.js' %}" defer></script>
+{% endblock %}

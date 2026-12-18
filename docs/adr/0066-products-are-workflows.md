@@ -11,7 +11,15 @@
 
 ## Status
 
-proposed
+accepted, amended by the spike (#1018) where §2 said which parts of `openeo-processes-dask` are taken: its
+process descriptions only, not its implementations; and by #1019 where §16 said `load_collection` reads in the
+served unit: it reads in the unit the product names, filled with the served unit when the product is created.
+#1024 adds to §9 what a `per_run` window holds: the run's steps after its start up to and including its end,
+each holding the interval ending at it; the graph reads the unit's run and window as the parameters `run` and
+`window`.
+#1027 adds to §9 how a lookback window is declared and counted, and to §13 what is made again.
+#1028 adds to §14 a result of several fields (`bands`), and to §17 the SPI processes, which read their
+parameters by slot.
 
 ## Context
 
@@ -49,7 +57,10 @@ Four facts shape the decision:
   `odc-stac`).
 
 We take (C), keeping the registry ours and taking only the operators we choose. Both libraries resolve with zarr 3
-and icechunk without overrides.
+and icechunk without overrides. None of `openeo-processes-dask`'s implementation modules imports without its
+`[implementations]` extra: importing any one runs the package's `__init__`, which imports every cube module and with
+them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopandas`, `dask-geopandas` and
+`rioxarray`. Its process descriptions (`openeo_processes_dask.specs`) import on their own.
 
 ## Decision
 
@@ -62,7 +73,8 @@ and icechunk without overrides.
    `DerivedProductDefinition` and `DataFeed.get_derived_products()`. A custom transform is a custom process.
 
 2. **The graph is openEO JSON.** It is run by `openeo-pg-parser-networkx` against a process registry GeoRiva owns.
-   Standard operators are taken one by one from `openeo-processes-dask`, without its `[implementations]` extra.
+   A standard operator is registered with openEO's own description, taken from `openeo-processes-dask`'s specs
+   (installed without its `[implementations]` extra), and an implementation of GeoRiva's: a few lines of xarray each.
    `run_udf` is never registered. GeoRiva's own processes are registered with a `@process` decorator that builds their
    openEO description, and GeoRiva-only metadata, from the function: a plain-language label, a group, whether it is
    in the builder's palette, what it accepts and produces (raster or vector), unit rules and a `version`.
@@ -102,20 +114,47 @@ and icechunk without overrides.
 
    - A `per_run` window is 24h by default, consecutive and aligned to the run start (0–24h, 24–48h, …), for a
      configurable number of days (5 by default). Its Item has `time` = window end, `reference_time` = the run.
+     It holds the steps after its start up to and including its end (a step's sum or mean is over the
+     interval ending at it); the graph reads the run as `run` and the window as `window`.
    - A `per_arrival` input may declare a **lookback window** of N periods. The unit is ready when the whole window is
      present. An arriving period creates or refreshes every unit whose window includes it.
+     The product's `lookback` argument is N (1 when it names none), so it is in the digest; the arriving load reads
+     the window's first period up to the unit's own. Periods are counted in the arriving collection's
+     `time_resolution`: a month, dekad or pentad as a calendar period, a year from 1 January, a step of hours or
+     days from the period's own time; a resolution with no period of fixed length (seasonal, a climatology) takes no
+     window above 1. A step that totals the window (`rolling_sum`) reads its size from `lookback` too. The output is
+     the result's step at the unit's period.
+     The lookback is asked, and shown, with when the product runs (the wizard's step and Settings), for a product
+     run per arrival and for any other whose workflow reads it (a fit to 3-month totals). A process parameter
+     declared `Field.LOOKBACK` is bound to it when the step is added; one given another size is refused in words.
+     A product matching each period to what another product made for its slot (an SPI to its fit) reads as many
+     periods as that product was made from, where that product names a lookback.
    - Readiness stays generic: the required inputs are present. Conditions on the data (a minimum count of years)
      belong to the process.
+   - A `per_arrival` product's arriving input is the `load_collection` whose temporal extent is the graph parameter
+     `period`; a unit is `{product, period, …its variants' values}` and gives that load the period's instant.
+     Ingestion publishing a period and the engine making one both queue the units it arrives for, and wake the
+     parked units of every product reading it. Publishing the product runs it for every period already there.
 
 10. **Variants** are list-valued arguments that multiply a mode's units. A variant becomes **Items in one collection
     only when it determines the output's time** (a calendar slot, a forecast window); otherwise it becomes a
     **separate collection** (absolute and relative anomaly, whose units differ). The product records which, per
-    variant argument; the wizard decides, not the user. A list of levels for one output (thresholds) is an argument,
+    variant argument. A template says which of its arguments are variants; on the Steps page (the wizard's and
+    Settings') a value of a kind that may vary is made one, changed or made one value again: "items" is offered for a
+    calendar slot only, "collections" for any. A step's own value made a variant becomes a parameter of the product,
+    named after its argument. Variants are kept in the draft with the graph and arguments, so a live product's
+    change waits for publishing, which runs only the units added and retracts those removed. A separate collection's address name is the product's
+    with the value added (`relative: true` makes `<slug>-relative`; `false` adds nothing). A list of levels for one output (thresholds) is an argument,
     not a variant.
 
 11. **A digest decides what is stale.** It covers the canonical graph, the fixed arguments and the id and `version`
     of every process the graph uses. Package versions are not part of it; a process's `version` is bumped when its
     behaviour changes. The idempotency key of a unit becomes its input checksums, the digest and its variant values.
+    A product records the version of each process it was published with. When its digest differs from the published
+    one only because a process it calls has a later version — its graph, arguments and variants as published — it
+    is not "changed since published": it takes the new versions as published by itself and rebuilds every output it
+    has made, whatever its run mode. The derivations sweep does it for every live product, and an arrival, a run
+    closing or a run by hand does it first for the product it reaches. A draft beside it changes nothing of that.
 
 12. **Draft beside live.** Editing a live product makes a draft; the live version keeps running until the draft is
     published or discarded. Publishing validates the product and shows how many units will run, asking for
@@ -124,11 +163,26 @@ and icechunk without overrides.
 
 13. **Recompute follows lineage.** When an input Item is replaced, the outputs linked to it by `DerivationLink` are
     stale and rebuilt through the same path as a digest change. This is what makes lookback windows safe.
+    An Item is replaced when it is published again (ingestion re-publishing a period, or a product making an output
+    again), whatever the run mode of the products made from it; the outputs made again are published in turn, so a
+    correction runs down a chain. A product paused, or changed since it was published, is left as it is.
 
 14. **Outputs are provisioned on publish.** The output Collections and Variables are created in the catalog chosen
     in the wizard (by default, the first input's catalog), `private` by default, with name, unit and styling from the
     template's display hints, then changed on their usual settings tabs. A collection is written by one product only.
-    Deleting a product asks whether to keep its outputs as plain data or retract them.
+    Deleting a product asks whether to keep its outputs as plain data or retract them. It is refused while
+    another product reads what it makes (made yet or not): its Delete page names those products, which are
+    deleted, or changed to read something else, first. Kept outputs would leave a reader running on data
+    nothing updates, and retracted ones would leave it without an input; neither is decided for it.
+    Deleting a feed deletes its catalog, and with it any product output there: its Delete page names the
+    products losing their outputs and those losing an input, and pauses the live ones, kept for the user to
+    change and resume.
+
+    A result may hold several fields along openEO's `bands` dimension — a fitted distribution's parameters, which
+    are only useful together. Its process declares each band with its own unit rule; each band is a Variable of the
+    one output collection, named by the band, and each output Item holds an asset per band. A product reading it
+    loads one band per `load_collection` step (`bands: ["alpha"]`); the template asks for the product once and
+    fills the other steps with it (`TemplateInput.also`).
 
 15. **Publishing and retracting an output are domain events** (ADR 0030): `ProductOutputPublished` and
     `ProductOutputRetracted`, with the product, the unit, the Item and a summary computed from the result. A raster:
@@ -139,8 +193,14 @@ and icechunk without overrides.
 ### Data
 
 16. **`load_collection` is GeoRiva's.** It reads through `core.values` and returns a lazy DataArray with dimensions
-    `t, y, x`, `units` set to the Variable's served unit (ADR 0046), and the Variable's `time_statistic` and
-    `statistic_window` as attributes. A forecast is loaded one run at a time. A slot collection carries a `slot`
+    `t, y, x`, read in the unit its `units` argument names, and the Variable's `time_statistic` and
+    `statistic_window` as attributes. When a product is created (from a template or by hand), each
+    `load_collection` is given the Variable's served unit (ADR 0046) at that moment, kept in the product's graph and
+    so in its digest. It is never inferred as the product runs: an admin changing the served unit later changes no
+    product's output, as ADR 0046 §13 requires of anything written down for good. A product reads every collection
+    of its own organisation, whatever its visibility, and the `public` collections of others, named
+    `<organisation>/<catalog>/<collection>`. Products read own-organisation and public collections, one rule:
+    `Collection.objects.readable_by_org(organisation)`. A forecast is loaded one run at a time. A slot collection carries a `slot`
     coordinate. openEO's dimension names are used throughout; wrappers around xclim and earthkit rename `t` to `time`
     at their boundary. Tasks run on `georiva-processing` with dask's synchronous scheduler.
 
@@ -149,6 +209,19 @@ and icechunk without overrides.
     (`{"resolution": "dekad", "index": 14}`) and `properties["georiva:baseline"]` (`[1991, 2020]`). STAC serves it
     with `datetime: null` and `start_datetime` / `end_datetime` spanning the baseline. Every reader matches on the
     slot, never on the year.
+
+    SPI is two products (#1028). `spi_fit` is a `fixed` product with a slot variant: for each slot, a gamma
+    distribution fitted to each place's totals above nothing over the calibration range (maximum likelihood or
+    Thom's approximation), and the share of totals that are nothing — the bands `alpha`, `beta` (in the
+    totals' unit) and `prob_zero`. `spi` is `per_arrival`, its lookback the time scale: it totals the window with
+    `rolling_sum`, as the fit did over the calibration range, and turns the period's total into a normal deviate
+    from its slot's parameters, matched by slot as an anomaly matches its normal, clipped to ±8.21 as xclim clips
+    it. It matches xclim's standardized index computed directly, but for one choice: where the calibration held no
+    rain at all, there is no index (xclim gives every period the top of the scale). The fit is GeoRiva's own, place
+    by place in float64, and checked against xclim's: on real CHIRPS totals xclim's fit stops the whole field at
+    one place whose totals are a hair apart (its starting shape, computed in float32, is endless or negative).
+    Such a place — totals within about a thousandth of each other — has no distribution, and a place where
+    maximum likelihood finds none keeps Thom's approximation: no place stops another's fit.
 
 18. **Vector outputs are GeoJSON assets** (`format=GEOJSON`) in the assets bucket, under the usual org-first,
     time-partitioned key. They are clipped to the catalog boundary as vectors, not by the raster clipper, deleted with
@@ -163,7 +236,15 @@ and icechunk without overrides.
     levels in a direction (`above` or `below`), not a mask, so edges are not staircased. `clean_polygons` closes,
     drops small parts, simplifies, optionally removes holes and clips to the catalog boundary. One Item holds one
     GeoJSON asset with a feature per level. Core offers them as the template "Areas above or below thresholds" for
-    any continuous Variable.
+    any continuous Variable — as two templates under that one name: one `per_run` for a forecast (each day of each
+    run), one `per_arrival` for anything else (each period as it arrives; a total over several periods is a
+    rolling-total product chained first). A collection is offered the one that fits it, matched on whether it is a
+    forecast. Both match quantities a threshold makes sense of on its own — an amount or intensity, a temperature —
+    not a vector component, a fraction, a category or a direction; the second also any field another product writes
+    (an anomaly, an SPI below -1.5 as drought outlines), whatever its standard name (`Match.products`), but not
+    areas or a fit's several parameters. Their clean-up (gaps closed, smallest part, simplification) is sized in
+    cells of the input's grid when a product is made (`ProductTemplate.per_cell`: about 2 cells, 4 cells², half a
+    cell), still editable; where the grid cannot be told, the template's own values stand.
 
 ### Admin
 
@@ -172,17 +253,38 @@ and icechunk without overrides.
     A product is created by a wizard (inputs, steps, when it runs, outputs, preview, publish), from a template with
     its steps filled in, or from an empty list. Every wizard question has a place on the product's Settings, as for a
     feed (ADR 0061).
+    A preview needs a product, so the wizard saves one as a **draft** of the organisation as soon as its outputs
+    are named, and keeps it in step with the answers on each later step; the Preview step, and each step card once
+    it is saved, preview that draft. A wizard left unfinished leaves that draft in the products listing, where it
+    is deleted like any other; the wizard's Discard deletes it. Previews being keyed by digest, not by product, an
+    unsaved product could be previewed too, but saving a draft keeps one path for previews, their state and their
+    pictures (their addresses take a product). The wizard's last step publishes as the product's Publish page
+    does — one code path: the units counted, more than 100 confirmed.
 
 22. **Products are suggested where the data is.** On the feed wizard's last page, on a Derived products tab of the
     feed's page, on the Collection page, and on the empty products listing, from one list of templates matching each
     collection. The feed wizard's Derived Products step is removed; setting up a feed creates no product. A template
     that needs another product (an anomaly needs a normal) offers a matching existing one, or walks through creating
-    it first in the same flow.
+    it first in the same flow. A template's input declares what it matches (`Match`: standard names, time
+    statistics and windows, cadences, forecast or not, or a plugin's own collections as `<app label>/<definition
+    key>`); `processing.suggestions.suggestions(collections, organisation)` is the one list, leaving out a template
+    a product already made reads that Variable with. Each place shows a card per template
+    (`suggestions.by_template`), not per Variable: its "Fits:" line names the Variables there it fits (each starting
+    the wizard with that one chosen), and its Create button starts the wizard offering only what fits the input, the
+    data of the place first. A feed's tab shows a template once for all its collections. A template a product
+    already uses stays while a fitting Variable there is not read by one, saying which products use it; with none
+    left it is not suggested. The pull feed wizard's last page is a "Set up" page after the
+    feed is saved, listing the suggestions; with none it ends on the feed's page as ADR 0061 §6 has it.
 
 23. **Pages link both ways.** Every Collection and product names what it is derived from and what uses it; a
     product's Inputs & outputs tab shows the whole chain; an output Item shows the Items it was made from. A product
     whose input is another product's output is an edge of the chain, and a publish that would close a cycle is
     refused.
+    An input is an edge whether the output it names is made yet or not (the product that will make it when it
+    first runs). A product's chain is what it is built on, back to the data, and what is built on it, onwards —
+    not every product sharing its data — drawn as stages from the data to the last product. Edges are between
+    an organisation's own products: another organisation's output is data here, like a feed's. The cycle check
+    is part of validation, so the Publish page says which products the cycle passes (`processing.lineage`).
 
 24. **The workflow is a list of steps.** The graph is shown and edited as a vertical list of step cards; a step that
     combines with a second dataset holds that dataset's steps as a nested lane. There is no free wiring and no canvas.
@@ -191,8 +293,10 @@ and icechunk without overrides.
     Validation is in words ("this is a running total; add *Undo running total* first"). A graph that is not such a
     list opens read-only. It is server-rendered, with MapLibre for previews; core gains no JavaScript build.
 
-25. **A preview runs one unit, up to any step.** It runs on `georiva-processing`, writes to a `previews` bucket whose
-    objects expire after 24 hours, creates no Item and no lineage, is cached by the digest of the graph up to that
+25. **A preview runs one unit, up to any step.** It runs on `georiva-previews`, a queue with a worker of its own: a
+    person waits on it, and on `georiva-processing` it waited minutes behind a product's backfill of hundreds of
+    derivation units (ADR 0025's split by what waits on a task). It writes to a `previews` bucket whose
+    objects (under `{org}/previews/`) expire after 24 hours, creates no Item and no lineage, is cached by the digest of the graph up to that
     step, the arguments and the unit, and may run at reduced resolution (512 px wide by default), which it says.
 
 26. **Permissions** are Wagtail model permissions on products: view, add and change, publish and pause. Showing a
@@ -204,7 +308,7 @@ and icechunk without overrides.
 - The CHIRPS plugin becomes data plus templates: its normal, anomaly, rolling total and SPI are templates over core
   processes (`slot_normal`, `slot_anomaly`, `rolling_sum`, `spi_fit`, `spi`), and its slot logic (`periods.py`) moves
   into core. The core `ClimatologyRecipe` products become core templates.
-- New core dependencies: `openeo-pg-parser-networkx`, selected parts of `openeo-processes-dask`, xclim,
+- New core dependencies: `openeo-pg-parser-networkx`, `openeo-processes-dask` for its process descriptions, xclim,
   earthkit-transforms, shapely and scikit-image.
 - `run_recipe` is replaced by `run_product <product> [--units …] [--rebuild]`; `--rebuild` marks outputs stale and
   takes the digest-change path. `rematerialize_derived_assets` is deleted.

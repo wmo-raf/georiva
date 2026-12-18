@@ -4,17 +4,15 @@ GeoRiva Ingestion Celery Tasks
 
 import logging
 from datetime import timedelta
-from pathlib import Path
 
 from django.utils import timezone as dj_timezone
 from django_celery_beat.models import IntervalSchedule
 
 from georiva.config.celery import app
 from georiva.core.storage import BucketType, storage
-from georiva.core.storage.filename import validate_path
 from georiva.events.context import caused_by, use_context
 from georiva.events.tasks import ChainedTask, EntryTask, SweepTask
-from georiva.ingestion.chains import context_for_arrival, context_for_revival
+from georiva.ingestion.chains import context_for_revival
 from georiva.ingestion.models import FileIngestion, write_sweep_intervention
 from georiva.utils.periodic import PeriodicSpec, register_periodic_tasks
 
@@ -75,34 +73,6 @@ def process_incoming_file(
         # JobHandler.run() already marked the job failed and re-raised.
         # Let the exception propagate so Celery records task failure too.
         raise
-
-
-@app.task(
-    name="georiva.ingestion.tasks.process_staging_file",
-    base=ChainedTask,
-    bind=True,
-    max_retries=0,
-    acks_late=True,
-    queue="georiva-ingestion",
-)
-def process_staging_file(self, bucket: str, key: str):
-    """
-    Register a raw file landed in the STAGING bucket as one StagingItem.
-
-    Store-only path: this does NOT materialize any served layers — it holds
-    the file as a raw input for later derivation, then fires the staging event
-    so derivation recipes that consume this input are triggered.
-    """
-    from georiva.ingestion.staging_consumer import register_staging_file
-
-    item = register_staging_file(bucket=bucket, key=key)
-    if item is not None:
-        # Product-driven invocation (ADR-0008): route the arriving input to the
-        # enabled DerivedProducts that consume it, not to every recipe.
-        from georiva.processing.invocation import staging_item_trigger
-        from georiva.sources.derivation_invocation import dispatch_for_input
-
-        dispatch_for_input(staging_item_trigger(item))
 
 
 @app.task(
@@ -272,51 +242,8 @@ def sweep_unprocessed(sync: bool = False):
     )
 
 
-@app.task(name="georiva.ingestion.tasks.sweep_staging", base=SweepTask, sweep_name="staging", queue="georiva-default")
-def sweep_staging(sync: bool = False):
-    """
-    Reconcile the STAGING bucket against StagingItems — the staging-tier mirror
-    of sweep_unprocessed.
-
-    The staging path is event-driven (MinIO PUT → Redis → register_staging_file),
-    so an object that landed while the consumer was down, or that survives a DB
-    reset with the bucket intact, has no StagingItem. This scans the bucket and
-    registers exactly those objects (no re-download), firing derivation for each.
-
-    An object is "known" if a StagingAsset already references its key as href.
-    Returns the number of files dispatched for registration.
-    """
-    from georiva.staging.models import StagingAsset
-
-    dispatch = process_staging_file.run if sync else process_staging_file.delay
-
-    bucket = storage.bucket(BucketType.STAGING)
-    known = set(StagingAsset.objects.values_list("href", flat=True))
-
-    dispatched = 0
-    for f in bucket.list_files(recursive=True):
-        key = f["path"]
-        name = Path(key).name
-        if name.startswith(".") or name == ".keep":
-            continue
-        if key in known:
-            continue
-        try:
-            validate_path(key)
-        except ValueError:
-            logger.debug("sweep_staging: skipping non-conforming path: %s", key)
-            continue
-        with use_context(context_for_arrival(key, actor="sweep:staging")):
-            dispatch(bucket=BucketType.STAGING, key=key)
-        dispatched += 1
-
-    logger.info("sweep_staging: dispatched %d new staging file(s)", dispatched)
-    return dispatched
-
-
 @app.task(name="georiva.ingestion.tasks.cleanup_archives", base=EntryTask, queue="georiva-default")
 def cleanup_archives(max_age_days: int = 5):
-    from georiva.core.storage import BucketType, storage
     from georiva.ingestion.models import FileIngestion
 
     cutoff = dj_timezone.now() - timedelta(days=max_age_days)
@@ -404,12 +331,6 @@ def setup_periodic_tasks(sender, **kwargs):
             PeriodicSpec(
                 "georiva.ingestion.sweep_unprocessed",
                 "georiva.ingestion.tasks.sweep_unprocessed",
-                5,
-                IntervalSchedule.MINUTES,
-            ),
-            PeriodicSpec(
-                "georiva.ingestion.sweep_staging",
-                "georiva.ingestion.tasks.sweep_staging",
                 5,
                 IntervalSchedule.MINUTES,
             ),

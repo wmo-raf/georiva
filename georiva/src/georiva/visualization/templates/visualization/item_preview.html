@@ -1,5 +1,5 @@
 {% extends "wagtailadmin/generic/base.html" %}
-{% load static wagtailadmin_tags georiva_tags %}
+{% load i18n static wagtailadmin_tags georiva_tags %}
 
 {% block titletag %}{{ item.collection.name }} - {{ item.time|date:"Y-m-d H:i" }}{% endblock %}
 
@@ -100,6 +100,30 @@
             margin: 0;
             font-weight: 600;
             font-variant-numeric: tabular-nums;
+        }
+
+        /* Lineage (ADR 0066 §23): the product that made the item, what it was made from, what was made from it */
+        .gr-item-lineage {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.75em 3em;
+            padding: 0.9em 1.5em;
+            border-top: 1px solid var(--w-color-border-furniture);
+        }
+
+        .gr-item-lineage__list {
+            margin: 0.25em 0 0;
+            padding: 0;
+            list-style: none;
+            max-height: 9em;
+            overflow-y: auto;
+            font-size: 0.9em;
+        }
+
+        .gr-item-lineage__more {
+            margin: 0.25em 0 0;
+            font-size: 0.8em;
+            color: var(--w-color-text-meta);
         }
 
         /* Sidebar + map: a bounded height, so only the sidebar scrolls */
@@ -640,6 +664,26 @@
         }
 
         /* Hide default MapLibre controls */
+        .geo-areas-legend {
+            list-style: none;
+            margin: 0;
+            padding: 0;
+        }
+
+        .geo-areas-legend li {
+            display: flex;
+            align-items: center;
+            gap: 0.4rem;
+            font-size: 0.8rem;
+        }
+
+        .geo-areas-legend__swatch {
+            display: inline-block;
+            width: 0.9rem;
+            height: 0.9rem;
+            border-radius: 2px;
+        }
+
         .maplibregl-ctrl-bottom-right,
         .maplibregl-ctrl-bottom-left {
             display: none;
@@ -702,7 +746,7 @@
             <dl class="gr-item-panel__facts">
                 <div>
                     <dt class="gr-item-panel__label">Time</dt>
-                    <dd class="gr-item-panel__value">{{ item.time|date:"M d, Y H:i" }} UTC</dd>
+                    <dd class="gr-item-panel__value">{{ item.time|date:"Y-m-d H:i" }} UTC</dd>
                 </div>
                 {% if item.width and item.height %}
                     {# A Store asset's grid is the store's: its item has no size of its own (#685). #}
@@ -720,6 +764,28 @@
                     <dd class="gr-item-panel__value">{{ assets|length }}</dd>
                 </div>
             </dl>
+            {% if lineage %}
+                <div class="gr-item-lineage">
+                    {% if lineage.made_by %}
+                        <div>
+                            <div class="gr-item-panel__label">{% trans "Made by" %}</div>
+                            <a href="{% url 'products_page' lineage.made_by.pk %}">{{ lineage.made_by.name }}</a>
+                        </div>
+                    {% endif %}
+                    {% if lineage.made_from_count %}
+                        <div>
+                            <div class="gr-item-panel__label">{% blocktrans count counter=lineage.made_from_count %}Made from {{ counter }} item{% plural %}Made from {{ counter }} items{% endblocktrans %}</div>
+                            {% include "visualization/_lineage_items.html" with items=lineage.made_from count=lineage.made_from_count %}
+                        </div>
+                    {% endif %}
+                    {% if lineage.used_to_make_count %}
+                        <div>
+                            <div class="gr-item-panel__label">{% blocktrans count counter=lineage.used_to_make_count %}Used to make {{ counter }} item{% plural %}Used to make {{ counter }} items{% endblocktrans %}</div>
+                            {% include "visualization/_lineage_items.html" with items=lineage.used_to_make count=lineage.used_to_make_count %}
+                        </div>
+                    {% endif %}
+                </div>
+            {% endif %}
         </section>
 
         <!-- Sidebar + Map -->
@@ -729,12 +795,13 @@
                     <div class="geo-section-title">Variables ({{ assets|length }})</div>
                     <div class="geo-asset-list">
                         {% for asset in assets %}
-                            <div class="geo-asset-card {% if not asset.texture_url %}non-visual{% endif %}"
+                            <div class="geo-asset-card {% if not asset.texture_url and not asset.geojson_url %}non-visual{% endif %}"
                                  data-asset-id="{{ asset.pk }}"
                                  data-asset-url="{{ asset.url }}"
                                  data-asset-texture-url="{{ asset.texture_url|default:'' }}"
+                                 data-asset-geojson-url="{{ asset.geojson_url|default:'' }}"
                                  data-asset-format="{{ asset.format }}"
-                                 data-asset-bounds="{{ asset.item.bounds|join:',' }}"
+                                 data-asset-bounds="{{ map_bounds|join:',' }}"
                                  data-asset-min="{{ asset.served_stats.min|default_if_none:'' }}"
                                  data-asset-max="{{ asset.served_stats.max|default_if_none:'' }}"
                                  data-asset-units="{{ asset.served_unit|default:'' }}"
@@ -743,10 +810,10 @@
                                  data-asset-encoding='{{ asset.render_contract.encoding|to_json }}'
                                  data-asset-colour-table='{{ asset.render_contract.colour_table|to_json }}'
                                  data-asset-legend='{{ asset.render_contract.legend|to_json }}'
-                                 data-visualizable="{% if asset.texture_url %}true{% else %}false{% endif %}">
+                                 data-visualizable="{% if asset.texture_url or asset.geojson_url %}true{% else %}false{% endif %}">
                                 <div class="geo-asset-row" title="{{ asset.variable.slug }}">
                                     <div class="geo-view-indicator">
-                                        {% if asset.texture_url %}
+                                        {% if asset.texture_url or asset.geojson_url %}
                                             {% icon name="view" %}
                                         {% elif asset.is_data %}
                                             {% icon name="grid" %}
@@ -920,9 +987,9 @@
             let currentRasterLayer = null;
 
             const defaultBounds = [
-                {% if item.bounds %}
-                    [{{ item.bounds.0 }}, {{ item.bounds.1 }}],
-                    [{{ item.bounds.2 }}, {{ item.bounds.3 }}]
+                {% if map_bounds %}
+                    [{{ map_bounds.0 }}, {{ map_bounds.1 }}],
+                    [{{ map_bounds.2 }}, {{ map_bounds.3 }}]
                         {% else %}
                         [-180, -90],
                     [180, 90]
@@ -1082,7 +1149,11 @@
                 // IMPORTANT: recreate the layer on change (more reliable in interleaved mode)
                 opacitySlider.addEventListener('input', () => {
                     opacityValue.textContent = `${opacitySlider.value}%`;
-                    if (currentAsset) addWeatherRasterLayer(currentAsset);
+                    if (currentAsset && currentAsset.dataset.assetGeojsonUrl) {
+                        setAreasOpacity();
+                    } else if (currentAsset) {
+                        addWeatherRasterLayer(currentAsset);
+                    }
                 });
 
                 document.getElementById('layerInfoClose').addEventListener('click', () => {
@@ -1100,7 +1171,11 @@
 
                 currentAsset = assetElement;
 
-                addWeatherRasterLayer(assetElement);
+                if (assetElement.dataset.assetGeojsonUrl) {
+                    addAreasLayer(assetElement);
+                } else {
+                    addWeatherRasterLayer(assetElement);
+                }
 
                 const b = parseBounds(assetElement.dataset.assetBounds);
                 map.fitBounds([[b[0], b[1]], [b[2], b[3]]], {padding: 40, duration: 500});
@@ -1190,6 +1265,85 @@
                     if (map.getSource('asset-source')) map.removeSource('asset-source');
                 } catch (e) {
                 }
+                clearAreas();
+            }
+
+            // -----------------------------
+            // Areas: a GeoJSON asset, a feature per level, drawn by MapLibre (ADR 0066 §18)
+            // -----------------------------
+            const AREA_SHADES = ['#fde68a', '#fbbf24', '#f97316', '#dc2626', '#991b1b', '#4c0519'];
+
+            function clearAreas() {
+                ['areas-fill', 'areas-line'].forEach(id => {
+                    if (map.getLayer(id)) map.removeLayer(id);
+                });
+                if (map.getSource('areas')) map.removeSource('areas');
+            }
+
+            function setAreasOpacity() {
+                const opacity = parseInt(document.getElementById('opacitySlider').value, 10) / 100;
+                if (map.getLayer('areas-fill')) map.setPaintProperty('areas-fill', 'fill-opacity', opacity * 0.6);
+            }
+
+            async function addAreasLayer(assetElement) {
+                clearDeckLayers();
+                const loadingEl = document.getElementById('mapLoading');
+                loadingEl.hidden = false;
+                try {
+                    const response = await fetch(assetElement.dataset.assetGeojsonUrl, {credentials: 'same-origin'});
+                    const data = await response.json();
+                    // The levels in the order written, each its own shade, darker as it goes further.
+                    data.features.forEach((feature, i) => {
+                        feature.properties.shade = AREA_SHADES[Math.min(i, AREA_SHADES.length - 1)];
+                    });
+                    map.addSource('areas', {type: 'geojson', data});
+                    map.addLayer({
+                        id: 'areas-fill',
+                        type: 'fill',
+                        source: 'areas',
+                        paint: {'fill-color': ['get', 'shade'], 'fill-opacity': 0.5},
+                    }, GeoRivaBasemap.anchorId);
+                    map.addLayer({
+                        id: 'areas-line',
+                        type: 'line',
+                        source: 'areas',
+                        paint: {'line-color': ['get', 'shade'], 'line-width': 1.5},
+                    }, GeoRivaBasemap.anchorId);
+                    setAreasOpacity();
+                    showAreasLegend(assetElement, data.features);
+                } catch (err) {
+                    console.error('Areas could not be drawn: ', err);
+                } finally {
+                    loadingEl.hidden = true;
+                }
+            }
+
+            /** A unit as printed beside a value: nothing for a quantity with none (an SPI's). */
+            function shownUnit(units) {
+                const symbol = String(units || '').trim();
+                return ['', '1', '-', 'dimensionless', 'none', 'unitless'].includes(symbol.toLowerCase()) ? '' : symbol;
+            }
+
+            function showAreasLegend(assetElement, features) {
+                document.getElementById('layerTitle').textContent = assetElement.dataset.assetName || 'Areas';
+                // Each level says its unit (or none, for an index): none is printed again beneath.
+                document.getElementById('layerUnits').textContent = '';
+                const scale = document.getElementById('legendScale');
+                scale.replaceChildren();
+                const list = document.createElement('ul');
+                list.className = 'geo-areas-legend';
+                features.forEach(feature => {
+                    const p = feature.properties;
+                    const entry = document.createElement('li');
+                    const swatch = document.createElement('span');
+                    swatch.className = 'geo-areas-legend__swatch';
+                    swatch.style.background = p.shade;
+                    entry.append(swatch, `${p.direction === 'below' ? '≤' : '≥'} ${p.level} ${shownUnit(p.units)}`.trim() +
+                        (p.empty ? ' — none' : ` — ${p.polygons} area(s)`));
+                    list.append(entry);
+                });
+                scale.append(list);
+                document.getElementById('layerInfo').classList.add('visible');
             }
 
 

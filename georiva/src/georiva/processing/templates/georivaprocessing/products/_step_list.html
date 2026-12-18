@@ -1,0 +1,76 @@
+{% load i18n wagtailadmin_tags %}
+{% comment %}
+    A workflow being built as a list of step cards (ADR 0066 §24): each step's number, its
+    process in words and what it is for, what does not fit about it, the values it takes as
+    form fields, and buttons to move it, remove it or add a step after it. A step combining
+    with a second dataset holds that dataset's steps, its lane, drawn inside it with this same
+    template. Every button submits the page's one form, so the values typed are kept.
+
+    Takes `steps` (StepCards from processing.views.steps.list_cards), `editable`, `lane_key`
+    (the step whose lane this is; empty for the main list), `needs_data` (the list does not
+    start with Load dataset) and `preview_url`, if a step may be previewed.
+{% endcomment %}
+<ol class="gr-product-steps gr-product-steps--editable{% if lane_key %} gr-product-step__lane{% endif %}">
+    {% if needs_data and editable %}
+        <li class="gr-product-step-start">
+            <button type="submit" name="action" value="add:{{ lane_key }}:0" class="button button-small button-secondary bicolor button--icon">{% icon name="plus" wrapped=1 %}{% trans "Add Load dataset" %}</button>
+        </li>
+    {% endif %}
+    {% for step in steps %}
+        <li id="step-{{ step.node_id }}" class="gr-product-step{% if step.result %} gr-product-step--result{% endif %}{% if step.problems %} gr-product-step--unfit{% endif %}">
+            <div class="gr-product-step__head">
+                <span class="gr-product-step__number">{{ step.number }}</span>
+                <span class="gr-product-step__label">{{ step.label }}</span>
+                <code class="gr-product-step__process">{{ step.process_id }}</code>
+                {% if step.result %}<span class="gr-badge gr-badge--outline">{% trans "Output" %}</span>{% endif %}
+                {% if step.problems %}<span class="gr-status gr-status--critical gr-product-step__unfit">{% icon name="warning" classname="gr-status__icon" %}{% trans "Does not fit" %}</span>{% endif %}
+                {% if preview_url %}<a class="gr-product-step__preview" href="{{ preview_url }}?step={{ step.node_id|urlencode }}">{% trans "Preview up to here" %}</a>{% endif %}
+                {% if editable %}
+                    <span class="gr-product-step__actions">
+                        {% if step.can_up %}<button type="submit" name="action" value="up:{{ step.node_id }}" class="button button-small button-secondary">{% trans "Move up" %}</button>{% endif %}
+                        {% if step.can_down %}<button type="submit" name="action" value="down:{{ step.node_id }}" class="button button-small button-secondary">{% trans "Move down" %}</button>{% endif %}
+                        <button type="submit" name="action" value="remove:{{ step.node_id }}" class="button button-small button-secondary no">{% trans "Remove" %}</button>
+                    </span>
+                {% endif %}
+            </div>
+            {% if step.description %}<p class="gr-product-step__description">{{ step.description }}</p>{% endif %}
+            {% if step.problems %}
+                <div class="help-block help-critical gr-product-step__problems">
+                    {% icon name="warning" %}
+                    <ul>{% for problem in step.problems %}<li>{{ problem }}</li>{% endfor %}</ul>
+                </div>
+            {% endif %}
+            {% if step.arguments %}
+                <dl class="gr-product-step__arguments">
+                    {% for argument in step.arguments %}
+                        <dt>{{ argument.name }}</dt>
+                        <dd>
+                            {% if argument.url %}<a href="{{ argument.url }}">{{ argument.value }}</a>{% else %}{{ argument.value }}{% endif %}
+                            {% if argument.note %}<span class="gr-product-step__note">({{ argument.note }})</span>{% endif %}
+                        </dd>
+                    {% endfor %}
+                </dl>
+            {% endif %}
+            {% if step.fields %}
+                <div class="gr-product-step__fields">
+                    {% for field in step.fields %}{% formattedfield field %}{% endfor %}
+                </div>
+            {% endif %}
+            {% if step.variant_fields %}
+                <details class="gr-product-step__variants"{% if step.varies %} open{% endif %}>
+                    <summary>{% if step.varies %}{% trans "Several values, each its own output" %}{% if step.variant_text %}: {{ step.variant_text }}{% endif %}{% else %}{% trans "Make several values, each its own output" %}{% endif %}</summary>
+                    {% for field in step.variant_fields %}{% formattedfield field %}{% endfor %}
+                </details>
+            {% endif %}
+            {% if step.combines %}
+                <h4 class="gr-product-step__lane-intro">{% trans "Combined with" %}</h4>
+                {% include "georivaprocessing/products/_step_list.html" with steps=step.lane lane_key=step.node_id needs_data=step.lane_needs_data %}
+            {% endif %}
+            {% if editable %}
+                <div class="gr-product-step__after">
+                    <button type="submit" name="action" value="add:{{ lane_key }}:{{ forloop.counter }}" class="button button-small button-secondary bicolor button--icon">{% icon name="plus" wrapped=1 %}{% trans "Add a step after" %}</button>
+                </div>
+            {% endif %}
+        </li>
+    {% endfor %}
+</ol>

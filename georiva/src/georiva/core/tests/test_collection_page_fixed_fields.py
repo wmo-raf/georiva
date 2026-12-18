@@ -17,7 +17,8 @@ from georiva.core.models import Catalog, Collection, DownloadAccess
 from georiva.harvest.models import HarvestFeed
 from georiva.ingestion.models import PushFeed
 from georiva.organisations.testing import dial_org, join_org, make_org_tree, make_organisation
-from georiva.sources.models import DataFeed, DataFeedCollectionLink, DerivedProduct, DerivedProductOutput
+from georiva.processing.models import DerivedProduct
+from georiva.sources.models import DataFeed, DataFeedCollectionLink
 
 User = get_user_model()
 
@@ -174,11 +175,10 @@ class EveryOriginTests(TestCase):
         self.assert_panel("Harvest feed")
 
     def test_derived(self):
-        source = Catalog.objects.create(
-            organisation=self.catalog.organisation, name="Src", slug="src", file_format="geotiff"
+        product = DerivedProduct.objects.create(
+            organisation=self.catalog.organisation, name="Rain anomaly", slug="anomaly", graph={}
         )
-        feed = DataFeed.objects.create(name="CHIRPS", catalog=source)
-        product = DerivedProduct.objects.create(data_feed=feed, definition_key="anomaly", recipe_type="climatology")
-        DerivedProductOutput.objects.create(product=product, role="out", output_key="anom", collection=self.collection)
+        self.collection.derived_by = product.engine_type
+        self.collection.save()
 
         self.assert_panel("Derived product")

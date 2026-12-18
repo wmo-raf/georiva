@@ -7,6 +7,9 @@ single ``.filter()`` can express — and it offers exactly two entry points:
 * :func:`scope_rows`, for rows the ORM has yet to fetch;
 * :func:`belongs_to_active_org`, for an object already in hand.
 
+:func:`rows_of` is :func:`scope_rows` for code that has an organisation but no
+request — a task, a signal, a form given its organisation — by the same rules.
+
 Both walk the same vocabulary, so a surface cannot be scoped one way in its
 listing and another way in its detail view, and a model that gains a declaration
 becomes scopable on every surface at once rather than on the ones somebody
@@ -79,14 +82,15 @@ from .access import (
     content_object_fields,
     declared_lookup,
     kind_of,
+    organisation_rows,
     related_path,
+    require_active_org,
     require_org_object,
     require_writable_org_object,
-    scoped_queryset,
     via_content_object,
     via_related,
 )
-from .pages import org_root_page, page_is_in_org_tree, scope_pages
+from .pages import org_root_page, organisation_pages, page_is_in_org_tree
 
 #: Tenancy declarations for models we did not write and therefore cannot annotate.
 #:
@@ -130,15 +134,28 @@ def declaration_of(model):
     return declared_lookup(model)
 
 
-def scope_rows(request, queryset, _seen=frozenset()):
+def scope_rows(request, queryset):
     """``queryset`` narrowed to the rows the organisation serving ``request`` owns.
 
     The queryset-level entry point, and the only one an admin surface calls: it
     understands everything the vocabulary can express, and lands on
-    ``access.scoped_queryset`` for the ORM-path kinds it shares with the older
-    helpers.
+    ``access.organisation_rows`` for the ORM-path kinds it shares with the older
+    helpers. The organisation is asked of ``request`` only once a row needs it:
+    rows that belong everywhere are passed through on any request.
+    """
+    return _scope(queryset, lambda: require_active_org(request), frozenset())
 
-    ``_seen`` guards the recursion. A declaration may delegate to another model's
+
+def rows_of(organisation, queryset):
+    """``queryset`` narrowed to the rows ``organisation`` owns: :func:`scope_rows`
+    for code that has an organisation but no request, by the same rules."""
+    return _scope(queryset, lambda: organisation, frozenset())
+
+
+def _scope(queryset, owner, seen):
+    """``queryset`` narrowed to the rows of the organisation ``owner()`` gives.
+
+    ``seen`` guards the recursion. A declaration may delegate to another model's
     declaration, so a pair of models pointing at each other would otherwise
     recurse forever; the second visit to a model raises rather than looping.
     """
@@ -149,19 +166,19 @@ def scope_rows(request, queryset, _seen=frozenset()):
     if kind == SHARED_REFERENCE_DATA:
         return queryset
     if kind == PAGE_TREE:
-        return scope_pages(request, queryset)
+        return organisation_pages(owner(), queryset)
     if kind in (ORM_PATH, ORGANISATION_SELF):
-        return scoped_queryset(request, queryset)
+        return organisation_rows(owner(), queryset)
     if kind == NO_ROUTE:
         raise _no_route(model, declared, "Its rows cannot be listed on a scoped surface.")
 
-    seen = _visit(model, _seen)
+    seen = _visit(model, seen)
     if kind == VIA_RELATED:
-        return _scope_via_related(request, queryset, related_path(declared), seen)
-    return _scope_via_content_object(request, queryset, *content_object_fields(declared), seen)
+        return _scope_via_related(queryset, owner, related_path(declared), seen)
+    return _scope_via_content_object(queryset, owner, *content_object_fields(declared), seen)
 
 
-def _scope_via_related(request, queryset, path, seen):
+def _scope_via_related(queryset, owner, path, seen):
     """Rows whose related object at ``path`` survived that object's own rule.
 
     One subquery. A row whose relation is null is dropped: a null means the row
@@ -174,11 +191,11 @@ def _scope_via_related(request, queryset, path, seen):
         # but a null link is still nobody's, and dropping those here is what
         # keeps this agreeing with the object half, which reads a null as False.
         return queryset.filter(**{f"{path}__isnull": False})
-    scoped = scope_rows(request, target._default_manager.all(), seen)
+    scoped = _scope(target._default_manager.all(), owner, seen)
     return queryset.filter(**{f"{path}__in": scoped})
 
 
-def _scope_via_content_object(request, queryset, content_type_field, object_id_field, seen):
+def _scope_via_content_object(queryset, owner, content_type_field, object_id_field, seen):
     """Rows split by content type, each part scoped by that type's own rule.
 
     The one place the dispatcher materialises anything. A generic key stores the
@@ -208,7 +225,7 @@ def _scope_via_content_object(request, queryset, content_type_field, object_id_f
             # The object half admits the same rows on the same terms.
             clauses.append(here)
             continue
-        allowed = scope_rows(request, subject._default_manager.all(), seen)
+        allowed = _scope(subject._default_manager.all(), owner, seen)
         clauses.append(
             here & Q(**{f"{object_id_field}__in": [str(pk) for pk in allowed.order_by().values_list("pk", flat=True)]})
         )

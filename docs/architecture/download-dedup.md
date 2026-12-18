@@ -7,7 +7,7 @@
 | **Date**    | 2026-12-14 |
 
 Version 1.1 rewrote sections 1–3 against the code as it stands: `FileIngestion`, `FetchRun` /
-`FetchedFile`, `run_data_feed_loader`, the tier bucket and org-first keys. The idea is unchanged.
+`FetchedFile`, `run_data_feed_loader`, the sources bucket and org-first keys. The idea is unchanged.
 
 ---
 
@@ -86,13 +86,12 @@ for B can find them.
 ## 3. Download Deduplication
 
 Dedup is implemented in `Loader` (`sources/loader.py`). During a run, each planned `FileRequest`
-passes through two checks before a download is attempted. Both look in the collection's **tier
-bucket** (`Loader._tier_bucket`): `staging` when an enabled derived product of the feed consumes
-the collection at the staging tier, otherwise `sources`.
+passes through two checks before a download is attempted. Both look in the **sources
+bucket** (`Loader._bucket`).
 
 ### 3.1 Tier 1 — Same-Collection Existence Check
 
-`Loader._already_exists()` asks whether the tier bucket already holds the file at the path
+`Loader._already_exists()` asks whether the sources bucket already holds the file at the path
 expected for *this* collection. If it does, the request is skipped (`files_skipped`, its
 `FetchedFile` marked skipped, no I/O). This handles re-runs and idempotent scheduling.
 
@@ -102,16 +101,16 @@ If the file is not in the current collection, `Loader._find_existing_catalog_pat
 whether a **sibling collection** — another collection of the same feed — already has it. Two
 strategies are tried in order:
 
-1. **A `FileIngestion` query (fast, no storage I/O).** It looks for a row in the same tier
+1. **A `FileIngestion` query (fast, no storage I/O).** It looks for a row in the sources
    bucket, under the catalog's `{org}/{catalog}/` prefix, whose path ends in the filename and is
    not under this collection, with status `PENDING` or `PROCESSING`. `COMPLETED` is excluded
    because `SourceFileManager.cleanup()` deletes a source file once it has ingested; a completed
    row names a path that no longer exists.
 2. **A direct existence check (fallback).** For each other link in `collection_links`, it asks
-   the tier bucket for `{org}/{catalog}/{sibling}/{filename}`. This catches a file that is in
+   the sources bucket for `{org}/{catalog}/{sibling}/{filename}`. This catches a file that is in
    storage with no `FileIngestion` row: a dropped event, or a consumer restart.
 
-When a match is found, the Loader issues a server-side copy in the tier bucket instead of an HTTP
+When a match is found, the Loader issues a server-side copy in the sources bucket instead of an HTTP
 fetch, and the request's `FetchedFile` is marked stored with zero bytes transferred. If the copy
 fails, the request joins the normal fetch queue.
 
@@ -199,7 +198,7 @@ Step 2: ecmwf-aifs-pressure-levels loader runs
   → requests the same filename
   → Tier 1: not at its own path → miss
   → Tier 2: _find_existing_catalog_path() finds the PENDING FileIngestion from step 1
-  → the tier bucket's copy(src, dst)  ← server-side copy, no re-download
+  → the sources bucket's copy(src, dst)  ← server-side copy, no re-download
 ```
 
 The file is downloaded once per forecast step, regardless of how many Collections need it.

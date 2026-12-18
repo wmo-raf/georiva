@@ -29,6 +29,7 @@ from georiva.core.machine_plane.render_contract import render_contract
 from georiva.core.models import Asset, Variable, visible_q
 from georiva.core.utils import get_base_stac_api_url, get_full_url_by_request
 from georiva.downloads.access import is_gated, is_restricted
+from georiva.geoprocessing import slots
 from georiva.stac.ids import stac_item_id
 
 #: The standard Render extension (ADR 0023): named styles are discovered
@@ -50,6 +51,15 @@ SESSION_SCHEME = "georiva_session"
 
 #: In the order a client should try them: the header every tool can use first (#1005).
 DOWNLOAD_AUTH_REFS = (API_KEY_HEADER_SCHEME, BEARER_SCHEME, SESSION_SCHEME)
+
+
+def _calendar_slot(item):
+    """``(slot, baseline)`` of an Item that is one calendar slot over a baseline (ADR 0066 §17), or ``None``."""
+    properties = item.properties or {}
+    slot, baseline = properties.get("georiva:slot"), properties.get("georiva:baseline")
+    if not slots.is_slot(slot) or not isinstance(baseline, list) or len(baseline) != 2:
+        return None
+    return slot, baseline
 
 
 def download_auth_schemes() -> dict:
@@ -152,6 +162,7 @@ def build_style_renders(variable, *, with_colormap: bool, asset_key: str | None)
 _DEFAULT_MEDIA_TYPES = {
     Asset.Format.COG: "image/tiff; application=geotiff; profile=cloud-optimized",
     Asset.Format.GEOTIFF: "image/tiff; application=geotiff",
+    Asset.Format.GEOJSON: "application/geo+json",
 }
 
 
@@ -356,7 +367,8 @@ class STACItemSerializer(serializers.Serializer, STACBaseURLMixin):
         variable = self._get_variable()
         variable_name = variable.name if variable else obj.collection.name
         time_resolution = obj.collection.time_resolution or ""
-        time_label = obj.display_time(time_resolution)
+        slot = _calendar_slot(obj)
+        time_label = slots.label(*slot) if slot else obj.display_time(time_resolution)
         if obj.is_forecast:
             ref_label = obj.reference_time.strftime("%d %b %Y %H:%M")
             title = f"{variable_name} (Ref {ref_label}) (Valid {time_label})"
@@ -365,10 +377,14 @@ class STACItemSerializer(serializers.Serializer, STACBaseURLMixin):
         description = (variable.description if variable and variable.description else None) or (
             obj.collection.description or None
         )
-        start_dt, end_dt = self._get_time_range(obj)
+        if slot:
+            # A normal over a baseline is of no one date: its Item's time is a storage key only (ADR 0066 §17).
+            start_dt, end_dt = (moment.isoformat() for moment in slots.baseline_span(slot[1]))
+        else:
+            start_dt, end_dt = self._get_time_range(obj)
         created = obj.created.isoformat() if obj.created else None
         props = {
-            "datetime": obj.time.isoformat() if obj.time else None,
+            "datetime": obj.time.isoformat() if obj.time and not slot else None,
             "title": title,
             "description": description,
             "start_datetime": start_dt,
@@ -408,7 +424,8 @@ class STACItemSerializer(serializers.Serializer, STACBaseURLMixin):
         if obj.properties:
             props.update(obj.properties)
 
-        return {k: v for k, v in props.items() if v is not None}
+        # STAC's datetime is always there; null when start_datetime and end_datetime say the span.
+        return {k: v for k, v in props.items() if v is not None or k == "datetime"}
 
     def _data_asset_key(self, obj, variable) -> str | None:
         """The key of this Item's own data asset of ``variable``, or None when it has none."""

@@ -145,9 +145,9 @@ class DerivedItemTests(_Fixture):
     def derived(self):
         item = self.item(0)
         run = DerivationRun.objects.create(
-            recipe_type="promotion",
-            recipe_version="1",
-            unit_key={"staging_item_id": 7},
+            engine_type="climatology",
+            digest="1",
+            unit_key={"slot": 7},
             unit_hash="u",
             status=DerivationRun.Status.COMPLETED,
             produced_item=item,
@@ -159,9 +159,7 @@ class DerivedItemTests(_Fixture):
 
         self.delete(self.items(item))
 
-        self.recompute.assert_called_once_with(
-            recipe_type="promotion", unit={"staging_item_id": 7}, reason="item_deleted"
-        )
+        self.recompute.assert_called_once_with(engine_type="climatology", unit={"slot": 7}, reason="item_deleted")
 
     def test_a_plain_delete_recomputes_nothing(self):
         # Retraction deletes a produced item; re-running its unit would undo it.

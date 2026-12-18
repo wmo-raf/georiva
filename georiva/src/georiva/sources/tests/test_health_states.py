@@ -273,7 +273,7 @@ class PolymorphicHealthTests(TestCase):
 
 
 class WhatTheFeedBringsInTests(TestCase):
-    """Ingestion failing, Stuck and Derivation failing (ADR 0064): the run completed, but what it
+    """Ingestion failing and Stuck (ADR 0064): the run completed, but what it
     brought did not make it in. Each says what is wrong now, so the next success clears it."""
 
     def setUp(self):
@@ -293,18 +293,6 @@ class WhatTheFeedBringsInTests(TestCase):
         ingestion = FileIngestion.objects.create(bucket="sources", file_path=name, status=status)
         ingestion.collections.add(self.collection)
         FileIngestion.objects.filter(pk=ingestion.pk).update(created_at=_ago(minutes=minutes_ago))
-
-    def attempt(self, product, status, minutes_ago, unit):
-        from georiva.processing.models import DerivationRun
-
-        DerivationRun.objects.create(
-            recipe_type="promotion",
-            recipe_version="1",
-            unit_hash=unit * 64,
-            origin=f"derived_product:{product.pk}",
-            status=status,
-            completed_at=_ago(minutes=minutes_ago),
-        )
 
     def test_the_latest_file_failing_to_ingest_is_ingestion_failing(self):
         self.ingest("a.tif", "completed", 30)
@@ -345,20 +333,4 @@ class WhatTheFeedBringsInTests(TestCase):
         from georiva.ingestion.models import RunIngestion
 
         RunIngestion.objects.create(collection=self.collection, reference_time=_ago(hours=6), shortfall={"x": {}})
-        self.assertIs(self.health(), Health.OK)
-
-    def test_a_products_latest_attempt_failing_is_derivation_failing(self):
-        from georiva.sources.models import DerivedProduct
-
-        product = DerivedProduct.objects.create(data_feed=self.feed, definition_key="anomaly", recipe_type="promotion")
-        self.attempt(product, "completed", 30, "a")
-        self.attempt(product, "failed", 10, "b")
-        self.assertIs(self.health(), Health.DERIVATION_FAILING)
-
-    def test_a_later_attempt_succeeding_clears_it(self):
-        from georiva.sources.models import DerivedProduct
-
-        product = DerivedProduct.objects.create(data_feed=self.feed, definition_key="anomaly", recipe_type="promotion")
-        self.attempt(product, "failed", 30, "a")
-        self.attempt(product, "completed", 10, "b")
         self.assertIs(self.health(), Health.OK)

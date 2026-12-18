@@ -1,6 +1,6 @@
 {% extends "wagtailadmin/generic/base.html" %}
 
-{% load i18n wagtailadmin_tags static events_tags timeseries_store_tags %}
+{% load i18n wagtailadmin_tags static events_tags timeseries_store_tags georiva_tags %}
 
 {% block titletag %}{{ collection.name }} — Items{% endblock %}
 
@@ -8,7 +8,19 @@
     {{ block.super }}
     <link rel="stylesheet" href="{% static 'core/css/swatch.css' %}">
     <link rel="stylesheet" href="{% static 'core/css/panel.css' %}">
+    <link rel="stylesheet" href="{% static 'core/css/badges.css' %}">
+    <link rel="stylesheet" href="{% static 'core/css/status.css' %}">
+    <link rel="stylesheet" href="{% static 'core/css/object_page.css' %}">
     <style>
+        .ci-products-heading {
+            margin: 0 0 0.75rem;
+            font-size: 1rem;
+        }
+
+        .ci-products-heading:not(:first-child) {
+            margin-top: 1.5rem;
+        }
+
         .ci-variable__name .w-status {
             margin-block: 0;
         }
@@ -404,8 +416,11 @@
                             {% endif %}
                         </td>
                         <td>
-                            {% if var.source_unit %}{{ var.source_unit.symbol }}{% else %}<span class="ci-muted">{% trans "not set" %}</span>{% endif %}
-                            → {{ var.units|default:"—" }}
+                            {% with source=var.source_unit.symbol|shown_unit %}
+                                {% if not var.source_unit %}<span class="ci-muted">{% trans "not set" %}</span> → {{ var.shown_unit|default:"—" }}
+                                {% elif not source and not var.shown_unit %}<span class="ci-muted">{% trans "no unit" %}</span>
+                                {% else %}{{ source|default:"—" }} → {{ var.shown_unit|default:"—" }}{% endif %}
+                            {% endwith %}
                         </td>
                         <td class="w-font-mono">{{ var.value_min|floatformat:"-3" }} – {{ var.value_max|floatformat:"-3" }}</td>
                         <td>
@@ -468,6 +483,46 @@
     {# ── Timeseries (ADR 0058) ── #}
     {% timeseries_store_panel collection %}
 
+    {# ── Derived products: what makes it, what reads it, what is suggested for it (ADR 0066 §22, §23) ── #}
+    {% if derived_products.derived_from or derived_products.using_products or derived_products.suggestions %}
+        <section class="gr-panel ci-derived-products" aria-labelledby="ci-products-title">
+            <div class="gr-panel__head">
+                <h2 class="gr-panel__title" id="ci-products-title">{% trans "Derived products" %}</h2>
+            </div>
+            <div class="gr-panel__body">
+                {% with using_products=derived_products.using_products suggestions=derived_products.suggestions may_add_product=derived_products.may_add_product %}
+                    {% if derived_products.derived_from %}
+                        {% with maker=derived_products.derived_from %}
+                            <h3 class="ci-products-heading">{% trans "Derived from" %}</h3>
+                            <ul class="gr-object-cards ci-derived-from">
+                                <li class="gr-object-card">
+                                    <div class="gr-object-card__head">
+                                        <h3 class="gr-object-card__name"><a href="{% url 'products_page' maker.product.pk %}">{{ maker.product.name }}</a></h3>
+                                        {% include "core/status/_chip.html" with status=maker.status inactive=False %}
+                                    </div>
+                                    {% if maker.reads %}
+                                        <p class="gr-object-card__meta">
+                                            {% trans "Reads" %}
+                                            {% for read in maker.reads %}<a href="{% url 'collection_items_list' read.pk %}">{{ read.catalog.name }} › {{ read.name }}</a>{% if not forloop.last %}, {% endif %}{% endfor %}
+                                        </p>
+                                    {% endif %}
+                                </li>
+                            </ul>
+                        {% endwith %}
+                    {% endif %}
+                    {% if using_products %}
+                        <h3 class="ci-products-heading">{% trans "Used by" %}</h3>
+                        {% include "georivaprocessing/suggestions/_using.html" %}
+                    {% endif %}
+                    {% if suggestions %}
+                        <h3 class="ci-products-heading">{% trans "Suggested" %}</h3>
+                        {% include "georivaprocessing/suggestions/_suggested.html" %}
+                    {% endif %}
+                {% endwith %}
+            </div>
+        </section>
+    {% endif %}
+
     {# ── Items ── #}
     {% comment %}
         The checked rows are sent to the delete confirmation page by GET: nothing
@@ -508,8 +563,8 @@
                            role="tab"
                            aria-selected="{% if active_var_slug == var.slug %}true{% else %}false{% endif %}">
                             {{ var.name }}
-                            {% if var.units %}
-                                {% status label=var.units %}
+                            {% if var.shown_unit %}
+                                {% status label=var.shown_unit %}
                             {% endif %}
                         </a>
                     {% endfor %}

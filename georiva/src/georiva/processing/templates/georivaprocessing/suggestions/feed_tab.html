@@ -1,0 +1,27 @@
+{% extends "core/feeds/page/base.html" %}
+{% load i18n %}
+{% comment %}
+    A feed's Derived products tab (ADR 0066 §22): the products reading its collections, then
+    the products suggested for their data. Context from processing.views.suggested.feed_tab.
+{% endcomment %}
+
+{% block tab_content %}
+    <section class="gr-panel gr-feed-products-using">
+        <div class="gr-panel__head"><h2 class="gr-panel__title">{% trans "Products using its data" %}</h2></div>
+        <div class="gr-panel__body">
+            {% trans "No derived product reads this feed's collections yet." as using_empty %}
+            {% include "georivaprocessing/suggestions/_using.html" with empty_text=using_empty %}
+        </div>
+    </section>
+
+    <section class="gr-panel gr-feed-products-suggested">
+        <div class="gr-panel__head">
+            <h2 class="gr-panel__title">{{ suggested_title }}</h2>
+            <span class="gr-panel__note">{% trans "Matched by what its data measures and how it is aggregated" %}</span>
+        </div>
+        <div class="gr-panel__body">
+            {% trans "No product template fits this feed's data. A Variable is matched by what it measures: set it on the Variable's Describe settings." as suggested_empty %}
+            {% include "georivaprocessing/suggestions/_suggested.html" with empty_text=suggested_empty %}
+        </div>
+    </section>
+{% endblock %}

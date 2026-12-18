@@ -1,0 +1,20 @@
+{% extends "georivaprocessing/products/wizard/base.html" %}
+{% load i18n wagtailadmin_tags %}
+{% comment %}
+    Step 4: when it runs. A fixed product runs once, over a range, when it is published; a
+    product run per forecast run, as each run closes, for some days of it. A product run per
+    arrival runs for each period of its data; it, and any product whose steps total over a window, is asked
+    how many periods each output reads (its lookback, ADR 0066 §9).
+{% endcomment %}
+
+{% block wizard_content %}
+    <p class="gr-object-tab__intro">{{ intro }}</p>
+    <form method="post" novalidate>
+        {% csrf_token %}
+        {% if form.non_field_errors %}
+            <div class="help-block help-critical">{% icon name="warning" %}{% for error in form.non_field_errors %}{{ error }} {% endfor %}</div>
+        {% endif %}
+        {% for field in form %}{% formattedfield field %}{% endfor %}
+        {% include "georivaprocessing/products/wizard/_actions.html" %}
+    </form>
+{% endblock %}

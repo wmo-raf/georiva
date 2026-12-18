@@ -40,7 +40,7 @@ class TimelineTests(TestCase):
         with event_context(actor="system:bucket", organisation_id=cls.kenya.pk, correlation_id=cls.chain):
             cls.kenya_run.close(RunIngestion.Closer.MANUAL)
             cls.attempt = DerivationRun.acquire(
-                recipe_type="promotion", recipe_version="1", unit_key={}, unit_hash="k" * 64
+                engine_type="promotion", digest="1", unit_key={}, unit_hash="k" * 64
             ).mark_failed("boom")
         with event_context(actor="system:bucket", organisation_id=cls.uganda.pk, correlation_id=cls.chain):
             cls.uganda_run.close(RunIngestion.Closer.MANUAL)
@@ -81,8 +81,8 @@ class TimelineTests(TestCase):
             attempt = record(
                 DerivationAttemptFinished,
                 outcome="completed",
-                recipe_type="promotion",
-                recipe_version="1",
+                engine_type="promotion",
+                digest="1",
                 unit_hash="c" * 64,
                 attempt_number=1,
                 retry_reason="initial",
@@ -436,11 +436,11 @@ class AttemptInputsTests(TestCase):
         cls.uganda = provision_organisation(name="Uganda Met", slug="uganda")
         with event_context(organisation_id=cls.kenya.pk):
             cls.kenya_attempt = DerivationRun.acquire(
-                recipe_type="promotion", recipe_version="1", unit_key={}, unit_hash="a" * 64
+                engine_type="promotion", digest="1", unit_key={}, unit_hash="a" * 64
             ).mark_failed("x")
         with event_context(organisation_id=cls.uganda.pk):
             cls.uganda_attempt = DerivationRun.acquire(
-                recipe_type="promotion", recipe_version="1", unit_key={}, unit_hash="b" * 64
+                engine_type="promotion", digest="1", unit_key={}, unit_hash="b" * 64
             ).mark_failed("x")
 
     def setUp(self):
@@ -459,3 +459,40 @@ class AttemptInputsTests(TestCase):
     def test_another_organisations_attempt_is_not_found(self):
         response = self.client.get(reverse("derivation_attempt_inputs", args=[self.uganda_attempt.pk]))
         self.assertEqual(response.status_code, 404)
+
+
+@override_settings(GEORIVA_BASE_DOMAIN="georiva.test", ALLOWED_HOSTS=["*"])
+class PublishedOutputsTests(TestCase):
+    """A product's one publish, making 36 Items, reads as one publish of 36 items, not 36 publishes."""
+
+    def setUp(self):
+        from georiva.core.models import ProductPublished
+        from georiva.events.recording import record
+
+        kenya = provision_organisation(name="Kenya Met", slug="kenya")
+        user = make_user("amina")
+        add_member(user, kenya, role=OrganisationMembership.Role.ADMIN)
+        group = Group.objects.create(name="everything")
+        group.permissions.add(*Permission.objects.all())
+        user.groups.add(group)
+        self.client.login(username="amina", password=PASSWORD)
+        self.client.defaults["HTTP_HOST"] = "kenya.georiva.test"
+        self.chain = uuid.uuid4()
+        with event_context(organisation_id=kenya.pk, correlation_id=self.chain):
+            for n in range(36):
+                record(
+                    ProductPublished,
+                    collection_slug="normal",
+                    catalog_slug="chirps",
+                    visibility="private",
+                    origin=ProductPublished.Origin.DERIVED,
+                    item_count=1,
+                    produced_item_id=n + 1,
+                    occurred_at=REF,
+                )
+
+    def test_the_fold_says_how_many_items_were_published_where(self):
+        response = self.client.get(reverse("events_timeline", args=[self.chain]))
+
+        self.assertContains(response, "36 items published to chirps/normal")
+        self.assertNotContains(response, "36 × Product published")

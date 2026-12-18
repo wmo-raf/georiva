@@ -65,8 +65,8 @@
                         {{ row.served_min|floatformat:"-4" }}
                         &ndash;
                         {{ row.served_max|floatformat:"-4" }}
-                        {% if row.variable.units %}
-                            <span class="help-text">{{ row.variable.units }}</span>
+                        {% if row.variable.shown_unit %}
+                            <span class="help-text">{{ row.variable.shown_unit }}</span>
                         {% endif %}
                     </td>
                     <td>{{ row.variable.get_scale_type_display }}</td>

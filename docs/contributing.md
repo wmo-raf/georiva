@@ -158,14 +158,13 @@ Key references for plugin authors:
 - [Download Deduplication](architecture/download-dedup.md) — how to avoid re-fetching data already ingested
 - [Storage Architecture](plugins/storage.md) — how to read and write files using the multi-bucket storage system
 
-### Derivation Recipes
+### Processes and product templates
 
 If you have domain expertise — climate indices, agricultural or hydrological products, forecast post-processing — a
-**recipe** is the most useful thing you can contribute. Recipes register against the Derivation Engine
-(`@RecipeRegistry.register`) and only *declare*: what units to produce, what inputs they need, when those inputs are
-ready, the pure transform, and what to emit. The engine owns the run loop, so a new recipe family needs no core
-changes. See [Architecture §6.3](architecture/README.md#63-recipes) and
-[Derived Products](plugins/derived-products.md).
+**process** or a **product template** is the most useful thing you can contribute. A process is one operator a
+workflow calls by id (`@process` in `processing/workflows/`); a product template is a ready-made workflow users
+accept as a product of their own. The engine owns the run loop, so neither needs engine changes. See
+[ADR 0066](adr/0066-products-are-workflows.md) and [Derived Products](plugins/derived-products.md).
 
 Numerical operations belong in `geoprocessing/` — a pure, non-Django library shared by write-side derivation and
 read-side analysis, so anything you add there is unit-testable without a database and reusable on both sides.

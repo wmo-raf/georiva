@@ -67,7 +67,6 @@ INSTALLED_APPS = [
     # georiva
     "georiva.events",
     "georiva.core",
-    "georiva.staging",
     "georiva.processing",
     "georiva.formats",
     "georiva.ingestion",
@@ -298,11 +297,6 @@ AWS_S3_ADDRESSING_STYLE = env("AWS_S3_ADDRESSING_STYLE", default="path")
 
 MINIO_REDIS_ARN = env("MINIO_REDIS_ARN", default="arn:minio:sqs::primary:redis")
 
-# Staging events use a SEPARATE MinIO notification target and Redis list so the
-# published consumer's destructive blpop never steals (and drops) them.
-MINIO_STAGING_REDIS_ARN = env("MINIO_STAGING_REDIS_ARN", default="arn:minio:sqs::staging:redis")
-MINIO_STAGING_REDIS_KEY = env("MINIO_STAGING_REDIS_KEY", default="georiva:minio:staging-events")
-
 MINIO_PUBLIC_ENDPOINT = env.str("MINIO_PUBLIC_ENDPOINT", default="localhost:9000")
 MINIO_PUBLIC_ENDPOINT_USE_SSL = env.bool("MINIO_PUBLIC_ENDPOINT_USE_SSL", default=False)
 
@@ -320,9 +314,6 @@ GEORIVA_BUCKETS = {
     },
     "sources": {
         "name": "georiva-sources",
-    },
-    "staging": {
-        "name": "georiva-staging",
     },
     "archive": {
         "name": "georiva-archive",
@@ -349,10 +340,18 @@ GEORIVA_BUCKETS = {
     "quarantine": {
         "name": "georiva-quarantine",
     },
+    # A derived product's previews (ADR 0066 §25): one unit's result, drawn for the admin's
+    # map. Private and notification-free; every object expires a day after it is written.
+    "previews": {
+        "name": "georiva-previews",
+    },
 }
 
 GEORIVA_ASSETS_BUCKET = GEORIVA_BUCKETS.get("assets", {}).get("name")
 GEORIVA_PUBLICATIONS_BUCKET = GEORIVA_BUCKETS.get("publications", {}).get("name")
+
+# How many cells wide at most a derived product's preview reads each field (ADR 0066 §25).
+GEORIVA_PREVIEW_MAX_WIDTH = env.int("GEORIVA_PREVIEW_MAX_WIDTH", default=512)
 
 # =============================================================================
 # Zarr Analysis-Ready Store
@@ -695,14 +694,9 @@ LOGGING = {
             "level": GEORIVA_DATABASE_LOG_LEVEL,
             "propagate": True,
         },
-        # Derivation engine (Run-now / backfill / event-driven). Dedicated level
+        # Derivation engine (derived products' runs). Dedicated level
         # so the step-by-step + progress logs can be turned up on their own.
         "georiva.processing": {
-            "handlers": ["console"],
-            "level": GEORIVA_PROCESSING_LOG_LEVEL,
-            "propagate": False,
-        },
-        "georiva.sources.derivation_invocation": {
             "handlers": ["console"],
             "level": GEORIVA_PROCESSING_LOG_LEVEL,
             "propagate": False,

@@ -46,7 +46,7 @@ Extensibility points use ABC with required class attributes and optional hook me
 logging, config, and common helpers.
 
 > **What a plugin declares:** a `DataFeed` subclass lists its collections and variables through
-> `get_collection_definitions()` (and its products through `get_derived_products()`), which the wizard
+> `get_collection_definitions()`, which the wizard
 > provisions. See `docs/architecture/plugin-parameter-contract.md`. `sources/parameters.py` also defines a
 > `ParameterManifest` dataclass, but nothing reads it and there is no `describe_parameters()` hook.
 
@@ -67,18 +67,19 @@ Access via import: `from georiva.core.storage import storage`
 
 `core/storage/manager.py` — `StorageManager` wraps Django's storage backends with named bucket accessors.
 
-**Bucket types** (`BucketType`): `INCOMING`, `SOURCES`, `STAGING`, `ARCHIVE`, `ASSETS`, `ZARR`, `PUBLICATIONS`,
-`QUARANTINE`
+**Bucket types** (`BucketType`): `INCOMING`, `SOURCES`, `ARCHIVE`, `ASSETS`, `ZARR`, `PUBLICATIONS`,
+`QUARANTINE`, `PREVIEWS`
 
 - `INCOMING` (`georiva-incoming`) and `SOURCES` (`georiva-sources`) carry `s3:ObjectCreated:*`
-  notifications that trigger ingestion; `STAGING` (`georiva-staging`) carries its own, to a separate Redis list
-  read by `staging-consumer`.
+  notifications that trigger ingestion. There is no staging bucket: every feed ingests straight to published
+  (ADR 0066 §8).
 - `ARCHIVE` (`georiva-archive`) preserves raw inputs; `ASSETS` (`georiva-assets`) serves processed COGs and is
   public-read except under Restricted prefixes (ADR 0057); `ZARR` (`georiva-zarr`) holds Timeseries stores
   (ADR 0058); `PUBLICATIONS` holds what publisher plugins write through `PublicationSink` (ADR 0027);
-  `QUARANTINE` holds refused push deliveries (ADR 0034).
+  `QUARANTINE` holds refused push deliveries (ADR 0034); `PREVIEWS` (`georiva-previews`) a derived product's
+  previews, expiring after a day (ADR 0066 §25, `processing/previews.py`).
 
-**Flow**: `incoming`/`sources` → process → `assets` (with raw copy to `archive`); `staging` → derivation → `assets`
+**Flow**: `incoming`/`sources` → process → `assets` (with raw copy to `archive`); published Items → derivation → `assets`
 
 **Key patterns**:
 
@@ -180,6 +181,8 @@ it is (ADR 0025, ADR 0037):
 - `georiva-processing`: Derived work something waits on — derivation units and publishes
 - `georiva-bookkeeping`: Per-asset bookkeeping nothing waits on — zonal stats and a Timeseries store's update
   (ADR 0058). Its own worker, so a fan-out cannot sit in front of a publish; sweep-recoverable
+- `georiva-previews`: A product's preview, which a person at its page waits on, and nothing else. Its own worker,
+  so a preview never waits behind a product's backfill of hundreds of units on `georiva-processing` (ADR 0066 §25)
 
 Declare the queue on the task and dispatch with `delay(...)`. `apply_async(queue=...)` silently overrides the
 declaration, so the same test walks the package AST and fails if any dispatch site names a queue.

@@ -72,29 +72,31 @@ class EveryKindHasTheShellTests(FeedPageBase):
     def test_a_pull_feed_opens_on_its_runs(self):
         feed = _pull()
         soup = self.soup(reverse("data_feed_detail", kwargs={"pk": feed.pk}))
-        self.assertEqual(soup.select_one(".gfeed-page__name").get_text(strip=True), "IFS forecasts")
-        self.assertEqual(soup.select_one(".gfeed-page__kind-label").get_text(strip=True), "Pull feed")
-        self.assertEqual(self.tabs(soup), ["Runs", "Ingestions", "Products", "Settings"])
+        self.assertEqual(soup.select_one(".gr-object-page__name").get_text(strip=True), "IFS forecasts")
+        self.assertEqual(soup.select_one(".gr-object-page__kind-label").get_text(strip=True), "Pull feed")
+        self.assertEqual(self.tabs(soup), ["Runs", "Ingestions", "Derived products", "Settings"])
         self.assertEqual(self.current_tab(soup), "Runs")
 
     def test_a_harvest_feed_has_no_ingestions(self):
         feed = _harvest()
         soup = self.soup(reverse("data_feed_detail", kwargs={"pk": feed.pk}))
-        self.assertEqual(soup.select_one(".gfeed-page__kind-label").get_text(strip=True), "Harvest feed")
-        self.assertEqual(self.tabs(soup), ["Runs", "Products", "Settings"])
+        self.assertEqual(soup.select_one(".gr-object-page__kind-label").get_text(strip=True), "Harvest feed")
+        self.assertEqual(self.tabs(soup), ["Runs", "Derived products", "Settings"])
 
     def test_a_push_feed_opens_on_its_deliveries(self):
         feed = _push()
         soup = self.soup(reverse("push_feed_page", args=[feed.pk]))
-        self.assertEqual(soup.select_one(".gfeed-page__kind-label").get_text(strip=True), "Push feed")
-        self.assertEqual(self.tabs(soup), ["Deliveries", "Upload", "Senders", "Settings"])
+        self.assertEqual(soup.select_one(".gr-object-page__kind-label").get_text(strip=True), "Push feed")
+        self.assertEqual(self.tabs(soup), ["Deliveries", "Upload", "Senders", "Derived products", "Settings"])
         self.assertEqual(self.current_tab(soup), "Deliveries")
 
     def test_every_tab_of_every_kind_draws_the_shell(self):
         pull, harvest, push = _pull(), _harvest(), _push()
         urls = [
             reverse("data_feed_ingestions", kwargs={"feed_pk": pull.pk}),
-            reverse("derived_product_chain", kwargs={"feed_pk": pull.pk}),
+            reverse("feed_derived_products", args=[pull.pk]),
+            reverse("feed_derived_products", args=[harvest.pk]),
+            reverse("push_feed_derived_products", args=[push.pk]),
             reverse("data_feed_collections", kwargs={"pk": pull.pk}),
             reverse("data_feed_edit", kwargs={"pk": pull.pk}),
             reverse("data_feed_edit", kwargs={"pk": harvest.pk}),
@@ -109,25 +111,25 @@ class EveryKindHasTheShellTests(FeedPageBase):
         for url in urls:
             with self.subTest(url=url):
                 soup = self.soup(url)
-                self.assertIsNotNone(soup.select_one(".gfeed-page__head"))
+                self.assertIsNotNone(soup.select_one(".gr-object-page__head"))
                 self.assertIsNotNone(soup.select_one('.gr-settings-tabs a[aria-current="page"]'))
 
     def test_a_push_feed_names_its_file_shape_in_the_header(self):
         soup = self.soup(reverse("push_feed_page", args=[_push().pk]))
-        facts = soup.select_one(".gfeed-page__facts").get_text(" ", strip=True)
+        facts = soup.select_one(".gr-object-page__facts").get_text(" ", strip=True)
         self.assertIn("Format", facts)
         self.assertIn("YYYYMMDD", facts)
 
     def test_only_a_pull_or_harvest_feed_can_be_run_now(self):
         pull_soup = self.soup(reverse("data_feed_detail", kwargs={"pk": _pull().pk}))
         push_soup = self.soup(reverse("push_feed_page", args=[_push().pk]))
-        self.assertIsNotNone(pull_soup.select_one('.gfeed-page__head .gr-panel__actions input[value="fetch_now"]'))
-        self.assertIsNone(push_soup.select_one('.gfeed-page__head .gr-panel__actions input[value="fetch_now"]'))
+        self.assertIsNotNone(pull_soup.select_one('.gr-object-page__head .gr-panel__actions input[value="fetch_now"]'))
+        self.assertIsNone(push_soup.select_one('.gr-object-page__head .gr-panel__actions input[value="fetch_now"]'))
 
 
 class WhyTheHealthIsWhatItIsTests(FeedPageBase):
     def reason(self, url):
-        node = self.soup(url).select_one(".gfeed-page__reason")
+        node = self.soup(url).select_one(".gr-object-page__reason")
         return node.get_text(strip=True) if node else ""
 
     def test_a_failed_pull_feed_says_why(self):
@@ -145,8 +147,8 @@ class WhyTheHealthIsWhatItIsTests(FeedPageBase):
 
     def test_the_reason_is_a_band_right_under_the_panels_head(self):
         feed = _pull(last_run_status="failed", last_run_at=timezone.now(), last_run_message="Source answered 503")
-        head = self.soup(reverse("data_feed_detail", kwargs={"pk": feed.pk})).select_one(".gfeed-page__head")
-        self.assertEqual(head.select_one(".gr-panel__head .gfeed-page__name").get_text(strip=True), "IFS forecasts")
+        head = self.soup(reverse("data_feed_detail", kwargs={"pk": feed.pk})).select_one(".gr-object-page__head")
+        self.assertEqual(head.select_one(".gr-panel__head .gr-object-page__name").get_text(strip=True), "IFS forecasts")
         alert = head.select_one(".gr-panel__head").find_next_sibling()
         self.assertEqual(alert["class"][0], "gr-panel__alert")
         self.assertEqual(alert.get_text(strip=True), "Source answered 503")
@@ -224,7 +226,7 @@ class RhythmPanelTests(FeedPageBase):
 
     def test_the_schedule_and_the_last_run_leave_the_facts_line(self):
         feed = _pull(last_run_status="success", last_run_at=timezone.now())
-        facts = self.soup(reverse("data_feed_detail", kwargs={"pk": feed.pk})).select_one(".gfeed-page__facts")
+        facts = self.soup(reverse("data_feed_detail", kwargs={"pk": feed.pk})).select_one(".gr-object-page__facts")
         self.assertNotIn("Every", facts.get_text())
         self.assertNotIn("Ran", facts.get_text())
 
@@ -258,7 +260,8 @@ class ActivityTests(FeedPageBase):
         for status in ("completed", "completed", "failed"):
             FetchRun.objects.create(data_feed=feed, status=status, started_at=now, finished_at=now)
         url = reverse("data_feed_detail", kwargs={"pk": feed.pk})
-        chips = {chip.get_text(" ", strip=True) for chip in self.soup(url).select(".gfeed-activity__chips .gr-filter")}
+        found = self.soup(url).select(".gr-object-activity__chips .gr-filter")
+        chips = {chip.get_text(" ", strip=True) for chip in found}
         self.assertEqual(chips, {"All 3", "Completed 2", "Failed 1"})
         rows = self.soup(url, outcome="failed").select("tbody tr")
         self.assertEqual(len(rows), 1)
@@ -278,7 +281,7 @@ class PagesUnderATabTests(FeedPageBase):
         run = FetchRun.objects.create(data_feed=feed, status="completed", started_at=timezone.now())
         soup = self.soup(reverse("data_feed_fetch_run_detail", kwargs={"feed_pk": feed.pk, "run_pk": run.pk}))
         self.assertEqual(self.current_tab(soup), "Runs")
-        self.assertEqual(soup.select_one(".gfeed-page__name").get_text(strip=True), "IFS forecasts")
+        self.assertEqual(soup.select_one(".gr-object-page__name").get_text(strip=True), "IFS forecasts")
 
 
 class CollectionsTests(FeedPageBase):
@@ -295,7 +298,7 @@ class CollectionsTests(FeedPageBase):
         collection = Collection.objects.create(catalog=feed.catalog, name="Rain", slug="rain")
         DataFeedCollectionLink.objects.create(data_feed=feed, collection=collection)
         soup = self.soup(reverse("data_feed_collections", kwargs={"pk": feed.pk}))
-        links = {a.get_text(strip=True): a["href"] for a in soup.select(".gfeed-card__actions a")}
+        links = {a.get_text(strip=True): a["href"] for a in soup.select(".gr-object-card__actions a")}
         self.assertNotIn("Edit config", links)
         self.assertEqual(
             links["Settings"],
@@ -308,4 +311,4 @@ class CollectionsTests(FeedPageBase):
         feed = _push()
         Collection.objects.create(catalog=feed.catalog, name="Surface", slug="surface")
         soup = self.soup(reverse("push_feed_collections", args=[feed.pk]))
-        self.assertEqual([card.get_text(strip=True) for card in soup.select(".gfeed-card__name")], ["Surface"])
+        self.assertEqual([card.get_text(strip=True) for card in soup.select(".gr-object-card__name")], ["Surface"])

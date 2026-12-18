@@ -1,0 +1,38 @@
+{% load i18n %}
+{% comment %}
+    What publishing a product does (ADR 0066 §12), the Publish page's and the wizard's last step's: how many
+    units run and how many outputs are withdrawn, and, when more than a hundred units run, the tick box
+    confirming they should (processing.views.publishing). Takes `Publishing.context()`'s keys; drawn inside
+    the form that publishes.
+{% endcomment %}
+<p class="gr-product-plan">
+    {% if plan.changed %}{% for what in plan.changed %}{% if forloop.first %}{{ what }}{% else %}{{ what|lower }}{% endif %}{% if not forloop.last %}{% if forloop.revcounter == 2 %} {% trans "and" %} {% else %}, {% endif %}{% endif %}{% endfor %} {% trans "changed." %}{% endif %}
+    {% if plan.rebuild %}
+        {% blocktrans trimmed count counter=count %}
+            Publishing makes its {{ counter }} output again.
+        {% plural %}
+            Publishing makes all {{ counter }} outputs again.
+        {% endblocktrans %}
+    {% elif count %}
+        {% blocktrans trimmed count counter=count %}
+            Publishing runs {{ counter }} unit, making its output.
+        {% plural %}
+            Publishing runs {{ counter }} units, each making one output.
+        {% endblocktrans %}
+    {% else %}
+        {% trans "Publishing runs nothing: every output it makes is already made." %}
+    {% endif %}
+</p>
+{% if retract_count %}
+    <p class="gr-product-plan">
+        {% blocktrans trimmed count counter=retract_count %}
+            {{ counter }} output it no longer makes is withdrawn.
+        {% plural %}
+            {{ counter }} outputs it no longer makes are withdrawn.
+        {% endblocktrans %}
+    </p>
+{% endif %}
+{% if needs_confirming %}
+    <p class="help-block help-warning">{% blocktrans %}That is more than {{ confirm_above }} units.{% endblocktrans %}</p>
+    <label class="gr-product-confirm"><input type="checkbox" name="confirm" value="1"> {% blocktrans %}Yes, run {{ count }} units.{% endblocktrans %}</label>
+{% endif %}

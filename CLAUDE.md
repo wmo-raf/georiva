@@ -11,10 +11,11 @@ Meteorological Services.
 
 - **Framework**: Django 6.x + Wagtail 7.x (CMS/admin)
 - **Database**: PostgreSQL 18 + TimescaleDB + PostGIS (TimescaleDB HA image), fronted by PgBouncer
-- **Object Storage**: MinIO (S3-compatible), multi-bucket (incoming, sources, staging, archive, assets, zarr,
-  publications, quarantine)
-- **Task Queue**: Celery + Redis (four queues: `georiva-default`, `georiva-ingestion`, `georiva-processing`, `georiva-bookkeeping`)
-- **Event Bus**: MinIO bucket notifications → Redis list → `minio-consumer` / `staging-consumer` (no MQTT/Mosquitto)
+- **Object Storage**: MinIO (S3-compatible), multi-bucket (incoming, sources, archive, assets, zarr, publications,
+  quarantine, previews)
+- **Task Queue**: Celery + Redis (five queues: `georiva-default`, `georiva-ingestion`, `georiva-processing`, `georiva-bookkeeping`,
+  `georiva-previews`)
+- **Event Bus**: MinIO bucket notifications → Redis list → `minio-consumer` (no MQTT/Mosquitto)
 - **Tile Servers**: Titiler (raster, FastAPI, `titiler-app/`); Martin (vector/MVT from PostGIS)
 - **Data Libraries**: xarray, rasterio, cfgrib, dask, geopandas; icechunk + zarr
 - **API**: Django REST Framework + drf-spectacular (OpenAPI)
@@ -54,8 +55,6 @@ georiva/src/georiva/          # Main Django application
 │   │                         #   a vector Store asset (`asset.store_vector`) is computed from its u and v (ADR 0048).
 │   │                         #   Every value reader goes through it; core/tests/test_values_guard.py fails
 │   │                         #   any other rasterio.open / xarray.open_* / read_bytes outside its allow-list
-│   ├── derived_products/     # The derived-product contract (ADR 0008/0009)
-│   │                         #   definitions.py, chain.py
 │   ├── build_discipline/     # Shared build discipline (ADR 0027/0054/0055): states, dispatch, heartbeat, sweep
 │   ├── publishing/           # `PublicationSink` (sink.py) and completion markers — how a plugin writes objects (ADR 0027)
 │   ├── style_catalogue/      # Bundled style-template catalogues (earthkit-plots, Magics; ADR 0050)
@@ -78,6 +77,8 @@ georiva/src/georiva/          # Main Django application
 │   │                         #   or deliveries into it, for the Runs and Deliveries tabs' Calendar view;
 │   │                         #   feed_health.py is the home page's Feed health panel (ADR 0064), read from the
 │   │                         #   listing's own rows: five groups of feeds, then those needing attention, with why;
+│   │                         #   object_page.py is what every Object page shares (header, tabs, activity list;
+│   │                         #   templates/core/object_page/, static/core/css/object_page.css);
 │   │                         #   feed_page.py is a feed's page, one shell whatever its kind (ADR 0060): the card's
 │   │                         #   header as a panel (static/core/css/panel.css, the Collection page's too) with a rhythm band
 │   │                         #   (last runs or deliveries, the last one, what happens next), then a strip of tabs, each
@@ -114,9 +115,7 @@ georiva/src/georiva/          # Main Django application
 │   ├── run_heartbeat.py      # A running FetchRun's heartbeat thread; the recovery sweep interrupts one gone quiet (ADR 0031 §9)
 │   │                         #   A run's loop names its stages on `result.progress` (core/phases.py, the tracker
 │   │                         #   builds use too), saved to `FetchRun.phases` and shown on its run page (ADR 0031 §10)
-│   ├── registry.py           # DataFeedViewSetRegistry
-│   ├── product_service.py    # Provision DerivedProducts, pin bindings (ADR 0010)
-│   └── derivation_invocation.py  # Product-driven dispatch: arriving input → recipe run
+│   └── registry.py           # DataFeedViewSetRegistry
 ├── harvest/                  # Harvest — indexes an Upstream STAC catalog as rows whose assets point upstream (ADR 0042)
 │   ├── models.py             # HarvestFeed (a DataFeed species) + VariableMapping
 │   ├── wizard_views.py       # Harvest Feed Wizard (address → collection → verdict → images and files → save) + Re-check upstream;
@@ -145,12 +144,36 @@ georiva/src/georiva/          # Main Django application
 │                             #   and `hold` / `release` say which steps it holds. LocalStore — a real Icechunk store
 │                             #   on disk that `core.values` reads in place of a store's address, and `harvest()`
 │                             #   indexes as a store feed's rows, for a test that needs values (ADR 0042 §13)
-├── staging/                  # Staging tier — source-grained STAC models + DerivationLink (ADR 0004)
 ├── processing/               # Derivation engine — the write-side counterpart of the Loader (ADR 0005)
-│   ├── engine.py             # Generic run loop: enumerate → resolve → readiness → compute → register
-│   ├── recipe.py             # BaseRecipe ABC (input selectors, units, transform, outputs)
-│   ├── registry.py           # RecipeRegistry (decorator-based registration)
-│   └── recipes/              # climatology.py, promotion.py
+│   ├── engine.py             # Generic run loop: enumerate → resolve → readiness → compute → register; it runs
+│   │                         #   derived products only (there are no recipes, ADR 0066 §1)
+│   ├── units.py              # What the engine passes around: ProductionUnit, ResolvedInput, OutputItem/OutputAsset,
+│   │                         #   unit_hash, compute_input_hash
+│   ├── invocation.py         # The sweeps and redispatch of known units: stale inputs, stale locks, parked units,
+│   │                         #   forward invalidation through DerivationLink
+│   ├── models.py             # DerivationRun, DerivationLink (lineage: derived Item ← source Item),
+│   │                         #   DerivedProduct, ProductOutputPublished / ProductOutputRetracted (ADR 0066)
+│   ├── products/             # Derived products, one module per concern, all imported from `processing.products`:
+│   │                         #   create.py (new_product fills each load's unit, from_template), checks.py
+│   │                         #   (validate), lifecycle.py (plan/publish: rebuild on a digest change, only
+│   │                         #   add/retract units on a variant change; process versions followed; pause/resume,
+│   │                         #   `delete(keep_outputs=)`), drafts.py (draft beside live, ADR 0066 §12: `edit`,
+│   │                         #   `edited`, `discard_draft`), reading.py (inputs/readers_of/producer_of),
+│   │                         #   unit_list.py (units, `run_units`, product_units by engine type `product:<pk>`),
+│   │                         #   run_modes.py (what fixed/per_run/per_arrival decide), arrivals.py, signals.py,
+│   │                         #   engine_adapter.py (`ProductUnits`: a product as the engine sees it), events.py
+│   ├── previews.py           # One unit up to any step, on georiva-processing, into the `previews` bucket
+│   │                         #   (expires after a day): no Item, no lineage; cached by digest, arguments, unit
+│   ├── workflows/            # openEO graphs: processes.py (`@process`, `process_registry`, its catalogue;
+│   │                         #   plugins' `processes` modules discovered), standard.py, load.py
+│   │                         #   (`load_collection`), run.py (`run_graph`, `digest`), templates.py
+│   │                         #   (`ProductTemplate`, `template_catalogue`: core's product_templates.py and each
+│   │                         #   plugin's `product_templates` module)
+│   ├── views/                # Derived products in the admin (ADR 0066 §21): listing.py (Card listing),
+│   │                         #   product_page.py (Object page; permissions view/add/change/publish/delete/
+│   │                         #   view_json), settings.py (Settings steps), wizard.py (from a template),
+│   │                         #   preview.py (the preview page, MapLibre), forms.py, steps.py
+│   └── product_templates.py  # Core's generic templates (climatologies); domain ones live in their plugin
 ├── geoprocessing/            # Pure compute library — no Django, no storage, no request layer
 │                             #   algebra.py, calendar.py, regrid.py, temporal.py, wind.py, zonal.py
 ├── organisations/            # Multi-tenancy (ADR 0011–0018)
@@ -203,7 +226,7 @@ just build                         # Build dev images
 just up                            # Start with hot-reload (`just up -d` to detach)
 just down                          # Stop
 just logs                          # All service logs
-just logs app                      # One service (app, default, ingestion, processing, bookkeeping, beat, titiler, or any compose name)
+just logs app                      # One service (app, default, ingestion, processing, bookkeeping, previews, beat, titiler, or any compose name)
 just shell                         # Shell into app container (`just shell ingestion` for another)
 just migrate                       # Run migrations
 just makemigrations                # Create migrations
@@ -235,8 +258,8 @@ only.
 **Docker entry points** (see `docker-entrypoint.sh`):
 
 - `django-dev` — Dev server with auto-setup
-- `celery-{default,ingestion,processing,bookkeeping}-worker-dev` — Workers with auto-reload (drop `-dev` for production)
-- `celery-beat`, `minio-consumer`, `staging-consumer` — Scheduler and the two bucket-event consumers
+- `celery-{default,ingestion,processing,bookkeeping,previews}-worker-dev` — Workers with auto-reload (drop `-dev` for production)
+- `celery-beat`, `minio-consumer` — Scheduler and the bucket-event consumer
 - `gunicorn` (ASGI) / `gunicorn-wsgi` — Production servers
 - `install-plugins` — The one-shot plugin installer (`georiva-plugins` service)
 
@@ -309,7 +332,9 @@ Defined in `api/urls.py`:
   the admitted set is closed and asserted in `ingestion/tests/test_queue_routing.py`. Derived work something
   waits on (derivation units, publishes) goes to `georiva-processing`; per-asset bookkeeping nothing waits on
   (zonal stats) to `georiva-bookkeeping`, which has its own worker so a fan-out cannot sit
-  in front of a publish (ADR 0037); sweeps, cleanup, scheduling and harvests (ADR 0042 §11) to `georiva-default`. Declare the queue on the task and dispatch with `delay(...)` — never
+  in front of a publish (ADR 0037); a product's preview, which a person at its page waits on, to `georiva-previews`,
+  which has its own worker so it never waits behind a product's backfill (ADR 0066 §25); sweeps, cleanup, scheduling
+  and harvests (ADR 0042 §11) to `georiva-default`. Declare the queue on the task and dispatch with `delay(...)` — never
   `apply_async(queue=...)`, which silently overrides the declaration
 - **Celery retries**: ingestion tasks use `max_retries=0` (recovery via the `sweep_unprocessed` periodic task); some
   newer tasks (e.g. `zonal_stats`) use bounded `max_retries`

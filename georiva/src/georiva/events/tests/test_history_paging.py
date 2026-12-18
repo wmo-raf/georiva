@@ -209,20 +209,6 @@ class EverySubjectHasAHistoryPageTests(TestCase):
         log = FileIngestion.objects.create(bucket="incoming", file_path=f"{slug}/a.tif")
         self.assertOk(reverse("file_ingestion_history", args=[log.pk]))
 
-    def test_derived_product_and_its_run(self):
-        from georiva.processing.models import DerivationRun
-        from georiva.sources.derivation_invocation import product_origin
-        from georiva.sources.models import DataFeed, DerivedProduct
-
-        feed = DataFeed.objects.create(name="Rain", catalog=self.collection.catalog)
-        product = DerivedProduct.objects.create(data_feed=feed, definition_key="anomaly", recipe_type="climatology")
-        run = DerivationRun.objects.create(
-            recipe_type="climatology", recipe_version="1", unit_key={}, unit_hash="u", origin=product_origin(product)
-        )
-
-        self.assertOk(reverse("derived_product_history", kwargs={"product_pk": product.pk}))
-        self.assertOk(reverse("derived_product_run_history", kwargs={"product_pk": product.pk, "run_pk": run.pk}))
-
     def test_fetch_run(self):
         from georiva.sources.models import DataFeed, FetchRun
 

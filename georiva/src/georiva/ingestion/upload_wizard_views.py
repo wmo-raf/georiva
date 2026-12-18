@@ -464,6 +464,8 @@ def scan_sample(uploaded, *, file_format: str = "") -> dict:
                 "name": v.get("name", ""),
                 "long_name": v.get("long_name", ""),
                 "units": v.get("units", ""),
+                # What it measures, where the file says: its Variable's, when created (ADR 0066 §19).
+                "standard_name": v.get("standard_name") or "",
                 # What the file declares of the field's time statistic: its Variable's, when created (ADR 0051).
                 **_declared_fields(v),
             }
@@ -1010,6 +1012,8 @@ def provision_variables(collections, assignments, scanned_variables, *, fresh_sl
             "value_min": seeding.value_min,
             "value_max": seeding.value_max,
             "sources": sources,
+            # A vector computed from two fields measures neither of them.
+            "standard_name": "" if derived else _standard_name(variable_name, scanned.get(variable_name), source_unit),
             # A vector computed from two fields is instant, whatever they are.
             **(INSTANT.fields() if derived else _declared_fields(scanned.get(variable_name))),
         }
@@ -1020,6 +1024,15 @@ def provision_variables(collections, assignments, scanned_variables, *, fresh_sl
             variable, _created = Variable.objects.get_or_create(collection=collection, slug=slug, defaults=fields)
         variables.append(variable)
     return variables
+
+
+def _standard_name(variable_name, scanned, source_unit) -> str:
+    """What a field measures: the standard name the file declares, else the one its name says (``tp``,
+    ``T2``) — a field of a model's output rarely declares one (ADR 0066 §19)."""
+    from georiva.harvest.standard_names import standard_name_for
+
+    unit = source_unit.symbol if source_unit is not None else ""
+    return standard_name_for(variable_name, declared=(scanned or {}).get("standard_name") or "", unit=unit)
 
 
 def upload_wizard_provision(request):

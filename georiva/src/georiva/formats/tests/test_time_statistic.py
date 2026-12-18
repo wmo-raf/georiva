@@ -65,6 +65,21 @@ class AGribFieldsDeclarationTests(Files):
         self.assertEqual(listed["2t"]["time_statistic"], "instant")
         self.assertEqual((listed["tp"]["time_statistic"], listed["tp"]["statistic_window"]), ("sum", "run_start"))
 
+    def test_each_field_listed_says_what_it_measures_where_the_file_says(self):
+        path = self.grib({"2t": {}})
+
+        [listed] = self.plugin.list_variables(path)
+
+        self.assertEqual(listed["standard_name"], "air_temperature")
+
+    def test_a_field_whose_standard_name_is_unknown_is_listed_without_one(self):
+        # A local ECMWF parameter cfgrib knows no CF name for.
+        path = self.grib({"ptype": {}})
+
+        [listed] = self.plugin.list_variables(path)
+
+        self.assertEqual(listed["standard_name"], "")
+
     def test_an_opened_field_says_what_it_declares(self):
         path = self.grib({"tp": {"stepType": "accum", "startStep": 0, "endStep": 6}})
 
@@ -88,6 +103,11 @@ class ANetCDFVariablesDeclarationTests(Files):
         listed = self.plugin.list_variables(self.netcdf(cell_methods="time: sum"))[0]
 
         self.assertEqual((listed["time_statistic"], listed["statistic_window"]), ("sum", "preceding_interval"))
+
+    def test_a_variable_listed_says_what_it_measures(self):
+        listed = self.plugin.list_variables(self.netcdf(standard_name="precipitation_amount"))[0]
+
+        self.assertEqual(listed["standard_name"], "precipitation_amount")
 
     def test_a_variable_that_says_nothing_is_listed_without_a_declaration(self):
         listed = self.plugin.list_variables(self.netcdf())[0]

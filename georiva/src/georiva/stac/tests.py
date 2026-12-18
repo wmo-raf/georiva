@@ -548,3 +548,57 @@ class STACDataAssetFormatTests(TestCase):
         description = self._item(self.items[0])["assets"]["tp_visual"]["description"]
         self.assertIn("from the data asset", description)
         self.assertNotIn("COG", description)
+
+
+class STACSlotItemTests(TestCase):
+    """A calendar slot's Item, a normal over a baseline, is served as the baseline it spans, not as
+    the date it is stored under (ADR 0066 §17)."""
+
+    def setUp(self):
+        dial_org(self.client)
+        catalog = Catalog.objects.create(
+            organisation=make_organisation(), name="CHIRPS", slug="chirps", file_format="geotiff"
+        )
+        collection = Collection.objects.create(
+            catalog=catalog,
+            name="Dekadal normal",
+            slug="dekadal-normal",
+            visibility=Collection.Visibility.PUBLIC,
+            time_resolution=Collection.TimeResolution.DEKADAL,
+        )
+        unit, _ = Unit.objects.get_or_create(symbol="mm", defaults={"name": "test mm"})
+        self.variable = Variable.objects.create(
+            collection=collection, slug="precip", name="Rain", source_unit=unit, unit=unit, value_min=0, value_max=50
+        )
+        self.collection = collection
+
+    def _properties(self, item):
+        response = self.client.get(stac_item_path(item, self.variable))
+        self.assertEqual(response.status_code, 200)
+        return response.json()["properties"]
+
+    def test_a_slot_item_has_no_datetime_and_spans_its_baseline(self):
+        item = Item.objects.create(
+            collection=self.collection,
+            time=datetime(1991, 6, 11, tzinfo=UTC),
+            properties={"georiva:slot": {"resolution": "dekad", "index": 17}, "georiva:baseline": [1991, 2020]},
+        )
+
+        properties = self._properties(item)
+
+        self.assertIn("datetime", properties)
+        self.assertIsNone(properties["datetime"])
+        self.assertEqual(
+            (properties["start_datetime"], properties["end_datetime"]),
+            ("1991-01-01T00:00:00+00:00", "2020-12-31T23:59:59+00:00"),
+        )
+        self.assertEqual(properties["georiva:slot"], {"resolution": "dekad", "index": 17})
+        self.assertEqual(properties["title"], "Rain (Dekad 17 (Jun 11), 1991–2020)")
+
+    def test_an_item_of_a_date_keeps_it(self):
+        item = Item.objects.create(collection=self.collection, time=datetime(2024, 6, 11, tzinfo=UTC))
+
+        properties = self._properties(item)
+
+        self.assertEqual(properties["datetime"], "2024-06-11T00:00:00+00:00")
+        self.assertEqual(properties["start_datetime"], "2024-06-11T00:00:00+00:00")
