@@ -33,15 +33,9 @@ reading order. If you're new, start at the top and work down.
 8. **[Source Plugin Contract & Setup Wizard](architecture/plugin-parameter-contract.md)** — the as-built
    `CollectionDefinition` / `get_collection_definitions()` contract, and the wizard that turns it into a provisioned
    Catalog/Collection/Variable hierarchy. (Supersedes the v0.1 `describe_parameters()` RFC.)
-9. **[Derived Products](plugins/derived-products.md)** — the contract for declaring layers a feed computes from its own
-   collections (anomaly, climatology, …): `get_derived_products()`, the full `DerivedProductDefinition` /
-   `InputRef` / `OutputRef` / `ConfigField` reference, how the chain and stages are computed, what core
-   materialises versus what recipes create, and a worked CHIRPS example. A product's collection references are
-   **feed-local keys** resolved once to catalog `Collection`s and **pinned** as binding rows, so routing, dispatch, and
-   resolution match by FK (catalog-scoped, rename-safe). Decisions recorded in
-   [ADR-0008](adr/0008-configurable-derivation-products.md),
-   [ADR-0009](adr/0009-derived-product-chain-and-lifecycle.md), and
-   [ADR-0010](adr/0010-pinned-collection-bindings-for-derived-products.md).
+9. **[Derived Products](plugins/derived-products.md)** — what a plugin may offer the derived products users make
+   (ADR 0066): product templates, in a `product_templates` module, and processes a workflow calls, in a `processes`
+   module. A product is a user's openEO workflow over published data; there are no recipes.
 10. **[Recording Domain Events from a Plugin](plugins/domain-events.md)** — the supported extension point for the
     traceability record: defining an event type, installing the append-only trigger, `record()`, continuing a chain
     from a Domain signal, and why a plugin that adopts events moves its tasks onto the task base classes. Decision
@@ -202,10 +196,10 @@ Source plugin (sources/)              Push feed (georiva-incoming)
                                    Published (core/) Collection→Item→Asset, served
                                               │  items_published (ingestion.domain_signals)
                                               ▼
-                                   sources.derivation_invocation.dispatch_for_input(trigger)
-                                              │  matches pinned bindings by FK
+                                   processing/products.py on_published(collection, items)
+                                              │  the live products reading that collection
                                               ▼
-                                   processing/engine.py run(recipe, selector)
+                                   processing/engine.py run(product, selector)
                                    on georiva-processing, writes DerivationLinks, publishes its outputs
 ```
 

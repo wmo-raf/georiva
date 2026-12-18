@@ -2,10 +2,9 @@
 Admin HTTP-seam tests for DataFeed deletion (issue #243).
 
 Deleting a DataFeed cascades to its claimed Catalog and everything inside it.
-The delete flow must show the operator what will be destroyed — the Catalog,
-each Collection with its item count, the feed's own derived products, and any
-other feeds' derived products bound to the doomed collections — and only
-delete after an explicit POST. The cascade semantics themselves are unchanged.
+The delete flow must show the operator what will be destroyed — the Catalog and
+each Collection with its item count — and the derived products reading the
+doomed collections, and only delete after an explicit POST. The cascade semantics themselves are unchanged.
 """
 
 from datetime import UTC, datetime
@@ -16,14 +15,21 @@ from django.urls import reverse
 
 from georiva.core.models import Catalog, Collection, Item
 from georiva.organisations.testing import dial_org, join_org, make_organisation
-from georiva.sources.models import (
-    DataFeed,
-    DerivedProduct,
-    DerivedProductInput,
-    DerivedProductOutput,
-)
+from georiva.processing.models import DerivedProduct
+from georiva.processing.tests.workflow_data import reduce_over_t
+from georiva.sources.models import DataFeed
 
 User = get_user_model()
+
+
+def _product(name, collection_id, organisation=None):
+    """A derived product of the organisation reading ``collection_id`` (``<catalog>/<collection>``)."""
+    return DerivedProduct.objects.create(
+        organisation=organisation or make_organisation(),
+        name=name,
+        slug=name.lower().replace(" ", "-"),
+        graph=reduce_over_t(collection_id=collection_id, units="mm"),
+    )
 
 
 def _make_item(collection, n):
@@ -73,52 +79,19 @@ class ConfirmationPageTests(DataFeedDeleteBase):
         self.assertContains(response, "2 items")
         self.assertContains(response, "1 item")
 
-    def test_confirmation_lists_own_derived_products(self):
-        DerivedProduct.objects.create(
-            data_feed=self.feed,
-            definition_key="anomaly",
-            recipe_type="climatology",
-            title="Rainfall anomaly product",
-        )
-
-        response = self.client.get(self._url())
-
-        self.assertContains(response, "Rainfall anomaly product")
-
-    def test_confirmation_lists_other_feeds_products_bound_to_doomed_collections(self):
-        other_catalog = Catalog.objects.create(
-            organisation=make_organisation(), name="Other", slug="other", file_format="geotiff"
-        )
-        other_feed = DataFeed.objects.create(name="Other Feed", catalog=other_catalog)
-        external = DerivedProduct.objects.create(
-            data_feed=other_feed,
-            definition_key="drought-index",
-            recipe_type="index",
-            title="Drought index",
-        )
-        DerivedProductInput.objects.create(
-            product=external,
-            role="value",
-            source_key="rainfall-monthly",
-            collection=self.rainfall,
-        )
+    def test_confirmation_lists_the_products_reading_doomed_collections(self):
+        _product("Drought index", "chirps/rainfall-monthly")
 
         response = self.client.get(self._url())
 
         self.assertContains(response, "Drought index")
-        self.assertContains(response, "Other Feed")
 
     def test_unrelated_products_are_not_listed(self):
         other_catalog = Catalog.objects.create(
             organisation=make_organisation(), name="Other", slug="other", file_format="geotiff"
         )
-        other_feed = DataFeed.objects.create(name="Other Feed", catalog=other_catalog)
-        DerivedProduct.objects.create(
-            data_feed=other_feed,
-            definition_key="unrelated",
-            recipe_type="index",
-            title="Unrelated product",
-        )
+        Collection.objects.create(catalog=other_catalog, name="Other", slug="other-rain")
+        _product("Unrelated product", "other/other-rain")
 
         response = self.client.get(self._url())
 
@@ -161,36 +134,12 @@ class DeletionTests(DataFeedDeleteBase):
         self.assertEqual(response.status_code, 404)
         self.assertTrue(DataFeed.objects.filter(pk=lone.pk).exists())
 
-    def test_external_product_survives_but_loses_its_bindings(self):
-        other_catalog = Catalog.objects.create(
-            organisation=make_organisation(), name="Other", slug="other", file_format="geotiff"
-        )
-        other_feed = DataFeed.objects.create(name="Other Feed", catalog=other_catalog)
-        external = DerivedProduct.objects.create(
-            data_feed=other_feed,
-            definition_key="drought-index",
-            recipe_type="index",
-            title="Drought index",
-        )
-        DerivedProductInput.objects.create(
-            product=external,
-            role="value",
-            source_key="rainfall-monthly",
-            collection=self.rainfall,
-        )
-        out_col = Collection.objects.create(catalog=other_catalog, name="Drought", slug="drought")
-        DerivedProductOutput.objects.create(
-            product=external,
-            role="index",
-            output_key="drought",
-            collection=out_col,
-        )
+    def test_a_product_reading_it_survives(self):
+        product = _product("Drought index", "chirps/rainfall-monthly")
 
         self.client.post(self._url())
 
-        external.refresh_from_db()
-        self.assertEqual(external.input_bindings.count(), 0)
-        self.assertEqual(external.output_bindings.count(), 1)
+        self.assertTrue(DerivedProduct.objects.filter(pk=product.pk).exists())
 
 
 class PermissionTests(DataFeedDeleteBase):

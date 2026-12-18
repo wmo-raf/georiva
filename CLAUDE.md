@@ -54,8 +54,6 @@ georiva/src/georiva/          # Main Django application
 │   │                         #   a vector Store asset (`asset.store_vector`) is computed from its u and v (ADR 0048).
 │   │                         #   Every value reader goes through it; core/tests/test_values_guard.py fails
 │   │                         #   any other rasterio.open / xarray.open_* / read_bytes outside its allow-list
-│   ├── derived_products/     # The derived-product contract (ADR 0008/0009)
-│   │                         #   definitions.py, chain.py
 │   ├── build_discipline/     # Shared build discipline (ADR 0027/0054/0055): states, dispatch, heartbeat, sweep
 │   ├── publishing/           # `PublicationSink` (sink.py) and completion markers — how a plugin writes objects (ADR 0027)
 │   ├── style_catalogue/      # Bundled style-template catalogues (earthkit-plots, Magics; ADR 0050)
@@ -116,9 +114,7 @@ georiva/src/georiva/          # Main Django application
 │   ├── run_heartbeat.py      # A running FetchRun's heartbeat thread; the recovery sweep interrupts one gone quiet (ADR 0031 §9)
 │   │                         #   A run's loop names its stages on `result.progress` (core/phases.py, the tracker
 │   │                         #   builds use too), saved to `FetchRun.phases` and shown on its run page (ADR 0031 §10)
-│   ├── registry.py           # DataFeedViewSetRegistry
-│   ├── product_service.py    # Provision DerivedProducts, pin bindings (ADR 0010)
-│   └── derivation_invocation.py  # Product-driven dispatch: arriving input → recipe run
+│   └── registry.py           # DataFeedViewSetRegistry
 ├── harvest/                  # Harvest — indexes an Upstream STAC catalog as rows whose assets point upstream (ADR 0042)
 │   ├── models.py             # HarvestFeed (a DataFeed species) + VariableMapping
 │   ├── wizard_views.py       # Harvest Feed Wizard (address → collection → verdict → images and files → save) + Re-check upstream;
@@ -148,14 +144,17 @@ georiva/src/georiva/          # Main Django application
 │                             #   on disk that `core.values` reads in place of a store's address, and `harvest()`
 │                             #   indexes as a store feed's rows, for a test that needs values (ADR 0042 §13)
 ├── processing/               # Derivation engine — the write-side counterpart of the Loader (ADR 0005)
-│   ├── engine.py             # Generic run loop: enumerate → resolve → readiness → compute → register
-│   ├── recipe.py             # BaseRecipe ABC (input selectors, units, transform, outputs)
-│   ├── registry.py           # RecipeRegistry (decorator-based registration); also finds a live product by its
-│   │                         #   engine type (`product:<pk>`), so the task, sweeps and redispatch reach it
+│   ├── engine.py             # Generic run loop: enumerate → resolve → readiness → compute → register; it runs
+│   │                         #   derived products only (there are no recipes, ADR 0066 §1)
+│   ├── units.py              # What the engine passes around: ProductionUnit, ResolvedInput, OutputItem/OutputAsset,
+│   │                         #   unit_hash, compute_input_hash
+│   ├── invocation.py         # The sweeps and redispatch of known units: stale inputs, stale locks, parked units,
+│   │                         #   forward invalidation through DerivationLink
 │   ├── models.py             # DerivationRun, DerivationLink (lineage: derived Item ← source Item),
 │   │                         #   DerivedProduct, ProductOutputPublished / ProductOutputRetracted (ADR 0066)
 │   ├── products.py           # Derived products: new_product (fills each load's unit), publish (validate,
-│   │                         #   digest), run (`run_product`), from_template, pause/resume, inputs/readers_of;
+│   │                         #   digest), run (`run_product`), from_template, pause/resume, inputs/readers_of,
+│   │                         #   producer_of, product_units (a live product by its engine type, `product:<pk>`);
 │   │                         #   `ProductUnits` is a product as the engine sees it. Draft beside live (ADR 0066
 │   │                         #   §12): `edit` puts a published product's change in its draft, `edited` is the
 │   │                         #   product as it will be, `plan`/`publish` rebuild on a digest change and only
@@ -171,8 +170,7 @@ georiva/src/georiva/          # Main Django application
 │   │                         #   product_page.py (Object page; permissions view/add/change/publish/delete/
 │   │                         #   view_json), settings.py (Settings steps), wizard.py (from a template),
 │   │                         #   preview.py (the preview page, MapLibre), forms.py, steps.py
-│   └── recipes/              # climatology.py — a recipe reads its inputs from published Items;
-│                             #   there is no staging tier (ADR 0066 §8)
+│   └── product_templates.py  # Core's generic templates (climatologies); domain ones live in their plugin
 ├── geoprocessing/            # Pure compute library — no Django, no storage, no request layer
 │                             #   algebra.py, calendar.py, regrid.py, temporal.py, wind.py, zonal.py
 ├── organisations/            # Multi-tenancy (ADR 0011–0018)

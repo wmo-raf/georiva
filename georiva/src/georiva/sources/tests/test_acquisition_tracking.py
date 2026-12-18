@@ -1,9 +1,8 @@
 """
 Acquisition Activity: feed-scoped FetchRun list (PRD #217, issue #218).
 
-The read-side query module and the run-list page — the acquisition analogue of
-the derived-product run tracking (derivation_tracking). Static pages: no SSE,
-no polling. The run list is collection-agnostic (ADR-0003).
+The read-side query module and the run-list page. Static pages: no SSE, no
+polling. The run list is collection-agnostic (ADR-0003).
 """
 
 from datetime import timedelta

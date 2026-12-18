@@ -17,14 +17,14 @@ arguments and a run mode. This module is everything done to one:
   or one task each on ``georiva-processing``. ``rebuild`` takes the digest-change
   path for an unchanged product.
 
-The engine runs a product as it runs a recipe: :class:`ProductUnits` is the
-product as the engine sees it, found by its engine type (``product:<pk>``) through
-``recipe_registry.get``, so the sweeps, the input-deletion redispatch and the
-per-unit task reach a live product's units like any recipe's. It keeps what the
-engine owns — the run lock, readiness, idempotency (input checksums and the
-digest), the COG, the Item, lineage and retraction — and replaces a recipe's code
-with the graph. Publishing and retracting an output are recorded as
-``ProductOutputPublished`` and ``ProductOutputRetracted``.
+The engine runs products: :class:`ProductUnits` is a product as the engine sees
+it, found by its engine type (``product:<pk>``) through :func:`product_units`, so
+the sweeps, the input-deletion redispatch and the per-unit task reach a live
+product's units. The engine owns the run lock, readiness, idempotency (input
+checksums and the digest), the COG, the Item, lineage and retraction; the product
+brings its units, their inputs and the graph that computes their output.
+Publishing and retracting an output are recorded as ``ProductOutputPublished``
+and ``ProductOutputRetracted``.
 
 Run modes (ADR 0066 §9):
 
@@ -88,7 +88,7 @@ from georiva.geoprocessing import periods as calendar_periods
 from georiva.geoprocessing import slots
 
 from . import lineage
-from .recipe import BaseRecipe, OutputAsset, OutputItem, ResolvedInput, unit_hash
+from .units import OutputAsset, OutputItem, ResolvedInput, unit_hash
 from .workflows import load
 from .workflows import run as workflow
 
@@ -1327,10 +1327,9 @@ def on_run_closed(sender, run, **kwargs) -> None:
 # ---- the product as the engine sees it ----------------------------------------------
 
 
-class ProductUnits(BaseRecipe):
-    """A live product as the engine runs it: its graph in place of a recipe's code."""
-
-    creates_output_variables = True
+class ProductUnits:
+    """A live product as the engine runs it: its units, their inputs, their output Item and the graph
+    that computes it."""
 
     def __init__(self, product):
         self.product = product
@@ -1338,9 +1337,6 @@ class ProductUnits(BaseRecipe):
         # The idempotency key of a unit is its input checksums and this (ADR 0066 §11).
         self.version = product.published_digest
         self.parameters = dict(product.arguments or {})
-        # A per-run unit's run and window are not known yet: they stand as None here.
-        self.loads = workflow.load_nodes(product.graph, _parameters_known(product.graph, self.parameters))
-        self.input_units = {node_id: arguments.get("units") for node_id, arguments in self.loads.items()}
         self.slot_loads = _slot_loads(product.graph)
         self.slot_matched = _slot_matched_loads(product.graph)
         self.run_loads = set(_run_loads(product.graph)) if _per_run(product) else set()
@@ -1349,7 +1345,7 @@ class ProductUnits(BaseRecipe):
     def readiness(self, unit, resolved) -> bool:
         """Every input present; a window of a run covered: the run holds its end, and its start (unless the
         start is the run's own, when nothing has fallen yet); and every period of a lookback window there."""
-        if not super().readiness(unit, resolved):
+        if not all(ri.present for ri in resolved.values() if ri.required):
             return False
         if (unit or {}).get(PERIOD):
             return self._window_present(unit, resolved)
@@ -1379,9 +1375,6 @@ class ProductUnits(BaseRecipe):
 
     # -- units
 
-    def enumerate_units(self, selector):
-        return list((selector or {}).get("units") or units(self.product))
-
     def candidate_units(self, trigger):
         # A fixed product runs when it is published or run by hand, never for an arrival;
         # a per-run product, besides, for a run that closed in a forecast it reads.
@@ -1394,9 +1387,7 @@ class ProductUnits(BaseRecipe):
             if reference_time not in closed_runs(self.product):
                 return []
             return units(self.product, runs=[reference_time])
-        if not trigger.get("units"):
-            return []
-        return self.enumerate_units(trigger)
+        return list(trigger.get("units") or [])
 
     # -- inputs
 

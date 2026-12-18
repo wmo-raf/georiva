@@ -15,7 +15,7 @@ demand by Titiler's ``encoded-preview.png`` from the COG and the variable's
 stored.
 
 Extraction stays per-flow: ingestion reads windowed chunks from source files,
-recipes compute arrays. This service only owns what happens after an array,
+derived products compute arrays. This service only owns what happens after an array,
 its bounds, and its Variable exist.
 """
 

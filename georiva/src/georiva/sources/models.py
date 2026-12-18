@@ -26,7 +26,6 @@ from .source import BaseDataSource
 logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
-    from georiva.core.derived_products import DerivedProductDefinition
     from georiva.sources.collection_definitions import CollectionDefinition
 
 
@@ -210,25 +209,11 @@ class DataFeed(PolymorphicModel, TimeStampedModel, ClusterableModel):
 
         Read from collection_links once the feed is saved, else from a transient
         stash (``_wizard_selected_keys``), which a plugin's tests of its declarations
-        set on an unsaved feed. An instance ``get_derived_products()`` calls this to
-        declare its per-resolution products (ADR-0008).
+        set on an unsaved feed.
         """
         if self.pk:
             return [link.definition_key for link in self.collection_links.all() if link.definition_key]
         return list(getattr(self, "_wizard_selected_keys", []))
-
-    def get_derived_products(self) -> list["DerivedProductDefinition"]:
-        """
-        Return the derived products this feed offers (ADR-0008).
-
-        An instance method (unlike get_collection_definitions): a product's
-        declared inputs/outputs bind to this feed's actual collections, which is
-        instance state. Override in subclasses to declare every
-        DerivedProductDefinition the plugin produces. Invocation, tracking, and
-        the chain UI read from these declarations; the setup wizard does not
-        (ADR 0066 §22: setting up a feed creates no product).
-        """
-        return []
 
     # =========================================================================
     # Collection link helpers
@@ -550,180 +535,6 @@ class DataFeedCollectionLink(PolymorphicModel):
 
         all_fields = panel_fields + ["interval_minutes"]
         return modelform_factory(cls, form=base_form_class, fields=all_fields)
-
-
-class DerivedProduct(models.Model):
-    """
-    An operator's persisted configuration for one derived product a feed
-    produces (ADR-0008). The blueprint is the plugin-declared
-    DerivedProductDefinition; this is the saved config the wizard writes and the
-    engine reads on every run.
-
-    A child of DataFeed (mirrors DataFeedCollectionLink), so it is inline on the
-    feed and revisitable/editable. It is NOT a Collection — one product may emit
-    several output Collections; in the chain DAG products are edges, collections
-    are nodes.
-    """
-
-    ORGANISATION_LOOKUP = "data_feed__catalog__organisation"
-
-    data_feed = ParentalKey(DataFeed, on_delete=models.CASCADE, related_name="derived_products")
-
-    definition_key = models.CharField(
-        max_length=100,
-        help_text=_("The DerivedProductDefinition.key this config was provisioned from."),
-    )
-    recipe_type = models.CharField(
-        max_length=100,
-        help_text=_("The registered recipe this product runs."),
-    )
-    config = models.JSONField(
-        default=dict,
-        blank=True,
-        help_text=_("Operator options, validated against the definition's config_schema."),
-    )
-    # Semantic overrides — blank falls back to the plugin's declared label /
-    # description, so un-overridden text refreshes on plugin upgrades.
-    title = models.CharField(
-        max_length=255,
-        blank=True,
-        help_text=_("Optional display name. Leave blank to use the declared label."),
-    )
-    description = models.TextField(
-        blank=True,
-        help_text=_("Optional display description. Leave blank to use the declared one."),
-    )
-    is_enabled = models.BooleanField(
-        default=True,
-        help_text=_("Disable to pause this product without deleting its configuration."),
-    )
-    # Scheduled-trigger param: cadence for products whose trigger_mode is 'scheduled'.
-    interval_minutes = models.PositiveIntegerField(
-        null=True,
-        blank=True,
-        validators=[MinValueValidator(5)],
-        verbose_name=_("Run Interval"),
-        help_text=_("Minutes between runs for a scheduled product. Ignored for event/manual products."),
-    )
-    # Updated by the scheduled-product beat after each dispatch, for is_due() checks.
-    last_run_at = models.DateTimeField(null=True, blank=True)
-
-    class Meta:
-        unique_together = ["data_feed", "definition_key"]
-        ordering = ["id"]
-
-    @property
-    def definition(self):
-        """The plugin-declared DerivedProductDefinition this row was provisioned
-        from, or None if the declaration is gone (an orphaned row)."""
-        from georiva.sources.derivation_invocation import definition_for
-
-        return definition_for(self)
-
-    @property
-    def display_label(self) -> str:
-        """The name to show on every surface: the operator's title override, else
-        the declared label, else the definition key (for an orphan)."""
-        if self.title:
-            return self.title
-        definition = self.definition
-        return definition.label if definition else self.definition_key
-
-    @property
-    def display_description(self) -> str:
-        """The description to show: the operator's override, else the declared
-        one (blank if neither)."""
-        if self.description:
-            return self.description
-        definition = self.definition
-        return definition.description if definition else ""
-
-    @property
-    def effective_interval(self) -> int:
-        """Per-product interval if set, else the feed's global interval."""
-        return self.interval_minutes or self.data_feed.interval_minutes
-
-    def is_due(self) -> bool:
-        """Whether a scheduled product is due to fire (mirrors the feed
-        scheduler): never-run products are due; otherwise once the interval has
-        elapsed since the last dispatch."""
-        if not self.is_enabled:
-            return False
-        if not self.last_run_at:
-            return True
-        from django.utils import timezone
-
-        return timezone.now() >= self.last_run_at + timedelta(minutes=self.effective_interval)
-
-    def __str__(self):
-        return f"{self.data_feed_id} → {self.definition_key} ({self.recipe_type})"
-
-
-class DerivedProductInput(models.Model):
-    """One declared input of a `DerivedProduct`, resolved to the catalog
-    `Collection` it consumes and pinned (ADR-0010 §2).
-
-    The declaration's `InputRef` names a *key* (a raw `CollectionDefinition` key
-    or a sibling product's output key); this row is that key resolved once — at
-    enable/provision time — to the actual `Collection`, so every runtime joint
-    (dispatch, input resolution) matches by FK rather than
-    re-matching a slug on each event. `source_key` keeps the declared key for
-    re-resolution across upgrades and for diagnostics. Deleting the bound
-    `Collection` cascades this row away (surfaced as an *unbound* product in a
-    later slice)."""
-
-    ORGANISATION_LOOKUP = "product__data_feed__catalog__organisation"
-
-    product = models.ForeignKey(DerivedProduct, on_delete=models.CASCADE, related_name="input_bindings")
-    role = models.CharField(max_length=100)
-    required = models.BooleanField(default=True)
-    source_key = models.CharField(
-        max_length=100,
-        help_text=_("The declared collection key this binding resolved from."),
-    )
-    collection = models.ForeignKey(
-        "georivacore.Collection",
-        on_delete=models.CASCADE,
-        related_name="derived_product_inputs",
-    )
-
-    class Meta:
-        unique_together = ["product", "role"]
-        ordering = ["id"]
-
-    def __str__(self):
-        return f"{self.product_id}:{self.role} ← {self.collection_id}"
-
-
-class DerivedProductOutput(models.Model):
-    """One declared output of a `DerivedProduct`, resolved to the catalog
-    `Collection` it materialises into and pinned (ADR-0010 §2).
-
-    Written from the `Collection`s `materialise_output_collections` get-or-creates
-    when the product is enabled, so the chain panel and downstream resolution read
-    a product's served/internal collections by FK instead of a catalog+slug query.
-    `output_key` keeps the declared key for re-resolution and diagnostics."""
-
-    ORGANISATION_LOOKUP = "product__data_feed__catalog__organisation"
-
-    product = models.ForeignKey(DerivedProduct, on_delete=models.CASCADE, related_name="output_bindings")
-    role = models.CharField(max_length=100)
-    output_key = models.CharField(
-        max_length=100,
-        help_text=_("The declared output collection key this binding resolved from."),
-    )
-    collection = models.ForeignKey(
-        "georivacore.Collection",
-        on_delete=models.CASCADE,
-        related_name="derived_product_outputs",
-    )
-
-    class Meta:
-        unique_together = ["product", "role"]
-        ordering = ["id"]
-
-    def __str__(self):
-        return f"{self.product_id}:{self.role} → {self.collection_id}"
 
 
 # ---------------------------------------------------------------------------

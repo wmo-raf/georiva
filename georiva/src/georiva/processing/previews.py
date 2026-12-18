@@ -33,7 +33,7 @@ import numpy as np
 from django.conf import settings
 from django.utils import timezone
 
-from .recipe import unit_hash
+from .units import unit_hash
 from .workflows import load
 from .workflows import run as workflow
 

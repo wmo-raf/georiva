@@ -7,7 +7,6 @@ backfill cannot starve live ingestion. Recovery is via the backfill sweep
 """
 
 import logging
-from contextlib import nullcontext
 from functools import partial
 
 from georiva.config.celery import app
@@ -63,7 +62,10 @@ def run_unit_task(
     unit_total: int = None,
     reason: str = "initial",
 ):
-    """Run a single ProductionUnit for a recipe (one DerivationRun).
+    """Run a single ProductionUnit of a live derived product (one DerivationRun).
+
+    ``recipe_type`` is the product's engine type (``product:<pk>``), the name the
+    DerivationRun keeps it under.
 
     ``unit_index``/``unit_total`` are the batch ordinal stamped at dispatch
     (``engine.run``) so each task's logs read ``[unit i/N]`` even though units
@@ -76,11 +78,11 @@ def run_unit_task(
     """
     from georiva.processing.engine import run_unit
     from georiva.processing.models import DerivationRun
-    from georiva.processing.registry import recipe_registry
+    from georiva.processing.products import product_units
 
-    recipe = recipe_registry.get(recipe_type)
-    if recipe is None:
-        logger.error("Unknown recipe '%s' — dropping unit", recipe_type)
+    product = product_units(recipe_type)
+    if product is None:
+        logger.error("No live product '%s' — dropping unit", recipe_type)
         return
 
     if self.request.retries:
@@ -89,7 +91,7 @@ def run_unit_task(
     worker_id = self.request.id or ""
     pos = f"{unit_index}/{unit_total}" if unit_index and unit_total else "?"
     logger.info(
-        "[task %s] run_unit_task received recipe=%s origin=%s reason=%s (celery_id=%s)",
+        "[task %s] run_unit_task received product=%s origin=%s reason=%s (celery_id=%s)",
         pos,
         recipe_type,
         origin,
@@ -97,7 +99,7 @@ def run_unit_task(
         worker_id or "-",
     )
     result = run_unit(
-        recipe,
+        product,
         unit,
         worker_id=worker_id,
         origin=origin,
@@ -105,38 +107,24 @@ def run_unit_task(
         unit_total=unit_total,
         reason=reason,
     )
-    logger.info("[task %s] run_unit_task finished recipe=%s → %s", pos, recipe_type, result.status)
+    logger.info("[task %s] run_unit_task finished product=%s → %s", pos, recipe_type, result.status)
 
-    # Completion chaining: a produced Published item is itself a derivation
-    # input, so stream a downstream trigger to its consumers (internal
-    # intermediates → their dependent products).
+    # What a unit made is an arrival too: the products reading it run, and its parked
+    # dependents wake (``products.on_unit_completed``, ADR 0020). After commit, and
+    # carrying the attempt, so a consumer never reads state that is not yet visible.
     if result.status == "completed" and result.item_id:
         from django.db import transaction
 
         from georiva.core.models import Item
-        from georiva.events.context import caused_by
-        from georiva.processing.invocation import (
-            dispatch_for_trigger,
-            published_item_trigger,
-        )
         from georiva.processing.models import DerivationAttemptFinished
         from georiva.processing.signals import unit_completed
 
         item = Item.objects.filter(pk=result.item_id).select_related("collection").first()
         event = DerivationAttemptFinished.objects.filter(pk=result.event_id).first()
         if item is not None:
-            # Everything this completion sets in motion is caused by the attempt that
-            # completed: downstream units, and the wake-up of parked dependents.
-            with caused_by(event) if event is not None else nullcontext():
-                dispatch_for_trigger(published_item_trigger(item))
-                # Wake-up for parked dependents (ADR-0020): recipes ignore
-                # published triggers by design (double-fire guard), so units that
-                # went not_ready waiting for this item are revived through the
-                # feed layer's signal receiver instead. After commit, and carrying
-                # the event, so a consumer never reads state that is not yet visible.
-                transaction.on_commit(
-                    partial(unit_completed.send, sender=None, item=item, recipe_type=recipe_type, event=event)
-                )
+            transaction.on_commit(
+                partial(unit_completed.send, sender=None, item=item, recipe_type=recipe_type, event=event)
+            )
 
 
 @app.task(
@@ -174,24 +162,6 @@ def sweep_derivations():
         revived,
     )
     return {"input_stale": input_stale, "reclaimed": reclaimed, "revived": revived}
-
-
-@app.task(
-    name="georiva.processing.tasks.run_recipe_task",
-    base=ChainedTask,
-    queue="georiva-default",
-)
-def run_recipe_task(recipe_type: str, selector: dict = None):
-    """Enumerate a recipe's units for a selector and fan out per-unit tasks."""
-    from georiva.processing.engine import run
-    from georiva.processing.registry import recipe_registry
-
-    recipe = recipe_registry.get(recipe_type)
-    if recipe is None:
-        logger.error("Unknown recipe '%s'", recipe_type)
-        return
-
-    run(recipe, selector or {}, dispatch=True)
 
 
 @app.task(

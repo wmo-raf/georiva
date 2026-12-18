@@ -694,14 +694,9 @@ LOGGING = {
             "level": GEORIVA_DATABASE_LOG_LEVEL,
             "propagate": True,
         },
-        # Derivation engine (Run-now / backfill / event-driven). Dedicated level
+        # Derivation engine (derived products' runs). Dedicated level
         # so the step-by-step + progress logs can be turned up on their own.
         "georiva.processing": {
-            "handlers": ["console"],
-            "level": GEORIVA_PROCESSING_LOG_LEVEL,
-            "propagate": False,
-        },
-        "georiva.sources.derivation_invocation": {
             "handlers": ["console"],
             "level": GEORIVA_PROCESSING_LOG_LEVEL,
             "propagate": False,

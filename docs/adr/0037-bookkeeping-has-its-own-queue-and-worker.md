@@ -8,7 +8,8 @@ Refines ADR 0025, which put zonal statistics and virtual-Zarr builds on `georiva
 the way out if they ever got in the way.
 
 Superseded in part by [ADR 0058](0058-timeseries-are-read-directly-by-default-a-collection-may-keep-a-time-chunked-store.md): `build_virtual_zarr_manifest` is removed, and the Timeseries store's update takes
-its place among the tasks `georiva-bookkeeping` carries.
+its place among the tasks `georiva-bookkeeping` carries. The list below is corrected to say so (#1032); it first
+named `compute_boundary_zonal_stats` and `build_virtual_zarr_manifest`.
 
 Refined by [ADR 0065](0065-area-statistics-are-computed-when-viewed-unless-a-collection-asks-for-them-ahead.md): zonal statistics are
 queued only for Collections that ask for them as data arrives.
@@ -34,7 +35,7 @@ constant, not a redesign". This is that change, with the worker.
 
 ## Decision
 
-**`georiva-bookkeeping` carries `compute_boundary_zonal_stats` and `build_virtual_zarr_manifest`, and nothing else.**
+**`georiva-bookkeeping` carries `compute_boundary_zonal_stats` and `update_timeseries_store`, and nothing else.**
 The set is closed and asserted in `ingestion/tests/test_queue_routing.py`, the way ADR 0025 closed `georiva-ingestion`.
 
 **It has its own worker service**, `georiva-celery-bookkeeping-worker`, consuming only that queue, with

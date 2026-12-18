@@ -10,8 +10,6 @@ class ProcessingConfig(AppConfig):
     def ready(self):
         from django.db.models.signals import pre_delete
 
-        # Register the built-in recipe families on the engine.
-        from georiva.processing import recipes  # noqa: F401
         from georiva.processing.input_deletion import on_input_deleting
 
         # A derived item follows its inputs out (ADR 0041): read the lineage

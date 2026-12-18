@@ -57,8 +57,8 @@ optional `vertical_dimension` / `vertical_value` for level selection.
 
 Sources apply only to a Variable that is **read out of ingested files**. Two kinds of collection are fed otherwise, and
 their Variables name no sources: a **harvested** collection, whose Variables are reached through the harvest feed's
-Variable mapping (their assets point at the upstream's files, or at an array of an upstream store), and a **recipe's
-output** collection, whose Variables the recipe writes. See [ADR 0042](adr/0042-remote-collections-are-harvested-and-the-mirror-governs-only-what-it-created.md)
+Variable mapping (their assets point at the upstream's files, or at an array of an upstream store), and a **derived
+product's output** collection, whose Variables the product writes. See [ADR 0042](adr/0042-remote-collections-are-harvested-and-the-mirror-governs-only-what-it-created.md)
 and [Derived Products](plugins/derived-products.md).
 
 **Item** is one valid time of a Collection — and, for a forecast, one valid time of one run: an Item is unique on

@@ -249,16 +249,12 @@ class TemplateHygieneTests(RowRenderBase):
 class ChipCountAccuracyTests(RowRenderBase):
     def test_counts_are_not_multiplied_by_related_rows(self):
         """Joins from the row annotations must not inflate the GROUP BY."""
-        from georiva.sources.models import DerivedProduct
-
         feed = _make_feed("Busy Feed", last_run_status="failed", last_run_at=_ago(minutes=5))
         for n in range(2):
             col = Collection.objects.create(catalog=feed.catalog, name=f"Col {n}", slug=f"col-{n}")
             from georiva.sources.models import DataFeedCollectionLink
 
             DataFeedCollectionLink.objects.create(data_feed=feed, collection=col, definition_key=col.slug)
-        for n in range(3):
-            DerivedProduct.objects.create(data_feed=feed, definition_key=f"prod-{n}", recipe_type="promotion")
 
         response = self.client.get(self.url)
         counts = {c["key"]: c["count"] for c in response.context["chip_groups_by_param"]["health"]["chips"]}

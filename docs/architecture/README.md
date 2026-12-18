@@ -48,8 +48,8 @@
 - [6. Derivation](#6-derivation)
     - [6.1 Published Only](#61-published-only)
     - [6.2 The Derivation Engine](#62-the-derivation-engine)
-    - [6.3 Recipes](#63-recipes)
-    - [6.4 Derived Products & Pinned Bindings](#64-derived-products--pinned-bindings)
+    - [6.3 Derived Products](#63-derived-products)
+    - [6.4 Run modes and variants](#64-run-modes-and-variants)
     - [6.5 Lineage](#65-lineage)
     - [6.6 Shared Geoprocessing](#66-shared-geoprocessing)
 - [7. Analysis Layer](#7-analysis-layer)
@@ -105,7 +105,7 @@ monitoring, etc.) should be able to build on GeoRiva.
 
 - **STAC-first mental model:** We think in terms of Catalogs, Collections, and Items from the start, aligning our
   internal data model with the SpatioTemporal Asset Catalog (STAC) specification.
-- **Plugin-driven extensibility:** Data sources and derivation recipes are implemented as plugins conforming to
+- **Plugin-driven extensibility:** Data sources, derivation processes and product templates are implemented as plugins conforming to
   defined contracts, enabling community contributions without modifying the core engine. Read-side analysis is
   intended to follow the same pattern (§7.2).
 - **Generic engines, declarative plugins:** The two engines — the Loader on the read-from-the-world side, the
@@ -168,7 +168,7 @@ them and cannot be opted out of:
 | **Data Ingestion**       | Source plugins fetch on a schedule; push feeds accept files from machine senders and from people uploading in the admin. Both land in object storage and raise the same event. A harvest indexes upstream data in place. | `sources/`, `ingestion/`, `harvest/` |
 | **Ingestion Pipeline**   | Celery workers validate, extract, clip to boundaries, write COGs, and index STAC Items. Values are stored in the source unit; nothing is converted on the way in. Runs on `georiva-ingestion`. | `ingestion/`                   |
 | **Storage & Data Core**  | The STAC-aligned models, plus feed/product configuration. PostgreSQL + TimescaleDB + PostGIS; MinIO for binary assets.                                    | `core/`                        |
-| **Derivation**           | The generic engine that turns Published inputs into new Published products via declarative recipes, and their lineage. Runs on `georiva-processing`.      | `processing/`, `geoprocessing/`|
+| **Derivation**           | The generic engine that turns Published inputs into new Published products via user-made derived products (openEO workflows), and their lineage. Runs on `georiva-processing`.      | `processing/`, `geoprocessing/`|
 | **Data Serving**         | STAC API and EDR for discovery, Titiler for raster tiles and on-demand textures, Martin for vector tiles, WMTS for OGC clients, the Download gate, and the Wagtail frontend. | `stac/`, `edr/`, `wmts/`, `downloads/` |
 | **Analysis**             | Compute-on-read: point and area time-series, read through `core/values`. Zonal statistics are computed when viewed, or per asset as it is saved where a Collection asks for it.                                      | `analysis/`, `core/values/`, `timeseries_store/` |
 | **Tenancy & Access**     | Cuts across all of the above: org-scoped rows, org-first storage paths, visibility tiers, download access, and proxy-level authorization for the machine plane. | `organisations/`, `accounts/`, `downloads/` |
@@ -560,56 +560,46 @@ Loader. It owns:
 
 ```
 enumerate units → take the run lock → resolve inputs → idempotency check → readiness
-    → compute (recipe.transform) → write asset → register Published Item/Asset
+    → compute (the product's workflow) → write asset → register Published Item/Asset
     → write DerivationLinks → emit event
 ```
 
 It knows nothing about climate semantics — no seasons, no baselines, no indices. The same primitive,
-`run(recipe, selector)`, serves event-driven, scheduled, and manual invocation, so a backfill and a live trigger take
+`run(product, selector)`, serves arrival-driven, run-closed, sweep and manual invocation, so a backfill and a live trigger take
 the same path through the same code.
 
 Per-unit compute is dispatched to the `georiva-processing` queue so a long derivation run cannot starve ingestion, and
 ingestion cannot starve it.
 
-### 6.3 Recipes
+### 6.3 Derived Products
 
-A **recipe** is a declarative plugin registered against the engine (`@RecipeRegistry.register`) describing one family of
-derivation. It declares, and does not execute:
+A **derived product** ([ADR 0066](../adr/0066-products-are-workflows.md)) is data an organisation owns, not code: an
+openEO **workflow** (a process graph), its bound arguments, a **run mode** (`fixed`, `per_run`, `per_arrival`),
+**variants** and outputs. It reads any Published collection its organisation can see. Its output Collections are
+provisioned when it is published, each written by this product only. A **digest** of its graph, fixed arguments and
+the versions of the processes it calls decides what is stale.
 
-| Hook                | Declares                                                          |
-|---------------------|-------------------------------------------------------------------|
-| `enumerate_units`   | the production units this run should cover                        |
-| `declared_inputs` / `resolve_inputs` | named selectors over Published Items                 |
-| `readiness`         | whether a unit's inputs are complete enough to compute            |
-| `transform`         | the pure computation                                              |
-| `outputs`           | the Published Collection slug and Item time key to write into     |
+- A **process** is one operator a workflow calls by id. Core ships the library (`processing/workflows/`); a plugin
+  may add processes in a `processes` module. Processes compute and have no side effects.
+- A **product template** is a ready-made product core or a plugin offers (a `product_templates` module). Accepting
+  one copies it into a product the user owns; templates never run.
 
-One recipe ships in core today: **climatology** (a published series → climatologies, anomalies, relative anomalies and trends across
-`period × season × quantity`). Recipe families for ML/forecast post-processing and impact-based analysis register the
-same way, without editing the engine.
+`processing/products.py` is the only place that joins a product to the engine: `ProductUnits` is a product as the
+engine sees it (its units, inputs, readiness, outputs, compute), and an arrival (`on_published`), a closed run or a
+person queues its units, one task each on `georiva-processing`. There are no recipes, no `RecipeRegistry` and no
+feed-declared product definitions.
 
-### 6.4 Derived Products & Pinned Bindings
+### 6.4 Run modes and variants
 
-Recipes describe *how*. What decides **which** recipe runs, on what, and when, is configuration:
-
-- A **Derived Product Definition** is the plugin-agnostic blueprint a feed offers — `recipe_type`, a `config_schema`,
-  declared inputs/outputs, and a `trigger_mode` of `event | scheduled | manual`. Pure declaration in `core`, so both the
-  feed layer and the engine can read it without a circular dependency.
-- A **`DerivedProduct`** is the operator's saved configuration of one such blueprint, created through the setup wizard.
-- **Pinned bindings** (`DerivedProductInput` / `DerivedProductOutput`) resolve the product's feed-local collection keys
-  to actual catalog `Collection` FKs, **once**, at enable time ([ADR-0010](../adr/0010-pinned-collection-bindings-for-derived-products.md)).
-
-Pinning is what makes dispatch cheap and safe. When an input lands,
-`sources.derivation_invocation.dispatch_for_input` matches the trigger's `collection_id` against the pinned rows
-in one indexed query, then calls the engine's generic `run(recipe, selector)`. Because the match is by foreign key,
-catalog scoping falls out for free — an Item in one catalog cannot trigger another catalog's products even under a
-shared slug — and renaming a collection cannot break a binding. This module is the *only* place that joins product
-configuration to the engine, which is what keeps the engine free of any import from the feed layer.
+Each unit makes exactly one output Item. A `fixed` product runs once over its range; a `per_run` one per closed
+forecast run and window; a `per_arrival` one per arriving period, optionally over a lookback window. A variant is a
+list-valued argument multiplying units: as Items of one collection when it decides the output's time, as a collection
+per value otherwise.
 
 ### 6.5 Lineage
 
 Every derived Item records where it came from. A **`DerivationLink`** is one row per (output, input) edge, tagged with
-the recipe id, recipe version, and an input hash; its `source_item` is the Published Item read.
+the product's engine type (`product:<pk>`), its digest, and an input hash; its `source_item` is the Published Item read.
 
 Lineage is **descriptive, not an execution plan**: it records what happened, and is not consulted to decide what to run
 next. It lives in the `processing` app beside the engine that writes it, leaving `core` dependency-free.
@@ -696,7 +686,7 @@ the core. Such a module would define:
 - **Computation logic** — the actual processing, ideally delegated to `geoprocessing/` or the wider Xarray ecosystem
 - **Output specification** — the response shape it returns
 
-A module that needs to *persist* its output should be a recipe (§6.3), not an analysis module.
+A module that needs to *persist* its output should be a derived product (§6.3), not an analysis module.
 
 > **As-built gaps:** This read-side plugin framework is **not yet implemented**. There is no analysis
 > operator registry or plugin contract today (an earlier `analysis/registry.py` / `OperatorRegistry`
@@ -704,8 +694,8 @@ A module that needs to *persist* its output should be a recipe (§6.3), not an a
 > libraries (Xclim, Verde, scikit-learn, §7.3) is also not yet present; current analysis reads through
 > `core.values` (rasterio and xarray) only. Formalizing the contract — ideally sharing the parameter-manifest
 > vocabulary from [`plugin-parameter-contract.md`](./plugin-parameter-contract.md) — remains future
-> work. Note that the *write-side* equivalent is done: recipes register against the Derivation Engine
-> today (§6.3).
+> work. Note that the *write-side* equivalent is done: processes and product templates are contributed
+> by plugin modules today (§6.3).
 
 ### 7.3 Integration with Existing Analysis Libraries
 
@@ -1029,7 +1019,7 @@ This section is a live list of what is **not** settled. Decisions that *have* be
 
 ### 11.1 Read-Side Analysis Plugin Contract
 
-The write side is done: recipes register against the Derivation Engine and new families need no core changes (§6.3).
+The write side is done: processes and product templates come from plugin modules and need no engine changes (§6.3).
 The read side has no equivalent. The two shipped modules (time-series, zonal stats) are wired directly, and there is no
 contract a contributor could implement to add a third.
 
@@ -1055,7 +1045,7 @@ several products are triggered by the same arriving input.
 
 How deeply should GeoRiva integrate with external analysis libraries? Should the system provide thin wrappers that make
 it easy to call libraries like Xclim or Verde from within plugins, or should plugins be fully responsible for managing
-their own dependencies? This becomes concrete as soon as the planned index recipes (SPI, SPEI, CDD, R95p) need Xclim.
+their own dependencies? This becomes concrete as soon as the planned index processes (SPI, SPEI, CDD, R95p) need Xclim.
 
 ### 11.5 Zarr Beyond the Variable Level
 
@@ -1080,7 +1070,7 @@ Questions this document used to carry, and where their answers now live:
 | At what level is Zarr generated?  | A time-chunked Timeseries store per **Collection**, only where an admin turns it on. | [0058](../adr/0058-timeseries-are-read-directly-by-default-a-collection-may-keep-a-time-chunked-store.md) |
 | How are plugins distributed?      | Standalone PEP 621 packages: build-time, runtime, or editable local dev.          | [installation.md](../plugins/installation.md) |
 | Where does raw-but-unserved data live? | Nowhere: every feed ingests straight to Published; the staging tier of 0004 was removed. | [0066](../adr/0066-products-are-workflows.md) |
-| Who orchestrates derivation?      | A generic engine owns the run loop; recipes only declare.                        | [0005](../adr/0005-generic-derivation-engine.md) |
+| Who orchestrates derivation?      | A generic engine owns the run loop; products are workflows.                      | [0005](../adr/0005-generic-derivation-engine.md) |
 | How is a derived product configured and triggered? | Declared blueprints, saved per feed, bound to collections by FK at enable time. | [0008](../adr/0008-configurable-derivation-products.md), [0009](../adr/0009-derived-product-chain-and-lifecycle.md), [0010](../adr/0010-pinned-collection-bindings-for-derived-products.md) |
 | Should the STAC API be public? Are catalogs access-controlled? | Three visibility tiers per collection; org membership, or a download grant, decides `private`. | [0014](../adr/0014-private-tier-and-per-user-api-keys.md), [0057](../adr/0057-downloads-can-be-restricted-to-grantees-without-hiding-the-data.md) |
 | How does data that stays upstream get in? | A harvest indexes it as rows whose assets point upstream; a store is read in place. | [0042](../adr/0042-remote-collections-are-harvested-and-the-mirror-governs-only-what-it-created.md), [0044](../adr/0044-an-upstream-store-is-harvested-step-by-step-and-titiler-reads-the-store.md) |
@@ -1099,11 +1089,11 @@ Remaining work, roughly in the order it blocks other things:
    (§11.2).
 2. **Read-side analysis plugin contract** — formalize the base contract so a third module needs no core changes
    (§11.1).
-3. **Index recipes** — SPI, SPEI, CDD, R95p and friends, which forces the Xclim integration question (§11.4).
+3. **Index processes** — SPI, SPEI, CDD, R95p and friends, which forces the Xclim integration question (§11.4).
 4. **Derivation backpressure** — ordering and coalescing under bulk backfill (§11.3).
 
 Beyond that, three capability areas are designed-for but unbuilt, and appear dashed on Figure 1: ML/forecast
-post-processing, impact-based analysis, and threshold alerting with CAP/MQTT delivery. Each is a recipe family or a new
+post-processing, impact-based analysis, and threshold alerting with CAP/MQTT delivery. Each is a set of processes and templates or a new
 app rather than a change to the engine — which is the point of §6.2's split between the generic run loop and
 declarative plugins.
 

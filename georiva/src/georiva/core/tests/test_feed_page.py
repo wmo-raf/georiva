@@ -94,7 +94,6 @@ class EveryKindHasTheShellTests(FeedPageBase):
         pull, harvest, push = _pull(), _harvest(), _push()
         urls = [
             reverse("data_feed_ingestions", kwargs={"feed_pk": pull.pk}),
-            reverse("derived_product_chain", kwargs={"feed_pk": pull.pk}),
             reverse("feed_derived_products", args=[pull.pk]),
             reverse("feed_derived_products", args=[harvest.pk]),
             reverse("push_feed_derived_products", args=[push.pk]),
