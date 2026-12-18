@@ -552,6 +552,16 @@ def problems(steps: list[Step], *, arguments=None, variants=None, inputs=()) -> 
     return found
 
 
+def values_missing(graph: dict, arguments=None, variants=None) -> list[Problem]:
+    """Each value a step of ``graph`` — a list or not — needs and is not given, in words."""
+    found = []
+    for node_id, node in workflow.nodes(graph).items():
+        entry = process_registry.get(node.get("process_id", ""))
+        if entry is not None and entry.id != LOAD:
+            found.extend(_values_missing(Step(node_id, node, entry), arguments or {}, variants or {}))
+    return found
+
+
 def _values_missing(step: Step, arguments: dict, variants: dict) -> list[Problem]:
     found = []
     for parameter in step.entry.parameters:

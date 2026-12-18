@@ -141,3 +141,19 @@ class SettingsTests(ThresholdAdminTestCase):
         self.made.refresh_from_db()
         self.assertEqual(self.made.arguments["days"], 2)
         self.assertIn("2 days", self.text(self.soup(reverse("products_page", args=[self.made.pk])), "body"))
+
+
+class PreviewTests(ThresholdAdminTestCase):
+    def test_with_no_closed_run_it_says_there_is_none_yet(self):
+        made = products.from_template(
+            template_catalogue.get(TEMPLATE),
+            organisation=self.organisation,
+            name="Heavy rain",
+            slug="heavy-rain",
+            inputs={"load": self.tp},
+            arguments={"levels": [50]},
+        )
+        soup = self.soup(reverse("products_preview", args=[made.pk]))
+        error = self.text(soup, ".help-critical")
+        self.assertIn("No run of its forecast has closed yet", error)
+        self.assertNotIn("variant", error)

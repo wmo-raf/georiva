@@ -109,6 +109,21 @@ class PerRunUnitTests(ThresholdProductTestCase):
             products.validate(self.product)
         self.assertIn("A product run per forecast run reads a forecast", " ".join(caught.exception.messages))
 
+    def test_it_names_at_least_one_level(self):
+        self.product.arguments["levels"] = []
+        with self.assertRaises(ValidationError) as caught:
+            products.validate(self.product)
+        self.assertIn("Choose levels for Areas above or below thresholds", " ".join(caught.exception.messages))
+
+    def test_it_names_at_least_one_level_whatever_the_shape_of_its_workflow(self):
+        # A second reader of the dataset: no longer a list of steps.
+        also = {"process_id": "deaccumulate", "arguments": {"data": {"from_node": "load"}}}
+        self.product.graph["process_graph"]["also"] = also
+        self.product.arguments["levels"] = []
+        with self.assertRaises(ValidationError) as caught:
+            products.validate(self.product)
+        self.assertIn("Choose levels for Areas above or below thresholds", " ".join(caught.exception.messages))
+
 
 class PerRunOutputTests(ThresholdProductTestCase):
     def setUp(self):

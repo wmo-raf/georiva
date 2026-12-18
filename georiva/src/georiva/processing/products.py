@@ -489,8 +489,12 @@ def _step_problems(product) -> list[str]:
     try:
         steps = step_list.parse(product.graph)
     except step_list.NotAList:
-        return []
-    found = step_list.problems(steps, arguments=product.arguments, variants=product.variants, inputs=inputs(product))
+        # Not a list: each step still takes every value it needs (levels to draw areas at, say).
+        found = step_list.values_missing(product.graph, product.arguments, product.variants)
+    else:
+        found = step_list.problems(
+            steps, arguments=product.arguments, variants=product.variants, inputs=inputs(product)
+        )
     return [problem.message for problem in found]
 
 
@@ -987,6 +991,17 @@ def units(product, *, runs=None) -> list[dict]:
     if runs is None:
         runs = closed_runs(product)
     return [{**unit, **window} for unit in found for run in sorted(runs) for window in run_windows(product, run)]
+
+
+def why_no_units(product) -> str:
+    """Why ``product`` has no unit yet, in words: what it waits for, or a variant naming no values."""
+    if _per_run(product) and not closed_runs(product):
+        return "No run of its forecast has closed yet: it has nothing to make until one does."
+    if _per_arrival(product) and not arrived(product):
+        return "No period of its data has arrived yet: it has nothing to make until one does."
+    if not _variant_combinations(product):
+        return "It has no unit: a variant names no values."
+    return ""
 
 
 def run_windows(product, reference_time: datetime) -> list[dict]:

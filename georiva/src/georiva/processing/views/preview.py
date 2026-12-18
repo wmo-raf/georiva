@@ -48,7 +48,7 @@ def preview(request, pk):
 
     found, error = None, ""
     if unit is None:
-        error = _("It has no unit to preview: a variant names no values.")
+        error = products.why_no_units(target)
     else:
         try:
             if request.method == "POST":

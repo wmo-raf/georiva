@@ -6,6 +6,7 @@ Usage:
     georiva run_product kenya/t2m-mean --units 1a2b3c4d
     georiva run_product kenya/t2m-mean --rebuild       # compute every output again, as a changed digest does
     georiva run_product kenya/t2m-mean --publish       # validate and publish it first
+    georiva run_product --all --rebuild                # every live product of every organisation, rebuilt
 
 A product is named ``<organisation>/<product>`` by slug, or by its id. A unit is
 named by the first characters of its hash, as the engine's log lines show it.
@@ -22,7 +23,8 @@ class Command(BaseCommand):
     help = "Run a derived product, or chosen units of it, through the Derivation Engine."
 
     def add_arguments(self, parser):
-        parser.add_argument("product", help="<organisation>/<product> by slug, or the product's id.")
+        parser.add_argument("product", nargs="?", help="<organisation>/<product> by slug, or the product's id.")
+        parser.add_argument("--all", action="store_true", help="Run every live product instead of one.")
         parser.add_argument("--units", nargs="+", default=None, help="Run only these units, by hash prefix.")
         parser.add_argument(
             "--rebuild", action="store_true", help="Compute every chosen output again, inputs changed or not."
@@ -31,21 +33,23 @@ class Command(BaseCommand):
         parser.add_argument("--sync", action="store_true", help="Run units inline instead of dispatching them.")
 
     def handle(self, *args, **options):
-        product = self._product(options["product"])
+        if bool(options["product"]) == bool(options["all"]):
+            raise CommandError("Name one product, <organisation>/<product> or its id, or run every live one with --all")
+        if options["all"] and (options["units"] or options["publish"]):
+            raise CommandError("--units and --publish name one product's units and draft: not with --all")
+        if options["all"]:
+            from georiva.processing.models import DerivedProduct
 
-        # Work started from a shell has no request or task behind it, so it names itself.
-        with use_context(new_context(actor="system:run_product", organisation_id=product.organisation_id)):
-            if options["publish"]:
+            chosen = DerivedProduct.objects.filter(state=DerivedProduct.State.LIVE).select_related("organisation")
+            results = []
+            for product in chosen.order_by("organisation__slug", "slug"):
                 try:
-                    products.publish(product)
-                except ValidationError as e:
-                    raise CommandError(f"{product.name} cannot be published: {'; '.join(e.messages)}") from e
-            try:
-                results = products.run(
-                    product, unit_labels=options["units"], rebuild=options["rebuild"], dispatch=not options["sync"]
-                )
-            except ValueError as e:
-                raise CommandError(str(e)) from e
+                    results += self._run(product, options)
+                except CommandError as e:
+                    # One product that cannot run costs only itself.
+                    self.stderr.write(f"{product.organisation.slug}/{product.slug}: {e}")
+        else:
+            results = self._run(self._product(options["product"]), options)
 
         if options["sync"]:
             by_status = {}
@@ -55,6 +59,22 @@ class Command(BaseCommand):
             self.stdout.write(self.style.SUCCESS(f"Ran {len(results)} unit(s): {summary}"))
         else:
             self.stdout.write(self.style.SUCCESS(f"Dispatched {len(results)} unit(s) to georiva-processing."))
+
+    @staticmethod
+    def _run(product, options) -> list:
+        # Work started from a shell has no request or task behind it, so it names itself.
+        with use_context(new_context(actor="system:run_product", organisation_id=product.organisation_id)):
+            if options["publish"]:
+                try:
+                    products.publish(product)
+                except ValidationError as e:
+                    raise CommandError(f"{product.name} cannot be published: {'; '.join(e.messages)}") from e
+            try:
+                return products.run(
+                    product, unit_labels=options["units"], rebuild=options["rebuild"], dispatch=not options["sync"]
+                )
+            except ValueError as e:
+                raise CommandError(str(e)) from e
 
     @staticmethod
     def _product(name: str):
