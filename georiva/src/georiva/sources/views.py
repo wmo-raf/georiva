@@ -1293,7 +1293,8 @@ def data_feed_ingestions(request, feed_pk):
 
     status = request.GET.get("status") or None
 
-    collections = Collection.objects.filter(catalog=feed.catalog).order_by("name")
+    # What the feed ingests: a derived product's output in its catalog is made, never ingested.
+    collections = Collection.objects.filter(catalog=feed.catalog, derived_by="").order_by("name")
     raw_collection = request.GET.get("collection") or None
     collection = None
     if raw_collection == NO_COLLECTION:

@@ -64,6 +64,11 @@ class SettingsVariantTests(VariantTestCase):
         products.validate(product)
         self.assertEqual(len(products.units(product)), 2)
 
+    def test_the_slots_are_shown_many_at_once(self):
+        product = self.normal()
+        chooser = self.soup(self.url(product)).select_one('select[name="normal__slot__values"]')
+        self.assertGreaterEqual(int(chooser["size"]), 12)
+
     def test_every_slot_of_a_resolution_is_one_choice(self):
         product = self.normal()
         self.client.post(self.url(product), {"normal__slot__variant": "items", "normal__slot__values": ["dekad:*"]})

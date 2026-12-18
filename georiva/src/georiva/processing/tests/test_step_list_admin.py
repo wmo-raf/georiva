@@ -347,6 +347,14 @@ class PermissionTests(AdminTestCase):
         self.assertIn("season", workflow.nodes(self.made.graph))
 
 
+class AddressTests(AdminTestCase):
+    def test_the_steps_form_posts_to_its_page_without_an_anchor(self):
+        # Its action carries no "#step-…": Next would keep it on the step after.
+        self.walk_to_publish()
+        form = self.soup(STEPS).select_one("form.gr-product-builder")
+        self.assertEqual(form["action"], STEPS)
+
+
 class WordsTests(AdminTestCase):
     def test_a_yes_or_no_is_said_in_words_on_a_card(self):
         from georiva.processing.views.steps import text

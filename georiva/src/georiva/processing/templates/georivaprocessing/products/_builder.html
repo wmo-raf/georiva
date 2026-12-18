@@ -23,7 +23,8 @@
     </div>
 {% endif %}
 {% include "georivaprocessing/products/_running_totals.html" %}
-<form method="post" novalidate class="gr-product-builder">
+{# Posted to the page itself, never with a #step-… anchor: Next would carry it to the step after. #}
+<form method="post" action="{{ request.path }}" novalidate class="gr-product-builder">
     {% csrf_token %}
     {% comment %}
         Pressing Enter in a field submits the first button of the form: this one, which

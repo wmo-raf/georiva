@@ -92,6 +92,14 @@ class DraftAdminTests(AdminTestCase):
         self.assertEqual(len(run.call_args.kwargs["only"]), 101)
 
 
+class DiscardAdminTests(AdminTestCase):
+    def test_discarding_a_draft_is_offered_as_the_destructive_action_it_is(self):
+        product = self.live()
+        products.edit(product, graph=reduce_over_t("max", units="degC"))
+        button = self.soup(reverse("products_discard", args=[product.pk])).select_one('form button[type="submit"]')
+        self.assertIn("no", button["class"])
+
+
 class DeleteAdminTests(AdminTestCase):
     def test_deleting_asks_what_happens_to_its_outputs(self):
         product = self.live()

@@ -11,7 +11,7 @@
             <p>{% trans "Discard the changes waiting to be published? The live version keeps running as it is, and what it made is kept." %}</p>
             <form method="post">
                 {% csrf_token %}
-                <button type="submit" class="button">{% trans "Discard draft" %}</button>
+                <button type="submit" class="button no">{% trans "Discard draft" %}</button>
                 <a class="button button-secondary" href="{% url 'products_page' product.pk %}">{% trans "Cancel" %}</a>
             </form>
         </div>
