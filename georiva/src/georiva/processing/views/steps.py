@@ -19,6 +19,7 @@ from django.urls import reverse
 from django.utils.translation import gettext as _
 from django.utils.translation import gettext_lazy as _lazy
 
+from georiva.core.unit_utils import shown_unit
 from georiva.geoprocessing import slots
 from georiva.processing.products import PERIOD, band_label
 from georiva.processing.products.constants import RUN, WINDOW
@@ -217,6 +218,8 @@ def _shown(node: dict, arguments: dict, numbers: dict, found=None, *, leave_out=
         if refs.is_parameter_ref(value):
             note = _parameter_note(value["from_parameter"], name)
             value = arguments.get(value["from_parameter"])
+        if name == "units" and isinstance(value, str) and not shown_unit(value):
+            continue  # a quantity with no unit is read in none: nothing to say
         shown_value = text(value, numbers)
         if entry is not None and isinstance(value, str) and name in entry.choices:
             shown_value = entry.choice_label(name, value)
