@@ -192,3 +192,24 @@ def run_recipe_task(recipe_type: str, selector: dict = None):
         return
 
     run(recipe, selector or {}, dispatch=True)
+
+
+@app.task(
+    name="georiva.processing.tasks.run_graph_unit_task",
+    bind=True,
+    max_retries=0,
+    acks_late=True,
+    queue="georiva-processing",
+    soft_time_limit=RUN_UNIT_SOFT_TIME_LIMIT_SECONDS,
+    time_limit=RUN_UNIT_HARD_TIME_LIMIT_SECONDS,
+)
+def run_graph_unit_task(self, unit: dict):
+    """Run one openEO process graph unit through the Derivation Engine (spike, #1018; ADR 0066).
+
+    ``unit`` is built by ``processing.workflows.engine_unit.make_unit``. Returns the
+    unit's status and the Item it produced.
+    """
+    from georiva.processing.workflows.engine_unit import run_graph_unit
+
+    result = run_graph_unit(unit, worker_id=self.request.id or "")
+    return {"status": result.status, "item_id": result.item_id}
