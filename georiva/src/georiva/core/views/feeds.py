@@ -64,7 +64,6 @@ HEALTH_KEYS = {
     Health.INGESTION_FAILING: "ingestion-failing",
     PushHealth.INGESTION_FAILING: "ingestion-failing",
     Health.STUCK: "stuck",
-    Health.DERIVATION_FAILING: "derivation-failing",
     Health.GAPS: "gaps",
     Health.PARTIAL: "partial",
     Health.STALE: "overdue",
@@ -163,7 +162,6 @@ def _pull_rows(request, now, pk=None):
         .select_related("catalog")
         .annotate(
             collection_count=Count("collection_links", distinct=True),
-            product_count=Count("derived_products", distinct=True),
         )
     )
     rows = []
@@ -191,7 +189,8 @@ def _pull_rows(request, now, pk=None):
                         if feed_class.fetches_files
                         else None
                     ),
-                    "chain_url": reverse("derived_product_chain", kwargs={"feed_pk": feed.pk}),
+                    # Its Derived products tab: the products reading its data, and those suggested.
+                    "products_url": reverse("feed_derived_products", args=[feed.pk]),
                     "recheck_url": (
                         reverse("harvest_recheck_upstream", kwargs={"pk": feed.pk})
                         if issubclass(feed_class, HarvestFeed)
@@ -247,7 +246,7 @@ def _push_rows(request, now, pk=None):
 
 
 #: Below Running on the shared scale, a state needs attention: Failed, Ingestion failing,
-#: Gaps, Stuck, Partial, Derivation failing, Overdue, Retrying, Rejections.
+#: Gaps, Stuck, Partial, Overdue, Retrying, Rejections.
 ATTENTION_RANK = Health.RUNNING.rank
 
 #: The five groups the home page's Feed health panel counts, each a ``?health=`` value on

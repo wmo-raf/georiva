@@ -10,7 +10,7 @@ from django.utils.translation import gettext as _
 from django.utils.translation import ngettext
 from wagtail.admin.forms import WagtailAdminModelForm
 
-from georiva.organisations.access import get_org_object_or_404, get_via_scoped_parent_or_404
+from georiva.organisations.access import get_org_object_or_404
 from georiva.sources.models import DataFeed
 from georiva.sources.registry import data_feed_viewset_registry
 from georiva.sources.utils import get_all_child_models, get_child_model_by_name
@@ -302,300 +302,6 @@ def _collection_cards(request, feed, real_feed):
     return cards
 
 
-def _apply_product_toggle(request, product, *, confirm_ctx, redirect_url):
-    """Enable/disable handling for the feed panel: enable through the
-    structural gate, disable with the cascade confirmation. ``confirm_ctx``
-    carries the confirm form context (breadcrumbs, form_action, cancel_url,
-    hidden_fields). Returns the confirm render or a redirect to
-    ``redirect_url``."""
-    from georiva.sources.product_service import (
-        ProductActionError,
-        disable_product,
-        enable_product,
-        enabled_dependents,
-        product_label,
-    )
-
-    if product.is_enabled:
-        dependents = enabled_dependents(product)
-        if dependents and request.POST.get("confirmed") != "1":
-            return render(
-                request,
-                "georivasources/product_disable_confirm.html",
-                {
-                    "product": product,
-                    "product_label": product_label(product),
-                    "dependent_labels": [product_label(d) for d in dependents],
-                    **confirm_ctx,
-                    "header_title": _("Disable %s") % product_label(product),
-                },
-            )
-        disabled = disable_product(product)
-        messages.success(request, _("Disabled: %s.") % ", ".join(product_label(d) for d in disabled))
-    else:
-        try:
-            enable_product(product)
-            messages.success(request, _("'%s' enabled.") % product_label(product))
-        except ProductActionError as exc:
-            messages.error(request, str(exc))
-    return redirect(redirect_url)
-
-
-def feed_product_toggle(request, feed_pk, product_pk):
-    """Enable/disable one derived product from the feed-detail panel, through
-    the shared gate/cascade service."""
-    from georiva.sources.models import DerivedProduct
-
-    product = get_org_object_or_404(request, DerivedProduct, pk=product_pk, data_feed_id=feed_pk)
-    from georiva.core.views.feed_page import PRODUCTS, shell_context
-
-    detail_url = reverse("derived_product_chain", kwargs={"feed_pk": feed_pk})
-    return _apply_product_toggle(
-        request,
-        product,
-        confirm_ctx={
-            **shell_context(request, product.data_feed, PRODUCTS, trail=[{"url": None, "label": _("Disable")}]),
-            "form_action": reverse(
-                "feed_product_toggle",
-                kwargs={"feed_pk": feed_pk, "product_pk": product_pk},
-            ),
-            "cancel_url": detail_url,
-            "hidden_fields": {},
-        },
-        redirect_url=detail_url,
-    )
-
-
-def feed_product_run(request, feed_pk, product_pk):
-    """Manually dispatch one derived product from the feed panel, gated on data
-    readiness (mirrors the tracking dashboard's Run now)."""
-    from georiva.sources.derivation_invocation import run_product_now
-    from georiva.sources.derivation_tracking import product_readiness
-    from georiva.sources.models import DerivedProduct
-    from georiva.sources.product_service import product_label
-
-    product = get_org_object_or_404(request, DerivedProduct, pk=product_pk, data_feed_id=feed_pk)
-    readiness = product_readiness(product)
-    if readiness.ready:
-        run_product_now(product)
-        messages.success(request, _("Run started for '%s'.") % product_label(product))
-    else:
-        messages.error(
-            request,
-            _("'%(product)s' blocked: %(reason)s.")
-            % {
-                "product": product_label(product),
-                "reason": readiness.reason,
-            },
-        )
-    return redirect("derived_product_chain", feed_pk=feed_pk)
-
-
-def feed_product_edit(request, feed_pk, product_pk):
-    """Edit a derived product's *semantic* properties (ADR-0008) without touching
-    its structural identity. Three sections:
-
-      1. Display — the title/description overrides (blank falls back to the
-         declared label/description).
-      2. Output collections — the catalog-facing name/description of each
-         materialised output Collection.
-      3. Options — the operator config (validated against the definition schema)
-         plus the schedule interval, flagged as affecting future runs only.
-
-    Structural fields (key, recipe, slugs, inputs/outputs, trigger mode) are
-    read-only.
-    """
-    from django.forms import modelform_factory
-
-    from georiva.core.models import Collection
-    from georiva.core.views.feed_page import PRODUCTS, shell_context
-    from georiva.sources.derivation_invocation import definition_for
-    from georiva.sources.models import DerivedProduct
-
-    product = get_org_object_or_404(request, DerivedProduct, pk=product_pk, data_feed_id=feed_pk)
-    definition = definition_for(product)
-
-    display_form_cls = modelform_factory(DerivedProduct, fields=["title", "description"])
-    collection_form_cls = modelform_factory(Collection, fields=["name", "description"])
-    config_form_cls = build_product_config_form(definition) if definition else None
-    is_scheduled = definition is not None and definition.trigger_mode == "scheduled"
-
-    output_slugs = [ref.collection for ref in definition.outputs] if definition else []
-    collections = list(Collection.objects.filter(catalog=product.data_feed.catalog, slug__in=output_slugs))
-
-    def _collection_form(collection, data=None):
-        return collection_form_cls(data, instance=collection, prefix=f"col-{collection.pk}")
-
-    if request.method == "POST":
-        display_form = display_form_cls(request.POST, instance=product)
-        collection_forms = [_collection_form(c, request.POST) for c in collections]
-        config_form = config_form_cls(request.POST, prefix="config") if config_form_cls else None
-
-        valid = display_form.is_valid() and all(f.is_valid() for f in collection_forms)
-        if config_form is not None:
-            valid = config_form.is_valid() and valid
-
-        interval_value = None
-        interval_error = None
-        if is_scheduled:
-            raw = request.POST.get("interval_minutes", "").strip()
-            if raw:
-                try:
-                    interval_value = int(raw)
-                except ValueError:
-                    interval_error = _("Enter a whole number of minutes.")
-                    valid = False
-
-        if valid:
-            product = display_form.save(commit=False)
-            for form in collection_forms:
-                form.save()
-            if config_form is not None:
-                product.config = {k: _to_json_safe(v) for k, v in config_form.cleaned_config.items()}
-            if is_scheduled:
-                product.interval_minutes = interval_value
-            product.save()
-            messages.success(request, _("'%s' updated.") % product.display_label)
-            return redirect("derived_product_chain", feed_pk=feed_pk)
-    else:
-        display_form = display_form_cls(instance=product)
-        collection_forms = [_collection_form(c) for c in collections]
-        config_form = config_form_cls(initial=product.config, prefix="config") if config_form_cls else None
-        interval_error = None
-
-    return render(
-        request,
-        "georivasources/product_edit.html",
-        {
-            **shell_context(
-                request,
-                product.data_feed,
-                PRODUCTS,
-                trail=[{"url": None, "label": product.display_label}],
-                title=_("Edit %s") % product.display_label,
-            ),
-            "feed": product.data_feed,
-            "product": product,
-            "definition": definition,
-            "display_form": display_form,
-            "collection_pairs": list(zip(collections, collection_forms, strict=True)),
-            "config_form": config_form,
-            "is_scheduled": is_scheduled,
-            "interval_value": (
-                request.POST.get("interval_minutes") if request.method == "POST" else product.interval_minutes
-            ),
-            "interval_error": interval_error,
-        },
-    )
-
-
-def feed_product_enable_new(request, feed_pk, definition_key):
-    """Inline-enable a declared-but-unprovisioned product (added by a plugin
-    upgrade) from the chain panel's "New — not enabled" card. Shows its config
-    form, then provisions + enables through the structural gate (materialising
-    outputs) — no wizard re-run."""
-    from georiva.core.views.feed_page import PRODUCTS, shell_context
-    from georiva.sources.product_service import ProductActionError, enable_new_definition
-
-    feed = get_org_object_or_404(request, DataFeed, pk=feed_pk)
-    real_feed = feed.get_real_instance()
-    definition = next((d for d in real_feed.get_derived_products() if d.key == definition_key), None)
-    if definition is None:
-        messages.error(request, _("Unknown derived product: %s") % definition_key)
-        return redirect("derived_product_chain", feed_pk=feed_pk)
-
-    form_cls = build_product_config_form(definition)
-
-    if request.method == "POST":
-        form = form_cls(request.POST, prefix="config") if form_cls else None
-        if form is None or form.is_valid():
-            config = form.cleaned_config if form is not None else {}
-            try:
-                enable_new_definition(real_feed, definition, config)
-                messages.success(request, _("'%s' enabled.") % definition.label)
-            except ProductActionError as exc:
-                messages.error(request, str(exc))
-            return redirect("derived_product_chain", feed_pk=feed_pk)
-    else:
-        form = form_cls(prefix="config") if form_cls else None
-
-    return render(
-        request,
-        "georivasources/product_enable_new.html",
-        {
-            **shell_context(
-                request,
-                feed,
-                PRODUCTS,
-                trail=[{"url": None, "label": _("Enable %s") % definition.label}],
-                title=_("Enable %s") % definition.label,
-            ),
-            "feed": feed,
-            "definition": definition,
-            "config_form": form,
-        },
-    )
-
-
-def feed_product_delete_orphan(request, feed_pk, product_pk):
-    """Delete an orphaned product's configuration row from the chain panel. The
-    confirmation states that its already-published collections and data are kept
-    — only the row is removed."""
-    from georiva.core.views.feed_page import PRODUCTS, shell_context
-    from georiva.sources.models import DerivedProduct
-    from georiva.sources.product_service import ProductActionError, delete_orphan
-
-    product = get_org_object_or_404(request, DerivedProduct, pk=product_pk, data_feed_id=feed_pk)
-
-    if request.method == "POST":
-        label = product.display_label
-        try:
-            delete_orphan(product)
-            messages.success(
-                request,
-                _("Deleted '%s'. Its collections and data were kept.") % label,
-            )
-        except ProductActionError as exc:
-            messages.error(request, str(exc))
-        return redirect("derived_product_chain", feed_pk=feed_pk)
-
-    return render(
-        request,
-        "georivasources/product_delete_orphan_confirm.html",
-        {
-            **shell_context(
-                request,
-                product.data_feed,
-                PRODUCTS,
-                trail=[{"url": None, "label": _("Delete")}],
-                title=_("Delete %s") % product.display_label,
-            ),
-            "feed": product.data_feed,
-            "product": product,
-            "product_label": product.display_label,
-        },
-    )
-
-
-def feed_product_rebind(request, feed_pk, product_pk):
-    """Re-bind an unbound product from the chain panel (ADR-0010 §6): re-run
-    enable-time resolution to restore its binding rows (and re-materialise a
-    deleted output collection). Reports success, or the ProductActionError when a
-    required input still can't be resolved."""
-    from georiva.sources.models import DerivedProduct
-    from georiva.sources.product_service import ProductActionError, rebind_product
-
-    product = get_org_object_or_404(request, DerivedProduct, pk=product_pk, data_feed_id=feed_pk)
-
-    if request.method == "POST":
-        try:
-            rebind_product(product)
-            messages.success(request, _("Re-bound '%s'.") % product.display_label)
-        except ProductActionError as exc:
-            messages.error(request, str(exc))
-    return redirect("derived_product_chain", feed_pk=feed_pk)
-
-
 def data_feed_edit(request, pk):
     """A pull feed's Feed step, or a Harvest feed's Schedule step (ADR 0061 §2): what the
     wizard asked of the feed itself. Its catalog was chosen once, and is shown, not offered."""
@@ -646,15 +352,14 @@ def data_feed_delete(request, pk):
 
     Deleting a feed also deletes its claimed Catalog and, through it, every
     Collection, Item and Asset inside (issue #243) — so the page lists those
-    victims plus any other feeds' derived products bound to the doomed
-    collections, and only deletes on an explicit POST.
+    victims plus the derived products reading the doomed collections, and only
+    deletes on an explicit POST.
     """
-    from django.db.models import Q
     from wagtail.admin.auth import permission_denied
     from wagtail.permissions import ModelPermissionPolicy
 
     from georiva.core.views.feed_page import shell_context
-    from georiva.sources.models import DerivedProduct
+    from georiva.processing.products import readers_of
 
     feed = get_org_object_or_404(request, DataFeed, pk=pk)
 
@@ -673,17 +378,12 @@ def data_feed_delete(request, pk):
         return redirect("feed_list")
 
     collections = []
-    external_products = []
+    reading_products = {}
     if catalog:
         collections = list(catalog.collections.annotate(live_item_count=Count("items")).order_by("name"))
-        external_products = list(
-            DerivedProduct.objects.filter(
-                Q(input_bindings__collection__catalog=catalog) | Q(output_bindings__collection__catalog=catalog)
-            )
-            .exclude(data_feed=feed)
-            .select_related("data_feed")
-            .distinct()
-        )
+        for collection in collections:
+            for product in readers_of(collection, catalog.organisation):
+                reading_products[product.pk] = product
 
     return render(
         request,
@@ -695,8 +395,7 @@ def data_feed_delete(request, pk):
             "feed": feed,
             "catalog": catalog,
             "collections": collections,
-            "own_products": list(feed.derived_products.all()),
-            "external_products": external_products,
+            "reading_products": list(reading_products.values()),
         },
     )
 
@@ -1069,61 +768,6 @@ def _global_config_form_class(model_cls, include_base=False, exclude=()):
     base_form_class = getattr(model_cls, "base_form_class", WagtailAdminModelForm)
 
     return modelform_factory(model_cls, form=base_form_class, fields=fields)
-
-
-def build_product_config_form(definition):
-    """
-    Build a Django Form class for one DerivedProductDefinition's options, driven
-    by its config_schema (ADR-0008). One field per ConfigField (a ChoiceField
-    for ``choice``, typed fields otherwise), pre-filled from each field's
-    default. The form's ``clean`` runs the values back through
-    ``definition.validate_config`` — the single source of truth — and exposes
-    the validated dict as ``form.cleaned_config``. Returns None when the product
-    has no options.
-    """
-    from django import forms
-
-    schema = definition.config_schema
-    if not schema:
-        return None
-
-    field_makers = {
-        "int": forms.IntegerField,
-        "float": forms.FloatField,
-        "bool": forms.BooleanField,
-        "str": forms.CharField,
-    }
-
-    attrs = {}
-    for field in schema:
-        label = field.key.replace("_", " ").title()
-        if field.type == "choice":
-            attrs[field.key] = forms.ChoiceField(
-                label=label,
-                required=False,
-                initial=field.default,
-                choices=[(c, c) for c in field.choices],
-            )
-        else:
-            attrs[field.key] = field_makers[field.type](
-                label=label,
-                required=False,
-                initial=field.default,
-            )
-
-    keys = [f.key for f in schema]
-
-    def clean(self):
-        cleaned = forms.Form.clean(self)
-        raw = {k: cleaned[k] for k in keys if cleaned.get(k) not in (None, "")}
-        try:
-            self.cleaned_config = definition.validate_config(raw)
-        except ValueError as exc:
-            raise forms.ValidationError(str(exc)) from exc
-        return cleaned
-
-    attrs["clean"] = clean
-    return type("ProductConfigForm", (forms.Form,), attrs)
 
 
 def setup_wizard_select(request):
@@ -1563,89 +1207,6 @@ def wizard_done(request, feed_pk):
     )
 
 
-def derived_product_runs(request, product_pk):
-    """
-    Run-list drill-down (ADR-0008, issue #211): one DerivedProduct's individual
-    DerivationRuns, joined by origin, most-recent first, with a status filter and
-    pagination. The read-side query lives in product_runs(); this view only
-    paginates and shapes rows (unit label, duration, error snippet) for display —
-    the engine is not involved.
-    """
-    from django.core.paginator import Paginator
-
-    from georiva.events.history import build_history
-    from georiva.processing.models import DerivationRun
-    from georiva.sources.derivation_tracking import product_runs, run_duration_seconds
-    from georiva.sources.models import DerivedProduct
-
-    product = get_org_object_or_404(request, DerivedProduct, pk=product_pk)
-    status = request.GET.get("status") or None
-
-    paginator = Paginator(product_runs(product, status=status), 25)
-    page = paginator.get_page(request.GET.get("page"))
-
-    rows = [{"run": run, "duration": run_duration_seconds(run)} for run in page]
-
-    from georiva.core.views.feed_page import PRODUCTS, shell_context
-
-    context = {
-        **shell_context(
-            request,
-            product.data_feed,
-            PRODUCTS,
-            trail=[{"url": None, "label": product.display_label}],
-            title=_("Runs — %s") % product.display_label,
-        ),
-        "product": product,
-        "rows": rows,
-        "page": page,
-        "statuses": DerivationRun.Status.choices,
-        "current_status": status or "",
-        "history": build_history(
-            request,
-            _product_history_sources(product),
-            all_url=reverse("derived_product_history", kwargs={"product_pk": product.pk}),
-        ),
-    }
-    return render(request, "georivasources/derived_product_runs.html", context)
-
-
-def _product_breadcrumbs(product, *, leaf_url=None):
-    return [
-        {"url": reverse_lazy("wagtailadmin_home"), "label": _("Home")},
-        {"url": reverse_lazy("feed_list"), "label": _("Feeds")},
-        {
-            "url": reverse("derived_product_chain", kwargs={"feed_pk": product.data_feed_id}),
-            "label": product.data_feed.name,
-        },
-        {"url": leaf_url, "label": product.display_label},
-    ]
-
-
-def _product_history_sources(product):
-    from georiva.processing.models import DerivationAttemptFinished
-    from georiva.sources.derivation_invocation import product_origin
-
-    return [(DerivationAttemptFinished, {"origin": product_origin(product)})]
-
-
-def derived_product_history(request, product_pk):
-    """A derived product's full history, paged (ADR 0030)."""
-    from georiva.events.history import history_page
-    from georiva.sources.models import DerivedProduct
-
-    product = get_org_object_or_404(request, DerivedProduct, pk=product_pk)
-    return history_page(
-        request,
-        _product_history_sources(product),
-        breadcrumbs=_product_breadcrumbs(
-            product, leaf_url=reverse("derived_product_runs", kwargs={"product_pk": product.pk})
-        ),
-        title=product.display_label,
-        icon="cogs",
-    )
-
-
 def data_feed_fetch_runs(request, feed_pk):
     """``fetch-runs/``, once its own page: the feed's Runs tab is its page's address now
     (ADR 0060 §4). A filter in the address is carried over; a form posting here is answered
@@ -1986,152 +1547,3 @@ def data_feed_fetch_run_recover(request, feed_pk, run_pk):
         "georivasources/data_feed_fetch_run_recover.html",
         context,
     )
-
-
-def derived_product_run_detail(request, product_pk, run_pk):
-    """
-    Run-detail leaf (ADR-0008, issue #212): exactly what happened for one
-    DerivationRun — full error, status, timings, unit identity, the retry story
-    (attempts + last_retry_reason), and links to the produced Item and its
-    lineage. Static (reflects current DB state on load); the engine is not
-    touched. The run is scoped to the product by its origin key.
-    """
-    from georiva.events.history import build_history
-    from georiva.sources.derivation_tracking import run_duration_seconds
-
-    product, run = _product_and_run(request, product_pk, run_pk)
-
-    duration = run_duration_seconds(run)
-    runs_url = reverse("derived_product_runs", kwargs={"product_pk": product.pk})
-    from georiva.core.views.feed_page import PRODUCTS, shell_context
-
-    context = {
-        **shell_context(
-            request,
-            product.data_feed,
-            PRODUCTS,
-            trail=[{"url": runs_url, "label": product.display_label}, {"url": None, "label": _("Run")}],
-            title=_("Run — %s") % product.display_label,
-        ),
-        "product": product,
-        "run": run,
-        "duration": duration,
-        "runs_url": runs_url,
-        "history": build_history(
-            request,
-            _derivation_run_history_sources(run),
-            all_url=reverse("derived_product_run_history", kwargs={"product_pk": product.pk, "run_pk": run.pk}),
-        ),
-    }
-    return render(request, "georivasources/derived_product_run_detail.html", context)
-
-
-def _product_and_run(request, product_pk, run_pk):
-    from georiva.processing.models import DerivationRun
-    from georiva.sources.derivation_invocation import product_origin
-    from georiva.sources.models import DerivedProduct
-
-    product = get_org_object_or_404(request, DerivedProduct, pk=product_pk)
-    # The product above is org-scoped and its origin string is derived from it,
-    # so this run is confined to the same organisation by that filter.
-    run = get_via_scoped_parent_or_404(
-        DerivationRun.objects.all(),
-        pk=run_pk,
-        origin=product_origin(product),
-    )
-    return product, run
-
-
-def _derivation_run_breadcrumbs(product, *, leaf_url=None):
-    return [
-        *_product_breadcrumbs(product, leaf_url=reverse("derived_product_runs", kwargs={"product_pk": product.pk})),
-        {"url": leaf_url, "label": _("Run")},
-    ]
-
-
-def _derivation_run_history_sources(run):
-    from georiva.events.models import SweepIntervened
-    from georiva.processing.models import DerivationAttemptFinished
-
-    return [
-        (DerivationAttemptFinished, {"derivation_run": run}),
-        (SweepIntervened, {"target_kind": "derivation_run", "target_id": run.pk}),
-    ]
-
-
-def derived_product_run_history(request, product_pk, run_pk):
-    """A derivation run's full history, paged (ADR 0030)."""
-    from georiva.events.history import history_page
-
-    product, run = _product_and_run(request, product_pk, run_pk)
-    return history_page(
-        request,
-        _derivation_run_history_sources(run),
-        breadcrumbs=_derivation_run_breadcrumbs(
-            product,
-            leaf_url=reverse("derived_product_run_detail", kwargs={"product_pk": product.pk, "run_pk": run.pk}),
-        ),
-        title=product.display_label,
-        icon="cogs",
-    )
-
-
-def derived_product_chain(request, feed_pk):
-    """
-    A pull or Harvest feed's Products tab (ADR 0060 §3): its derived products in
-    stages, where each is managed (ADR-0008), then the chain they make, drawn on
-    the server — collections are nodes, products are edges labeled with recipe /
-    status / readiness / trigger, including configured-but-unrun (blocked) edges
-    with their reason. No interactive graph library.
-    """
-    from georiva.core.derived_products.chain import ChainError
-    from georiva.core.views.feed_page import PRODUCTS, shell_context
-    from georiva.sources.derivation_chain import build_chain_graph
-    from georiva.sources.product_service import build_chain
-
-    feed = get_org_object_or_404(request, DataFeed, pk=feed_pk)
-    graph = build_chain_graph(feed)
-
-    # A malformed plugin declaration can't be laid out into stages; degrade to an
-    # empty panel rather than breaking the whole tab.
-    try:
-        chain = build_chain(feed)
-        product_stage_lanes, product_orphans = chain["stages"], chain["orphans"]
-    except ChainError as exc:
-        product_stage_lanes, product_orphans = [], []
-        messages.error(request, _("Derived-product chain is invalid: %s") % exc)
-
-    context = {
-        **shell_context(request, feed, PRODUCTS),
-        "feed": feed,
-        "graph": graph,
-        "product_stage_lanes": product_stage_lanes,
-        "product_orphans": product_orphans,
-    }
-    return render(request, "georivasources/derived_product_chain.html", context)
-
-
-def item_lineage(request, item_pk):
-    """
-    Item-level provenance drill-down (ADR-0008): the input items a produced
-    item was derived from, read from DerivationLink. The read-side lineage view
-    for one produced Item.
-    """
-    from georiva.core.models import Item
-    from georiva.sources.derivation_chain import item_lineage as lineage_sources
-
-    item = get_org_object_or_404(request, Item, pk=item_pk)
-    sources = lineage_sources(item)
-
-    context = {
-        "breadcrumbs_items": [
-            {"url": reverse_lazy("wagtailadmin_home"), "label": _("Home")},
-            {"url": reverse_lazy("feed_list"), "label": _("Feeds")},
-            {"url": None, "label": _("Lineage")},
-        ],
-        "header_title": _("Item lineage — %s") % item,
-        "header_icon": "site",
-        "item": item,
-        "sources": sources,
-    }
-    return render(request, "georivasources/item_lineage.html", context)

@@ -119,6 +119,40 @@ class PublishedDailyTemperature(AssetsBucketTestCase):
         self.collection, self.variable, self.items = publish_daily(self.materializer, self.catalog)
 
 
+class LiveMeanTemperature(PublishedDailyTemperature):
+    """A live product of ``models/daily``, its mean over the three days in its range, as the engine runs it.
+
+    ``engine`` is the product as the engine sees it; ``unit`` its one unit, not run yet.
+    """
+
+    def setUp(self):
+        super().setUp()
+        from georiva.processing import products
+
+        self.product = products.new_product(
+            organisation=self.organisation,
+            name="Mean temperature",
+            slug="t2m-mean",
+            graph=reduce_over_t("mean"),
+            arguments={"range": RANGE},
+            output_variable="t2m",
+        )
+        products.publish(self.product)
+        self.product.refresh_from_db()
+        self.engine_type = self.product.engine_type
+        self.engine = products.product_units(self.engine_type)
+        (self.unit,) = products.units(self.product)
+
+    def run_unit(self, **kwargs):
+        from georiva.processing.engine import run_unit
+
+        return run_unit(self.engine, self.unit, **kwargs)
+
+    def failing(self, error="the workflow failed"):
+        """Its compute raising ``error``, as a broken input or process would."""
+        return mock.patch("georiva.processing.workflows.run.run_graph", side_effect=RuntimeError(error))
+
+
 # ---- dekadal rainfall over a baseline: the CHIRPS normal's parity data (#1018's reference arrays) ----
 
 #: The spike's saved arrays: ``series`` (30 years of 11–20 June, mm, 6 x 7), ``series_time`` and

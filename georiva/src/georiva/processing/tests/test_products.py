@@ -26,7 +26,6 @@ from georiva.processing.models import (
     ProductOutputPublished,
     ProductOutputRetracted,
 )
-from georiva.processing.registry import recipe_registry
 from georiva.processing.workflows import run
 
 from .workflow_data import (
@@ -145,6 +144,15 @@ class RunProductTests(ProductTestCase):
         self.assertEqual((asset.variable.slug, asset.variable.unit.symbol), ("t2m", "degC"))
         np.testing.assert_allclose(values.field(asset).data, MEAN_DEGC, atol=1e-4)
 
+    def test_its_output_collection_says_which_product_writes_it_so_its_variables_need_no_files(self):
+        self.run_product("--publish")
+
+        self.product.refresh_from_db()
+        output = self.product.output_collection
+        self.assertEqual(output.derived_by_recipe, self.product.engine_type)
+        self.assertFalse(output.reads_variables_from_files)
+        self.assertEqual(products.producer_of(output), self.product)
+
     def test_the_item_is_linked_to_the_items_it_was_read_from(self):
         self.run_product("--publish")
 
@@ -251,10 +259,10 @@ class RunProductTests(ProductTestCase):
         self.assertEqual(call.kwargs["recipe_type"], products.engine_type(self.product))
 
     def test_the_engine_finds_a_live_product_by_its_type_and_no_other(self):
-        self.assertIsNone(recipe_registry.get(products.engine_type(self.product)), "a draft runs nothing")
+        self.assertIsNone(products.product_units(products.engine_type(self.product)), "a draft runs nothing")
         products.publish(self.product)
 
-        self.assertIsNotNone(recipe_registry.get(products.engine_type(self.product)))
+        self.assertIsNotNone(products.product_units(products.engine_type(self.product)))
 
 
 class OtherOrganisationsDataTests(ProductTestCase):

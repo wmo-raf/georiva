@@ -3,7 +3,7 @@ Regridding — resample a raster from a source grid onto a target grid.
 
 Uses ``rasterio.warp.reproject`` (already in the image) so the library needs
 no rioxarray/scipy. Operates on numpy arrays with affine transforms + CRS; the
-caller decides the target grid (the recipe's "target grid of production").
+caller decides the target grid.
 """
 
 from __future__ import annotations

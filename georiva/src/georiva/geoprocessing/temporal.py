@@ -7,10 +7,9 @@ These operate on xarray DataArrays with a ``time`` dimension. Cadence mismatch
 the caller pulls all timesteps in a window and aggregates to the output cadence.
 
 Season selection reads the calendar month from the series' own time coordinate,
-so non-standard calendars (e.g. CMIP6 360-day) need no special-casing — the
-Climatology recipe family computes ``value``/``anomaly``/``relative anomaly``
-per season by composing :func:`climatology` and :func:`anomaly`, and the
-``trend`` quantity via :func:`trend`.
+so non-standard calendars (e.g. CMIP6 360-day) need no special-casing: a
+seasonal value, anomaly or relative anomaly composes :func:`climatology` and
+:func:`anomaly`, and a trend is :func:`trend`.
 """
 
 from __future__ import annotations
@@ -80,9 +79,8 @@ def climatology(da, season=None, how: str = "mean", time_dim: str = "time"):
     Climatological statistic of a series over a season.
 
     Selects the timesteps in ``season`` (see :func:`select_season`) and collapses
-    the whole window to a single value with ``how``. This is the ``value``
-    quantity for the Climatology recipe family; ``anomaly`` is computed against a
-    second baseline-window climatology.
+    the whole window to a single value with ``how``; an ``anomaly`` is computed
+    against a second baseline-window climatology.
     """
     selected = select_season(da, season, time_dim=time_dim)
     return temporal_aggregate(selected, freq=None, how=how, time_dim=time_dim)

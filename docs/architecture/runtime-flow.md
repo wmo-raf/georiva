@@ -52,10 +52,10 @@ ADR-0031 (fetch runs stop on source failures and retry their own plan).
                  IngestionService
                  COG assets, STAC Item + Assets  →  served layer
                         │
-              items_published → dispatch_for_input
+              items_published → the products reading it
                         │
                         ▼
-           derivation recipe → outputs, also served
+           derived product units → outputs, also served
 ```
 
 ---
@@ -97,7 +97,6 @@ Other entry points into the same machinery:
 | Operator "Check for new files" | `DataFeed.check_new_files()` → `Loader.check_new_files()` — read-only, persists nothing |
 | Per-file retry | `retry_fetched_file` task → `Loader.fetch_one()` |
 | A run's own retry | `sweep_stale_fetch_runs` dispatches each run whose retry is due; the retry fetches the earlier run's failed requests (ADR-0031) |
-| Scheduled derived products | `sweep_scheduled_products`, a beat on `georiva-default` gated by each product's `is_due()` |
 
 ---
 
@@ -201,11 +200,11 @@ ADR-0024).
 ```
 IngestionService.process_file()
   └─ on commit: items_published(collection, items)       ingestion/domain_signals.py
-       └─ sources.derivation_invocation.on_items_published
-            └─ dispatch_for_input(published_item_trigger(item))   per new Item
-                 └─ route the arriving input to the enabled DerivedProducts
-                    whose pinned inputs read that collection → recipe runs
-                    on georiva-processing → outputs published
+       └─ processing.products.on_items_published
+            └─ on_published(collection, items)
+                 └─ the units of each live derived product reading that
+                    collection, one task each on georiva-processing
+                    → outputs published
 ```
 
 The raw collection is served whether or not a product reads it; a product's

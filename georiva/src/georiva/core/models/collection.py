@@ -261,9 +261,10 @@ class Collection(AbstractCollection, HarvestProvenance, TimeStampedModel, Cluste
         ),
     )
 
-    # Provenance (derivation): the recipe whose output this collection is, set
-    # once, when a recipe or its product creates the row, and never rewritten —
-    # the derivation counterpart of ``harvested_by``. Blank: no recipe made it.
+    # Provenance (derivation): the engine type of the derived product whose output
+    # this collection is (``product:<pk>``), set once, when the product creates the
+    # row, and never rewritten — the derivation counterpart of ``harvested_by``.
+    # Blank: no product made it.
     derived_by_recipe = models.CharField(
         max_length=100,
         blank=True,
@@ -352,8 +353,8 @@ class Collection(AbstractCollection, HarvestProvenance, TimeStampedModel, Cluste
 
         - a harvested collection (``harvested_by``, ADR 0042 §7): each Variable
           is reached through the feed's Variable mapping, not a band;
-        - a recipe's output (``derived_by_recipe``, ADR 0010 §2): its Variables
-          are written by the recipe.
+        - a derived product's output (``derived_by_recipe``, ADR 0066 §14): its
+          Variables are written by the product.
 
         Both are Provenance, set when the row is created — a new way of feeding a
         collection that is not file reading adds its mark here.

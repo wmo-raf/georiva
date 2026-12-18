@@ -310,14 +310,12 @@ def collection_feeders(collection) -> list[dict]:
             {"kind": _("Push feed"), "name": push_feed.name, "url": reverse("push_feed_page", args=[push_feed.pk])}
         )
 
-    products = {output.product for output in collection.derived_product_outputs.select_related("product__data_feed")}
-    for product in sorted(products, key=lambda product: product.pk):
+    from georiva.processing.products import producer_of
+
+    product = producer_of(collection)
+    if product is not None:
         feeders.append(
-            {
-                "kind": _("Derived product"),
-                "name": product.display_label,
-                "url": reverse("derived_product_runs", kwargs={"product_pk": product.pk}),
-            }
+            {"kind": _("Derived product"), "name": product.name, "url": reverse("products_page", args=[product.pk])}
         )
     return feeders
 

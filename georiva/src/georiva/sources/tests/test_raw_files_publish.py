@@ -1,7 +1,7 @@
 """A feed's fetched files are published, whatever products read them (ADR 0066 §8).
 
-There is no staging tier: a collection that an enabled product consumes lands in
-the sources bucket like any other, and is ingested to published Items.
+There is no staging tier: every collection's files land in the sources bucket and
+are ingested to published Items, which products read.
 """
 
 import os
@@ -15,7 +15,7 @@ from georiva.core.models import Catalog, Collection
 from georiva.core.storage import BucketType
 from georiva.organisations.testing import make_organisation
 from georiva.sources.loader import Loader
-from georiva.sources.models import DataFeed, DerivedProduct, DerivedProductInput
+from georiva.sources.models import DataFeed
 
 
 class RawFilesArePublishedTests(TestCase):
@@ -25,14 +25,8 @@ class RawFilesArePublishedTests(TestCase):
         )
         self.collection = Collection.objects.create(name="Monthly", slug="chirps-monthly", catalog=self.catalog)
         self.feed = DataFeed.objects.create(name="Feed", catalog=self.catalog)
-        product = DerivedProduct.objects.create(
-            data_feed=self.feed, definition_key="anomaly", recipe_type="climatology", is_enabled=True
-        )
-        DerivedProductInput.objects.create(
-            product=product, role="value", source_key="chirps-monthly", collection=self.collection
-        )
 
-    def test_a_file_a_product_reads_is_stored_in_the_sources_bucket(self):
+    def test_a_fetched_file_is_stored_in_the_sources_bucket(self):
         ds = MagicMock()
         ds.name = "chirps"
         loader = Loader(data_source=ds, collection=self.collection, data_feed=self.feed)

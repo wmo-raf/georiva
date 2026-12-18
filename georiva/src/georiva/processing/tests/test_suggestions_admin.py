@@ -254,7 +254,6 @@ class FeedWizardTests(SuggestionsAdminTestCase):
         with (
             mock.patch("georiva.sources.views.get_child_model_by_name", return_value=DataFeed),
             mock.patch.object(DataFeed, "get_collection_definitions", return_value=[definition]),
-            mock.patch.object(DataFeed, "get_derived_products", side_effect=AssertionError("asked")),
         ):
             return self.client.get(reverse("wizard_provision", kwargs={"model_name": self.MODEL}))
 
@@ -280,7 +279,6 @@ class FeedWizardTests(SuggestionsAdminTestCase):
         soup = self.soup(reverse("wizard_done", args=[feed.pk]))
         self.assertEqual(self.suggested(soup), FOR_TEMPERATURE)
         self.assertFalse(DerivedProduct.objects.exists())
-        self.assertFalse(feed.derived_products.exists())
         self.assertEqual(Variable.objects.get(collection__catalog__slug="surface").standard_name, "air_temperature")
 
     def test_with_nothing_to_suggest_it_ends_on_the_feeds_page(self):

@@ -12,7 +12,7 @@ from unittest import mock
 from georiva.core.models import Collection, Item
 from georiva.processing import products
 from georiva.processing.models import DerivationAttemptFinished, DerivationRun, DerivedProduct, ProductOutputRetracted
-from georiva.processing.recipe import unit_hash
+from georiva.processing.units import unit_hash
 
 from .workflow_data import RANGE, PublishedDailyTemperature, reduce_over_t
 

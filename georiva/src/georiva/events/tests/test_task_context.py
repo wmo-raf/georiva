@@ -207,7 +207,7 @@ class LoggingTests(SimpleTestCase):
         from django.conf import settings
 
         config = settings.LOGGING
-        for name in ("georiva.processing", "georiva.sources.derivation_invocation"):
+        for name in ("georiva.processing",):
             with self.subTest(logger=name):
                 self.assertFalse(config["loggers"][name]["propagate"])
                 self.assertIn("event_context", config["handlers"]["console"]["filters"])

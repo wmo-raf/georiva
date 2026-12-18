@@ -2,11 +2,13 @@
 The Derivation Engine — the generic, domain-agnostic run loop.
 
 Owns: enumerate units → take the DerivationRun lock → resolve inputs →
-idempotency check → readiness → compute (recipe.transform) → write asset →
+idempotency check → readiness → compute (the product's transform) → write asset →
 register Published item/asset → write DerivationLinks → emit event.
 
-Recipes declare; the engine executes. Nothing here knows about climate
-semantics. See docs/adr/0005-generic-derivation-engine.md.
+What it runs is a derived product as the engine sees it
+(``products.ProductUnits``): its units, their inputs, their output Item and the
+graph that computes it. Nothing here knows about climate semantics. See
+docs/adr/0005-generic-derivation-engine.md and docs/adr/0066-products-are-workflows.md.
 """
 
 from __future__ import annotations
@@ -17,8 +19,7 @@ from dataclasses import dataclass
 
 from georiva.events.context import ensure_context
 
-from .recipe import (
-    BaseRecipe,
+from .units import (
     ProductionUnit,
     compute_input_hash,
     unit_hash,
@@ -46,7 +47,7 @@ def _asset_output_path(item, variable, fmt: str) -> str:
     ``{variable}_{YYYYMMDDTHHMMSS}`` this used to emit."""
     from georiva.core.storage import storage
 
-    ext = {"cog": "tif", "geotiff": "tif", "png": "png", "geojson": "geojson"}.get(fmt, "tif")
+    ext = {"cog": "tif", "geotiff": "tif", "geojson": "geojson"}.get(fmt, "tif")
     t = item.time
     if item.reference_time:
         ref_str = item.reference_time.strftime("%Y%m%dT%H%M%S")
@@ -78,7 +79,7 @@ def catalog_clipper(collection):
     )
 
 
-def _register_item(out_item, recipe: BaseRecipe, input_hash: str):
+def _register_item(out_item, product, input_hash: str):
     """Create or update (overwrite-in-place) the Published Item for a unit.
 
     Bounds are normalised here; the clip window is NOT computed here — the
@@ -113,8 +114,8 @@ def _register_item(out_item, recipe: BaseRecipe, input_hash: str):
     props = dict(item.properties or {})
     props.update(out_item.properties or {})
     props["derivation"] = {
-        "recipe": recipe.type,
-        "version": recipe.version,
+        "product": product.type,
+        "version": product.version,
         "input_hash": input_hash,
     }
     item.properties = props
@@ -124,26 +125,14 @@ def _register_item(out_item, recipe: BaseRecipe, input_hash: str):
 
 def _register_asset(item, oa, writer, materializer, clipper=None):
     """Materialize an array asset through the shared ingestion sequence, or
-    copy a passthrough object as-is. Returns ``(assets, grid)`` where ``grid``
-    is the ``(bounds, width, height)`` the array was actually written with
-    (post-crop) — ``run_unit`` stamps the item with it — or None for
-    passthrough/skipped assets.
+    write a GeoJSON document. Returns ``(assets, grid)`` where ``grid`` is the
+    ``(bounds, width, height)`` the array was actually written with (post-crop)
+    — ``run_unit`` stamps the item with it.
 
     An array OutputAsset always yields the served COG via
-    ``AssetMaterializer``, exactly what ingestion writes. Visual textures
-    are derived on demand by Titiler (ADR 0021), so a ``format="png"``
-    OutputAsset addresses nothing and is skipped."""
-    from georiva.core.models import Asset
-    from georiva.core.storage import storage
-
+    ``AssetMaterializer``, exactly what ingestion writes; visual textures are
+    derived on demand by Titiler (ADR 0021)."""
     if oa.array is not None:
-        if oa.format == "png":
-            logger.info(
-                "Skipping explicit png OutputAsset for %s — visual textures "
-                "are derived on demand by Titiler (ADR 0021), never stored",
-                getattr(oa.variable, "slug", "?"),
-            )
-            return [], None
         bounds = oa.bounds if oa.bounds is not None else item.bounds
         if bounds is None:
             raise ValueError("OutputAsset needs bounds (its own or the item's) to materialize")
@@ -169,31 +158,7 @@ def _register_asset(item, oa, writer, materializer, clipper=None):
     if oa.document is not None:
         return _register_document(item, oa, writer)
 
-    if oa.passthrough is not None:
-        path = _asset_output_path(item, oa.variable, oa.format)
-        src_bucket_type, src_href = oa.passthrough
-        # Bytes copied as they are, not values read: no read module needed.
-        href = storage.transfer(storage.bucket(src_bucket_type), writer.bucket, src_href, path)
-        stats = oa.stats or {}
-        asset, _ = Asset.objects.update_or_create(
-            item=item,
-            variable=oa.variable,
-            format=oa.format,
-            defaults={
-                "href": href,
-                "roles": list(oa.roles),
-                "checksum": oa.checksum,
-                "width": oa.width,
-                "height": oa.height,
-                "stats_min": stats.get("min"),
-                "stats_max": stats.get("max"),
-                "stats_mean": stats.get("mean"),
-                "stats_std": stats.get("std"),
-            },
-        )
-        return [asset], None
-
-    raise ValueError("OutputAsset needs either `array` or `passthrough`")
+    raise ValueError("OutputAsset needs either `array` or `document`")
 
 
 def _register_document(item, oa, writer):
@@ -229,7 +194,7 @@ def _register_document(item, oa, writer):
     return [asset], grid
 
 
-def _write_links(item, resolved, recipe: BaseRecipe, input_hash: str):
+def _write_links(item, resolved, product, input_hash: str):
     """Record DerivationLink edges from the new Item to each input item."""
     from georiva.processing.models import DerivationLink
 
@@ -245,13 +210,13 @@ def _write_links(item, resolved, recipe: BaseRecipe, input_hash: str):
             DerivationLink.objects.create(
                 derived_item=item,
                 source_item=src,
-                recipe_id=recipe.type,
-                recipe_version=recipe.version,
+                recipe_id=product.type,
+                recipe_version=product.version,
                 input_hash=input_hash,
             )
 
 
-def _is_current(out_item, recipe: BaseRecipe, input_hash: str) -> bool:
+def _is_current(out_item, product, input_hash: str) -> bool:
     """True if a Published Item for this unit already records this exact hash."""
     from georiva.core.models import Item
     from georiva.ingestion.utils import ensure_utc
@@ -266,7 +231,7 @@ def _is_current(out_item, recipe: BaseRecipe, input_hash: str) -> bool:
     if not existing:
         return False
     d = (existing.properties or {}).get("derivation", {})
-    return d.get("input_hash") == input_hash and d.get("version") == recipe.version
+    return d.get("input_hash") == input_hash and d.get("version") == product.version
 
 
 def _pos(unit_index, unit_total) -> str:
@@ -322,39 +287,30 @@ def _log_progress(origin, unit_total) -> None:
     )
 
 
-def run_unit(recipe: BaseRecipe, unit: ProductionUnit, **kwargs) -> UnitResult:
+def run_unit(product, unit: ProductionUnit, **kwargs) -> UnitResult:
     """Run one unit under the active event context, or a fresh one when called bare (a shell, a test)."""
     with ensure_context(actor="system:engine"):
-        return _run_unit(recipe, unit, **kwargs)
+        return _run_unit(product, unit, **kwargs)
 
 
-def _transform(recipe: BaseRecipe, unit: ProductionUnit, resolved) -> list:
-    """The recipe's compute, in one reading session for the production unit:
-    each input is read in the unit the recipe declares for it, whatever unit it
-    is served in (ADR 0046 §12, §13)."""
+def _transform(product, unit: ProductionUnit, resolved) -> list:
+    """The product's compute, in one reading session for the production unit: each
+    input is read in the unit the product names for it, whatever unit it is
+    served in (ADR 0046 §12, §13)."""
     from georiva.core import values
 
-    undeclared = sorted(role for role in resolved if not recipe.input_units.get(role))
-    if undeclared:
-        # Never the served unit as a fallback: it is a display choice anybody
-        # may change, and this output is written down for good.
-        raise values.ConversionRefused(
-            f"Recipe {recipe.type} declares no unit to read input(s) "
-            f"{', '.join(repr(role) for role in undeclared)} in; name each in its input_units (ADR 0046 §13)."
-        )
     with values.session() as reading:
-        for role, ri in resolved.items():
-            ri.in_unit = recipe.input_units[role]
+        for ri in resolved.values():
             ri.session = reading
         try:
-            return recipe.transform(unit, resolved)
+            return product.transform(unit, resolved)
         finally:
             for ri in resolved.values():
                 ri.session = None
 
 
 def _run_unit(
-    recipe: BaseRecipe,
+    product,
     unit: ProductionUnit,
     *,
     writer=None,
@@ -367,8 +323,8 @@ def _run_unit(
     """
     Execute one ProductionUnit end to end, under the DerivationRun lock.
 
-    Idempotent: an unchanged unit is a no-op; changed inputs (or recipe
-    version) recompute and overwrite the Published Item in place.
+    Idempotent: an unchanged unit is a no-op; changed inputs (or product
+    digest) recompute and overwrite the Published Item in place.
 
     ``origin`` is an opaque grouping key passed straight to the DerivationRun
     (ADR-0008); the engine never interprets it.
@@ -379,21 +335,21 @@ def _run_unit(
 
     uhash = unit_hash(unit)
     pos = _pos(unit_index, unit_total)
-    tag = f"{recipe.type}[{uhash[:8]}]"
+    tag = f"{product.type}[{uhash[:8]}]"
     t_start = time.monotonic()
     logger.info(
-        "[unit %s] %s START — recipe=%s v%s origin=%s unit=%s",
+        "[unit %s] %s START — product=%s v%s origin=%s unit=%s",
         pos,
         tag,
-        recipe.type,
-        recipe.version,
+        product.type,
+        product.version,
         origin,
         unit_to_canonical_json(unit),
     )
 
     run = DerivationRun.acquire(
-        recipe_type=recipe.type,
-        recipe_version=recipe.version,
+        recipe_type=product.type,
+        recipe_version=product.version,
         unit_key=unit,
         unit_hash=uhash,
         worker_id=worker_id,
@@ -411,7 +367,7 @@ def _run_unit(
 
     try:
         logger.info("[unit %s] %s step 1/6 — resolving inputs…", pos, tag)
-        resolved = recipe.resolve_inputs(unit)
+        resolved = product.resolve_inputs(unit)
         n_roles = len(resolved)
         n_items = sum(len(ri.items) for ri in resolved.values())
         n_assets = sum(len(ri.assets) for ri in resolved.values())
@@ -425,12 +381,12 @@ def _run_unit(
             ", ".join(f"{ri.name}={len(ri.items)}" for ri in resolved.values()) or "none",
         )
 
-        ihash = compute_input_hash(resolved, recipe.version)
+        ihash = compute_input_hash(resolved, product.version)
 
-        # Readiness comes before ``outputs``: a recipe maps a unit onto its
+        # Readiness comes before ``outputs``: a product maps a unit onto its
         # output item *from* its inputs, which a deleted input no longer offers.
         logger.info("[unit %s] %s step 2/6 — readiness check…", pos, tag)
-        if not recipe.readiness(unit, resolved):
+        if not product.readiness(unit, resolved):
             missing = [ri.name for ri in resolved.values() if ri.required and not ri.present]
             if run.produced_item_id is not None:
                 if run.input_hash == ihash:
@@ -439,7 +395,7 @@ def _run_unit(
                     event = run.mark_skipped(input_hash=ihash)
                     _log_progress(origin, unit_total)
                     return UnitResult(status="skipped", input_hash=ihash, event_id=event.pk)
-                return _retract(recipe, unit, run, pos, tag, missing, origin, unit_total)
+                return _retract(product, unit, run, pos, tag, missing, origin, unit_total)
             logger.info(
                 "[unit %s] %s NOT READY — required input(s) absent: %s "
                 "(parked; revived when the input is derived, or by the periodic sweep)",
@@ -451,7 +407,7 @@ def _run_unit(
             _log_progress(origin, unit_total)
             return UnitResult(status="not_ready", event_id=event.pk)
 
-        out_item = recipe.outputs(unit)
+        out_item = product.outputs(unit)
         logger.debug(
             "[unit %s] %s input_hash=%s output→%s@%s",
             pos,
@@ -462,7 +418,7 @@ def _run_unit(
         )
 
         logger.info("[unit %s] %s step 3/6 — idempotency check…", pos, tag)
-        if _is_current(out_item, recipe, ihash):
+        if _is_current(out_item, product, ihash):
             logger.info(
                 "[unit %s] %s SKIP — output already current for this input_hash (no recompute)",
                 pos,
@@ -482,9 +438,9 @@ def _run_unit(
         materializer = AssetMaterializer(writer)
         clipper = catalog_clipper(out_item.collection)
 
-        logger.info("[unit %s] %s step 4/6 — computing (recipe.transform)…", pos, tag)
+        logger.info("[unit %s] %s step 4/6 — computing (the product's transform)…", pos, tag)
         t_tx = time.monotonic()
-        out_assets = _transform(recipe, unit, resolved)
+        out_assets = _transform(product, unit, resolved)
         logger.info(
             "[unit %s] %s transform produced %d output asset(s) in %.1fs",
             pos,
@@ -495,7 +451,7 @@ def _run_unit(
 
         logger.info("[unit %s] %s step 5/6 — writing %d asset(s) + registering item…", pos, tag, len(out_assets))
         with transaction.atomic():
-            item = _register_item(out_item, recipe, ihash)
+            item = _register_item(out_item, product, ihash)
             item_grid = None
             written = []
             for j, oa in enumerate(out_assets, 1):
@@ -518,13 +474,13 @@ def _run_unit(
                 # the one source of truth the map places the PNG by.
                 item.bounds, item.width, item.height = item_grid
                 item.save(update_fields=["bounds", "width", "height"])
-            _write_links(item, resolved, recipe, ihash)
+            _write_links(item, resolved, product, ihash)
             event = run.mark_completed(produced_item=item, input_hash=ihash)
             _record_published(out_item, item, event)
             from georiva.events.context import caused_by
 
             with caused_by(event):
-                recipe.published(unit, item, written)
+                product.published(unit, item, written)
         logger.info(
             "[unit %s] %s registered item id=%s + %d asset(s), lineage links written",
             pos,
@@ -534,7 +490,7 @@ def _run_unit(
         )
 
         logger.info("[unit %s] %s step 6/6 — emitting completion event…", pos, tag)
-        _emit_event(recipe, unit, item, ihash)
+        _emit_event(product, unit, item, ihash)
 
         logger.info(
             "[unit %s] %s COMPLETED — item id=%s in %.1fs total",
@@ -559,7 +515,7 @@ def _run_unit(
         raise
 
 
-def _retract(recipe, unit, run, pos, tag, missing, origin, unit_total) -> UnitResult:
+def _retract(product, unit, run, pos, tag, missing, origin, unit_total) -> UnitResult:
     """Withdraw the item a unit produced once it is no longer ready (ADR 0041).
 
     A derived item exists only while its unit is ready. Deleting the item lets
@@ -587,7 +543,7 @@ def _retract(recipe, unit, run, pos, tag, missing, origin, unit_total) -> UnitRe
         event = run.mark_retracted()
         if item is not None:
             with caused_by(event):
-                recipe.retracted(unit, item)
+                product.retracted(unit, item)
         Item.objects.filter(pk=item_id).delete_locked()
     _log_progress(origin, unit_total)
     return UnitResult(status="retracted", item_id=item_id, event_id=event.pk)
@@ -619,15 +575,15 @@ def _record_published(out_item, item, attempt_event) -> None:
         )
 
 
-def _emit_event(recipe, unit, item, input_hash):
+def _emit_event(product, unit, item, input_hash):
     try:
         from georiva.ingestion.live_updates import publish_update
 
         publish_update(
             {
                 "type": "derivation.completed",
-                "recipe": recipe.type,
-                "version": recipe.version,
+                "product": product.type,
+                "version": product.version,
                 "unit": unit_to_canonical_json(unit),
                 "item_id": item.pk,
                 "input_hash": input_hash,
@@ -637,32 +593,28 @@ def _emit_event(recipe, unit, item, input_hash):
         logger.warning("Derivation event publish failed: %s", e)
 
 
-def run(recipe: BaseRecipe, selector, *, dispatch: bool = True, worker_id="", origin=None, reason="initial") -> list:
+def run(product, selector, *, dispatch: bool = True, worker_id="", origin=None, reason="initial") -> list:
     """
-    Enumerate candidate units for a selector and run each.
+    Run each unit a product's ``candidate_units`` finds for ``selector``: the units
+    chosen (``{"units": [...]}``), or those a closed forecast run makes runnable.
 
     ``dispatch=True`` fans out one Celery task per unit on the processing queue;
     ``dispatch=False`` runs inline (used by tests and small synchronous runs).
-    Backfill and streaming both call this — they differ only in selector width:
-    a wide range selector enumerates many units; a narrow arriving-input trigger
-    maps to just the units that input feeds. Both go through
-    ``candidate_units`` (whose default is ``enumerate_units``), so this one
-    primitive serves event-driven, scheduled/backfill, and manual invocation.
     """
-    units = list(recipe.candidate_units(selector))
+    units = list(product.candidate_units(selector))
     total = len(units)
     logger.info(
-        "[run] recipe=%s v%s origin=%s — enumerated %d unit(s) (mode=%s)",
-        recipe.type,
-        recipe.version,
+        "[run] product=%s v%s origin=%s — enumerated %d unit(s) (mode=%s)",
+        product.type,
+        product.version,
         origin,
         total,
         "dispatch→celery" if dispatch else "inline",
     )
     if total == 0:
         logger.info(
-            "[run] recipe=%s origin=%s — no candidate units for this selector; nothing to do",
-            recipe.type,
+            "[run] product=%s origin=%s — no candidate units for this selector; nothing to do",
+            product.type,
             origin,
         )
 
@@ -671,15 +623,15 @@ def run(recipe: BaseRecipe, selector, *, dispatch: bool = True, worker_id="", or
 
         for i, unit in enumerate(units, 1):
             logger.info(
-                "[run] recipe=%s origin=%s — queuing unit %d/%d hash=%s to georiva-processing",
-                recipe.type,
+                "[run] product=%s origin=%s — queuing unit %d/%d hash=%s to georiva-processing",
+                product.type,
                 origin,
                 i,
                 total,
                 unit_hash(unit)[:8],
             )
             run_unit_task.delay(
-                recipe_type=recipe.type,
+                recipe_type=product.type,
                 unit=unit,
                 origin=origin,
                 unit_index=i,
@@ -687,9 +639,9 @@ def run(recipe: BaseRecipe, selector, *, dispatch: bool = True, worker_id="", or
                 reason=reason,
             )
         logger.info(
-            "[run] recipe=%s origin=%s — dispatched %d unit task(s); watch '[unit i/%d]' "
+            "[run] product=%s origin=%s — dispatched %d unit task(s); watch '[unit i/%d]' "
             "and '[progress]' lines in the processing-worker logs",
-            recipe.type,
+            product.type,
             origin,
             total,
             total,
@@ -697,6 +649,6 @@ def run(recipe: BaseRecipe, selector, *, dispatch: bool = True, worker_id="", or
         return [UnitResult(status="dispatched") for _ in units]
 
     return [
-        run_unit(recipe, unit, worker_id=worker_id, origin=origin, unit_index=i, unit_total=total, reason=reason)
+        run_unit(product, unit, worker_id=worker_id, origin=origin, unit_index=i, unit_total=total, reason=reason)
         for i, unit in enumerate(units, 1)
     ]

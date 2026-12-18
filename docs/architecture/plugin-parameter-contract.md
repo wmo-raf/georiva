@@ -58,10 +58,9 @@ The **Setup Wizard** (Wagtail admin, `sources/wagtail_hooks.py`) and **`SourceSe
 (`sources/setup_service.py`) consume `get_collection_definitions()` to provision the full
 `Catalog → Collection → Variable + DataFeedCollectionLink` tree in one atomic transaction.
 
-A feed may also declare **derived products** — `get_derived_products()`, returning
-`DerivedProductDefinition`s. The wizard's fourth step configures them and
-`SourceSetupService.provision_derived_products()` saves them. That half of the contract is
-documented in [Derived Products](../plugins/derived-products.md).
+A feed declares no derived products: users make them from published data (ADR 0066). A plugin
+may offer product templates and processes by module convention — see
+[Derived Products](../plugins/derived-products.md).
 
 ---
 
@@ -280,9 +279,7 @@ class CollectionDefinition:
 ```
 
 **`Collection.slug`** is derived as `slugify(definition.key)` — the definition key
-alone, no catalog prefix (ADR-0010 §5), so it coincides with the feed-local key a
-derived product's `InputRef`/`OutputRef` references and the storage-path segment
-already carries the catalog.
+alone, no catalog prefix (ADR-0010 §5); the storage-path segment already carries the catalog.
 
 **Per-collection config fields** (e.g. `default_start_date`) live on the
 `DataFeedCollectionLink` subclass, declared via `get_panels()`. The wizard renders
@@ -455,7 +452,7 @@ The wizard is registered via `sources/wagtail_hooks.py`. The flow is:
 
 **Plugin selection page** (`data_feed_add_select.html`) — lists every `DataFeed` subclass. Plugins
 with a non-empty `get_collection_definitions()` show a **Wizard** badge and enter the wizard — three
-steps, or four when the feed declares derived products; others show a **Manual** badge and open the
+steps; others show a **Manual** badge and open the
 feed's add form.
 
 **Step 1 — Catalog** (`wizard_step1_catalog.html`) — create a new `Catalog` or select an existing
@@ -470,13 +467,8 @@ and any plugin-specific fields declared in `DataFeed.panels` beyond `base_panels
 `get_collection_definitions()`. Each checked definition expands to show the variable selection (for
 multi-variable collections) and the `DataFeedCollectionLink` config form from `get_form_class()`.
 
-**Step 4 — Derived products** (`wizard_step4_products.html`) — lists the products the feed declares
-in `get_derived_products()`, each with its options and an enable tick (ADR-0008). A feed that
-declares none skips this step.
-
 There is no separate confirm screen: after the last step the wizard provisions
-(`wizard_provision`), calling `SourceSetupService.provision()` and then
-`provision_derived_products()`, and lands on the new feed's page.
+(`wizard_provision`), calling `SourceSetupService.provision()`, and lands on the new feed's page.
 
 All step data is carried between steps via Django sessions (key: `georiva_setup_wizard_{model_name}`).
 
@@ -598,7 +590,7 @@ Collections run **sequentially within one task** to keep cross-collection file d
 
 **Derived products** *(optional)*
 
-- [ ] Override `get_derived_products()` to declare them — see
+- [ ] Offer product templates or processes, by module convention — see
   [Derived Products](../plugins/derived-products.md)
 
 **App registration**

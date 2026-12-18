@@ -126,34 +126,21 @@
                     </li>
                 {% endif %}
             {% endif %}
-            {% if own_products %}
-                <li>
-                    {% trans "Its derived products:" %}
-                    <ul class="dfd-collection-list">
-                        {% for product in own_products %}
-                            <li><strong>{{ product.display_label }}</strong></li>
-                        {% endfor %}
-                    </ul>
-                </li>
-            {% endif %}
         </ul>
         <p class="dfd-warning-note">
             {% trans "This cannot be undone." %}
         </p>
     </div>
 
-    {% if external_products %}
+    {% if reading_products %}
         <div class="dfd-external-box">
-            <p class="dfd-external-title">{% trans "Derived products in other feeds will stop working" %}</p>
+            <p class="dfd-external-title">{% trans "Derived products reading its data will stop working" %}</p>
             <p>
-                {% trans "These products read from collections that will be deleted. They will not be removed, but they will lose those bindings and stop updating:" %}
+                {% trans "These products read from collections that will be deleted. They will not be removed, but they will stop updating:" %}
             </p>
             <ul class="dfd-external-list">
-                {% for product in external_products %}
-                    <li>
-                        <strong>{{ product.display_label }}</strong>
-                        ({{ product.data_feed.name }})
-                    </li>
+                {% for product in reading_products %}
+                    <li><strong>{{ product.name }}</strong></li>
                 {% endfor %}
             </ul>
         </div>
