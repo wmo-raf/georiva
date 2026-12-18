@@ -47,9 +47,7 @@ class SlotProductTestCase(PublishedDekadalRainfall):
         self.product.refresh_from_db()
 
     def output(self, slot):
-        return Item.objects.get(
-            collection=self.product.output_collection, **{"properties__georiva:slot": slot}
-        )
+        return Item.objects.get(collection=self.product.output_collection, **{"properties__georiva:slot": slot})
 
     def normal(self, slot):
         return values.field(Asset.objects.get(item=self.output(slot))).data
@@ -116,6 +114,7 @@ class SlotRunTests(SlotProductTestCase):
         )
         self.assertEqual(ProductOutputRetracted.objects.get().unit_key.get("slot"), DEKAD_16)
         self.assertEqual(DerivationAttemptFinished.objects.filter(outcome="skipped").count(), 1)
+
 
 class SlotAddedTests(SlotProductTestCase):
     def test_a_slot_added_to_the_variant_is_computed_alone(self):
