@@ -117,9 +117,10 @@ def _numbers(levels) -> list[float]:
 def contour_areas(data, levels: list, direction: Literal["above", "below"] = "above"):
     """The areas where one field is above (or below) each of the levels chosen.
 
-    ``levels`` are the thresholds, one area each. The field is contoured along each level, between cell centres, so an area's edge
-    follows the values rather than the cells. ``direction`` is ``above`` (at or above
-    the level) or ``below`` (at or below it). A missing value is outside every area.
+    ``levels`` are the thresholds, one area each. The field is contoured along each
+    level, between cell centres, so an area's edge follows the values rather than the
+    cells. ``direction`` is ``above`` (at or above the level) or ``below`` (at or below
+    it). A missing value is outside every area.
     """
     if set(data.dims) != {"y", "x"}:
         raise ValueError(f"Areas are drawn on one field (y, x), not {tuple(data.dims)}: reduce over time first")

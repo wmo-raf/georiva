@@ -294,7 +294,6 @@ class TemplateTests(SpiTestCase):
         self.assertEqual(len(products.distinct_inputs(products.inputs(made))), 2)
         self.assertEqual(self.wired(made), {band: ("climate/spi-3-fit-t", [band]) for band in SPI_BANDS})
 
-
     def fit_steps_page(self):
         from bs4 import BeautifulSoup
         from django.contrib.auth import get_user_model

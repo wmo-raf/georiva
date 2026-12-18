@@ -151,7 +151,7 @@ class PlainSummaryTests(SimpleTestCase):
                 self.assertNotIn(":func:", entry.summary)
 
     def test_no_palette_summary_names_a_parameter_by_its_code_name(self):
-        """"size consecutive steps", "each of levels": a summary says what a parameter is, in words."""
+        """ "size consecutive steps", "each of levels": a summary says what a parameter is, in words."""
         import re
 
         from georiva.processing.workflows import step_list

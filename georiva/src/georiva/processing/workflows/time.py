@@ -133,9 +133,10 @@ def aggregate_period(
 def rolling_sum(data, size: int):
     """Each time step's total with the steps before it, over a window of consecutive steps.
 
-    ``size`` is how many steps the window holds, the step itself among them. A 3-dekad total is each dekad's rain with the two dekads before it's. A step with
-    fewer than ``size`` steps up to it has no total, nor has a place missing a value in
-    any step of the window. A product run for each arriving period reads the steps it
+    ``size`` is how many steps the window holds, the step itself among them. A 3-dekad
+    total is each dekad's rain with the two dekads before it's. A step with fewer than
+    ``size`` steps up to it has no total, nor has a place missing a value in any step
+    of the window. A product run for each arriving period reads the steps it
     totals as its lookback window.
     """
     if not bounded_int(size, 1):

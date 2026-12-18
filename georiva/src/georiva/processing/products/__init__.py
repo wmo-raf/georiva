@@ -194,6 +194,8 @@ from .unit_list import (
 )
 
 __all__ = [
+    "band_label",
+    "distinct_inputs",
     "BANDS",
     "DAYS",
     "DEFAULT_DAYS",
