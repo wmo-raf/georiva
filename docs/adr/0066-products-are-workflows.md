@@ -170,7 +170,10 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
 14. **Outputs are provisioned on publish.** The output Collections and Variables are created in the catalog chosen
     in the wizard (by default, the first input's catalog), `private` by default, with name, unit and styling from the
     template's display hints, then changed on their usual settings tabs. A collection is written by one product only.
-    Deleting a product asks whether to keep its outputs as plain data or retract them.
+    Deleting a product asks whether to keep its outputs as plain data or retract them. It is refused while
+    another product reads what it makes (made yet or not): its Delete page names those products, which are
+    deleted, or changed to read something else, first. Kept outputs would leave a reader running on data
+    nothing updates, and retracted ones would leave it without an input; neither is decided for it.
 
     A result may hold several fields along openEO's `bands` dimension — a fitted distribution's parameters, which
     are only useful together. Its process declares each band with its own unit rule; each band is a Variable of the

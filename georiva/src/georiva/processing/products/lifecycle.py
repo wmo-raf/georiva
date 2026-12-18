@@ -191,7 +191,17 @@ def delete(product, *, keep_outputs: bool) -> None:
     ``keep_outputs`` keeps its output collection and Items as plain data, written by
     no product; otherwise each output is retracted, recorded as such, and the
     collection goes with them. Its runs go either way.
+
+    Refused (``ValueError``) while another product reads what it makes: that one would
+    lose its input, kept or not. Those are deleted, or changed to read something
+    else, first (``lineage.downstream``).
     """
+    from .. import lineage
+
+    readers = lineage.downstream(product)
+    if readers:
+        names = ", ".join(reader.name for reader in readers)
+        raise ValueError(f"{product.name} is read by {names}: delete those or change what they read first")
     from georiva.core.models import Item
     from georiva.events.context import ensure_context
 

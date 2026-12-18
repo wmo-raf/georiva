@@ -423,7 +423,10 @@ def delete(request, pk):
     """Delete the product, asking whether its outputs are kept as plain data or retracted (ADR 0066 §14)."""
     product = get_product(request, pk, "delete")
     error = ""
-    if request.method == "POST":
+    readers = lineage.downstream(product)
+    if request.method == "POST" and readers:
+        error = _("It cannot be deleted while other products read what it makes.")
+    elif request.method == "POST":
         choice = request.POST.get("outputs")
         if products.output_collections(product).exists() and choice not in (KEEP, RETRACT):
             error = _("Choose what happens to what it made.")
@@ -438,6 +441,7 @@ def delete(request, pk):
         {
             **shell_context(request, product, OVERVIEW, trail=[{"url": None, "label": _("Delete")}], title=_("Delete")),
             "error": error,
+            "readers": readers,
             "output_names": ", ".join(c.name for c in products.output_collections(product)),
             "output_count": Item.objects.filter(collection__in=products.output_collections(product)).count(),
             "keep": KEEP,

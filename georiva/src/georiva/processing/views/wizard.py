@@ -539,7 +539,11 @@ def _discard(request, organisation, state):
     """Delete the draft the wizard saved, and start again: from the product it was needed by, if any."""
     product = _draft(request, state)
     if product is not None:
-        products.delete(product, keep_outputs=False)
+        try:
+            products.delete(product, keep_outputs=False)
+        except ValueError as e:
+            messages.error(request, str(e))
+            return redirect(_step_url(PUBLISH))
     messages.success(request, _("The new product is discarded."))
     parent = state.get("parent")
     if parent:

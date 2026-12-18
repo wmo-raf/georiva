@@ -111,6 +111,28 @@ class DeleteAdminTests(AdminTestCase):
 
         self.assertFalse(Collection.objects.filter(pk=collection.pk).exists())
 
+    def test_a_product_another_reads_is_not_deleted_and_the_page_names_its_readers(self):
+        first = self.live()
+        second = products.new_product(
+            organisation=self.organisation,
+            name="Max of mean",
+            slug="max-of-mean",
+            graph=reduce_over_t("max", collection_id=f"models/{first.output_collection.slug}"),
+            arguments={"range": ["2026-01-01T00:00:00Z", "2026-01-04T00:00:00Z"]},
+            output_variable="t2m",
+        )
+        url = reverse("products_delete", args=[first.pk])
+
+        soup = self.soup(url)
+        readers = soup.select_one(".gr-product-readers")
+        self.assertIsNotNone(readers.select_one(f'a[href="{reverse("products_page", args=[second.pk])}"]'))
+        self.assertIsNone(soup.select_one('button[type="submit"]'))
+        response = self.client.post(url, {"outputs": "keep"})
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(DerivedProduct.objects.filter(pk=first.pk).exists())
+        with self.assertRaises(ValueError):
+            products.delete(first, keep_outputs=True)
+
     def test_deleting_needs_the_delete_permission(self):
         product = self.product()
         self.member("view_derivedproduct", "change_derivedproduct", "publish_derivedproduct")
