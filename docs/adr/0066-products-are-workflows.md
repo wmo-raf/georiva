@@ -112,11 +112,16 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
      present. An arriving period creates or refreshes every unit whose window includes it.
    - Readiness stays generic: the required inputs are present. Conditions on the data (a minimum count of years)
      belong to the process.
+   - A `per_arrival` product's arriving input is the `load_collection` whose temporal extent is the graph parameter
+     `period`; a unit is `{product, period, …its variants' values}` and gives that load the period's instant.
+     Ingestion publishing a period and the engine making one both queue the units it arrives for, and wake the
+     parked units of every product reading it. Publishing the product runs it for every period already there.
 
 10. **Variants** are list-valued arguments that multiply a mode's units. A variant becomes **Items in one collection
     only when it determines the output's time** (a calendar slot, a forecast window); otherwise it becomes a
     **separate collection** (absolute and relative anomaly, whose units differ). The product records which, per
-    variant argument; the wizard decides, not the user. A list of levels for one output (thresholds) is an argument,
+    variant argument; the wizard decides, not the user. A separate collection's address name is the product's
+    with the value added (`relative: true` makes `<slug>-relative`; `false` adds nothing). A list of levels for one output (thresholds) is an argument,
     not a variant.
 
 11. **A digest decides what is stale.** It covers the canonical graph, the fixed arguments and the id and `version`
