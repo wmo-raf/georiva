@@ -62,7 +62,11 @@ class ProductTemplate:
     #: Suggested values of the workflow's parameters, changed in the wizard.
     arguments: dict = field(default_factory=dict)
     run_mode: str = "fixed"
+    #: Which list-valued arguments are variants, and what each becomes (``DerivedProduct.variants``):
+    #: the template decides, not the user (ADR 0066 §10).
+    variants: dict = field(default_factory=dict)
     #: How the output is shown: ``output_variable`` (its slug; the first input's when absent),
+    #: ``slug`` (the address name the wizard suggests; from the product's name when absent),
     #: and later its name, unit and styling (ADR 0066 §14).
     display: dict = field(default_factory=dict)
     #: The ids of templates this one needs a product of (an anomaly needs a normal).

@@ -48,6 +48,7 @@ logger = logging.getLogger(__name__)
 CORE_MODULES = (
     "georiva.processing.workflows.standard",
     "georiva.processing.workflows.load",
+    "georiva.processing.workflows.climate",
 )
 
 #: The module a plugin publishes to contribute processes.
