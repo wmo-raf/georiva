@@ -19,7 +19,7 @@ import pandas as pd
 from georiva.geoprocessing import slots
 from georiva.geoprocessing.temporal import SEASONS
 
-from .processes import Group, UnitRule, process
+from .processes import Field, Group, UnitRule, process
 
 #: What ``filter_season`` keeps everything for.
 ANNUAL = "annual"
@@ -44,7 +44,14 @@ def season_months(season) -> tuple[int, ...] | None:
     return tuple(season)
 
 
-@process(label="Select months or season", group=Group.TIME, palette=True, units=UnitRule.SAME, version="1")
+@process(
+    label="Select months or season",
+    group=Group.TIME,
+    palette=True,
+    units=UnitRule.SAME,
+    version="1",
+    fields={"season": Field.SEASON},
+)
 def filter_season(data, season: str | list = ANNUAL):
     """The time steps in the months of a season, of every year.
 
@@ -78,7 +85,11 @@ REDUCERS = ("mean", "sum", "min", "max")
 
 
 @process(label="Aggregate to a period", group=Group.TIME, palette=True, units=UnitRule.SAME, version="1")
-def aggregate_period(data, period: str, reducer: str = "mean"):
+def aggregate_period(
+    data,
+    period: Literal["pentad", "dekad", "month", "year"],
+    reducer: Literal["mean", "sum", "min", "max"] = "mean",
+):
     """One time step per period: the mean, sum, minimum or maximum of its steps, missing values left out.
 
     ``period`` is ``pentad`` (days 1–5, …, 26 to the end of the month), ``dekad`` (days
@@ -135,7 +146,14 @@ def deaccumulate(data):
     return amounts.transpose(*data.dims)
 
 
-@process(label="Over a forecast window", group=Group.TIME, palette=True, units=UnitRule.SAME, version="1")
+@process(
+    label="Over a forecast window",
+    group=Group.TIME,
+    palette=True,
+    units=UnitRule.SAME,
+    version="1",
+    fields={"window": Field.GIVEN},
+)
 def window_statistic(data, window: list, statistic: Literal["sum", "mean", "max", "min"] = "max"):
     """The ``statistic`` of each place over the steps of one forecast ``window``.
 

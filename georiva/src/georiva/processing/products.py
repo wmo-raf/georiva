@@ -315,6 +315,7 @@ def from_template(
     arguments: dict | None = None,
     output_catalog=None,
     description: str = "",
+    graph: dict | None = None,
 ):
     """A draft product of ``organisation`` made from ``template`` (ADR 0066 §1).
 
@@ -323,19 +324,26 @@ def from_template(
     ``arguments`` the values of the workflow's parameters, over the template's
     suggestions. The product owns a copy of the workflow: a later version of the
     template changes nothing here.
+
+    ``graph`` is the template's workflow as it was changed on the way (its steps
+    added to, moved or removed; ADR 0066 §24), its datasets already chosen. A product
+    started from an empty list has a template with no workflow and no inputs.
     """
-    missing = [i.label for i in template.inputs if i.node not in inputs]
-    if missing:
-        raise ValueError(f"Choose the data for: {', '.join(missing)}")
-    graph = template.graph()
     from .models import DerivedProduct
 
-    for node_id, chosen in template.filled(inputs).items():
-        if isinstance(chosen, DerivedProduct):
-            graph = read_product(graph, node_id, organisation, chosen)
-        else:
-            graph = read_variable(graph, node_id, organisation, chosen)
-    first = inputs[template.inputs[0].node] if template.inputs else None
+    if graph is None:
+        missing = [i.label for i in template.inputs if i.node not in inputs]
+        if missing:
+            raise ValueError(f"Choose the data for: {', '.join(missing)}")
+        graph = template.graph()
+        for node_id, chosen in template.filled(inputs).items():
+            if isinstance(chosen, DerivedProduct):
+                graph = read_product(graph, node_id, organisation, chosen)
+            else:
+                graph = read_variable(graph, node_id, organisation, chosen)
+    first = inputs.get(template.inputs[0].node) if template.inputs else None
+    if first is None:
+        first = next((chosen for chosen in inputs.values() if not isinstance(chosen, DerivedProduct)), None)
     product = new_product(
         organisation=organisation,
         name=name,
@@ -415,6 +423,7 @@ def validate(product) -> None:
             errors.append(str(e))
     errors.extend(_run_mode_problems(product))
     errors.extend(_variant_problems(product))
+    errors.extend(message for message in _step_problems(product) if message not in errors)
     if product.output_collection_id is None and not errors:
         catalog = output_catalog(product)
         if catalog is None:
@@ -423,6 +432,19 @@ def validate(product) -> None:
             errors.append("The output catalog is another organisation's")
     if errors:
         raise ValidationError(errors)
+
+
+def _step_problems(product) -> list[str]:
+    """What does not fit in a workflow that is a list of steps, in the words the step list says it
+    (ADR 0066 §24); a workflow that is not one is checked by running it."""
+    from .workflows import step_list
+
+    try:
+        steps = step_list.parse(product.graph)
+    except step_list.NotAList:
+        return []
+    found = step_list.problems(steps, arguments=product.arguments, variants=product.variants, inputs=inputs(product))
+    return [problem.message for problem in found]
 
 
 def _per_arrival(product) -> bool:

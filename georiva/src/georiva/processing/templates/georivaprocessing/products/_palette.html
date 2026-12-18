@@ -1,0 +1,32 @@
+{% load i18n %}
+{% comment %}
+    The palette (ADR 0066 §24): what a step may do, in plain words, by group — Load, Time,
+    Climate, Arithmetic, Areas — for one place in the list (`where`). A step that does not
+    fit there says why instead of offering to be added. Posts `key`, `lane` and `at`.
+{% endcomment %}
+<p class="gr-object-tab__intro">{{ where }}. {% trans "Choose what the new step does." %}</p>
+{% for group in groups %}
+    <section class="gr-product-palette">
+        <h2 class="gr-product-palette__group">{{ group.label }}</h2>
+        <ul class="gr-object-cards">
+            {% for entry, why in group.entries %}
+                <li class="gr-object-card{% if why %} gr-product-palette__entry--unfit{% endif %}">
+                    <h3 class="gr-object-card__name">{{ entry.label }}</h3>
+                    {% if entry.summary %}<p class="gr-object-card__meta">{{ entry.summary }}</p>{% endif %}
+                    {% if why %}
+                        <p class="gr-product-palette__why">{{ why }}</p>
+                    {% else %}
+                        <form method="post" class="gr-object-card__actions">
+                            {% csrf_token %}
+                            <input type="hidden" name="key" value="{{ entry.key }}">
+                            <input type="hidden" name="lane" value="{{ lane }}">
+                            <input type="hidden" name="at" value="{{ at }}">
+                            <button type="submit" class="button button-small">{% trans "Add this step" %}</button>
+                        </form>
+                    {% endif %}
+                </li>
+            {% endfor %}
+        </ul>
+    </section>
+{% endfor %}
+<p><a class="button button-secondary" href="{{ back_url }}">{% trans "Back to the steps" %}</a></p>

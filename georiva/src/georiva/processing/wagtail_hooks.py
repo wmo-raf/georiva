@@ -18,6 +18,7 @@ def register_product_urls():
         path("derived-products/", listing.products_list, name="products_list"),
         path("derived-products/results/", listing.products_list_results, name="products_list_results"),
         path("derived-products/new/", wizard.new, name="products_new"),
+        path("derived-products/new/steps/add/", wizard.add_step, name="products_wizard_steps_add"),
         path("derived-products/new/<slug:step>/", wizard.step, name="products_wizard"),
         path("derived-products/<int:pk>/", product_page.overview, name="products_page"),
         path("derived-products/<int:pk>/workflow/", product_page.workflow, name="products_workflow"),
@@ -40,6 +41,7 @@ def register_product_urls():
             name="products_preview_image",
         ),
         path("derived-products/<int:pk>/settings/", settings.home, name="products_settings"),
+        path("derived-products/<int:pk>/settings/steps/add/", settings.add_step, name="products_steps_add"),
         path("derived-products/<int:pk>/settings/<slug:slug>/", settings.step, name="products_settings_step"),
         # A feed's Derived products tab (ADR 0066 §22), for each kind of feed.
         path("data-feeds/<int:pk>/derived-products/", suggested.feed_tab, name="feed_derived_products"),

@@ -25,7 +25,7 @@ from datetime import datetime
 
 import numpy as np
 
-from .processes import Group, Kind, UnitRule, process
+from .processes import Field, Group, Kind, UnitRule, process
 
 #: The cube's dimensions, in openEO's names.
 DIMS = ("t", "y", "x")
@@ -183,6 +183,17 @@ def _grid(item) -> tuple[np.ndarray, np.ndarray]:
     accepts=Kind.NONE,
     units=UnitRule.GIVEN,
     takes_run=True,
+    # The dataset is asked as one, its unit given with it; a run's binding is made with the step.
+    fields={
+        "id": Field.DATASET,
+        "temporal_extent": Field.YEARS,
+        "bands": Field.HIDDEN,
+        "units": Field.HIDDEN,
+        "spatial_extent": Field.HIDDEN,
+        "properties": Field.HIDDEN,
+        "reference_time": Field.HIDDEN,
+    },
+    labels={"id": "Dataset", "temporal_extent": "Time"},
     extra_parameters=[
         {
             "name": "units",

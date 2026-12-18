@@ -15,14 +15,16 @@ from __future__ import annotations
 
 import numpy as np
 
-from .processes import Group, UnitRule, process
+from .processes import Field, Group, UnitRule, process
 
 
 @process(
     standard=True,
     label="Reduce a dimension",
     group=Group.ARITHMETIC,
-    palette=True,
+    # Offered through its reducers: "Mean over time" is a reduction over t by the mean.
+    palette=False,
+    fields={"dimension": Field.HIDDEN, "context": Field.HIDDEN},
 )
 def reduce_dimension(data, reducer, dimension, context=None):
     """``reducer`` applied along ``dimension``, which goes.
@@ -88,7 +90,14 @@ def _with_attrs(result, x, y, units):
     return result
 
 
-@process(standard=True, label="Subtract", group=Group.ARITHMETIC, palette=True, units=UnitRule.DIFFERENCE)
+@process(
+    standard=True,
+    label="Subtract",
+    group=Group.ARITHMETIC,
+    palette=True,
+    units=UnitRule.DIFFERENCE,
+    fields={"x": Field.STEP, "y": Field.STEP},
+)
 def subtract(x, y):
     from georiva.core.unit_utils import difference_unit
 
@@ -101,7 +110,14 @@ def subtract(x, y):
     return _with_attrs(result, x, y, x_units if x_units is not None else y_units)
 
 
-@process(standard=True, label="Divide", group=Group.ARITHMETIC, palette=True, units=UnitRule.DIMENSIONLESS)
+@process(
+    standard=True,
+    label="Divide",
+    group=Group.ARITHMETIC,
+    palette=True,
+    units=UnitRule.DIMENSIONLESS,
+    fields={"x": Field.STEP, "y": Field.STEP},
+)
 def divide(x, y):
     """openEO's division, but for a division by zero: a raster holds no infinity, so it is no value (null)."""
     x_units, y_units = _fields(x, y)
