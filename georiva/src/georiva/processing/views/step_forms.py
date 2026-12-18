@@ -254,10 +254,11 @@ class DatasetAsker(Asker):
     """A dataset the organisation may read: one of its Variables."""
 
     def fields(self, current):
-        from .forms import readable_variables, variable_choices
+        from .forms import readable_variables, suitable, variable_choices
 
         organisation = self.context["organisation"]
-        self._variables = {v.pk: v for v in readable_variables(organisation)}
+        readable = suitable(readable_variables(organisation), own_origin=self.context.get("own_origin", ""))
+        self._variables = {v.pk: v for v in readable}
         choices = [("", "---------"), *variable_choices(self._variables.values(), organisation)]
         initial = current.pk if current is not None else None
         # Not posted, the dataset already read stays.
@@ -470,6 +471,7 @@ class StepsForm(forms.Form):
         organisation=None,
         inputs=(),
         own_values=True,
+        own_origin="",
         **kwargs,
     ):
         super().__init__(*args, **kwargs)
@@ -501,7 +503,7 @@ class StepsForm(forms.Form):
                 bound = refs.parameter_of(value)
                 optional = bool(parameter.get("optional"))
                 default = parameter.get("default")
-                context = {"organisation": organisation}
+                context = {"organisation": organisation, "own_origin": own_origin}
                 if kind == Field.YEARS:
                     # Nothing needs a span: none is all of it.
                     optional = True

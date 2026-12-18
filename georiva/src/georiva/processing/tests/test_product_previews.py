@@ -229,9 +229,7 @@ class EmptyPreviewTests(PublishedDekadalRainfall):
     def make(self, parameters):
         graph = slot_normal_graph()
         graph["process_graph"]["load"]["arguments"]["units"] = "mm"
-        return previews.make(
-            organisation=self.organisation, graph=graph, parameters=parameters, key="a" * 64, width=64
-        )
+        return previews.make(organisation=self.organisation, graph=graph, parameters=parameters, key="a" * 64, width=64)
 
     def test_fewer_years_than_a_normal_needs_are_said(self):
         facts = self.make({"range": BASELINE_RANGE, "slot": DEKAD_16, "min_count": 500})
@@ -240,8 +238,6 @@ class EmptyPreviewTests(PublishedDekadalRainfall):
         self.assertIn("500", facts["empty_why"])
 
     def test_no_input_in_range_is_said(self):
-        facts = self.make(
-            {"range": ["2040-01-01T00:00:00Z", "2041-01-01T00:00:00Z"], "slot": DEKAD_16, "min_count": 1}
-        )
+        facts = self.make({"range": ["2040-01-01T00:00:00Z", "2041-01-01T00:00:00Z"], "slot": DEKAD_16, "min_count": 1})
         why = facts["empty_why"]
         self.assertIn("nothing from 2040-01-01 to 2040-12-31", why)

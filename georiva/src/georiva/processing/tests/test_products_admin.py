@@ -20,7 +20,7 @@ from georiva.processing.models import DerivationRun, DerivedProduct
 from georiva.processing.workflows import run as workflow
 from georiva.processing.workflows.templates import template_catalogue
 
-from .workflow_data import RANGE, PublishedDailyTemperature, publish_daily, reduce_over_t
+from .workflow_data import RANGE, PublishedDailyTemperature, PublishedForecastRainfall, publish_daily, reduce_over_t
 
 User = get_user_model()
 
@@ -667,3 +667,27 @@ class WordsOnPagesTests(AdminTestCase):
         self.walk_to_publish()
         text = self.soup(reverse("products_wizard", args=["publish"])).get_text(" ", strip=True)
         self.assertIn("2026-01-01 → 2026-01-04", text)
+
+
+class SuitableInputsTests(AdminTestCase, PublishedForecastRainfall):
+    def offered(self, soup, name="load"):
+        return [o.get_text(strip=True) for o in soup.select(f'select[name="{name}"] option') if o["value"]]
+
+    def test_a_forecast_input_offers_forecasts_only(self):
+        self.client.post(reverse("products_new"), {"template": "core:areas-above-or-below-thresholds"})
+        offered = self.offered(self.soup(reverse("products_wizard", args=["inputs"])))
+        self.assertTrue(offered)
+        self.assertTrue(all("AIFS" in label for label in offered), offered)
+
+    def test_an_analysed_input_offers_no_forecast(self):
+        self.start()
+        offered = self.offered(self.soup(reverse("products_wizard", args=["inputs"])))
+        self.assertFalse(any("AIFS" in label for label in offered), offered)
+
+    def test_a_products_own_output_is_never_its_input(self):
+        product = self.live()
+        own = product.output_collection.name
+        soup = self.soup(reverse("products_settings_step", args=[product.pk, "inputs"]))
+        self.assertFalse(any(own in label for label in self.offered(soup)), self.offered(soup))
+        steps = self.soup(reverse("products_settings_step", args=[product.pk, "steps"]))
+        self.assertFalse(any(own in label for label in self.offered(steps, "load__id")))

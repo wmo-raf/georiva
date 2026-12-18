@@ -51,6 +51,8 @@ class Editing:
     add_url: str
     editable: bool = True
     may_view_json: bool = False
+    #: The engine type of the product being built, once it is saved: what it writes is never offered to read.
+    own_origin: str = ""
 
     @property
     def inputs(self) -> list:
@@ -66,6 +68,7 @@ class Editing:
             organisation=self.organisation,
             inputs=self.inputs,
             own_values=listed,
+            own_origin=self.own_origin,
         )
 
 

@@ -27,6 +27,7 @@ from django.utils.translation import gettext_lazy
 
 from georiva.processing import products
 from georiva.processing.models import DerivedProduct
+from georiva.processing.workflows.templates import template_catalogue
 
 from . import builder
 from .forms import InputsForm, OutputsForm, schedule_form
@@ -74,12 +75,18 @@ def _form(product, slug, data):
         entries = products.inputs(target)
         initial = {e.node_id: e.variable.pk for e in entries if e.variable is not None and e.maker is None}
         initial.update({e.node_id: f"product:{e.maker.pk}" for e in entries if e.maker is not None})
+        template = template_catalogue.get(product.template) if product.template else None
+        matches = {}
+        if template is not None:
+            matches = {e.node_id: getattr(template.input(e.node_id), "match", None) for e in entries}
         return InputsForm(
             data,
             organisation=organisation,
             slots=input_slots(target),
             makers=_makers(product, entries),
             make_first=False,
+            matches=matches,
+            own_origin=product.engine_type,
             initial=initial,
         )
     if slug == SCHEDULE:
@@ -153,6 +160,7 @@ def editing(request, product) -> builder.Editing:
         add_url=reverse("products_steps_add", args=[product.pk]),
         editable=may(request.user, "change"),
         may_view_json=may(request.user, "view_json"),
+        own_origin=product.engine_type,
     )
     return found
 

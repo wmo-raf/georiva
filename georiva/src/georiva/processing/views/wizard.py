@@ -199,14 +199,17 @@ def _slots(template, graph=None):
     return found
 
 
-def _makers(request, template) -> dict:
-    """For each input another product makes: the name of what makes it, and the organisation's such products."""
+def _makers(request, template, draft=None) -> dict:
+    """For each input another product makes: the name of what makes it, and the organisation's such products
+    — never the product being made (``draft``, the wizard's saved draft)."""
     makers = {}
     for slot in template.inputs:
         if not slot.made_by:
             continue
         needed = template_catalogue.get(slot.made_by)
         found = scope_rows(request, DerivedProduct.objects.filter(template=slot.made_by)).order_by("name")
+        if draft is not None:
+            found = found.exclude(pk=draft.pk)
         makers[slot.node] = (needed.name if needed else slot.made_by, list(found))
     return makers
 
@@ -377,11 +380,14 @@ def step(request, step):
 
     if step == INPUTS:
         built = state.get("graph") if "graph" in state else (template.graph() if not template.inputs else None)
+        draft = _draft(request, state)
         form = InputsForm(
             data,
             organisation=organisation,
             slots=_slots(template, built),
-            makers=_makers(request, template),
+            makers=_makers(request, template, draft),
+            matches={i.node: i.match for i in template.inputs},
+            own_origin=draft.engine_type if draft is not None else "",
             initial=_inputs_initial(state) if built is None else _built_initial(template, organisation, state),
         )
         if data is not None and form.is_valid():

@@ -36,7 +36,7 @@ class Suggestion:
         return f"{reverse('products_new')}?{query}"
 
 
-def _collection_keys(collections) -> dict:
+def collection_keys(collections) -> dict:
     """Each collection's ``"<feed app label>/<definition key>"``, of every feed that declared it."""
     from georiva.sources.models import DataFeedCollectionLink
 
@@ -80,7 +80,7 @@ def suggestions(collections, organisation, *, templates=None) -> list[Suggestion
     offered = [(t, i) for t in templates for i in t.inputs if i.match is not None and i.match.asks()]
     if not collections or not offered:
         return []
-    keys = _collection_keys(collections)
+    keys = collection_keys(collections)
     made = _made(organisation)
     variables: dict[int, list] = {}
     found = (
@@ -108,7 +108,7 @@ def fitting(slot, variable) -> bool:
     if slot.match is None:
         return False
     collection = variable.collection
-    return slot.match.fits(variable, collection, _collection_keys([collection]).get(collection.pk, ()))
+    return slot.match.fits(variable, collection, collection_keys([collection]).get(collection.pk, ()))
 
 
 def suggestions_for(collection, organisation) -> list[Suggestion]:
