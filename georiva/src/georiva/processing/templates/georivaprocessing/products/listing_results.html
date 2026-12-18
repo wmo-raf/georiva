@@ -1,0 +1,23 @@
+{% extends "core/cards/listing_results.html" %}
+{% load i18n wagtailadmin_tags %}
+
+{% comment %}
+    Results-only fragment of the Derived products listing: a card listing
+    (core/cards/listing_results.html), each card a product — when it runs, what it reads and
+    the collection it makes.
+{% endcomment %}
+
+{% block card_facts %}
+    {{ row.run_mode }}
+    {% if row.reads %}&middot; {% blocktrans with names=row.reads|join:", " %}reads {{ names }}{% endblocktrans %}{% endif %}
+    {% if row.output %}&middot; {% blocktrans with name=row.output.name %}makes {{ name }}{% endblocktrans %}{% endif %}
+{% endblock %}
+
+{% block card_actions %}
+    <a class="button button-small button-secondary" href="{% url 'products_runs' row.product.pk %}">{% trans "Runs" %}</a>
+    {% dropdown toggle_icon="dots-horizontal" toggle_aria_label=_("More product options") %}
+        <a href="{% url 'products_workflow' row.product.pk %}">{% icon name="list-ul" %}{% trans "Workflow" %}</a>
+        <a href="{% url 'products_neighbours' row.product.pk %}">{% icon name="link" %}{% trans "Inputs & outputs" %}</a>
+        <a href="{{ row.settings_url }}">{% icon name="cog" %}{% trans "Settings" %}</a>
+    {% enddropdown %}
+{% endblock %}

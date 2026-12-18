@@ -207,7 +207,7 @@ class PullFeedMonthTests(FeedPageBase):
     def test_the_switch_marks_the_view_shown(self, _now):
         soup, _days = self.days()
         self.assertEqual(soup.select_one('.gr-views [aria-current="page"]').get_text(strip=True), "Calendar")
-        self.assertIsNone(soup.select_one("table.gfeed-activity"))
+        self.assertIsNone(soup.select_one("table.gr-object-activity"))
 
 
 class TheListNarrowedToADayTests(FeedPageBase):
@@ -218,8 +218,8 @@ class TheListNarrowedToADayTests(FeedPageBase):
         _run(feed, at(19, 0))
         url = reverse("data_feed_detail", kwargs={"pk": feed.pk})
         soup = self.soup(url, day="2026-11-18")
-        self.assertEqual(len(soup.select("table.gfeed-activity tbody tr")), 2)
-        chips = [chip.get_text(" ", strip=True) for chip in soup.select(".gfeed-activity__chips a")]
+        self.assertEqual(len(soup.select("table.gr-object-activity tbody tr")), 2)
+        chips = [chip.get_text(" ", strip=True) for chip in soup.select(".gr-object-activity__chips a")]
         self.assertEqual(chips[0], "Day: Wed 18 Nov 2026")
         self.assertIn("All 2", chips)
 

@@ -7,3 +7,43 @@ def register_lineage_urls():
     from .lineage_views import attempt_inputs
 
     return [path("derivations/attempts/<uuid:event_id>/inputs/", attempt_inputs, name="derivation_attempt_inputs")]
+
+
+@hooks.register("register_admin_urls")
+def register_product_urls():
+    """Derived products (ADR 0066 §21): the listing, the wizard, a product's page and its Settings."""
+    from .views import listing, product_page, settings, wizard
+
+    return [
+        path("derived-products/", listing.products_list, name="products_list"),
+        path("derived-products/results/", listing.products_list_results, name="products_list_results"),
+        path("derived-products/new/", wizard.new, name="products_new"),
+        path("derived-products/new/<slug:step>/", wizard.step, name="products_wizard"),
+        path("derived-products/<int:pk>/", product_page.overview, name="products_page"),
+        path("derived-products/<int:pk>/workflow/", product_page.workflow, name="products_workflow"),
+        path("derived-products/<int:pk>/inputs-outputs/", product_page.neighbours, name="products_neighbours"),
+        path("derived-products/<int:pk>/runs/", product_page.runs, name="products_runs"),
+        path("derived-products/<int:pk>/publish/", product_page.publish, name="products_publish"),
+        path("derived-products/<int:pk>/pause/", product_page.pause, name="products_pause"),
+        path("derived-products/<int:pk>/resume/", product_page.resume, name="products_resume"),
+        path("derived-products/<int:pk>/settings/", settings.home, name="products_settings"),
+        path("derived-products/<int:pk>/settings/<slug:slug>/", settings.step, name="products_settings_step"),
+    ]
+
+
+@hooks.register("register_permissions")
+def register_product_permissions():
+    """View, add and change; publish and pause; see a workflow's JSON (ADR 0066 §26)."""
+    from django.contrib.auth.models import Permission
+
+    return Permission.objects.filter(
+        content_type__app_label="georivaprocessing",
+        content_type__model="derivedproduct",
+        codename__in=[
+            "view_derivedproduct",
+            "add_derivedproduct",
+            "change_derivedproduct",
+            "publish_derivedproduct",
+            "view_json_derivedproduct",
+        ],
+    )

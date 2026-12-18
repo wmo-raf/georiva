@@ -1,0 +1,73 @@
+/* Derived products' own pieces (ADR 0066 §21): the step cards of a workflow, the facts of a
+   panel, the wizard's actions. The page itself is an Object page (core/css/object_page.css).
+   Colours are Wagtail admin --w-color-* tokens. */
+
+/* A workflow as a list of steps, each a card, numbered down a rail. */
+.gr-product-steps {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    margin: 0 0 1.5rem;
+    padding: 0;
+    list-style: none;
+}
+.gr-product-step {
+    padding: 0.75rem 1rem;
+    border: 1px solid var(--w-color-border-furniture);
+    border-radius: 0.5rem;
+    background: var(--w-color-surface-page);
+}
+.gr-product-step--result { border-inline-start: 3px solid var(--w-color-positive-100); }
+.gr-product-step__head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+}
+.gr-product-step__number {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 1.5rem;
+    height: 1.5rem;
+    border-radius: 50%;
+    font-size: 0.8125rem;
+    font-weight: 700;
+    background: color-mix(in srgb, var(--w-color-text-meta) 15%, transparent);
+}
+.gr-product-step__label { font-weight: 600; }
+.gr-product-step__process { font-size: 0.8125rem; color: var(--w-color-text-meta); }
+.gr-product-step__description { margin: 0.35rem 0 0; color: var(--w-color-text-meta); }
+.gr-product-step__note { color: var(--w-color-text-meta); font-size: 0.8125rem; }
+.gr-product-step__arguments,
+.gr-product-facts {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    gap: 0.25rem 1rem;
+    margin: 0.5rem 0 0;
+    font-size: 0.875rem;
+}
+.gr-product-step__arguments dt,
+.gr-product-facts dt { color: var(--w-color-text-meta); }
+.gr-product-step__arguments dd,
+.gr-product-facts dd { margin: 0; overflow-wrap: anywhere; }
+
+.gr-product-muted { color: var(--w-color-text-meta); }
+
+.gr-product-json summary { cursor: pointer; font-weight: 600; }
+.gr-product-json pre {
+    max-height: 30rem;
+    overflow: auto;
+    padding: 0.75rem;
+    border: 1px solid var(--w-color-border-furniture);
+    border-radius: 0.5rem;
+}
+
+.gr-product-confirm { display: block; margin-bottom: 0.75rem; }
+
+.pwiz-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin-top: 1.5rem;
+}

@@ -78,6 +78,8 @@ georiva/src/georiva/          # Main Django application
 │   │                         #   or deliveries into it, for the Runs and Deliveries tabs' Calendar view;
 │   │                         #   feed_health.py is the home page's Feed health panel (ADR 0064), read from the
 │   │                         #   listing's own rows: five groups of feeds, then those needing attention, with why;
+│   │                         #   object_page.py is what every Object page shares (header, tabs, activity list;
+│   │                         #   templates/core/object_page/, static/core/css/object_page.css);
 │   │                         #   feed_page.py is a feed's page, one shell whatever its kind (ADR 0060): the card's
 │   │                         #   header as a panel (static/core/css/panel.css, the Collection page's too) with a rhythm band
 │   │                         #   (last runs or deliveries, the last one, what happens next), then a strip of tabs, each
@@ -153,10 +155,16 @@ georiva/src/georiva/          # Main Django application
 │   ├── models.py             # DerivationRun, DerivationLink (lineage: derived Item ← source Item),
 │   │                         #   DerivedProduct, ProductOutputPublished / ProductOutputRetracted (ADR 0066)
 │   ├── products.py           # Derived products: new_product (fills each load's unit), publish (validate,
-│   │                         #   digest), run (`run_product`); `ProductUnits` is a product as the engine sees it
+│   │                         #   digest), run (`run_product`), from_template, pause/resume, inputs/readers_of;
+│   │                         #   `ProductUnits` is a product as the engine sees it
 │   ├── workflows/            # openEO graphs: processes.py (`@process`, `process_registry`, its catalogue;
 │   │                         #   plugins' `processes` modules discovered), standard.py, load.py
-│   │                         #   (`load_collection`), run.py (`run_graph`, `digest`)
+│   │                         #   (`load_collection`), run.py (`run_graph`, `digest`), templates.py
+│   │                         #   (`ProductTemplate`, `template_catalogue`: core's product_templates.py and each
+│   │                         #   plugin's `product_templates` module)
+│   ├── views/                # Derived products in the admin (ADR 0066 §21): listing.py (Card listing),
+│   │                         #   product_page.py (Object page; permissions view/add/change/publish/view_json),
+│   │                         #   settings.py (Settings steps), wizard.py (from a template), forms.py, steps.py
 │   └── recipes/              # climatology.py — a recipe reads its inputs from published Items;
 │                             #   there is no staging tier (ADR 0066 §8)
 ├── geoprocessing/            # Pure compute library — no Django, no storage, no request layer

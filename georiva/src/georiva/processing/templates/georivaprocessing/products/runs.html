@@ -1,0 +1,10 @@
+{% extends "georivaprocessing/products/base.html" %}
+{% load i18n %}
+{% comment %}
+    A product's Runs: each unit's state, and why a failed one failed (ADR 0066 §23).
+{% endcomment %}
+
+{% block tab_content %}
+    {% trans "No unit has run yet: a product runs once it is published." as no_runs %}
+    {% include "core/object_page/_activity_list.html" with activity=activity empty_text=no_runs %}
+{% endblock %}

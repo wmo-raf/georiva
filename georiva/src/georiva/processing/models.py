@@ -488,8 +488,19 @@ class DerivedProduct(TimeStampedModel):
         help_text=_("The collection this product writes, created when it first runs. No other product writes it."),
     )
     output_variable = models.SlugField(max_length=100, help_text=_("The slug of the Variable the output is in."))
+    template = models.CharField(
+        max_length=200,
+        blank=True,
+        default="",
+        help_text=_("The id of the template it was made from, if any. Only said: the product is a copy."),
+    )
 
     class Meta:
+        # Wagtail model permissions (ADR 0066 §26): view, add and change are Django's own.
+        permissions = [
+            ("publish_derivedproduct", "Can publish, pause and resume a derived product"),
+            ("view_json_derivedproduct", "Can see a derived product's workflow as JSON"),
+        ]
         constraints = [
             models.UniqueConstraint(fields=["organisation", "slug"], name="unique_derived_product_slug_per_org"),
         ]

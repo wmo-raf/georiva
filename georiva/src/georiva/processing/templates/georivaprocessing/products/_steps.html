@@ -1,0 +1,31 @@
+{% load i18n %}
+{% comment %}
+    A workflow as a list of step cards, read-only (ADR 0066 §24): each step's number, its
+    process in words and what it is for, then its arguments as bound — a dataset by name, a
+    parameter by its value, another step by its number. Takes `steps`, StepCards from
+    processing.views.steps.
+{% endcomment %}
+<ol class="gr-product-steps">
+    {% for step in steps %}
+        <li class="gr-product-step{% if step.result %} gr-product-step--result{% endif %}">
+            <div class="gr-product-step__head">
+                <span class="gr-product-step__number">{{ step.number }}</span>
+                <span class="gr-product-step__label">{{ step.label }}</span>
+                <code class="gr-product-step__process">{{ step.process_id }}</code>
+                {% if step.result %}<span class="gr-badge gr-badge--outline">{% trans "Output" %}</span>{% endif %}
+            </div>
+            {% if step.description %}<p class="gr-product-step__description">{{ step.description }}</p>{% endif %}
+            {% if step.arguments %}
+                <dl class="gr-product-step__arguments">
+                    {% for argument in step.arguments %}
+                        <dt>{{ argument.name }}</dt>
+                        <dd>
+                            {% if argument.url %}<a href="{{ argument.url }}">{{ argument.value }}</a>{% else %}{{ argument.value }}{% endif %}
+                            {% if argument.note %}<span class="gr-product-step__note">({{ argument.note }})</span>{% endif %}
+                        </dd>
+                    {% endfor %}
+                </dl>
+            {% endif %}
+        </li>
+    {% endfor %}
+</ol>

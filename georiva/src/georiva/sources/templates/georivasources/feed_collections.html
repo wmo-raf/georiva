@@ -1,4 +1,5 @@
 {% extends "core/feeds/settings/base.html" %}
+{% load i18n %}
 {% comment %}
     A pull or Harvest feed's Collections tab (ADR 0060 §3): the species' own panel, when it
     has one, above the cards every kind shares.
@@ -8,5 +9,6 @@
     {% if real_feed.setup_panel_template %}
         {% include real_feed.setup_panel_template with feed=real_feed %}
     {% endif %}
-    {% include "core/feeds/page/_collection_cards.html" %}
+    {% trans "This feed fills no collection yet." as no_collections %}
+    {% include "core/object_page/_collection_cards.html" with empty_text=no_collections %}
 {% endblock %}

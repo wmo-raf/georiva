@@ -1,0 +1,52 @@
+{% extends "georivaprocessing/products/base.html" %}
+{% load i18n wagtailadmin_tags %}
+{% comment %}
+    A product's Settings (ADR 0066 §21): the strip of its wizard's steps, then the step — one
+    short form and its Save, or what is fixed and why. Read-only without permission to change.
+{% endcomment %}
+
+{% block tab_content %}
+    {% trans "Settings steps" as steps_label %}
+    <nav class="gr-settings-steps" aria-label="{{ steps_label }}">
+        <ol class="gr-settings-steps__list">
+            {% for entry in settings_steps %}
+                <li><a class="gr-settings-steps__step" href="{{ entry.url }}"{% if entry.active %} aria-current="page"{% endif %}>{{ entry.label }}</a></li>
+            {% endfor %}
+        </ol>
+    </nav>
+
+    <div class="gr-settings-tab">
+        {% if live and editable %}
+            <p class="gr-settings-tab__intro">{% trans "A change here reaches what the product makes once you publish it again." %}</p>
+        {% endif %}
+
+        {% if step.slug == "steps" %}
+            <p class="gr-settings-fixed__why">{% trans "The steps were set when the product was made, from its template. Their arguments are changed on the other steps." %}</p>
+            {% include "georivaprocessing/products/_steps.html" %}
+        {% else %}
+            {% if output_collection %}
+                <dl class="gr-settings-fixed">
+                    <dt>{% trans "Output collection" %}</dt>
+                    <dd>
+                        <a href="{% url 'collection_items_list' output_collection.pk %}">{{ output_collection.catalog.name }} › {{ output_collection.name }}</a> <code>{{ output_collection.slug }}</code>
+                        <span class="gr-settings-fixed__why">{% trans "Fixed once made: its items and addresses are in it." %}</span>
+                    </dd>
+                </dl>
+            {% endif %}
+            <form method="post" novalidate>
+                {% csrf_token %}
+                {% if form.non_field_errors %}
+                    <div class="help-block help-critical">{% icon name="warning" %}{% for error in form.non_field_errors %}{{ error }} {% endfor %}</div>
+                {% endif %}
+                {% for field in form %}{% formattedfield field %}{% endfor %}
+                {% if editable %}
+                    <div class="gr-settings-tab__actions">
+                        <button type="submit" class="button">{% trans "Save" %}</button>
+                    </div>
+                {% else %}
+                    <p class="gr-settings-tab__read-only">{% trans "You can read these settings but not change them." %}</p>
+                {% endif %}
+            </form>
+        {% endif %}
+    </div>
+{% endblock %}

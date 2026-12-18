@@ -1,0 +1,14 @@
+{% extends "georivaprocessing/products/wizard/base.html" %}
+{% load i18n wagtailadmin_tags %}
+{% comment %}
+    Step 2: the data each of the template's inputs reads, from what the organisation can read.
+{% endcomment %}
+
+{% block wizard_content %}
+    <p class="gr-object-tab__intro">{% blocktrans with name=template.name %}Which data {{ name }} reads. It is read in the unit it is shown in now; changing that unit later changes nothing the product makes.{% endblocktrans %}</p>
+    <form method="post" novalidate>
+        {% csrf_token %}
+        {% for field in form %}{% formattedfield field %}{% endfor %}
+        {% include "georivaprocessing/products/wizard/_actions.html" %}
+    </form>
+{% endblock %}

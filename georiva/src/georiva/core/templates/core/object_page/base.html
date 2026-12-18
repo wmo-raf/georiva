@@ -1,0 +1,25 @@
+{% extends "wagtailadmin/generic/base.html" %}
+{% load i18n static %}
+{% comment %}
+    Every page of an Object page (ui_patterns.md), a tab or a page under one, whatever the kind
+    of thing: its header in `object_header`, then the tab's body in `tab_content`. A kind's base
+    extends this, keeping `extra_css` with {{ block.super }}; the context comes from
+    core.views.object_page.shell_context.
+{% endcomment %}
+
+{% block titletag %}{{ header_title }}{% endblock %}
+
+{% block extra_css %}
+    {{ block.super }}
+    <link rel="stylesheet" href="{% static 'core/css/badges.css' %}">
+    <link rel="stylesheet" href="{% static 'core/css/panel.css' %}">
+    <link rel="stylesheet" href="{% static 'core/css/status.css' %}">
+    <link rel="stylesheet" href="{% static 'core/css/cards.css' %}">
+    <link rel="stylesheet" href="{% static 'core/css/settings_tabs.css' %}">
+    <link rel="stylesheet" href="{% static 'core/css/object_page.css' %}">
+{% endblock %}
+
+{% block main_content %}
+    {% block object_header %}{% include "core/object_page/_header.html" %}{% endblock %}
+    {% block tab_content %}{% endblock %}
+{% endblock %}

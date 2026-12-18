@@ -1,0 +1,24 @@
+{% extends "georivaprocessing/products/wizard/base.html" %}
+{% load i18n %}
+{% comment %}
+    Step 1: the template to start from — what each makes, in plain words.
+{% endcomment %}
+
+{% block wizard_content %}
+    <p class="gr-object-tab__intro">{% trans "Start from a ready-made product. You choose its data, its range and where its output goes; nothing is created until the last step." %}</p>
+    <ul class="gr-object-cards">
+        {% for template in templates %}
+            <li class="gr-object-card">
+                <h3 class="gr-object-card__name">{{ template.name }}</h3>
+                <p class="gr-object-card__meta">{{ template.summary }}</p>
+                <form method="post" class="gr-object-card__actions">
+                    {% csrf_token %}
+                    <input type="hidden" name="template" value="{{ template.id }}">
+                    <button type="submit" class="button button-small{% if template.id != chosen %} button-secondary{% endif %}">{% trans "Use this template" %}</button>
+                </form>
+            </li>
+        {% empty %}
+            <li class="gr-object-empty">{% trans "No template is installed." %}</li>
+        {% endfor %}
+    </ul>
+{% endblock %}

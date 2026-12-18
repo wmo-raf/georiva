@@ -48,7 +48,7 @@ class DataFeedEditView(generic.EditView):
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         context["feed_page"] = self.shell["feed_page"]
-        context["feed_kind_label"] = self.shell["feed_kind_label"]
+        context["object_page"] = self.shell["object_page"]
         return context
 
     def get_success_url(self):

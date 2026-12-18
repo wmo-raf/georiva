@@ -81,7 +81,7 @@ def _took(seconds):
 def _run_row(feed, real_feed):
     """Turns one of ``feed``'s FetchRuns into a row of its Runs tab (ADR 0060 §3)."""
     from georiva.core.views.feed_history import _RUN_COLOURS, GREY, WARNING
-    from georiva.core.views.feed_page import ActivityRow
+    from georiva.core.views.object_page import ActivityRow
     from georiva.sources.acquisition_tracking import retry_display, run_duration_seconds, with_live_counters
     from georiva.sources.models import FetchRun
 
@@ -133,7 +133,8 @@ def data_feed_detail(request, pk):
     """A pull or Harvest feed's page: its Runs tab (ADR 0060). It is where "Run now"
     and "Check for new files" post to."""
     from georiva.core.views.feed_calendar import pull_month
-    from georiva.core.views.feed_page import RUNS, activity, activity_views, shell_context
+    from georiva.core.views.feed_page import RUNS, shell_context
+    from georiva.core.views.object_page import activity, activity_views
     from georiva.sources.acquisition_tracking import feed_fetch_runs
     from georiva.sources.models import FetchRun
 

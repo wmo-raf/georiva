@@ -1,24 +1,24 @@
 {% load i18n %}
 {% comment %}
-    A feed's Collections tab's cards, the same for every kind (ADR 0060 §3): each collection
-    the feed fills, and each one it offers but does not yet. Takes `collection_cards`, dicts
+    Cards of collections on an Object page: a feed's Collections (ADR 0060 §3) — each one the
+    feed fills, and each one it offers but does not yet. Takes `empty_text` and `collection_cards`, dicts
     of name, meta (strings), tags (strings), actions ({label, url, go, primary, danger}),
     variables ({name, sources}) and available (offered, not added).
 {% endcomment %}
 {% if collection_cards %}
-    <ul class="gfeed-cards">
+    <ul class="gr-object-cards">
         {% for card in collection_cards %}
-            <li class="gfeed-card{% if card.available %} gfeed-card--available{% endif %}">
-                <div class="gfeed-card__head">
-                    <h3 class="gfeed-card__name">{{ card.name }}</h3>
+            <li class="gr-object-card{% if card.available %} gr-object-card--available{% endif %}">
+                <div class="gr-object-card__head">
+                    <h3 class="gr-object-card__name">{{ card.name }}</h3>
                     {% if card.available %}<span class="gr-badge gr-badge--dashed">{% trans "Not added" %}</span>{% endif %}
                 </div>
-                {% if card.meta %}<p class="gfeed-card__meta">{{ card.meta|join:" · " }}</p>{% endif %}
+                {% if card.meta %}<p class="gr-object-card__meta">{{ card.meta|join:" · " }}</p>{% endif %}
                 {% if card.tags %}
-                    <div class="gfeed-card__tags">{% for tag in card.tags %}<span class="gr-badge gr-badge--outline">{{ tag }}</span>{% endfor %}</div>
+                    <div class="gr-object-card__tags">{% for tag in card.tags %}<span class="gr-badge gr-badge--outline">{{ tag }}</span>{% endfor %}</div>
                 {% endif %}
                 {% if card.variables %}
-                    <details class="gfeed-card__variables">
+                    <details class="gr-object-card__variables">
                         <summary>{% blocktrans count counter=card.variables|length %}{{ counter }} variable{% plural %}{{ counter }} variables{% endblocktrans %}</summary>
                         <table class="listing">
                             <thead><tr><th>{% trans "Variable" %}</th><th>{% trans "Read from" %}</th></tr></thead>
@@ -33,7 +33,7 @@
                         </table>
                     </details>
                 {% endif %}
-                <div class="gfeed-card__actions">
+                <div class="gr-object-card__actions">
                     {% for action in card.actions %}
                         {% if action.go %}
                             {% include "core/includes/go_button.html" with url=action.url label=action.label %}
@@ -46,5 +46,5 @@
         {% endfor %}
     </ul>
 {% else %}
-    <p class="gfeed-empty">{% trans "This feed fills no collection yet." %}</p>
+    <p class="gr-object-empty">{{ empty_text }}</p>
 {% endif %}

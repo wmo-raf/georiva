@@ -8,8 +8,7 @@ User = get_user_model()
 
 class DataMenuTests(TestCase):
     """Every data surface lives under the "Data" menu group: Add Data, Catalogs,
-    the feeds, then Download access. Derived products have no menu item at all —
-    they are reached from each pull feed's dashboard."""
+    the feeds, Derived products, then Download access."""
 
     def setUp(self):
         self.user = User.objects.create_superuser("admin", "a@a.com", "pw")
@@ -38,13 +37,14 @@ class DataMenuTests(TestCase):
         user.user_permissions.add(*Permission.objects.filter(codename__in=codenames))
         return user
 
-    def test_data_group_lists_add_data_catalogs_the_feeds_and_download_access_in_order(self):
+    def test_data_group_lists_add_data_catalogs_the_feeds_derived_products_and_download_access_in_order(self):
         self.assertEqual(
             self._data_labels(self._request()),
             [
                 "Add Data",
                 "Catalogs",
                 "Feeds",
+                "Derived products",
                 "Download access",
             ],
         )

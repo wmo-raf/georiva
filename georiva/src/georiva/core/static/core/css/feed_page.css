@@ -1,47 +1,14 @@
-/* A feed's page, whatever its kind (ADR 0060): the header, and the pieces every
-   tab draws its body with. Panels are core's own (panel.css), and so are the status
-   chips (status.css) and filter chips (cards.css); the mark colours are the
-   Feeds listing's (feed_rows.css); the tab strip is the Settings tabs' own
-   (settings_tabs.css). Colours are Wagtail admin --w-color-* tokens. */
+/* A feed's page, whatever its kind (ADR 0060): what only a feed has on its Object page
+   (object_page.css) — its kind's colour and its rhythm. The mark colours are the Feeds
+   listing's (feed_rows.css). Colours are Wagtail admin --w-color-* tokens. */
 
-/* The header is a panel (panel.css): name, kind, health and actions in its grey head; the
-   reason, the facts and the rhythm under it. */
-.gfeed-page__head {
-    --gfeed-kind-pull: var(--w-color-text-link-default);
-    --gfeed-kind-push: color-mix(in srgb, var(--w-color-primary) 55%, var(--w-color-text-label));
-    --gfeed-kind-harvest: var(--w-color-text-meta);
-    margin-bottom: 1rem;
-    /* Its "⋯" menu opens below the head: let it out of the panel. */
-    overflow: visible;
-}
-.gfeed-page__head > .gr-panel__head { border-radius: 8px 8px 0 0; }
-
-.gfeed-page__kind { flex: none; display: inline-flex; }
-.gfeed-page__kind svg { width: 1.25rem; height: 1.25rem; }
-.gfeed-page--pull .gfeed-page__kind { color: var(--gfeed-kind-pull); }
-.gfeed-page--push .gfeed-page__kind { color: var(--gfeed-kind-push); }
-.gfeed-page--harvest .gfeed-page__kind { color: var(--gfeed-kind-harvest); }
-
-.gfeed-page__name {
-    font-size: 1.25rem;
-    line-height: 1.2;
-    overflow-wrap: anywhere;
-}
-
-.gfeed-page__kind-label {
-    font-size: 0.875rem;
-    color: var(--w-color-text-meta);
-}
-
-.gfeed-page__facts {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.25rem 1.25rem;
-    margin: 0;
-    font-size: 0.875rem;
-    color: var(--w-color-text-meta);
-}
-.gfeed-page__facts span { white-space: nowrap; }
+/* Each kind of feed draws its icon in its own colour, as on the Feeds listing. */
+.gfeed-page--pull { --gfeed-kind: var(--w-color-text-link-default); }
+.gfeed-page--push { --gfeed-kind: color-mix(in srgb, var(--w-color-primary) 55%, var(--w-color-text-label)); }
+.gfeed-page--harvest { --gfeed-kind: var(--w-color-text-meta); }
+.gfeed-page--pull .gr-object-page__icon,
+.gfeed-page--push .gr-object-page__icon,
+.gfeed-page--harvest .gr-object-page__icon { color: var(--gfeed-kind); }
 
 /* The rhythm: a band of the header's body (gr-panel__band) — the last runs or deliveries,
    the last one, and what happens next. */
@@ -100,78 +67,5 @@
     .gfeed-rhythm { grid-template-columns: minmax(0, 1fr); }
     .gfeed-rhythm__block + .gfeed-rhythm__block { border-inline-start: 0; border-top: 1px solid var(--w-color-border-furniture); }
 }
-.gfeed-page__facts b { font-weight: 500; color: var(--w-color-text-label); }
-
-/* A tab's own explainer line, under the strip. */
-.gfeed-tab__intro {
-    margin: 0 0 1rem;
-    color: var(--w-color-text-meta);
-}
-
-/* The Runs and Deliveries lists (ADR 0060 §3): outcome chips, then a listing table. */
-.gfeed-activity__chips { margin-bottom: 1rem; }
-.gfeed-activity__when { white-space: nowrap; }
-.gfeed-activity__summary { color: var(--w-color-text-meta); font-size: 0.875rem; }
-.gfeed-activity__number { text-align: end; white-space: nowrap; font-variant-numeric: tabular-nums; }
-
-/* The Collections tab's cards, the same for every kind (ADR 0060 §3). */
-.gfeed-cards {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(17.5rem, 1fr));
-    gap: 1rem;
-    margin: 0;
-    padding: 0;
-    list-style: none;
-}
-
-.gfeed-card {
-    display: flex;
-    flex-direction: column;
-    gap: 0.5rem;
-    padding: 1rem;
-    border: 1px solid var(--w-color-border-furniture);
-    border-radius: 0.5rem;
-    background: var(--w-color-surface-page);
-}
-
-/* Offered by the feed, not yet added. */
-.gfeed-card--available {
-    border-style: dashed;
-    opacity: 0.8;
-}
-
-.gfeed-card__head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.5rem;
-}
-
-.gfeed-card__name { margin: 0; font-size: 1rem; font-weight: 600; }
-.gfeed-card__meta { margin: 0; font-size: 0.85rem; color: var(--w-color-text-meta); }
-.gfeed-card__tags { display: flex; flex-wrap: wrap; gap: 0.35rem; }
-
-.gfeed-card__actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.4rem;
-    margin-top: auto;
-    padding-top: 0.25rem;
-}
-
-/* A card's Variables: where each comes from in what arrives. */
-.gfeed-card__variables summary {
-    cursor: pointer;
-    font-size: 0.875rem;
-    font-weight: 600;
-}
-.gfeed-card__variables table { margin-top: 0.5rem; }
-
-.gfeed-empty {
-    padding: 1.5rem;
-    color: var(--w-color-text-meta);
-    text-align: center;
-}
-
 /* A Settings tab drawn by Wagtail's own form keeps its "Collapse all" in the top right corner. */
 .gfeed-page--under-minimap { padding-top: 2.5rem; }

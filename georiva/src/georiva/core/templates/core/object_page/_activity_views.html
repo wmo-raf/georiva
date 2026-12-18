@@ -1,7 +1,7 @@
 {% load i18n %}
 {% comment %}
     The List | Calendar switch over an Activity tab: the same runs or deliveries as rows, or as
-    a month of days. Takes `views`, from core.views.feed_page.activity_views.
+    a month of days. Takes `views`, from core.views.object_page.activity_views.
 {% endcomment %}
 <div class="gr-views" role="group" aria-label="{% trans 'View' %}">
     <a class="gr-views__option" href="{{ views.list_url }}"{% if not views.calendar %} aria-current="page"{% endif %}>{% trans "List" %}</a>

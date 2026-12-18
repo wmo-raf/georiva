@@ -124,8 +124,16 @@ def urlconf_georivacore():
 # viewset's own menu item, so who sees it is still decided by the viewset's
 # permission policy. Download access is
 # shown to every member, who see it read-only unless an org admin (ADR 0057 §9).
-# Derived products are reached from each pull feed's dashboard, not from a menu
-# item.
+# Derived products (ADR 0066 §21) are shown to who may view them.
+class DerivedProductsMenuItem(MenuItem):
+    def is_shown(self, request):
+        from wagtail.permission_policies import ModelPermissionPolicy
+
+        from georiva.processing.models import DerivedProduct
+
+        return ModelPermissionPolicy(DerivedProduct).user_has_permission(request.user, "view")
+
+
 @hooks.register("register_admin_menu_item")
 def register_data_menu():
     return SubmenuMenuItem(
@@ -135,6 +143,9 @@ def register_data_menu():
                 MenuItem(_("Add Data"), reverse_lazy("add_data"), icon_name="plus", order=10),
                 catalog_viewset.get_menu_item(order=20),
                 MenuItem(_("Feeds"), reverse_lazy("feed_list"), icon_name="file-import", order=30),
+                DerivedProductsMenuItem(
+                    _("Derived products"), reverse_lazy("products_list"), icon_name="cogs", order=40
+                ),
                 MenuItem(_("Download access"), reverse_lazy("data_access"), icon_name="lock", order=50),
             ]
         ),
