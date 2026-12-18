@@ -11,7 +11,7 @@ from contextlib import nullcontext
 from functools import partial
 
 from georiva.config.celery import app
-from georiva.events.tasks import ChainedTask, SweepTask
+from georiva.events.tasks import ChainedTask, ReadSideTask, SweepTask
 from georiva.processing.constants import (
     RUN_UNIT_HARD_TIME_LIMIT_SECONDS,
     RUN_UNIT_SOFT_TIME_LIMIT_SECONDS,
@@ -196,6 +196,8 @@ def run_recipe_task(recipe_type: str, selector: dict = None):
 
 @app.task(
     name="georiva.processing.tasks.preview_task",
+    # It records no event and changes nothing GeoRiva holds: a context is welcome, never needed.
+    base=ReadSideTask,
     bind=True,
     max_retries=0,
     acks_late=True,
