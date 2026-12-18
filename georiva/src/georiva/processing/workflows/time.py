@@ -131,9 +131,9 @@ def aggregate_period(
     fields={"size": Field.LOOKBACK},
 )
 def rolling_sum(data, size: int):
-    """Each time step's total with the steps before it: ``size`` consecutive steps in all.
+    """Each time step's total with the steps before it, over a window of consecutive steps.
 
-    A 3-dekad total is each dekad's rain with the two dekads before it's. A step with
+    ``size`` is how many steps the window holds, the step itself among them. A 3-dekad total is each dekad's rain with the two dekads before it's. A step with
     fewer than ``size`` steps up to it has no total, nor has a place missing a value in
     any step of the window. A product run for each arriving period reads the steps it
     totals as its lookback window.
@@ -183,9 +183,10 @@ def deaccumulate(data):
     units=UnitRule.SAME,
     version="1",
     fields={"window": Field.GIVEN},
+    choices={"statistic": {"sum": "Total", "mean": "Mean", "max": "Highest", "min": "Lowest"}},
 )
 def window_statistic(data, window: list, statistic: Literal["sum", "mean", "max", "min"] = "max"):
-    """The ``statistic`` of each place over the steps of one forecast ``window``.
+    """The sum, mean, highest or lowest value of each place over the steps of one forecast window.
 
     ``window`` is ``[start, end]``: the steps after its start up to and including its
     end, each holding what happened over the interval ending at it. ``statistic`` is

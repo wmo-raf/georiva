@@ -157,6 +157,12 @@ class ProcessEntry:
     #: A result of several fields along ``bands`` (a fitted distribution's parameters): each band's name
     #: and how its unit follows the input's. Each is written as a Variable of its own; empty for one field.
     bands: dict = field(default_factory=dict, compare=False)
+    #: A choice's values in words, by parameter name then value: ``{"method": {"ML": "Maximum likelihood"}}``.
+    choices: dict = field(default_factory=dict, compare=False)
+
+    def choice_label(self, name: str, value) -> str:
+        """One of parameter ``name``'s choices in words: as declared, else the value itself."""
+        return str((self.choices.get(name) or {}).get(value, value))
 
     @property
     def summary(self) -> str:
@@ -330,6 +336,7 @@ def process(
     labels: dict | None = None,
     effects: Iterable[str] = (),
     bands: dict | None = None,
+    choices: dict | None = None,
 ):
     """Mark ``func`` as a process. It is registered where it is discovered, not here.
 
@@ -339,7 +346,8 @@ def process(
     well enough (:class:`Field`), ``labels`` a parameter's name in words.
     ``effects`` is anything the process would do besides compute — and declaring one
     refuses it (ADR 0066 §3). ``bands`` names the fields of a result of several, along
-    its ``bands`` dimension, each with its unit rule.
+    its ``bands`` dimension, each with its unit rule. ``choices`` says a choice's values in
+    words, by parameter name then value.
     """
 
     def mark(function):
@@ -380,6 +388,7 @@ def process(
             fields=asked,
             labels=dict(labels or {}),
             bands=band_rules,
+            choices={str(name): dict(words) for name, words in (choices or {}).items()},
         )
         return function
 

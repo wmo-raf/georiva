@@ -66,6 +66,11 @@ class ItemPreviewTests(TestCase):
         self.assertContains(response, 'data-asset-units="degF"')
         self.assertContains(response, ">212.00<")
 
+    def test_its_time_is_in_the_one_date_format(self):
+        response = self._preview(STORE, Asset.Format.ZARR)
+        self.assertContains(response, "2026-11-16 12:00 UTC")
+        self.assertNotContains(response, "Nov 16, 2026")
+
     def test_a_store_assets_grid_is_not_said_to_be_none(self):
         # A Store asset's grid is the store's; the row has no width or height of its own (#685).
         response = self._preview(STORE, Asset.Format.ZARR)

@@ -154,6 +154,7 @@ SPI_LIMIT = 8.21
     bands={"alpha": UnitRule.DIMENSIONLESS, "beta": UnitRule.SAME, "prob_zero": UnitRule.DIMENSIONLESS},
     fields={"slot": Field.SLOT},
     labels={"slot": "Calendar slot", "method": "How the distribution is fitted"},
+    choices={"method": {"ML": "Maximum likelihood", "APP": "Thom's approximation (quicker)"}},
     version="1",
 )
 def spi_fit(data, slot: dict, method: Literal["ML", "APP"] = "ML"):

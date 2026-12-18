@@ -150,6 +150,26 @@ class PlainSummaryTests(SimpleTestCase):
                 self.assertNotIn("``", entry.summary)
                 self.assertNotIn(":func:", entry.summary)
 
+    def test_no_palette_summary_names_a_parameter_by_its_code_name(self):
+        """"size consecutive steps", "each of levels": a summary says what a parameter is, in words."""
+        import re
+
+        from georiva.processing.workflows import step_list
+
+        for entry in step_list.palette():
+            process = entry.entry if hasattr(entry, "entry") else entry
+            raw = process.spec.get("summary", "")
+            with self.subTest(process.id):
+                named = {p["name"] for p in process.parameters} & set(re.findall(r"``(\w+)``", raw))
+                self.assertFalse(named, raw)
+
+    def test_the_spi_fit_method_is_said_in_words(self):
+        from georiva.processing.workflows.processes import process_registry
+
+        fit = process_registry.get("spi_fit")
+        self.assertEqual(fit.choice_label("method", "ML"), "Maximum likelihood")
+        self.assertEqual(fit.choice_label("method", "APP"), "Thom's approximation (quicker)")
+
     def test_a_summary_running_over_lines_is_its_whole_first_paragraph(self):
         from georiva.processing.workflows.processes import process_registry
 

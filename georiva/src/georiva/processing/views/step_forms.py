@@ -83,7 +83,8 @@ class ChoiceAsker(Asker):
         schemas = self.schema if isinstance(self.schema, list) else [self.schema]
         enum = next((s["enum"] for s in schemas if isinstance(s, dict) and s.get("enum")), [])
         # One of a few values, the first when none is given: never none.
-        choices = [(v, v) for v in enum]
+        words = self.context.get("choice_label") or (lambda value: value)
+        choices = [(v, words(v)) for v in enum]
         return {self.key: forms.ChoiceField(label=self.label, choices=choices, initial=current)}
 
     def value(self, cleaned, form):
@@ -503,7 +504,11 @@ class StepsForm(forms.Form):
                 bound = refs.parameter_of(value)
                 optional = bool(parameter.get("optional"))
                 default = parameter.get("default")
-                context = {"organisation": organisation, "own_origin": own_origin}
+                context = {
+                    "organisation": organisation,
+                    "own_origin": own_origin,
+                    "choice_label": lambda value, entry=entry, name=name: entry.choice_label(name, value),
+                }
                 if kind == Field.YEARS:
                     # Nothing needs a span: none is all of it.
                     optional = True

@@ -17,9 +17,11 @@ from datetime import datetime
 
 from django.urls import reverse
 from django.utils.translation import gettext as _
+from django.utils.translation import gettext_lazy as _lazy
 
 from georiva.geoprocessing import slots
 from georiva.processing.products import PERIOD
+from georiva.processing.products.constants import RUN, WINDOW
 from georiva.processing.workflows import refs, step_list
 from georiva.processing.workflows import run as workflow
 from georiva.processing.workflows.processes import plain, process_registry
@@ -208,10 +210,17 @@ def _shown(node: dict, arguments: dict, numbers: dict, found=None, *, leave_out=
         if refs.is_parameter_ref(value, PERIOD) and PERIOD not in arguments:
             shown.append(StepArgument(label, _("each period, as it arrives")))
             continue
+        given = _GIVEN.get(value.get("from_parameter")) if refs.is_parameter_ref(value) else None
+        if given is not None and value["from_parameter"] not in arguments:
+            shown.append(StepArgument(label, str(given)))
+            continue
         if refs.is_parameter_ref(value):
-            note = _("the product's %(name)s") % {"name": value["from_parameter"].replace("_", " ")}
+            note = _parameter_note(value["from_parameter"], name)
             value = arguments.get(value["from_parameter"])
-        argument = StepArgument(label, text(value, numbers), note=note)
+        shown_value = text(value, numbers)
+        if entry is not None and isinstance(value, str) and name in entry.choices:
+            shown_value = entry.choice_label(name, value)
+        argument = StepArgument(label, shown_value, note=note)
         if found is not None and found.collection is not None and name == "id":
             argument.value = f"{found.collection.catalog.name} › {found.collection.name}"
             argument.url = reverse("collection_items_list", args=[found.collection.pk])
@@ -223,6 +232,21 @@ def _shown(node: dict, arguments: dict, numbers: dict, found=None, *, leave_out=
             argument.value = found.variable.name
         shown.append(argument)
     return shown
+
+
+#: What a product's run gives a step, in words, for a parameter no argument holds.
+_GIVEN = {
+    RUN: _lazy("each forecast run, as it closes"),
+    WINDOW: _lazy("each day of the run, in turn"),
+}
+
+
+def _parameter_note(parameter: str, argument: str) -> str:
+    """Where a value bound to the product's ``parameter`` comes from, in words: one the step's own argument
+    names (``close_km``) is a setting of the whole product; another (its ``range``) is said by name."""
+    if parameter == argument:
+        return _("set for the whole product")
+    return _("the product's %(name)s") % {"name": parameter.replace("_", " ")}
 
 
 def list_cards(steps, arguments: dict | None, inputs=(), *, form=None, problems=()) -> list[StepCard]:
