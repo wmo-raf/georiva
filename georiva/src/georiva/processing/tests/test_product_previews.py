@@ -19,7 +19,17 @@ from georiva.processing import previews, products
 from georiva.processing.models import DerivationLink, DerivationRun
 from georiva.processing.tasks import preview_task
 
-from .workflow_data import MAX_DEGC, MEAN_DEGC, RANGE, PublishedDailyTemperature, reduce_over_t
+from .workflow_data import (
+    BASELINE_RANGE,
+    DEKAD_16,
+    MAX_DEGC,
+    MEAN_DEGC,
+    RANGE,
+    PublishedDailyTemperature,
+    PublishedDekadalRainfall,
+    reduce_over_t,
+    slot_normal_graph,
+)
 
 
 class PreviewTestCase(PublishedDailyTemperature):
@@ -194,3 +204,44 @@ class MovingBetweenStepsTests(PreviewTestCase):
         states = previews.states(self.product, self.unit, ["load", "reduce"])
 
         self.assertEqual(states, {"load": previews.DONE, "reduce": previews.MISSING})
+
+
+class EmptyPreviewTests(PublishedDekadalRainfall):
+    """A preview with no value says why, where that is known (#1015's browser check)."""
+
+    def setUp(self):
+        super().setUp()
+        self.previews_dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.previews_dir, ignore_errors=True)
+        override = override_settings(
+            STORAGES={
+                **settings.STORAGES,
+                "georiva-previews": {
+                    "BACKEND": "django.core.files.storage.FileSystemStorage",
+                    "OPTIONS": {"location": self.previews_dir},
+                },
+            }
+        )
+        override.enable()
+        self.addCleanup(override.disable)
+        storage.forget_buckets()
+
+    def make(self, parameters):
+        graph = slot_normal_graph()
+        graph["process_graph"]["load"]["arguments"]["units"] = "mm"
+        return previews.make(
+            organisation=self.organisation, graph=graph, parameters=parameters, key="a" * 64, width=64
+        )
+
+    def test_fewer_years_than_a_normal_needs_are_said(self):
+        facts = self.make({"range": BASELINE_RANGE, "slot": DEKAD_16, "min_count": 500})
+        self.assertIsNone(facts.get("min"), facts)
+        self.assertIn("fewer than the fewest", facts["empty_why"])
+        self.assertIn("500", facts["empty_why"])
+
+    def test_no_input_in_range_is_said(self):
+        facts = self.make(
+            {"range": ["2040-01-01T00:00:00Z", "2041-01-01T00:00:00Z"], "slot": DEKAD_16, "min_count": 1}
+        )
+        why = facts["empty_why"]
+        self.assertIn("nothing from 2040-01-01 to 2040-12-31", why)

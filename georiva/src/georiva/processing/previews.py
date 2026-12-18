@@ -36,7 +36,7 @@ from django.conf import settings
 from django.utils import timezone
 
 from .units import unit_hash
-from .workflows import load
+from .workflows import load, refs
 from .workflows import run as workflow
 
 logger = logging.getLogger(__name__)
@@ -231,15 +231,78 @@ def make(*, organisation, graph: dict, parameters: dict, key: str, width: int) -
             )
         facts, picture = draw(result)
         facts.update(_read_width(organisation, graph, parameters, width))
+        if facts.get("min") is None:
+            facts["empty_why"] = why_empty(organisation, graph, parameters)
     except Exception as e:  # a preview's failure is said on its page, not raised
         logger.info("Preview %s failed: %s", key, e)
-        facts = {"state": FAILED, "error": str(e) or type(e).__name__}
+        why = ""
+        try:
+            why = why_empty(organisation, graph, parameters)
+        except Exception:  # noqa: BLE001 — the failure itself is what is said
+            why = ""
+        facts = {"state": FAILED, "error": str(e) or type(e).__name__, "empty_why": why}
     else:
         _write(preview.image_path, picture)
         facts["state"] = DONE
     facts["computed_at"] = timezone.now().isoformat()
     _write(preview.facts_path, json.dumps(facts).encode())
     return facts
+
+
+def _span(extent) -> str:
+    """A load's time extent ``[start, end)`` as the days it covers, or ""."""
+    if not isinstance(extent, list | tuple) or len(extent) != 2 or not all(extent):
+        return ""
+    start, end = (load._instant(v) for v in extent)
+    last = end - timedelta(seconds=1)
+    return f"from {start:%Y-%m-%d} to {last:%Y-%m-%d}"
+
+
+def _argument(node: dict, name: str, parameters: dict):
+    value = node.get("arguments", {}).get(name)
+    if refs.is_parameter_ref(value):
+        return parameters.get(value["from_parameter"])
+    return value
+
+
+def why_empty(organisation, graph: dict, parameters: dict) -> str:
+    """Why a preview holds no value, in words, where it can be told: a dataset read holds nothing in the
+    time it is read for, or a calendar normal has fewer of its slot's periods than its fewest; else ""."""
+    from georiva.geoprocessing import slots
+
+    from .products.constants import SLOT_PROCESSES
+
+    loads = workflow.load_nodes(graph, parameters)
+    read = {}
+    for node_id, arguments in loads.items():
+        try:
+            collection = load.find_collection(organisation, arguments["id"])
+            variable = load.find_variable(collection, arguments.get("bands"))
+        except (load.CollectionNotFound, ValueError):
+            continue
+        pairs = load.load_inputs(
+            collection, variable, arguments.get("temporal_extent"), arguments.get("reference_time")
+        )
+        if not pairs:
+            span = _span(arguments.get("temporal_extent"))
+            return f"{collection.name} holds nothing {span}".strip() + "."
+        read[node_id] = pairs
+    for node_id, node in workflow.nodes(graph).items():
+        if node.get("process_id") not in SLOT_PROCESSES:
+            continue
+        slot, fewest = _argument(node, "slot", parameters), _argument(node, "min_count", parameters)
+        source = refs.nodes_read({"data": node.get("arguments", {}).get("data")})
+        pairs = next((read[n] for n in source if n in read), None)
+        if not slots.is_slot(slot) or not isinstance(fewest, int) or pairs is None:
+            continue
+        resolution, index = slots.parse(slot)
+        found = sum(1 for item, _asset in pairs if slots.index(item.time, resolution) == index)
+        if found < fewest:
+            return (
+                f"{slots.label(slot)} has {found} periods in the time read, fewer than the fewest a normal "
+                f"needs ({fewest}): every cell is left without a value."
+            )
+    return ""
 
 
 def _read_width(organisation, graph: dict, parameters: dict, width: int) -> dict:
