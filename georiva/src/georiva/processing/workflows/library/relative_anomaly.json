@@ -1,0 +1,121 @@
+{
+  "process_graph": {
+    "load": {
+      "process_id": "load_collection",
+      "description": "The data over the range",
+      "arguments": {
+        "id": "",
+        "bands": [],
+        "temporal_extent": {
+          "from_parameter": "range"
+        }
+      }
+    },
+    "season": {
+      "process_id": "filter_season",
+      "description": "The months of the season, in every year of the range",
+      "arguments": {
+        "data": {
+          "from_node": "load"
+        },
+        "season": {
+          "from_parameter": "season"
+        }
+      }
+    },
+    "mean": {
+      "process_id": "reduce_dimension",
+      "description": "The mean of each place over the range's season",
+      "arguments": {
+        "data": {
+          "from_node": "season"
+        },
+        "dimension": "t",
+        "reducer": {
+          "process_graph": {
+            "mean": {
+              "process_id": "mean",
+              "arguments": {
+                "data": {
+                  "from_parameter": "data"
+                }
+              },
+              "result": true
+            }
+          }
+        }
+      }
+    },
+    "baseline_load": {
+      "process_id": "load_collection",
+      "description": "The same data over the baseline",
+      "arguments": {
+        "id": "",
+        "bands": [],
+        "temporal_extent": {
+          "from_parameter": "baseline"
+        }
+      }
+    },
+    "baseline_season": {
+      "process_id": "filter_season",
+      "description": "The months of the season, in every year of the baseline",
+      "arguments": {
+        "data": {
+          "from_node": "baseline_load"
+        },
+        "season": {
+          "from_parameter": "season"
+        }
+      }
+    },
+    "normal": {
+      "process_id": "reduce_dimension",
+      "description": "The mean of each place over the baseline's season: the normal",
+      "arguments": {
+        "data": {
+          "from_node": "baseline_season"
+        },
+        "dimension": "t",
+        "reducer": {
+          "process_graph": {
+            "mean": {
+              "process_id": "mean",
+              "arguments": {
+                "data": {
+                  "from_parameter": "data"
+                }
+              },
+              "result": true
+            }
+          }
+        }
+      }
+    },
+    "anomaly": {
+      "process_id": "subtract",
+      "description": "How far the range's mean is from the normal",
+      "arguments": {
+        "x": {
+          "from_node": "mean"
+        },
+        "y": {
+          "from_node": "normal"
+        }
+      }
+    },
+    "relative": {
+      "process_id": "divide",
+      "description": "That difference as a fraction of the normal",
+      "arguments": {
+        "x": {
+          "from_node": "anomaly"
+        },
+        "y": {
+          "from_node": "normal"
+        }
+      },
+      "result": true
+    }
+  }
+}

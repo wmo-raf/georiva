@@ -217,14 +217,17 @@ class ProductPageTests(AdminTestCase):
         soup = self.soup(reverse("products_workflow", args=[product.pk]))
         steps = soup.select(".gr-product-step")
         self.assertEqual(
-            [self.text(step, ".gr-product-step__label") for step in steps], ["Load dataset", "Reduce a dimension"]
+            [self.text(step, ".gr-product-step__label") for step in steps],
+            ["Load dataset", "Select months or season", "Reduce a dimension"],
         )
-        load, reduce = (step.get_text(" ", strip=True) for step in steps)
+        load, season, reduce = (step.get_text(" ", strip=True) for step in steps)
         self.assertIn("Daily", load)
         self.assertIn("degC", load)
         self.assertIn("2026-01-01", load)
+        self.assertIn("annual", season)
+        self.assertIn("the result of step 1", season)
         self.assertIn("Mean", reduce)
-        self.assertIn("the result of step 1", reduce)
+        self.assertIn("the result of step 2", reduce)
 
     def test_its_json_is_shown_only_to_who_may_see_it(self):
         product = self.live()
@@ -348,7 +351,7 @@ class WizardTests(AdminTestCase):
         self.client.post(reverse("products_wizard", args=["inputs"]), {"load": self.variable.pk})
         soup = self.soup(reverse("products_wizard", args=["steps"]))
         labels = [s.get_text(strip=True) for s in soup.select(".gr-product-step__label")]
-        self.assertEqual(labels, ["Load dataset", "Reduce a dimension"])
+        self.assertEqual(labels, ["Load dataset", "Select months or season", "Reduce a dimension"])
         self.assertIsNone(soup.select_one(".gr-product-step input"))
 
     def test_the_output_catalog_defaults_to_the_first_inputs(self):
