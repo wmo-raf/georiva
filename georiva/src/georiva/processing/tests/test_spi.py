@@ -132,6 +132,70 @@ class SpiFitTests(SimpleTestCase):
             spi_fit(cube(self.data[:6], TIMES[:6]), month(7))
 
 
+def coast(times):
+    """Rain over a coast, mm, 4 x 5, as CHIRPS holds it: ocean with no value, a desert where it never rains,
+    places where every period holds the same total, one wet period in thirty, and the rest gamma-like."""
+    rng = np.random.default_rng(11)
+    data = rng.gamma(2.0, 40.0, size=(len(times), 4, 5)).astype("float32")
+    data[:, 0, :] = np.nan  # ocean
+    data[:, 1, 0] = 0.0  # desert
+    data[:, 1, 1] = 5.0  # the same every period
+    data[:, 1, 2] = np.float32(0.1)  # the same, a total a hair off itself once summed
+    data[:, 1, 3] = 0.0
+    data[::40, 1, 3] = 12.0  # wet once in a slot at most
+    return data
+
+
+class SpiFitOnRealShapedDataTests(SimpleTestCase):
+    """CHIRPS holds ocean, desert and places where a slot's totals never change: no place stops the fit."""
+
+    def check(self, fit):
+        alpha, beta, dry = (fit.sel({BANDS: name}).values for name in SPI_PARAMETERS)
+        self.assertTrue(np.isnan(alpha[0]).all() and np.isnan(dry[0]).all(), "ocean has nothing")
+        self.assertTrue(np.isnan(alpha[1, 0]))
+        self.assertEqual(dry[1, 0], 1.0)
+        for place in (1, 2):
+            self.assertTrue(np.isnan(alpha[1, place]) and np.isnan(beta[1, place]))
+            self.assertEqual(dry[1, place], 0.0)
+        self.assertTrue(np.isnan(alpha[1, 3]))
+        self.assertTrue(np.isfinite(alpha[2:]).all() and np.isfinite(beta[2:]).all())
+
+    def test_monthly(self):
+        totals = rolling_sum(cube(coast(TIMES[CALIBRATION]), TIMES[CALIBRATION]), SCALE)
+        for method in ("ML", "APP"):
+            for m in MONTHS:
+                with self.subTest(method=method, month=m):
+                    self.check(spi_fit(totals, month(m), method=method))
+
+    def test_dekadal(self):
+        times = pd.DatetimeIndex(
+            [pd.Timestamp(year, mon, day) for year in range(1991, 2021) for mon in range(1, 13) for day in (1, 11, 21)]
+        )
+        totals = rolling_sum(cube(coast(times), times), SCALE)
+        for method in ("ML", "APP"):
+            for index in (1, 17, 36):
+                with self.subTest(method=method, dekad=index):
+                    self.check(spi_fit(totals, {"resolution": "dekad", "index": index}, method=method))
+
+    def test_an_index_from_such_a_fit_has_none_where_there_was_no_distribution(self):
+        totals = rolling_sum(cube(coast(TIMES), TIMES), SCALE)
+        calibration = totals.isel(t=np.flatnonzero(CALIBRATION))
+        fits = [spi_fit(calibration, month(m)) for m in MONTHS]
+        times = [slots.start(month(m), 1991).replace(tzinfo=None) for m in MONTHS]
+
+        def band(name):
+            steps = np.stack([np.asarray(f.sel({BANDS: name}).values) for f in fits])
+            return (
+                cube(steps, times, fits[0].attrs["band_units"][name])
+                .assign_coords(slot=("t", list(MONTHS)))
+                .assign_attrs(slot_resolution="month")
+            )
+
+        index = spi(totals.isel(t=slice(-12, None)), **{name: band(name) for name in SPI_PARAMETERS}).values
+        self.assertTrue(np.isnan(index[:, 0]).all() and np.isnan(index[:, 1, :4]).all())
+        self.assertTrue(np.isfinite(index[:, 1, 4]).all() and np.isfinite(index[:, 2:]).all())
+
+
 class SpiTests(SimpleTestCase):
     def setUp(self):
         self.data = rainfall()
