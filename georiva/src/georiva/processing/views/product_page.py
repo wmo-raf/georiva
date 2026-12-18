@@ -114,8 +114,13 @@ def status_of(product, last_run) -> ProductStatus:
 
 def run_mode_text(product) -> str:
     """When it runs, in words: "Once over 2026-01-01 → 2026-02-01"."""
+    from georiva.processing import products
+
     from .forms import RangeForm
 
+    if product.run_mode == product.RunMode.PER_RUN:
+        days = (product.arguments or {}).get(products.DAYS) or products.DEFAULT_DAYS
+        return _("As each forecast run closes, for %(days)s days of it") % {"days": days}
     span = RangeForm.initial_from(product.arguments)
     if span:
         return _("Once over %(start)s → %(end)s") % {"start": span["start"], "end": span["end"]}

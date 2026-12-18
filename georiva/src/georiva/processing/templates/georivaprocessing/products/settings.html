@@ -27,9 +27,11 @@
         {% endif %}
 
         {% if step.slug == "steps" %}
-            <p class="gr-settings-fixed__why">{% trans "The steps were set when the product was made, from its template. Their arguments are changed on the other steps." %}</p>
+            <p class="gr-settings-fixed__why">{% trans "The steps were set when the product was made, from its template. The values they take are changed below; their data and range on the other steps." %}</p>
+            {% include "georivaprocessing/products/_running_totals.html" %}
             {% include "georivaprocessing/products/_steps.html" %}
-        {% else %}
+        {% endif %}
+        {% if form and form.fields %}
             {% if output_collection %}
                 <dl class="gr-settings-fixed">
                     <dt>{% trans "Output collection" %}</dt>

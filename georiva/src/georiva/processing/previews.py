@@ -238,14 +238,23 @@ def _read_width(organisation, graph: dict, parameters: dict, width: int) -> dict
     for arguments in workflow.load_nodes(graph, parameters).values():
         collection = load.find_collection(organisation, arguments["id"])
         variable = load.find_variable(collection, arguments.get("bands"))
-        pairs = load.load_inputs(collection, variable, arguments.get("temporal_extent"))
+        pairs = load.load_inputs(
+            collection, variable, arguments.get("temporal_extent"), arguments.get("reference_time")
+        )
         if pairs:
             widest = max(widest, pairs[0][0].width or 0)
     return {"full_width": widest, "max_width": width, "reduced": widest > width}
 
 
 def draw(result) -> tuple[dict, bytes]:
-    """``result`` as a picture over Web Mercator, and what to say beside it."""
+    """``result`` as a picture over Web Mercator, and what to say beside it. Areas are shown
+    by the field they were drawn on, with what they hold per level."""
+    from .workflows.areas import Areas
+
+    if isinstance(result, Areas):
+        facts, picture = draw(result.source)
+        facts["areas"] = result.summary()
+        return facts, picture
     times = None
     if "t" in result.dims:
         # A step before the time is reduced: the last of its times is shown.

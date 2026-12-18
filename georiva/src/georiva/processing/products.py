@@ -26,9 +26,17 @@ digest), the COG, the Item, lineage and retraction — and replaces a recipe's c
 with the graph. Publishing and retracting an output are recorded as
 ``ProductOutputPublished`` and ``ProductOutputRetracted``.
 
-Run modes: ``fixed`` only, so far. A fixed product has one unit, over its
-``range`` argument (``[start, end)``, ISO 8601), whose Item's time is the range's
-start; the graph reads the range as the parameter ``range``.
+Run modes (ADR 0066 §9). A ``fixed`` product has one unit, over its ``range``
+argument (``[start, end)``, ISO 8601), whose Item's time is the range's start; the
+graph reads the range as the parameter ``range``. A ``per_run`` product has a unit
+per closed run of the forecast it reads and per 24-hour window of that run,
+consecutive from the run's start, for its ``days`` argument (5 when it names none);
+the graph reads the run as the parameter ``run`` (its reference time) and the window
+as ``window`` (``[start, end]``); its Item's time is the window's end and its
+reference time the run's. A run's closing runs its units (``on_run_closed``).
+
+A product's result is a field, written as a COG, or areas (``workflows.areas``),
+written as one GeoJSON asset clipped as vectors to its catalog's boundary.
 
 **Variants** (ADR 0066 §10) are list-valued arguments that multiply the units: one
 unit per combination of their values, each run with one value of each. A variant is
@@ -47,7 +55,7 @@ import copy
 import itertools
 import logging
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 
 import numpy as np
 from django.core.exceptions import ValidationError
@@ -65,11 +73,23 @@ logger = logging.getLogger(__name__)
 #: The argument a fixed product's range is in, and the graph parameter it is read as.
 RANGE = "range"
 
+#: A per-run unit's run and window, as the graph's parameters read them; and how many days of windows.
+RUN = "run"
+WINDOW = "window"
+DAYS = "days"
+DEFAULT_DAYS = 5
+WINDOW_HOURS = 24
+#: The process a running total is undone with, and the one summing it over a window.
+UNDO_RUNNING_TOTAL = "deaccumulate"
+WINDOW_STATISTIC = "window_statistic"
+
 #: What a variant becomes: Items in the product's one output collection, or a collection each.
 VARIANT_ITEMS = "items"
 VARIANT_COLLECTIONS = "collections"
 #: The process whose ``slot`` names the calendar slot it reads; its input load is read for that slot only.
 SLOT_PROCESSES = ("slot_normal",)
+#: The format of an output of areas.
+GEOJSON = "geojson"
 
 
 # ---- creating, publishing --------------------------------------------------------
@@ -158,6 +178,55 @@ def read_variable(graph: dict, node_id: str, organisation, variable) -> dict:
     return graph
 
 
+def running_totals(graph: dict, inputs: list) -> list:
+    """The inputs (``ProductInput``) read as a running total since the run's start whose step
+    nothing undoes: the wizard suggests *Undo running total* for each (ADR 0066 §24)."""
+    found = []
+    graph_nodes = workflow.nodes(graph)
+    for entry in inputs:
+        variable = entry.variable
+        if variable is None or variable.statistic_window != "run_start":
+            continue
+        reads_it = {"from_node": entry.node_id}
+        readers = [node for node in graph_nodes.values() if node.get("arguments", {}).get("data") == reads_it]
+        if not any(node.get("process_id") == UNDO_RUNNING_TOTAL for node in readers):
+            found.append(entry)
+    return found
+
+
+def undo_running_total(graph: dict, arguments: dict, node_id: str) -> tuple[dict, dict]:
+    """``(graph, arguments)`` with the running total ``node_id`` loads undone before anything reads it.
+
+    Every step reading ``node_id`` reads the amounts per step instead; a window over them
+    sums them, since what fell over a window is the sum of what fell over its steps.
+    """
+    graph = copy.deepcopy(graph)
+    arguments = dict(arguments or {})
+    graph_nodes = workflow.nodes(graph)
+    if graph_nodes.get(node_id, {}).get("process_id") != "load_collection":
+        raise ValueError(f"Step {node_id!r} loads no dataset")
+    new_id = f"{node_id}_undone"
+    while new_id in graph_nodes:
+        new_id += "_"
+    for node in graph_nodes.values():
+        node_arguments = node.get("arguments", {})
+        if node_arguments.get("data") != {"from_node": node_id}:
+            continue
+        node_arguments["data"] = {"from_node": new_id}
+        if node.get("process_id") == WINDOW_STATISTIC:
+            statistic = node_arguments.get("statistic")
+            if isinstance(statistic, dict) and set(statistic) == {"from_parameter"}:
+                arguments[statistic["from_parameter"]] = "sum"
+            else:
+                node_arguments["statistic"] = "sum"
+    graph_nodes[new_id] = {
+        "process_id": UNDO_RUNNING_TOTAL,
+        "description": "What fell over each step, the running total undone",
+        "arguments": {"data": {"from_node": node_id}},
+    }
+    return graph, arguments
+
+
 def from_template(
     template,
     *,
@@ -214,7 +283,8 @@ def _range(product) -> tuple[datetime, datetime]:
 
 
 def _first_input_collection(product):
-    for node_arguments in workflow.load_nodes(product.graph, product.arguments).values():
+    loads = workflow.load_nodes(product.graph, _parameters_known(product.graph, product.arguments))
+    for node_arguments in loads.values():
         return load.find_collection(product.organisation, node_arguments["id"])
     return None
 
@@ -251,10 +321,13 @@ def validate(product) -> None:
             load.find_variable(load.find_collection(product.organisation, arguments.get("id")), arguments.get("bands"))
         except (load.CollectionNotFound, ValueError) as e:
             errors.append(str(e))
-    try:
-        _range(product)
-    except ValidationError as e:
-        errors.extend(e.messages)
+    if _per_run(product):
+        errors.extend(_per_run_problems(product))
+    else:
+        try:
+            _range(product)
+        except ValidationError as e:
+            errors.extend(e.messages)
     errors.extend(_variant_problems(product))
     if product.output_collection_id is None and not errors:
         catalog = output_catalog(product)
@@ -285,6 +358,47 @@ def _variant_problems(product) -> list[str]:
     if len(_slot_variants(product)) > 1:
         problems.append("One variant says an output's calendar slot, not several")
     return problems
+
+
+def _per_run(product) -> bool:
+    from .models import DerivedProduct
+
+    return product.run_mode == DerivedProduct.RunMode.PER_RUN
+
+
+def _days(product) -> int:
+    return (product.arguments or {}).get(DAYS) or DEFAULT_DAYS
+
+
+def _per_run_problems(product) -> list[str]:
+    problems = []
+    days = (product.arguments or {}).get(DAYS, DEFAULT_DAYS)
+    if not isinstance(days, int) or isinstance(days, bool) or not 1 <= days <= 30:
+        problems.append(f"A product run per forecast run makes 1 to 30 days of windows, not {days!r}")
+    if not _run_loads(product.graph):
+        problems.append("A product run per forecast run loads a forecast one run at a time: no step reads the run")
+    for node_id in _run_loads(product.graph):
+        arguments = workflow.load_nodes(product.graph, _parameters_known(product.graph, product.arguments))[node_id]
+        try:
+            collection = load.find_collection(product.organisation, arguments.get("id"))
+        except load.CollectionNotFound:
+            continue
+        if not collection.is_forecast:
+            problems.append(
+                f"A product run per forecast run reads a forecast; step {node_id!r} reads {collection.name}, "
+                "which is not"
+            )
+    return problems
+
+
+def _run_loads(graph: dict) -> list[str]:
+    """The ``load_collection`` steps that read the unit's forecast run (``reference_time`` from ``run``)."""
+    return sorted(
+        node_id
+        for node_id, node in workflow.nodes(graph).items()
+        if node.get("process_id") == "load_collection"
+        and node.get("arguments", {}).get("reference_time") == {"from_parameter": RUN}
+    )
 
 
 def _slot_variants(product) -> list[str]:
@@ -435,8 +549,9 @@ def _retract_unmade(product) -> None:
 
     if product.output_collection_id is None:
         return
-    made = {_output_time(product, unit) for unit in units(product)}
-    gone = Item.objects.filter(collection_id=product.output_collection_id).exclude(time__in=made)
+    made = {_output_key(product, unit) for unit in units(product)}
+    found = Item.objects.filter(collection_id=product.output_collection_id)
+    gone = [item for item in found if (item.time, item.reference_time) not in made]
     with ensure_context(actor="system:products", organisation_id=product.organisation_id):
         for item in gone:
             record_retracted(product, {}, item)
@@ -583,12 +698,59 @@ def engine_type(product) -> str:
     return product.engine_type
 
 
-def units(product) -> list[dict]:
-    """The product's units, each the identity of one output Item: one per combination of its variants' values."""
+def units(product, *, runs=None) -> list[dict]:
+    """The product's units, each the identity of one output Item: one per combination of its variants' values,
+    and for a ``per_run`` product, per closed run (or each of ``runs``, reference times) and window of it."""
     arguments = product.arguments or {}
     names = sorted(product.variants or {})
     combinations = itertools.product(*(arguments.get(name) or [] for name in names))
-    return [{"product": product.pk, **dict(zip(names, values, strict=True))} for values in combinations]
+    found = [{"product": product.pk, **dict(zip(names, values, strict=True))} for values in combinations]
+    if not _per_run(product):
+        return found
+    if runs is None:
+        runs = closed_runs(product)
+    return [{**unit, **window} for unit in found for run in sorted(runs) for window in run_windows(product, run)]
+
+
+def run_windows(product, reference_time: datetime) -> list[dict]:
+    """``{"run": …, "window": [start, end]}`` of each window of the run at ``reference_time``, in order."""
+    start = load._instant(reference_time)
+    found = []
+    for day in range(_days(product)):
+        begins = start + timedelta(hours=WINDOW_HOURS * day)
+        ends = begins + timedelta(hours=WINDOW_HOURS)
+        found.append({RUN: _iso(start), WINDOW: [_iso(begins), _iso(ends)]})
+    return found
+
+
+def _iso(moment: datetime) -> str:
+    return load._instant(moment).astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def run_collections(product) -> list:
+    """The forecast collections whose runs ``product`` is run per."""
+    loads = workflow.load_nodes(product.graph, _parameters_known(product.graph, product.arguments))
+    found = []
+    for node_id in _run_loads(product.graph):
+        try:
+            found.append(load.find_collection(product.organisation, loads[node_id].get("id")))
+        except load.CollectionNotFound:
+            continue
+    return found
+
+
+def closed_runs(product) -> list[datetime]:
+    """The reference times of the runs ``product`` makes outputs of: those closed in every forecast it reads."""
+    from georiva.ingestion.models import RunIngestion
+
+    collections = run_collections(product)
+    if not collections:
+        return []
+    closed = None
+    for collection in collections:
+        times = set(RunIngestion.closed(collection).values_list("reference_time", flat=True))
+        closed = times if closed is None else closed & times
+    return sorted(closed)
 
 
 def unit_slot(product, unit) -> dict | None:
@@ -605,9 +767,10 @@ def baseline(product) -> list[int]:
 
 
 def unit_parameters(product, unit: dict) -> dict:
-    """The values of the graph's parameters for ``unit``: the fixed arguments, and its variants' values."""
+    """The values of the graph's parameters for ``unit``: the fixed arguments, its variants' values,
+    and a per-run unit's run and window."""
     parameters = dict(product.arguments or {})
-    for name in product.variants or {}:
+    for name in [*(product.variants or {}), RUN, WINDOW]:
         if name in unit:
             parameters[name] = unit[name]
     return parameters
@@ -616,6 +779,13 @@ def unit_parameters(product, unit: dict) -> dict:
 def unit_label(unit: dict) -> str:
     """How an operator names a unit: the first eight characters of its hash."""
     return unit_hash(unit)[:8]
+
+
+def _output_key(product, unit) -> tuple[datetime, datetime | None]:
+    """``(time, reference_time)`` of ``unit``'s output Item: a per-run unit's window end and run."""
+    if WINDOW in unit:
+        return load._instant(unit[WINDOW][1]), load._instant(unit[RUN])
+    return _output_time(product, unit), None
 
 
 def _output_time(product, unit) -> datetime:
@@ -672,6 +842,29 @@ def organisation_for_origin(origin: str):
     return product.organisation_id if product else None
 
 
+def on_run_closed(sender, run, **kwargs) -> None:
+    """A forecast run closed: run each live per-run product reading it for that run's windows (ADR 0066 §9).
+
+    A run that reopens and closes again runs them again; unchanged outputs are skipped as current.
+    """
+    from georiva.events.context import ensure_context
+
+    from .engine import run as run_engine
+    from .models import DerivedProduct
+
+    live = DerivedProduct.objects.filter(state=DerivedProduct.State.LIVE, run_mode=DerivedProduct.RunMode.PER_RUN)
+    trigger = {"run_closed": {"collection": run.collection_id, "reference_time": _iso(run.reference_time)}}
+    for product in live.select_related("organisation"):
+        if run.collection_id not in {c.pk for c in run_collections(product)}:
+            continue
+        with ensure_context(actor="system:products", organisation_id=product.organisation_id):
+            try:
+                run_engine(ProductUnits(product), trigger, origin=product.engine_type, reason="input_arrived")
+            except Exception:
+                # One product that cannot run costs only itself.
+                logger.exception("Product %s could not run for the closed run %s", product.pk, run.pk)
+
+
 # ---- the product as the engine sees it ----------------------------------------------
 
 
@@ -686,9 +879,26 @@ class ProductUnits(BaseRecipe):
         # The idempotency key of a unit is its input checksums and this (ADR 0066 §11).
         self.version = product.published_digest
         self.parameters = dict(product.arguments or {})
-        self.loads = workflow.load_nodes(product.graph, self.parameters)
+        # A per-run unit's run and window are not known yet: they stand as None here.
+        self.loads = workflow.load_nodes(product.graph, _parameters_known(product.graph, self.parameters))
         self.input_units = {node_id: arguments.get("units") for node_id, arguments in self.loads.items()}
         self.slot_loads = _slot_loads(product.graph)
+        self.run_loads = set(_run_loads(product.graph)) if _per_run(product) else set()
+
+    def readiness(self, unit, resolved) -> bool:
+        """Every input present; and a window of a run is covered: the run holds its end, and its start
+        (unless the start is the run's own, when nothing has fallen yet)."""
+        if not super().readiness(unit, resolved):
+            return False
+        if WINDOW not in (unit or {}):
+            return True
+        begins, ends = (load._instant(end) for end in unit[WINDOW])
+        run_start = load._instant(unit[RUN])
+        for node_id in self.run_loads:
+            times = {item.time for item in resolved[node_id].items}
+            if ends not in times or (begins != run_start and begins not in times):
+                return False
+        return True
 
     def parameters_of(self, unit) -> dict:
         """The graph's parameters for ``unit``: the fixed arguments, and its one value of each variant."""
@@ -700,8 +910,18 @@ class ProductUnits(BaseRecipe):
         return list((selector or {}).get("units") or units(self.product))
 
     def candidate_units(self, trigger):
-        # A fixed product runs when it is published or run by hand, never for an arrival.
-        if not (trigger or {}).get("units"):
+        # A fixed product runs when it is published or run by hand, never for an arrival;
+        # a per-run product, besides, for a run that closed in a forecast it reads.
+        trigger = trigger or {}
+        closed = trigger.get("run_closed")
+        if closed and _per_run(self.product):
+            if closed.get("collection") not in {c.pk for c in run_collections(self.product)}:
+                return []
+            reference_time = load._instant(closed["reference_time"])
+            if reference_time not in closed_runs(self.product):
+                return []
+            return units(self.product, runs=[reference_time])
+        if not trigger.get("units"):
             return []
         return self.enumerate_units(trigger)
 
@@ -709,18 +929,25 @@ class ProductUnits(BaseRecipe):
 
     def resolve_inputs(self, unit) -> dict[str, ResolvedInput]:
         resolved = {}
-        for node_id, arguments in self.loads.items():
+        parameters = self.parameters_of(unit)
+        for node_id, arguments in workflow.load_nodes(self.product.graph, parameters).items():
             try:
                 collection = load.find_collection(self.product.organisation, arguments["id"])
                 variable = load.find_variable(collection, arguments.get("bands"))
-                pairs = load.load_inputs(collection, variable, arguments.get("temporal_extent"))
+                pairs = load.load_inputs(
+                    collection, variable, arguments.get("temporal_extent"), arguments.get("reference_time")
+                )
             except load.CollectionNotFound:
                 # A collection gone, or no longer visible to the organisation: the input is absent.
                 pairs = []
-            slot = self.parameters_of(unit).get(self.slot_loads.get(node_id, ""))
+            slot = parameters.get(self.slot_loads.get(node_id, ""))
             if slots.is_slot(slot):
                 # What the slot's process reads of it: lineage and readiness are of the slot's steps only.
                 pairs = [(item, asset) for item, asset in pairs if _in_slot(item.time, slot)]
+            if node_id in self.run_loads and WINDOW in (unit or {}):
+                # What the window holds: its steps, and the step its start is (what a running total is undone from).
+                begins, ends = (load._instant(end) for end in unit[WINDOW])
+                pairs = [(item, asset) for item, asset in pairs if begins <= item.time <= ends]
             resolved[node_id] = ResolvedInput(
                 node_id, required=True, items=[item for item, _ in pairs], assets=[asset for _, asset in pairs]
             )
@@ -729,14 +956,20 @@ class ProductUnits(BaseRecipe):
     # -- output
 
     def outputs(self, unit) -> OutputItem:
-        start, end = _range(self.product)
-        properties = {"georiva:product": self.product.slug, "georiva:range": [start.isoformat(), end.isoformat()]}
+        properties = {"georiva:product": self.product.slug}
+        if WINDOW in (unit or {}):
+            properties["georiva:window"] = list(unit[WINDOW])
+        else:
+            start, end = _range(self.product)
+            properties["georiva:range"] = [start.isoformat(), end.isoformat()]
         slot = unit_slot(self.product, unit)
         if slot is not None:
             properties.update({"georiva:slot": slot, "georiva:baseline": baseline(self.product)})
+        time, reference_time = _output_key(self.product, unit)
         return OutputItem(
             collection=self.provision_collection(),
-            time=_output_time(self.product, unit),
+            time=time,
+            reference_time=reference_time,
             properties=properties,
         )
 
@@ -759,6 +992,8 @@ class ProductUnits(BaseRecipe):
                     "description": product.description,
                     "visibility": Collection.Visibility.PRIVATE,
                     "derived_by_recipe": product.engine_type,
+                    # A run's windows are forecasts: retention prunes them as it does the run.
+                    "is_forecast": _per_run(product),
                 },
             )
             if getattr(collection, "producing_product", None) not in (None, product):
@@ -784,13 +1019,19 @@ class ProductUnits(BaseRecipe):
         return variable
 
     def transform(self, unit, resolved) -> list[OutputAsset]:
+        from .workflows.areas import Areas
+
         session = next(iter(resolved.values())).session
+        boundary = _catalog_boundary(self.provision_collection().catalog)
         result = workflow.run_graph(
             self.product.graph,
             organisation=self.product.organisation,
             session=session,
             parameters=self.parameters_of(unit),
+            boundary=_shape(boundary) if boundary is not None else None,
         )
+        if isinstance(result, Areas):
+            return [self._areas_asset(result)]
         if set(result.dims) != {"y", "x"}:
             raise ValueError(f"A product's result is one field (y, x), not {tuple(result.dims)}")
         units = result.attrs.get("units")
@@ -809,6 +1050,27 @@ class ProductUnits(BaseRecipe):
             )
         ]
 
+    def _areas_asset(self, result) -> OutputAsset:
+        """Areas as one GeoJSON asset, clipped as vectors as the catalog clips its rasters (ADR 0066 §18)."""
+        catalog = self.provision_collection().catalog
+        boundary = _catalog_boundary(catalog)
+        if boundary is not None and catalog.clip_mode != "none":
+            from shapely.geometry import box
+
+            shape = _shape(boundary) if catalog.clip_mode == "mask" else box(*boundary.bbox)
+            result = result.clipped(shape)
+        units = result.units
+        if not units:
+            raise ValueError("The workflow's result says no unit")
+        return OutputAsset(
+            variable=self.output_variable(units),
+            format=GEOJSON,
+            document=result.feature_collection(),
+            summary=result.summary(),
+            bounds=result.bounds(),
+            crs=result.attrs.get("crs", "EPSG:4326"),
+        )
+
     # -- what the engine tells a product it did
 
     def published(self, unit, item, assets) -> None:
@@ -816,6 +1078,18 @@ class ProductUnits(BaseRecipe):
 
     def retracted(self, unit, item) -> None:
         record_retracted(self.product, unit, item)
+
+
+def _catalog_boundary(catalog):
+    """The catalog's boundary (an ``AdminBoundary``), or ``None``."""
+    return catalog.boundary if catalog.boundary_id is not None else None
+
+
+def _shape(boundary):
+    """A boundary's shape, as shapely."""
+    from shapely import wkt
+
+    return wkt.loads(boundary.geom.wkt)
 
 
 def _slot_loads(graph: dict) -> dict[str, str]:
@@ -882,12 +1156,23 @@ def _snapshot(product, unit, item) -> dict:
     }
 
 
+def areas_summary(assets) -> dict | None:
+    """What a GeoJSON output holds, per level (ADR 0066 §15), as it was written; ``None`` for a raster output."""
+    for asset in assets:
+        if asset.format == GEOJSON:
+            return dict((asset.extra_fields or {}).get("areas") or {})
+    return None
+
+
 def record_published(product, unit, item, assets):
     from georiva.events.recording import record
 
     from .models import ProductOutputPublished
 
-    return record(ProductOutputPublished, output_summary=raster_summary(assets), **_snapshot(product, unit, item))
+    summary = areas_summary(assets)
+    if summary is None:
+        summary = raster_summary(assets)
+    return record(ProductOutputPublished, output_summary=summary, **_snapshot(product, unit, item))
 
 
 def record_retracted(product, unit, item):

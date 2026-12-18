@@ -1,3 +1,4 @@
+from django.http import Http404, HttpResponse
 from django.shortcuts import render
 from django.urls import reverse, reverse_lazy
 from django.utils.translation import gettext as _
@@ -24,6 +25,10 @@ def item_preview(request, item_id):
     # or from the Upstream store a Store asset names (ADR 0044 §9).
     for asset in assets:
         asset.texture_url = titiler_encoded_preview_url(item, asset.variable) if asset.is_drawable else ""
+        # Areas a product drew are drawn by MapLibre from the document (ADR 0066 §18): no tile server serves them.
+        asset.geojson_url = (
+            reverse("item_preview_geojson", args=[item.pk, asset.pk]) if asset.format == asset.Format.GEOJSON else ""
+        )
         asset.render_contract = render_contract(asset.variable)
         # Statistics are stored in the source unit and shown served (ADR 0046 §15).
         variable = asset.variable
@@ -43,3 +48,15 @@ def item_preview(request, item_id):
     }
 
     return render(request, "visualization/item_preview.html", context)
+
+
+def item_preview_geojson(request, item_id, asset_id):
+    """A GeoJSON asset's document, for the item preview to draw: read from our bucket, as it was written."""
+    item = get_org_object_or_404(request, Item, pk=item_id)
+    asset = item.assets.filter(pk=asset_id, format="geojson").first()
+    if asset is None or asset.location.is_remote:
+        raise Http404
+    from georiva.core.storage import storage
+
+    with storage.assets.open(asset.href) as document:
+        return HttpResponse(document.read(), content_type="application/geo+json")

@@ -46,7 +46,7 @@ def _asset_output_path(item, variable, fmt: str) -> str:
     ``{variable}_{YYYYMMDDTHHMMSS}`` this used to emit."""
     from georiva.core.storage import storage
 
-    ext = {"cog": "tif", "geotiff": "tif", "png": "png"}.get(fmt, "tif")
+    ext = {"cog": "tif", "geotiff": "tif", "png": "png", "geojson": "geojson"}.get(fmt, "tif")
     t = item.time
     if item.reference_time:
         ref_str = item.reference_time.strftime("%Y%m%dT%H%M%S")
@@ -166,6 +166,9 @@ def _register_asset(item, oa, writer, materializer, clipper=None):
         height, width = data.shape[:2]
         return assets, (list(bounds), width, height)
 
+    if oa.document is not None:
+        return _register_document(item, oa, writer)
+
     if oa.passthrough is not None:
         path = _asset_output_path(item, oa.variable, oa.format)
         src_bucket_type, src_href = oa.passthrough
@@ -191,6 +194,39 @@ def _register_asset(item, oa, writer, materializer, clipper=None):
         return [asset], None
 
     raise ValueError("OutputAsset needs either `array` or `passthrough`")
+
+
+def _register_document(item, oa, writer):
+    """Write a GeoJSON document under the asset's org-first, time-partitioned key (ADR 0066 §18).
+
+    Returns ``([asset], grid)``: the grid is the bounds of what the areas were drawn
+    over, the Item's footprint, with no cells to count."""
+    import hashlib
+    import json
+
+    from georiva.core.models import Asset
+
+    content = json.dumps(oa.document, separators=(",", ":")).encode()
+    path = _asset_output_path(item, oa.variable, oa.format)
+    if not writer.bucket.is_s3 and writer.bucket.exists(path):
+        # A local save beside an existing name takes another; a rewrite keeps its key.
+        writer.bucket.delete(path)
+    href, _ = writer.bucket.put(path, content)
+    asset, _ = Asset.objects.update_or_create(
+        item=item,
+        variable=oa.variable,
+        format=oa.format,
+        defaults={
+            "href": href,
+            "media_type": "application/geo+json",
+            "roles": list(oa.roles),
+            "file_size": len(content),
+            "checksum": hashlib.sha256(content).hexdigest(),
+            "extra_fields": {"areas": oa.summary or {}},
+        },
+    )
+    grid = (list(oa.bounds), None, None) if oa.bounds is not None else None
+    return [asset], grid
 
 
 def _write_links(item, resolved, recipe: BaseRecipe, input_hash: str):
