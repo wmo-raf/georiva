@@ -48,7 +48,9 @@ logger = logging.getLogger(__name__)
 CORE_MODULES = (
     "georiva.processing.workflows.standard",
     "georiva.processing.workflows.load",
+    "georiva.processing.workflows.time",
     "georiva.processing.workflows.climate",
+    "georiva.processing.workflows.areas",
 )
 
 #: The module a plugin publishes to contribute processes.
@@ -148,6 +150,8 @@ def _schema(annotation) -> dict | list:
     if annotation is inspect.Parameter.empty:
         return {}
     origin = typing.get_origin(annotation)
+    if origin is typing.Literal:
+        return {"type": "string", "enum": list(typing.get_args(annotation))}
     if origin in (typing.Union, types.UnionType):
         return [_schema(arg) if arg is not type(None) else {"type": "null"} for arg in typing.get_args(annotation)]
     return dict(_SCHEMAS.get(origin or annotation, {}))

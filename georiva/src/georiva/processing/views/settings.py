@@ -27,7 +27,7 @@ from django.utils.translation import gettext_lazy
 from georiva.processing import products
 from georiva.processing.models import DerivedProduct
 
-from .forms import InputsForm, OutputsForm, RangeForm
+from .forms import InputsForm, OutputsForm, StepArgumentsForm, schedule_form
 from .product_page import SETTINGS, get_product, may, shell_context
 from .steps import step_cards
 
@@ -81,11 +81,14 @@ def _form(product, slug, data):
             make_first=False,
             initial=initial,
         )
+    if slug == STEPS:
+        return StepArgumentsForm(data, graph=target.graph, arguments=target.arguments, variants=target.variants or {})
     if slug == SCHEDULE and target.run_mode == DerivedProduct.RunMode.PER_ARRIVAL:
         # Nothing to ask: it runs for each period of its arriving input.
         return None
     if slug == SCHEDULE:
-        return RangeForm(data, initial=RangeForm.initial_from(target.arguments))
+        schedule = schedule_form(product.run_mode)
+        return schedule(data, initial=schedule.initial_from(target.arguments))
     if slug == OUTPUTS:
         initial = {"name": product.name, "slug": product.slug, "catalog": products.output_catalog(product)}
         return OutputsForm(data, organisation=organisation, product=product, initial=initial)
@@ -116,7 +119,7 @@ def _save(product, slug, form) -> None:
         for node_id, maker in form.products().items():
             graph = products.read_product(graph, node_id, product.organisation, maker)
         products.edit(product, graph=graph)
-    elif slug == SCHEDULE:
+    elif slug in (STEPS, SCHEDULE):
         products.edit(product, arguments={**(target.arguments or {}), **form.arguments()})
     elif slug == OUTPUTS:
         product.name = form.cleaned_data["name"]
@@ -128,6 +131,17 @@ def _save(product, slug, form) -> None:
         product.save(update_fields=fields)
 
 
+def _undo_running_total(request, product, node):
+    """Add *Undo running total* after the load ``node`` (ADR 0066 §24): a published product's draft."""
+    target = products.edited(product)
+    if node in {entry.node_id for entry in products.running_totals(target.graph, products.inputs(target))}:
+        graph, arguments = products.undo_running_total(target.graph, target.arguments, node)
+        with transaction.atomic():
+            products.edit(product, graph=graph, arguments=arguments)
+        messages.success(request, _("Undo running total is added to %(name)s.") % {"name": product.name})
+    return redirect(step_url(product, STEPS))
+
+
 def step(request, pk, slug):
     product = get_product(request, pk)
     current = next((s for s in STEP_LIST if s.slug == slug), None)
@@ -136,6 +150,9 @@ def step(request, pk, slug):
     editable = may(request.user, "change")
     if request.method == "POST" and not editable:
         raise PermissionDenied
+
+    if request.method == "POST" and slug == STEPS and request.POST.get("action") == "undo":
+        return _undo_running_total(request, product, request.POST.get("node", ""))
 
     form = _form(product, slug, request.POST if request.method == "POST" else None)
     if form is not None and not editable:
@@ -168,7 +185,9 @@ def step(request, pk, slug):
     )
     if slug == STEPS:
         target = products.edited(product)
-        context["steps"] = step_cards(target.graph, target.arguments, products.inputs(target))
+        target_inputs = products.inputs(target)
+        context["steps"] = step_cards(target.graph, target.arguments, target_inputs)
+        context["running_totals"] = products.running_totals(target.graph, target_inputs)
         if may(request.user, "change"):
             context["preview_url"] = reverse("products_preview", args=[product.pk])
     if slug == OUTPUTS:

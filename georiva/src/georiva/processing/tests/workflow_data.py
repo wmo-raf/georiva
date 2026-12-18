@@ -257,3 +257,140 @@ def arrive(materializer, collection, variable, moment=ARRIVING, data=None):
     )
     items_published.send(sender=None, collection=collection, items=[item])
     return item
+
+
+# ---- a forecast run's running total of rain: what areas above thresholds are drawn on (#1024) ----
+
+#: A 1° square of 0.05° cells; the run at 00 UTC on 1 March 2026, six-hourly to 48 h.
+FORECAST_BOUNDS = [30.0, 0.0, 31.0, 1.0]
+FORECAST_SIZE = 20
+RUN_TIME = datetime(2026, 3, 1, tzinfo=UTC)
+LEAD_HOURS = (6, 12, 18, 24, 30, 36, 42, 48)
+
+
+def rain_blob(peak, cx=30.5, cy=0.5, radius=0.4):
+    """Rain falling off from ``peak`` mm at ``(cx, cy)`` to none ``radius`` degrees away."""
+    step = (FORECAST_BOUNDS[2] - FORECAST_BOUNDS[0]) / FORECAST_SIZE
+    x = FORECAST_BOUNDS[0] + step * (np.arange(FORECAST_SIZE) + 0.5)
+    y = FORECAST_BOUNDS[3] - step * (np.arange(FORECAST_SIZE) + 0.5)
+    xx, yy = np.meshgrid(x, y)
+    return np.clip(peak * (1 - np.hypot(xx - cx, yy - cy) / radius), 0, None).astype("float32")
+
+
+#: Six-hourly rain of the run: 40 mm at the centre in each step of the first day, none on the second.
+SIX_HOURLY = [rain_blob(40.0)] * 4 + [np.zeros((FORECAST_SIZE, FORECAST_SIZE), dtype="float32")] * 4
+
+
+def publish_forecast_run(materializer, collection, variable, run_time=RUN_TIME, six_hourly=SIX_HOURLY):
+    """One run of ``collection``: its running total since the run's start, step by step, and closed."""
+    from datetime import timedelta
+
+    from georiva.ingestion.models import RunIngestion
+
+    items = []
+    total = np.zeros((FORECAST_SIZE, FORECAST_SIZE), dtype="float32")
+    for hours, amount in zip(LEAD_HOURS, six_hourly, strict=True):
+        total = total + amount
+        moment = run_time + timedelta(hours=hours)
+        item = Item.objects.create(
+            collection=collection,
+            time=moment,
+            reference_time=run_time,
+            bounds=FORECAST_BOUNDS,
+            width=FORECAST_SIZE,
+            height=FORECAST_SIZE,
+        )
+        materializer.materialize_variable(
+            item=item,
+            variable=variable,
+            data=total.copy(),
+            bounds=FORECAST_BOUNDS,
+            crs="EPSG:4326",
+            timestamp=moment,
+            checksum=f"{collection.slug}/{run_time:%Y%m%d%H}/{hours}",
+        )
+        items.append(item)
+    run = RunIngestion.objects.create(collection=collection, reference_time=run_time)
+    return run, items
+
+
+class PublishedForecastRainfall(PublishedDailyTemperature):
+    """Organisation ``kenya`` also publishes ``ecmwf/aifs-tp``: AIFS-like total precipitation, a
+    running total since each run's start, in mm. One run, 00 UTC 1 March 2026, to 48 h."""
+
+    def setUp(self):
+        super().setUp()
+        self.ecmwf = Catalog.objects.create(
+            organisation=self.organisation, name="ECMWF", slug="ecmwf", file_format="grib2"
+        )
+        self.forecast = Collection.objects.create(
+            catalog=self.ecmwf, name="AIFS total precipitation", slug="aifs-tp", is_forecast=True
+        )
+        self.tp = Variable.objects.create(
+            collection=self.forecast,
+            name="Total precipitation",
+            slug="tp",
+            source_unit=unit("mm"),
+            unit=unit("mm"),
+            standard_name="precipitation_amount",
+            time_statistic=Variable.TimeStatistic.SUM,
+            statistic_window=Variable.StatisticWindow.RUN_START,
+            value_min=0.0,
+            value_max=1000.0,
+        )
+        self.run, self.run_items = publish_forecast_run(self.materializer, self.forecast, self.tp)
+
+
+# ---- a monthly series and the old climatology recipe's products of it (#1031) ----
+
+#: ``series`` (72 months of 2001–2006, mm, 4 x 5: one cell always dry, one missing a month in four, one never
+#: observed) and ``series_time``, with the core climatology recipe's outputs of it: ``value_annual``,
+#: ``value_jja``, ``value_djf`` and ``trend_annual``, ``trend_son`` over 2001–2006; ``anomaly_mam`` and
+#: ``relative_anomaly_mam`` of 2004–2006 against the baseline 2001–2003.
+CLIMATOLOGY_REFERENCE = np.load(Path(__file__).parent / "fixtures" / "climatology_reference.npz")
+
+
+def publish_monthly(materializer, catalog, slug="rain-monthly"):
+    """A monthly rainfall collection holding the climatology reference's series."""
+    collection = Collection.objects.create(
+        catalog=catalog, name="Monthly rainfall", slug=slug, time_resolution=Collection.TimeResolution.MONTHLY
+    )
+    variable = Variable.objects.create(
+        collection=collection,
+        name="Rainfall",
+        slug="rain",
+        standard_name="precipitation_amount",
+        source_unit=unit("mm"),
+        unit=unit("mm"),
+        time_statistic=Variable.TimeStatistic.SUM,
+        statistic_window=Variable.StatisticWindow.PRECEDING_INTERVAL,
+        value_min=0.0,
+        value_max=500.0,
+    )
+    series = CLIMATOLOGY_REFERENCE["series"]
+    height, width = series.shape[1:]
+    bounds = [30.0, -4.0, 35.0, 0.0]
+    for when, data in zip(CLIMATOLOGY_REFERENCE["series_time"], series, strict=True):
+        moment = datetime.fromisoformat(str(when)).replace(tzinfo=UTC)
+        item = Item.objects.create(collection=collection, time=moment, bounds=bounds, width=width, height=height)
+        materializer.materialize_variable(
+            item=item,
+            variable=variable,
+            data=data,
+            bounds=bounds,
+            crs="EPSG:4326",
+            timestamp=moment,
+            checksum=f"{slug}/{moment:%Y%m}",
+        )
+    return collection, variable
+
+
+class PublishedMonthlyRainfall(PublishedDailyTemperature):
+    """Organisation ``kenya`` also publishes ``climate/rain-monthly``: six years of monthly rainfall."""
+
+    def setUp(self):
+        super().setUp()
+        self.climate = Catalog.objects.create(
+            organisation=self.organisation, name="Climate", slug="climate", file_format="geotiff"
+        )
+        self.monthly, self.rain = publish_monthly(self.materializer, self.climate)

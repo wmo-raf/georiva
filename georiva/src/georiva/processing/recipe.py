@@ -171,6 +171,10 @@ class OutputAsset:
                                ingestion writes
       - ``passthrough`` set    → engine copies an existing object (bucket, href)
                                into the assets bucket as-is
+      - ``document`` + ``format="geojson"`` → engine writes the GeoJSON
+                               document as it is (areas, already clipped as
+                               vectors, ADR 0066 §18), keeping ``summary`` on
+                               the Asset
 
     ``format="png"`` is legacy: visual textures are derived on demand by
     Titiler (ADR 0021), so an explicit png OutputAsset is skipped by the engine.
@@ -187,6 +191,10 @@ class OutputAsset:
     height: int | None = None
     stats: dict | None = None
     checksum: str = ""
+    #: A GeoJSON document, for ``format="geojson"``.
+    document: dict | None = None
+    #: What a GeoJSON document holds, per level (ADR 0066 §15), kept with its Asset.
+    summary: dict | None = None
 
 
 class BaseRecipe(ABC):

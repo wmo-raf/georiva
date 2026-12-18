@@ -98,6 +98,8 @@ class AbstractAsset(models.Model):
         WEBP = "webp", _("WebP")
         JPEG = "jpeg", _("JPEG")
         JSON = "json", _("JSON")
+        #: Areas a product drew (ADR 0066 §18): a FeatureCollection, a feature per level.
+        GEOJSON = "geojson", _("GeoJSON")
 
     # File location
     href = models.CharField(

@@ -25,3 +25,8 @@ class ProcessingConfig(AppConfig):
 
         items_published.connect(on_items_published, dispatch_uid="processing.product_arrivals")
         unit_completed.connect(on_unit_completed, dispatch_uid="processing.product_outputs")
+        # A product run per forecast run runs as each run closes (ADR 0066 §9).
+        from georiva.ingestion.domain_signals import run_ingestion_closed
+        from georiva.processing.products import on_run_closed
+
+        run_ingestion_closed.connect(on_run_closed, dispatch_uid="georiva.processing.products.on_run_closed")

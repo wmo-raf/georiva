@@ -30,7 +30,16 @@ class CatalogueTests(PublishedDailyTemperature):
     def test_a_plugin_without_one_contributes_nothing(self):
         with override_settings(GEORIVA_PLUGIN_NAMES=["georiva.processing.tests"]):
             ids = [t.id for t in TemplateCatalogue().all()]
-        self.assertEqual(ids, ["core:mean-over-range"])
+        self.assertEqual(
+            ids,
+            [
+                "core:anomaly",
+                "core:areas-above-or-below-thresholds",
+                "core:mean-over-range",
+                "core:relative-anomaly",
+                "core:linear-trend",
+            ],
+        )
 
 
 class AcceptTests(PublishedDailyTemperature):

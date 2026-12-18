@@ -131,12 +131,13 @@ def temporal_bounds(temporal_extent) -> tuple[datetime | None, datetime | None]:
     return _instant(ends[0]), _instant(ends[1])
 
 
-def load_inputs(collection, variable, temporal_extent=None) -> list:
+def load_inputs(collection, variable, temporal_extent=None, reference_time=None) -> list:
     """The ``(item, asset)`` pairs a load reads, in time order: what it is derived from.
 
-    One readable asset of ``variable`` per Item whose time is in ``temporal_extent``.
-    The engine resolves a run's inputs with this too, so the lineage it writes is
-    exactly what the cube read.
+    One readable asset of ``variable`` per Item whose time is in ``temporal_extent``,
+    of the forecast run at ``reference_time`` when one is named: a forecast is loaded
+    one run at a time. The engine resolves a run's inputs with this too, so the
+    lineage it writes is exactly what the cube read.
     """
     from georiva.core import values
     from georiva.core.models import Asset
@@ -147,9 +148,11 @@ def load_inputs(collection, variable, temporal_extent=None) -> list:
         assets = assets.filter(item__time__gte=start)
     if end is not None:
         assets = assets.filter(item__time__lt=end)
+    if reference_time is not None:
+        assets = assets.filter(item__reference_time=_instant(reference_time))
+    elif assets.exclude(item__reference_time=None).exists():
+        raise ValueError(f"{collection.name} is a forecast: name the run it loads (reference_time)")
     assets = assets.select_related("item", "variable").order_by("item__time", "item__reference_time")
-    if assets.exclude(item__reference_time=None).exists():
-        raise NotImplementedError("A forecast collection is loaded one run at a time; not yet in this spike")
     return [(asset.item, asset) for asset in assets]
 
 
@@ -188,7 +191,17 @@ def _grid(item) -> tuple[np.ndarray, np.ndarray]:
                 "product is created, and kept: it is never inferred as the product runs."
             ),
             "schema": {"type": "string"},
-        }
+        },
+        {
+            "name": "reference_time",
+            "description": (
+                "GeoRiva: the forecast run read, by its reference time (ISO 8601). A forecast is loaded one "
+                "run at a time; a product run per forecast run names its run with the parameter 'run'."
+            ),
+            "schema": [{"type": "string", "format": "date-time"}, {"type": "null"}],
+            "optional": True,
+            "default": None,
+        },
     ],
 )
 def load_collection(
@@ -199,6 +212,7 @@ def load_collection(
     bands=None,
     properties=None,
     units=None,
+    reference_time=None,
 ):
     """The collection ``id`` as a lazy ``t, y, x`` cube, read in ``units``.
 
@@ -218,7 +232,7 @@ def load_collection(
         )
     collection = find_collection(run.organisation, id)
     variable = find_variable(collection, bands)
-    inputs = load_inputs(collection, variable, temporal_extent)
+    inputs = load_inputs(collection, variable, temporal_extent, reference_time)
     if not inputs:
         raise ValueError(f"Nothing to load from {id!r} in {temporal_extent!r}")
 
@@ -248,6 +262,7 @@ def load_collection(
             "time_statistic": variable.time_statistic,
             "statistic_window": variable.statistic_window,
             "crs": "EPSG:4326",
+            **({"reference_time": str(reference_time)} if reference_time is not None else {}),
         },
     )
     return _with_slots(cube, [item for item, _ in inputs])

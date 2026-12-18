@@ -122,3 +122,20 @@
     vertical-align: middle;
 }
 .gr-preview-waiting { color: var(--w-color-text-meta); }
+
+/* A running total's suggestion: its words, then the button adding "Undo running total". */
+.gr-running-total {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    margin-bottom: 1rem;
+}
+
+.gr-running-total p {
+    flex: 1;
+    margin: 0;
+}
+
+.gr-running-total__form {
+    margin: 0;
+}

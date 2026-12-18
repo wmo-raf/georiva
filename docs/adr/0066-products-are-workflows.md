@@ -14,6 +14,9 @@
 accepted, amended by the spike (#1018) where §2 said which parts of `openeo-processes-dask` are taken: its
 process descriptions only, not its implementations; and by #1019 where §16 said `load_collection` reads in the
 served unit: it reads in the unit the product names, filled with the served unit when the product is created.
+#1024 adds to §9 what a `per_run` window holds: the run's steps after its start up to and including its end,
+each holding the interval ending at it; the graph reads the unit's run and window as the parameters `run` and
+`window`.
 
 ## Context
 
@@ -108,6 +111,8 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
 
    - A `per_run` window is 24h by default, consecutive and aligned to the run start (0–24h, 24–48h, …), for a
      configurable number of days (5 by default). Its Item has `time` = window end, `reference_time` = the run.
+     It holds the steps after its start up to and including its end (a step's sum or mean is over the
+     interval ending at it); the graph reads the run as `run` and the window as `window`.
    - A `per_arrival` input may declare a **lookback window** of N periods. The unit is ready when the whole window is
      present. An arriving period creates or refreshes every unit whose window includes it.
    - Readiness stays generic: the required inputs are present. Conditions on the data (a minimum count of years)

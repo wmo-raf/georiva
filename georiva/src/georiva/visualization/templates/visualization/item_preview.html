@@ -640,6 +640,26 @@
         }
 
         /* Hide default MapLibre controls */
+        .geo-areas-legend {
+            list-style: none;
+            margin: 0;
+            padding: 0;
+        }
+
+        .geo-areas-legend li {
+            display: flex;
+            align-items: center;
+            gap: 0.4rem;
+            font-size: 0.8rem;
+        }
+
+        .geo-areas-legend__swatch {
+            display: inline-block;
+            width: 0.9rem;
+            height: 0.9rem;
+            border-radius: 2px;
+        }
+
         .maplibregl-ctrl-bottom-right,
         .maplibregl-ctrl-bottom-left {
             display: none;
@@ -729,10 +749,11 @@
                     <div class="geo-section-title">Variables ({{ assets|length }})</div>
                     <div class="geo-asset-list">
                         {% for asset in assets %}
-                            <div class="geo-asset-card {% if not asset.texture_url %}non-visual{% endif %}"
+                            <div class="geo-asset-card {% if not asset.texture_url and not asset.geojson_url %}non-visual{% endif %}"
                                  data-asset-id="{{ asset.pk }}"
                                  data-asset-url="{{ asset.url }}"
                                  data-asset-texture-url="{{ asset.texture_url|default:'' }}"
+                                 data-asset-geojson-url="{{ asset.geojson_url|default:'' }}"
                                  data-asset-format="{{ asset.format }}"
                                  data-asset-bounds="{{ asset.item.bounds|join:',' }}"
                                  data-asset-min="{{ asset.served_stats.min|default_if_none:'' }}"
@@ -743,10 +764,10 @@
                                  data-asset-encoding='{{ asset.render_contract.encoding|to_json }}'
                                  data-asset-colour-table='{{ asset.render_contract.colour_table|to_json }}'
                                  data-asset-legend='{{ asset.render_contract.legend|to_json }}'
-                                 data-visualizable="{% if asset.texture_url %}true{% else %}false{% endif %}">
+                                 data-visualizable="{% if asset.texture_url or asset.geojson_url %}true{% else %}false{% endif %}">
                                 <div class="geo-asset-row" title="{{ asset.variable.slug }}">
                                     <div class="geo-view-indicator">
-                                        {% if asset.texture_url %}
+                                        {% if asset.texture_url or asset.geojson_url %}
                                             {% icon name="view" %}
                                         {% elif asset.is_data %}
                                             {% icon name="grid" %}
@@ -1082,7 +1103,11 @@
                 // IMPORTANT: recreate the layer on change (more reliable in interleaved mode)
                 opacitySlider.addEventListener('input', () => {
                     opacityValue.textContent = `${opacitySlider.value}%`;
-                    if (currentAsset) addWeatherRasterLayer(currentAsset);
+                    if (currentAsset && currentAsset.dataset.assetGeojsonUrl) {
+                        setAreasOpacity();
+                    } else if (currentAsset) {
+                        addWeatherRasterLayer(currentAsset);
+                    }
                 });
 
                 document.getElementById('layerInfoClose').addEventListener('click', () => {
@@ -1100,7 +1125,11 @@
 
                 currentAsset = assetElement;
 
-                addWeatherRasterLayer(assetElement);
+                if (assetElement.dataset.assetGeojsonUrl) {
+                    addAreasLayer(assetElement);
+                } else {
+                    addWeatherRasterLayer(assetElement);
+                }
 
                 const b = parseBounds(assetElement.dataset.assetBounds);
                 map.fitBounds([[b[0], b[1]], [b[2], b[3]]], {padding: 40, duration: 500});
@@ -1190,6 +1219,78 @@
                     if (map.getSource('asset-source')) map.removeSource('asset-source');
                 } catch (e) {
                 }
+                clearAreas();
+            }
+
+            // -----------------------------
+            // Areas: a GeoJSON asset, a feature per level, drawn by MapLibre (ADR 0066 §18)
+            // -----------------------------
+            const AREA_SHADES = ['#fde68a', '#fbbf24', '#f97316', '#dc2626', '#991b1b', '#4c0519'];
+
+            function clearAreas() {
+                ['areas-fill', 'areas-line'].forEach(id => {
+                    if (map.getLayer(id)) map.removeLayer(id);
+                });
+                if (map.getSource('areas')) map.removeSource('areas');
+            }
+
+            function setAreasOpacity() {
+                const opacity = parseInt(document.getElementById('opacitySlider').value, 10) / 100;
+                if (map.getLayer('areas-fill')) map.setPaintProperty('areas-fill', 'fill-opacity', opacity * 0.6);
+            }
+
+            async function addAreasLayer(assetElement) {
+                clearDeckLayers();
+                const loadingEl = document.getElementById('mapLoading');
+                loadingEl.hidden = false;
+                try {
+                    const response = await fetch(assetElement.dataset.assetGeojsonUrl, {credentials: 'same-origin'});
+                    const data = await response.json();
+                    // The levels in the order written, each its own shade, darker as it goes further.
+                    data.features.forEach((feature, i) => {
+                        feature.properties.shade = AREA_SHADES[Math.min(i, AREA_SHADES.length - 1)];
+                    });
+                    map.addSource('areas', {type: 'geojson', data});
+                    map.addLayer({
+                        id: 'areas-fill',
+                        type: 'fill',
+                        source: 'areas',
+                        paint: {'fill-color': ['get', 'shade'], 'fill-opacity': 0.5},
+                    }, GeoRivaBasemap.anchorId);
+                    map.addLayer({
+                        id: 'areas-line',
+                        type: 'line',
+                        source: 'areas',
+                        paint: {'line-color': ['get', 'shade'], 'line-width': 1.5},
+                    }, GeoRivaBasemap.anchorId);
+                    setAreasOpacity();
+                    showAreasLegend(assetElement, data.features);
+                } catch (err) {
+                    console.error('Areas could not be drawn: ', err);
+                } finally {
+                    loadingEl.hidden = true;
+                }
+            }
+
+            function showAreasLegend(assetElement, features) {
+                document.getElementById('layerTitle').textContent = assetElement.dataset.assetName || 'Areas';
+                document.getElementById('layerUnits').textContent = assetElement.dataset.assetUnits || '';
+                const scale = document.getElementById('legendScale');
+                scale.replaceChildren();
+                const list = document.createElement('ul');
+                list.className = 'geo-areas-legend';
+                features.forEach(feature => {
+                    const p = feature.properties;
+                    const entry = document.createElement('li');
+                    const swatch = document.createElement('span');
+                    swatch.className = 'geo-areas-legend__swatch';
+                    swatch.style.background = p.shade;
+                    entry.append(swatch, `${p.direction === 'below' ? '≤' : '≥'} ${p.level} ${p.units || ''}` +
+                        (p.empty ? ' — none' : ` — ${p.polygons} area(s)`));
+                    list.append(entry);
+                });
+                scale.append(list);
+                document.getElementById('layerInfo').classList.add('visible');
             }
 
 

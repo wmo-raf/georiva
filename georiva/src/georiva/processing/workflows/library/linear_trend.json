@@ -1,0 +1,48 @@
+{
+  "process_graph": {
+    "load": {
+      "process_id": "load_collection",
+      "description": "The data over the range",
+      "arguments": {
+        "id": "",
+        "bands": [],
+        "temporal_extent": {
+          "from_parameter": "range"
+        }
+      }
+    },
+    "season": {
+      "process_id": "filter_season",
+      "description": "The months of the season, in every year of the range",
+      "arguments": {
+        "data": {
+          "from_node": "load"
+        },
+        "season": {
+          "from_parameter": "season"
+        }
+      }
+    },
+    "years": {
+      "process_id": "aggregate_period",
+      "description": "The mean of each year's season",
+      "arguments": {
+        "data": {
+          "from_node": "season"
+        },
+        "period": "year",
+        "reducer": "mean"
+      }
+    },
+    "trend": {
+      "process_id": "linear_trend",
+      "description": "The change of the yearly means per year",
+      "arguments": {
+        "data": {
+          "from_node": "years"
+        }
+      },
+      "result": true
+    }
+  }
+}
