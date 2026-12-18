@@ -19,7 +19,7 @@ An object in the assets bucket that no live `Asset.href` names. Published asset 
 the delete commits (ADR 0032), so orphans come only from what that misses: a deletion chunk that ran out of retries, a key
 spared by the guard's 60s margin, an href rewritten in place by re-derivation, or objects left behind before ADR 0032.
 `cleanup_asset_orphans` sweeps them by hand.
-_Avoid_: orphaned (for an object — that is a `DerivedProduct` whose definition is gone), stale asset
+_Avoid_: orphaned, stale asset
 
 **Intermediate product**:
 A derived product that is itself an input to a further Derivation (e.g. an anomaly feeding the Combined Drought
@@ -37,7 +37,7 @@ _Avoid_: processing (as a synonym for the phase), import, analysis (for the writ
 
 **DerivationLink**:
 A lineage edge recording that one Published `Item` (`derived_item`) was derived from one input `Item` (`source_item`).
-One row per (output, input) edge, tagged with recipe id/version and an input hash. Item-level granularity. Lives in
+One row per (output, input) edge, tagged with the product's engine type, its digest and an input hash. Item-level granularity. Lives in
 the `processing` app, written by the engine. Descriptive provenance — **not** an execution plan.
 _Avoid_: provenance link, lineage record (as model names), derived_from (as a model name)
 
@@ -53,121 +53,67 @@ _Avoid_: unpublish, invalidate (invalidation re-runs a unit; retraction is one p
 The generic, domain-agnostic orchestrator in the `processing` app — the write-side counterpart of the Loader. Owns
 the run loop: enumerate units → resolve inputs → check readiness → compute → write asset → register Published
 items/assets → write DerivationLinks → emit events → idempotency/versioning. Knows nothing about climate semantics
-(seasons, baselines, indices). The same primitive `run(recipe, selector)` serves event-driven, scheduled/backfill,
-and manual invocation.
+(seasons, baselines, indices). It runs one thing only, a **Derived product** (`run(product, selector)`), whether a
+unit is queued by an arrival, a closed run, a sweep or a person (ADR 0066).
 _Avoid_: processing engine, pipeline engine
 
-**Recipe**:
-A declarative plugin registered against the engine that describes a single family of derivation. Declares: named
-**input selectors** (over Published, parameterized by a unit's coordinates), how to **enumerate units**,
-a **readiness** predicate, a **pure transform**, and an **outputs** descriptor. Does **not** own its run loop (the
-engine does), but may override individual steps via hooks. Recipe families (Climatology & Indices, ML/Forecast
-post-processing, Impact-based) register without editing the engine.
-_Avoid_: processor, operator, derivation (Recipe is the spec; Derivation is the act)
+**Process**:
+One operator a workflow calls by id — `reduce_dimension`, `slot_anomaly`, `threshold_areas`. A standard openEO
+operator keeps openEO's description, with GeoRiva's own implementation; GeoRiva's own are registered with the
+`@process` decorator, which reads a label, a group, what it accepts and produces, unit rules and a `version` from the
+function. A process computes and has no side effects: only the engine writes. Core ships the library; a plugin may
+add processes from its `processes` module (ADR 0066 §2–§5).
+_Avoid_: operator (alone), recipe (removed), UDF (`run_udf` is never registered)
 
-**Derived Product Definition**:
-The generic, plugin-agnostic blueprint (ADR-0008) declaring one derived product a feed offers: `recipe_type`, a human
-`label`/`description`, a `config_schema` (operator options), declared `inputs`/`outputs` (as `InputRef`/`OutputRef`),
-and a `trigger_mode` (`event | scheduled | manual`). Pure declaration in `core` — no DB, no engine import — so both
-the feed layer (`sources`) and the engine (`processing`) can read it without a backwards dependency. Returned by
-`DataFeed.get_derived_products()`. The dependency graph and product readiness are computed from this declaration
-**without executing the recipe**. A **product is an edge** in the chain DAG (consumes input collections, emits output
-collections); a **`Collection` is a node**. A product is **not** a `Collection`: one product may emit several output
-`Collection`s. Mirrors `CollectionDefinition`.
-_Avoid_: DerivedCollection (a product is not a collection); conflating the blueprint with the persisted `DerivedProduct`
-config
+**Workflow**:
+An openEO process graph — the chain of **Processes** a **Derived product** runs, as JSON. A workflow file in core
+or a plugin is template material only; each product owns its own copy, so editing one product rebuilds no other.
+There is no shared, named workflow object (ADR 0066 §4).
+_Avoid_: pipeline, chain (that is the order products read each other in), recipe
 
-**DerivedProduct**:
-The operator's **persisted config** for one derived product (ADR-0008) — the saved counterpart of a Derived Product
-Definition. A `DataFeed` child (mirrors `DataFeedCollectionLink`) holding `definition_key`, `recipe_type`, a `config`
-JSON validated against the definition's `config_schema`, `is_enabled` (pause without deleting), a scheduled-trigger
-`interval_minutes`, and optional `title` / `description` overrides (blank falls back to what the definition declares).
-Written by the wizard's "Derived Products" step via `SourceSetupService.provision_derived_products` (upsert on
-`(data_feed, definition_key)`, so a revisit edits in place). Not a `Collection`: one product may emit several output
-`Collection`s.
-_Avoid_: DerivedCollection; treating it as the blueprint (that is the Derived Product Definition)
+**Derived product** (`processing.DerivedProduct`):
+A **Workflow** plus its bound arguments, **Run mode**, **Variants** and outputs, configured by a user and owned by
+an organisation — not by a feed or a catalog. It reads Published collections its organisation can see, from any
+feed. Its output Collections are provisioned when it is published; each is written by this product only, and is
+marked with it (**Provenance**). Editing a live product makes a draft; the live version runs until the draft is
+published or discarded. Its **digest** (canonical graph, fixed arguments, each process's id and `version`) decides
+what is stale. Engine-side it is named `product:<pk>` (its `engine_type`), the value runs and links carry
+(ADR 0066 §7–§14).
+_Avoid_: recipe, Derived Product Definition (both removed), DerivedCollection (a product is not a collection)
 
-**Feed-local collection key**:
-The namespace a Derived Product Definition's `InputRef`/`OutputRef` `collection` names live in (ADR-0010): a raw
-`CollectionDefinition.key` of the feed **or** an output key of one of the feed's own products — *not* a global catalog
-slug. `core.derived_products.chain.validate_chain` rejects an input key outside this namespace, and two distinct
-products may not declare the same output key. Products are feed-local: every input a product declares resolves within its own feed. The provisioned
-`Collection.slug` is `slugify(definition.key)` (no catalog prefix), so the key and the slug coincide for a raw
-collection.
-_Avoid_: catalog slug (as the reference); cross-feed inputs (deferred)
+**Product template**:
+A ready-made **Derived product** a plugin (its `product_templates` module) or core offers. Accepting one copies it
+into a product the user owns; a template never runs, and changing one changes no product made from it. A template
+may name others it needs (a normal before its anomaly), which the wizard offers to make first. Domain-specific
+templates live in the plugin of their source (ADR 0066 §1, §5, §6).
+_Avoid_: product definition, blueprint, recipe
 
-**Pinned binding** (`DerivedProductInput` / `DerivedProductOutput`):
-The resolved, persisted link from a `DerivedProduct` to the catalog `Collection`s it consumes and produces (ADR-0010) —
-each a row with a `collection` FK, the declared `source_key`/`output_key`, `role`, and (inputs) `required`.
-Written by `product_service.pin_bindings` inside the enable transaction, once, so every runtime joint (dispatch,
-input resolution, readiness) matches by **FK** rather than re-matching a slug on each event —
-catalog-scoped and rename-safe. Deleting a bound `Collection` cascades the row away. Replaces the per-event slug
-reconstruction of ADR-0008.
-_Avoid_: re-resolving the declared slug at dispatch time; treating the slug as identity
+**Run mode**:
+What a **Derived product**'s unit is, and when one runs. Each unit makes exactly one output Item.
+`fixed`: the product's fixed range (a 1991–2020 baseline), run when published or by hand. `per_run`: one closed
+forecast run × one forecast window, run when the run closes. `per_arrival`: one new period of an input (with an
+optional lookback window of periods), run when the period arrives (ADR 0066 §9).
+_Avoid_: trigger mode (the removed definitions' `event | scheduled | manual`), schedule
 
-**Product-driven invocation**:
-The application-layer flip (ADR-0008; FK-matched in ADR-0010) where an arriving input is routed to the enabled
-`DerivedProduct`s that consume it. `sources.derivation_invocation.dispatch_for_input(trigger)` matches the trigger's
-`collection_id` against the pinned `DerivedProductInput` rows in one indexed query — feed/catalog scoping falls
-out of the FK, so an item in one catalog can't trigger another's products even under a shared slug. It builds
-`selector = {**config, **binding, **trigger}` (binding = the pinned rows, each carrying a `collection_id`) and calls the
-engine's generic `run(recipe, selector)`. It is the **only** place that joins `DerivedProduct` to the engine, so the
-engine never imports the feed layer (ADR-0005). No `get_derived_products()` on this path.
-_Avoid_: recipe-driven dispatch (the pre-ADR-0008 fan-out); slug matching (the pre-ADR-0010 dispatch); putting product
-routing in `processing`
-
-**Unbound**:
-An enabled, still-declared `DerivedProduct` whose pinned bindings no longer cover its declaration (ADR-0010) — usually a
-bound `Collection` was deleted outside the feed lifecycle, cascading its binding row away. Inert on dispatch (no binding
-row to match) and surfaced as a distinct, loud card state in the feed-detail chain panel, with a **re-bind** action
-(`product_service.rebind_product`) that re-runs enable-time resolution to restore the rows, or raises `ProductActionError`
-if a required input still can't resolve. The sibling drift state to **orphaned** (definition gone, not collection gone);
-both are loud and inert.
-_Avoid_: conflating unbound (collection gone) with orphaned (definition gone)
-
-**Scheduled-product beat**:
-The periodic loop (ADR-0008) that keeps scheduled derivations current with no operator action:
-`sources.derivation_invocation.dispatch_due_scheduled_products()` fires every enabled `DerivedProduct` whose declared
-`trigger_mode` is `scheduled` **and** whose `is_due()` interval has elapsed, via the same product-driven path as a
-manual run ([[run-now-backfill]]), then stamps `DerivedProduct.last_run_at`. Event-driven and manual products are never
-fired here. The Celery task `sweep_scheduled_products` runs on a short fixed cadence; each product's `is_due()`
-(`interval_minutes` or the feed's interval) gates its own period — mirroring `sweep_derivations` + the feed scheduler.
-_Avoid_: per-product Celery PeriodicTasks (one beat + is_due gating, not N timers)
+**Variant**:
+A list-valued argument of a **Derived product** that multiplies its units — one unit per value. A variant that decides
+the output's time (a calendar slot, a forecast window) makes Items in one collection; any other (absolute and relative
+anomaly) makes a separate collection per value, named `<slug>-<value>`. The product records which; the wizard decides.
+A list of levels for one output (thresholds) is an argument, not a variant (ADR 0066 §10).
+_Avoid_: dimension, parameter sweep
 
 **Origin** (`DerivationRun.origin`):
-An opaque, nullable, indexed grouping key the invocation layer stamps on each `DerivationRun` with the product identity
-(`derived_product:{pk}`). The engine stores and indexes it but never interprets it; the tracking UI joins product → runs
-by it. `NULL` = no product origin (engine-internal or manual run). An engine-internal re-run (sweep/invalidation) passes
-no origin, so it never clobbers the original product stamp.
-_Avoid_: a hard `FK(DerivationRun → DerivedProduct)` (would make the engine depend on the feed layer)
-
-**Product status**:
-A `DerivedProduct`'s aggregate run state for the tracking view (ADR-0008), computed by
-`sources.derivation_tracking.product_status` joining its `DerivationRun`s on [[origin]]. Priority
-**`running` > `failed` > `completed` > `idle`** — meaningful because runs are per-unit and overwrite in place, so a
-`FAILED` row means a unit is *currently* stuck (not "failed once"). Carries per-status `counts` and `last_completed_at`.
-The read-side mirror of product-driven invocation; the engine stays unaware.
-_Avoid_: "failed once ever" semantics (a fixed unit's row transitions out of FAILED on re-run)
-
-**Product readiness**:
-A coarse, product-level gate (ADR-0008) computed by `sources.derivation_tracking.product_readiness` from the declared
-inputs — **no recipe execution**: a product is ready iff every *required* declared input collection exists and is
-non-empty. When blocked, names the first empty required input (`blocked_by` + `reason`, e.g. "normals empty"). Gates the
-tracking view's **Run now** button. Distinct from and **in front of** the engine's per-unit `readiness()` + min-count
-guard, which are unchanged.
-_Avoid_: confusing it with the engine's fine-grained per-unit readiness
-
-**Run now / backfill**:
-The manual overlay (ADR-0008): `sources.derivation_invocation.run_product_now(product)` triggers a product on demand
-with a *wide* selector built from its config and **no** event coordinate, so the recipe enumerates all the product's
-units (the same path as a backfill). Reuses the engine's `run()` and the [[origin]] stamping; gated on [[product-readiness]].
-_Avoid_: a bespoke backfill path (it is just a wide selector through the same `run()`)
+An opaque, nullable, indexed grouping key stamped on each `DerivationRun` with the **Derived product** that queued it
+(`product:<pk>`). The engine stores and indexes it but never interprets it; a product's Runs tab and the Failures
+page join product → runs by it. An engine-internal re-run (sweep, invalidation) passes no origin, so it never clobbers
+the product's stamp.
+_Avoid_: a hard `FK(DerivationRun → DerivedProduct)`
 
 **Production Unit**:
-The atomic, opaque, hashable coordinate the engine iterates over — one unit produces one output slice. Its
-**semantics are owned by the Recipe**, not the engine (e.g. climatology = `(variable, period, season, quantity,
-baseline)`; CDI = `(region, month)`). The recipe's `outputs(unit)` maps a unit
-onto the Published schema (Collection slug + Item key); the engine treats it only as an idempotency key.
+The atomic, opaque, hashable coordinate the engine iterates over — one unit produces one output Item. Its
+**semantics are owned by the Derived product's Run mode and Variants**, not the engine (`{product, run, window}`,
+`{product, period, …variant values}`); the product maps a unit onto its output Collection and Item time; the engine
+treats it only as an idempotency key.
 _Avoid_: target slice, slice, tile (as the model name)
 
 **DerivationRun**:
@@ -175,9 +121,9 @@ The per-Production-Unit tracking record for one engine execution — the write-s
 three roles: distributed **lock** (prevents two workers computing the same unit), **state machine** (`pending → running
 → completed / failed / skipped / not_ready`, the only record of a failed/in-progress unit since those produce no
 Published item; `skipped` is an idempotent no-op, `not_ready` a unit whose inputs are not there yet), and **monitoring**
-surface. Carries `recipe_type`, `recipe_version`, serialized `unit_key`, `input_hash`, timing, error, and an FK to the
-produced item. Lives in the `processing` (engine) app, **not** the data layer — it is engine bookkeeping and is removed
-with the engine, while `DerivationLink` and Items survive.
+surface. Carries the product's engine type and digest (in the `recipe_type` / `recipe_version` columns, named before
+recipes were removed), serialized `unit_key`, `input_hash`, timing, error, and an FK to the produced item. Lives in the
+`processing` (engine) app, **not** the data layer — it is engine bookkeeping, while `DerivationLink` and Items survive.
 _Avoid_: DerivationLog, RecipeRun, ProcessingRun
 
 ### Pipeline phases
@@ -366,8 +312,6 @@ _Avoid_: event, SSE event, ingestion event
 **Bucket notification**:
 The object-storage message MinIO pushes onto a Redis list when an object lands, consumed by `minio-consumer`.
 _Avoid_: MinIO event, webhook, event (bare)
-
-The Derived Product Definition's `event` trigger mode keeps its value; it means "on arrival", not a Domain event.
 
 ### Triggers
 
@@ -572,7 +516,7 @@ A Variable computed when read from two of its store's mapped arrays — a wind's
 parts — as their magnitude (speed) or the bearing the wind blows from (direction). Declared by `transform_type` and
 `u_component` / `v_component` sources naming array paths — with their **Selection** after them, where they have one; it
 has a Store asset, naming no array, wherever both parts are held. Nothing computed is stored (ADR 0048).
-_Avoid_: derived Variable (that is a recipe's output), wind Variable (it need not be wind)
+_Avoid_: derived Variable (that is a Derived product's output), wind Variable (it need not be wind)
 
 **Drawable asset**:
 An asset Titiler can draw: a COG, local or Remote, or a Store asset. Every surface that offers a map, a thumbnail or
@@ -606,9 +550,9 @@ The durable mark on a harvested row naming the Harvest feed that created it. Sur
 _Avoid_: source tag, origin, lineage (that is Derivation's)
 
 **Provenance** (derivation):
-The durable mark on a Collection naming the type of the **Recipe** whose output it was created to hold
-(`derived_by_recipe`), set once when the recipe or its **DerivedProduct** creates the row. With harvest Provenance, it
-is how a collection says its Variables are not read from files, so they need no sources.
+The durable mark on a Collection naming the **Derived product** whose output it was created to hold
+(`derived_by_recipe`, holding the product's `product:<pk>`), set once when the product's outputs are provisioned.
+With harvest Provenance, it is how a collection says its Variables are not read from files, so they need no sources.
 _Avoid_: lineage (per-Item, that is the DerivationLink's), derived flag
 
 **Materialize**:
@@ -639,8 +583,8 @@ _Avoid_: STAC client (generic), harvester client
 **Data Menu**:
 The single Wagtail admin sidebar group holding every data surface, in order: "Add Data" (the Add Data Front Door),
 "Catalogs", "Feeds" (the Feeds listing, every kind on one page) and "Download access" (the Download access page). None
-of these exist as separate top-level sidebar items. Derived Products are not in the menu: they are reached from a pull
-feed's Products tab.
+of these exist as separate top-level sidebar items. Derived products are not in the menu: they have their own
+listing, and a feed's Products tab lists the products reading its data.
 _Avoid_: data submenu, sources menu
 
 **Settings Menu**:
@@ -731,7 +675,7 @@ _Avoid_: catalog accordion, catalog list, catalog listing
 **Collection page**:
 The one admin page for looking at a Collection and its Variables: a single scrolling page of read-only panels —
 details, variables, timeseries store, items, history. Every Collection has it, whatever fills it (a pull feed, a
-push feed, a harvest feed or a recipe). It is where the fields with no form are read (slug, catalog, CRS, bounds,
+push feed, a harvest feed or a Derived product). It is where the fields with no form are read (slug, catalog, CRS, bounds,
 time resolution, the forecast flag) and where the Collection's Settings are opened from, by one "Settings" button. It
 is not tabbed, and nothing is changed on it but the deletion of items (ADR 0053, ADR 0059).
 _Avoid_: collection items page, items list, collection detail page, collection edit form
@@ -772,8 +716,8 @@ _Avoid_: live feed, ingestion log, activity dashboard, Ingestion Activity Feed
 
 **Failure group**:
 What a failed or refused Domain event is filed under: its event type plus the thing an operator would fix — a Data Feed
-(`feed:<id>`), a push feed (`push-feed:<id>`), a Collection (`collection:<catalog>/<collection>`), a Derived Product
-(`derived_product:<id>`), or, by default, the event type alone. Declared per event type by `failure_group_key()` and
+(`feed:<id>`), a push feed (`push-feed:<id>`), a Collection (`collection:<catalog>/<collection>`), a Derived product
+(`product:<id>`), or, by default, the event type alone. Declared per event type by `failure_group_key()` and
 stored as `EventIndex.failure_group_key` when the event is recorded. It no longer rolls anything up on the home page
 (ADR 0064): it is the key the Failures page's `?type=&group=` narrows by. Not to be confused with **Failure scope**,
 which classifies one failed fetch.
@@ -1037,7 +981,7 @@ operator. See ADR 0046.
 _Avoid_: precipitation flag
 
 **In-unit** (`in_unit`):
-The unit a reader names when it has a contract of its own, in place of the served unit. Required of every recipe input.
+The unit a reader names when it has a contract of its own, in place of the served unit. Required of every `load_collection` in a Derived product's workflow.
 See ADR 0046.
 
 **Reading session** (`values.session`):
@@ -1168,8 +1112,8 @@ and each Style template carries both; set on the Styling surface. See #784.
 _Avoid_: out-of-range colour, extend (matplotlib's term), nodata (that is no value at all, not a value beyond the stops)
 
 **Seed vs. tune**:
-The write policy for ranges and styling. Provisioning surfaces (source setup, upload wizard, derived-product
-recipes, plugin declarations) may **seed** — create-only, never overwriting what exists. Only the styling surface
+The write policy for ranges and styling. Provisioning surfaces (source setup, upload wizard, a Derived
+product's provisioned outputs, plugin declarations) may **seed** — create-only, never overwriting what exists. Only the styling surface
 **tunes**. Plugin seed precedence: `palette_stops` > `style_template` (Style template slug) > `palette` (ramp
 name) > grayscale; explicit stops derive the range, and a Style template sets the range and curve. See ADR 0022, #792.
 _Avoid_: sync, refresh (for re-provision behavior on styling)

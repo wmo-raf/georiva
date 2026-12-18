@@ -16,7 +16,6 @@ from dataclasses import dataclass, field
 from urllib.parse import urlencode, urlparse
 
 from django.contrib import messages
-from django.db.models import Q
 from django.http import Http404
 from django.shortcuts import redirect, render
 from django.urls import path, reverse
@@ -299,16 +298,10 @@ def _variable_of(request, feed, collection_pk, variable_pk):
 
 
 def also_used_by(feed, collection) -> list[str]:
-    """The other feeds whose derived products read or write ``collection`` (ADR 0061 §4)."""
-    from georiva.sources.models import DataFeed
+    """The derived products reading ``collection`` (ADR 0061 §4, ADR 0066 §7): a change to it reaches them."""
+    from georiva.processing.products import readers_of
 
-    others = DataFeed.objects.non_polymorphic().filter(
-        Q(derived_products__input_bindings__collection=collection)
-        | Q(derived_products__output_bindings__collection=collection)
-    )
-    if url_kind(feed) == PULL:
-        others = others.exclude(pk=feed.pk)
-    return sorted(set(others.values_list("name", flat=True)))
+    return sorted(product.name for product in readers_of(collection, collection.catalog.organisation))
 
 
 def _collection_step(feed) -> str:

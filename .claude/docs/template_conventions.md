@@ -96,8 +96,8 @@ context = {
   (e.g. "New config", "Edit Details") at the top of `main_content` using the
   `button bicolor button--icon` idiom.
 
-Reference examples: `sources/templates/georivasources/derived_product_runs.html` + its view
-`sources/views.py:derived_product_runs`, and `visualization/templates/visualization/item_preview.html`.
+Reference examples: `processing/templates/georivaprocessing/products/runs.html` + its view
+`processing/views/product_page.py:runs`, and `visualization/templates/visualization/item_preview.html`.
 
 ## Use Wagtail's styleguide for UI markup
 

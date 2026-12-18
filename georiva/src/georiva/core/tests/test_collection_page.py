@@ -23,7 +23,8 @@ from georiva.harvest.models import HarvestFeed
 from georiva.ingestion.models import PushFeed
 from georiva.organisations.testing import dial_org, make_org_tree, make_organisation
 from georiva.pages.home.models import GeoRivaSettings, PortalAppEntry
-from georiva.sources.models import DataFeed, DataFeedCollectionLink, DerivedProduct, DerivedProductOutput
+from georiva.processing.models import DerivedProduct
+from georiva.sources.models import DataFeed, DataFeedCollectionLink
 
 User = get_user_model()
 
@@ -68,17 +69,16 @@ class FeedersTests(TestCase):
         self.assertEqual(self.kinds(), [])
 
     def test_a_derived_product_writing_into_it(self):
-        source = Catalog.objects.create(
-            organisation=self.catalog.organisation, name="Src", slug="src", file_format="geotiff"
+        product = DerivedProduct.objects.create(
+            organisation=self.catalog.organisation, name="Rain anomaly", slug="anomaly", graph={}
         )
-        feed = DataFeed.objects.create(name="CHIRPS", catalog=source)
-        product = DerivedProduct.objects.create(data_feed=feed, definition_key="anomaly", recipe_type="climatology")
-        DerivedProductOutput.objects.create(product=product, role="out", output_key="anom", collection=self.collection)
+        self.collection.derived_by_recipe = product.engine_type
+        self.collection.save()
 
         feeders = collection_feeders(self.collection)
 
-        self.assertEqual([str(f["kind"]) for f in feeders], ["Derived product"])
-        self.assertEqual(feeders[0]["url"], reverse("derived_product_runs", kwargs={"product_pk": product.pk}))
+        self.assertEqual([(str(f["kind"]), f["name"]) for f in feeders], [("Derived product", "Rain anomaly")])
+        self.assertEqual(feeders[0]["url"], reverse("products_page", args=[product.pk]))
 
     def test_nothing_fills_a_bare_collection(self):
         self.assertEqual(self.kinds(), [])

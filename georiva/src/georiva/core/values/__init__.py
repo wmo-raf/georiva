@@ -39,7 +39,7 @@ no Variable describes (an :class:`AssetLocation`, a :class:`Stored` key, a bare
 :class:`StoreSlice`) are read as they are, and refuse an ``in_unit``.
 ``in_unit=values.SOURCE_UNIT`` reads any of them as they are held, in their
 source unit. A single read can name a unit of its own —
-``s.field(asset, in_unit="K")`` — as a recipe's inputs do (ADR 0046 §13).
+``s.field(asset, in_unit="K")`` — as a derived product's inputs do (ADR 0046 §13).
 
 What it fetched: ``s.fetched`` is the bytes a session's Store reads have pulled
 so far, and how many reads they took (:class:`Fetched`), for a build to show

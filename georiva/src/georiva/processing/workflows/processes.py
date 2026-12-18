@@ -97,6 +97,34 @@ class UnitRule(enum.StrEnum):
     GIVEN = "given"
 
 
+class Field(enum.StrEnum):
+    """How the step list's form asks a process's parameter (ADR 0066 §24): one kind of field each, never a
+    form written for one process. A parameter says nothing and is asked by its schema: a choice of its
+    enum, a tick, a whole number, a number, a list of numbers or a line of text."""
+
+    #: Fed by another step: the step before it, or the last of a second dataset's steps (its lane).
+    STEP = "step"
+    #: A dataset the organisation may read (``load_collection``'s ``id``, with its ``bands`` and ``units``).
+    DATASET = "dataset"
+    #: A span of time, asked as years: from the first of January of one up to the end of another.
+    YEARS = "years"
+    #: A meteorological season, every month, or months by number.
+    SEASON = "season"
+    #: A calendar slot: a month, dekad or pentad of the year.
+    SLOT = "slot"
+    #: Numbers, separated by commas.
+    LEVELS = "levels"
+    CHOICE = "choice"
+    BOOLEAN = "boolean"
+    INTEGER = "integer"
+    NUMBER = "number"
+    TEXT = "text"
+    #: Given by the run mode as the product runs (its range, its run, its window, its period): never asked.
+    GIVEN = "given"
+    #: Not asked: fixed where the step is made (the dimension a reduction is over), or not used.
+    HIDDEN = "hidden"
+
+
 class ProcessRefused(Exception):
     """A process that may not be registered: it has a side effect, is ``run_udf``, or takes a taken id."""
 
@@ -119,6 +147,10 @@ class ProcessEntry:
     reducer: bool = False
     #: Its implementation takes the run (organisation, reading session) as its first argument.
     takes_run: bool = False
+    #: How the step list asks a parameter, where its schema does not say (:class:`Field`), by name.
+    fields: dict = field(default_factory=dict, compare=False)
+    #: A parameter's name in words, where its own name is not enough, by name.
+    labels: dict = field(default_factory=dict, compare=False)
     #: A result of several fields along ``bands`` (a fitted distribution's parameters): each band's name
     #: and how its unit follows the input's. Each is written as a Variable of its own; empty for one field.
     bands: dict = field(default_factory=dict, compare=False)
@@ -126,6 +158,61 @@ class ProcessEntry:
     @property
     def summary(self) -> str:
         return self.spec.get("summary", "")
+
+    @property
+    def parameters(self) -> list[dict]:
+        return list(self.spec.get("parameters", []))
+
+    def field(self, name: str) -> Field:
+        """How the step list asks parameter ``name``: as declared, else as its schema says."""
+        if name in self.fields:
+            return Field(self.fields[name])
+        if name == "data" and self.accepts in (Kind.RASTER, Kind.VECTOR):
+            return Field.STEP
+        parameter = next((p for p in self.parameters if p.get("name") == name), None)
+        if parameter is None:
+            return Field.HIDDEN
+        return field_of_schema(parameter.get("schema", {}), optional=bool(parameter.get("optional")))
+
+    @property
+    def step_inputs(self) -> list[str]:
+        """The parameters other steps feed, in order: the step before it first, then a second dataset's."""
+        return [p["name"] for p in self.parameters if self.field(p["name"]) == Field.STEP]
+
+    def label_of(self, name: str) -> str:
+        """Parameter ``name`` in words: "Min area (km²)"."""
+        if name in self.labels:
+            return str(self.labels[name])
+        for suffix, shown in (("_km2", " (km²)"), ("_km", " (km)")):
+            if name.endswith(suffix):
+                return name.removesuffix(suffix).replace("_", " ").capitalize() + shown
+        return name.replace("_", " ").capitalize()
+
+
+def field_of_schema(schema, *, optional: bool = False) -> Field:
+    """The field asking a value of ``schema`` (openEO's JSON schema, or a list of alternatives)."""
+    schemas = [s for s in (schema if isinstance(schema, list) else [schema]) if isinstance(s, dict)]
+    types = set()
+    for s in schemas:
+        kind = s.get("type")
+        types |= set(kind) if isinstance(kind, list) else {kind}
+    if any(s.get("subtype") in ("datacube", "geojson") for s in schemas):
+        return Field.STEP
+    if any(s.get("subtype") == "process-graph" for s in schemas):
+        return Field.HIDDEN
+    if any(s.get("enum") for s in schemas):
+        return Field.CHOICE
+    if "boolean" in types:
+        return Field.BOOLEAN
+    if "array" in types:
+        return Field.LEVELS
+    if "integer" in types:
+        return Field.INTEGER
+    if "number" in types:
+        return Field.NUMBER
+    if "string" in types:
+        return Field.TEXT
+    return Field.HIDDEN if optional or not types - {None, "null"} else Field.TEXT
 
 
 # ---- the decorator --------------------------------------------------------------
@@ -223,6 +310,8 @@ def process(
     extra_parameters: Iterable[dict] = (),
     reducer: bool = False,
     takes_run: bool = False,
+    fields: dict | None = None,
+    labels: dict | None = None,
     effects: Iterable[str] = (),
     bands: dict | None = None,
 ):
@@ -230,6 +319,8 @@ def process(
 
     ``standard`` takes the description from openEO's specs, for one of openEO's own
     processes; ``extra_parameters`` adds to it what GeoRiva's version takes beside.
+    ``fields`` says how the step list asks a parameter its schema does not describe
+    well enough (:class:`Field`), ``labels`` a parameter's name in words.
     ``effects`` is anything the process would do besides compute — and declaring one
     refuses it (ADR 0066 §3). ``bands`` names the fields of a result of several, along
     its ``bands`` dimension, each with its unit rule.
@@ -248,6 +339,7 @@ def process(
             kinds = Kind(accepts), Kind(produces)
             rule = UnitRule(units)
             in_group = Group(group)
+            asked = {name: Field(kind) for name, kind in (fields or {}).items()}
             band_rules = {str(name): UnitRule(r) for name, r in (bands or {}).items()}
         except ValueError as e:
             raise ProcessRefused(f"Process {process_id}: {e}") from e
@@ -269,6 +361,8 @@ def process(
             version=str(version),
             reducer=reducer,
             takes_run=takes_run,
+            fields=asked,
+            labels=dict(labels or {}),
             bands=band_rules,
         )
         return function

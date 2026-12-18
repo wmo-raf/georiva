@@ -18,10 +18,18 @@ import numpy as np
 
 from georiva.geoprocessing import slots
 
-from .processes import Group, Kind, UnitRule, process
+from .processes import Field, Group, Kind, UnitRule, process
 
 
-@process(label="Calendar normal", group=Group.CLIMATE, palette=True, units=UnitRule.SAME, version="1")
+@process(
+    label="Calendar normal",
+    group=Group.CLIMATE,
+    palette=True,
+    units=UnitRule.SAME,
+    version="1",
+    fields={"slot": Field.SLOT},
+    labels={"slot": "Calendar slot", "min_count": "Fewest values for a normal"},
+)
 def slot_normal(data, slot: dict, min_count: int = 1):
     """The mean of each place over the time steps of one calendar slot.
 
@@ -52,6 +60,8 @@ SLOT_RESOLUTION = "slot_resolution"
     accepts=Kind.RASTER,
     units=UnitRule.DIFFERENCE,
     version="1",
+    fields={"normal": Field.STEP},
+    labels={"relative": "Relative: a fraction of the normal"},
 )
 def slot_anomaly(data, normal, relative: bool = False):
     """Each period's departure from the normal of its own calendar slot.
@@ -110,6 +120,23 @@ def _matched_by_slot(slotted, data):
     return matched, missing
 
 
+def xclim_stats():
+    """``xclim.compute.stats``, imported without letting xclim take over pint's application registry.
+
+    Importing xclim sets pint's application registry to its own, which holds none of the
+    units and contexts GeoRiva adds to it (``core.unit_utils``): every unit conversion in
+    the process after it would be wrong or refused. The registry is put back as it was.
+    """
+    import pint
+
+    registry = pint.get_application_registry().get()
+    try:
+        from xclim.compute import stats
+    finally:
+        pint.set_application_registry(registry)
+    return stats
+
+
 #: The dimension a result of several fields holds them along, in openEO's name.
 BANDS = "bands"
 #: What ``spi_fit`` fits, as its result's bands: the gamma distribution's shape and scale, fitted to the
@@ -125,6 +152,8 @@ SPI_LIMIT = 8.21
     palette=True,
     units=UnitRule.DIMENSIONLESS,
     bands={"alpha": UnitRule.DIMENSIONLESS, "beta": UnitRule.SAME, "prob_zero": UnitRule.DIMENSIONLESS},
+    fields={"slot": Field.SLOT},
+    labels={"slot": "Calendar slot", "method": "How the distribution is fitted"},
     version="1",
 )
 def spi_fit(data, slot: dict, method: Literal["ML", "APP"] = "ML"):
@@ -141,8 +170,8 @@ def spi_fit(data, slot: dict, method: Literal["ML", "APP"] = "ML"):
     distribution; one never observed has nothing.
     """
     import xarray as xr
-    from xclim.compute.stats import fit
 
+    fit = xclim_stats().fit
     resolution, _ = slots.parse(slot)
     chosen = np.flatnonzero(slots.indices(data.indexes["t"], resolution) == slot["index"])
     if not len(chosen):
@@ -170,7 +199,15 @@ def spi_fit(data, slot: dict, method: Literal["ML", "APP"] = "ML"):
     return result
 
 
-@process(label="SPI", group=Group.CLIMATE, palette=True, units=UnitRule.DIMENSIONLESS, version="1")
+@process(
+    label="SPI",
+    group=Group.CLIMATE,
+    palette=True,
+    units=UnitRule.DIMENSIONLESS,
+    fields={"alpha": Field.STEP, "beta": Field.STEP, "prob_zero": Field.STEP},
+    labels={"alpha": "Shape of the fit", "beta": "Scale of the fit", "prob_zero": "Share of dry totals"},
+    version="1",
+)
 def spi(data, alpha, beta, prob_zero):
     """The Standardized Precipitation Index of each total: how unusual it is for its calendar slot, in
     standard deviations of a normal distribution.

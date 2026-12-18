@@ -338,36 +338,26 @@ class DerivationAttemptFinished(DomainEvent):
             models.Index(fields=["origin", "-occurred_at"], name="idx_derivatt_origin"),
         ]
 
-    def _product_pk(self) -> int | None:
-        prefix = "derived_product:"
-        if not self.origin.startswith(prefix) or not self.origin[len(prefix) :].isdigit():
-            return None
-        return int(self.origin[len(prefix) :])
+    def _product(self):
+        return DerivedProduct.for_origin(self.origin)
 
     def subject_url(self):
-        """The product's run list, when this attempt came from a product that still exists."""
-        pk = self._product_pk()
-        if pk is None:
+        """The product's runs, when this attempt came from a product that still exists."""
+        product = self._product()
+        if product is None:
             return None
         from django.urls import reverse
 
-        return reverse("derived_product_runs", args=[pk])
+        return reverse("products_runs", args=[product.pk])
 
     def failure_group_key(self):
-        return self.origin or f"recipe:{self.recipe_type}"
+        return self.origin or self.recipe_type
 
     def failure_group(self):
-        from django.apps import apps
-
         from georiva.events.models import FailureGroup
 
-        if self.origin.startswith(DerivedProduct.ORIGIN_PREFIX):
-            product = DerivedProduct.for_origin(self.origin)
-            return FailureGroup(key=self.failure_group_key(), label=product.name if product else self.recipe_type)
-
-        pk = self._product_pk()
-        product = apps.get_model("georivasources", "DerivedProduct").objects.filter(pk=pk).first() if pk else None
-        label = product.display_label if product else self.recipe_type
+        product = self._product()
+        label = product.name if product else self.recipe_type
         return FailureGroup(key=self.failure_group_key(), label=label, url=self.subject_url() if product else None)
 
     def extra_links(self):
@@ -393,7 +383,7 @@ class DerivationLink(models.Model):
     """
     Lineage edge: an Item was derived from one input Item.
 
-    One row per (output, input) edge, tagged with the recipe id/version and the
+    One row per (output, input) edge, tagged with the product's engine type and digest and the
     input hash that produced the output. Item-level granularity. Written by the
     engine; a derived Item follows its inputs out through it (ADR 0041).
     """

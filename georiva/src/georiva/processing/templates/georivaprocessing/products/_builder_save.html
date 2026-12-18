@@ -1,0 +1,11 @@
+{% load i18n %}
+{% comment %}
+    Settings › Steps' button: Save, for who may change the product.
+{% endcomment %}
+{% if editable %}
+    <div class="gr-settings-tab__actions">
+        <button type="submit" name="action" value="save" class="button">{% trans "Save" %}</button>
+    </div>
+{% else %}
+    <p class="gr-settings-tab__read-only">{% trans "You can read these settings but not change them." %}</p>
+{% endif %}

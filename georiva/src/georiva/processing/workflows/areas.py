@@ -21,7 +21,7 @@ from shapely.geometry import mapping
 
 from georiva.geoprocessing import areas as geometry
 
-from .processes import Group, Kind, UnitRule, process
+from .processes import Field, Group, Kind, UnitRule, process
 
 
 @dataclass(frozen=True)
@@ -111,6 +111,7 @@ def _numbers(levels) -> list[float]:
     produces=Kind.VECTOR,
     units=UnitRule.SAME,
     version="1",
+    fields={"levels": Field.LEVELS},
 )
 def contour_areas(data, levels: list, direction: Literal["above", "below"] = "above"):
     """The areas where one field is above (or below) each of ``levels``.
@@ -139,6 +140,13 @@ def contour_areas(data, levels: list, direction: Literal["above", "below"] = "ab
     units=UnitRule.SAME,
     version="1",
     takes_run=True,
+    labels={
+        "close_km": "Close gaps narrower than (km)",
+        "min_area_km2": "Drop parts smaller than (km²)",
+        "simplify_km": "Simplify outlines within (km)",
+        "holes": "Keep holes",
+        "clip": "Clip to the catalog's boundary",
+    },
 )
 def clean_polygons(
     run,

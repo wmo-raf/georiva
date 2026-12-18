@@ -27,9 +27,8 @@
         {% endif %}
 
         {% if step.slug == "steps" %}
-            <p class="gr-settings-fixed__why">{% trans "The steps were set when the product was made, from its template. The values they take are changed below; their data and range on the other steps." %}</p>
-            {% include "georivaprocessing/products/_running_totals.html" %}
-            {% include "georivaprocessing/products/_steps.html" %}
+            <p class="gr-settings-tab__intro">{% trans "What the product computes, one step after another; the last step is its output. When it runs is on its own step." %}</p>
+            {% include "georivaprocessing/products/_builder.html" with default_action="save" actions_template="georivaprocessing/products/_builder_save.html" %}
         {% endif %}
             {% if output_collections %}
                 <dl class="gr-settings-fixed">
@@ -51,7 +50,7 @@
                     {% endif %}
                 </p>
             {% endif %}
-        {% if form and form.fields %}
+        {% if form and form.fields and step.slug != "steps" %}
             <form method="post" novalidate>
                 {% csrf_token %}
                 {% if form.non_field_errors %}

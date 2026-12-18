@@ -24,8 +24,8 @@ box swaps this fragment in, and brings its own focus and Escape handling.
         {% if row.extras.ingestions_url %}
             <a href="{{ row.extras.ingestions_url }}">{% icon name="download" %}{% trans "Ingestions" %}</a>
         {% endif %}
-        {% if row.extras.chain_url %}
-            <a href="{{ row.extras.chain_url }}">{% icon name="link" %}{% trans "Products" %}</a>
+        {% if row.extras.products_url %}
+            <a href="{{ row.extras.products_url }}">{% icon name="link" %}{% trans "Derived products" %}</a>
         {% endif %}
     {% endif %}
     {% if row.delete_url %}

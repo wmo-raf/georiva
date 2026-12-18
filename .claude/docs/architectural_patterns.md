@@ -46,7 +46,7 @@ Extensibility points use ABC with required class attributes and optional hook me
 logging, config, and common helpers.
 
 > **What a plugin declares:** a `DataFeed` subclass lists its collections and variables through
-> `get_collection_definitions()` (and its products through `get_derived_products()`), which the wizard
+> `get_collection_definitions()`, which the wizard
 > provisions. See `docs/architecture/plugin-parameter-contract.md`. `sources/parameters.py` also defines a
 > `ParameterManifest` dataclass, but nothing reads it and there is no `describe_parameters()` hook.
 

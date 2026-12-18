@@ -100,7 +100,6 @@ def feed_tab(request, pk, kind="pull"):
 
     organisation = require_active_org(request)
     feed, collections = _feed(request, kind, pk)
-    recipe_products = kind == "pull" and feed.derived_products.exists()
     return render(
         request,
         "georivaprocessing/suggestions/feed_tab.html",
@@ -108,8 +107,6 @@ def feed_tab(request, pk, kind="pull"):
             **shell_context(request, feed, PRODUCTS),
             **context(request, collections, organisation),
             "feed": feed,
-            # A feed set up before products were workflows may still have its plugin's (ADR 0066).
-            "recipe_products": recipe_products,
             "suggested_title": _("Suggested for its data"),
         },
     )

@@ -1,21 +1,12 @@
 {% extends "georivaprocessing/products/wizard/base.html" %}
-{% load i18n wagtailadmin_tags %}
+{% load i18n %}
 {% comment %}
-    Step 3: the template's steps, shown with the data and arguments chosen so far, and the
-    values its steps take (levels, a direction, …) asked. A running total is offered its
-    "Undo running total" step.
+    Step 3: the steps, built as a list (ADR 0066 §24) — a template's to start with, or none —
+    with the values each takes, what does not fit in words, and a running total offered its
+    "Undo running total" step. Next goes on once every step fits.
 {% endcomment %}
 
 {% block wizard_content %}
-    <p class="gr-object-tab__intro">{% trans "What the product computes, one step after another. The steps come from the template; you choose their data and the values they take." %}</p>
-    {% include "georivaprocessing/products/_running_totals.html" with editable=True %}
-    {% include "georivaprocessing/products/_steps.html" %}
-    <form method="post" novalidate>
-        {% csrf_token %}
-        {% if form.non_field_errors %}
-            <div class="help-block help-critical">{% icon name="warning" %}{% for error in form.non_field_errors %}{{ error }} {% endfor %}</div>
-        {% endif %}
-        {% for field in form %}{% formattedfield field %}{% endfor %}
-        {% include "georivaprocessing/products/wizard/_actions.html" %}
-    </form>
+    <p class="gr-object-tab__intro">{% trans "What the product computes, one step after another; the last step is its output. Add, move or remove steps, and choose the values each takes." %}</p>
+    {% include "georivaprocessing/products/_builder.html" with editable=True default_action="next" actions_template="georivaprocessing/products/wizard/_builder_actions.html" %}
 {% endblock %}

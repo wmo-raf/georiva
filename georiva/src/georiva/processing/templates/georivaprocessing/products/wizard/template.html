@@ -1,7 +1,8 @@
 {% extends "georivaprocessing/products/wizard/base.html" %}
 {% load i18n %}
 {% comment %}
-    Step 1: the template to start from — what each makes, in plain words.
+    Step 1: the template to start from — what each makes, in plain words — or an empty list of
+    steps, with when the product runs (ADR 0066 §21).
 {% endcomment %}
 
 {% block wizard_content %}
@@ -20,5 +21,19 @@
         {% empty %}
             <li class="gr-object-empty">{% trans "No template is installed." %}</li>
         {% endfor %}
+        <li class="gr-object-card gr-product-blank">
+            <h3 class="gr-object-card__name">{% trans "Start from an empty list" %}</h3>
+            <p class="gr-object-card__meta">{% trans "Build the steps yourself: load a dataset, then choose what is done to it, one step after another." %}</p>
+            <form method="post" class="gr-object-card__actions gr-product-blank__form">
+                {% csrf_token %}
+                <fieldset>
+                    <legend>{% trans "When it runs" %}</legend>
+                    {% for value, label in run_modes %}
+                        <label class="gr-product-blank__mode"><input type="radio" name="blank" value="{{ value }}"{% if value == blank %} checked{% endif %}> {{ label }}</label>
+                    {% endfor %}
+                </fieldset>
+                <button type="submit" class="button button-small{% if not started_blank %} button-secondary{% endif %}">{% trans "Start from an empty list" %}</button>
+            </form>
+        </li>
     </ul>
 {% endblock %}

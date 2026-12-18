@@ -166,36 +166,16 @@ class AdminActionAttributionTests(TestCase):
 
 
 class ManagementCommandContextTests(TestCase):
-    def test_run_recipe_records_under_a_named_context_instead_of_raising(self):
-        seen = []
+    def test_run_product_records_under_a_named_context_owned_by_the_products_organisation(self):
+        from georiva.processing.models import DerivedProduct
 
-        def fake_run(recipe, selector, dispatch=True):
-            seen.append(current_context())
-            return []
-
-        with (
-            patch("georiva.processing.management.commands.run_recipe.run", fake_run),
-            patch("georiva.processing.management.commands.run_recipe.recipe_registry") as registry,
-        ):
-            registry.get.return_value = MagicMock()
-            call_command("run_recipe", "climatology", "--sync", stdout=StringIO())
-
-        self.assertEqual(seen[0].actor, "system:run_recipe")
-
-    def test_run_recipe_accepts_an_organisation(self):
         organisation = make_organisation("kenya")
+        DerivedProduct.objects.create(organisation=organisation, name="Mean", slug="mean", graph={})
         seen = []
-        with (
-            patch(
-                "georiva.processing.management.commands.run_recipe.run",
-                lambda recipe, selector, dispatch=True: seen.append(current_context()) or [],
-            ),
-            patch("georiva.processing.management.commands.run_recipe.recipe_registry") as registry,
-        ):
-            registry.get.return_value = MagicMock()
-            call_command("run_recipe", "climatology", "--sync", "--organisation", "kenya", stdout=StringIO())
+        with patch("georiva.processing.products.run", lambda product, **kwargs: seen.append(current_context()) or []):
+            call_command("run_product", "kenya/mean", "--sync", stdout=StringIO())
 
-        self.assertEqual(seen[0].organisation_id, organisation.pk)
+        self.assertEqual((seen[0].actor, seen[0].organisation_id), ("system:run_product", organisation.pk))
 
 
 class PublicRoutesIgnoreTheHeaderTests(TestCase):

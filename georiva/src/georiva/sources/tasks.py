@@ -13,23 +13,6 @@ logger = logging.getLogger(__name__)
 
 
 @app.task(
-    name="georiva.sources.tasks.sweep_scheduled_products",
-    base=EntryTask,
-    queue="georiva-default",
-)
-def sweep_scheduled_products():
-    """
-    The scheduled-product beat (ADR-0008): fire every enabled scheduled
-    DerivedProduct whose interval has elapsed, via the product-driven path. Runs
-    on a short fixed cadence; each product's own is_due() gates its interval
-    (mirrors sweep_derivations + the feed scheduler).
-    """
-    from georiva.sources.derivation_invocation import dispatch_due_scheduled_products
-
-    return dispatch_due_scheduled_products()
-
-
-@app.task(
     name="georiva.sources.tasks.sweep_stale_fetch_runs",
     base=SweepTask,
     sweep_name="stale_fetch_runs",
@@ -73,23 +56,6 @@ def retry_fetched_file(self, fetched_file_id):
         retry_fetch(fetched_file)
     except RetryNotPossible as exc:
         logger.warning("retry_fetched_file: %s not retried: %s", fetched_file_id, exc)
-
-
-@app.on_after_finalize.connect
-def setup_scheduled_product_beat(sender, **kwargs):
-    """Register the periodic scheduled-product beat (mirror of the derivation sweep)."""
-    register_periodic_tasks(
-        [
-            PeriodicSpec(
-                "georiva.sources.sweep_scheduled_products",
-                "georiva.sources.tasks.sweep_scheduled_products",
-                5,
-                IntervalSchedule.MINUTES,
-            )
-        ],
-        # DB may be unavailable at import/finalize time
-        log=logger.debug,
-    )
 
 
 @app.on_after_finalize.connect

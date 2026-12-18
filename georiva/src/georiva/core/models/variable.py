@@ -503,7 +503,7 @@ class Variable(TimeStampedModel, ClusterableModel, Orderable):
                 errors["unit"] = str(e)
 
         # Sources / transform consistency — only for a Variable read out of
-        # ingested files; a harvested or recipe-written one has no bands to name.
+        # ingested files; a harvested or product-written one has no bands to name.
         if self._reads_from_files():
             errors.update(self._sources_errors())
         else:

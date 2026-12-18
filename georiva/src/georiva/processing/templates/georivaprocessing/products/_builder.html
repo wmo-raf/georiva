@@ -1,0 +1,50 @@
+{% load i18n wagtailadmin_tags %}
+{% comment %}
+    The Steps page's body, the wizard's and Settings' (processing.views.builder): what does not
+    fit yet, a running total's suggestion, then one form holding the list of steps and the
+    values each takes. A workflow that is not a list is shown read-only, with why, and only
+    the values its template left to choose are asked. The JSON of the workflow for who may see it.
+
+    Takes builder.page_context's keys, `default_action` (what Enter does: save, or the wizard's
+    next) and `actions_template`, the page's own buttons.
+{% endcomment %}
+{% if not listed %}
+    <div class="help-block help-info gr-product-not-a-list">
+        {% icon name="info-circle" %}
+        <p>{% blocktrans %}These steps are shown as they are, and cannot be changed here: the workflow is not a simple list of steps. {{ not_a_list }}{% endblocktrans %}{% if form.unasked_fields %} {% trans "The values it takes can still be changed below." %}{% endif %}</p>
+    </div>
+{% elif problems %}
+    <div class="help-block help-critical gr-product-problems">
+        {% icon name="warning" %}
+        <p>
+            {% blocktrans count counter=problems|length %}One thing does not fit yet; it is said where it is.{% plural %}{{ counter }} things do not fit yet; each is said where it is.{% endblocktrans %}
+            {% for problem in list_problems %}{{ problem }} {% endfor %}
+        </p>
+    </div>
+{% endif %}
+{% include "georivaprocessing/products/_running_totals.html" %}
+<form method="post" novalidate class="gr-product-builder">
+    {% csrf_token %}
+    {% comment %}
+        Pressing Enter in a field submits the first button of the form: this one, which
+        saves, rather than a step's Move or Remove.
+    {% endcomment %}
+    <button type="submit" name="action" value="{{ default_action|default:'save' }}" class="gr-product-builder__default" tabindex="-1" aria-hidden="true">{% trans "Save" %}</button>
+    {{ form.steps_form }}
+    {% if form.non_field_errors %}
+        <div class="help-block help-critical">{% icon name="warning" %}{% for error in form.non_field_errors %}{{ error }} {% endfor %}</div>
+    {% endif %}
+    {% if listed %}
+        {% include "georivaprocessing/products/_step_list.html" with steps=steps lane_key="" needs_data=main_needs_data %}
+    {% else %}
+        {% include "georivaprocessing/products/_steps.html" %}
+        {% for field in form.unasked_fields %}{% formattedfield field %}{% endfor %}
+    {% endif %}
+    {% include actions_template %}
+</form>
+{% if graph_json %}
+    <details class="gr-product-json">
+        <summary>{% trans "The workflow as JSON (openEO process graph)" %}</summary>
+        <pre>{{ graph_json }}</pre>
+    </details>
+{% endif %}

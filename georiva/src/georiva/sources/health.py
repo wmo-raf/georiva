@@ -17,7 +17,6 @@ from enum import Enum
 
 from django.db.models import (
     Case,
-    CharField,
     DurationField,
     Exists,
     ExpressionWrapper,
@@ -29,7 +28,7 @@ from django.db.models import (
     Value,
     When,
 )
-from django.db.models.functions import Cast, Concat, Extract, Greatest, Least, Now
+from django.db.models.functions import Extract, Greatest, Least, Now
 from django.db.models.lookups import GreaterThan
 from django.utils.translation import gettext_lazy as _
 from polymorphic.managers import PolymorphicManager
@@ -94,20 +93,6 @@ def latest_ingestion_of(collection_ref):
     return FileIngestion.objects.filter(collections=OuterRef(collection_ref)).order_by("-created_at")
 
 
-def latest_attempt_of(product_ref):
-    """The derived product ``product_ref`` names: its finished attempts, newest first.
-
-    A product's runs carry its origin key, ``derived_product:<pk>`` (ADR 0008);
-    pending, running and not-ready runs have not been attempted yet."""
-    from georiva.processing.models import DerivationRun
-
-    origin = Concat(Value("derived_product:"), Cast(OuterRef(product_ref), CharField()))
-    return DerivationRun.objects.filter(
-        origin=origin,
-        status__in=(DerivationRun.Status.COMPLETED, DerivationRun.Status.FAILED, DerivationRun.Status.SKIPPED),
-    ).order_by(F("completed_at").desc(nulls_last=True), "-pk")
-
-
 def _ingestion_failing():
     """True when the latest file ingested into any of the feed's collections failed."""
 
@@ -134,21 +119,6 @@ def _stuck():
                 RunIngestion.objects.filter(RunIngestion.stuck_q(), collection__feed_links__data_feed=OuterRef("pk"))
             )
         )
-
-    return condition
-
-
-def _derivation_failing():
-    """True when the latest attempt of any of the feed's derived products failed."""
-
-    def condition():
-        from georiva.processing.models import DerivationRun
-        from georiva.sources.models import DerivedProduct
-
-        products = DerivedProduct.objects.filter(data_feed=OuterRef("pk")).annotate(
-            latest_status=Subquery(latest_attempt_of("pk").values("status")[:1])
-        )
-        return Q(Exists(products.filter(latest_status=DerivationRun.Status.FAILED)))
 
     return condition
 
@@ -219,7 +189,6 @@ class Health(Enum):
     # A model run that will not close: a newer one has begun, so waiting will not close it.
     STUCK = _State(17, _("Stuck"), "warning", "warning", _stuck())
     PARTIAL = _State(20, _("Partial"), "warning", "warning", Q(last_run_status="partial"))
-    DERIVATION_FAILING = _State(25, _("Derivation failing"), "warning", "warning", _derivation_failing())
     NEW = _State(80, _("Never run"), "grey", "time", Q(last_run_at__isnull=True))
     STALE = _State(
         30,

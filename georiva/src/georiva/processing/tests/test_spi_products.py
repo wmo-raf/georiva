@@ -21,6 +21,7 @@ from georiva.core.models import Asset, Catalog, Collection, Item, Variable
 from georiva.events.context import ensure_context
 from georiva.processing import products
 from georiva.processing.models import DerivationLink, DerivedProduct
+from georiva.processing.workflows.climate import xclim_stats
 
 from .plugin_with_spi_templates.product_templates import FIT, SPI
 from .workflow_data import PublishedDailyTemperature, spi_fit_graph, spi_graph, unit
@@ -43,8 +44,7 @@ def rainfall():
 
 def xclim_spi(data):
     """SPI-3 by xclim directly, fitted over 2001–2010: the independent reference."""
-    from xclim.compute.stats import standardized_index
-
+    standardized_index = xclim_stats().standardized_index
     pr = xr.DataArray(data.astype("float64"), dims=("time", "y", "x"), coords={"time": TIMES}, attrs={"units": "mm"})
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
@@ -145,8 +145,7 @@ class FitTests(SpiTestCase):
         self.assertEqual(held, {"alpha": "dimensionless", "beta": "mm", "prob_zero": "dimensionless"})
 
     def test_the_fit_is_what_xclim_fits(self):
-        from xclim.compute.stats import standardized_index_fit_params
-
+        standardized_index_fit_params = xclim_stats().standardized_index_fit_params
         products.start(self.fit)
         calibration = self.data[:120].astype("float64")
         pr = xr.DataArray(calibration, dims=("time", "y", "x"), coords={"time": TIMES[:120]}, attrs={"units": "mm"})

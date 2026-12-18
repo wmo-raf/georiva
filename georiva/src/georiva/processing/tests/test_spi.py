@@ -13,7 +13,7 @@ import xarray as xr
 from django.test import SimpleTestCase
 
 from georiva.geoprocessing import slots
-from georiva.processing.workflows.climate import BANDS, SPI_PARAMETERS, spi, spi_fit
+from georiva.processing.workflows.climate import BANDS, SPI_PARAMETERS, spi, spi_fit, xclim_stats
 from georiva.processing.workflows.time import rolling_sum
 
 #: 1991–2021 monthly: thirty calibration years, and one after them.
@@ -66,8 +66,7 @@ def fitted(totals, months=MONTHS, method="ML"):
 
 def xclim_spi(data, method="ML"):
     """SPI-3 by xclim, its parameters fitted over the calibration years: the independent reference."""
-    from xclim.compute.stats import standardized_index
-
+    standardized_index = xclim_stats().standardized_index
     pr = xr.DataArray(data.astype("float64"), dims=("time", "y", "x"), coords={"time": TIMES}, attrs={"units": "mm"})
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
@@ -116,6 +115,17 @@ class SpiFitTests(SimpleTestCase):
         facts, picture = draw(spi_fit(self.totals, month(7)))
         self.assertEqual((facts["bands"], facts["unit"]), (["alpha", "beta", "prob_zero"], "dimensionless"))
         self.assertTrue(picture.startswith(b"\x89PNG"))
+
+    def test_fitting_leaves_georivas_unit_conversions_as_they_were(self):
+        """Importing xclim swaps pint's application registry for its own, without GeoRiva's units."""
+        import pint
+
+        from georiva.core.unit_utils import Conversion
+
+        registry = pint.get_application_registry().get()
+        spi_fit(self.totals, month(7))
+        self.assertIs(pint.get_application_registry().get(), registry)
+        self.assertAlmostEqual(Conversion.between("kg/m**2/s", "mm/h", water=True).scale, 3600.0)
 
     def test_a_slot_the_data_does_not_hold_is_refused(self):
         with self.assertRaisesMessage(ValueError, "no time step in"):

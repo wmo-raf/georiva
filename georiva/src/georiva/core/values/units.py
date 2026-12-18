@@ -19,7 +19,7 @@ AS_STORED = Conversion()
 #: The ``in_unit`` that reads values as they are held — in their Variable's
 #: source unit, whatever it is (ADR 0046 §1). For a reader whose arithmetic
 #: holds in any unit and that writes its result down in the unit it read in,
-#: as a recipe's identity or climatology does. Not a unit pint knows.
+#: as an identity or a climatology does. Not a unit pint knows.
 SOURCE_UNIT = "source unit"
 
 

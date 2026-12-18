@@ -2,8 +2,8 @@
 
 A strip of steps following the wizard — Inputs, Steps, When it runs, Outputs —
 each with its own address and Save, inside the product's page with Settings
-current. Steps are shown, not changed: a product's workflow is fixed when it is
-made (the editable step list is later work). Where the output collection is and
+current. Steps is the step list (``builder.py``), as the wizard has it: steps added,
+removed and moved, and the values each takes. Where the output collection is and
 its address name are fixed once it exists, and say so.
 
 A user who may view but not change a product reads its Settings with the fields
@@ -13,6 +13,7 @@ live version runs as it was until the draft is published or discarded, and these
 steps show the draft. Its name is said, not computed, and changes at once.
 """
 
+import copy
 from dataclasses import dataclass
 
 from django.contrib import messages
@@ -27,9 +28,9 @@ from django.utils.translation import gettext_lazy
 from georiva.processing import products
 from georiva.processing.models import DerivedProduct
 
-from .forms import InputsForm, OutputsForm, StepArgumentsForm, schedule_form
+from . import builder
+from .forms import InputsForm, OutputsForm, schedule_form
 from .product_page import SETTINGS, get_product, may, shell_context
-from .steps import step_cards
 
 INPUTS, STEPS, SCHEDULE, OUTPUTS = "inputs", "steps", "schedule", "outputs"
 
@@ -81,8 +82,6 @@ def _form(product, slug, data):
             make_first=False,
             initial=initial,
         )
-    if slug == STEPS:
-        return StepArgumentsForm(data, graph=target.graph, arguments=target.arguments, variants=target.variants or {})
     if slug == SCHEDULE and target.run_mode == DerivedProduct.RunMode.PER_ARRIVAL:
         # Nothing to ask: it runs for each period of its arriving input.
         return None
@@ -119,7 +118,7 @@ def _save(product, slug, form) -> None:
         for node_id, maker in form.products().items():
             graph = products.read_product(graph, node_id, product.organisation, maker)
         products.edit(product, graph=graph)
-    elif slug in (STEPS, SCHEDULE):
+    elif slug == SCHEDULE:
         products.edit(product, arguments={**(target.arguments or {}), **form.arguments()})
     elif slug == OUTPUTS:
         product.name = form.cleaned_data["name"]
@@ -131,15 +130,91 @@ def _save(product, slug, form) -> None:
         product.save(update_fields=fields)
 
 
-def _undo_running_total(request, product, node):
-    """Add *Undo running total* after the load ``node`` (ADR 0066 §24): a published product's draft."""
+def editing(request, product) -> builder.Editing:
+    """The product's workflow as its Steps page changes it: its draft, once it is published."""
     target = products.edited(product)
-    if node in {entry.node_id for entry in products.running_totals(target.graph, products.inputs(target))}:
-        graph, arguments = products.undo_running_total(target.graph, target.arguments, node)
+
+    def save(graph, arguments):
         with transaction.atomic():
             products.edit(product, graph=graph, arguments=arguments)
-        messages.success(request, _("Undo running total is added to %(name)s.") % {"name": product.name})
-    return redirect(step_url(product, STEPS))
+
+    def inputs_of(graph, arguments):
+        shown = copy.copy(target)
+        shown.graph, shown.arguments = graph, arguments
+        return products.inputs(shown)
+
+    return builder.Editing(
+        organisation=product.organisation,
+        graph=target.graph,
+        arguments=target.arguments or {},
+        variants=target.variants or {},
+        run_mode=product.run_mode,
+        inputs_of=inputs_of,
+        save=save,
+        page_url=step_url(product, STEPS),
+        add_url=reverse("products_steps_add", args=[product.pk]),
+        editable=may(request.user, "change"),
+        may_view_json=may(request.user, "view_json"),
+    )
+
+
+def _context(request, product, current, **extra) -> dict:
+    context = shell_context(
+        request,
+        product,
+        SETTINGS,
+        trail=[{"url": None, "label": _("Settings — %s") % current.label}],
+        title=str(current.label),
+    )
+    context.update(
+        {
+            "settings_steps": [
+                {"label": s.label, "url": step_url(product, s.slug), "active": s.slug == current.slug}
+                for s in STEP_LIST
+            ],
+            "step": current,
+            "editable": may(request.user, "change"),
+            "live": product.published_digest != "",
+            "has_draft": products.has_draft(product),
+            **extra,
+        }
+    )
+    return context
+
+
+def _steps(request, product, current):
+    """Settings › Steps: the step list (ADR 0066 §24), as the wizard's."""
+    found = editing(request, product)
+    form = None
+    if request.method == "POST":
+        answer = builder.post(request, found)
+        if not isinstance(answer, builder.StepsForm):
+            return answer
+        form = answer
+    context = _context(request, product, current, **builder.page_context(found, form))
+    if may(request.user, "change"):
+        context["preview_url"] = reverse("products_preview", args=[product.pk])
+    return render(request, "georivaprocessing/products/settings.html", context)
+
+
+def add_step(request, pk):
+    """Settings › Steps › Add a step: the palette, for one place in the list."""
+    product = get_product(request, pk)
+    found = editing(request, product)
+    if request.method == "POST":
+        return builder.add(request, found)
+    if not found.editable:
+        raise PermissionDenied
+    offered = builder.add_context(request, found)
+    if offered is None:
+        return redirect(step_url(product, STEPS))
+    current = next(s for s in STEP_LIST if s.slug == STEPS)
+    context = _context(request, product, current, **offered, back_url=step_url(product, STEPS))
+    context["breadcrumbs_items"][-1:] = [
+        {"url": step_url(product, STEPS), "label": _("Settings — %s") % current.label},
+        {"url": None, "label": _("Add a step")},
+    ]
+    return render(request, "georivaprocessing/products/add_step.html", context)
 
 
 def step(request, pk, slug):
@@ -150,9 +225,8 @@ def step(request, pk, slug):
     editable = may(request.user, "change")
     if request.method == "POST" and not editable:
         raise PermissionDenied
-
-    if request.method == "POST" and slug == STEPS and request.POST.get("action") == "undo":
-        return _undo_running_total(request, product, request.POST.get("node", ""))
+    if slug == STEPS:
+        return _steps(request, product, current)
 
     form = _form(product, slug, request.POST if request.method == "POST" else None)
     if form is not None and not editable:
@@ -164,32 +238,7 @@ def step(request, pk, slug):
         messages.success(request, _("%(step)s of %(name)s saved.") % {"step": current.label, "name": product.name})
         return redirect(step_url(product, slug))
 
-    context = shell_context(
-        request,
-        product,
-        SETTINGS,
-        trail=[{"url": None, "label": _("Settings — %s") % current.label}],
-        title=str(current.label),
-    )
-    context.update(
-        {
-            "settings_steps": [
-                {"label": s.label, "url": step_url(product, s.slug), "active": s.slug == slug} for s in STEP_LIST
-            ],
-            "step": current,
-            "form": form,
-            "editable": editable,
-            "live": product.published_digest != "",
-            "has_draft": products.has_draft(product),
-        }
-    )
-    if slug == STEPS:
-        target = products.edited(product)
-        target_inputs = products.inputs(target)
-        context["steps"] = step_cards(target.graph, target.arguments, target_inputs)
-        context["running_totals"] = products.running_totals(target.graph, target_inputs)
-        if may(request.user, "change"):
-            context["preview_url"] = reverse("products_preview", args=[product.pk])
+    context = _context(request, product, current, form=form)
     if slug == OUTPUTS:
         context["output_collections"] = list(products.output_collections(product))
     if slug == SCHEDULE:
