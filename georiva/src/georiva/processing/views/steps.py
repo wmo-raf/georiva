@@ -199,17 +199,19 @@ def step_cards(graph: dict, arguments: dict | None, inputs=()) -> list[StepCard]
 def _shown(node: dict, arguments: dict, numbers: dict, found=None, *, leave_out=()) -> list[StepArgument]:
     """A step's arguments as a card shows them, but those in ``leave_out``."""
     shown = []
+    entry = process_registry.get(node.get("process_id", ""))
     for name, value in node.get("arguments", {}).items():
         if name in leave_out:
             continue
+        label = entry.label_of(name) if entry is not None else name.replace("_", " ").capitalize()
         note = ""
         if refs.is_parameter_ref(value, PERIOD) and PERIOD not in arguments:
-            shown.append(StepArgument(name, _("each period, as it arrives")))
+            shown.append(StepArgument(label, _("each period, as it arrives")))
             continue
         if refs.is_parameter_ref(value):
-            note = _("the product's %(name)s") % {"name": value["from_parameter"]}
+            note = _("the product's %(name)s") % {"name": value["from_parameter"].replace("_", " ")}
             value = arguments.get(value["from_parameter"])
-        argument = StepArgument(name, text(value, numbers), note=note)
+        argument = StepArgument(label, text(value, numbers), note=note)
         if found is not None and found.collection is not None and name == "id":
             argument.value = f"{found.collection.catalog.name} › {found.collection.name}"
             argument.url = reverse("collection_items_list", args=[found.collection.pk])

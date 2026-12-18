@@ -180,7 +180,15 @@ def _grid(item) -> tuple[np.ndarray, np.ndarray]:
         "properties": Field.HIDDEN,
         "reference_time": Field.HIDDEN,
     },
-    labels={"id": "Dataset", "temporal_extent": "Time"},
+    labels={
+        "id": "Dataset",
+        "temporal_extent": "Time",
+        "bands": "Variable",
+        "units": "Read in",
+        "spatial_extent": "Area",
+        "reference_time": "Forecast run",
+        "properties": "Filters",
+    },
     extra_parameters=[
         {
             "name": "units",

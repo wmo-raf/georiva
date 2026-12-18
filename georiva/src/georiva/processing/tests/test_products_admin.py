@@ -621,3 +621,49 @@ class PermissionTests(AdminTestCase):
             }
             <= offered
         )
+
+
+class WordsOnPagesTests(AdminTestCase):
+    """Words where machine text was: a latest output's summary, a step's arguments, one date format."""
+
+    def test_the_latest_output_is_summarised_in_words(self):
+        product = self.live()
+        soup = self.soup(reverse("products_page", args=[product.pk]))
+        facts = soup.select_one(".gr-product-latest").get_text(" ", strip=True)
+        self.assertIn("Lowest", facts)
+        self.assertIn("Cells with a value", facts)
+        self.assertNotIn("valid_cells", facts)
+
+    def test_an_output_with_no_values_says_so(self):
+        from georiva.events.context import ensure_context
+        from georiva.processing.products import events
+
+        product = self.live()
+        item = Item.objects.get(collection=product.output_collection)
+        with (
+            ensure_context(actor="test", organisation_id=product.organisation_id),
+            mock.patch.object(
+                events, "raster_summary", return_value={"min": None, "max": None, "mean": None, "valid_cells": 0}
+            ),
+        ):
+            events.record_published(product, {}, item, [])
+        soup = self.soup(reverse("products_page", args=[product.pk]))
+        facts = soup.select_one(".gr-product-latest").get_text(" ", strip=True)
+        self.assertIn("It holds no values", facts)
+        self.assertNotIn("Lowest", facts)
+
+    def test_a_steps_arguments_are_named_in_words(self):
+        product = self.live()
+        soup = self.soup(reverse("products_workflow", args=[product.pk]))
+        names = [dt.get_text(strip=True) for dt in soup.select(".gr-product-step__arguments dt")]
+        for raw in ("id", "temporal_extent", "bands", "units"):
+            self.assertNotIn(raw, names)
+        self.assertIn("Dataset", names)
+        self.assertNotIn("_", " ".join(names))
+        notes = " ".join(n.get_text(" ", strip=True) for n in soup.select(".gr-product-step__note"))
+        self.assertNotIn("_", notes)
+
+    def test_the_publish_step_writes_dates_as_the_others_do(self):
+        self.walk_to_publish()
+        text = self.soup(reverse("products_wizard", args=["publish"])).get_text(" ", strip=True)
+        self.assertIn("2026-01-01 → 2026-01-04", text)
