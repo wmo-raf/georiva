@@ -20,7 +20,7 @@ from django.views.decorators.http import require_GET
 from georiva.processing import previews, products
 from georiva.processing.workflows import run as workflow
 
-from .product_page import WORKFLOW, get_product, shell_context
+from .product_page import WORKFLOW, get_product, output_facts, shell_context
 from .steps import every_card, step_cards
 
 
@@ -82,6 +82,10 @@ def preview_context(request, product, base_url):
                 "corners": found.facts.get("corners"),
                 "ramp": found.facts.get("ramp"),
             }
+            if found.facts.get("has_areas"):
+                context["map"]["areas"] = reverse("products_preview_areas", args=[product.pk, found.key])
+            if found.facts.get("areas"):
+                context["preview_areas"] = output_facts(found.facts["areas"])[0]
     return context
 
 
@@ -135,5 +139,20 @@ def preview_image(request, pk, key):
     if picture is None:
         raise Http404
     response = HttpResponse(picture, content_type="image/png")
+    response["Cache-Control"] = "private, max-age=3600"
+    return response
+
+
+@require_GET
+def preview_areas(request, pk, key):
+    """The preview's areas, a GeoJSON document, from the organisation's own prefix of the ``previews`` bucket."""
+    product = get_product(request, pk, "view")
+    try:
+        document = previews.read_areas(previews.Preview(key, product.organisation.slug))
+    except ValueError as e:
+        raise Http404 from e
+    if document is None:
+        raise Http404
+    response = HttpResponse(document, content_type="application/geo+json")
     response["Cache-Control"] = "private, max-age=3600"
     return response

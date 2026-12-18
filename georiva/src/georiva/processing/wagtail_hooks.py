@@ -40,6 +40,11 @@ def register_product_urls():
             preview.preview_image,
             name="products_preview_image",
         ),
+        path(
+            "derived-products/<int:pk>/workflow/preview/<str:key>.geojson",
+            preview.preview_areas,
+            name="products_preview_areas",
+        ),
         path("derived-products/<int:pk>/settings/", settings.home, name="products_settings"),
         path("derived-products/<int:pk>/settings/steps/add/", settings.add_step, name="products_steps_add"),
         path("derived-products/<int:pk>/settings/<slug:slug>/", settings.step, name="products_settings_step"),

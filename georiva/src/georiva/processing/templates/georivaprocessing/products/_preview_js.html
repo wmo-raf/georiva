@@ -49,6 +49,12 @@
                 map.on('load', function () {
                     map.addSource('gr-preview', {type: 'image', url: config.image, coordinates: corners});
                     map.addLayer({id: 'gr-preview', type: 'raster', source: 'gr-preview', paint: {'raster-resampling': 'nearest'}}, GeoRivaBasemap.anchorId);
+                    if (config.areas) {
+                        // The areas a step drew, over the field they were drawn on: outlined, lightly filled.
+                        map.addSource('gr-preview-areas', {type: 'geojson', data: config.areas});
+                        map.addLayer({id: 'gr-preview-areas-fill', type: 'fill', source: 'gr-preview-areas', paint: {'fill-color': '#d7301f', 'fill-opacity': 0.15}});
+                        map.addLayer({id: 'gr-preview-areas-line', type: 'line', source: 'gr-preview-areas', paint: {'line-color': '#d7301f', 'line-width': 1.5}});
+                    }
                 });
             });
         });
