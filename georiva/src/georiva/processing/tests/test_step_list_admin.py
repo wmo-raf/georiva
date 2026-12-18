@@ -277,6 +277,10 @@ class GridTests(AdminTestCase, PublishedForecastRainfall):
             "Subtract combines two fields on one grid, but Daily and AIFS total precipitation are on different grids.",
             self.text(soup, f"#step-{subtract} .gr-product-step__problems"),
         )
+        # Said by a status chip in its header, and its lane under a quiet heading: no coloured border.
+        chip = soup.select_one(f"#step-{subtract} > .gr-product-step__head .w-status--critical")
+        self.assertEqual(chip.get_text(strip=True), "Does not fit")
+        self.assertEqual(self.text(soup, f"#step-{subtract} .gr-product-step__lane-intro"), "Combined with")
 
 
 class NotAListTests(AdminTestCase):
