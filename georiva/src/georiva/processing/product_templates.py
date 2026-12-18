@@ -12,6 +12,8 @@ AVERAGEABLE = (
     "air_pressure_at_mean_sea_level",
     "atmosphere_mass_content_of_water_vapor",
     "cloud_area_fraction",
+    "convective_precipitation_amount",
+    "convective_precipitation_flux",
     "dew_point_temperature",
     "eastward_wind",
     "lwe_thickness_of_precipitation_amount",
@@ -22,6 +24,7 @@ AVERAGEABLE = (
     "sea_surface_temperature",
     "specific_humidity",
     "surface_air_pressure",
+    "surface_temperature",
     "wind_speed",
     "wind_speed_of_gust",
 )
@@ -31,11 +34,14 @@ AVERAGEABLE = (
 #: humidity), a category, a code or a direction: "above 0.5" of any of those says nothing a warning needs.
 THRESHOLDABLE = (
     "air_temperature",
+    "convective_precipitation_amount",
+    "convective_precipitation_flux",
     "dew_point_temperature",
     "lwe_thickness_of_precipitation_amount",
     "precipitation_amount",
     "precipitation_flux",
     "sea_surface_temperature",
+    "surface_temperature",
     "wind_speed",
     "wind_speed_of_gust",
 )
@@ -58,6 +64,18 @@ NOT_A_FORECAST = {"statistic_windows": ("", "preceding_interval"), "forecast": F
 
 #: The baseline an anomaly is measured against, by default: WMO's current climate normal period.
 BASELINE = ["1991-01-01T00:00:00Z", "2021-01-01T00:00:00Z"]
+
+
+def is_amount(variable) -> bool:
+    """Whether ``variable`` holds an amount — what fell or was gained over a time, as rain in mm — whose
+    total over a day means something: summed over its time (ADR 0051), or a CF ``…_amount``. A rate (a
+    flux) or a temperature is not one."""
+    return getattr(variable, "time_statistic", "") == "sum" or (variable.standard_name or "").endswith("_amount")
+
+
+def day_statistic(variable) -> dict:
+    """How a forecast day of ``variable`` is told, by default: an amount's total, anything else's highest."""
+    return {"statistic": "sum" if is_amount(variable) else "max"}
 
 
 def _input(label: str, help_text: str, standard_names, also=()) -> TemplateInput:
@@ -101,6 +119,7 @@ TEMPLATES = [
             "holes": True,
         },
         per_cell=AREAS_PER_CELL,
+        from_input=day_statistic,
         run_mode="per_run",
         display={"slug": "threshold-areas"},
     ),

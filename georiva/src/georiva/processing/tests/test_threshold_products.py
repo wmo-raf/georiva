@@ -59,9 +59,6 @@ class ThresholdProductTestCase(PublishedForecastRainfall):
             inputs={"load": self.tp},
             arguments={"levels": [30, 50, 100], "holes": False, "days": 2, "min_area_km2": 0, "close_km": 0},
         )
-        graph, arguments = products.undo_running_total(self.product.graph, self.product.arguments, "load")
-        self.product.graph, self.product.arguments = graph, arguments
-        self.product.save()
 
     def start(self):
         with inline_unit_tasks(), ensure_context(actor="test", organisation_id=self.organisation.pk):
@@ -75,6 +72,56 @@ class ThresholdProductTestCase(PublishedForecastRainfall):
         asset = Asset.objects.get(item=item)
         with storage.assets.open(asset.href) as f:
             return asset, json.loads(f.read())
+
+
+class MadeFromTheTemplateTests(ThresholdProductTestCase):
+    """The template reads a day's amounts: a running total since the run's start is undone when the product
+    is made, and a day of an amount is its total. Summing the running totals themselves, as AIFS's total
+    precipitation was, made a day of up to 1,150 mm where at most 160 mm fell (#1015)."""
+
+    def test_a_running_total_is_undone_and_a_day_is_its_total(self):
+        from georiva.processing.workflows import run as workflow
+
+        self.assertIn("deaccumulate", workflow.process_ids(self.product.graph))
+        self.assertEqual(self.product.arguments["statistic"], "sum")
+        self.assertEqual(products.running_totals(self.product.graph, products.inputs(self.product)), [])
+        products.validate(self.product)
+
+    def test_a_temperature_day_is_its_highest_and_nothing_is_undone(self):
+        from georiva.core.models import Variable
+        from georiva.processing.workflows import run as workflow
+
+        from .workflow_data import unit
+
+        t2m = Variable.objects.create(
+            collection=self.forecast,
+            name="2 m temperature",
+            slug="t2m",
+            source_unit=unit("°C"),
+            unit=unit("°C"),
+            standard_name="air_temperature",
+        )
+        made = products.from_template(
+            template_catalogue.get(TEMPLATE),
+            organisation=self.organisation,
+            name="Hot areas",
+            slug="hot-areas",
+            inputs={"load": t2m},
+            arguments={"levels": [35]},
+        )
+        self.assertEqual(made.arguments["statistic"], "max")
+        self.assertNotIn("deaccumulate", workflow.process_ids(made.graph))
+
+    def test_what_the_person_gives_wins(self):
+        made = products.from_template(
+            template_catalogue.get(TEMPLATE),
+            organisation=self.organisation,
+            name="Wettest steps",
+            slug="wettest-steps",
+            inputs={"load": self.tp},
+            arguments={"levels": [10], "statistic": "max"},
+        )
+        self.assertEqual(made.arguments["statistic"], "max")
 
 
 class PerRunUnitTests(ThresholdProductTestCase):
@@ -291,8 +338,6 @@ class StoreHarvestedForecastTests(PublishedForecastRainfall):
             inputs={"load": tp},
             arguments={"levels": [30, 50], "holes": False, "days": 2, "min_area_km2": 0, "close_km": 0},
         )
-        product.graph, product.arguments = products.undo_running_total(product.graph, product.arguments, "load")
-        product.save()
         self.store_product = product
 
     def test_a_store_harvested_forecast_makes_geojson_areas(self):
@@ -311,6 +356,21 @@ class StoreHarvestedForecastTests(PublishedForecastRainfall):
         self.assertFalse(wet.is_empty)
         west, south, east, north = wet.bounds
         self.assertTrue(20 <= west < 30 and 50 < east <= 60 and -10 <= south < 0 and 0 < north <= 10)
+
+    def test_a_variable_its_store_declares_a_running_total_is_said_to_be_declared_otherwise(self):
+        """The dev stack's AIFS total precipitation: its store says a sum since the run's start, its
+        Variable says instant (ADR 0062: the Variable decides). Its days would add up running totals."""
+        from georiva.harvest.models import VariableMapping
+
+        entry = products.inputs(self.store_product)[0]
+        tp = entry.variable
+        self.assertEqual(products.declared_otherwise([entry]), [])
+        tp.time_statistic, tp.statistic_window = "instant", ""
+        tp.save(update_fields=["time_statistic", "statistic_window"])
+        VariableMapping.objects.filter(variable=tp).update(store_declared={"statistic": "sum", "window": "run_start"})
+        entry = products.inputs(self.store_product)[0]
+        ((found, declared),) = products.declared_otherwise([entry])
+        self.assertEqual((found.variable.pk, declared.window), (tp.pk, "run_start"))
 
     def test_its_preview_draws(self):
         from georiva.processing import previews

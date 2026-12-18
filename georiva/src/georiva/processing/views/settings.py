@@ -25,6 +25,7 @@ from django.urls import reverse
 from django.utils.translation import gettext as _
 from django.utils.translation import gettext_lazy
 
+from georiva.core.views.variable_settings import variable_settings
 from georiva.processing import products
 from georiva.processing.models import DerivedProduct
 from georiva.processing.workflows.templates import template_catalogue
@@ -167,6 +168,7 @@ def editing(request, product) -> builder.Editing:
         add_url=reverse("products_steps_add", args=[product.pk]),
         editable=may(request.user, "change"),
         may_view_json=may(request.user, "view_json"),
+        may_change_variables=variable_settings.may_change(request.user),
         own_origin=product.engine_type,
         matches=_template_matches(product),
     )
