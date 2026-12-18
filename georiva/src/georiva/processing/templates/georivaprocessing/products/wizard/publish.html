@@ -13,12 +13,14 @@
         <div class="gr-panel__head"><h2 class="gr-panel__title">{{ name }}</h2><span class="gr-panel__note">{{ template.name }}</span></div>
         <div class="gr-panel__body">
             <dl class="gr-product-facts">
-                {% for label, variable in inputs %}
+                {% for label, text in inputs %}
                     <dt>{{ label }}</dt>
-                    <dd>{{ variable.collection.catalog.name }} › {{ variable.collection.name }} › {{ variable.name }}</dd>
+                    <dd>{{ text }}</dd>
                 {% endfor %}
                 <dt>{% trans "When it runs" %}</dt>
-                {% if per_run %}
+                {% if per_arrival %}
+                    <dd>{% trans "For each period of its data, as it arrives" %}</dd>
+                {% elif per_run %}
                     <dd>{% blocktrans count days=days %}As each forecast run closes, for its first day{% plural %}As each forecast run closes, for each of its first {{ days }} days{% endblocktrans %}</dd>
                 {% else %}
                     <dd>{% blocktrans with start=range.start end=range.end %}Once over {{ start }} → {{ end }}{% endblocktrans %}</dd>

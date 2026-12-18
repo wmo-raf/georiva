@@ -107,6 +107,9 @@
                 {% endwith %}
             {% endfor %}
         </div>
+        {% if needed_by %}
+            <p class="gr-product-wizard-for help-block help-info">{% blocktrans with needed=template.name for=needed_by.name %}Making the {{ needed }} that {{ for }} needs. Once it is created, you go back to {{ for }} with it chosen.{% endblocktrans %}</p>
+        {% endif %}
         {% block wizard_top %}{% endblock %}
     </div>
     <div class="pwiz-body">

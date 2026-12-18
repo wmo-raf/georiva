@@ -448,6 +448,7 @@ class DerivedProduct(TimeStampedModel):
 
     class RunMode(models.TextChoices):
         FIXED = "fixed", _("Once over a fixed range")
+        PER_ARRIVAL = "per_arrival", _("For each period that arrives")
         PER_RUN = "per_run", _("For every closed forecast run")
 
     class State(models.TextChoices):

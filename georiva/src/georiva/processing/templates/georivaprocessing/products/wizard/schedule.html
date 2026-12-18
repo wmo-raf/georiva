@@ -2,11 +2,20 @@
 {% load i18n wagtailadmin_tags %}
 {% comment %}
     Step 4: when it runs. A fixed product runs once, over a range, when it is published; a
-    product run per forecast run, as each run closes, for some days of it.
+    product run per forecast run, as each run closes, for some days of it. A product run per
+    arrival has nothing to ask: it runs for each period of its data.
 {% endcomment %}
 
 {% block wizard_content %}
-    {% if template.run_mode == "per_run" %}
+    {% if per_arrival %}
+        <p class="gr-object-tab__intro">
+            {% if arriving %}
+                {% blocktrans with name=arriving.collection.name %}It runs for each period of {{ name }} as it arrives, and once published, for every period already there.{% endblocktrans %}
+            {% else %}
+                {% trans "It runs for each period of its data as it arrives, and once published, for every period already there." %}
+            {% endif %}
+        </p>
+    {% elif template.run_mode == "per_run" %}
         <p class="gr-object-tab__intro">{% trans "It runs as each run of its forecast closes, once for each day of the run, and again whenever its data or its steps change." %}</p>
     {% else %}
         <p class="gr-object-tab__intro">{% trans "It runs once, over this range, when it is published, and again whenever its data or its steps change." %}</p>

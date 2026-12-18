@@ -103,6 +103,14 @@ def suggestions(collections, organisation, *, templates=None) -> list[Suggestion
     return found
 
 
+def fitting(slot, variable) -> bool:
+    """Whether the template input ``slot`` is suggested for ``variable``."""
+    if slot.match is None:
+        return False
+    collection = variable.collection
+    return slot.match.fits(variable, collection, _collection_keys([collection]).get(collection.pk, ()))
+
+
 def suggestions_for(collection, organisation) -> list[Suggestion]:
     """The templates ``collection``'s data fits."""
     return suggestions([collection], organisation)

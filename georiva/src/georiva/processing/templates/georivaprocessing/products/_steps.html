@@ -4,9 +4,10 @@
     process in words and what it is for, then its arguments as bound — a dataset by name, a
     parameter by its value, another step by its number. Takes `steps`, StepCards from
     processing.views.steps, and `preview_url`, if a step may be previewed: each step then links
-    to its preview.
+    to its preview. A step combining with a second dataset holds that dataset's steps, its input
+    lane, drawn inside its card with this same template.
 {% endcomment %}
-<ol class="gr-product-steps">
+<ol class="gr-product-steps{% if lane %} gr-product-step__lane{% endif %}">
     {% for step in steps %}
         <li class="gr-product-step{% if step.result %} gr-product-step--result{% endif %}">
             <div class="gr-product-step__head">
@@ -27,6 +28,10 @@
                         </dd>
                     {% endfor %}
                 </dl>
+            {% endif %}
+            {% if step.lane %}
+                <p class="gr-product-step__lane-intro">{% trans "Combined with:" %}</p>
+                {% include "georivaprocessing/products/_steps.html" with steps=step.lane lane=True %}
             {% endif %}
         </li>
     {% endfor %}

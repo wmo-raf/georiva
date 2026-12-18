@@ -20,12 +20,12 @@ from georiva.processing import previews, products
 from georiva.processing.workflows import run as workflow
 
 from .product_page import WORKFLOW, get_product, shell_context
-from .steps import step_cards
+from .steps import every_card, step_cards
 
 
 def _choices(request, target):
     """The step and the unit the address names, each defaulting to the first: the output, the first unit."""
-    cards = step_cards(target.graph, target.arguments, products.inputs(target))
+    cards = every_card(step_cards(target.graph, target.arguments, products.inputs(target)))
     result = workflow.result_node(target.graph)
     step = request.GET.get("step") or result or ""
     if step not in {card.node_id for card in cards}:

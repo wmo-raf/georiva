@@ -3,7 +3,7 @@
 {% comment %}
     A product's Inputs & outputs: its direct neighbours both ways (ADR 0066 §23) — the
     collections it is derived from, and the product making each when one does; the collection
-    it makes; and the products reading that.
+    it makes (one, or one per value of a variant making collections); and the products reading them.
 {% endcomment %}
 
 {% block tab_content %}
@@ -17,6 +17,7 @@
                             <h3 class="gr-object-card__name">
                                 {% if entry.collection %}
                                     <a href="{% url 'collection_items_list' entry.collection.pk %}">{{ entry.collection.catalog.name }} › {{ entry.collection.name }}</a>
+                                {% elif entry.made_by %}{% blocktrans with name=entry.made_by.name %}What {{ name }} makes{% endblocktrans %}
                                 {% else %}{{ entry.arguments.id }}{% endif %}
                             </h3>
                         </div>
@@ -37,12 +38,14 @@
     <section class="gr-panel gr-product-outputs">
         <div class="gr-panel__head"><h2 class="gr-panel__title">{% trans "Makes" %}</h2></div>
         <div class="gr-panel__body">
-            {% if product.output_collection %}
+            {% if outputs %}
                 <ul class="gr-object-cards">
-                    <li class="gr-object-card">
-                        <h3 class="gr-object-card__name"><a href="{% url 'collection_items_list' product.output_collection.pk %}">{{ product.output_collection.catalog.name }} › {{ product.output_collection.name }}</a></h3>
-                        <p class="gr-object-card__meta">{{ product.output_collection.get_visibility_display }}</p>
-                    </li>
+                    {% for output in outputs %}
+                        <li class="gr-object-card">
+                            <h3 class="gr-object-card__name"><a href="{% url 'collection_items_list' output.pk %}">{{ output.catalog.name }} › {{ output.name }}</a></h3>
+                            <p class="gr-object-card__meta">{{ output.get_visibility_display }}</p>
+                        </li>
+                    {% endfor %}
                 </ul>
             {% elif output_catalog %}
                 <p class="gr-object-empty">{% blocktrans with catalog=output_catalog.name %}Its collection is made in {{ catalog }} when it first runs.{% endblocktrans %}</p>

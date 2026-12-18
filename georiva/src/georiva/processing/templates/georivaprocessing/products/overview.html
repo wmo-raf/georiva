@@ -18,8 +18,8 @@
                 {% endif %}
                 <dt>{% trans "Output" %}</dt>
                 <dd>
-                    {% if product.output_collection %}
-                        <a href="{% url 'collection_items_list' product.output_collection.pk %}">{{ product.output_collection.catalog.name }} › {{ product.output_collection.name }}</a>
+                    {% if outputs %}
+                        {% for output in outputs %}<a href="{% url 'collection_items_list' output.pk %}">{{ output.catalog.name }} › {{ output.name }}</a>{% if not forloop.last %}<br>{% endif %}{% endfor %}
                     {% elif output_catalog %}
                         {% blocktrans with catalog=output_catalog.name %}Made in {{ catalog }} when it first runs, private until you share it.{% endblocktrans %}
                     {% else %}

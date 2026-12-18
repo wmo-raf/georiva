@@ -11,9 +11,9 @@
         <div class="gr-panel__body">
             <form method="post">
                 {% csrf_token %}
-                {% if product.output_collection %}
+                {% if outputs %}
                     <p>
-                        {% blocktrans trimmed with collection=product.output_collection.name count counter=output_count %}
+                        {% blocktrans trimmed with collection=output_names count counter=output_count %}
                             Delete this product? It has made {{ counter }} output, in {{ collection }}.
                         {% plural %}
                             Delete this product? It has made {{ counter }} outputs, in {{ collection }}.

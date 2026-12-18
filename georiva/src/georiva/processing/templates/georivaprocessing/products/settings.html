@@ -31,16 +31,27 @@
             {% include "georivaprocessing/products/_running_totals.html" %}
             {% include "georivaprocessing/products/_steps.html" %}
         {% endif %}
-        {% if form and form.fields %}
-            {% if output_collection %}
+            {% if output_collections %}
                 <dl class="gr-settings-fixed">
-                    <dt>{% trans "Output collection" %}</dt>
-                    <dd>
-                        <a href="{% url 'collection_items_list' output_collection.pk %}">{{ output_collection.catalog.name }} › {{ output_collection.name }}</a> <code>{{ output_collection.slug }}</code>
-                        <span class="gr-settings-fixed__why">{% trans "Fixed once made: its items and addresses are in it." %}</span>
-                    </dd>
+                    <dt>{% if output_collections|length > 1 %}{% trans "Output collections" %}{% else %}{% trans "Output collection" %}{% endif %}</dt>
+                    {% for output_collection in output_collections %}
+                        <dd>
+                            <a href="{% url 'collection_items_list' output_collection.pk %}">{{ output_collection.catalog.name }} › {{ output_collection.name }}</a> <code>{{ output_collection.slug }}</code>
+                            {% if forloop.last %}<span class="gr-settings-fixed__why">{% trans "Fixed once made: its items and addresses are in it." %}</span>{% endif %}
+                        </dd>
+                    {% endfor %}
                 </dl>
             {% endif %}
+            {% if per_arrival %}
+                <p class="gr-settings-fixed__why">
+                    {% if arriving %}
+                        {% blocktrans with name=arriving.name %}It runs for each period of {{ name }} as it arrives. There is nothing to choose here.{% endblocktrans %}
+                    {% else %}
+                        {% trans "It runs for each period of its data as it arrives. There is nothing to choose here." %}
+                    {% endif %}
+                </p>
+            {% endif %}
+        {% if form and form.fields %}
             <form method="post" novalidate>
                 {% csrf_token %}
                 {% if form.non_field_errors %}

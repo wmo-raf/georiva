@@ -156,9 +156,10 @@ class SlotValidationTests(SlotProductTestCase):
         self.product.arguments["slot"] = [DEKAD_17, {"resolution": "month", "index": 6}]
         self.assertRefused("one resolution")
 
-    def test_a_variant_of_separate_collections_is_not_yet_run(self):
-        self.product.variants = {"slot": products.VARIANT_COLLECTIONS}
-        self.assertRefused("not yet")
+    def test_a_variant_of_separate_collections_makes_one_address_name_per_value(self):
+        self.product.arguments["region"] = ["Lake Victoria", "lake-victoria"]
+        self.product.variants = {"slot": products.VARIANT_ITEMS, "region": products.VARIANT_COLLECTIONS}
+        self.assertRefused("one address name")
 
 
 class SlotStepTests(SimpleTestCase):

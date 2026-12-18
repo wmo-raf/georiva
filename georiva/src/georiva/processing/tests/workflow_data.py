@@ -202,6 +202,63 @@ class PublishedDekadalRainfall(PublishedDailyTemperature):
         self.rainfall, self.precip, self.rain_items = publish_dekadal(self.materializer, self.chirps)
 
 
+def slot_anomaly_graph(collection_id="chirps/chirps-dekadal", normal_id="chirps/dekadal-normal"):
+    """A graph: each arriving period of ``collection_id`` against the normal of its slot in ``normal_id``."""
+    return {
+        "process_graph": {
+            "value": {
+                "process_id": "load_collection",
+                "description": "The period that arrived",
+                "arguments": {
+                    "id": collection_id,
+                    "bands": ["precip"],
+                    "temporal_extent": {"from_parameter": "period"},
+                },
+            },
+            "normal": {
+                "process_id": "load_collection",
+                "description": "The normal of every calendar slot",
+                # Its unit is given: the normal's collection is made when its product first runs.
+                "arguments": {"id": normal_id, "bands": ["precip"], "units": "mm"},
+            },
+            "anomaly": {
+                "process_id": "slot_anomaly",
+                "arguments": {
+                    "data": {"from_node": "value"},
+                    "normal": {"from_node": "normal"},
+                    "relative": {"from_parameter": "relative"},
+                },
+                "result": True,
+            },
+        }
+    }
+
+
+#: A dekad after the baseline: 11–20 June 2022, the reference's arriving ``value``.
+ARRIVING = datetime(2022, 6, 11, tzinfo=UTC)
+
+
+def arrive(materializer, collection, variable, moment=ARRIVING, data=None):
+    """A new period of ``collection`` published as ingestion publishes one, announced as it announces it."""
+    from georiva.ingestion.domain_signals import items_published
+
+    data = CHIRPS_REFERENCE["value"] if data is None else data
+    height, width = data.shape
+    bounds = [30.0, -6.0, 37.0, 0.0]
+    item = Item.objects.create(collection=collection, time=moment, bounds=bounds, width=width, height=height)
+    materializer.materialize_variable(
+        item=item,
+        variable=variable,
+        data=data,
+        bounds=bounds,
+        crs="EPSG:4326",
+        timestamp=moment,
+        checksum=f"{collection.slug}/{moment:%Y%m%d}/{float(np.nansum(data))}",
+    )
+    items_published.send(sender=None, collection=collection, items=[item])
+    return item
+
+
 # ---- a forecast run's running total of rain: what areas above thresholds are drawn on (#1024) ----
 
 #: A 1° square of 0.05° cells; the run at 00 UTC on 1 March 2026, six-hourly to 48 h.
