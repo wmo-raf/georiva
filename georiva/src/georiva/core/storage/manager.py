@@ -18,7 +18,7 @@ Bucket layout:
     georiva-publications/  Data transposed for a reader that is not GeoRiva
         {org}/{publication-slug}/...
     georiva-previews/  A derived product's previews, for a day
-        {org}/derived-products/{preview key}.json|.png
+        {org}/previews/{preview key}.json|.png
 
 Flow:
     incoming/sources → process → assets

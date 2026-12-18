@@ -62,7 +62,7 @@ class AdminTestCase(PublishedDailyTemperature):
     def live(self, **kwargs):
         product = self.product(**kwargs)
         products.publish(product)
-        products.run(product, dispatch=False)
+        products.run_units(product, dispatch=False)
         product.refresh_from_db()
         return product
 
@@ -450,7 +450,7 @@ class LifecycleTests(AdminTestCase):
         soup = self.soup(reverse("products_page", args=[product.pk]))
         self.assertEqual(self.text(soup, ".gr-object-page__head .gr-badge"), "Paused")
         with self.assertRaisesMessage(ValueError, "paused"):
-            products.run(product, dispatch=False)
+            products.run_units(product, dispatch=False)
 
         self.assertRedirects(
             self.client.post(reverse("products_resume", args=[product.pk])), reverse("products_page", args=[product.pk])

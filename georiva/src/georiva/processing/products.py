@@ -13,7 +13,7 @@ arguments and a run mode. This module is everything done to one:
   changed digest makes every output stale, so the next run rebuilds them; changed
   variant values only add the new units and retract the outputs of those removed.
 - :func:`delete` removes it, keeping its outputs as plain data or retracting them.
-- :func:`run` runs its units — all, or those chosen — through the engine, inline
+- :func:`run_units` runs its units — all, or those chosen — through the engine, inline
   or one task each on ``georiva-processing``. ``rebuild`` takes the digest-change
   path for an unchanged product.
 
@@ -917,7 +917,7 @@ def follow_process_versions(product, *, dispatch=True) -> bool:
     made = _made_units(product)
     if made:
         with ensure_product_context(product):
-            run(product, only=made, dispatch=dispatch, reason=DerivationRun.RetryReason.INPUT_STALE)
+            run_units(product, only=made, dispatch=dispatch, reason=DerivationRun.RetryReason.INPUT_STALE)
     return True
 
 
@@ -968,7 +968,7 @@ def start(product, *, reason="manual_rerun"):
     planned = publish(product)
     if not planned.run:
         return []
-    return run(product, only=planned.run, reason=reason)
+    return run_units(product, only=planned.run, reason=reason)
 
 
 def pause(product) -> None:
@@ -1269,7 +1269,7 @@ def _output_time(product, unit) -> datetime:
     return start
 
 
-def run(product, *, unit_labels=None, only=None, rebuild=False, dispatch=True, reason="manual_rerun"):
+def run_units(product, *, unit_labels=None, only=None, rebuild=False, dispatch=True, reason="manual_rerun"):
     """Run ``product``'s units — all, those whose label starts one of ``unit_labels``, or ``only`` those given.
 
     ``rebuild`` makes the outputs stale first, as a changed digest does. Raises
@@ -1363,7 +1363,7 @@ def _run_units(product, chosen, *, dispatch, reason) -> int:
         logger.warning("%s changed since it was published: its arrivals wait for it to be published", product)
         return 0
     with ensure_product_context(product):
-        run(product, only=chosen, dispatch=dispatch, reason=reason)
+        run_units(product, only=chosen, dispatch=dispatch, reason=reason)
     return len(chosen)
 
 

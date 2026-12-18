@@ -172,7 +172,12 @@ class ManagementCommandContextTests(TestCase):
         organisation = make_organisation("kenya")
         DerivedProduct.objects.create(organisation=organisation, name="Mean", slug="mean", graph={})
         seen = []
-        with patch("georiva.processing.products.run", lambda product, **kwargs: seen.append(current_context()) or []):
+
+        def run_units(product, **kwargs):
+            seen.append(current_context())
+            return []
+
+        with patch("georiva.processing.products.run_units", run_units):
             call_command("run_product", "kenya/mean", "--sync", stdout=StringIO())
 
         self.assertEqual((seen[0].actor, seen[0].organisation_id), ("system:run_product", organisation.pk))

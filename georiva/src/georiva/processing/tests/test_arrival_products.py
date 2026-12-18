@@ -71,7 +71,7 @@ class ArrivalTestCase(PublishedDekadalRainfall):
 
     def make_normal(self):
         products.publish(self.normal)
-        products.run(self.normal, dispatch=False)
+        products.run_units(self.normal, dispatch=False)
 
     def outputs(self, slug="dekadal-anomaly"):
         return Item.objects.filter(collection__catalog=self.chirps, collection__slug=slug)
@@ -146,7 +146,7 @@ class ArrivalBeforeItsNormalTests(ArrivalTestCase):
         products.publish(self.normal)
         # Each normal made is announced once its attempt is committed.
         with self.captureOnCommitCallbacks(execute=True):
-            products.run(self.normal)
+            products.run_units(self.normal)
 
         (absolute,) = self.outputs()
         np.testing.assert_allclose(self.field(absolute), CHIRPS_REFERENCE["anomaly"], rtol=1e-5, equal_nan=True)

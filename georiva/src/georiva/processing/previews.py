@@ -5,10 +5,10 @@ for one unit, on ``georiva-processing``. It writes nothing the engine writes: no
 Item, no lineage, no run. What it makes goes to the ``previews`` bucket, whose
 objects expire a day after they are written:
 
-- ``{org}/derived-products/{key}.json`` — its state (``running``, ``done`` or
+- ``{org}/previews/{key}.json`` — its state (``running``, ``done`` or
   ``failed``) and, once done, what the map says beside it: the value range, the
   unit, where it lies, how wide it was read and whether that was reduced;
-- ``{org}/derived-products/{key}.png`` — the field, coloured over its range and
+- ``{org}/previews/{key}.png`` — the field, coloured over its range and
   laid out in Web Mercator for MapLibre to place by its corners.
 
 ``key`` is the cache key: the digest of the graph up to the step and of those of
@@ -67,7 +67,7 @@ def max_width() -> int:
 
 @dataclass
 class Preview:
-    """One preview, as the bucket holds it."""
+    """One preview of an organisation, by its key; once read, as the bucket holds it."""
 
     key: str
     organisation_slug: str
@@ -75,27 +75,24 @@ class Preview:
     #: What its ``.json`` says.
     facts: dict = field(default_factory=dict)
 
+    def __post_init__(self):
+        if not KEY.match(self.key):
+            raise ValueError(f"Not a preview key: {self.key!r}")
+
     @property
     def done(self) -> bool:
         return self.state == DONE
 
     @property
     def image_path(self) -> str:
-        return image_path(self.organisation_slug, self.key)
+        return self._path("png")
 
+    @property
+    def facts_path(self) -> str:
+        return self._path("json")
 
-def _path(organisation_slug: str, key: str, suffix: str) -> str:
-    if not KEY.match(key):
-        raise ValueError(f"Not a preview key: {key!r}")
-    return f"{organisation_slug}/derived-products/{key}.{suffix}"
-
-
-def image_path(organisation_slug: str, key: str) -> str:
-    return _path(organisation_slug, key, "png")
-
-
-def facts_path(organisation_slug: str, key: str) -> str:
-    return _path(organisation_slug, key, "json")
+    def _path(self, suffix: str) -> str:
+        return f"{self.organisation_slug}/previews/{self.key}.{suffix}"
 
 
 def _bucket():
@@ -112,19 +109,19 @@ def _write(path: str, content: bytes) -> None:
     bucket.put(path, content)
 
 
-def _read_facts(organisation_slug: str, key: str) -> dict | None:
+def _read_facts(preview: Preview) -> dict | None:
     bucket = _bucket()
-    path = facts_path(organisation_slug, key)
+    path = preview.facts_path
     if not bucket.exists(path):
         return None
     with bucket.open(path) as f:
         return json.loads(f.read())
 
 
-def read_image(organisation_slug: str, key: str) -> bytes | None:
+def read_image(preview: Preview) -> bytes | None:
     """The preview's picture, or ``None`` when it is not (or no longer) there."""
     bucket = _bucket()
-    path = image_path(organisation_slug, key)
+    path = preview.image_path
     if not bucket.exists(path):
         return None
     with bucket.open(path) as f:
@@ -160,7 +157,7 @@ def preview_key(product, unit: dict, step: str | None = None, *, width: int | No
 
 def find(product, unit: dict, step: str | None = None) -> Preview:
     """The preview of ``unit`` up to ``step``, as the bucket has it."""
-    return read(product.organisation.slug, preview_key(product, unit, step))
+    return read(Preview(preview_key(product, unit, step), product.organisation.slug))
 
 
 def states(product, unit: dict, steps) -> dict[str, str]:
@@ -169,15 +166,15 @@ def states(product, unit: dict, steps) -> dict[str, str]:
     return {step: find(product, unit, step).state for step in steps}
 
 
-def read(organisation_slug: str, key: str) -> Preview:
-    """The preview ``key`` of an organisation, as the bucket has it."""
-    facts = _read_facts(organisation_slug, key)
+def read(preview: Preview) -> Preview:
+    """``preview``, as the bucket has it."""
+    facts = _read_facts(preview)
     if facts is None:
-        return Preview(key, organisation_slug)
+        return Preview(preview.key, preview.organisation_slug)
     state = facts.get("state", MISSING)
     if state == RUNNING and _given_up(facts):
         state = MISSING
-    return Preview(key, organisation_slug, state, facts)
+    return Preview(preview.key, preview.organisation_slug, state, facts)
 
 
 def _given_up(facts: dict) -> bool:
@@ -199,7 +196,7 @@ def request(product, unit: dict, step: str | None = None) -> Preview:
         return found
     target = edited(product)
     facts = {"state": RUNNING, "started_at": timezone.now().isoformat(), "step": step or ""}
-    _write(facts_path(found.organisation_slug, found.key), json.dumps(facts).encode())
+    _write(found.facts_path, json.dumps(facts).encode())
     preview_task.delay(
         organisation_id=target.organisation_id,
         graph=preview_graph(target.graph, step),
@@ -226,7 +223,7 @@ def make(*, organisation, graph: dict, parameters: dict, key: str, width: int) -
     """
     from georiva.core import values
 
-    slug = organisation.slug
+    preview = Preview(key, organisation.slug)
     try:
         with values.session() as reading:
             result = workflow.run_graph(
@@ -238,10 +235,10 @@ def make(*, organisation, graph: dict, parameters: dict, key: str, width: int) -
         logger.info("Preview %s failed: %s", key, e)
         facts = {"state": FAILED, "error": str(e) or type(e).__name__}
     else:
-        _write(image_path(slug, key), picture)
+        _write(preview.image_path, picture)
         facts["state"] = DONE
     facts["computed_at"] = timezone.now().isoformat()
-    _write(facts_path(slug, key), json.dumps(facts).encode())
+    _write(preview.facts_path, json.dumps(facts).encode())
     return facts
 
 

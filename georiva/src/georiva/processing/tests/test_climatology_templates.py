@@ -31,7 +31,7 @@ class ClimatologyTemplateTests(PublishedMonthlyRainfall):
             output_catalog=self.climate,
         )
         products.publish(product)
-        results = products.run(product, dispatch=False)
+        results = products.run_units(product, dispatch=False)
         self.assertEqual([r.status for r in results], ["completed"], results)
         product.refresh_from_db()
         return product

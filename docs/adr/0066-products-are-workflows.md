@@ -271,7 +271,7 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
     list opens read-only. It is server-rendered, with MapLibre for previews; core gains no JavaScript build.
 
 25. **A preview runs one unit, up to any step.** It runs on `georiva-processing`, writes to a `previews` bucket whose
-    objects expire after 24 hours, creates no Item and no lineage, is cached by the digest of the graph up to that
+    objects (under `{org}/previews/`) expire after 24 hours, creates no Item and no lineage, is cached by the digest of the graph up to that
     step, the arguments and the unit, and may run at reduced resolution (512 px wide by default), which it says.
 
 26. **Permissions** are Wagtail model permissions on products: view, add and change, publish and pause. Showing a

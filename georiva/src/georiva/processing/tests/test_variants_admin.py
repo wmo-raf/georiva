@@ -113,7 +113,7 @@ class PublishedVariantTests(VariantTestCase):
             variants={"slot": products.VARIANT_ITEMS},
         )
         products.publish(product)
-        products.run(product, dispatch=False)
+        products.run_units(product, dispatch=False)
 
         self.client.post(self.url(product), {"slot__variant": "items", "slot__values": ["dekad:16", "dekad:17"]})
 

@@ -34,7 +34,7 @@ class ChainTestCase(PublishedDailyTemperature):
     def made(self, product):
         """``product`` published and run, its output there."""
         products.publish(product)
-        products.run(product, dispatch=False)
+        products.run_units(product, dispatch=False)
         product.refresh_from_db()
         return product
 

@@ -70,7 +70,7 @@ class Command(BaseCommand):
                 except ValidationError as e:
                     raise CommandError(f"{product.name} cannot be published: {'; '.join(e.messages)}") from e
             try:
-                return products.run(
+                return products.run_units(
                     product, unit_labels=options["units"], rebuild=options["rebuild"], dispatch=not options["sync"]
                 )
             except ValueError as e:

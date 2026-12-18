@@ -146,7 +146,7 @@ class AnomalyPageTests(WizardTestCase):
         super().setUp()
         self.normal = self.make_normal()
         products.publish(self.normal)
-        products.run(self.normal, dispatch=False)
+        products.run_units(self.normal, dispatch=False)
         self.anomaly = products.from_template(
             self.catalogue.get(ANOMALY),
             organisation=self.organisation,

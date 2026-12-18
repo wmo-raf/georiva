@@ -34,7 +34,7 @@ class DraftTestCase(PublishedDailyTemperature):
     def make_live(self, product=None):
         product = product or self.product
         products.publish(product)
-        products.run(product, dispatch=False)
+        products.run_units(product, dispatch=False)
         product.refresh_from_db()
         return product
 
@@ -73,7 +73,7 @@ class DraftTests(DraftTestCase):
         self.assertEqual((product.arguments["range"], product.digest()), (RANGE, live_digest))
         self.assertEqual(products.edited(product).arguments["range"], LATER)
         self.assertEqual(product.state, DerivedProduct.State.LIVE)
-        products.run(product, dispatch=False, rebuild=True)
+        products.run_units(product, dispatch=False, rebuild=True)
         self.assertEqual(self.outcomes(), ["completed", "completed"])
 
     def test_discarding_a_draft_leaves_the_live_version_as_it_was(self):

@@ -116,7 +116,7 @@ def preview_state(request, pk, key):
     """Whether the preview ``key`` is made yet: what its page waits on."""
     product = get_product(request, pk, "change")
     try:
-        found = previews.read(product.organisation.slug, key)
+        found = previews.read(previews.Preview(key, product.organisation.slug))
     except ValueError as e:
         raise Http404 from e
     return JsonResponse({"state": found.state})
@@ -127,7 +127,7 @@ def preview_image(request, pk, key):
     """The preview's picture, from the organisation's own prefix of the ``previews`` bucket."""
     product = get_product(request, pk, "view")
     try:
-        picture = previews.read_image(product.organisation.slug, key)
+        picture = previews.read_image(previews.Preview(key, product.organisation.slug))
     except ValueError as e:
         raise Http404 from e
     if picture is None:

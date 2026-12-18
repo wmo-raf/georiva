@@ -43,7 +43,7 @@ class SlotProductTestCase(PublishedDekadalRainfall):
         )
 
     def run_product(self):
-        products.run(self.product, dispatch=False)
+        products.run_units(self.product, dispatch=False)
         self.product.refresh_from_db()
 
     def output(self, slot):

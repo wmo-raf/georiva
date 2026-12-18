@@ -76,7 +76,7 @@ class DraftAdminTests(AdminTestCase):
         with mock.patch("georiva.processing.products.units", return_value=many):
             soup = self.soup(reverse("products_publish", args=[product.pk]))
             self.assertIn("Yes, run 101 units", soup.get_text(" ", strip=True))
-            with mock.patch("georiva.processing.products.run") as run:
+            with mock.patch("georiva.processing.products.run_units") as run:
                 self.client.post(reverse("products_publish", args=[product.pk]), {"confirm": "1"})
         product.refresh_from_db()
         self.assertEqual(product.state, DerivedProduct.State.LIVE)
