@@ -10,6 +10,14 @@ from georiva.organisations.access import get_org_object_or_404
 from georiva.processing.lineage import item_lineage
 
 
+def map_bounds(bounds) -> list[float] | None:
+    """``bounds`` within longitude and latitude, for the map to be placed by: an Item recorded with a global
+    grid's cell edges lies half a cell past the poles, and MapLibre refuses a latitude beyond 90."""
+    from georiva.ingestion.utils import normalize_bounds
+
+    return [float(b) for b in normalize_bounds(bounds)] if bounds else None
+
+
 def item_preview(request, item_id):
     item = get_org_object_or_404(request, Item, pk=item_id)
 
@@ -45,6 +53,7 @@ def item_preview(request, item_id):
         "breadcrumbs_items": breadcrumbs_items,
         "header_title": f"Item Preview - {item}",
         "item": item,
+        "map_bounds": map_bounds(item.bounds),
         "assets": assets,
         # The product that made it, what it was made from and what was made from it (ADR 0066 §23).
         "lineage": item_lineage(item),

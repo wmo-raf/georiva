@@ -132,10 +132,15 @@ def _register_asset(item, oa, writer, materializer, clipper=None):
     An array OutputAsset always yields the served COG via
     ``AssetMaterializer``, exactly what ingestion writes; visual textures are
     derived on demand by Titiler (ADR 0021)."""
+    from georiva.ingestion.utils import normalize_bounds
+
     if oa.array is not None:
         bounds = oa.bounds if oa.bounds is not None else item.bounds
         if bounds is None:
             raise ValueError("OutputAsset needs bounds (its own or the item's) to materialize")
+        # A global grid's cell edges lie half a cell past the poles and the antimeridian: the COG is
+        # written within longitude and latitude (as ingestion writes it), and its Item says so too.
+        bounds = normalize_bounds(bounds)
         data = oa.array
         stats = oa.stats or None
         if clipper is not None:
@@ -170,6 +175,7 @@ def _register_document(item, oa, writer):
     import json
 
     from georiva.core.models import Asset
+    from georiva.ingestion.utils import normalize_bounds
 
     content = json.dumps(oa.document, separators=(",", ":")).encode()
     path = _asset_output_path(item, oa.variable, oa.format)
@@ -190,7 +196,7 @@ def _register_document(item, oa, writer):
             "extra_fields": {"areas": oa.summary or {}},
         },
     )
-    grid = (list(oa.bounds), None, None) if oa.bounds is not None else None
+    grid = (normalize_bounds(oa.bounds), None, None) if oa.bounds is not None else None
     return [asset], grid
 
 

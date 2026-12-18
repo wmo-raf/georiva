@@ -801,7 +801,7 @@
                                  data-asset-texture-url="{{ asset.texture_url|default:'' }}"
                                  data-asset-geojson-url="{{ asset.geojson_url|default:'' }}"
                                  data-asset-format="{{ asset.format }}"
-                                 data-asset-bounds="{{ asset.item.bounds|join:',' }}"
+                                 data-asset-bounds="{{ map_bounds|join:',' }}"
                                  data-asset-min="{{ asset.served_stats.min|default_if_none:'' }}"
                                  data-asset-max="{{ asset.served_stats.max|default_if_none:'' }}"
                                  data-asset-units="{{ asset.served_unit|default:'' }}"
@@ -987,9 +987,9 @@
             let currentRasterLayer = null;
 
             const defaultBounds = [
-                {% if item.bounds %}
-                    [{{ item.bounds.0 }}, {{ item.bounds.1 }}],
-                    [{{ item.bounds.2 }}, {{ item.bounds.3 }}]
+                {% if map_bounds %}
+                    [{{ map_bounds.0 }}, {{ map_bounds.1 }}],
+                    [{{ map_bounds.2 }}, {{ map_bounds.3 }}]
                         {% else %}
                         [-180, -90],
                     [180, 90]

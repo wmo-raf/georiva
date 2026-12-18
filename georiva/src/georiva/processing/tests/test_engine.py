@@ -180,3 +180,31 @@ class SoftTimeLimitReleasesLockTests(LiveMeanTemperature):
         run_rec = DerivationRun.objects.get(engine_type=self.engine_type)
         self.assertEqual(run_rec.status, DerivationRun.Status.FAILED)
         self.assertFalse(run_rec.is_stale)
+
+
+class GlobalGridBoundsTests(LiveMeanTemperature):
+    """A global field whose cell centres sit on the poles (a 0.25° forecast's 721 rows): its cells' edges
+    are half a cell past them, and an Item's bounds must still be a place on Earth for the map."""
+
+    def global_result(self):
+        import xarray as xr
+
+        y = np.linspace(90.0, -90.0, 19)
+        x = np.arange(-180.0, 180.0, 10.0)
+        return xr.DataArray(
+            np.full((len(y), len(x)), 1.5, dtype="float32"),
+            dims=("y", "x"),
+            coords={"y": y, "x": x},
+            attrs={"units": "degC"},
+        )
+
+    def test_the_output_items_bounds_are_within_longitude_and_latitude(self):
+        with patch("georiva.processing.workflows.run.run_graph", return_value=self.global_result()):
+            self.run_unit()
+
+        self.product.refresh_from_db()
+        item = Item.objects.get(collection=self.product.output_collection)
+        west, south, east, north = item.bounds
+        self.assertEqual((west, south, north), (-180.0, -90.0, 90.0))
+        self.assertAlmostEqual(east, 175.0)
+        self.assertEqual((item.width, item.height), (36, 19))

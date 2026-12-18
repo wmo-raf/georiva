@@ -76,6 +76,23 @@ class ItemPreviewTests(TestCase):
         response = self._preview(STORE, Asset.Format.ZARR)
         self.assertNotContains(response, "None×None")
 
+    def test_bounds_past_the_poles_are_drawn_within_them(self):
+        """An Item recorded half a cell past the poles (a global grid's cell edges) still places the map:
+        MapLibre refuses a latitude beyond 90."""
+        item = Item.objects.create(
+            collection=self.tree["collection"],
+            time=datetime(2026, 11, 16, 12, tzinfo=UTC),
+            bounds=[-180.125, -90.125, 179.875, 90.125],
+        )
+        Asset.objects.create(item=item, variable=self.tree["variable"], href="kenya/t.tif", format=Asset.Format.COG)
+
+        response = self.client.get(reverse("item_preview", args=[item.pk]))
+
+        self.assertEqual(response.context["map_bounds"], [-180.0, -90.0, 179.875, 90.0])
+        self.assertContains(response, 'data-asset-bounds="-180.0,-90.0,179.875,90.0"')
+        self.assertContains(response, "[-180.0, -90.0],")
+        self.assertNotContains(response, "90.125")
+
 
 class GeoJSONPreviewTests(TestCase):
     """Areas a product drew are drawn with MapLibre from the document itself (ADR 0066 §18)."""
