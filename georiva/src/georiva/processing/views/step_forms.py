@@ -175,14 +175,60 @@ class SeasonAsker(Asker):
         return months
 
 
+#: Each calendar slot resolution, with its heading in a list of slots.
+SLOT_RESOLUTIONS = (
+    ("month", gettext_lazy("Months")),
+    ("dekad", gettext_lazy("Dekads")),
+    ("pentad", gettext_lazy("Pentads")),
+)
+
+#: The slots a collection of each cadence holds: a monthly one, months only.
+_SLOTS_OF_CADENCE = {"monthly": ("month",), "dekadal": ("dekad",), "pentadal": ("pentad",)}
+
+
+def slot_resolutions(graph: dict, node_id: str, inputs=()) -> tuple[str, ...]:
+    """The slot resolutions a step's data can be chosen by: the period it was aggregated to, else its
+    dataset's cadence (a monthly input, months); every one where neither says."""
+    nodes = workflow.nodes(graph)
+    by_node = {entry.node_id: entry for entry in inputs}
+    every = tuple(r for r, _heading in SLOT_RESOLUTIONS)
+    seen = set()
+    current = node_id
+    while current in nodes and current not in seen:
+        seen.add(current)
+        node = nodes[current]
+        arguments = node.get("arguments", {})
+        period = arguments.get("period")
+        if current != node_id and isinstance(period, str) and period in every:
+            return (period,)
+        if node.get("process_id") == "load_collection":
+            read = by_node.get(current)
+            collection = getattr(read, "collection", None)
+            return _SLOTS_OF_CADENCE.get(getattr(collection, "time_resolution", ""), every)
+        fed = list(refs.nodes_read({"data": arguments.get("data")})) or list(refs.nodes_read(arguments))
+        current = fed[0] if fed else None
+    return every
+
+
+def _slot_groups(resolutions, current=(), *, every_one=False) -> list:
+    """The slot choices, grouped by resolution: those in ``resolutions``, and any ``current`` is of."""
+    held = {v["resolution"] for v in current if slots.is_slot(v)}
+    groups = []
+    for resolution, heading in SLOT_RESOLUTIONS:
+        if resolution not in resolutions and resolution not in held:
+            continue
+        choices = [(f"{resolution}:{EVERY}", _("Every one of them"))] if every_one else []
+        choices += [(f"{s['resolution']}:{s['index']}", slots.label(s)) for s in slots.every(resolution)]
+        groups.append((str(heading), choices))
+    return groups
+
+
 class SlotAsker(Asker):
-    """One calendar slot: a month, dekad or pentad of the year."""
+    """One calendar slot: a month, dekad or pentad of the year; those of the data's cadence only."""
 
     def fields(self, current):
-        groups = []
-        for resolution, heading in (("month", _("Months")), ("dekad", _("Dekads")), ("pentad", _("Pentads"))):
-            every = [(f"{s['resolution']}:{s['index']}", slots.label(s)) for s in slots.every(resolution)]
-            groups.append((heading, every))
+        resolutions = self.context.get("slot_resolutions") or tuple(r for r, _h in SLOT_RESOLUTIONS)
+        groups = _slot_groups(resolutions, [current] if slots.is_slot(current) else [])
         initial = f"{current['resolution']}:{current['index']}" if slots.is_slot(current) else ""
         choices = [("", "---------"), *groups]
         return {self.key: forms.ChoiceField(label=self.label, choices=choices, required=self.required, initial=initial)}
@@ -255,12 +301,17 @@ class DatasetAsker(Asker):
     """A dataset the organisation may read: one of its Variables."""
 
     def fields(self, current):
-        from .forms import readable_variables, suitable, variable_choices
+        from .forms import grouped_choices, input_match, readable_variables, suitable
 
         organisation = self.context["organisation"]
-        readable = suitable(readable_variables(organisation), own_origin=self.context.get("own_origin", ""))
+        match = input_match(self.context.get("match"), self.context.get("run_mode", ""))
+        readable = suitable(
+            readable_variables(organisation), match=match, own_origin=self.context.get("own_origin", "")
+        )
+        if current is not None and current.pk not in {v.pk for v in readable}:
+            readable.append(current)  # what it reads already stays offered
         self._variables = {v.pk: v for v in readable}
-        choices = [("", "---------"), *variable_choices(self._variables.values(), organisation)]
+        choices = [("", "---------"), *grouped_choices(readable, organisation, match)]
         initial = current.pk if current is not None else None
         # Not posted, the dataset already read stays.
         return {
@@ -307,8 +358,9 @@ def _slot_value(slot) -> str:
 class VariantAsker:
     """Whether a value is one, or several each making its own output, and the several."""
 
-    def __init__(self, key, kind, schema):
+    def __init__(self, key, kind, schema, resolutions=None):
         self.key, self.kind, self.schema = key, kind, schema or {}
+        self.resolutions = resolutions or tuple(r for r, _h in SLOT_RESOLUTIONS)
 
     def fields(self, becomes: str, values) -> dict:
         from georiva.processing import products
@@ -328,11 +380,7 @@ class VariantAsker:
         }
         values = values if isinstance(values, list) else []
         if self.kind == Field.SLOT:
-            groups = []
-            for resolution, heading in (("month", _("Months")), ("dekad", _("Dekads")), ("pentad", _("Pentads"))):
-                every = [(f"{resolution}:{EVERY}", _("Every one of them"))]
-                every += [(_slot_value(s), slots.label(s)) for s in slots.every(resolution)]
-                groups.append((heading, every))
+            groups = _slot_groups(self.resolutions, values, every_one=True)
             initial = [_slot_value(v) for v in values if slots.is_slot(v)]
             found[f"{self.key}{VALUES}"] = forms.MultipleChoiceField(
                 label=_("The slots"),
@@ -473,6 +521,7 @@ class StepsForm(forms.Form):
         inputs=(),
         own_values=True,
         own_origin="",
+        matches=None,
         **kwargs,
     ):
         super().__init__(*args, **kwargs)
@@ -508,7 +557,11 @@ class StepsForm(forms.Form):
                     "organisation": organisation,
                     "own_origin": own_origin,
                     "choice_label": lambda value, entry=entry, name=name: entry.choice_label(name, value),
+                    "match": (matches or {}).get(node_id),
+                    "run_mode": run_mode,
                 }
+                if kind == Field.SLOT:
+                    context["slot_resolutions"] = slot_resolutions(graph, node_id, inputs)
                 if kind == Field.YEARS:
                     # Nothing needs a span: none is all of it.
                     optional = True
@@ -549,7 +602,7 @@ class StepsForm(forms.Form):
                 made = asker.fields(current)
                 varying = None
                 if kind in VARYING and name in may_vary:
-                    varying = VariantAsker(key, kind, parameter.get("schema"))
+                    varying = VariantAsker(key, kind, parameter.get("schema"), context.get("slot_resolutions"))
                     becomes = self.variants.get(parameter_name, "") if parameter_name else ""
                     for single in made.values():
                         # Shown only while "One value" is chosen (products.js).

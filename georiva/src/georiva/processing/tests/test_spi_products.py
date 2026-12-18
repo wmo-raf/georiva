@@ -287,3 +287,27 @@ class TemplateTests(SpiTestCase):
         made = DerivedProduct.objects.get(slug="spi-3-w")
         self.assertEqual(made.arguments["lookback"], 3)
         self.assertEqual(self.wired(made), {band: ("climate/spi-3-fit-t", [band]) for band in SPI_BANDS})
+
+
+    def fit_steps_page(self):
+        from bs4 import BeautifulSoup
+        from django.contrib.auth import get_user_model
+        from django.urls import reverse
+
+        from georiva.organisations.testing import dial_org
+
+        dial_org(self.client, "kenya")
+        self.client.force_login(get_user_model().objects.create_superuser("admin", "admin@test.com", "pw"))
+        response = self.client.get(reverse("products_settings_step", args=[self.template_fit.pk, "steps"]))
+        self.assertEqual(response.status_code, 200)
+        return BeautifulSoup(response.content, "html.parser")
+
+    def test_the_fit_offers_only_the_slots_of_its_inputs_cadence(self):
+        headings = {g.get("label") for g in self.fit_steps_page().select("optgroup")}
+        self.assertIn("Months", headings)
+        self.assertNotIn("Dekads", headings)
+        self.assertNotIn("Pentads", headings)
+
+    def test_the_fit_method_is_offered_in_words(self):
+        offered = [o.get_text(strip=True) for o in self.fit_steps_page().select('select[name$="method"] option')]
+        self.assertEqual(offered, ["Maximum likelihood", "Thom's approximation (quicker)"])

@@ -153,6 +153,13 @@ class SettingsTests(ThresholdAdminTestCase):
         self.assertIn("Highest", shown)
         self.assertNotIn("Statistic max", shown)
 
+    def test_the_steps_dataset_offers_only_forecasts_grouped_as_on_inputs(self):
+        soup = self.soup(self.url("steps"))
+        select = next(s for s in soup.select("select") if "Total precipitation" in s.get_text())
+        offered = [o.get_text(strip=True) for o in select.select("option")]
+        self.assertFalse([o for o in offered if "Daily" in o or "t2m" in o.lower()], offered)
+        self.assertEqual([g.get("label") for g in select.select("optgroup")], ["Fits this input"])
+
     def test_when_it_runs_is_how_many_days(self):
         self.client.post(self.url("schedule"), {"days": "2"})
         self.made.refresh_from_db()

@@ -68,6 +68,12 @@ def input_slots(product) -> list[tuple[str, str, str]]:
     return slots
 
 
+def _template_matches(product) -> dict:
+    """What each of its template's inputs fits, by its step's id; nothing for a product built by hand."""
+    template = template_catalogue.get(product.template) if product.template else None
+    return {i.node: i.match for i in template.inputs} if template is not None else {}
+
+
 def _form(product, slug, data):
     organisation = product.organisation
     target = products.edited(product)
@@ -86,6 +92,7 @@ def _form(product, slug, data):
             makers=_makers(product, entries),
             make_first=False,
             matches=matches,
+            run_mode=product.run_mode,
             own_origin=product.engine_type,
             initial=initial,
         )
@@ -161,6 +168,7 @@ def editing(request, product) -> builder.Editing:
         editable=may(request.user, "change"),
         may_view_json=may(request.user, "view_json"),
         own_origin=product.engine_type,
+        matches=_template_matches(product),
     )
     return found
 
