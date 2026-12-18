@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from georiva.organisations.ownership import rows_of
+
 from ..workflows import load
 from ..workflows import run as workflow
 from . import create, unit_list
@@ -94,7 +96,7 @@ def maker_of(organisation, collection_id):
         return None
     if ref.organisation not in (None, organisation.slug):
         return None
-    for product in DerivedProduct.objects.filter(organisation=organisation).select_related("output_catalog"):
+    for product in rows_of(organisation, DerivedProduct.objects.all()).select_related("output_catalog"):
         try:
             catalog = create.output_catalog(product)
         except (load.CollectionNotFound, ValueError):
@@ -113,7 +115,7 @@ def readers_of(collection, organisation) -> list:
     from ..models import DerivedProduct
 
     readers = []
-    for product in DerivedProduct.objects.filter(organisation=organisation).select_related("organisation"):
+    for product in rows_of(organisation, DerivedProduct.objects.all()).select_related("organisation"):
         if any(entry.collection == collection for entry in inputs(product)):
             readers.append(product)
     return readers
@@ -138,7 +140,7 @@ def losing_with(collections, organisation) -> tuple[list[Losing], list[Losing]]:
     for collection in collections:
         if collection.derived_by:
             by_origin.setdefault(collection.derived_by, []).append(collection)
-    for product in DerivedProduct.objects.filter(organisation=organisation).select_related("organisation"):
+    for product in rows_of(organisation, DerivedProduct.objects.all()).select_related("organisation"):
         if product.engine_type in by_origin:
             outputs[product.pk] = Losing(product, by_origin[product.engine_type])
         read = [entry.collection for entry in inputs(product) if entry.collection in collections]

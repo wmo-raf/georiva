@@ -41,14 +41,8 @@
                     {% endfor %}
                 </dl>
             {% endif %}
-            {% if per_arrival %}
-                <p class="gr-settings-fixed__why">
-                    {% if arriving %}
-                        {% blocktrans with name=arriving.name %}It runs for each period of {{ name }} as it arrives.{% endblocktrans %}
-                    {% else %}
-                        {% trans "It runs for each period of its data as it arrives." %}
-                    {% endif %}
-                </p>
+            {% if schedule_note %}
+                <p class="gr-settings-fixed__why">{{ schedule_note }}</p>
             {% endif %}
         {% if form and form.fields and step.slug != "steps" %}
             <form method="post" novalidate>

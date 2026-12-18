@@ -42,6 +42,7 @@ from georiva.organisations.ownership import (
     declaration_of,
     is_scopable,
     require_active_org_object,
+    rows_of,
     scope_rows,
 )
 from georiva.organisations.provisioning import provision_organisation
@@ -317,6 +318,39 @@ class DispatcherTests(TestCase):
 
         Topic.objects.create(name="Rainfall", slug="rainfall")
         self.assertEqual(list(scope_rows(self.request(), Topic.objects.all())), list(Topic.objects.all()))
+
+    # -- an organisation without a request ---------------------------------
+
+    def test_rows_of_an_organisation_agree_with_its_request(self):
+        """``rows_of`` is ``scope_rows`` for code with an organisation and no request: one rule, each kind."""
+        from georiva.core.models import Catalog
+
+        mine = log(instance=self.kenya_page, action="wagtail.edit", user=self.user)
+        theirs = log(instance=self.uganda_page, action="wagtail.edit", user=self.user)
+        querysets = [
+            Catalog.objects.filter(pk__in=[self.kenya_catalog.pk, self.uganda_catalog.pk]),
+            Page.objects.filter(pk__in=[self.kenya_page.pk, self.uganda_page.pk]),
+            PageLogEntry.objects.filter(pk__in=[mine.pk, theirs.pk]),
+        ]
+        for organisation in (self.kenya, self.uganda):
+            for queryset in querysets:
+                with self.subTest(organisation=organisation.slug, model=queryset.model.__name__):
+                    expected = {row.pk for row in scope_rows(self.request(organisation), queryset)}
+                    self.assertTrue(expected)
+                    self.assertEqual({row.pk for row in rows_of(organisation, queryset)}, expected)
+
+    def test_rows_of_refuses_a_model_with_no_route(self):
+        from georiva.accounts.models import ApiKey
+
+        with self.assertRaises(ImproperlyConfigured):
+            rows_of(self.kenya, ApiKey.objects.all())
+
+    def test_rows_that_belong_everywhere_need_no_organisation(self):
+        from georiva.core.models import Topic
+
+        Topic.objects.create(name="Rainfall", slug="rainfall")
+        request = RequestFactory().get("/admin/")
+        self.assertEqual(list(scope_rows(request, Topic.objects.all())), list(Topic.objects.all()))
 
     # -- refusals ----------------------------------------------------------
 

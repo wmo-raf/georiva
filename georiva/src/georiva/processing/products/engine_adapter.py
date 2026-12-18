@@ -136,7 +136,7 @@ class ProductUnits:
                     # A run's windows are forecasts: retention prunes them as it does the run.
                     "is_forecast": run_modes.run_mode(product).makes_forecasts,
                     # A product run per arrival has a period for each of its input's: its cadence.
-                    "time_resolution": _cadence(product),
+                    "time_resolution": run_modes.run_mode(product).cadence(product),
                 },
             )
             if collection.derived_by != product.engine_type:
@@ -245,13 +245,6 @@ class ProductUnits:
 
     def retracted(self, unit, item) -> None:
         events.record_retracted(self.product, unit, item)
-
-
-def _cadence(product) -> str:
-    """The cadence of ``product``'s output: its arriving input's, for one run per arrival; none else."""
-    if product.run_mode != product.RunMode.PER_ARRIVAL:
-        return ""
-    return unit_list.cadence(unit_list.arrival_collection(product)[0])
 
 
 def _at(result, period):

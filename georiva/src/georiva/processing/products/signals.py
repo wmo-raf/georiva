@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 
-from . import arrivals, engine_adapter, unit_list
+from . import arrivals, engine_adapter, run_modes, unit_list
 
 logger = logging.getLogger(__name__)
 
@@ -54,7 +54,7 @@ def on_run_closed(sender, run, **kwargs) -> None:
     from ..engine import run as run_engine
     from ..models import DerivedProduct
 
-    live = DerivedProduct.objects.filter(state=DerivedProduct.State.LIVE, run_mode=DerivedProduct.RunMode.PER_RUN)
+    live = DerivedProduct.objects.filter(state=DerivedProduct.State.LIVE, run_mode__in=run_modes.making_forecasts())
     trigger = {"run_closed": {"collection": run.collection_id, "reference_time": unit_list._iso(run.reference_time)}}
     for product in live.select_related("organisation"):
         if run.collection_id not in {c.pk for c in unit_list.run_collections(product)}:

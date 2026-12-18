@@ -113,28 +113,9 @@ def status_of(product, last_run) -> ProductStatus:
 
 def run_mode_text(product) -> str:
     """When it runs, in words: "Once over 2026-01-01 → 2026-02-01"."""
-    from georiva.processing import products
+    from georiva.processing.products import run_modes
 
-    from .forms import RangeForm
-
-    if product.run_mode == DerivedProduct.RunMode.PER_ARRIVAL:
-        arriving = products.arrival_collection(product)[0]
-        count = products.lookback(product)
-        if arriving is None:
-            return str(product.get_run_mode_display())
-        if count == 1:
-            return _("For each period of %(name)s, as it arrives") % {"name": arriving.name}
-        return _("For each period of %(name)s, as it arrives, over %(count)s periods up to it") % {
-            "name": arriving.name,
-            "count": count,
-        }
-    if product.run_mode == product.RunMode.PER_RUN:
-        days = (product.arguments or {}).get(products.DAYS) or products.DEFAULT_DAYS
-        return _("As each forecast run closes, for %(days)s days of it") % {"days": days}
-    span = RangeForm.initial_from(product.arguments)
-    if span:
-        return _("Once over %(start)s → %(end)s") % {"start": span["start"], "end": span["end"]}
-    return str(product.get_run_mode_display())
+    return run_modes.run_mode(product).when(product)
 
 
 def template_name(product) -> str:
