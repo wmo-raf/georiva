@@ -180,7 +180,7 @@ def from_template(
     if missing:
         raise ValueError(f"Choose the data for: {', '.join(missing)}")
     graph = template.graph()
-    for node_id, variable in inputs.items():
+    for node_id, variable in template.filled(inputs).items():
         graph = read_variable(graph, node_id, organisation, variable)
     first = inputs[template.inputs[0].node] if template.inputs else None
     product = new_product(

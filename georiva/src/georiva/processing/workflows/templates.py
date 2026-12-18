@@ -105,6 +105,15 @@ class TemplateInput:
     help: str = ""
     #: What data it is suggested for; ``None``: it is never suggested, only chosen.
     match: Match | None = None
+    #: Other ``load_collection`` steps that read the same data, over another range (an anomaly's
+    #: baseline): filled with it when the template is accepted, without asking again. Each is a
+    #: dataset of the product of its own, and may be changed apart on the product's Settings.
+    also: tuple = ()
+
+    @property
+    def nodes(self) -> tuple:
+        """Every step it fills: its own, then those reading the same data."""
+        return (self.node, *self.also)
 
 
 @dataclass(frozen=True)
@@ -137,7 +146,17 @@ class ProductTemplate:
         return copy.deepcopy(self.workflow)
 
     def input(self, node: str) -> TemplateInput | None:
-        return next((i for i in self.inputs if i.node == node), None)
+        """The input that fills step ``node``: its own, or one it reads the same data as."""
+        return next((i for i in self.inputs if node in i.nodes), None)
+
+    def filled(self, chosen: dict) -> dict:
+        """``chosen`` (a dataset by input step) with each step that reads the same data given it too."""
+        filled = dict(chosen)
+        for entry in self.inputs:
+            if entry.node in chosen:
+                for node in entry.also:
+                    filled.setdefault(node, chosen[entry.node])
+        return filled
 
 
 def workflow_file(module_file: str, name: str) -> dict:

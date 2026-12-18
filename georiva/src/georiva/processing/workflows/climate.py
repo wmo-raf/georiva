@@ -31,3 +31,33 @@ def slot_normal(data, slot: dict, min_count: int = 1):
     normal = selected.mean("t", skipna=True).where(count >= max(int(min_count), 1))
     normal.attrs = dict(data.attrs)
     return normal
+
+
+def decimal_years(times) -> np.ndarray:
+    """Each of ``times`` (a pandas ``DatetimeIndex``) as a year and the fraction of it gone: 1 July 2001 is 2001.496."""
+    import pandas as pd
+
+    starts = pd.to_datetime({"year": times.year, "month": 1, "day": 1})
+    ends = pd.to_datetime({"year": times.year + 1, "month": 1, "day": 1})
+    gone = (times - pd.DatetimeIndex(starts)) / (pd.DatetimeIndex(ends) - pd.DatetimeIndex(starts))
+    return np.asarray(times.year, dtype="float64") + np.asarray(gone, dtype="float64")
+
+
+@process(label="Linear trend", group=Group.CLIMATE, palette=True, units=UnitRule.DIFFERENCE, version="1")
+def linear_trend(data):
+    """The change of each place per year: the slope of a straight line fitted to its values over time.
+
+    The line is fitted by least squares against each step's date, in years, missing
+    values left out. A trend of the years' means is fitted to a cube aggregated to
+    years first; a trend of the months themselves, to a monthly cube. Its unit is a
+    difference of the input's, per year.
+    """
+    from georiva.core.unit_utils import difference_unit
+
+    dated = data.assign_coords(t=decimal_years(data.indexes["t"]))
+    if dated.chunks is not None:
+        dated = dated.chunk({"t": -1})
+    slope = dated.polyfit(dim="t", deg=1, skipna=True).polyfit_coefficients.sel(degree=1, drop=True)
+    slope.attrs = {**data.attrs, "units": difference_unit(data.attrs.get("units", ""))}
+    slope.name = data.name
+    return slope

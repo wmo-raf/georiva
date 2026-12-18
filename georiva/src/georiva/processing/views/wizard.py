@@ -106,7 +106,7 @@ def _slots(template):
 def _preview(template, organisation, state):
     """The template's steps as the product would have them: its inputs and arguments filled."""
     graph = template.graph()
-    variables = _variables(organisation, state)
+    variables = template.filled(_variables(organisation, state))
     for node, variable in variables.items():
         graph = products.read_variable(graph, node, organisation, variable)
     arguments = {**template.arguments, **(state.get("arguments") or {})}

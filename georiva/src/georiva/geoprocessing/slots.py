@@ -39,6 +39,12 @@ def _of_day(day, resolution: str):
     return np.searchsorted(starts, day, side="right") - 1
 
 
+def start_days(days, resolution: str) -> np.ndarray:
+    """The day of its month each of ``days`` (day-of-month numbers) begins its slot on."""
+    _per_month(resolution)
+    return np.asarray(_STARTS[resolution])[_of_day(np.asarray(days), resolution)]
+
+
 def within_month(moment: datetime, resolution: str) -> int:
     """The 1-based slot of ``moment`` in its month: a dekad 1–3, a pentad 1–6."""
     _per_month(resolution)

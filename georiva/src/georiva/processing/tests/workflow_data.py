@@ -200,3 +200,58 @@ class PublishedDekadalRainfall(PublishedDailyTemperature):
             organisation=self.organisation, name="CHIRPS", slug="chirps", file_format="geotiff"
         )
         self.rainfall, self.precip, self.rain_items = publish_dekadal(self.materializer, self.chirps)
+
+
+# ---- a monthly series and the old climatology recipe's products of it (#1031) ----
+
+#: ``series`` (72 months of 2001–2006, mm, 4 x 5: one cell always dry, one missing a month in four, one never
+#: observed) and ``series_time``, with the core climatology recipe's outputs of it: ``value_annual``,
+#: ``value_jja``, ``value_djf`` and ``trend_annual``, ``trend_son`` over 2001–2006; ``anomaly_mam`` and
+#: ``relative_anomaly_mam`` of 2004–2006 against the baseline 2001–2003.
+CLIMATOLOGY_REFERENCE = np.load(Path(__file__).parent / "fixtures" / "climatology_reference.npz")
+
+
+def publish_monthly(materializer, catalog, slug="rain-monthly"):
+    """A monthly rainfall collection holding the climatology reference's series."""
+    collection = Collection.objects.create(
+        catalog=catalog, name="Monthly rainfall", slug=slug, time_resolution=Collection.TimeResolution.MONTHLY
+    )
+    variable = Variable.objects.create(
+        collection=collection,
+        name="Rainfall",
+        slug="rain",
+        standard_name="precipitation_amount",
+        source_unit=unit("mm"),
+        unit=unit("mm"),
+        time_statistic=Variable.TimeStatistic.SUM,
+        statistic_window=Variable.StatisticWindow.PRECEDING_INTERVAL,
+        value_min=0.0,
+        value_max=500.0,
+    )
+    series = CLIMATOLOGY_REFERENCE["series"]
+    height, width = series.shape[1:]
+    bounds = [30.0, -4.0, 35.0, 0.0]
+    for when, data in zip(CLIMATOLOGY_REFERENCE["series_time"], series, strict=True):
+        moment = datetime.fromisoformat(str(when)).replace(tzinfo=UTC)
+        item = Item.objects.create(collection=collection, time=moment, bounds=bounds, width=width, height=height)
+        materializer.materialize_variable(
+            item=item,
+            variable=variable,
+            data=data,
+            bounds=bounds,
+            crs="EPSG:4326",
+            timestamp=moment,
+            checksum=f"{slug}/{moment:%Y%m}",
+        )
+    return collection, variable
+
+
+class PublishedMonthlyRainfall(PublishedDailyTemperature):
+    """Organisation ``kenya`` also publishes ``climate/rain-monthly``: six years of monthly rainfall."""
+
+    def setUp(self):
+        super().setUp()
+        self.climate = Catalog.objects.create(
+            organisation=self.organisation, name="Climate", slug="climate", file_format="geotiff"
+        )
+        self.monthly, self.rain = publish_monthly(self.materializer, self.climate)

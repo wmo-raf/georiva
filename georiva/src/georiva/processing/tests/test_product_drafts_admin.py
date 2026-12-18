@@ -147,7 +147,7 @@ class PreviewAdminTests(AdminTestCase):
 
         links = [a["href"] for a in soup.select(".gr-product-step__preview")]
         base = reverse("products_preview", args=[product.pk])
-        self.assertEqual(links, [f"{base}?step=load", f"{base}?step=reduce"])
+        self.assertEqual(links, [f"{base}?step=load", f"{base}?step=season", f"{base}?step=reduce"])
 
     def test_a_preview_is_run_then_drawn_with_its_value_range_unit_and_resolution(self):
         product = self.product()
