@@ -482,7 +482,7 @@ def validate(product) -> None:
                 errors.append(str(e))
         except ValueError as e:
             errors.append(str(e))
-    errors.extend(_run_mode_problems(product))
+    errors.extend(run_mode(product).problems(product))
     errors.extend(_variant_problems(product))
     errors.extend(message for message in _step_problems(product) if message not in errors)
     errors.extend(_matched_lookback_problems(product))
@@ -554,30 +554,6 @@ def _periods(count) -> str:
     return f"{count} period" if count == 1 else f"{count} periods"
 
 
-def _per_arrival(product) -> bool:
-    from .models import DerivedProduct
-
-    return product.run_mode == DerivedProduct.RunMode.PER_ARRIVAL
-
-
-def _run_mode_problems(product) -> list[str]:
-    if _per_run(product):
-        return _per_run_problems(product)
-    if not _per_arrival(product):
-        try:
-            _range(product)
-        except ValidationError as e:
-            return list(e.messages)
-        return []
-    found = _period_loads(product.graph)
-    if len(found) != 1:
-        return [
-            f"A product run for each arriving period loads one dataset by the parameter '{PERIOD}' "
-            f"(temporal_extent), not {len(found)}"
-        ]
-    return _lookback_problems(product)
-
-
 def lookback(product) -> int:
     """How many periods a per-arrival product reads its arriving input over, the unit's own the last."""
     return (product.arguments or {}).get(LOOKBACK, 1)
@@ -628,7 +604,7 @@ def _variant_problems(product) -> list[str]:
             names = [_value_slug(name, value) for value in values]
             if len(set(names)) != len(names):
                 problems.append(f"The values of {name!r} make two collections of one address name")
-        elif _per_arrival(product) and becomes == VARIANT_ITEMS:
+        elif not run_mode(product).variant_items and becomes == VARIANT_ITEMS:
             problems.append(f"Each arriving period is an Item of its own: {name!r} can make collections only")
         elif becomes != VARIANT_ITEMS:
             problems.append(f"The variant {name!r} becomes {becomes!r}: Items or collections")
@@ -639,12 +615,6 @@ def _variant_problems(product) -> list[str]:
     if len(_slot_variants(product)) > 1:
         problems.append("One variant says an output's calendar slot, not several")
     return problems
-
-
-def _per_run(product) -> bool:
-    from .models import DerivedProduct
-
-    return product.run_mode == DerivedProduct.RunMode.PER_RUN
 
 
 def _days(product) -> int:
@@ -1103,22 +1073,14 @@ def units(product, *, runs=None) -> list[dict]:
     """The product's units, each the identity of one output Item: one per combination of its variants' values;
     for a ``per_run`` product, per closed run (or each of ``runs``, reference times) and window of it; for a
     product run per arrival, per period already arrived."""
-    found = _variant_combinations(product)
-    if _per_arrival(product):
-        return units_for_periods(product, arrived(product))
-    if not _per_run(product):
-        return found
-    if runs is None:
-        runs = closed_runs(product)
-    return [{**unit, **window} for unit in found for run in sorted(runs) for window in run_windows(product, run)]
+    return run_mode(product).units(product, _variant_combinations(product), runs=runs)
 
 
 def why_no_units(product) -> str:
     """Why ``product`` has no unit yet, in words: what it waits for, or a variant naming no values."""
-    if _per_run(product) and not closed_runs(product):
-        return "No run of its forecast has closed yet: it has nothing to make until one does."
-    if _per_arrival(product) and not arrived(product):
-        return "No period of its data has arrived yet: it has nothing to make until one does."
+    waiting = run_mode(product).waiting_for(product)
+    if waiting:
+        return waiting
     if not _variant_combinations(product):
         return "It has no unit: a variant names no values."
     return ""
@@ -1342,10 +1304,10 @@ def on_published(collection, items, *, dispatch=True) -> int:
         if not reads:
             continue
         readers.append(product)
-        if _per_arrival(product) and arrival_collection(product)[0] == collection:
-            made_again = stale.get(product.pk, set())
-            arriving = [unit for unit in arrival_units(product, items) if unit_hash(unit) not in made_again]
-            queued += _run_units(product, arriving, dispatch=dispatch, reason=DerivationRun.RetryReason.INPUT_ARRIVED)
+        made_again = stale.get(product.pk, set())
+        reached = run_mode(product).arrival_units(product, collection, items)
+        arriving = [unit for unit in reached if unit_hash(unit) not in made_again]
+        queued += _run_units(product, arriving, dispatch=dispatch, reason=DerivationRun.RetryReason.INPUT_ARRIVED)
     if readers:
         with ensure_product_context(readers[0]):
             resurrect_not_ready_units(
@@ -1496,6 +1458,143 @@ def on_run_closed(sender, run, **kwargs) -> None:
                 logger.exception("Product %s could not run for the closed run %s", product.pk, run.pk)
 
 
+# ---- run modes ----------------------------------------------------------------------
+
+
+class RunModeRules:
+    """What a run mode decides, in one place (ADR 0066 §9): what else it checks, which units it has and
+    what it waits for, which loads its units read by run or period, which units an arrival or a closing
+    run starts, and when a unit is ready. :func:`run_mode` gives a product's; ``fixed`` is this class."""
+
+    #: Whether its outputs are forecasts, pruned with their runs.
+    makes_forecasts = False
+    #: Whether a variant may become Items in its one output collection.
+    variant_items = True
+
+    def problems(self, product) -> list[str]:
+        try:
+            _range(product)
+        except ValidationError as e:
+            return list(e.messages)
+        return []
+
+    def units(self, product, combinations: list[dict], *, runs=None) -> list[dict]:
+        return combinations
+
+    def waiting_for(self, product) -> str:
+        """What it waits for before it has a unit, in words; empty when it waits for nothing."""
+        return ""
+
+    def run_loads(self, product) -> set[str]:
+        return set()
+
+    def period_loads(self, product) -> set[str]:
+        return set()
+
+    def closed_run_units(self, product, closed: dict) -> list[dict] | None:
+        """The units a forecast run closing starts (``closed`` as the trigger says it); ``None``: none."""
+        return None
+
+    def arrival_units(self, product, collection, items) -> list[dict]:
+        """The units ``items`` arriving in ``collection`` start."""
+        return []
+
+    def ready(self, product, unit: dict, resolved: dict, *, run_loads, period_loads) -> bool:
+        """Whether ``unit`` may run, every required input present."""
+        return True
+
+
+class PerRun(RunModeRules):
+    makes_forecasts = True
+
+    def problems(self, product) -> list[str]:
+        return _per_run_problems(product)
+
+    def units(self, product, combinations, *, runs=None):
+        if runs is None:
+            runs = closed_runs(product)
+        return [
+            {**unit, **window} for unit in combinations for run in sorted(runs) for window in run_windows(product, run)
+        ]
+
+    def waiting_for(self, product) -> str:
+        if not closed_runs(product):
+            return "No run of its forecast has closed yet: it has nothing to make until one does."
+        return ""
+
+    def run_loads(self, product):
+        return set(_run_loads(product.graph))
+
+    def closed_run_units(self, product, closed):
+        if closed.get("collection") not in {c.pk for c in run_collections(product)}:
+            return []
+        reference_time = load._instant(closed["reference_time"])
+        if reference_time not in closed_runs(product):
+            return []
+        return units(product, runs=[reference_time])
+
+    def ready(self, product, unit, resolved, *, run_loads, period_loads):
+        """A window of a run is covered: the run holds its end, and its start (unless the start is the
+        run's own, when nothing has fallen yet)."""
+        if WINDOW not in unit:
+            return True
+        begins, ends = (load._instant(end) for end in unit[WINDOW])
+        run_start = load._instant(unit[RUN])
+        for node_id in run_loads:
+            times = {item.time for item in resolved[node_id].items}
+            if ends not in times or (begins != run_start and begins not in times):
+                return False
+        return True
+
+
+class PerArrival(RunModeRules):
+    variant_items = False
+
+    def problems(self, product) -> list[str]:
+        found = _period_loads(product.graph)
+        if len(found) != 1:
+            return [
+                f"A product run for each arriving period loads one dataset by the parameter '{PERIOD}' "
+                f"(temporal_extent), not {len(found)}"
+            ]
+        return _lookback_problems(product)
+
+    def units(self, product, combinations, *, runs=None):
+        return units_for_periods(product, arrived(product))
+
+    def waiting_for(self, product) -> str:
+        if not arrived(product):
+            return "No period of its data has arrived yet: it has nothing to make until one does."
+        return ""
+
+    def period_loads(self, product):
+        return set(_period_loads(product.graph))
+
+    def arrival_units(self, product, collection, items):
+        if arrival_collection(product)[0] != collection:
+            return []
+        return arrival_units(product, items)
+
+    def ready(self, product, unit, resolved, *, run_loads, period_loads):
+        """Every period of its lookback window there."""
+        if not unit.get(PERIOD) or lookback(product) == 1:
+            return True
+        held = window(product, unit[PERIOD])
+        for node_id in period_loads:
+            times = [item.time for item in resolved[node_id].items]
+            if not all(any(calendar_periods.holds(period, time) for time in times) for period in held):
+                return False
+        return True
+
+
+_RUN_MODES = {"fixed": RunModeRules(), "per_run": PerRun(), "per_arrival": PerArrival()}
+
+
+def run_mode(product) -> RunModeRules:
+    """The rules of ``product``'s run mode."""
+    return _RUN_MODES[product.run_mode]
+
+
 # ---- the product as the engine sees it ----------------------------------------------
 
 
@@ -1511,35 +1610,17 @@ class ProductUnits:
         self.parameters = dict(product.arguments or {})
         self.slot_loads = _slot_loads(product.graph)
         self.slot_matched = _slot_matched_loads(product.graph)
-        self.run_loads = set(_run_loads(product.graph)) if _per_run(product) else set()
-        self.period_loads = set(_period_loads(product.graph)) if _per_arrival(product) else set()
+        self.mode = run_mode(product)
+        self.run_loads = self.mode.run_loads(product)
+        self.period_loads = self.mode.period_loads(product)
 
     def readiness(self, unit, resolved) -> bool:
-        """Every input present; a window of a run covered: the run holds its end, and its start (unless the
-        start is the run's own, when nothing has fallen yet); and every period of a lookback window there."""
+        """Every input present, and what its run mode asks besides (:meth:`RunModeRules.ready`)."""
         if not all(ri.present for ri in resolved.values() if ri.required):
             return False
-        if (unit or {}).get(PERIOD):
-            return self._window_present(unit, resolved)
-        if WINDOW not in (unit or {}):
-            return True
-        begins, ends = (load._instant(end) for end in unit[WINDOW])
-        run_start = load._instant(unit[RUN])
-        for node_id in self.run_loads:
-            times = {item.time for item in resolved[node_id].items}
-            if ends not in times or (begins != run_start and begins not in times):
-                return False
-        return True
-
-    def _window_present(self, unit, resolved) -> bool:
-        if lookback(self.product) == 1:
-            return True
-        held = window(self.product, unit[PERIOD])
-        for node_id in self.period_loads:
-            times = [item.time for item in resolved[node_id].items]
-            if not all(any(calendar_periods.holds(period, time) for time in times) for period in held):
-                return False
-        return True
+        return self.mode.ready(
+            self.product, unit or {}, resolved, run_loads=self.run_loads, period_loads=self.period_loads
+        )
 
     def parameters_of(self, unit) -> dict:
         """The graph's parameters for ``unit``: the fixed arguments, and its one value of each variant."""
@@ -1552,13 +1633,9 @@ class ProductUnits:
         # a per-run product, besides, for a run that closed in a forecast it reads.
         trigger = trigger or {}
         closed = trigger.get("run_closed")
-        if closed and _per_run(self.product):
-            if closed.get("collection") not in {c.pk for c in run_collections(self.product)}:
-                return []
-            reference_time = load._instant(closed["reference_time"])
-            if reference_time not in closed_runs(self.product):
-                return []
-            return units(self.product, runs=[reference_time])
+        found = self.mode.closed_run_units(self.product, closed) if closed else None
+        if found is not None:
+            return found
         return list(trigger.get("units") or [])
 
     # -- inputs
@@ -1639,7 +1716,7 @@ class ProductUnits:
                     "visibility": Collection.Visibility.PRIVATE,
                     "derived_by": product.engine_type,
                     # A run's windows are forecasts: retention prunes them as it does the run.
-                    "is_forecast": _per_run(product),
+                    "is_forecast": run_mode(product).makes_forecasts,
                 },
             )
             if collection.derived_by != product.engine_type:
