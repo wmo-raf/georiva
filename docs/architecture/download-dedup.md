@@ -72,8 +72,8 @@ carrying that collection's own configuration, cadence (`interval_minutes`) and `
 There is no direct many-to-many field.
 
 The scheduled task `run_data_feed_loader` (`sources/tasks.py`) runs the first link that `is_due()`
-and hands the rest to `continue_data_feed_tick`, one collection per task (ADR 0068); `DataFeed.run_now(async_run=False)` does the same inline for one
-collection or all of them. Each collection's run is its own `FetchRun`, with one `FetchedFile`
+and hands the rest to `continue_data_feed_tick`, one collection per task (ADR 0068); `DataFeed.run_now(async_run=False)` runs one
+collection or all of them inline, in one loop, whether due or not. Each collection's run is its own `FetchRun`, with one `FetchedFile`
 per planned request, so per-collection progress is tracked independently even when collections
 share a feed. An operator's "Run now" is a `LoaderJob`.
 

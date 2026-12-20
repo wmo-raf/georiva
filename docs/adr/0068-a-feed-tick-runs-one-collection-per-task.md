@@ -57,3 +57,8 @@ download is ever noticed.
   download a shared file once per collection when the sibling's copy was ingested before the next collection ran.
 - `ingestion/tests/test_queue_routing.py` admits `continue_data_feed_tick` in its closed set.
 - A tick's result is now one collection's run per task, not a list for the whole tick.
+- An operator's Run now for all of a feed's collections (`DataFeed.run_now` → `LoaderJobType`) still runs them in one
+  `run_async_job` task on `georiva-ingestion`. It is out of this decision's scope: a person asked for it and is
+  watching it, and it is not fired every few minutes.
+- Like `run_data_feed_loader`, the continuation does not declare `acks_late`: a redelivered fetch would repeat a long
+  run, and a collection a lost task never reached is due again on the feed's next tick.

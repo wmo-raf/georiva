@@ -96,12 +96,11 @@ def run_data_feed_loader(self, data_feed_id):
     task enqueues the next behind the extractions its own fetch set off.
     """
     from georiva.events.context import update_context
-    from georiva.sources.models import DataFeed, DataFeedCollectionLink
+    from georiva.sources.models import DataFeedCollectionLink
 
-    data_feed = DataFeed.objects.get(pk=data_feed_id)
-
-    if not data_feed.is_active:
-        return
+    data_feed = _active_feed(data_feed_id)
+    if data_feed is None:
+        return None
 
     # An entry point: the chain this fetch starts belongs to the feed's organisation.
     update_context(organisation_id=data_feed.catalog.organisation_id)
@@ -125,12 +124,17 @@ def continue_data_feed_tick(self, data_feed_id, link_ids, source_down=None):
     set, is why an earlier collection of this tick found the source unavailable:
     the rest are then not attempted against it.
     """
-    from georiva.sources.models import DataFeed
-
-    data_feed = DataFeed.objects.filter(pk=data_feed_id, is_active=True).first()
+    data_feed = _active_feed(data_feed_id)
     if data_feed is None:
         return None
     return _run_next_due_collection(data_feed, link_ids, source_down=source_down)
+
+
+def _active_feed(data_feed_id):
+    """The feed, unless it has been switched off or deleted."""
+    from georiva.sources.models import DataFeed
+
+    return DataFeed.objects.filter(pk=data_feed_id, is_active=True).first()
 
 
 def _run_next_due_collection(data_feed, link_ids, *, source_down):
