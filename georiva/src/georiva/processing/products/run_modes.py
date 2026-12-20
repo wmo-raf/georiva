@@ -82,6 +82,11 @@ class RunModeRules:
         """The units ``items`` arriving in ``collection`` start."""
         return []
 
+    def wakes_parked_units(self, product, readings) -> bool:
+        """Whether an arrival in a dataset ``product`` reads with the steps ``readings`` (its
+        :class:`~.reading.ProductInput` entries on that dataset) wakes every parked unit of ``product``."""
+        return True
+
     def ready(self, product, unit: dict, resolved: dict, *, run_loads, period_loads) -> bool:
         """Whether ``unit`` may run, every required input present."""
         return True
@@ -214,6 +219,13 @@ class PerArrival(RunModeRules):
         if unit_list.arrival_collection(product)[0] != collection:
             return []
         return arrivals.arrival_units(product, items)
+
+    def wakes_parked_units(self, product, readings):
+        """Not when it reads the dataset by its period only: a period arriving runs the units whose window
+        holds it (:meth:`arrival_units`), and a unit whose window reaches into a gap waits for no other
+        period (#1035). Read any other way besides (a baseline over a range), a parked unit may wait for it."""
+        by_period = set(checks.period_loads(product.graph))
+        return any(entry.node_id not in by_period for entry in readings)
 
     def ready(self, product, unit, resolved, *, run_loads, period_loads):
         """Every period of its lookback window there."""

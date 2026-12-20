@@ -17,8 +17,8 @@ logger = logging.getLogger(__name__)
 
 def on_published(collection, items, *, dispatch=True) -> int:
     """``items`` of ``collection`` were published — ingested, or made by a product: queue the units of every
-    live product run per arrival that they are periods of, and wake the parked units of every live product
-    reading ``collection`` (one that waited for a normal, say). Returns the number of units queued."""
+    live product run per arrival whose windows they are in, and wake the parked units of every other live
+    product reading ``collection`` (one that waited for a normal, say). Returns the number of units queued."""
     from ..invocation import resurrect_not_ready_units
     from ..models import DerivationRun, DerivedProduct
 
@@ -31,15 +31,17 @@ def on_published(collection, items, *, dispatch=True) -> int:
         queued += _run_units(product, found, dispatch=dispatch, reason=DerivationRun.RetryReason.INPUT_STALE)
     for product in DerivedProduct.objects.filter(state=DerivedProduct.State.LIVE).select_related("organisation"):
         try:
-            reads = any(entry.collection == collection for entry in reading.inputs(product))
+            readings = [entry for entry in reading.inputs(product) if entry.collection == collection]
         except Exception:  # one product that cannot be read never stops another's arrivals
             logger.exception("Cannot tell what product %s reads", product.pk)
             continue
-        if not reads:
+        if not readings:
             continue
-        readers.append(product)
+        mode = run_modes.run_mode(product)
+        if mode.wakes_parked_units(product, readings):
+            readers.append(product)
         made_again = stale.get(product.pk, set())
-        reached = run_modes.run_mode(product).arrival_units(product, collection, items)
+        reached = mode.arrival_units(product, collection, items)
         arriving = [unit for unit in reached if unit_hash(unit) not in made_again]
         queued += _run_units(product, arriving, dispatch=dispatch, reason=DerivationRun.RetryReason.INPUT_ARRIVED)
     if readers:

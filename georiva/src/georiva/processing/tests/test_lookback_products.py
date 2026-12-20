@@ -232,6 +232,103 @@ class ArrivalRefreshTests(LookbackTestCase):
         self.assertEqual([unit["period"] for unit in reached], [DEKADS[0].isoformat()])
 
 
+class ParkedUnitWakeTests(LookbackTestCase):
+    """An arrival wakes the parked units whose window it is in, not every parked unit of the product (#1035).
+
+    The first two dekads' windows reach back past the first dekad there is: they wait for periods
+    no arrival after them can bring.
+    """
+
+    def looked_at(self, n):
+        """The periods whose inputs are resolved while dekad ``n`` is published."""
+        from georiva.processing.products.engine_adapter import ProductUnits
+
+        seen = []
+        resolve = ProductUnits.resolve_inputs
+
+        def spy(adapter, unit):
+            period = (unit or {}).get("period")
+            seen.append(load._instant(period) if period else None)
+            return resolve(adapter, unit)
+
+        with mock.patch.object(ProductUnits, "resolve_inputs", spy):
+            self.publish(n)
+        return set(seen)
+
+    def test_an_arrival_does_not_look_again_at_units_whose_window_it_is_not_in(self):
+        products.publish(self.total)
+        for n in (1, 2, 3):
+            self.publish(n)
+        self.assertEqual(self.statuses()[DEKADS[0]], DerivationRun.Status.NOT_READY)
+        self.assertEqual(self.statuses()[DEKADS[1]], DerivationRun.Status.NOT_READY)
+
+        looked_at = self.looked_at(4)
+        self.assertIn(DEKADS[3], looked_at)
+        self.assertNotIn(DEKADS[0], looked_at)
+        self.assertNotIn(DEKADS[1], looked_at)
+        self.assertIn(DEKADS[3], self.totals())
+
+    def test_an_arrival_filling_a_gap_makes_the_parked_units_whose_window_it_completes(self):
+        for n in (1, 2, 4, 5):
+            self.publish(n, announce=False)
+        products.start(self.total)
+        self.assertEqual(self.statuses()[DEKADS[4]], DerivationRun.Status.NOT_READY)
+        self.publish(3)
+        self.assertEqual(sorted(self.totals()), DEKADS[2:])
+
+    def test_a_unit_waiting_for_another_read_of_its_arriving_dataset_is_woken_by_it(self):
+        # Each dekad less its mean over a baseline of the last dekad, read from the same dataset.
+        graph = total_graph()
+        nodes = graph["process_graph"]
+        del nodes["total"]
+        nodes["baseline"] = {
+            **mean_graph()["process_graph"]["load"],
+            "arguments": {
+                **mean_graph()["process_graph"]["load"]["arguments"],
+                "temporal_extent": ["2024-06-21T00:00:00Z", "2024-07-01T00:00:00Z"],
+            },
+        }
+        nodes["normal"] = {**mean_graph()["process_graph"]["mean"], "result": False}
+        nodes["normal"]["arguments"] = {**nodes["normal"]["arguments"], "data": {"from_node": "baseline"}}
+        nodes["anomaly"] = {
+            "process_id": "subtract",
+            "arguments": {"x": {"from_node": "value"}, "y": {"from_node": "normal"}},
+            "result": True,
+        }
+        anomaly = products.new_product(
+            organisation=self.organisation,
+            name="Dekad anomaly",
+            slug="rain-anomaly",
+            graph=graph,
+            arguments={},
+            run_mode=DerivedProduct.RunMode.PER_ARRIVAL,
+            output_variable="precip",
+        )
+        products.publish(anomaly)
+        self.publish(1)
+        self.assertEqual(self.statuses(anomaly)[DEKADS[0]], DerivationRun.Status.NOT_READY)
+
+        self.publish(5)
+        made = {item.time: item for item in Item.objects.filter(collection__slug="rain-anomaly")}
+        self.assertEqual(sorted(made), [DEKADS[0], DEKADS[4]])
+        np.testing.assert_array_equal(self.field(made[DEKADS[0]]), FIELDS[0] - FIELDS[4])
+
+    def test_a_product_reading_the_arriving_dataset_over_a_range_is_woken_by_it(self):
+        mean = products.new_product(
+            organisation=self.organisation,
+            name="Mean dekad",
+            slug="rain-mean",
+            graph=mean_graph(),
+            arguments={"range": ["2024-05-01T00:00:00Z", "2024-07-01T00:00:00Z"]},
+            output_variable="precip",
+        )
+        products.start(mean)
+        self.assertFalse(Item.objects.filter(collection__slug="rain-mean").exists())
+        self.publish(1)
+        (made,) = Item.objects.filter(collection__slug="rain-mean")
+        np.testing.assert_array_equal(self.field(made), FIELDS[0])
+
+
 class LookbackValidationTests(LookbackTestCase):
     def test_a_lookback_is_a_count_of_periods(self):
         for lookback in (0, -2, 1.5, "3", True, 1000):
