@@ -17,8 +17,8 @@ logger = logging.getLogger(__name__)
 
 def on_published(collection, items, *, dispatch=True) -> int:
     """``items`` of ``collection`` were published — ingested, or made by a product: queue the units of every
-    live product run per arrival that they are periods of, and wake the parked units of every live product
-    reading ``collection`` (one that waited for a normal, say). Returns the number of units queued."""
+    live product run per arrival whose windows they are in, and wake the parked units of every other live
+    product reading ``collection`` (one that waited for a normal, say). Returns the number of units queued."""
     from ..invocation import resurrect_not_ready_units
     from ..models import DerivationRun, DerivedProduct
 
@@ -37,9 +37,11 @@ def on_published(collection, items, *, dispatch=True) -> int:
             continue
         if not reads:
             continue
-        readers.append(product)
+        mode = run_modes.run_mode(product)
+        if mode.wakes_parked_units(product, collection):
+            readers.append(product)
         made_again = stale.get(product.pk, set())
-        reached = run_modes.run_mode(product).arrival_units(product, collection, items)
+        reached = mode.arrival_units(product, collection, items)
         arriving = [unit for unit in reached if unit_hash(unit) not in made_again]
         queued += _run_units(product, arriving, dispatch=dispatch, reason=DerivationRun.RetryReason.INPUT_ARRIVED)
     if readers:
