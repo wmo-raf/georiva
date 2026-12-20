@@ -24,6 +24,11 @@ What Titiler *can* do with one is draw it, as it draws a COG.
 :attr:`AssetLocation.is_drawable` and :func:`drawable_q` are the one rule for
 "Titiler can draw this asset", so a next kind of drawable asset changes here.
 
+**Shapes** are a GeoJSON in our bucket — a product's areas — which no tile
+server draws: the page fetches them and draws them itself (ADR 0067). A page
+shows what Titiler draws and Shapes: :attr:`AssetLocation.is_showable` and
+:func:`showable_q` are that rule, and every dataset page asks it.
+
 The test is the URL scheme. Every key we write starts with the owning
 organisation's slug, and a slug cannot contain ``://``; a URL always does,
 straight after its scheme. So the scheme is decisive without a column, and the
@@ -60,6 +65,20 @@ def drawable_q(prefix: str = "") -> Q:
 
     The database half of :attr:`AssetLocation.is_drawable`; the two must agree."""
     return Q(**{f"{prefix}format": _cog_format()}) | store_q(prefix)
+
+
+def shapes_q(prefix: str = "") -> Q:
+    """Rows whose asset is Shapes: a GeoJSON in our bucket, drawn by the page (ADR 0067).
+
+    The database half of :attr:`AssetLocation.is_shapes`; the two must agree."""
+    return Q(**{f"{prefix}format": _formats().GEOJSON}) & local_q(prefix)
+
+
+def showable_q(prefix: str = "") -> Q:
+    """Rows whose asset a page can show: drawn by Titiler, or Shapes the page draws (ADR 0067).
+
+    The database half of :attr:`AssetLocation.is_showable`; the two must agree."""
+    return drawable_q(prefix) | shapes_q(prefix)
 
 
 def _store_format() -> str:
@@ -107,6 +126,17 @@ class AssetLocation:
         or a Store asset, read from its store (ADR 0044 §9). Every surface that
         offers a map, a thumbnail or a preview asks this, or :func:`drawable_q`."""
         return self.format == _cog_format() or self.is_store
+
+    @property
+    def is_shapes(self) -> bool:
+        """Whether this is Shapes: a GeoJSON in our bucket, which the page fetches
+        and draws itself, as no tile server does (ADR 0067)."""
+        return self.format == _formats().GEOJSON and not self.is_remote
+
+    @property
+    def is_showable(self) -> bool:
+        """Whether a page can show this asset: Titiler draws it, or it is Shapes (ADR 0067)."""
+        return self.is_drawable or self.is_shapes
 
     @property
     def key(self) -> str:

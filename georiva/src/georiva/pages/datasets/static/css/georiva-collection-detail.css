@@ -903,6 +903,48 @@
     display: flex;
 }
 
+/* Shapes: no thumbnail, what the item holds instead (ADR 0067) */
+.gr-item-card-shapes {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    justify-content: center;
+    padding: 0.6rem 0.75rem;
+}
+
+.gr-item-card-shapes > .bi {
+    color: var(--gr-text-3);
+    font-size: 1.1rem;
+}
+
+.gr-item-card-facts {
+    display: flex;
+    flex-direction: column;
+    font-size: 0.72rem;
+    gap: 0.15rem;
+    margin: 0;
+}
+
+.gr-item-card-facts div {
+    display: flex;
+    gap: 0.35rem;
+    min-width: 0;
+}
+
+.gr-item-card-facts dt {
+    color: var(--gr-text-1);
+    flex-shrink: 0;
+    font-weight: 600;
+}
+
+.gr-item-card-facts dd {
+    color: var(--gr-text-3);
+    margin: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
 /* Card body */
 .gr-item-card-body {
     display: flex;

@@ -20,9 +20,10 @@ from georiva.core.machine_plane import (
     titiler_encoded_preview_url,
 )
 from georiva.core.models import Asset, Catalog, Collection, Item, Variable, visible_q
-from georiva.core.storage.asset_location import drawable_q, store_q
+from georiva.core.storage.asset_location import showable_q, store_q
 from georiva.core.topics import topics_of
 from georiva.core.utils import get_full_url_by_request
+from georiva.downloads.access import display_path
 from georiva.edr.ids import edr_collection_path
 from georiva.organisations.access import (
     get_org_object_or_404,
@@ -34,6 +35,7 @@ from georiva.pages.datasets.connect import connect_context
 from georiva.pages.datasets.open_data import download_rows, iso_utc, slice_values, store_cards
 from georiva.pages.datasets.runs import listed_run
 from georiva.pages.home.portal_apps import variable_app_links
+from georiva.processing.output_facts import area_counts_by_item
 from georiva.stac.ids import stac_item_path
 
 ITEMS_PER_PAGE = 24
@@ -294,9 +296,10 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
             run_time = parse_datetime(run_str) if run_str else None
 
         # --- Variable coverage ---
-        # Check which variables have at least one asset Titiler can draw (a COG
-        # or a Store asset) in the current filtered item set. Used to disable variables with no data and to
-        # fall back the active variable if it has no coverage.
+        # Check which variables have at least one asset the page can show — one
+        # Titiler draws, or Shapes (ADR 0067) — in the current filtered item set.
+        # Used to disable variables with no data and to fall back the active
+        # variable if it has no coverage.
         base_items_qs = Item.objects.filter(collection=collection)
         if date_str:
             base_items_qs = self._apply_date_filter(base_items_qs, date_str)
@@ -305,14 +308,18 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
 
         coverage_qs = (
             Asset.objects.filter(
-                drawable_q(),
+                showable_q(),
                 item__in=base_items_qs,
                 variable__is_active=True,
             )
-            .values_list("variable__slug", flat=True)
+            .values_list("variable__slug", "format")
             .distinct()
         )
-        coverage = set(coverage_qs)
+        coverage = {slug for slug, _ in coverage_qs}
+        # Variables whose items hold Shapes and nothing Titiler draws: their
+        # cards say what each holds, and no tile service is offered for them.
+        drawn = {slug for slug, fmt in coverage_qs if fmt != Asset.Format.GEOJSON}
+        shapes_variables = coverage - drawn
 
         # Annotate variables with a drawable-coverage flag, and with the apps that
         # show them (ADR 0063): every app is asked once, for the whole sidebar.
@@ -340,7 +347,7 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
         active_variable = next((v for v in variables if v.slug == active_var_slug), None)
 
         # --- Item queryset ---
-        # Only items that have an asset Titiler can draw for the active variable.
+        # Only items that have an asset the page can show for the active variable.
         # Asked as a semi-join, not a join: a join needs DISTINCT, which stops
         # Postgres reading Item in (collection_id, time) order and stopping at
         # the page's end, so it sorts every matching row instead (#764).
@@ -348,7 +355,7 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
             base_items_qs.filter(
                 Exists(
                     Asset.objects.filter(
-                        drawable_q(),
+                        showable_q(),
                         item=OuterRef("pk"),
                         variable__slug=active_var_slug,
                         variable__is_active=True,
@@ -369,6 +376,14 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
         items_page = paginator.get_page(page_number)
         page_range = paginator.get_elided_page_range(items_page.number)
 
+        # Shapes have no thumbnail: each card says what its item holds instead,
+        # read from the summary its product published (ADR 0066 §15).
+        shapes_active = active_var_slug in shapes_variables
+        if shapes_active:
+            facts = area_counts_by_item(item.pk for item in items_page)
+            for item in items_page:
+                item.shapes_facts = facts.get(item.pk, [])
+
         filters = {
             "variable": active_var_slug,
             "date": date_str,
@@ -387,7 +402,8 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
                 "variable_groups": variable_groups,
                 "active_var_slug": active_var_slug,
                 "active_variable": active_variable,
-                "connect": connect_context(request, catalog, collection, active_variable),
+                "connect": connect_context(request, catalog, collection, active_variable, shapes=shapes_active),
+                "shapes_active": shapes_active,
                 "app_links": app_links.get(active_variable.pk, []) if active_variable else [],
                 "items": items_page,
                 "page_range": page_range,
@@ -412,9 +428,10 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
             pk=item_id,
         )
 
-        # Assets Titiler draws on the map — a COG or a Store asset, one per variable
+        # Assets the map shows, one per variable: a COG or a Store asset Titiler
+        # draws, or Shapes the page draws itself (ADR 0067).
         map_assets = list(
-            item.assets.filter(drawable_q(), variable__is_active=True)
+            item.assets.filter(showable_q(), variable__is_active=True)
             .select_related("variable__unit", "variable__collection__catalog")
             .prefetch_related("variable__styles")
             .order_by(*Variable.display_order(through="variable__"))
@@ -424,7 +441,16 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
         # the COG or the Upstream store (ADR 0044 §9), at the variable's current
         # render range (ADR 0021), so a min/max edit is live on the next request
         # with nothing to regenerate.
-        texture_urls = {a.variable.slug: titiler_encoded_preview_url(item, a.variable) for a in map_assets}
+        texture_urls = {
+            a.variable.slug: titiler_encoded_preview_url(item, a.variable) for a in map_assets if a.is_drawable
+        }
+        # Shapes are fetched from their display address and drawn by the page,
+        # where the variable has nothing Titiler draws (ADR 0067).
+        shapes_urls = {
+            a.variable.slug: display_path(a) for a in map_assets if a.is_shapes and a.variable.slug not in texture_urls
+        }
+        # One map entry per variable: its raster, else its Shapes.
+        map_assets = [a for a in map_assets if not (a.is_shapes and a.variable.slug in texture_urls)]
 
         # All downloadable assets for the downloads section. A Store asset is
         # not a file — its href is the whole repository — so it is never one.
@@ -433,6 +459,7 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
                 format__in=[
                     Asset.Format.COG,
                     Asset.Format.GEOTIFF,
+                    Asset.Format.GEOJSON,
                 ],
                 variable__is_active=True,
             )
@@ -475,7 +502,9 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
         # picked. A variable whose area map is off has none.
         boundary_levels = offered_levels(collection)
         boundary_assets_by_variable = (
-            {a.variable.slug: a.pk for a in map_assets if a.variable.has_area_map} if boundary_levels else {}
+            {a.variable.slug: a.pk for a in map_assets if a.is_drawable and a.variable.has_area_map}
+            if boundary_levels
+            else {}
         )
         # Initial state is rendered truthfully for the active variable so the
         # control never flashes in before JS can hide it.
@@ -563,6 +592,7 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
                 "active_var_slug": active_var_slug,
                 "map_assets": map_assets,
                 "texture_urls": texture_urls,
+                "shapes_urls": shapes_urls,
                 "ungrouped_map_assets": ungrouped_map_assets,
                 "map_asset_groups": map_asset_groups,
                 "map_layers": map_layers,

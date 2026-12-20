@@ -356,6 +356,19 @@
                             {% for item in items %}
                                 <a href="{{ page.url }}{{ catalog_slug }}/{{ collection_slug }}/items/{{ item.pk }}/{% if active_var_slug %}?variable={{ active_var_slug }}{% endif %}"
                                    class="gr-item-card">
+                                    {% if shapes_active %}
+                                        {# Shapes have no thumbnail: what the item holds, from its product's summary (ADR 0067). #}
+                                        <div class="gr-item-card-thumb gr-item-card-shapes">
+                                            <i class="bi bi-bounding-box-circles" aria-hidden="true"></i>
+                                            {% if item.shapes_facts %}
+                                                <dl class="gr-item-card-facts">
+                                                    {% for label, value in item.shapes_facts %}
+                                                        <div><dt>{{ label }}</dt><dd>{{ value }}</dd></div>
+                                                    {% endfor %}
+                                                </dl>
+                                            {% endif %}
+                                        </div>
+                                    {% else %}
                                     <div class="gr-item-card-thumb">
                                         {% titiler_preview_url item active_var_slug as thumb_url %}
                                         <img src="{{ thumb_url }}"
@@ -366,6 +379,7 @@
                                             <i class="bi bi-image"></i>
                                         </div>
                                     </div>
+                                    {% endif %}
                                     <div class="gr-item-card-body">
                                         <div class="gr-item-card-date">
                                             {{ item|item_display_time:collection.time_resolution }}

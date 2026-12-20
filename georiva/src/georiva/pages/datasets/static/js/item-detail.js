@@ -37,6 +37,8 @@ class ItemDetailMap {
 
         // The areas drawn, once the map has loaded (area_map.js).
         this.areaLayer = null;
+        // The Shapes document drawn (shapes.js, ADR 0067), or null.
+        this.shapes = null;
         this.lastPickInfo = null;
 
         // The view is the viewer's once they have moved the map, and once the
@@ -175,7 +177,8 @@ class ItemDetailMap {
      * raster's opening view, which is the collection's extent.
      */
     _zoomToData() {
-        this._zoomTo(this.areaLayer.areaMap?.bounds || this._collectionExtent() || this._rasterBounds());
+        const shapes = this.shapes && GeoRivaShapes.bounds(this.shapes);
+        this._zoomTo(shapes || this.areaLayer.areaMap?.bounds || this._collectionExtent() || this._rasterBounds());
     }
 
     /**
@@ -216,6 +219,15 @@ class ItemDetailMap {
         const request = ++this.layerRequest;
         this._showAreaNotice(null);
         this._showLoading(true);
+
+        // Shapes are drawn by the page itself, never as a raster or by area (ADR 0067).
+        if (this._shapesUrl()) {
+            this._removeBoundaryLayer();
+            await this._loadShapes(request);
+            if (request === this.layerRequest) this._showLoading(false);
+            return;
+        }
+        this._clearShapes();
 
         if (this.layerMode === 'raster') {
             this._removeBoundaryLayer();
@@ -362,6 +374,50 @@ class ItemDetailMap {
         if (this.currentRasterLayer) this._hideLegend();
         this.currentRasterLayer = null;
         if (this.deckOverlay) this.deckOverlay.setProps({layers: []});
+    }
+
+    // ── Shapes (a GeoJSON the page draws, ADR 0067) ────────────────────────
+
+    _shapesUrl() {
+        return this.config.shapesUrls?.[this.currentVarSlug];
+    }
+
+    async _loadShapes(request) {
+        this._clearRasterLayer();
+        this._removeTooltip();
+        this.rasterVarSlug = null;
+        this._showNoVisual(false);
+        let data;
+        try {
+            data = await GeoRivaShapes.fetch(this._shapesUrl());
+        } catch (err) {
+            if (request !== this.layerRequest) return;
+            console.error('Shapes could not be drawn:', err);
+            this._clearShapes();
+            this._showNoVisual(true);
+            return;
+        }
+        // Another layer was asked for meanwhile.
+        if (request !== this.layerRequest) return;
+        const opacity = parseInt(document.getElementById('grOpacitySlider').value, 10) / 100;
+        GeoRivaShapes.draw(this.map, data, {beforeId: this._labelAnchorId(), opacity});
+        this.shapes = data;
+
+        const button = document.querySelector(`.gr-map-var-btn[data-variable-slug="${this.currentVarSlug}"]`);
+        document.getElementById('grLegend').style.display = 'block';
+        document.getElementById('grLegendTitle').textContent = button?.dataset.variableName || this.currentVarSlug;
+        // Each level says its own unit.
+        document.getElementById('grLegendUnits').textContent = '';
+        document.getElementById('grLegendNote').hidden = true;
+        GeoRivaShapes.renderLegend(document.getElementById('grLegendScale'), data.features || []);
+    }
+
+    // Its legend goes with it, as the raster's does.
+    _clearShapes() {
+        if (!this.shapes) return;
+        GeoRivaShapes.remove(this.map);
+        this._hideLegend();
+        this.shapes = null;
     }
 
     // ── Boundary choropleth layer (Martin vector tiles) ────────────────────
@@ -567,6 +623,7 @@ class ItemDetailMap {
         const slider = document.getElementById('grOpacitySlider');
         slider.addEventListener('input', () => {
             document.getElementById('grOpacityVal').textContent = `${slider.value}%`;
+            if (this.shapes) GeoRivaShapes.setOpacity(this.map, parseInt(slider.value, 10) / 100);
             // Only drawn again, not loaded again: the slider is in the legend, which
             // goes while there is no raster. One still loading reads the slider itself.
             if (!this.currentRasterLayer) return;
@@ -696,7 +753,8 @@ class ItemDetailMap {
 
     _setupMapClickAnalysis() {
         this.map.on('click', e => {
-            if (this.layerMode !== 'raster') return;
+            // Shapes have no value at a point to read.
+            if (this.layerMode !== 'raster' || this.shapes) return;
 
             const lat = e.lngLat.lat;
             const lng = e.lngLat.lng;

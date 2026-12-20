@@ -41,13 +41,10 @@ from rest_framework.views import APIView
 
 from georiva.accounts.authentication import ApiKeyAuthentication
 from georiva.accounts.models import ApiKey
-from georiva.core.models import Asset, Collection
 from georiva.core.storage.manager import storage
-from georiva.organisations.access import scoped_queryset
-from georiva.stac.ids import parse_stac_item_id
-from georiva.stac.serializers import data_asset_key
 
 from .access import may_download, owning_organisation
+from .addressing import addressed_asset
 from .models import DownloadLog
 
 
@@ -107,26 +104,7 @@ class DownloadGateView(APIView):
 
     def _visible_asset(self, request, catalog_slug, collection_slug, item_id, asset_key):
         """The addressed asset, if this caller may see its collection; else 404."""
-        collection = (
-            scoped_queryset(request, Collection.objects.visible_to(request))
-            .filter(catalog__slug=catalog_slug, slug=collection_slug)
-            .select_related("catalog__organisation")
-            .first()
-        )
-        if collection is None:
-            raise Http404("No such collection.")
-        try:
-            reference_time, valid_time = parse_stac_item_id(item_id)
-        except ValueError as error:
-            raise Http404("No such item.") from error
-        run = {"reference_time__isnull": True} if reference_time is None else {"reference_time": reference_time}
-        assets = Asset.objects.filter(
-            item__collection=collection, item__time=valid_time, **{f"item__{k}": v for k, v in run.items()}
-        ).select_related("item", "variable__collection__catalog__organisation")
-        for asset in assets:
-            if data_asset_key(asset.variable, asset.format) == asset_key and not asset.location.is_remote:
-                return asset
-        raise Http404("No such asset.")
+        return addressed_asset(request, catalog_slug, collection_slug, item_id, asset_key)
 
     def _refuse(self, request, asset):
         authenticated = request.user.is_authenticated

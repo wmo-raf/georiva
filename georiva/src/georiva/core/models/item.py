@@ -435,6 +435,18 @@ class Asset(AbstractAsset, HarvestProvenance, TimeStampedModel, Orderable):
         Its queryset half is ``storage.asset_location.drawable_q``."""
         return self.location.is_drawable
 
+    @property
+    def is_shapes(self) -> bool:
+        """Whether this is a GeoJSON in our bucket that the page draws itself (ADR 0067).
+        Its queryset half is ``storage.asset_location.shapes_q``."""
+        return self.location.is_shapes
+
+    @property
+    def is_showable(self) -> bool:
+        """Whether a page can show this asset: Titiler draws it, or it is Shapes (ADR 0067).
+        Its queryset half is ``storage.asset_location.showable_q``."""
+        return self.location.is_showable
+
     # =========================================================================
     # Extra fields accessors
     # =========================================================================

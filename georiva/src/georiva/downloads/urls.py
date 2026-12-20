@@ -1,12 +1,11 @@
-from django.urls import path, register_converter
+from django.urls import path
 
-from georiva.stac.ids import StacItemIdConverter
-
-from . import views
+from . import (
+    converters,  # noqa: F401  registers <stacitem:…>
+    views,
+)
 
 app_name = "downloads"
-
-register_converter(StacItemIdConverter, "stacitem")
 
 urlpatterns = [
     path(
