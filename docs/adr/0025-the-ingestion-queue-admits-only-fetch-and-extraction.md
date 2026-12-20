@@ -9,6 +9,9 @@ Refined by ADR 0037, which gives zonal statistics and virtual-Zarr builds a queu
 Amended by [ADR 0042](0042-remote-collections-are-harvested-and-the-mirror-governs-only-what-it-created.md) §8: materializing a harvested Remote COG is a fetch, and is admitted to `georiva-ingestion`
 as a fifth task beside the four named below.
 
+Amended by [ADR 0068](0068-a-feed-tick-runs-one-collection-per-task.md): a feed tick runs one collection per task, so
+`continue_data_feed_tick`, the tick's next collection, is admitted beside `run_data_feed_loader`.
+
 Superseded in part by [ADR 0058](0058-timeseries-are-read-directly-by-default-a-collection-may-keep-a-time-chunked-store.md): virtual Zarr is removed, so what this ADR says of virtual-Zarr manifest builds no
 longer applies. The rest stands.
 

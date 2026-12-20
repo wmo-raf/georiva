@@ -15,7 +15,7 @@ from georiva.organisations.testing import make_organisation
 from georiva.sources.fetch.base import FailureScope, FetchResult, FileRequest
 from georiva.sources.loader import Loader
 from georiva.sources.models import DataFeed, DataFeedCollectionLink, FetchRun, FetchRunFinished
-from georiva.sources.tasks import run_data_feed_loader
+from georiva.sources.tasks import continue_data_feed_tick, run_data_feed_loader
 
 DNS_ERROR = "NameResolutionError for data.ecmwf.int"
 
@@ -233,7 +233,11 @@ class FeedShortCircuitTests(TestCase):
             loader.fetch_strategy = MagicMock()
             return loader
 
-        with patch.object(DataFeed, "get_loader", autospec=True, side_effect=get_loader):
+        # The tick hands each collection on in a task of its own (#1036): run them in turn.
+        with (
+            patch.object(DataFeed, "get_loader", autospec=True, side_effect=get_loader),
+            patch.object(continue_data_feed_tick, "delay", side_effect=continue_data_feed_tick),
+        ):
             run_data_feed_loader(self.feed.pk)
 
     def _runs(self):
