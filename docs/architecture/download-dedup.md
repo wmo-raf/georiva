@@ -71,15 +71,16 @@ A feed reaches its collections through `collection_links` — `DataFeedCollectio
 carrying that collection's own configuration, cadence (`interval_minutes`) and `last_run_at`.
 There is no direct many-to-many field.
 
-The scheduled task `run_data_feed_loader` (`sources/tasks.py`) walks the links in one task and
-runs each link that `is_due()`; `DataFeed.run_now(async_run=False)` does the same inline for one
-collection or all of them. Each collection's run is its own `FetchRun`, with one `FetchedFile`
+The scheduled task `run_data_feed_loader` (`sources/tasks.py`) runs the first link that `is_due()`
+and hands the rest to `continue_data_feed_tick`, one collection per task (ADR 0068); `DataFeed.run_now(async_run=False)` runs one
+collection or all of them inline, in one loop, whether due or not. Each collection's run is its own `FetchRun`, with one `FetchedFile`
 per planned request, so per-collection progress is tracked independently even when collections
 share a feed. An operator's "Run now" is a `LoaderJob`.
 
-Sequential (not parallel) processing is intentional: it is what makes cross-collection dedup
-work. By the time Collection B runs, Collection A has already stored its files, so the loader
-for B can find them.
+Collections still run one after another, so by the time Collection B runs, Collection A has
+stored its files. But extraction now runs between them (ADR 0068, #1036): a file A stored and
+that has since been ingested is gone from the sources bucket, and B downloads it again. The
+cross-collection copy holds only while A's copy is still waiting to be ingested.
 
 ---
 

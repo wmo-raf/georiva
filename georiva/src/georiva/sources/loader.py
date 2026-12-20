@@ -609,6 +609,10 @@ class Loader:
         Return the storage path of this file if it was already downloaded
         for another collection in the same DataFeed.
 
+        Found only while the sibling's copy is still in the sources bucket: a
+        feed tick lets extraction run between its collections (ADR 0068), and an
+        ingested source file is deleted.
+
         Strategy:
         1. FileIngestion query (fast, no storage I/O) — only PENDING/PROCESSING
            because COMPLETED means the source file was already deleted by

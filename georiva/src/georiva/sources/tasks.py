@@ -83,50 +83,57 @@ def setup_stale_fetch_run_sweep_beat(sender, **kwargs):
 )
 def run_data_feed_loader(self, data_feed_id):
     """
-    Run the Loader for all due collections linked to a DataFeed in one task.
+    Start a DataFeed's tick: run its first due collection, then hand the rest on.
 
     Each collection link carries its own interval_minutes and last_run_at, so
     different collections in the same feed can run at different cadences.  The
     task fires at the feed's global interval (the shortest cadence), and
     link.is_due() gates each individual collection.
 
-    Running all collections sequentially keeps cross-collection copy dedup in
-    Loader._find_existing_catalog_path() working correctly.
+    One collection per task (#1036): `georiva-ingestion` runs one pool process,
+    so a tick that fetched every collection in one task kept every file it
+    fetched, and every other feed's, waiting for extraction until it ended. Each
+    task enqueues the next behind the extractions its own fetch set off.
     """
     from georiva.events.context import update_context
-    from georiva.sources.models import DataFeed, DataFeedCollectionLink
+    from georiva.sources.feed_tick import FeedTick
 
-    data_feed = DataFeed.objects.get(pk=data_feed_id)
-
-    if not data_feed.is_active:
-        return
+    tick = FeedTick.begin(data_feed_id)
+    if tick is None:
+        return None
 
     # An entry point: the chain this fetch starts belongs to the feed's organisation.
-    update_context(organisation_id=data_feed.catalog.organisation_id)
+    update_context(organisation_id=tick.data_feed.catalog.organisation_id)
+    return _run_and_hand_on(tick)
 
-    links = DataFeedCollectionLink.objects.filter(data_feed=data_feed).select_related("collection", "data_feed")
 
-    results = []
-    # Once one collection's run finds the source unavailable, the rest of this
-    # tick does not ask it again: each remaining due collection's run ends at once.
-    source_down = None
-    for link in links:
-        real_link = link.get_real_instance()
-        if not real_link.is_due():
-            logger.debug("Skipping collection %s (not due yet)", real_link.collection.slug)
-            continue
+@shared_task(
+    bind=True,
+    name="georiva.sources.tasks.continue_data_feed_tick",
+    base=ChainedTask,
+    queue="georiva-ingestion",
+)
+def continue_data_feed_tick(self, data_feed_id, link_ids, source_down_in=None):
+    """
+    Carry a feed's tick on to its next due collection among `link_ids` (#1036).
 
-        collection = real_link.collection
-        loader = data_feed.get_loader(collection)
-        if source_down:
-            result = loader.record_not_attempted(f"not attempted: {source_down}")
-        else:
-            result = loader.run()
-            if result.source_unavailable:
-                source_down = f"source unavailable — aborted in {collection.name}"
-        results.append(result.to_dict())
+    `source_down_in`, when set, names the collection of this tick that found the
+    source unavailable: the rest are then not attempted against it.
+    """
+    from georiva.sources.feed_tick import FeedTick
 
-    return results
+    tick = FeedTick.resume(data_feed_id, link_ids, source_down_in)
+    if tick is None:
+        return None
+    return _run_and_hand_on(tick)
+
+
+def _run_and_hand_on(tick):
+    """Run the tick's next due collection, and enqueue what is left of it."""
+    result, rest = tick.run_next()
+    if rest is not None:
+        continue_data_feed_tick.delay(*rest.task_args())
+    return result
 
 
 def create_or_update_data_feed_periodic_task(data_feed):

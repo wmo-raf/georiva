@@ -530,7 +530,7 @@ species' `run_task_name` — `run_data_feed_loader` for a source plugin's feed.
 the task fires at the minimum of `DataFeed.interval_minutes` and all `DataFeedCollectionLink.interval_minutes`
 overrides. This ensures no collection is starved even if it has a shorter cadence than the feed global.
 
-**Per-collection gating** (`DataFeedCollectionLink.is_due()`): inside each task execution, only
+**Per-collection gating** (`DataFeedCollectionLink.is_due()`): asked at each collection's turn, only
 collections whose `last_run_at + effective_interval ≤ now()` are processed. Others are skipped.
 `DataFeed._update_run_stats()` stamps `last_run_at` on the individual link after every run, whatever
 its outcome, with the run's start time — so a slow failing run does not push back its own next run.
@@ -541,8 +541,9 @@ its outcome, with the run's start time — so a slow failing run does not push b
 - `Collection.save()` (iterates feed_links)
 - `DataFeedCollectionLink` post_save / post_delete (via `update_link_data_feed_periodic_task` signal handler)
 
-Collections run **sequentially within one task** to keep cross-collection file dedup in
-`Loader._find_existing_catalog_path()` race-free.
+Collections run one after another, **one per task** (`continue_data_feed_tick` carries the tick on, ADR 0068),
+so extraction runs between them. Cross-collection file dedup in `Loader._find_existing_catalog_path()` finds a
+sibling's file only while that file is still waiting to be ingested.
 
 ---
 

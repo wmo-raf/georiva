@@ -74,19 +74,24 @@ its links, so no collection is starved. The task it fires is the feed species'
 celery beat
   └─> run_data_feed_loader(data_feed_id)          queue: georiva-ingestion
         ├─ bail if not feed.is_active
-        └─ for each collection_link:
-             ├─ skip unless link.is_due()          ← per-collection cadence gate
-             └─ data_feed.get_loader(collection).run()
-                  (once one run finds the source unavailable, the rest of
-                   this tick are recorded as not attempted, not asked)
+        └─ first collection_link that is_due()    ← per-collection cadence gate
+             ├─ data_feed.get_loader(collection).run()
+             └─> continue_data_feed_tick(feed, rest, source_down_in)   queue: georiva-ingestion
+                   same again for the rest, one collection per task
+                   (once one run finds the source unavailable, the rest of
+                    this tick are recorded as not attempted, not asked)
 ```
 
 Two design points:
 
 - **Feed-level task, link-level gate.** The task fires often (shortest cadence);
   each `link.is_due()` decides whether that collection actually runs.
-- **Links run sequentially inside one task**, deliberately — it keeps
-  cross-collection dedup in `Loader._find_existing_catalog_path()` working.
+- **One collection per task** (ADR 0068). Each next collection is enqueued
+  behind the extractions the previous one set off, so a many-collection feed
+  does not hold the single-process ingestion queue for its whole tick. Due-ness
+  is asked again at each collection's turn. The cost: the cross-collection copy
+  in `Loader._find_existing_catalog_path()` finds a sibling's file only while
+  that file is still waiting to be ingested.
 
 Other entry points into the same machinery:
 

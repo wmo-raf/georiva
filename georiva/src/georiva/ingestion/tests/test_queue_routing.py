@@ -44,6 +44,9 @@ PREVIEWS = {"georiva.processing.tasks.preview_task"}
 TIME_CRITICAL = {
     "georiva.ingestion.tasks.process_incoming_file",
     "georiva.sources.tasks.run_data_feed_loader",
+    # A feed tick's next collection: one collection per task, so the extractions a
+    # fetch sets off run before the next collection's fetch (#1036).
+    "georiva.sources.tasks.continue_data_feed_tick",
     "georiva.sources.tasks.retry_fetched_file",
     # A Harvest feed's materialization window: one Remote COG fetched and
     # ingested into our storage (ADR 0042 §8, #640). The harvest stays off it,
