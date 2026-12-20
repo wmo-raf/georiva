@@ -99,7 +99,7 @@ humanitarian agency under an agreement. GeoRiva had no way to say this:
    guessable key. Its files now go through the gate like a restricted collection's. The gate checks visibility
    first, then lets members and the holders of a grant reaching it take an Open file. Making a collection
    `private` or `internal` rewrites the policy, and counts against its size as restricting it would. A change of
-   visibility that would push the policy past its ceiling is refused on the Visibility field.
+   visibility that would push the policy past its ceiling is refused on the Visibility field. Deleting a catalog, collection or variable rewrites the policy once its transaction commits, so a deleted prefix frees its place and never denies a `public` collection made later under the same slug.
    `downloads.access.collection_is_denied` is the rule._
 
 7. **When someone is refused.**

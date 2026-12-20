@@ -297,6 +297,83 @@ class ACollectionNotPublicIsDeniedTests(BucketPolicyTestCase):
         self.assertIn("private", str(refused.exception))
 
 
+class ADeleteRewritesThePolicyTests(BucketPolicyTestCase):
+    """Deleting a denied node takes its prefix out of the policy, once its delete commits.
+
+    Left in, a deleted collection's prefix would keep its place in the policy's
+    budget, and deny the files of a ``public`` collection made later under the
+    same slug.
+    """
+
+    def delete(self, node):
+        from georiva.downloads.tasks import rewrite_assets_bucket_policy
+
+        rewrite = rewrite_assets_bucket_policy
+        with (
+            patch.object(rewrite, "delay", side_effect=rewrite.apply) as delay,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            node.delete()
+        self.delays = delay.call_count
+        put = self.policies_put()
+        return put[-1] if put else None
+
+    def test_deleting_a_restricted_collection_removes_its_prefix(self):
+        Collection.objects.filter(pk=self.rain.pk).update(download_access=RESTRICTED)
+
+        policy = self.delete(self.rain)
+
+        self.assertEqual(self.denied(policy), {"uganda/forecast/rain/"})
+
+    def test_deleting_a_private_collection_removes_its_prefix(self):
+        Collection.objects.filter(pk=self.rain.pk).update(visibility=Collection.Visibility.PRIVATE)
+
+        policy = self.delete(self.rain)
+
+        self.assertEqual(self.denied(policy), {"uganda/forecast/rain/"})
+
+    def test_deleting_a_restricted_variable_removes_its_prefix(self):
+        Variable.objects.filter(pk=self.t2m.pk).update(download_access=RESTRICTED)
+
+        policy = self.delete(self.t2m)
+
+        self.assertEqual(self.denied(policy), {"uganda/forecast/rain/"})
+
+    def test_deleting_a_catalog_removes_every_prefix_under_it_in_one_rewrite(self):
+        policy = self.delete(self.uganda_catalog)
+
+        self.assertEqual(self.denied(policy), set())
+        self.assertEqual(self.delays, 1)
+
+    def test_a_public_collection_made_again_under_a_deleted_ones_slug_is_readable(self):
+        Collection.objects.filter(pk=self.rain.pk).update(visibility=Collection.Visibility.PRIVATE)
+        self.delete(self.rain)
+
+        Collection.objects.create(catalog=self.catalog, name="rain", slug="rain")
+        call_command("setup_minio", stdout=StringIO())
+
+        self.assertNotIn("kenya/forecast/rain/", self.denied(self.policies_put()[-1]))
+
+    def test_a_delete_that_rolls_back_rewrites_nothing(self):
+        from django.db import transaction
+
+        from georiva.downloads.tasks import rewrite_assets_bucket_policy
+
+        Collection.objects.filter(pk=self.rain.pk).update(download_access=RESTRICTED)
+        with (
+            patch.object(rewrite_assets_bucket_policy, "delay") as delay,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            try:
+                with transaction.atomic():
+                    self.rain.delete()
+                    raise RuntimeError("rolled back")
+            except RuntimeError:
+                pass
+
+        delay.assert_not_called()
+
+
 class APolicyOverTheCeilingIsRefusedTests(AChangeOfDownloadAccessRewritesThePolicyTests):
     """The ceiling here holds what is restricted now (Uganda's one collection) and no more."""
 
