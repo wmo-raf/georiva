@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from .processes import Field, Group, UnitRule, process
+from .processes import Field, Group, StatisticRule, UnitRule, process
 
 
 @process(
@@ -24,6 +24,7 @@ from .processes import Field, Group, UnitRule, process
     group=Group.ARITHMETIC,
     # Offered through its reducers: "Mean over time" is a reduction over t by the mean.
     palette=False,
+    statistic=StatisticRule.REDUCER,
     fields={"dimension": Field.HIDDEN, "context": Field.HIDDEN},
 )
 def reduce_dimension(data, reducer, dimension, context=None):

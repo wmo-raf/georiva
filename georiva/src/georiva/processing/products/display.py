@@ -22,16 +22,33 @@ TAIL_PERCENT = 2
 
 def hints(product) -> dict[str, dict]:
     """How each of ``product``'s outputs is drawn by default, by band (``""`` for a result of one field):
-    its template's, else its result's process's. A band neither says anything about is left out."""
-    from ..workflows.templates import template_catalogue
-    from .create import _result_process
+    its template's, else its result's process's. A band neither says anything about is left out.
 
-    entry = _result_process(product.graph)
+    A hint may say how an amount is drawn instead (``{"amounts": {…}}``): taken when the output is a total —
+    an anomaly of rain drawn drier to wetter, where one of temperature is drawn colder to warmer."""
+    from ..workflows.templates import template_catalogue
+    from . import create
+
+    entry = create._result_process(product.graph)
     found = {str(key): dict(value) for key, value in (entry.display if entry is not None else {}).items()}
     template = template_catalogue.get(product.template) if product.template else None
     styles = (template.display.get("styles") or {}) if template is not None else {}
     found.update({str(key): dict(value) for key, value in styles.items()})
+    if any(AMOUNTS in value for value in found.values()):
+        amount = create.output_statistic(product).statistic == "sum"
+        found = {
+            key: dict(value[AMOUNTS]) if amount and AMOUNTS in value else _without_amounts(value)
+            for key, value in found.items()
+        }
     return found
+
+
+#: The key of a hint's other hint, for an output that is an amount.
+AMOUNTS = "amounts"
+
+
+def _without_amounts(hint: dict) -> dict:
+    return {key: value for key, value in hint.items() if key != AMOUNTS}
 
 
 def hint(product, band: str | None = None) -> dict:

@@ -107,6 +107,10 @@ class StatisticRule(enum.StrEnum):
     INTERVAL = "interval"
     #: Its ``statistic`` argument, over the interval before each step (a day's total, a day's highest).
     ARGUMENT = "argument"
+    #: A reduction over time: its reducer's statistic over the interval before each step, of values at their
+    #: time (the highest of temperatures is a maximum); else its input's (the wettest of monthly totals is a
+    #: monthly total). Its reducer is its ``reducer`` argument: a name, or a callback of one process.
+    REDUCER = "reducer"
     #: A value at its time, whatever its input was: an index, a fitted parameter, a slope.
     INSTANT = "instant"
 

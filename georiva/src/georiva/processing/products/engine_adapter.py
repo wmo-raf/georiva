@@ -165,7 +165,7 @@ class ProductUnits:
                 "name": name,
                 "source_unit": found,
                 "unit": found,
-                **create.output_statistic(self.product).fields(),
+                **create.output_statistic(self.product, units).fields(),
             },
         )
         if variable.source_unit_id != found.pk:

@@ -221,13 +221,14 @@ def output_name(product) -> str | None:
     return _template_display(product).get("name") or None
 
 
-def output_statistic(product):
+def output_statistic(product, units: str | None = None):
     """What one value of ``product``'s output is over time (ADR 0051), as its output Variable is made with it.
 
-    Its template's ``display["statistic"]`` (``"instant"``, or ``[statistic, window]``) when it says; else
-    followed from the result back to the data it reads, through each step's rule (``StatisticRule``): a mean
-    of monthly totals is a monthly total, a day of a running total undone is a day's total, an index is a
-    value at its time. Where it cannot be followed, a value at its time.
+    Its template's ``display["statistic"]`` (``"instant"``, or ``[statistic, window]``) when it says; a value
+    at its time when the result has no unit (``units``: a ratio, a relative anomaly — added up, its values
+    would mean nothing); else followed from the result back to the data it reads, through each step's rule
+    (``StatisticRule``): a mean of monthly totals is a monthly total, a day of a running total undone is a
+    day's total, an index is a value at its time. Where it cannot be followed, a value at its time.
     """
     from georiva.core.time_statistic import INSTANT, INSTANT_STATISTIC, PRECEDING_INTERVAL, Declared
 
@@ -236,6 +237,8 @@ def output_statistic(product):
     declared = _template_display(product).get("statistic")
     if declared:
         return INSTANT if declared == INSTANT_STATISTIC else Declared(*declared)
+    if units == DIMENSIONLESS:
+        return INSTANT
     nodes = workflow.nodes(product.graph)
     parameters = dict(product.arguments or {})
 
@@ -250,6 +253,11 @@ def output_statistic(product):
         rule = entry.statistic if entry is not None else StatisticRule.SAME
         if rule == StatisticRule.INSTANT:
             return INSTANT
+        if rule == StatisticRule.REDUCER:
+            read = _first_step_input(arguments, entry)
+            found = follow(read, (*seen, node_id)) if read else INSTANT
+            reducer = _reducer(arguments.get("reducer"), parameters)
+            return Declared(reducer, PRECEDING_INTERVAL) if found.is_instant and reducer else found
         if rule == StatisticRule.ARGUMENT:
             statistic = arguments.get("statistic")
             if refs.is_parameter_ref(statistic):
@@ -262,6 +270,24 @@ def output_statistic(product):
         return found
 
     return follow(workflow.result_node(product.graph) or "")
+
+
+#: The unit of a result that has none: a ratio of one unit to itself.
+DIMENSIONLESS = "dimensionless"
+
+#: The reducers whose name is a time statistic.
+TIME_REDUCERS = ("sum", "mean", "max", "min")
+
+
+def _reducer(value, parameters: dict) -> str | None:
+    """The time statistic a reduction's ``reducer`` is: a name (``aggregate_period``'s, or a parameter giving
+    it), or a callback of one process (``reduce_dimension``'s); ``None`` for any other."""
+    if refs.is_parameter_ref(value):
+        value = parameters.get(value["from_parameter"])
+    if isinstance(value, dict):
+        callback = list(workflow.nodes(value).values())
+        value = callback[0].get("process_id") if len(callback) == 1 else None
+    return value if value in TIME_REDUCERS else None
 
 
 def _first_step_input(arguments: dict, entry) -> str | None:

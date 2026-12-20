@@ -63,6 +63,18 @@ class ClimatologyOutputTests(PublishedMonthlyRainfall):
         self.assertLess(low, 0)
         self.assertAlmostEqual(low, -high)
 
+    def test_a_relative_anomaly_is_a_ratio_not_a_total(self):
+        variable = self.made("core:relative-anomaly", range=LATER, baseline=BASELINE)
+
+        self.assertEqual(declared(variable), INSTANT)
+
+    def test_a_rain_anomaly_is_drawn_drier_to_wetter(self):
+        from georiva.processing.workflows.climate import DRY_TO_WET
+
+        variable = self.made("core:anomaly", range=LATER, baseline=BASELINE)
+
+        self.assertEqual(variable.default_style.stops[0]["color"].lower(), DRY_TO_WET[0])
+
     def test_a_trend_is_a_slope_not_a_total(self):
         variable = self.made("core:linear-trend", range=["2001-01-01T00:00:00Z", "2007-01-01T00:00:00Z"])
 
@@ -126,6 +138,89 @@ class StatisticRuleTests(SimpleTestCase):
 
     def test_without_a_name_declared_the_output_is_named_by_its_collection(self):
         self.assertIsNone(products.output_name(self.product(spi_graph())))
+
+
+def areas_graph():
+    """A forecast day's statistic, as areas: no dataset needs reading to follow its statistic."""
+    return {
+        "process_graph": {
+            "load": {"process_id": "load_collection", "arguments": {"id": "x/y"}},
+            "window": {
+                "process_id": "window_statistic",
+                "arguments": {"data": {"from_node": "load"}, "statistic": {"from_parameter": "statistic"}},
+            },
+            "areas": {"process_id": "contour_areas", "arguments": {"data": {"from_node": "window"}}, "result": True},
+        }
+    }
+
+
+def reduced(reducer, graph_reducer=True):
+    """A load reduced over time by ``reducer``: a ``reduce_dimension`` callback, or ``aggregate_period``'s name."""
+    if graph_reducer:
+        step = {
+            "process_id": "reduce_dimension",
+            "arguments": {
+                "data": {"from_node": "load"},
+                "dimension": "t",
+                "reducer": {
+                    "process_graph": {
+                        reducer: {
+                            "process_id": reducer,
+                            "arguments": {"data": {"from_parameter": "data"}},
+                            "result": True,
+                        }
+                    }
+                },
+            },
+            "result": True,
+        }
+    else:
+        step = {
+            "process_id": "aggregate_period",
+            "arguments": {"data": {"from_node": "load"}, "period": "year", "reducer": reducer},
+            "result": True,
+        }
+    return {"process_graph": {"load": {"process_id": "load_collection", "arguments": {"id": "x/y"}}, "step": step}}
+
+
+class RatioAndReducerStatisticTests(SimpleTestCase):
+    def product(self, graph, **arguments):
+        return mock.Mock(graph=graph, arguments=arguments, template="", organisation=None)
+
+    def test_a_result_without_a_unit_is_a_value_at_its_time(self):
+        product = self.product(areas_graph(), statistic="sum")
+        self.assertEqual(products.output_statistic(product), SUM_OVER_INTERVAL)
+        self.assertEqual(products.output_statistic(product, units="dimensionless"), INSTANT)
+
+    def test_a_reduction_of_values_at_their_time_is_its_reducers_statistic(self):
+        with mock.patch("georiva.processing.products.create._load_statistic", return_value=INSTANT):
+            self.assertEqual(
+                products.output_statistic(self.product(reduced("max"))), Declared("max", "preceding_interval")
+            )
+            self.assertEqual(
+                products.output_statistic(self.product(reduced("mean", graph_reducer=False))),
+                Declared("mean", "preceding_interval"),
+            )
+
+    def test_a_reduction_of_a_statistic_keeps_it(self):
+        with mock.patch("georiva.processing.products.create._load_statistic", return_value=SUM_OVER_INTERVAL):
+            self.assertEqual(products.output_statistic(self.product(reduced("max"))), SUM_OVER_INTERVAL)
+            self.assertEqual(
+                products.output_statistic(self.product(reduced("sum", graph_reducer=False))), SUM_OVER_INTERVAL
+            )
+
+
+class AmountsRampTests(SimpleTestCase):
+    def hint(self, statistic):
+        product = mock.Mock(template="core:anomaly", graph={"process_graph": {}})
+        with mock.patch("georiva.processing.products.create.output_statistic", return_value=statistic):
+            return display.hint(product)
+
+    def test_an_anomaly_of_an_amount_is_drawn_drier_to_wetter_anything_else_less_to_more(self):
+        from georiva.processing.workflows.climate import DIVERGING, DRY_TO_WET
+
+        self.assertEqual(self.hint(SUM_OVER_INTERVAL), {"diverging": DRY_TO_WET})
+        self.assertEqual(self.hint(Declared("mean", "preceding_interval")), {"diverging": DIVERGING})
 
 
 class DivergingHintTests(SimpleTestCase):

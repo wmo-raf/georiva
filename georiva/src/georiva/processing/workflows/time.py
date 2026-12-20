@@ -85,7 +85,14 @@ def period_starts(times: pd.DatetimeIndex, period: str) -> pd.DatetimeIndex:
 REDUCERS = ("mean", "sum", "min", "max")
 
 
-@process(label="Aggregate to a period", group=Group.TIME, palette=True, units=UnitRule.SAME, version="1")
+@process(
+    label="Aggregate to a period",
+    group=Group.TIME,
+    palette=True,
+    units=UnitRule.SAME,
+    statistic=StatisticRule.REDUCER,
+    version="1",
+)
 def aggregate_period(
     data,
     period: Literal["pentad", "dekad", "month", "year"],

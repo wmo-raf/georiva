@@ -62,9 +62,9 @@ RATIO_SCALE = (
 #: How the areas are shown: a Variable of their own, not named after the data they outline.
 AREAS_DISPLAY = {"slug": "threshold-areas", "output_variable": "areas", "name": "Areas above or below thresholds"}
 
-#: How a departure is drawn, by default: diverging from zero — less in blues, more in reds; drier in browns,
-#: wetter in blues for rain, whose ratio to its normal only a relative anomaly is of.
-DEPARTURE = {"styles": {"": {"diverging": DIVERGING}}}
+#: How a departure is drawn, by default: diverging from zero — less in blues, more in reds; an amount (rain)
+#: drier in browns, wetter in blues. Only rain's ratio to its normal is a relative anomaly.
+DEPARTURE = {"styles": {"": {"diverging": DIVERGING, "amounts": {"diverging": DRY_TO_WET}}}}
 RAIN_DEPARTURE = {"styles": {"": {"diverging": DRY_TO_WET}}}
 
 #: Analysed or observed data a product may average: not a running total from a forecast run's start, whose
