@@ -93,6 +93,15 @@ humanitarian agency under an agreement. GeoRiva had no way to say this:
    prefix of its own, and ingestion creates thousands of them a month, more than a bucket policy can list one
    by one. The valid-time window narrows who passes the gate; it never touches the policy.
 
+   _The policy also denies the prefix of every collection that is not `public`, whatever its Download access
+   ([#1038](https://github.com/wmo-raf/georiva/issues/1038)). Before, a `private` collection under an Open catalog
+   (a derived product's output, made "private until you share it") had files anyone could read from the bucket at a
+   guessable key. Its files now go through the gate like a restricted collection's. The gate checks visibility
+   first, then lets members and the holders of a grant reaching it take an Open file. Making a collection
+   `private` or `internal` rewrites the policy, and counts against its size as restricting it would. A change of
+   visibility that would push the policy past its ceiling is refused on the Visibility field. Deleting a catalog, collection or variable rewrites the policy once its transaction commits, so a deleted prefix frees its place and never denies a `public` collection made later under the same slug.
+   `downloads.access.collection_is_denied` is the rule._
+
 7. **When someone is refused.**
    - The download button is always shown, with a lock. (STAC Browser shows a note instead: point 5.)
    - A browser that is not signed in is sent to `/account/` sign-in and back to the download.
@@ -139,7 +148,7 @@ humanitarian agency under an agreement. GeoRiva had no way to say this:
   restricted variables may need to restrict whole collections instead. Measured on MinIO (silo
   RELEASE.2026-09-16): the largest policy accepted is 20,480 bytes (20 KiB, the same as AWS S3); one byte more is
   refused with `PolicyTooLarge`. Written compactly, each prefix costs its own length plus about 20 bytes, so the
-  policy holds about 230 restricted collections with typical slugs, or about 170 variables with long ones,
+  policy holds about 230 restricted or non-public collections with typical slugs, or about 170 variables with long ones,
   across all organisations together. A change that would push it past that is refused, and never half-applied.
 - **Revoking access takes effect on the next download.** The download gate is not cached, unlike the Tile
   gateway's 60 s, though a presigned URL already handed out stays valid until it expires.

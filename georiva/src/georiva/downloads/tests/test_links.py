@@ -8,10 +8,10 @@ asset is linked through the gate everywhere and an Open one keeps its direct URL
 from django.contrib.auth import get_user_model
 from django.urls import reverse
 
-from georiva.core.models import Asset
+from georiva.core.models import Asset, Collection
 from georiva.downloads.access import download_gate_path
 
-from .test_gate import OPEN, RESTRICTED, GateTestCase, build_asset
+from .test_gate import OPEN, RESTRICTED, GateTestCase, build_asset, build_collection
 
 AUTH_EXTENSION = "https://stac-extensions.github.io/authentication/v1.1.0/schema.json"
 
@@ -85,6 +85,28 @@ class StacLinksTests(GateTestCase):
 
         body = self.stac_item(Asset.objects.get(pk=remote.pk))
         self.assertEqual(body["assets"]["upstream_cog"]["href"], "https://upstream.example/data/t.tif")
+
+    def test_an_open_asset_of_a_private_collection_is_linked_through_the_gate(self):
+        # Its collection's prefix is denied, so a direct URL would be dead (#1038).
+        private = build_collection(self.catalog, "members-only", visibility=Collection.Visibility.PRIVATE)
+        asset = build_asset(private, "draft")
+        self.client.force_login(self.member)
+
+        body = self.stac_item(asset)
+
+        self.assertEqual(body["assets"]["draft_cog"]["href"], f"http://kenya.georiva.test{download_gate_path(asset)}")
+        self.assertTrue(body["assets"]["draft_cog"]["auth:refs"])
+
+    def test_the_stac_collection_of_a_private_collection_declares_the_schemes(self):
+        private = build_collection(self.catalog, "members-only", visibility=Collection.Visibility.PRIVATE)
+        variable = build_asset(private, "draft").variable
+        self.client.force_login(self.member)
+
+        response = self.client.get(reverse("stac:collection-detail", args=["forecast", private.slug, variable.slug]))
+
+        body = response.json()
+        self.assertIn(AUTH_EXTENSION, body["stac_extensions"])
+        self.assertIn("auth:schemes", body)
 
     def test_the_stac_collection_of_a_restricted_variable_declares_the_schemes(self):
         variable = self.restricted_asset.variable

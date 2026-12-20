@@ -77,9 +77,9 @@ def is_gated(variable, parts=None) -> bool:
     points at a key the policy denies (ADR 0057 §5, §6). A variable is gated
     when:
 
-    - its collection is effectively Restricted: the whole collection's prefix is
-      denied, so even an Open variable under it (a teaser) links through the
-      gate, which then lets anyone who can see it through;
+    - its collection is denied whole (:func:`collection_is_denied`): effectively
+      Restricted, or not ``public``. Even an Open variable under it (a teaser)
+      links through the gate, which then lets anyone who can see it through;
     - it is effectively Restricted itself;
     - it is a vector and either of its u and v is effectively Restricted: its
       file is computed from them, so it fails closed (ADR 0057 §1).
@@ -87,10 +87,28 @@ def is_gated(variable, parts=None) -> bool:
     ``parts`` stands in for :func:`vector_parts` when the caller already holds
     them (the bucket policy, measuring unsaved state).
     """
-    if effective_download_access(variable.collection).is_restricted:
+    if collection_is_denied(variable.collection):
         return True
     parts = vector_parts(variable) if parts is None else parts
     return any(effective_download_access(node).is_restricted for node in (variable, *parts))
+
+
+def collection_is_denied(collection) -> bool:
+    """Whether the assets bucket denies ``collection``'s whole prefix to anonymous readers.
+
+    When it is effectively Restricted, and when it is not ``public``: a file
+    anyone may read from the bucket is public whatever the collection's
+    visibility says, so a ``private`` or ``internal`` collection's files go
+    through the Download gate, which asks visibility first (#1038). Its members,
+    and the holders of a grant that lets them see it, still take its Open files
+    there.
+
+    It reads ``visibility`` itself, not through ``visible_to``: the bucket has no
+    request to ask about, only whether a file may be anyone's.
+    """
+    if collection.visibility != Collection.Visibility.PUBLIC:
+        return True
+    return effective_download_access(collection).is_restricted
 
 
 def download_asks_who(variable) -> bool:

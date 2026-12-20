@@ -11,7 +11,7 @@ from datetime import timedelta
 
 from django.utils import timezone
 
-from georiva.core.models import Variable
+from georiva.core.models import Collection, Variable
 from georiva.downloads.models import DownloadGrant, DownloadLog
 from georiva.organisations.tests.factories import make_user
 
@@ -33,6 +33,14 @@ class GrantTestCase(GateTestCase):
 
 
 class GranteesDownloadTests(GrantTestCase):
+    def test_a_grantee_of_a_private_open_collection_gets_the_file(self):
+        # Its prefix is denied because it is private (#1038), so the gate is the only way to it.
+        private = build_collection(self.catalog, "shared-draft", visibility=Collection.Visibility.PRIVATE)
+        asset = build_asset(private, "draft", payload=b"draft rainfall")
+        grant(self.partner, private)
+        self.login(self.partner)
+        self.assertServesFile(self.download(asset), b"draft rainfall")
+
     def test_a_collection_grantees_session_gets_the_file(self):
         grant(self.partner, self.restricted)
         self.login(self.partner)

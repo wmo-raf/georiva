@@ -19,7 +19,7 @@ from georiva.core.machine_plane.addresses import (
 )
 from georiva.core.models import Collection
 from georiva.core.utils import get_full_url_by_request
-from georiva.downloads.access import download_asks_who, is_gated
+from georiva.downloads.access import download_asks_who
 from georiva.edr.ids import edr_collection_path
 
 #: What a non-public collection's URLs carry where the caller's own key goes.
@@ -112,9 +112,9 @@ def connect_context(request, catalog, collection, variable, *, shapes=False):
         "stac_browser_url": "/stac-browser/",
         "stac_collection_id": f"{catalog.slug}/{collection.slug}/{variable.slug}",
         "private": private,
-        # A private dataset's catalogue needs a key. Its files need one only where the
-        # Download gate serves them; other files are opened at their storage address.
-        "file_needs_key": download_asks_who(variable) or (private and is_gated(variable)),
+        # A private dataset's catalogue and files need a key: its files are served only
+        # by the Download gate (#1038). A public one's need one only where the gate asks who.
+        "file_needs_key": private or download_asks_who(variable),
         "api_keys_url": reverse("api_keys"),
         "api_key_placeholder": API_KEY_PLACEHOLDER,
     }
