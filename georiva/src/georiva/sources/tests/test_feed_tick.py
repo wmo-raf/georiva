@@ -131,12 +131,10 @@ class FeedTickYieldsTests(TestCase):
 
         self.enqueued.assert_not_called()
 
-    def test_the_continuation_carries_why_the_source_is_down(self):
-        reason = "source unavailable — aborted in First"
-
-        self._continue([self.second.pk, self.third.pk], reason)
+    def test_the_continuation_carries_which_collection_found_the_source_down(self):
+        self._continue([self.second.pk, self.third.pk], "First")
 
         run = FetchRun.objects.get()
         self.assertEqual(run.status, FetchRun.Status.FAILED)
-        self.assertEqual(run.error_message, f"not attempted: {reason}")
-        self.enqueued.assert_called_once_with(self.feed.pk, [self.third.pk], reason)
+        self.assertEqual(run.error_message, "not attempted: source unavailable — aborted in First")
+        self.enqueued.assert_called_once_with(self.feed.pk, [self.third.pk], "First")

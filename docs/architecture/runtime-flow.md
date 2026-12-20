@@ -76,7 +76,7 @@ celery beat
         ├─ bail if not feed.is_active
         └─ first collection_link that is_due()    ← per-collection cadence gate
              ├─ data_feed.get_loader(collection).run()
-             └─> continue_data_feed_tick(feed, rest, source_down)   queue: georiva-ingestion
+             └─> continue_data_feed_tick(feed, rest, source_down_in)   queue: georiva-ingestion
                    same again for the rest, one collection per task
                    (once one run finds the source unavailable, the rest of
                     this tick are recorded as not attempted, not asked)

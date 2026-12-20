@@ -25,7 +25,7 @@ The copy held because extraction could not run during the tick, which is the fau
 ## Decision
 
 1. **A tick runs one due collection per task.** `run_data_feed_loader` lists the feed's links and runs the first due
-   one. If any links are left, it enqueues `continue_data_feed_tick(feed, rest, source_down)` on `georiva-ingestion`,
+   one. If any links are left, it enqueues `continue_data_feed_tick(feed, rest, source_down_in)` on `georiva-ingestion`,
    which does the same with the rest. Each next collection lands at the back of the queue, behind the extractions the
    previous collection's fetch set off.
 
@@ -33,12 +33,16 @@ The copy held because extraction could not run during the tick, which is the fau
    run since, or one unlinked since, is passed over. A feed switched off or deleted since then ends the chain. A
    collection that is not due is passed over in the same task, so it costs no task of its own.
 
-3. **The source short-circuit travels with the chain.** Once a collection's run finds the source unavailable, the
-   reason is handed on, and the rest of the tick's due collections are recorded as not attempted (#478), as before.
+3. **The source short-circuit travels with the chain.** Once a collection's run finds the source unavailable, that
+   collection's name is handed on (`source_down_in`), and the rest of the tick's due collections are recorded as not attempted (#478), as before.
 
-4. **The continuation is a `ChainedTask`**: the tick's correlation and organisation carry through it (ADR 0030).
+4. **`sources/feed_tick.py` holds the tick**: a `FeedTick` is what is left of one (feed, collections still to reach,
+   `SourceDown`); `run_next` runs one and returns the rest, and the two tasks only begin or resume one and enqueue
+   what it returns.
 
-5. **A tick holds the queue for one collection's run at most**, and `GEORIVA_FETCH_RUN_MAX_SECONDS` caps that run.
+5. **The continuation is a `ChainedTask`**: the tick's correlation and organisation carry through it (ADR 0030).
+
+6. **A tick holds the queue for one collection's run at most**, and `GEORIVA_FETCH_RUN_MAX_SECONDS` caps that run.
    A backfill of one collection still holds the queue for its whole run.
 
 ## Alternatives considered

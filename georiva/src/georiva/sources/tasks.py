@@ -96,17 +96,15 @@ def run_data_feed_loader(self, data_feed_id):
     task enqueues the next behind the extractions its own fetch set off.
     """
     from georiva.events.context import update_context
-    from georiva.sources.models import DataFeedCollectionLink
+    from georiva.sources.feed_tick import FeedTick
 
-    data_feed = _active_feed(data_feed_id)
-    if data_feed is None:
+    tick = FeedTick.begin(data_feed_id)
+    if tick is None:
         return None
 
     # An entry point: the chain this fetch starts belongs to the feed's organisation.
-    update_context(organisation_id=data_feed.catalog.organisation_id)
-
-    link_ids = list(DataFeedCollectionLink.objects.filter(data_feed=data_feed).values_list("pk", flat=True))
-    return _run_next_due_collection(data_feed, link_ids, source_down=None)
+    update_context(organisation_id=tick.data_feed.catalog.organisation_id)
+    return _run_and_hand_on(tick)
 
 
 @shared_task(
@@ -115,64 +113,27 @@ def run_data_feed_loader(self, data_feed_id):
     base=ChainedTask,
     queue="georiva-ingestion",
 )
-def continue_data_feed_tick(self, data_feed_id, link_ids, source_down=None):
+def continue_data_feed_tick(self, data_feed_id, link_ids, source_down_in=None):
     """
     Carry a feed's tick on to its next due collection among `link_ids` (#1036).
 
-    Due-ness is asked again here, not when the tick began: a collection another
-    tick has run since is no longer due, and is passed over. `source_down`, when
-    set, is why an earlier collection of this tick found the source unavailable:
-    the rest are then not attempted against it.
+    `source_down_in`, when set, names the collection of this tick that found the
+    source unavailable: the rest are then not attempted against it.
     """
-    data_feed = _active_feed(data_feed_id)
-    if data_feed is None:
+    from georiva.sources.feed_tick import FeedTick
+
+    tick = FeedTick.resume(data_feed_id, link_ids, source_down_in)
+    if tick is None:
         return None
-    return _run_next_due_collection(data_feed, link_ids, source_down=source_down)
+    return _run_and_hand_on(tick)
 
 
-def _active_feed(data_feed_id):
-    """The feed, unless it has been switched off or deleted."""
-    from georiva.sources.models import DataFeed
-
-    return DataFeed.objects.filter(pk=data_feed_id, is_active=True).first()
-
-
-def _run_next_due_collection(data_feed, link_ids, *, source_down):
-    """Run the first due collection among `link_ids` and enqueue the tick's rest.
-
-    Collections not due are passed over in the same task: asking costs nothing.
-    Once one collection's run finds the source unavailable, the rest of this
-    tick does not ask it again: each remaining due collection's run ends at once.
-    """
-    from georiva.sources.models import DataFeedCollectionLink
-
-    links = DataFeedCollectionLink.objects.filter(data_feed=data_feed).select_related("collection", "data_feed")
-    by_pk = {link.pk: link for link in links.filter(pk__in=link_ids)}
-
-    for i, link_id in enumerate(link_ids):
-        link = by_pk.get(link_id)
-        if link is None:
-            continue  # unlinked since the tick began
-        real_link = link.get_real_instance()
-        if not real_link.is_due():
-            logger.debug("Skipping collection %s (not due yet)", real_link.collection.slug)
-            continue
-
-        collection = real_link.collection
-        loader = data_feed.get_loader(collection)
-        if source_down:
-            result = loader.record_not_attempted(f"not attempted: {source_down}")
-        else:
-            result = loader.run()
-            if result.source_unavailable:
-                source_down = f"source unavailable — aborted in {collection.name}"
-
-        rest = link_ids[i + 1 :]
-        if rest:
-            continue_data_feed_tick.delay(data_feed.pk, rest, source_down)
-        return result.to_dict()
-
-    return None
+def _run_and_hand_on(tick):
+    """Run the tick's next due collection, and enqueue what is left of it."""
+    result, rest = tick.run_next()
+    if rest is not None:
+        continue_data_feed_tick.delay(*rest.task_args())
+    return result
 
 
 def create_or_update_data_feed_periodic_task(data_feed):
