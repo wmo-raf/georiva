@@ -134,16 +134,17 @@ class RunDeadlineTests(TestCase):
         return result, fetch_mock
 
     @override_settings(GEORIVA_FETCH_RUN_MAX_SECONDS=7200)
-    def test_a_run_past_its_limit_starts_no_further_file_and_fails(self):
+    def test_a_run_past_its_limit_starts_no_further_file_and_completes(self):
         result, fetch_mock = self._run(FakeClock(), ["a", "b", "c", "d"], seconds_per_file=3600)
 
         self.assertEqual(fetch_mock.call_count, 2)
         run = FetchRun.objects.get()
-        self.assertEqual(run.status, "failed")
-        self.assertIn("run exceeded its time limit (2h)", run.error_message)
+        self.assertEqual(run.status, "completed")
         self.assertEqual(result.files_fetched, 2)
-        rows = FetchedFile.objects.filter(failure_scope=FailureScope.NOT_ATTEMPTED)
-        self.assertEqual(rows.count(), 2)
+        # The files it never reached are left for the next run, not failed.
+        self.assertEqual(run.files_requested, 2)
+        self.assertEqual(FetchedFile.objects.filter(fetch_run=run).count(), 2)
+        self.assertFalse(FetchedFile.objects.filter(status=FetchedFile.Status.FAILED).exists())
 
     @override_settings(GEORIVA_FETCH_RUN_MAX_SECONDS=7200)
     def test_a_run_inside_its_limit_completes(self):

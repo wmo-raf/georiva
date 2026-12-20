@@ -115,6 +115,9 @@ class FetchResult:
     failure_scope: FailureScope | None = None
     # Seconds the source asked us to wait (`Retry-After`), when it said.
     retry_after: float | None = None
+    # The source refused us for asking too often (HTTP 429): asking again later,
+    # in the same run, may well succeed.
+    rate_limited: bool = False
 
     @property
     def failed(self) -> bool:
