@@ -540,8 +540,9 @@ class STACItemSerializer(serializers.Serializer, STACBaseURLMixin):
 
         # Computed assets from Titiler — derived on demand, never stored
         # (ADR 0021): the colorized thumbnail and the value-encoded texture
-        # WeatherLayers unscales client-side.
-        if variable:
+        # WeatherLayers unscales client-side. Drawn from a data asset, so an
+        # Item holding none (a product's GeoJSON areas) offers neither.
+        if variable and self._data_asset_key(obj, variable):
             request = self.context.get("request")
             thumb_href = self._build_thumbnail_href(obj, variable, request)
             if thumb_href:
@@ -750,6 +751,10 @@ class STACVariableCollectionSerializer(serializers.Serializer, STACBaseURLMixin)
 
         # Visual asset — encoded texture derived on demand by Titiler
         # (ADR 0021), advertised here as a contract, not a stored object.
+        # Not for a Variable whose Items hold only what Titiler cannot draw
+        # (GeoJSON areas); one holding nothing yet is expected to be a raster.
+        if not self._data_asset_formats(obj) and Asset.objects.filter(variable=obj).exists():
+            return item_assets
         item_assets[f"{obj.slug}_visual"] = {
             "title": f"{obj.name} (encoded texture)",
             "description": f"{obj.name} visualization",
