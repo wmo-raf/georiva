@@ -628,14 +628,14 @@ class CollectionListingItemLinkTests(TestCase):
         self.assertNotIn("YOUR_KEY", self._other_tools(variable=self.variable.slug))
         self.assertTeachesBothWaysToSendAKey(self._other_tools(variable=self.other_variable.slug))
 
-    def test_a_private_dataset_with_open_files_sends_the_key_to_the_catalogue_only(self):
+    def test_a_private_dataset_with_open_files_sends_the_key_for_a_file_too(self):
+        # Its files are no more public than it is: they go through the gate (#1038).
         self._make_private()
 
         section = self._other_tools(variable=self.variable.slug)
         self.assertTeachesBothWaysToSendAKey(section)
-        collection_id = f"{self.catalog.slug}/{self.collection.slug}/{self.variable.slug}"
-        self.assertIn(f"/api/stac/collections/{collection_id}/?api_key=YOUR_KEY", section)
-        self.assertNotIn("FILE_ADDRESS?api_key", section)
+        self.assertIn("FILE_ADDRESS?api_key=YOUR_KEY", section)
+        self.assertNotIn("without one", section)
 
     def test_a_private_dataset_with_gated_files_sends_the_key_for_a_file_too(self):
         # The gate answers 404 to a caller who cannot see the collection, Open variable or not.

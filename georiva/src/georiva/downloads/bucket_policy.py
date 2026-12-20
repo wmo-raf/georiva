@@ -9,16 +9,19 @@ presigned URL included, is answered by the signer's own permissions.
 
 What is denied:
 
-- a collection whose effective setting is Restricted: ``{org}/{catalog}/{collection}/``;
-- a variable set Restricted under an effectively Open collection:
+- a collection whose effective setting is Restricted, or which is not
+  ``public`` (#1038): ``{org}/{catalog}/{collection}/``;
+- a variable set Restricted under any other collection:
   ``{org}/{catalog}/{collection}/{variable}/``;
-- under an effectively Open collection, a vector variable either of whose u
-  and v is Restricted (ADR 0057 §1): ``{org}/{catalog}/{collection}/{variable}/``;
-- an Open variable under a Restricted collection stays under the collection's
+- under any other collection, a vector variable either of whose u and v is
+  Restricted (ADR 0057 §1): ``{org}/{catalog}/{collection}/{variable}/``;
+- an Open variable under a denied collection stays under the collection's
   deny, and is reached through the gate only.
 
-Which variables are denied is :func:`georiva.downloads.access.is_gated`, the
-rule every link follows too, so no link points at a key denied here.
+Which collections and variables are denied is
+:func:`georiva.downloads.access.collection_is_denied` and
+:func:`georiva.downloads.access.is_gated`, the rule every link follows too, so
+no link points at a key denied here.
 
 The policy is a whole document: it is regenerated from every organisation's
 settings and put in one call, never patched, so a rewrite that fails leaves the
@@ -78,22 +81,27 @@ def variable_prefix(variable) -> str:
 def restricted_prefixes(pending=None) -> list[str]:
     """Every key prefix the assets bucket denies, across all organisations, sorted.
 
-    A Restricted collection's prefix, and under an Open collection the prefix of
-    every variable :func:`~georiva.downloads.access.is_gated` names: the rule
-    every link follows too, so no link points into a denied prefix.
+    The prefix of every collection
+    :func:`~georiva.downloads.access.collection_is_denied` names (Restricted, or
+    not ``public``), and under any other collection the prefix of every variable
+    :func:`~georiva.downloads.access.is_gated` names: the rule every link follows
+    too, so no link points into a denied prefix.
 
     ``pending`` is a catalog, collection or variable, or several, whose unsaved
     state counts in place of the stored one, so a change can be measured before
     it is written. The tree is loaded once and wired up in memory, so a pending
     node is the one every prefix and every inheritance is read from.
     """
-    from .access import effective_download_access, is_gated, vector_parts
+    from .access import collection_is_denied, is_gated, vector_parts
 
     catalogs = {
         c.pk: c
         for c in Catalog.objects.select_related("organisation").only("slug", "download_access", "organisation__slug")
     }
-    collections = {c.pk: c for c in Collection.objects.only("catalog_id", "slug", "download_access", "harvested_by_id")}
+    collections = {
+        c.pk: c
+        for c in Collection.objects.only("catalog_id", "slug", "visibility", "download_access", "harvested_by_id")
+    }
     variables = {
         v.pk: v for v in Variable.objects.only("collection_id", "slug", "download_access", "transform_type", "sources")
     }
@@ -120,12 +128,12 @@ def restricted_prefixes(pending=None) -> list[str]:
 
     prefixes = set()
     for collection in collections.values():
-        if effective_download_access(collection).is_restricted:
+        if collection_is_denied(collection):
             prefixes.add(collection_prefix(collection))
 
     for variable in variables.values():
         collection = collections.get(variable.collection_id)
-        if collection is None or effective_download_access(collection).is_restricted:
+        if collection is None or collection_is_denied(collection):
             continue
         variable.collection = collection
         parts = [variables.get(part.pk, part) for part in vector_parts(variable)]
@@ -173,28 +181,57 @@ def fits(document: str) -> bool:
 
 TOO_LARGE_MESSAGE = _(
     "This would make the storage access policy too large to apply (%(size)s bytes; the limit is %(limit)s), "
-    "because it lists every restricted collection and variable. Restrict whole collections rather than single "
-    "variables."
+    "because it lists every private or restricted collection and every restricted variable. Restrict whole "
+    "collections rather than single variables."
+)
+
+VISIBILITY_TOO_LARGE_MESSAGE = _(
+    "Making this collection %(visibility)s would make the storage access policy too large to apply (%(size)s "
+    "bytes; the limit is %(limit)s), because it lists every private or restricted collection and every restricted "
+    "variable. Restrict whole collections rather than single variables to make room."
 )
 
 
-def refuse_if_too_large(before: list[str], after: list[str]) -> None:
+def refuse_if_too_large(before: list[str], after: list[str], made_visibility: str | None = None) -> None:
     """Raise ``ValidationError`` when a change from ``before`` to ``after`` prefixes
     would push the policy past its ceiling.
 
     Only a change that grows the policy is refused: one already over the ceiling
-    may still shrink it.
+    may still shrink it. The refusal is on ``download_access``, or on
+    ``visibility`` when the change is a collection being made
+    ``made_visibility`` (its label: private, internal).
     """
     document = policy_document(after)
     if fits(document) or len(document) <= len(policy_document(before)):
         return
-    raise ValidationError({"download_access": TOO_LARGE_MESSAGE % {"limit": max_policy_bytes(), "size": len(document)}})
+    sizes = {"limit": max_policy_bytes(), "size": len(document)}
+    if made_visibility:
+        message = VISIBILITY_TOO_LARGE_MESSAGE % {**sizes, "visibility": made_visibility}
+        raise ValidationError({"visibility": message})
+    raise ValidationError({"download_access": TOO_LARGE_MESSAGE % sizes})
+
+
+def _made_not_public(node) -> str | None:
+    """The visibility an existing collection's save changes it to, when that is
+    ``private`` or ``internal``; else ``None``.
+
+    A collection being created is not one: whatever made it may have no
+    Visibility field to hear the refusal on, so it is refused as before.
+    """
+    if not isinstance(node, Collection) or node.visibility == Collection.Visibility.PUBLIC:
+        return None
+    if node.pk is None or node._state.adding:
+        return None
+    stored = Collection.objects.filter(pk=node.pk).values_list("visibility", flat=True).first()
+    if stored is None or stored == node.visibility:
+        return None
+    return node.get_visibility_display().lower()
 
 
 #: The fields whose change can move a denied prefix, per node.
 PREFIX_FIELDS = {
     Catalog: ("download_access", "slug", "organisation_id"),
-    Collection: ("download_access", "slug", "catalog_id"),
+    Collection: ("download_access", "visibility", "slug", "catalog_id"),
     Variable: ("download_access", "slug", "collection_id"),
 }
 
@@ -234,7 +271,7 @@ def measure_change(node, update_fields=None) -> bool:
     before, after = restricted_prefixes(), restricted_prefixes(node)
     if before == after:
         return False
-    refuse_if_too_large(before, after)
+    refuse_if_too_large(before, after, _made_not_public(node))
     return True
 
 

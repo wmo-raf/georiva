@@ -226,6 +226,77 @@ class AChangeOfDownloadAccessRewritesThePolicyTests(BucketPolicyTestCase):
         self.assertEqual(rewrite_assets_bucket_policy.queue, "georiva-default")
 
 
+class ACollectionNotPublicIsDeniedTests(BucketPolicyTestCase):
+    """A ``private`` or ``internal`` collection's files are no more public than the collection (#1038).
+
+    Visibility is a separate axis from Download access, but a file anyone may read
+    from the bucket is public whatever the collection says: so a collection that is
+    not ``public`` is denied as a Restricted one is, and its files go through the
+    Download gate, which asks visibility first.
+    """
+
+    def change_visibility(self, collection, visibility):
+        from georiva.downloads.tasks import rewrite_assets_bucket_policy
+
+        collection.visibility = visibility
+        with (
+            patch.object(rewrite_assets_bucket_policy, "delay", side_effect=rewrite_assets_bucket_policy.apply),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            collection.save()
+        put = self.policies_put()
+        return put[-1] if put else None
+
+    def test_a_private_collection_under_an_open_catalog_is_denied(self):
+        Collection.objects.filter(pk=self.rain.pk).update(visibility=Collection.Visibility.PRIVATE)
+
+        call_command("setup_minio", stdout=StringIO())
+        (policy,) = self.policies_put()
+
+        self.assertTrue(self.allows_anonymous_reads(policy))
+        self.assertEqual(self.denied(policy), {"kenya/forecast/rain/", "uganda/forecast/rain/"})
+
+    def test_making_a_collection_private_denies_its_prefix(self):
+        policy = self.change_visibility(self.rain, Collection.Visibility.PRIVATE)
+
+        self.assertEqual(self.denied(policy), {"kenya/forecast/rain/", "uganda/forecast/rain/"})
+
+    def test_an_internal_collection_is_denied_too(self):
+        policy = self.change_visibility(self.rain, Collection.Visibility.INTERNAL)
+
+        self.assertEqual(self.denied(policy), {"kenya/forecast/rain/", "uganda/forecast/rain/"})
+
+    def test_making_it_public_again_removes_the_prefix(self):
+        self.change_visibility(self.rain, Collection.Visibility.PRIVATE)
+
+        policy = self.change_visibility(self.rain, Collection.Visibility.PUBLIC)
+
+        self.assertEqual(self.denied(policy), {"uganda/forecast/rain/"})
+
+    def test_a_restricted_variable_in_a_private_collection_is_under_the_collections_deny(self):
+        Variable.objects.filter(pk=self.t2m.pk).update(download_access=RESTRICTED)
+
+        policy = self.change_visibility(self.temp, Collection.Visibility.PRIVATE)
+
+        self.assertEqual(self.denied(policy), {"kenya/forecast/temp/", "uganda/forecast/rain/"})
+
+    def test_making_a_restricted_collection_private_moves_nothing_so_rewrites_nothing(self):
+        self.change_visibility(self.uganda_rain, Collection.Visibility.PRIVATE)
+
+        self.assertEqual(self.policies_put(), [])
+
+    def test_making_a_collection_private_past_the_ceiling_is_refused_on_its_visibility(self):
+        from georiva.downloads.bucket_policy import policy_document
+
+        self.rain.visibility = Collection.Visibility.PRIVATE
+        with override_settings(GEORIVA_ASSETS_POLICY_MAX_BYTES=len(policy_document(["uganda/forecast/rain/"]))):
+            with self.assertRaises(ValidationError) as refused:
+                self.rain.full_clean()
+
+        self.assertIn("visibility", refused.exception.error_dict)
+        self.assertIn("private", str(refused.exception))
+
+
 class APolicyOverTheCeilingIsRefusedTests(AChangeOfDownloadAccessRewritesThePolicyTests):
     """The ceiling here holds what is restricted now (Uganda's one collection) and no more."""
 
