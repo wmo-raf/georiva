@@ -98,6 +98,19 @@ class UnitRule(enum.StrEnum):
     GIVEN = "given"
 
 
+class StatisticRule(enum.StrEnum):
+    """How a process's result time statistic (ADR 0051) follows its input's: what one value of it is over time."""
+
+    #: Its input's: a mean of monthly totals is a monthly total, an anomaly of them a departure of one.
+    SAME = "same"
+    #: Its input's statistic, over the interval before each step (a running total undone).
+    INTERVAL = "interval"
+    #: Its ``statistic`` argument, over the interval before each step (a day's total, a day's highest).
+    ARGUMENT = "argument"
+    #: A value at its time, whatever its input was: an index, a fitted parameter, a slope.
+    INSTANT = "instant"
+
+
 class Field(enum.StrEnum):
     """How the step list's form asks a process's parameter (ADR 0066 §24): one kind of field each, never a
     form written for one process. A parameter says nothing and is asked by its schema: a choice of its
@@ -145,6 +158,8 @@ class ProcessEntry:
     accepts: Kind = Kind.RASTER
     produces: Kind = Kind.RASTER
     units: UnitRule = UnitRule.SAME
+    #: How its result's time statistic follows its input's (``products.output_statistic``).
+    statistic: StatisticRule = StatisticRule.SAME
     version: str = "1"
     #: Run inside a reducer callback, reading the dimension it reduces from the callback's parameters.
     reducer: bool = False
@@ -160,7 +175,8 @@ class ProcessEntry:
     #: A choice's values in words, by parameter name then value: ``{"method": {"ML": "Maximum likelihood"}}``.
     choices: dict = field(default_factory=dict, compare=False)
     #: How its result is drawn by default, by band (``""`` for a result of one field): ``{"stops": [[value,
-    #: colour], …]}`` fixed, or ``{"colours": […]}`` laid over the first field written. A product's output
+    #: colour], …]}`` fixed, ``{"colours": […]}`` laid over the first field written, or ``{"diverging": […]}``
+    #: laid about zero over it (an anomaly, a trend). A product's output
     #: Variable starts with it (``products.display``); a template's ``display["styles"]`` comes first.
     display: dict = field(default_factory=dict, compare=False)
 
@@ -335,6 +351,7 @@ def process(
     accepts: Kind | str = Kind.RASTER,
     produces: Kind | str = Kind.RASTER,
     units: UnitRule | str = UnitRule.SAME,
+    statistic: StatisticRule | str = StatisticRule.SAME,
     version: str = "1",
     standard: bool = False,
     extra_parameters: Iterable[dict] = (),
@@ -357,7 +374,8 @@ def process(
     refuses it (ADR 0066 §3). ``bands`` names the fields of a result of several, along
     its ``bands`` dimension, each with its unit rule. ``choices`` says a choice's values in
     words, by parameter name then value. ``display`` says how its result is drawn by default,
-    by band (``""`` for one field).
+    by band (``""`` for one field). ``statistic`` says how its result's time statistic follows
+    its input's (:class:`StatisticRule`).
     """
 
     def mark(function):
@@ -372,6 +390,7 @@ def process(
         try:
             kinds = Kind(accepts), Kind(produces)
             rule = UnitRule(units)
+            statistic_rule = StatisticRule(statistic)
             in_group = Group(group)
             asked = {name: Field(kind) for name, kind in (fields or {}).items()}
             band_rules = {str(name): UnitRule(r) for name, r in (bands or {}).items()}
@@ -392,6 +411,7 @@ def process(
             accepts=kinds[0],
             produces=kinds[1],
             units=rule,
+            statistic=statistic_rule,
             version=str(version),
             reducer=reducer,
             takes_run=takes_run,

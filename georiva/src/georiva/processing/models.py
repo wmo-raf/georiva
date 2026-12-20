@@ -592,6 +592,17 @@ class _ProductOutputEvent(DomainEvent):
     class Meta(DomainEvent.Meta):
         abstract = True
 
+    @property
+    def item_time_label(self) -> str:
+        """What the Item is for, in words: its calendar slot for a normal ("December"), whose time is a storage
+        key only (ADR 0066 §17); else its date."""
+        from georiva.geoprocessing import slots
+
+        slot = next((value for value in (self.unit_key or {}).values() if slots.is_slot(value)), None)
+        if slot is not None:
+            return slots.label(slot)
+        return self.item_time.strftime("%Y-%m-%d") if self.item_time else ""
+
     def subject_url(self):
         if self.collection_id is None:
             return None

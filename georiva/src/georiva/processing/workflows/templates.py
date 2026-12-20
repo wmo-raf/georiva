@@ -172,10 +172,13 @@ class ProductTemplate:
     #: the template decides, not the user (ADR 0066 §10).
     variants: dict = field(default_factory=dict)
     #: How the output is shown: ``output_variable`` (its slug; the first input's when absent),
+    #: ``name`` (its Variable's name; its collection's when absent),
     #: ``slug`` (the address name the wizard suggests; from the product's name when absent),
+    #: ``statistic``: what one value is over time (ADR 0051) — ``"instant"`` or ``[statistic, window]`` —
+    #: over what its workflow gives (``products.output_statistic``),
     #: and ``styles``: how each output Variable is drawn when first made, by band (``""`` for one field) —
-    #: ``{"stops": [[value, colour], …]}`` or ``{"colours": […]}`` over the first field — over what the
-    #: result's process says (ADR 0066 §14; ``products.display``).
+    #: ``{"stops": [[value, colour], …]}``, ``{"colours": […]}`` over the first field or ``{"diverging": […]}``
+    #: about zero — over what the result's process says (ADR 0066 §14; ``products.display``).
     display: dict = field(default_factory=dict)
 
     def graph(self) -> dict:

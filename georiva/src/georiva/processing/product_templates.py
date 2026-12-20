@@ -4,6 +4,7 @@ A template tied to one source or downstream format is that plugin's own, in its
 ``product_templates`` module.
 """
 
+from georiva.processing.workflows.climate import DIVERGING, DRY_TO_WET
 from georiva.processing.workflows.templates import Match, ProductTemplate, TemplateInput, workflow_file
 
 #: Quantities whose average over time means something: not a direction, a category or a code.
@@ -57,6 +58,14 @@ RATIO_SCALE = (
     "precipitation_amount",
     "precipitation_flux",
 )
+
+#: How the areas are shown: a Variable of their own, not named after the data they outline.
+AREAS_DISPLAY = {"slug": "threshold-areas", "output_variable": "areas", "name": "Areas above or below thresholds"}
+
+#: How a departure is drawn, by default: diverging from zero — less in blues, more in reds; drier in browns,
+#: wetter in blues for rain, whose ratio to its normal only a relative anomaly is of.
+DEPARTURE = {"styles": {"": {"diverging": DIVERGING}}}
+RAIN_DEPARTURE = {"styles": {"": {"diverging": DRY_TO_WET}}}
 
 #: Analysed or observed data a product may average: not a running total from a forecast run's start, whose
 #: values grow with lead time, nor a forecast (ADR 0066 §16).
@@ -121,7 +130,7 @@ TEMPLATES = [
         per_cell=AREAS_PER_CELL,
         from_input=day_statistic,
         run_mode="per_run",
-        display={"slug": "threshold-areas"},
+        display=AREAS_DISPLAY,
     ),
     ProductTemplate(
         id="core:areas-above-or-below-thresholds-per-period",
@@ -153,7 +162,7 @@ TEMPLATES = [
         },
         per_cell=AREAS_PER_CELL,
         run_mode="per_arrival",
-        display={"slug": "threshold-areas"},
+        display=AREAS_DISPLAY,
     ),
     ProductTemplate(
         id="core:mean-over-range",
@@ -185,6 +194,7 @@ TEMPLATES = [
         ],
         arguments={"season": "annual", "baseline": BASELINE},
         run_mode="fixed",
+        display=DEPARTURE,
     ),
     ProductTemplate(
         id="core:relative-anomaly",
@@ -204,6 +214,7 @@ TEMPLATES = [
         ],
         arguments={"season": "annual", "baseline": BASELINE},
         run_mode="fixed",
+        display=RAIN_DEPARTURE,
     ),
     ProductTemplate(
         id="core:linear-trend",

@@ -18,7 +18,13 @@ import numpy as np
 
 from georiva.geoprocessing import slots
 
-from .processes import Field, Group, Kind, UnitRule, process
+from .processes import Field, Group, Kind, StatisticRule, UnitRule, process
+
+#: A ramp diverging from zero, laid evenly about it (``products.display``): drier in browns, wetter in blues —
+#: how a departure from a normal of rain is read.
+DRY_TO_WET = ["#8c510a", "#d8b365", "#f6e8c3", "#f5f5f5", "#c7eae5", "#5ab4ac", "#01665e"]
+#: A ramp diverging from zero for any quantity: less in blues, more in reds — a trend, a change.
+DIVERGING = ["#2166ac", "#67a9cf", "#d1e5f0", "#f7f7f7", "#fddbc7", "#ef8a62", "#b2182b"]
 
 
 @process(
@@ -61,6 +67,7 @@ SLOT_RESOLUTION = "slot_resolution"
     units=UnitRule.DIFFERENCE,
     version="1",
     fields={"normal": Field.STEP},
+    display={"": {"diverging": DRY_TO_WET}},
     labels={"relative": "Relative: a fraction of the normal"},
 )
 def slot_anomaly(data, normal, relative: bool = False):
@@ -181,6 +188,7 @@ MAX_SHAPE = 100.0
     group=Group.CLIMATE,
     palette=True,
     units=UnitRule.DIMENSIONLESS,
+    statistic=StatisticRule.INSTANT,
     bands={"alpha": UnitRule.DIMENSIONLESS, "beta": UnitRule.SAME, "prob_zero": UnitRule.DIMENSIONLESS},
     fields={"slot": Field.SLOT},
     labels={
@@ -299,6 +307,7 @@ def _gamma_fit(totals, method="ML", min_wet=MIN_WET):
     group=Group.CLIMATE,
     palette=True,
     units=UnitRule.DIMENSIONLESS,
+    statistic=StatisticRule.INSTANT,
     fields={"alpha": Field.STEP, "beta": Field.STEP, "prob_zero": Field.STEP},
     labels={"alpha": "Shape of the fit", "beta": "Scale of the fit", "prob_zero": "Share of dry totals"},
     display={"": {"stops": SPI_STOPS}},
@@ -358,7 +367,15 @@ def decimal_years(times) -> np.ndarray:
     return np.asarray(times.year, dtype="float64") + np.asarray(gone, dtype="float64")
 
 
-@process(label="Linear trend", group=Group.CLIMATE, palette=True, units=UnitRule.DIFFERENCE, version="1")
+@process(
+    label="Linear trend",
+    group=Group.CLIMATE,
+    palette=True,
+    units=UnitRule.DIFFERENCE,
+    statistic=StatisticRule.INSTANT,
+    display={"": {"diverging": DIVERGING}},
+    version="1",
+)
 def linear_trend(data):
     """The change of each place per year: the slope of a straight line fitted to its values over time.
 

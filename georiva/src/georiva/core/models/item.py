@@ -320,16 +320,43 @@ class Item(AbstractSpatialItem, HarvestProvenance, TimeStampedModel, Clusterable
     }
     _TIME_FORMAT = "%d %b %Y %H:%M"
 
+    @property
+    def calendar_slot(self) -> tuple[dict, list] | None:
+        """``(slot, baseline)`` of an Item that is one calendar slot over a baseline — a normal (ADR 0066
+        §17) — or ``None``. Such an Item is of no one date: its ``time`` is a storage key only."""
+        from georiva.geoprocessing import slots
+
+        properties = self.properties or {}
+        slot, baseline = properties.get("georiva:slot"), properties.get("georiva:baseline")
+        if not slots.is_slot(slot) or not isinstance(baseline, list) or len(baseline) != 2:
+            return None
+        return slot, baseline
+
+    def _slot_label(self) -> str | None:
+        from georiva.geoprocessing import slots
+
+        found = self.calendar_slot
+        return slots.label(*found) if found else None
+
     def display_time(self, time_resolution: str = "") -> str:
         """
-        Format valid_time according to the collection's time resolution.
+        Format valid_time according to the collection's time resolution; a calendar slot's
+        Item as its slot over its baseline ("December, 1991–2020").
         """
-        return self.time.strftime(self._DATE_FORMATS.get(time_resolution, self._TIME_FORMAT))
+        return self._slot_label() or self.time.strftime(self._DATE_FORMATS.get(time_resolution, self._TIME_FORMAT))
 
     def display_time_utc(self, time_resolution: str = "") -> str:
         """:meth:`display_time`, saying its time of day, where it has one, is UTC's."""
         label = self.display_time(time_resolution)
-        return label if time_resolution in self._DATE_FORMATS else f"{label} UTC"
+        if self.calendar_slot or time_resolution in self._DATE_FORMATS:
+            return label
+        return f"{label} UTC"
+
+    @property
+    def time_label(self) -> str:
+        """Its time as the admin's tables show it, ``2026-03-01 06:00``; a calendar slot's Item as its slot over
+        its baseline, which is what it is of."""
+        return self._slot_label() or self.time.strftime("%Y-%m-%d %H:%M")
 
     @property
     def display_reference_time_utc(self) -> str | None:

@@ -38,7 +38,7 @@
             {% if latest %}
                 <div class="gr-product-latest">
                     <p>
-                        {% blocktrans with when=latest.occurred_at|date:"Y-m-d H:i" time=latest.item_time|date:"Y-m-d" %}Published {{ when }}, for {{ time }}.{% endblocktrans %}
+                        {% blocktrans with when=latest.occurred_at|date:"Y-m-d H:i" time=latest.item_time_label %}Published {{ when }}, for {{ time }}.{% endblocktrans %}
                         {% if latest.produced_item_id %}<a href="{% url 'item_preview' latest.produced_item_id %}">{% trans "The output and what it was made from" %}</a>{% endif %}
                     </p>
                     {% if latest_empty %}

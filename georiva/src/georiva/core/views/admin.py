@@ -201,6 +201,17 @@ def collection_items_list(request, collection_pk):
     for variable in all_variables:
         variable.app_links = app_links.get(variable.pk, [])
 
+    # A derived product's Variable is made by it, not read from a source band; areas it draws have no range.
+    from georiva.processing.products import draws_areas, producer_of
+
+    product = producer_of(collection) if collection.derived_by else None
+    if product is not None:
+        made_by = {"name": product.name, "url": reverse("products_page", args=[product.pk])}
+        areas = draws_areas(product)
+        for variable in all_variables:
+            variable.made_by_product = made_by
+            variable.no_range = areas
+
     # Each fact with a tab leads to it: only for someone the tab would let in, only a tab this Collection has.
     settings_links = collection_settings.tab_links(collection, request.user)
 
