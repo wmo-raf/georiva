@@ -229,13 +229,13 @@ def output_statistic(product):
     of monthly totals is a monthly total, a day of a running total undone is a day's total, an index is a
     value at its time. Where it cannot be followed, a value at its time.
     """
-    from georiva.core.time_statistic import INSTANT, Declared
+    from georiva.core.time_statistic import INSTANT, INSTANT_STATISTIC, PRECEDING_INTERVAL, Declared
 
     from ..workflows.processes import StatisticRule, process_registry
 
     declared = _template_display(product).get("statistic")
     if declared:
-        return INSTANT if declared == INSTANT.statistic else Declared(*declared)
+        return INSTANT if declared == INSTANT_STATISTIC else Declared(*declared)
     nodes = workflow.nodes(product.graph)
     parameters = dict(product.arguments or {})
 
@@ -254,18 +254,14 @@ def output_statistic(product):
             statistic = arguments.get("statistic")
             if refs.is_parameter_ref(statistic):
                 statistic = parameters.get(statistic["from_parameter"])
-            return Declared(statistic, PRECEDING) if statistic else INSTANT
+            return Declared(statistic, PRECEDING_INTERVAL) if statistic else INSTANT
         read = _first_step_input(arguments, entry)
         found = follow(read, (*seen, node_id)) if read else INSTANT
         if rule == StatisticRule.INTERVAL and not found.is_instant:
-            return Declared(found.statistic, PRECEDING)
+            return Declared(found.statistic, PRECEDING_INTERVAL)
         return found
 
     return follow(workflow.result_node(product.graph) or "")
-
-
-#: The window of a statistic over the interval before each step.
-PRECEDING = "preceding_interval"
 
 
 def _first_step_input(arguments: dict, entry) -> str | None:
