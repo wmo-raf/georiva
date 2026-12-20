@@ -43,8 +43,20 @@ class ConnectRow:
     openable: bool = True
 
 
-def connect_rows(catalog, collection, variable, has_runs):
-    """The Connect rows for ``variable``, keyed for the collection's audience."""
+def connect_rows(catalog, collection, variable, has_runs, *, shapes=False):
+    """The Connect rows for ``variable``, keyed for the collection's audience.
+
+    A variable of Shapes is served by STAC alone: no tile server draws it and EDR
+    describes rasters (ADR 0067). Each item's file is on its own page.
+    """
+    stac = ConnectRow(
+        key="stac",
+        label="STAC",
+        url=f"/api/stac/collections/{catalog.slug}/{collection.slug}/{variable.slug}/",
+        howto="stac",
+    )
+    if shapes:
+        return [stac]
     private = collection.visibility != Collection.Visibility.PUBLIC
     api_key = API_KEY_PLACEHOLDER if private else None
     organisation = catalog.organisation
@@ -57,12 +69,7 @@ def connect_rows(catalog, collection, variable, has_runs):
         xyz = xyz.replace(wmts_name, xyz_name)
 
     return [
-        ConnectRow(
-            key="stac",
-            label="STAC",
-            url=f"/api/stac/collections/{catalog.slug}/{collection.slug}/{variable.slug}/",
-            howto="stac",
-        ),
+        stac,
         ConnectRow(
             key="wmts",
             label="WMTS",
@@ -83,7 +90,7 @@ def connect_rows(catalog, collection, variable, has_runs):
     ]
 
 
-def connect_context(request, catalog, collection, variable):
+def connect_context(request, catalog, collection, variable, *, shapes=False):
     """Template context for the panel; ``None`` when there is no variable.
 
     ``origin`` is the Site's canonical one, the same STAC links are built on, so
@@ -98,7 +105,7 @@ def connect_context(request, catalog, collection, variable):
     private = collection.visibility != Collection.Visibility.PUBLIC
     return {
         "origin": get_full_url_by_request(request, ""),
-        "rows": connect_rows(catalog, collection, variable, has_runs),
+        "rows": connect_rows(catalog, collection, variable, has_runs, shapes=shapes),
         "has_runs": has_runs,
         "edr_url": edr_collection_path(collection),
         "stac_root_url": "/api/stac/",

@@ -276,7 +276,7 @@ def _lead_label(lead) -> str:
 
 
 # =============================================================================
-# Downloads — COG and GeoTIFF files, read in place or downloaded
+# Downloads — COG, GeoTIFF and GeoJSON files, read in place or downloaded
 # =============================================================================
 
 
@@ -301,7 +301,7 @@ class DownloadRow:
 
 
 #: A format as the badge names it.
-_SHORT_FORMATS = {"cog": "COG", "geotiff": "GeoTIFF"}
+_SHORT_FORMATS = {"cog": "COG", "geotiff": "GeoTIFF", "geojson": "GeoJSON"}
 
 
 def download_rows(assets, on_map_slug: str, map_slugs=frozenset(), request=None) -> list[DownloadRow]:
@@ -332,7 +332,9 @@ def download_rows(assets, on_map_slug: str, map_slugs=frozenset(), request=None)
                 restricted=restricted,
                 on_map=variable.slug == on_map_slug,
                 drawable=variable.slug in map_slugs,
-                snippet=download_snippet(
+                snippet=shapes_snippet(url=url, restricted=restricted)
+                if asset.format == asset.Format.GEOJSON
+                else download_snippet(
                     url=url,
                     scale=variable.scale,
                     offset=variable.offset,
@@ -343,6 +345,35 @@ def download_rows(assets, on_map_slug: str, map_slugs=frozenset(), request=None)
             )
         )
     return rows
+
+
+def shapes_snippet(*, url, restricted=False) -> str:
+    """Python that reads a GeoJSON file of Shapes (ADR 0067): a product's areas, a feature each.
+
+    A restricted file is fetched through the Download gate with an API key, as a raster is.
+    """
+    if restricted:
+        lines = [
+            "import io",
+            "",
+            "import geopandas as gpd",
+            "import requests",
+            "",
+            f"url = {_q(url)}",
+            "# Restricted: send your GeoRiva API key.",
+            'response = requests.get(url, headers={"Authorization": "Bearer YOUR_API_KEY"})',
+            "response.raise_for_status()",
+            "shapes = gpd.read_file(io.BytesIO(response.content))",
+        ]
+    else:
+        lines = [
+            "import geopandas as gpd",
+            "",
+            f"url = {_q(url)}",
+            "shapes = gpd.read_file(url)",
+        ]
+    lines.append("# A product's areas: a feature per level, its properties say which and how much.")
+    return "\n".join(lines) + "\n"
 
 
 def download_snippet(*, url, scale, offset, source, unit, restricted=False) -> str:

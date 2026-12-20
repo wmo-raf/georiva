@@ -71,6 +71,10 @@ def build_uganda_only_tree(organisation):
     # own host: the sweep's proof that it would notice a leak.
     if not storage.assets.exists("uganda.tif"):
         storage.assets.save("uganda.tif", ContentFile(b"uganda bytes"))
+    # And Shapes, so the display address answers on Uganda's own host too (ADR 0067).
+    Asset.objects.create(item=item, variable=variable, href="uganda.geojson", format=Asset.Format.GEOJSON)
+    if not storage.assets.exists("uganda.geojson"):
+        storage.assets.save("uganda.geojson", ContentFile(b'{"type": "FeatureCollection", "features": []}'))
     return {"catalog": catalog, "collection": collection, "variable": variable}
 
 
@@ -355,6 +359,10 @@ class PublicApiUrlSweepTests(TestCase):
         "stacitem": "20260101T000000Z",
     }
 
+    #: Parameters a route fills otherwise, by the route's prefix: the display address
+    #: serves Shapes only, keyed ``<variable>_geojson`` (ADR 0067).
+    _SWEEP_ROUTE_FILLS = {"api/display/": {"asset_key": f"{UGANDA_ONLY_SLUG}_geojson"}}
+
     def _api_routes(self, *, plugins):
         """Every ``/api/`` route the sweep may drive: core's, and the plugins' if ``plugins``."""
         for route, from_plugin in api_routes(get_resolver().url_patterns, plugin_api_urlpatterns()):
@@ -369,12 +377,21 @@ class PublicApiUrlSweepTests(TestCase):
             params = re.findall(r"<([a-z]+):(\w+)>", route)
             if not params or any(converter not in self._SWEEP_FILLS for converter, _ in params):
                 continue
-            urls.append("/" + re.sub(r"<([a-z]+):\w+>", lambda match: self._SWEEP_FILLS[match.group(1)], route))
+            fills = next((f for prefix, f in self._SWEEP_ROUTE_FILLS.items() if route.startswith(prefix)), {})
+
+            def fill(match, fills=fills):
+                return fills.get(match.group(2), self._SWEEP_FILLS[match.group(1)])
+
+            urls.append("/" + re.sub(r"<([a-z]+):(\w+)>", fill, route))
         return urls
 
     def test_the_download_gate_is_swept(self):
         gate = f"/api/downloads/{UGANDA_ONLY_SLUG}/{UGANDA_ONLY_SLUG}/20260101T000000Z/{UGANDA_ONLY_SLUG}/"
         self.assertIn(gate, self._foreign_api_urls())
+
+    def test_the_display_address_is_swept(self):
+        display = f"/api/display/{UGANDA_ONLY_SLUG}/{UGANDA_ONLY_SLUG}/20260101T000000Z/{UGANDA_ONLY_SLUG}_geojson/"
+        self.assertIn(display, self._foreign_api_urls())
 
     def test_no_public_api_url_serves_another_organisations_row(self):
         checked = 0

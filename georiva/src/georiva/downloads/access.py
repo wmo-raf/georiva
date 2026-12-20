@@ -179,6 +179,28 @@ def download_gate_path(asset) -> str:
     )
 
 
+def display_path(asset) -> str:
+    """The host-relative address a page fetches ``asset``'s Shapes from, to draw them (ADR 0067).
+
+    The one place it is built. Named as the gate names a file, it answers anyone who
+    can see the collection: drawing is display, like a Titiler tile, and taking the
+    file stays the gate's.
+    """
+    from georiva.stac.ids import stac_item_id
+    from georiva.stac.serializers import data_asset_key
+
+    collection = asset.variable.collection
+    return reverse(
+        "display:shapes",
+        kwargs={
+            "catalog_slug": collection.catalog.slug,
+            "collection_slug": collection.slug,
+            "item_id": stac_item_id(asset.item),
+            "asset_key": data_asset_key(asset.variable, asset.format),
+        },
+    )
+
+
 def asset_public_url(asset) -> str:
     """The URL a consumer is given for ``asset``'s file.
 

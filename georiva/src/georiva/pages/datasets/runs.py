@@ -21,7 +21,7 @@ from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
 from georiva.core.models import Asset, Item
-from georiva.core.storage.asset_location import drawable_q
+from georiva.core.storage.asset_location import showable_q
 
 #: How many runs the run select offers, newest first.
 RUN_CHOICES = 50
@@ -109,7 +109,7 @@ def _default_run(collection, runs, variable_slug):
         holding = runs.filter(
             Exists(
                 Asset.objects.filter(
-                    drawable_q(),
+                    showable_q(),
                     item=OuterRef("pk"),
                     variable__slug=variable_slug,
                     variable__is_active=True,

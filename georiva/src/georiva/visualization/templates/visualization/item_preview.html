@@ -664,26 +664,6 @@
         }
 
         /* Hide default MapLibre controls */
-        .geo-areas-legend {
-            list-style: none;
-            margin: 0;
-            padding: 0;
-        }
-
-        .geo-areas-legend li {
-            display: flex;
-            align-items: center;
-            gap: 0.4rem;
-            font-size: 0.8rem;
-        }
-
-        .geo-areas-legend__swatch {
-            display: inline-block;
-            width: 0.9rem;
-            height: 0.9rem;
-            border-radius: 2px;
-        }
-
         .maplibregl-ctrl-bottom-right,
         .maplibregl-ctrl-bottom-left {
             display: none;
@@ -956,6 +936,7 @@
     <script src="{% static 'js/georiva-basemap.js' %}"></script>
     <script src="{% static 'js/colour_table.js' %}"></script>
     <script src="{% static 'js/legend.js' %}"></script>
+    <script src="{% static 'js/shapes.js' %}"></script>
     <script>
         (function async() {
             'use strict';
@@ -1269,20 +1250,14 @@
             }
 
             // -----------------------------
-            // Areas: a GeoJSON asset, a feature per level, drawn by MapLibre (ADR 0066 §18)
+            // Shapes: a GeoJSON asset, a feature per level, drawn by shapes.js (ADR 0067)
             // -----------------------------
-            const AREA_SHADES = ['#fde68a', '#fbbf24', '#f97316', '#dc2626', '#991b1b', '#4c0519'];
-
             function clearAreas() {
-                ['areas-fill', 'areas-line'].forEach(id => {
-                    if (map.getLayer(id)) map.removeLayer(id);
-                });
-                if (map.getSource('areas')) map.removeSource('areas');
+                GeoRivaShapes.remove(map);
             }
 
             function setAreasOpacity() {
-                const opacity = parseInt(document.getElementById('opacitySlider').value, 10) / 100;
-                if (map.getLayer('areas-fill')) map.setPaintProperty('areas-fill', 'fill-opacity', opacity * 0.6);
+                GeoRivaShapes.setOpacity(map, parseInt(document.getElementById('opacitySlider').value, 10) / 100);
             }
 
             async function addAreasLayer(assetElement) {
@@ -1290,60 +1265,19 @@
                 const loadingEl = document.getElementById('mapLoading');
                 loadingEl.hidden = false;
                 try {
-                    const response = await fetch(assetElement.dataset.assetGeojsonUrl, {credentials: 'same-origin'});
-                    const data = await response.json();
-                    // The levels in the order written, each its own shade, darker as it goes further.
-                    data.features.forEach((feature, i) => {
-                        feature.properties.shade = AREA_SHADES[Math.min(i, AREA_SHADES.length - 1)];
-                    });
-                    map.addSource('areas', {type: 'geojson', data});
-                    map.addLayer({
-                        id: 'areas-fill',
-                        type: 'fill',
-                        source: 'areas',
-                        paint: {'fill-color': ['get', 'shade'], 'fill-opacity': 0.5},
-                    }, GeoRivaBasemap.anchorId);
-                    map.addLayer({
-                        id: 'areas-line',
-                        type: 'line',
-                        source: 'areas',
-                        paint: {'line-color': ['get', 'shade'], 'line-width': 1.5},
-                    }, GeoRivaBasemap.anchorId);
+                    const data = await GeoRivaShapes.fetch(assetElement.dataset.assetGeojsonUrl);
+                    GeoRivaShapes.draw(map, data, {beforeId: GeoRivaBasemap.anchorId});
                     setAreasOpacity();
-                    showAreasLegend(assetElement, data.features);
+                    document.getElementById('layerTitle').textContent = assetElement.dataset.assetName || 'Areas';
+                    // Each level says its unit (or none, for an index): none is printed again beneath.
+                    document.getElementById('layerUnits').textContent = '';
+                    GeoRivaShapes.renderLegend(document.getElementById('legendScale'), data.features);
+                    document.getElementById('layerInfo').classList.add('visible');
                 } catch (err) {
                     console.error('Areas could not be drawn: ', err);
                 } finally {
                     loadingEl.hidden = true;
                 }
-            }
-
-            /** A unit as printed beside a value: nothing for a quantity with none (an SPI's). */
-            function shownUnit(units) {
-                const symbol = String(units || '').trim();
-                return ['', '1', '-', 'dimensionless', 'none', 'unitless'].includes(symbol.toLowerCase()) ? '' : symbol;
-            }
-
-            function showAreasLegend(assetElement, features) {
-                document.getElementById('layerTitle').textContent = assetElement.dataset.assetName || 'Areas';
-                // Each level says its unit (or none, for an index): none is printed again beneath.
-                document.getElementById('layerUnits').textContent = '';
-                const scale = document.getElementById('legendScale');
-                scale.replaceChildren();
-                const list = document.createElement('ul');
-                list.className = 'geo-areas-legend';
-                features.forEach(feature => {
-                    const p = feature.properties;
-                    const entry = document.createElement('li');
-                    const swatch = document.createElement('span');
-                    swatch.className = 'geo-areas-legend__swatch';
-                    swatch.style.background = p.shade;
-                    entry.append(swatch, `${p.direction === 'below' ? '≤' : '≥'} ${p.level} ${shownUnit(p.units)}`.trim() +
-                        (p.empty ? ' — none' : ` — ${p.polygons} area(s)`));
-                    list.append(entry);
-                });
-                scale.append(list);
-                document.getElementById('layerInfo').classList.add('visible');
             }
 
 

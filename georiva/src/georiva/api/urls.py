@@ -24,6 +24,7 @@ core_urlpatterns = [
     path("analysis/", include("georiva.analysis.urls")),
     path("datasets/", include("georiva.pages.datasets.urls", namespace="datasets")),
     path("downloads/", include("georiva.downloads.urls", namespace="downloads")),
+    path("display/", include("georiva.downloads.display_urls", namespace="display")),
     path("upload-sessions/<int:session_id>/status/", upload_session_status_api, name="upload_session_status_api"),
 ]
 

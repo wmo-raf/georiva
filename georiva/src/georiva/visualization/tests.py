@@ -77,8 +77,14 @@ class ItemPreviewTests(TestCase):
         variable.save()
         response = self._preview("kenya/spi.tif", Asset.Format.COG)
         self.assertContains(response, 'data-asset-units=""')
-        self.assertContains(response, "function shownUnit(")
-        self.assertNotContains(response, "${p.units || ''}")
+        # The areas' legend is drawn by the module the dataset pages share (ADR 0067).
+        self.assertContains(response, "js/shapes.js")
+        from django.contrib.staticfiles import finders
+
+        with open(finders.find("js/shapes.js")) as module:
+            source = module.read()
+        self.assertIn("function shownUnit(", source)
+        self.assertNotIn("${p.units || ''}", source)
 
     def test_its_time_is_in_the_one_date_format(self):
         response = self._preview(STORE, Asset.Format.ZARR)

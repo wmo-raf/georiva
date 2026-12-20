@@ -195,6 +195,8 @@ georiva/src/georiva/          # Main Django application
 │                             #   `is_restricted`, `may_download`, `asset_public_url`, `download_gate_path`); views.py is
 │                             #   the Download gate; models.py the DownloadLog. Never decide access from a `download_access` field — it is one
 │                             #   object's own setting, and the answer is inherited; reading it to show that setting is fine
+│                             #   display.py is the display address of Shapes (a GeoJSON a page draws itself, ADR 0067):
+│                             #   visibility only, no Download access, no log; build it with `display_path`
 ├── pages/                    # Wagtail CMS pages (home, datasets)
 ├── api/                      # The `/api/` URL conf (urls.py): core's routes, then each plugin's `api_urls`
 ├── events/                   # Domain events beside run rows (ADR 0030): recording, context, the Failures page
@@ -296,6 +298,9 @@ Defined in `api/urls.py`:
 - `/api/datasets/` — Dataset pages API
 - `/api/downloads/<catalog>/<collection>/<stac item id>/<stac asset key>/` — the Download gate (ADR 0057): a
   restricted asset's href; logs and redirects to a short-lived presigned URL. Build it with `download_gate_path`
+- `/api/display/<catalog>/<collection>/<stac item id>/<stac asset key>/` — Shapes (a product's GeoJSON) for a page
+  to draw (ADR 0067): answered to whoever can see the collection, whatever its Download access. Build it with
+  `display_path`
 - `/api/upload-sessions/<id>/status/` — an upload session's status, polled by the Upload page
 - `/admin/` — Wagtail CMS admin (mounted in `config/urls.py`; the prefix is `GEORIVA_ADMIN_PATH_PREFIX`)
 - `/internal/tile-auth/` — the nginx `auth_request` target (ADR 0015); `/health/`; `/account/` (data-user sign-in)

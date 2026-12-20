@@ -460,7 +460,7 @@
         </div>
     </section>
 
-    {# ── Downloads — COG and GeoTIFF files, read in place or downloaded ── #}
+    {# ── Downloads — COG, GeoTIFF and GeoJSON files, read in place or downloaded ── #}
     {% if all_downloads %}
         <section class="gr-section gr-downloads">
             <div class="gr-container">
@@ -671,6 +671,8 @@
             {% endcomment %}
             "itemBounds":           {{ item.bounds|to_json|default:'null'|safe }},
             "textureUrls":          {{ texture_urls|to_json|default:'{}'|safe }},
+            {# Shapes the page draws itself, fetched from their display address (ADR 0067). #}
+            "shapesUrls":           {{ shapes_urls|to_json|default:'{}'|safe }},
             {# escapejs: the URL carries query params, and `&amp;` would break JSON.parse #}
             "martinBoundaryStatsUrl": "{{ martin_boundary_stats_url|escapejs }}",
             "boundaryStatsLevels":  {{ boundary_stats_levels|to_json }},
@@ -745,6 +747,7 @@
     <script src="{% static 'js/colour_table.js' %}"></script>
     <script src="{% static 'js/legend.js' %}"></script>
     <script src="{% static 'js/area_map.js' %}"></script>
+    <script src="{% static 'js/shapes.js' %}"></script>
     <script src="{% static 'js/item-detail.js' %}"></script>
     <script>
         document.addEventListener('DOMContentLoaded', function () {
