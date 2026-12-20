@@ -31,14 +31,14 @@ def on_published(collection, items, *, dispatch=True) -> int:
         queued += _run_units(product, found, dispatch=dispatch, reason=DerivationRun.RetryReason.INPUT_STALE)
     for product in DerivedProduct.objects.filter(state=DerivedProduct.State.LIVE).select_related("organisation"):
         try:
-            reads = any(entry.collection == collection for entry in reading.inputs(product))
+            readings = [entry for entry in reading.inputs(product) if entry.collection == collection]
         except Exception:  # one product that cannot be read never stops another's arrivals
             logger.exception("Cannot tell what product %s reads", product.pk)
             continue
-        if not reads:
+        if not readings:
             continue
         mode = run_modes.run_mode(product)
-        if mode.wakes_parked_units(product, collection):
+        if mode.wakes_parked_units(product, readings):
             readers.append(product)
         made_again = stale.get(product.pk, set())
         reached = mode.arrival_units(product, collection, items)

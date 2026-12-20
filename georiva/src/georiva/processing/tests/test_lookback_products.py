@@ -247,7 +247,8 @@ class ParkedUnitWakeTests(LookbackTestCase):
         resolve = ProductUnits.resolve_inputs
 
         def spy(adapter, unit):
-            seen.append(load._instant((unit or {}).get("period")) if (unit or {}).get("period") else None)
+            period = (unit or {}).get("period")
+            seen.append(load._instant(period) if period else None)
             return resolve(adapter, unit)
 
         with mock.patch.object(ProductUnits, "resolve_inputs", spy):
@@ -274,6 +275,43 @@ class ParkedUnitWakeTests(LookbackTestCase):
         self.assertEqual(self.statuses()[DEKADS[4]], DerivationRun.Status.NOT_READY)
         self.publish(3)
         self.assertEqual(sorted(self.totals()), DEKADS[2:])
+
+    def test_a_unit_waiting_for_another_read_of_its_arriving_dataset_is_woken_by_it(self):
+        # Each dekad less its mean over a baseline of the last dekad, read from the same dataset.
+        graph = total_graph()
+        nodes = graph["process_graph"]
+        del nodes["total"]
+        nodes["baseline"] = {
+            **mean_graph()["process_graph"]["load"],
+            "arguments": {
+                **mean_graph()["process_graph"]["load"]["arguments"],
+                "temporal_extent": ["2024-06-21T00:00:00Z", "2024-07-01T00:00:00Z"],
+            },
+        }
+        nodes["normal"] = {**mean_graph()["process_graph"]["mean"], "result": False}
+        nodes["normal"]["arguments"] = {**nodes["normal"]["arguments"], "data": {"from_node": "baseline"}}
+        nodes["anomaly"] = {
+            "process_id": "subtract",
+            "arguments": {"x": {"from_node": "value"}, "y": {"from_node": "normal"}},
+            "result": True,
+        }
+        anomaly = products.new_product(
+            organisation=self.organisation,
+            name="Dekad anomaly",
+            slug="rain-anomaly",
+            graph=graph,
+            arguments={},
+            run_mode=DerivedProduct.RunMode.PER_ARRIVAL,
+            output_variable="precip",
+        )
+        products.publish(anomaly)
+        self.publish(1)
+        self.assertEqual(self.statuses(anomaly)[DEKADS[0]], DerivationRun.Status.NOT_READY)
+
+        self.publish(5)
+        made = {item.time: item for item in Item.objects.filter(collection__slug="rain-anomaly")}
+        self.assertEqual(sorted(made), [DEKADS[0], DEKADS[4]])
+        np.testing.assert_array_equal(self.field(made[DEKADS[0]]), FIELDS[0] - FIELDS[4])
 
     def test_a_product_reading_the_arriving_dataset_over_a_range_is_woken_by_it(self):
         mean = products.new_product(
