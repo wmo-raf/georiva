@@ -549,6 +549,16 @@ class STACDataAssetFormatTests(TestCase):
         self.assertIn("from the data asset", description)
         self.assertNotIn("COG", description)
 
+    def test_an_item_of_outlines_offers_no_picture_titiler_cannot_draw(self):
+        """A product's areas are GeoJSON: Titiler draws no thumbnail or texture of them."""
+        self._asset(self.items[0], Asset.Format.GEOJSON, "application/geo+json")
+        assets = self._item(self.items[0])["assets"]
+        self.assertEqual(list(assets), ["tp_geojson"])
+
+    def test_a_variable_of_outlines_declares_no_visual(self):
+        self._asset(self.items[0], Asset.Format.GEOJSON, "application/geo+json")
+        self.assertEqual(self._collection()["item_assets"], {})
+
 
 class STACSlotItemTests(TestCase):
     """A calendar slot's Item, a normal over a baseline, is served as the baseline it spans, not as

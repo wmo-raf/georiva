@@ -268,8 +268,12 @@ What the Loader owns, and a plugin therefore does not:
   mismatch only warns. Format-specific validation belongs in
   the plugin's `post_process_fetched_file`.
 - **Persistence** — `FetchRun`, `FetchedFile`, and the feed's run statistics.
-- **Stopping and retrying** — the circuit breaker, the run time limit, and the
+- **Stopping and retrying** — the circuit breaker, the run time limit (reached,
+  the run completes with what it fetched and the next run carries on), and the
   retry of a run's own plan.
+- **Pacing** — a source's `request_interval` is waited between fetches, and a
+  429 is waited on (its `Retry-After`, capped) and asked again a few times before
+  it stops the run.
 
 Entry points:
 

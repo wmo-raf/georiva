@@ -141,6 +141,7 @@ class HTTPFetchStrategy(BaseFetchStrategy):
             if response.status_code >= 400:
                 scope, retry_after = _classify_status(response)
                 result.retry_after = retry_after
+                result.rate_limited = response.status_code == 429
                 return result.fail(f"HTTP {response.status_code} ({response.reason}): {url}", scope)
 
             # Get expected size

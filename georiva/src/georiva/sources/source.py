@@ -72,6 +72,10 @@ class BaseDataSource(ABC):
 
     type: str = ""  # 'ecmwf-aifs', 'gfs', 'chirps'
     label: str = ""  # 'ECMWF AIFS', 'NOAA GFS', 'CHIRPS'
+    #: Seconds the loader waits between two fetches from this source: a server
+    #: that throttles a burst of requests is asked at a pace it accepts. A feed
+    #: may set its own with the `request_interval` config key.
+    request_interval: float = 0.0
 
     def __init__(self, config: dict, fetch_strategy: BaseFetchStrategy = None):
         if not self.type:
@@ -85,6 +89,8 @@ class BaseDataSource(ABC):
             raise ValueError(f"{self.__class__.__name__} must define 'fetch_strategy'")
 
         self.config = config
+        if (config or {}).get("request_interval") is not None:
+            self.request_interval = float(config["request_interval"])
         self.logger = logging.getLogger(f"georiva.datasource.{self.type}")
 
     @property

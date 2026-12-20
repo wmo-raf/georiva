@@ -181,6 +181,7 @@ class Loader:
         on_file_fetched: Callable | None = None,  # Callback after each file
         resumed_from=None,  # FetchRun this run retries; its failed requests are the plan
         clock: Callable[[], float] = time.monotonic,  # Seam for the run time limit
+        sleep: Callable[[float], None] = time.sleep,  # Seam for pacing and rate-limit waits
     ):
         self.data_source = data_source
         self.fetch_strategy = self.data_source.fetch_strategy()
@@ -189,6 +190,7 @@ class Loader:
         self.data_feed = data_feed
         self.resumed_from = resumed_from
         self.clock = clock
+        self.sleep = sleep
 
         self.logger = logging.getLogger(f"georiva.loader.{data_source.name.replace(' ', '_').lower()}")
         self._temp_dir: str | None = None
@@ -473,8 +475,11 @@ class Loader:
         # Fetch files
         for i, (request, ff) in enumerate(to_fetch, 1):
             # Checked between files only: a file in progress has its own limit.
+            # Reaching it is not a failure: a long backfill is fetched over several
+            # runs, each ending here and the next planning from what is held.
             if self.clock() - run_started >= run_max_seconds:
-                raise RunStopped(f"run exceeded its time limit ({_format_duration(run_max_seconds)})")
+                self._cut_at_time_limit(fetch_run, result, to_fetch[i - 1 :], run_max_seconds)
+                break
 
             self.logger.info(f"[{i}/{len(to_fetch)}] Fetching {request.filename}")
 
@@ -482,7 +487,9 @@ class Loader:
                 ff.mark_fetching()
                 walk.in_flight = ff
 
-            fetch_result = self._fetch_and_store(request)
+            if i > 1:
+                self._pace()
+            fetch_result = self._fetch_patiently(request)
             result.fetch_results.append(fetch_result)
 
             if fetch_result.success:
@@ -519,6 +526,43 @@ class Loader:
             walk.in_flight = None
             progress.advance(label=request.filename)
             counted()
+
+    def _pace(self):
+        """Wait the source's interval between two fetches, if it has one."""
+        interval = getattr(self.data_source, "request_interval", 0) or 0
+        if isinstance(interval, int | float) and interval > 0:
+            self.sleep(interval)
+
+    def _fetch_patiently(self, request):
+        """Fetch and store `request`; when the source says it is asked too often,
+        wait as it asks (within the cap) and ask again, a few times, before the
+        refusal goes to the run as a failure."""
+        fetch_result = self._fetch_and_store(request)
+        for _ in range(settings.GEORIVA_FETCH_RATE_LIMIT_WAITS):
+            if fetch_result.success or not fetch_result.rate_limited:
+                break
+            wait = min(
+                fetch_result.retry_after or settings.GEORIVA_FETCH_RATE_LIMIT_DEFAULT_WAIT_SECONDS,
+                settings.GEORIVA_FETCH_RATE_LIMIT_MAX_WAIT_SECONDS,
+            )
+            self.logger.warning(f"Rate limited on {request.filename}: waiting {wait:g}s before asking again")
+            self.sleep(wait)
+            fetch_result = self._fetch_and_store(request)
+        return fetch_result
+
+    def _cut_at_time_limit(self, fetch_run, result, unreached, run_max_seconds):
+        """End the plan before `unreached`, as a max_files cut does: their rows go,
+        so requested = fetched + skipped + failed still holds and the run completes."""
+        from georiva.sources.models import FetchedFile
+
+        self.logger.info(
+            f"Reached the run time limit ({_format_duration(run_max_seconds)}): {len(unreached)} left for the next run"
+        )
+        result.files_requested -= len(unreached)
+        if fetch_run:
+            FetchedFile.objects.filter(pk__in=[ff.pk for _, ff in unreached if ff]).delete()
+            fetch_run.files_requested = result.files_requested
+            fetch_run.save(update_fields=["files_requested"])
 
     def _settle_plan(self, fetch_run, walk: _PlanWalk, stop_reason: str | None):
         """Let go of the source and leave no plan row unsettled, once the walk
