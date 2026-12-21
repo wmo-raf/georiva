@@ -31,6 +31,7 @@ directly — under the step cap like any other Direct read.
 from __future__ import annotations
 
 import logging
+from contextlib import contextmanager
 from datetime import datetime
 from typing import TYPE_CHECKING
 
@@ -71,10 +72,20 @@ class UpstreamStoreRangeTooLarge(RangeTooLarge):
     """
 
 
+class Busy(Exception):
+    """Raised rather than read one more series from an Upstream store while as many
+    as may be, ``GEORIVA_TIMESERIES_MAX_CONCURRENT_STORE``, are being read. Its
+    message is for the caller."""
+
+
 class RunNotSelectable(Exception):
     """Raised when ``reference_time`` names no run the Collection can answer from.
     Its message is for the caller."""
 
+
+#: How long a series read from an Upstream store may hold its slot, in seconds: as
+#: long as the web server lets a request run. A slower one no longer counts.
+STORE_HOLD_SECONDS = 300
 
 #: The ``reference_time`` that asks for the Collection's newest closed run.
 LATEST = "latest"
@@ -247,7 +258,7 @@ class TimeseriesService:
         self._refuse_too_many_direct_reads(rows, [asset for asset in local if asset.pk in direct])
         if not rows:
             return pd.Series([], index=pd.DatetimeIndex([]), name=name, dtype="float64")
-        with values.session(stores_opened_since=opened_since) as session:
+        with self._a_store_slot(needed=bool(in_stores)), values.session(stores_opened_since=opened_since) as session:
             try:
                 read_values = read(session, reads)
             except values.TimeseriesStoreUnreadable:
@@ -257,6 +268,24 @@ class TimeseriesService:
                 self._refuse_too_many_direct_reads(rows, local)
                 read_values = read(session, [asset for _, asset in rows])
         return self._as_series(rows, read_values, name)
+
+    @staticmethod
+    @contextmanager
+    def _a_store_slot(*, needed: bool):
+        """Hold one of the instance's slots for reading a series from an Upstream
+        store, where one is ``needed``. Raises Busy when none is free."""
+        from django.conf import settings
+
+        from georiva.core.concurrency import a_slot
+
+        if not needed:
+            yield
+            return
+        slots = settings.GEORIVA_TIMESERIES_MAX_CONCURRENT_STORE
+        with a_slot("timeseries-store-slot", slots=slots, seconds=STORE_HOLD_SECONDS) as free:
+            if not free:
+                raise Busy("Other time series are being read from upstream just now. Try again in a moment.")
+            yield
 
     @staticmethod
     def _from_timeseries_store(variable, rows: list, local: list) -> list:

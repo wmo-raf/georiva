@@ -33,9 +33,21 @@ from .serializers import (
     PointRequestSerializer,
     PointResponseSerializer,
 )
-from .service import RangeTooLarge, TimeseriesService
+from .service import Busy, RangeTooLarge, TimeseriesService
 
 logger = logging.getLogger(__name__)
+
+
+#: When whoever was told to try again may, in seconds.
+RETRY_AFTER_SECONDS = 5
+
+
+def _try_again(detail: str) -> Response:
+    return Response(
+        {"detail": detail},
+        status=status.HTTP_503_SERVICE_UNAVAILABLE,
+        headers={"Retry-After": str(RETRY_AFTER_SECONDS)},
+    )
 
 
 def _store_failed(variable, why: StoreUnreadable | StoreNotAnswering) -> Response:
@@ -47,10 +59,7 @@ def _store_failed(variable, why: StoreUnreadable | StoreNotAnswering) -> Respons
     """
     logger.warning("Timeseries of %s: its upstream store could not be read: %s", variable.slug, why)
     if isinstance(why, StoreNotAnswering):
-        return Response(
-            {"detail": "The upstream source of these values did not answer. Try again in a moment."},
-            status=status.HTTP_503_SERVICE_UNAVAILABLE,
-        )
+        return _try_again("The upstream source of these values did not answer. Try again in a moment.")
     return Response(
         {"detail": "The upstream source of these values could not be read. An administrator can re-check its feed."},
         status=status.HTTP_502_BAD_GATEWAY,
@@ -109,6 +118,8 @@ class PointTimeseriesView(APIView):
             )
         except (StoreUnreadable, StoreNotAnswering) as exc:
             return _store_failed(variable, exc)
+        except Busy as exc:
+            return _try_again(str(exc))
         except RangeTooLarge as exc:
             return Response(
                 {"detail": str(exc)},
@@ -194,6 +205,8 @@ class AreaTimeseriesView(APIView):
             )
         except (StoreUnreadable, StoreNotAnswering) as exc:
             return _store_failed(variable, exc)
+        except Busy as exc:
+            return _try_again(str(exc))
         except RangeTooLarge as exc:
             return Response(
                 {"detail": str(exc)},

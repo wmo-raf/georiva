@@ -45,6 +45,7 @@ georiva/src/georiva/          # Main Django application
 │   │                         #   addresses.py, auth_view.py, config_view.py, palette_cache.py,
 │   │                         #   remote_assets.py (where Titiler finds a Remote asset, ADR 0043, or a Store
 │   │                         #   asset's store, array and pins, ADR 0044 §9)
+│   ├── concurrency.py        # `held` and `a_slot`: Redis limits on what runs at once across the instance
 │   ├── values/               # What values an asset holds (ADR 0046 §10): `values.session()` reads a field,
 │   │                         #   window, point or series of a local or Remote COG, north-up float32 / NaN;
 │   │                         #   `values.readable(assets)` narrows a queryset to the assets it can read (COG

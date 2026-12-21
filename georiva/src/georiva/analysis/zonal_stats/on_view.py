@@ -12,15 +12,13 @@ nobody viewing a file.
 """
 
 import logging
-from contextlib import contextmanager
 from time import monotonic
 
 from django.conf import settings
-from django.core.cache import cache
 from django.utils.translation import gettext_lazy as _
-from redis.exceptions import LockError
 
 from georiva.core import values
+from georiva.core.concurrency import a_slot, held
 
 from .area_map import area_map
 from .service import (
@@ -142,22 +140,11 @@ def ensure_level_stats(asset, level: int) -> bool:
     return True
 
 
-@contextmanager
 def _held(name, *, wait=0):
     """Hold the lock ``name``, waiting up to ``wait`` seconds for it. Yields whether it was got."""
-    lock = cache.lock(name, timeout=HOLD_SECONDS)
-    got = lock.acquire(blocking=bool(wait), blocking_timeout=wait or None)
-    try:
-        yield got
-    finally:
-        if got:
-            try:
-                lock.release()
-            except LockError:
-                logger.warning("%s was held longer than %d s and had expired", name, HOLD_SECONDS)
+    return held(name, seconds=HOLD_SECONDS, wait=wait)
 
 
-@contextmanager
 def _a_slot(*, upstream=False):
     """Hold one of the instance's computation slots, or of those for reading
     an Upstream store. Yields whether one was free."""
@@ -165,9 +152,4 @@ def _a_slot(*, upstream=False):
         slots, name = settings.GEORIVA_AREA_STATISTICS_MAX_CONCURRENT_UPSTREAM, "area-statistics-upstream-slot"
     else:
         slots, name = settings.GEORIVA_AREA_STATISTICS_MAX_CONCURRENT, "area-statistics-slot"
-    for number in range(slots):
-        with _held(f"{name}:{number}") as got:
-            if got:
-                yield True
-                return
-    yield False
+    return a_slot(name, slots=slots, seconds=HOLD_SECONDS)

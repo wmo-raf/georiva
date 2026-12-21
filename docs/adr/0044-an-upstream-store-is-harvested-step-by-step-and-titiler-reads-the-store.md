@@ -299,7 +299,8 @@ the store, and Titiler draws maps by reading the store itself.**
   Steps are picked as for any Collection: the newest run at each valid time, or the run `reference_time` names (ADR
   0058 §12). One request reads at most `GEORIVA_TIMESERIES_MAX_STORE_STEPS` steps, 250 by default, enough for a whole
   GFS run of 209. That run took about 95 s when measured, some 0.45 s a step; 48 hours of it took 17 s. A store this
-  process has open already is read again (ADR 0065 §12). Zonal statistics were out too: *since #984* they are
+  process has open already is read again (ADR 0065 §12). At most `GEORIVA_TIMESERIES_MAX_CONCURRENT_STORE` such
+  requests are read at once across the instance, 2 by default; one more is told to try again. Zonal statistics were out too: *since #984* they are
   computed over a store asset when someone views its area map, and never as data arrives (ADR 0065 §12).
 - A cache shared across tile server workers. Measured, it would save the 0.5 s a worker takes to read a new field
   (0.8 s at the median when read directly), at most once

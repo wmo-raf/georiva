@@ -7,11 +7,13 @@ address; everything from the request down to the field decode is real.
 from unittest import mock
 
 import numpy as np
+from django.core.cache import cache
 from django.test import TestCase, override_settings
 from django.urls import reverse
 from rasterio.io import MemoryFile
 from rasterio.transform import from_bounds
 
+from georiva.analysis.timeseries.service import TimeseriesService
 from georiva.core.models import Asset, Variable
 from georiva.core.storage.asset_location import AssetLocation
 from georiva.core.values import store as store_module
@@ -37,13 +39,18 @@ def constant(value):
     return lambda run, step: np.full((4, 8), float(value))
 
 
+def forget_slots():
+    cache.delete_pattern("timeseries-store-slot*")
+
+
 class StoreSeriesMixin:
     """Two runs of three six-hourly steps, twelve hours apart: they share 23 March, 00:00."""
 
     def setUp(self):
         super().setUp()
-        store_module.KEPT.clear()
-        self.addCleanup(store_module.KEPT.clear)
+        for forget in (store_module.KEPT.clear, forget_slots):
+            forget()
+            self.addCleanup(forget)
         dial_org(self.client, "kenya")
         self.store = LocalStore(
             self,
@@ -203,3 +210,35 @@ class StepHeldInBothPlacesTests(StoreSeriesMixin, TestCase):
                 response = self.point(time_end="2026-03-22T18:00:00Z")
 
         self.assertEqual(self.values(response), [("03-22T12", 26.85), ("03-22T18", 13.85)])
+
+
+class StoreSeriesAtOnceTests(StoreSeriesMixin, TestCase):
+    """So many series are read from Upstream stores at once, across the instance."""
+
+    @override_settings(GEORIVA_TIMESERIES_MAX_CONCURRENT_STORE=0)
+    def test_one_over_the_limit_is_told_to_try_again_and_opens_nothing(self):
+        for response in (self.point(), self.area()):
+            self.assertEqual(response.status_code, 503, response.content)
+            self.assertIn("Try again", response.json()["detail"])
+            self.assertIn("Retry-After", response.headers)
+        self.assertEqual(self.opened.call_count, 0)
+
+    @override_settings(GEORIVA_TIMESERIES_MAX_CONCURRENT_STORE=1)
+    def test_another_is_turned_away_only_while_one_is_being_read(self):
+        with TimeseriesService()._a_store_slot(needed=True):
+            self.assertEqual(self.point().status_code, 503)
+
+        self.assertEqual(self.point().status_code, 200)
+
+    @override_settings(GEORIVA_TIMESERIES_MAX_CONCURRENT_STORE=1)
+    def test_a_read_that_fails_gives_its_place_back(self):
+        self.opened.side_effect = OSError("down")
+        with self.assertLogs("georiva.analysis.timeseries.views", "WARNING"):
+            self.assertIn("did not answer", self.point().json()["detail"])
+        self.opened.side_effect = None
+
+        self.assertEqual(self.point().status_code, 200)
+
+    @override_settings(GEORIVA_TIMESERIES_MAX_CONCURRENT_STORE=0)
+    def test_a_range_with_nothing_in_a_store_needs_no_place(self):
+        self.assertEqual(self.values(self.point(time_start="2027-01-01T00:00:00Z")), [])
