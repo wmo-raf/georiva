@@ -1,7 +1,8 @@
 {% load i18n %}
 {% comment %}
     The box beside the pointer on an area map: the area's name, the statistic the
-    map shows, then mean, min and max. Filled and placed by js/area_map.js; each
+    map shows, then mean, min and max; for an area too small for the grid, a note
+    in place of those three, which are all the one cell's value (#985). Filled and placed by js/area_map.js; each
     page brings its own styles. Takes `id`.
 {% endcomment %}
 <div class="gr-boundary-tooltip" id="{{ id }}" hidden>
@@ -22,4 +23,5 @@
         <span class="gr-boundary-tooltip-label">{% trans "Maximum" %}</span>
         <span class="gr-boundary-tooltip-value" data-part="max"></span>
     </div>
+    <p class="gr-boundary-tooltip-note" data-part="small" hidden>{% trans "Too small for this grid: this is the value of the one grid cell it lies in." %}</p>
 </div>

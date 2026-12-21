@@ -13,6 +13,9 @@ class BoundaryZonalStats(TimescaleModel, TimeStampedModel):
     Unique constraint: (item, variable, boundary) — one row per
     boundary per variable per timestep.  Safe to re-compute with
     bulk_create(update_conflicts=True).
+
+    A ``count`` of 0 marks a boundary too small to hold a grid cell's centre:
+    mean, min and max are the value of the one cell it lies in (#985).
     """
 
     # -------------------------------------------------------------------------

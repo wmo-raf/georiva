@@ -197,19 +197,26 @@
             if (this.tooltip) this.tooltip.hidden = true;
         }
 
-        /** The area's name, the statistic the map shows, then the others of mean, min and max, in the served unit. */
+        /**
+         * The area's name, the statistic the map shows, then the others of mean, min and max, in the
+         * served unit. An area holding no cell's centre has a count of 0 and the value of the cell it
+         * lies in (#985): the box says so in place of the others, which are that same value.
+         */
         _fillTooltip(props) {
             const {statistic, statistic_label: label, unit} = this.areaMap;
             const part = name => this.tooltip.querySelector(`[data-part="${name}"]`);
             const value = key => (props[key] != null ? `${GeoRivaLegend.readout(Number(props[key]))} ${unit}`.trim() : '—');
+
+            const small = props.count === 0;
 
             part('name').textContent = props.name_3 || props.name_2 || props.name_1 || props.name_0 || '—';
             part('label').textContent = label;
             part('shown').textContent = value(statistic);
             ['mean', 'min', 'max'].forEach(key => {
                 part(key).textContent = value(key);
-                part(key).parentElement.hidden = key === statistic;
+                part(key).parentElement.hidden = small || key === statistic;
             });
+            part('small').hidden = !small;
         }
     }
 

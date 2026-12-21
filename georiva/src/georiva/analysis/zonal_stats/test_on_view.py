@@ -150,6 +150,48 @@ class AreaStatisticsRequestTests(TestCase):
         self.assertEqual(bounds["items"]["type"], "number")
         self.assertTrue(bounds["nullable"])
 
+    # -- areas too small for the grid (#985) -----------------------------------
+
+    def make_small(self):
+        """Leave level 1 one area, holding no cell's centre."""
+        AdminBoundary.objects.filter(pk=self.boundary.pk).update(
+            geom=MultiPolygon(Polygon.from_bbox((0.1, 0.1, 0.2, 0.2)))
+        )
+
+    def test_an_area_smaller_than_a_cell_has_a_value_and_no_cells(self):
+        self.make_small()
+
+        answer = self.ask().json()
+
+        self.assertTrue(answer["has_values"])
+        self.assertEqual(answer["bounds"], [0.1, 0.1, 0.2, 0.2])
+        row = BoundaryZonalStats.objects.get()
+        self.assertEqual((row.mean, row.count, row.sum), (1.0, 0, None))
+
+    def test_a_sum_has_no_value_where_every_area_is_smaller_than_a_cell(self):
+        self.make_small()
+        Variable.objects.filter(pk=self.tree["variable"].pk).update(area_statistic="sum")
+
+        answer = self.ask().json()
+
+        self.assertFalse(answer["has_values"])
+        self.assertIsNone(answer["bounds"])
+
+    def test_blank_rows_given_values_by_computing_again_change_the_version(self):
+        self.make_small()
+        first = self.ask().json()
+        # As the area was left before #985.
+        BoundaryZonalStats.objects.update(mean=None, min=None, max=None, count=None)
+        blank = self.ask().json()
+        self.assertFalse(blank["has_values"])
+
+        service.compute_asset_stats(Asset.objects.get(pk=self.asset.pk), overwrite=True)
+
+        again = self.ask().json()
+        self.assertTrue(again["has_values"])
+        self.assertNotEqual(again["version"], blank["version"])
+        self.assertEqual(again["version"], first["version"])
+
     # -- limits --------------------------------------------------------------
 
     @override_settings(GEORIVA_AREA_STATISTICS_MAX_CONCURRENT=2)

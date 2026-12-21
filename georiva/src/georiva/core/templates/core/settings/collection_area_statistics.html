@@ -3,8 +3,9 @@
 
 {% comment %}
     The Area statistics tab (ADR 0065): when they are computed, each choice
-    explained beside it, then the boundary levels they are computed at and the
-    variables that have an area map.
+    explained beside it, then the boundary levels they are computed at, with a
+    warning where areas are too small for the grid (#985), and the variables that
+    have an area map.
 {% endcomment %}
 
 {% block tab_fields %}
@@ -27,6 +28,20 @@
     {% endif %}
 
     {% formattedfield form.boundary_stats_levels %}
+
+    {% if small_areas %}
+        <div class="help-block help-warning" data-small-areas>
+            {% icon name="warning" classname="default" %}
+            <p>{% trans "Some areas are too small for this collection's grid. Each is given the value of the one grid cell it lies in, and is marked so on the map. It has no sum." %}</p>
+            <ul>
+                {% for found in small_areas %}
+                    <li>{% blocktrans trimmed with level=found.level small=found.small total=found.total %}
+                        Level {{ level }}: {{ small }} of {{ total }} areas
+                    {% endblocktrans %}</li>
+                {% endfor %}
+            </ul>
+        </div>
+    {% endif %}
 
     {% if form.area_map_variables %}
         {% formattedfield form.area_map_variables %}

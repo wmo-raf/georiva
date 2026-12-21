@@ -1013,7 +1013,8 @@ _Avoid_: time-series Zarr, Zarr archive, Upstream store (another thing: an Upstr
 
 **Area statistics** (`BoundaryZonalStats`):
 A field summarised over every administrative boundary of a level: mean, min, max, sum, spread and cell count, stored
-in the source unit. One row per Item, Variable and boundary. The admin's name for zonal statistics over boundaries;
+in the source unit. One row per Item, Variable and boundary. An area too small to hold a grid cell's centre has the
+value of the one cell it lies in, a cell count of 0 and no sum (#985, ADR 0065 §13). The admin's name for zonal statistics over boundaries;
 an area drawn by a user is an area timeseries instead.
 _Avoid_: boundary aggregates, district stats
 

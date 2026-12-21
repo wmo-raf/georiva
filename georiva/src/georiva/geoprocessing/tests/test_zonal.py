@@ -70,6 +70,47 @@ class ZonalStatsFromArrayTests(unittest.TestCase):
         self.assertEqual(as_json, as_shapely)
 
 
+class SmallerThanACellTests(unittest.TestCase):
+    """A geometry holding no cell's centre has the value of the one cell it lies in, and a count of 0 (#985)."""
+
+    def setUp(self):
+        # Cell size 1 over (0,0,4,4), values 0..15 from the top left; centres at .5.
+        self.data = np.arange(16, dtype="float32").reshape(4, 4)
+
+    def stats(self, geom, *, transform=None, crs="EPSG:4326"):
+        (row,) = zonal_stats_from_array(self.data, transform or from_bounds(0, 0, 4, 4, 4, 4), crs, [("g", geom)])
+        row.pop("key")
+        return row
+
+    def assert_value_of_one_cell(self, row, value):
+        self.assertEqual(row, {"mean": value, "min": value, "max": value, "sum": None, "std": None, "count": 0})
+
+    def test_it_has_the_value_of_the_cell_it_lies_in(self):
+        self.assert_value_of_one_cell(self.stats(_square(2.1, 2.1, 2.3, 2.3)), 6.0)
+
+    def test_the_cell_is_that_of_a_point_inside_it(self):
+        # A "C" whose centroid is in the cell to its right.
+        c_shape = [[0.9, 1.1], [1.9, 1.1], [1.9, 1.2], [0.95, 1.2], [0.95, 1.8], [1.9, 1.8], [1.9, 1.9], [0.9, 1.9]]
+        self.assert_value_of_one_cell(self.stats({"type": "Polygon", "coordinates": [[*c_shape, c_shape[0]]]}), 8.0)
+
+    def test_on_a_projected_grid(self):
+        to_metres = from_bounds(*transform_bounds("EPSG:4326", "EPSG:3857", 0, 0, 4, 4), 4, 4)
+        row = self.stats(_square(2.1, 2.1, 2.3, 2.3), transform=to_metres, crs="EPSG:3857")
+        self.assert_value_of_one_cell(row, 6.0)
+
+    def test_it_has_no_value_where_its_cell_has_none(self):
+        self.data[1, 2] = np.nan
+        self.assertEqual(self.stats(_square(2.1, 2.1, 2.3, 2.3)), dict(zonal.EMPTY_STATS))
+
+    def test_it_has_no_value_just_off_the_grid(self):
+        self.assertEqual(self.stats(_square(4.1, 2.1, 4.3, 2.3)), dict(zonal.EMPTY_STATS))
+        self.assertEqual(self.stats(_square(-0.3, 2.1, -0.1, 2.3)), dict(zonal.EMPTY_STATS))
+
+    def test_one_holding_only_empty_cells_borrows_from_no_other(self):
+        self.data[1, 1:3] = np.nan
+        self.assertEqual(self.stats(_square(1.1, 2.1, 2.9, 2.9)), dict(zonal.EMPTY_STATS))
+
+
 def _whole_grid_stats(data, transform, crs, geom):
     """The statistics as they were computed before #981: the whole grid masked by each geometry."""
     height, width = data.shape
@@ -104,7 +145,6 @@ class CroppingChangesNoStatisticTests(unittest.TestCase):
         "across the right edge": _square(40.4, -1.2, 50.0, 1.9),
         "wider than the grid": _square(0.0, -40.0, 80.0, 40.0),
         "on cell edges": _square(32.0, -3.0, 34.0, -1.0),
-        "smaller than a cell": _square(35.01, 1.01, 35.02, 1.02),
         "with a hole": {
             "type": "Polygon",
             "coordinates": [_square(33, -3, 39, 3)["coordinates"][0], _square(35, -1, 37, 1)["coordinates"][0]],
@@ -133,7 +173,6 @@ class CroppingChangesNoStatisticTests(unittest.TestCase):
         rows = self.assert_unchanged(from_bounds(*self.BOUNDS, 120, 100), "EPSG:4326")
         self.assertGreater(rows["inside"]["count"], 0)
         self.assertIsNone(rows["outside"]["count"])
-        self.assertIsNone(rows["smaller than a cell"]["count"])
 
     def test_worked_through_in_blocks(self):
         with mock.patch.object(zonal, "_CELLS_PER_BLOCK", 500):

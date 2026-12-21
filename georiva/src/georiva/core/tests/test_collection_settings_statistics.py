@@ -1,10 +1,16 @@
 """A Collection's Area statistics tab (ADR 0059, ADR 0065): when they are computed, at which boundary
 levels, and which Variables have an area map."""
 
+from datetime import timedelta
+
+from adminboundarymanager.models import AdminBoundary
 from bs4 import BeautifulSoup
+from django.contrib.gis.geos import MultiPolygon, Polygon
 from django.urls import reverse
 
-from georiva.core.models import Collection, Variable
+from georiva.analysis.zonal_stats import service
+from georiva.analysis.zonal_stats.models import BoundaryZonalStats
+from georiva.core.models import Collection, Item, Variable
 from georiva.core.testing import sign_in_member
 from georiva.harvest.models import HarvestFeed, UpstreamShape
 from georiva.organisations.testing import dial_org, make_org_tree, make_organisation
@@ -323,3 +329,78 @@ class AreaMapVariablesTests(_Settings):
 
     def test_the_tab_warns_about_averages_of_directions(self):
         self.assertContains(self.client.get(self.url), "Averages of directions, such as wind direction, are misleading")
+
+
+class AreasTooSmallTests(_Settings):
+    """The tab says at which levels areas are smaller than the collection's grid can tell apart (#985)."""
+
+    def setUp(self):
+        super().setUp()
+        service._shapes_held.clear()
+        self.addCleanup(service._shapes_held.clear)
+        self.url = self.tab_url("area-statistics")
+        self.item = self.collection.items.get()
+        self.wide = self.load(1, (-10, -10, 10, 10))
+        self.small = [self.load(3, (at, 0.1, at + 0.2, 0.2)) for at in (0.1, 2.1)]
+        self.load(3, (0, 0, 3, 3))
+        self.load(3, (50, 50, 50.2, 50.2))  # off the grid, which says nothing of its size
+
+    def load(self, level, bbox):
+        return AdminBoundary.objects.create(
+            name_0="Testland", gid_0="TST", level=level, geom=MultiPolygon(Polygon.from_bbox(bbox))
+        )
+
+    def warning(self):
+        found = BeautifulSoup(self.client.get(self.url).content, "html.parser").select_one("[data-small-areas]")
+        return found and " ".join(found.get_text(" ").split())
+
+    def add_item(self, days):
+        return Item.objects.create(collection=self.collection, time=self.item.time + timedelta(days=days))
+
+    def add_statistics(self, item, counts):
+        for boundary, count in zip(self.small, counts, strict=True):
+            BoundaryZonalStats.objects.create(
+                item=item, time=item.time, variable=self.variable, boundary=boundary, count=count
+            )
+
+    def give_grid(self, cells=40):
+        Item.objects.filter(pk=self.item.pk).update(bounds=[-20, -20, 20, 20], width=cells, height=cells)
+
+    def test_it_counts_them_per_level_on_the_grid_of_the_newest_item(self):
+        self.give_grid()
+
+        self.assertIn("Level 3: 2 of 4 areas", self.warning())
+        self.assertNotIn("Level 1", self.warning())
+
+    def test_a_grid_fine_enough_has_no_warning(self):
+        self.give_grid(cells=400)
+
+        self.assertIsNone(self.warning())
+
+    def test_a_collection_without_data_or_a_known_grid_has_no_warning(self):
+        self.assertIsNone(self.warning())
+        self.item.delete()
+        self.assertIsNone(self.warning())
+
+    def test_without_a_known_grid_they_are_counted_from_the_newest_statistics(self):
+        """A virtual forecast's items do not say what grid they are on."""
+        self.add_statistics(self.item, (0, 0))
+        self.add_statistics(self.add_item(days=1), (0, 5))
+
+        self.assertIn("Level 3: 1 of 4 areas", self.warning())
+
+    def test_statistics_from_before_small_areas_had_values_do_not_hide_them(self):
+        self.add_statistics(self.item, (0, 0))
+        self.add_statistics(self.add_item(days=1), (None, 5))
+
+        self.assertIn("Level 3: 2 of 4 areas", self.warning())
+
+    def test_it_does_not_stop_a_save(self):
+        self.give_grid()
+
+        response = self.client.post(
+            self.url, {**ON_VIEW, "boundary_stats_levels": ["3"], "area_map_variables": [self.variable.pk]}
+        )
+
+        self.assertRedirects(response, self.page_url)
+        self.assertEqual(self.saved().boundary_stats_levels, [3])
