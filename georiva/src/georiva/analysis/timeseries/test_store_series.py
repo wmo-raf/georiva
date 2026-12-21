@@ -9,8 +9,11 @@ from unittest import mock
 import numpy as np
 from django.test import TestCase, override_settings
 from django.urls import reverse
+from rasterio.io import MemoryFile
+from rasterio.transform import from_bounds
 
 from georiva.core.models import Asset, Variable
+from georiva.core.storage.asset_location import AssetLocation
 from georiva.core.values import store as store_module
 from georiva.harvest import upstream
 from georiva.harvest.testing import LocalStore, StoreArray, StoreVariable, StoreVector
@@ -172,3 +175,31 @@ class StoreSeriesThatCannotBeAnsweredTests(StoreSeriesMixin, TestCase):
                 self.assertEqual(response.status_code, 502, response.content)
                 self.assertIn("could not be read", response.json()["detail"])
                 self.assertNotIn("elsewhere", response.content.decode())
+
+    def test_an_upstream_that_does_not_answer_is_tried_once_and_says_so(self):
+        for ask in (self.point, self.area):
+            self.opened.reset_mock()
+            self.opened.side_effect = ValueError("https://secret.example timed out")
+            with self.subTest(ask.__name__), self.assertLogs("georiva.analysis.timeseries.views", "WARNING"):
+                response = ask()
+
+                self.assertEqual(response.status_code, 503, response.content)
+                self.assertIn("did not answer", response.json()["detail"])
+                self.assertNotIn("secret", response.content.decode())
+                # Not once by each of the threads that read a series.
+                self.assertEqual(self.opened.call_count, 1)
+
+
+class StepHeldInBothPlacesTests(StoreSeriesMixin, TestCase):
+    def test_our_own_cog_is_read_before_the_upstreams_store(self):
+        stored = Asset.objects.filter(variable__slug="temperature").order_by("item__time").first()
+        Asset.objects.create(item=stored.item, variable=stored.variable, format=Asset.Format.COG, href="kenya/t.tif")
+        with MemoryFile() as memory:
+            with memory.open(
+                driver="GTiff", width=8, height=4, count=1, dtype="float32", transform=from_bounds(0, -20, 80, 20, 8, 4)
+            ) as cog:
+                cog.write(np.full((4, 8), 300.0, dtype="float32"), 1)
+            with mock.patch.object(AssetLocation, "open_raster", lambda location: memory.open()):
+                response = self.point(time_end="2026-03-22T18:00:00Z")
+
+        self.assertEqual(self.values(response), [("03-22T12", 26.85), ("03-22T18", 13.85)])

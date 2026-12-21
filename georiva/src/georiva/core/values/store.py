@@ -48,7 +48,8 @@ import asyncio
 import re
 import threading
 from collections import OrderedDict
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
@@ -120,6 +121,11 @@ class StoreDataNotPinned(StoreUnreadable):
 
 class StoreAddressRefused(StoreUnreadable):
     """The store's address is one its reader may not open: plain ``http`` where it was not allowed (ADR 0042 §9)."""
+
+
+class StoreNotAnswering(OSError):
+    """The store could not be opened, or a read of it failed, for a reason that is
+    not what it holds: its host is down or slow. Asked again, it may answer."""
 
 
 @dataclass(frozen=True)
@@ -353,8 +359,19 @@ class OpenStores:
             self._fields.clear()
             self._field_locks.clear()
 
+    def open(self, wanted: Iterable[StoreSlice]) -> None:
+        """Open the store of each of ``wanted``, once each, ahead of reading them from
+        several threads: one that does not answer is then tried once, not by each thread."""
+        for one in {self._store_key(one): one for one in wanted}.values():
+            with _answering():
+                self._store(one)
+
+    @staticmethod
+    def _store_key(wanted: StoreSlice) -> tuple:
+        return (wanted.store, wanted.pins, wanted.allow_http)
+
     def _store(self, wanted: StoreSlice) -> _OpenStore:
-        key = (wanted.store, wanted.pins, wanted.allow_http)
+        key = self._store_key(wanted)
         with self._lock_for(self._store_locks, key):
             if key not in self._stores:
 
@@ -366,19 +383,31 @@ class OpenStores:
             return self._stores[key]
 
     def _read(self, wanted: StoreSlice) -> _ArraySource:
-        store = self._store(wanted)
-        try:
-            return store.field(wanted)
-        except StoreUnreadable:
-            # The store answered: opened again it would say the same.
-            raise
-        except Exception:
-            KEPT.let_go(store)
-            raise
+        with _answering():
+            store = self._store(wanted)
+            try:
+                return store.field(wanted)
+            except StoreUnreadable:
+                # The store answered: opened again it would say the same.
+                raise
+            except Exception:
+                KEPT.let_go(store)
+                raise
 
     def _lock_for(self, locks: dict, key) -> threading.Lock:
         with self._lock:
             return locks.setdefault(key, threading.Lock())
+
+
+@contextmanager
+def _answering():
+    """Raise any failure that is not the store's own answer as :class:`StoreNotAnswering`."""
+    try:
+        yield
+    except StoreUnreadable:
+        raise
+    except Exception as exc:
+        raise StoreNotAnswering(str(exc)) from exc
 
 
 class KeptStores:

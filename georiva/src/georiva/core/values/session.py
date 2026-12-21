@@ -246,6 +246,7 @@ class Session:
             return []
         conversions = [self._conversion(asset) for asset in assets]
         locations = _locations(assets)
+        self._stores.open(location for location in locations if isinstance(location, StoreSlice))
         with ThreadPoolExecutor(max_workers=min(SERIES_READ_WORKERS, len(assets))) as pool:
             return list(pool.map(read, locations, conversions))
 
@@ -358,15 +359,16 @@ def _locations(assets: Sequence) -> list:
     """:func:`_location` of each of ``assets``, asking the database once for all
     the Store assets among them."""
     located = [_named(asset) for asset in assets]
-    stores = [i for i, location in enumerate(located) if isinstance(location, AssetLocation) and location.is_store]
     # A bare location of a store names no field of it: only a row does.
-    stores = [i for i in stores if assets[i] is not located[i]]
+    rows = [i for i, asset in enumerate(assets) if not isinstance(asset, AssetLocation | Stored | StoreSlice)]
+    stores = [i for i in rows if located[i].is_store]
     for i, wanted in zip(stores, store_slices([assets[i] for i in stores]), strict=True):
         located[i] = wanted
     return located
 
 
 def _named(asset):
+    """``asset`` itself where it is a location already, or its row's."""
     if isinstance(asset, AssetLocation | Stored | StoreSlice):
         return asset
     if getattr(type(asset), "location", None) is not None:

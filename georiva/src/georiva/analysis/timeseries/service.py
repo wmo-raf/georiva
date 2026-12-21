@@ -2,7 +2,7 @@
 
 TimeseriesService — point and area time series, by Direct read (ADR 0058).
 
-A series is read from each COG asset in the requested window through
+A series is read from each readable asset in the requested window through
 ``core.values``: a local COG from our assets bucket, a Remote asset (ADR 0042)
 from upstream, both by range, in one reading session (ADR 0046 §12). There is
 no index to consult and no build to wait for, so a series is always current.
@@ -63,7 +63,7 @@ class DirectRangeTooLarge(RangeTooLarge):
     """
 
 
-class StoreRangeTooLarge(RangeTooLarge):
+class UpstreamStoreRangeTooLarge(RangeTooLarge):
     """Raised when a request would read more steps of an Upstream store than one
     request may (#780). Each is a whole field fetched and decoded while the caller
     waits. The bound is ``GEORIVA_TIMESERIES_MAX_STORE_STEPS``, counted after the
@@ -236,9 +236,13 @@ class TimeseriesService:
         window = (time_start, time_end, reference_time)
         local = self._local_assets(variable, *window)
         remote, upstream = self._remote_assets(variable, *window), self._store_assets(variable, *window)
-        rows = self._newest_run_per_time(local + remote + upstream)
-        opened_since = self._refuse_too_many_store_reads(rows)
-        reads = self._from_store(variable, rows, local)
+        # Of one step held as several assets the last listed is read: our own copy before an upstream's.
+        rows = self._newest_run_per_time(upstream + remote + local)
+        in_stores = [asset for _, asset in rows if asset.location.is_store]
+        self._refuse_too_many_store_reads(in_stores)
+        # A store opened since the newest of its assets was written holds them all.
+        opened_since = max((asset.modified for asset in in_stores), default=None)
+        reads = self._from_timeseries_store(variable, rows, local)
         direct = {asset.pk for asset in reads if isinstance(asset, Asset)}
         self._refuse_too_many_direct_reads(rows, [asset for asset in local if asset.pk in direct])
         if not rows:
@@ -255,7 +259,7 @@ class TimeseriesService:
         return self._as_series(rows, read_values, name)
 
     @staticmethod
-    def _from_store(variable, rows: list, local: list) -> list:
+    def _from_timeseries_store(variable, rows: list, local: list) -> list:
         """What to read for each of ``rows`` (``(time, asset)``): a
         ``values.TimeseriesStoreStep`` where the Collection's Timeseries store
         has committed the asset's run (ADR 0058), the asset itself otherwise.
@@ -419,24 +423,18 @@ class TimeseriesService:
             )
 
     @staticmethod
-    def _refuse_too_many_store_reads(rows: list) -> datetime | None:
-        """When the store ``rows`` are read from must have been opened to hold
-        every one of them: when the newest was written. None if none is a Store asset.
-
-        Raises StoreRangeTooLarge if more of ``rows`` (``(time, asset)``, after
-        the newest run wins) are Store assets than one request may read.
-        """
+    def _refuse_too_many_store_reads(in_stores: list) -> None:
+        """Raises UpstreamStoreRangeTooLarge if there are more Store assets to
+        read, after the newest run wins, than one request may."""
         from django.conf import settings
 
         limit = settings.GEORIVA_TIMESERIES_MAX_STORE_STEPS
-        written = [asset.modified for _, asset in rows if asset.location.is_store]
-        if len(written) > limit:
-            raise StoreRangeTooLarge(
+        if len(in_stores) > limit:
+            raise UpstreamStoreRangeTooLarge(
                 f"This time range spans more than {limit} timesteps, each read from an upstream data store "
                 "while you wait. Narrow the time range with time_start and time_end, or name one run with "
                 "reference_time."
             )
-        return max(written, default=None)
 
     @staticmethod
     def _newest_run_per_time(rows: list) -> list:

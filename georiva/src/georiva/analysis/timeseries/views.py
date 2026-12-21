@@ -25,7 +25,7 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from georiva.core.values import StoreUnreadable
+from georiva.core.values import StoreNotAnswering, StoreUnreadable
 
 from .serializers import (
     AreaRequestSerializer,
@@ -38,11 +38,19 @@ from .service import RangeTooLarge, TimeseriesService
 logger = logging.getLogger(__name__)
 
 
-def _store_unreadable(variable, why: StoreUnreadable) -> Response:
-    """The answer when an Upstream store no longer holds what our rows name, or
-    keeps it where its feed may not read: the feed's to put right. The reason is
-    logged, not answered, as it may name an address."""
+def _store_failed(variable, why: StoreUnreadable | StoreNotAnswering) -> Response:
+    """The answer when an Upstream store could not be read. The reason is logged,
+    not answered, as it may name an address.
+
+    One that did not answer may, asked again; one that no longer holds what our
+    rows name, or keeps it where its feed may not read, is the feed's to put right.
+    """
     logger.warning("Timeseries of %s: its upstream store could not be read: %s", variable.slug, why)
+    if isinstance(why, StoreNotAnswering):
+        return Response(
+            {"detail": "The upstream source of these values did not answer. Try again in a moment."},
+            status=status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
     return Response(
         {"detail": "The upstream source of these values could not be read. An administrator can re-check its feed."},
         status=status.HTTP_502_BAD_GATEWAY,
@@ -99,8 +107,8 @@ class PointTimeseriesView(APIView):
                 time_end=time_end,
                 reference_time=reference_time,
             )
-        except StoreUnreadable as exc:
-            return _store_unreadable(variable, exc)
+        except (StoreUnreadable, StoreNotAnswering) as exc:
+            return _store_failed(variable, exc)
         except RangeTooLarge as exc:
             return Response(
                 {"detail": str(exc)},
@@ -184,8 +192,8 @@ class AreaTimeseriesView(APIView):
                 time_end=time_end,
                 reference_time=reference_time,
             )
-        except StoreUnreadable as exc:
-            return _store_unreadable(variable, exc)
+        except (StoreUnreadable, StoreNotAnswering) as exc:
+            return _store_failed(variable, exc)
         except RangeTooLarge as exc:
             return Response(
                 {"detail": str(exc)},
