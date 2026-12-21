@@ -582,6 +582,8 @@ class _ProductOutputEvent(DomainEvent):
     catalog_slug = models.CharField(max_length=255)
     produced_item_id = models.BigIntegerField(null=True, blank=True)
     item_time = models.DateTimeField(null=True, blank=True)
+    #: A calendar normal's baseline years ``[first, last]`` (ADR 0066 §17); ``None`` for any other Item.
+    item_baseline = models.JSONField(null=True, blank=True)
     #: Not ``summary``, which is every event's one line for the History panel.
     output_summary = models.JSONField(
         default=dict,
@@ -594,13 +596,13 @@ class _ProductOutputEvent(DomainEvent):
 
     @property
     def item_time_label(self) -> str:
-        """What the Item is for, in words: its calendar slot for a normal ("December"), whose time is a storage
-        key only (ADR 0066 §17); else its date."""
+        """What the Item is for, in words: its calendar slot over its baseline for a normal ("December,
+        1991–2020"), whose time is a storage key only (ADR 0066 §17); else its date."""
         from georiva.geoprocessing import slots
 
         slot = next((value for value in (self.unit_key or {}).values() if slots.is_slot(value)), None)
         if slot is not None:
-            return slots.label(slot)
+            return slots.label(slot, self.item_baseline)
         return self.item_time.strftime("%Y-%m-%d") if self.item_time else ""
 
     def subject_url(self):

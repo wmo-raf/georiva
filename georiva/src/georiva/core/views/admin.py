@@ -236,7 +236,7 @@ def collection_items_list(request, collection_pk):
         "page_obj": page_obj,
         "paginator": paginator,
         "elided_page_range": elided_page_range,
-        "feeders": collection_feeders(collection),
+        "feeders": collection_feeders(collection, product),
         # The products reading it and those suggested for its data (ADR 0066 §22).
         "derived_products": collection_products(request, collection),
         "history": build_history(
@@ -296,10 +296,10 @@ def collection_products(request, collection) -> dict:
     }
 
 
-def collection_feeders(collection) -> list[dict]:
+def collection_feeders(collection, product) -> list[dict]:
     """What fills ``collection``, each with a link to its page: the pull and harvest
     feeds linked to it, the catalog's push feed when it reads files for this
-    collection, and the derived products that write into it."""
+    collection, and ``product``, the derived product that writes into it (``producer_of``)."""
     from georiva.harvest.models import HarvestFeed
     from georiva.ingestion.models import PushFeed
 
@@ -325,9 +325,6 @@ def collection_feeders(collection) -> list[dict]:
             {"kind": _("Push feed"), "name": push_feed.name, "url": reverse("push_feed_page", args=[push_feed.pk])}
         )
 
-    from georiva.processing.products import producer_of
-
-    product = producer_of(collection)
     if product is not None:
         feeders.append(
             {"kind": _("Derived product"), "name": product.name, "url": reverse("products_page", args=[product.pk])}
