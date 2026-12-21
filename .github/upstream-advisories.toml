@@ -19,3 +19,7 @@ zict = "dask/zict"
 # [[ignore]]
 # id = "GHSA-xxxx-xxxx-xxxx"
 # reason = "We never call the affected function."
+
+[[ignore]]
+id = "GHSA-g36m-r6gw-cj73" # anyio, no fixed release as of 4.16.0
+reason = "Only a single PathLike passed to anyio's run_process or open_process is affected. We never import anyio, and no package we lock calls either."
