@@ -600,26 +600,6 @@ class StoreReadPlaneTests(StoreFeedMixin, TestCase):
         self.assertFalse(self.dispatched.called)
         self.assertFalse(swept.called)
 
-    def test_a_time_series_request_says_it_is_not_available_yet(self):
-        variable = f"gfs/{self.collection.slug}/temperature-2m"
-        point = self.client.get(reverse("timeseries:point"), {"variable": variable, "lat": 0.5, "lon": 36.5})
-        area = self.client.post(
-            reverse("timeseries:area"),
-            {
-                "variable": variable,
-                "geometry": {
-                    "type": "Polygon",
-                    "coordinates": [[[34.0, -1.0], [36.0, -1.0], [36.0, 1.0], [34.0, 1.0], [34.0, -1.0]]],
-                },
-            },
-            content_type="application/json",
-        )
-
-        for response in (point, area):
-            self.assertEqual(response.status_code, 501, response.content)
-            self.assertIn("not available for this collection yet", response.json()["detail"])
-            self.assertNotIn("error", response.json())
-
     def test_tile_config_answers_with_the_store_to_read_and_no_file_address(self):
         url = reverse("tile_config", args=[self.organisation.slug, "gfs", self.collection.slug, "temperature-2m"])
         stamp = self.run.strftime("%Y-%m-%dT%H:%M:%SZ")

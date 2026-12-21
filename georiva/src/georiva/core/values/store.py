@@ -179,10 +179,19 @@ def store_slice(asset) -> StoreSlice:
     """The field a Store asset row names, with its harvest feed's Pinned locations
     and its word on plain ``http``. A row whose feed is gone pins nothing, so its
     data is followed nowhere, and allows no plain ``http``."""
+    return store_slices([asset])[0]
+
+
+def store_slices(assets) -> list[StoreSlice]:
+    """:func:`store_slice` of each of ``assets``, their feeds looked up once for all of them."""
     from georiva.core.machine_plane.remote_assets import NO_FEED, feed_store_access
 
+    access = feed_store_access(asset.harvested_by_id for asset in assets)
+    return [_slice(asset, access.get(asset.harvested_by_id, NO_FEED)) for asset in assets]
+
+
+def _slice(asset, access) -> StoreSlice:
     item = asset.item
-    access = feed_store_access([asset.harvested_by_id]).get(asset.harvested_by_id, NO_FEED)
     wanted = StoreSlice(
         store=asset.href,
         array=asset.store_array,

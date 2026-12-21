@@ -291,11 +291,15 @@ the store, and Titiler draws maps by reading the store itself.**
 
 ## Out of scope
 
-- Series-shaped stores, and so time series read from a store and a Published collection with no map.
+- Series-shaped stores, and so a Published collection with no map.
 - Arrays with a level, then ensemble members and projected grids. *Since #830:* an array with extra axes whose values
   are listed is read at one value of each (§8); reducing over an axis, and levels whose values are not listed, are
   still out.
-- Time series over store assets: a time series request says so. Zonal statistics were out too: *since #984* they are
+- Time series over store assets were out: *since #780* the timeseries API reads them, a whole field decoded per step.
+  Steps are picked as for any Collection: the newest run at each valid time, or the run `reference_time` names (ADR
+  0058 §12). One request reads at most `GEORIVA_TIMESERIES_MAX_STORE_STEPS` steps, 250 by default, enough for a whole
+  GFS run of 209. That run took about 95 s when measured, some 0.45 s a step; 48 hours of it took 17 s. A store this
+  process has open already is read again (ADR 0065 §12). Zonal statistics were out too: *since #984* they are
   computed over a store asset when someone views its area map, and never as data arrives (ADR 0065 §12).
 - A cache shared across tile server workers. Measured, it would save the 0.5 s a worker takes to read a new field
   (0.8 s at the median when read directly), at most once

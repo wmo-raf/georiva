@@ -143,6 +143,7 @@ is dropped. (D) stays what it is: boundary statistics.
 
 15. **Remote and Upstream store assets are out of the store.** Remote assets (ADR 0043) and Store assets (ADR 0044)
     keep their current read paths. They are never copied into a Timeseries store.
+    *Since #780* a series over Store assets is read from the Upstream store, under a cap of its own (ADR 0044).
 
 16. **Storage.** A Timeseries store lives in the zarr bucket, org-first like every other key. Deleting its
     Collection (or the catalog or organisation holding it) deletes its repository once the delete commits.

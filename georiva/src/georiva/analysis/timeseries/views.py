@@ -25,15 +25,28 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from georiva.core.values import StoreUnreadable
+
 from .serializers import (
     AreaRequestSerializer,
     AreaResponseSerializer,
     PointRequestSerializer,
     PointResponseSerializer,
 )
-from .service import NotOfferedOverStore, RangeTooLarge, TimeseriesService
+from .service import RangeTooLarge, TimeseriesService
 
 logger = logging.getLogger(__name__)
+
+
+def _store_unreadable(variable, why: StoreUnreadable) -> Response:
+    """The answer when an Upstream store no longer holds what our rows name, or
+    keeps it where its feed may not read: the feed's to put right. The reason is
+    logged, not answered, as it may name an address."""
+    logger.warning("Timeseries of %s: its upstream store could not be read: %s", variable.slug, why)
+    return Response(
+        {"detail": "The upstream source of these values could not be read. An administrator can re-check its feed."},
+        status=status.HTTP_502_BAD_GATEWAY,
+    )
 
 
 def _series_to_data(series) -> list[dict]:
@@ -86,11 +99,8 @@ class PointTimeseriesView(APIView):
                 time_end=time_end,
                 reference_time=reference_time,
             )
-        except NotOfferedOverStore as exc:
-            return Response(
-                {"detail": str(exc)},
-                status=status.HTTP_501_NOT_IMPLEMENTED,
-            )
+        except StoreUnreadable as exc:
+            return _store_unreadable(variable, exc)
         except RangeTooLarge as exc:
             return Response(
                 {"detail": str(exc)},
@@ -174,11 +184,8 @@ class AreaTimeseriesView(APIView):
                 time_end=time_end,
                 reference_time=reference_time,
             )
-        except NotOfferedOverStore as exc:
-            return Response(
-                {"detail": str(exc)},
-                status=status.HTTP_501_NOT_IMPLEMENTED,
-            )
+        except StoreUnreadable as exc:
+            return _store_unreadable(variable, exc)
         except RangeTooLarge as exc:
             return Response(
                 {"detail": str(exc)},
