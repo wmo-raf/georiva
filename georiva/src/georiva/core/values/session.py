@@ -183,7 +183,7 @@ class Session:
         return self._stitched(
             assets,
             lambda steps: self._timeseries_stores.points(steps, lon, lat, convert=self._conversion),
-            lambda location, to: self._point_at(location, lon, lat, to),
+            lambda location, to: self._point_at(location, lon, lat, to, hold=False),
         )
 
     def area_series(self, assets: Sequence, geometry: dict, aggregation: str) -> list[float]:
@@ -200,17 +200,17 @@ class Session:
                 return self._timeseries_stores.areas(steps, geometry, aggregation, convert=self._conversion)
 
         return self._stitched(
-            assets, from_store, lambda location, to: self._area_at(location, geometry, aggregation, to)
+            assets, from_store, lambda location, to: self._area_at(location, geometry, aggregation, to, hold=False)
         )
 
     # ---- helpers -------------------------------------------------------------
 
-    def _point_at(self, location, lon: float, lat: float, to: Conversion) -> float:
-        with self._raster(location) as src:
+    def _point_at(self, location, lon: float, lat: float, to: Conversion, *, hold: bool = True) -> float:
+        with self._raster(location, hold=hold) as src:
             return _point(src, lon, lat, to)
 
-    def _area_at(self, location, geometry: dict, aggregation: str, to: Conversion) -> float:
-        with self._raster(location) as src:
+    def _area_at(self, location, geometry: dict, aggregation: str, to: Conversion, *, hold: bool = True) -> float:
+        with self._raster(location, hold=hold) as src:
             return _area(src, geometry, aggregation, to)
 
     def _stitched(self, assets: Sequence, from_store, read) -> list[float]:
@@ -259,12 +259,13 @@ class Session:
         return conversions.of(getattr(asset, "variable_id", None))
 
     @contextmanager
-    def _raster(self, asset):
-        """``asset``'s raster, open — and read — in this session's raster environment."""
+    def _raster(self, asset, *, hold: bool = True):
+        """``asset``'s raster, open — and read — in this session's raster environment.
+        A Store field is held for the session's next reads of it, unless ``hold`` is false."""
         self._check_open()
         location = _location(asset)
         if isinstance(location, StoreSlice):
-            yield self._stores.source(location)
+            yield self._stores.source(location) if hold else self._stores.passing(location)
             return
         with self._raster_env(), location.open_raster() as src:
             yield src

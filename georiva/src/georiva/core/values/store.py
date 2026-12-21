@@ -25,7 +25,8 @@ batch reads one moment of a store that commits every few seconds — and its mos
 recently decoded fields (:data:`HELD_FIELDS`), as float32, so a point, window and
 area of one field decode it once. A field is a whole map — a global one is
 millions of cells — so a session that reads hundreds of them, as a publication
-over a whole forecast does, holds only the last few. Closing the session lets go
+over a whole forecast does, holds only the last few, and a point or area series,
+which reads each field once, holds none of its own. Closing the session lets go
 of all of it, unless the session asked for kept stores.
 
 **A process may keep stores between sessions** (:class:`KeptStores`), for a
@@ -71,7 +72,7 @@ CONNECT_TIMEOUT = "5s"
 
 #: How many decoded fields a session holds at once, most recently read first. Each
 #: is a whole map (a 0.25° global one is 4 MB as float32): enough for the reads of
-#: one field to share one decode, and for a series' readers to work side by side.
+#: one field to share one decode. A series holds none of those it reads.
 HELD_FIELDS = 8
 
 #: How many stores a process keeps open between sessions, the least recently read
@@ -330,7 +331,7 @@ class OpenStores:
                 if held is not None:
                     self._fields.move_to_end(key)
                     return held
-            decoded = self._computed(wanted) if wanted.vector else self._read(wanted)
+            decoded = self._computed(wanted, self.source) if wanted.vector else self._read(wanted)
             with self._lock:
                 self._fields[key] = decoded
                 while len(self._fields) > HELD_FIELDS:
@@ -338,13 +339,22 @@ class OpenStores:
                     self._field_locks.pop(evicted, None)
             return decoded
 
-    def _computed(self, wanted: StoreSlice) -> _ArraySource:
-        """A vector field, from its u and v as held (ADR 0048)."""
+    def passing(self, wanted: StoreSlice) -> _ArraySource:
+        """As :meth:`source`, but not held: for a series, which reads each whole
+        map for one value and does not come back to it. One already held is read as it is."""
+        with self._lock:
+            held = self._fields.get(wanted.key)
+        if held is not None:
+            return held
+        return self._computed(wanted, self.passing) if wanted.vector else self._read(wanted)
+
+    def _computed(self, wanted: StoreSlice, source) -> _ArraySource:
+        """A vector field, from its u and v (ADR 0048), each got from ``source``."""
         from georiva.core.models import Variable
         from georiva.geoprocessing.wind import wind_from_direction, wind_speed
 
         vector = wanted.vector
-        u, v = (self.source(part) for part in wanted.components())
+        u, v = (source(part) for part in wanted.components())
         if u.transform != v.transform or u.shape != v.shape:
             raise StoreUnreadable(f"The upstream arrays “{vector.u}” and “{vector.v}” are not on one grid.")
         compute = wind_speed if vector.transform == Variable.TransformType.VECTOR_MAGNITUDE else wind_from_direction
