@@ -418,6 +418,14 @@ services:
       - DATABASE_URL=postgres://${GEORIVA_DB_USER}:${GEORIVA_DB_PASSWORD}@georiva-pgbouncer:5432/${GEORIVA_DB_NAME}
     volumes:
       - ./martin/config.yaml:/config/config.yaml
+    # The image's own check asks for /health, which `route_prefix` in
+    # martin/config.yaml moves under /martin.
+    healthcheck:
+      test: [ "CMD-SHELL", "wget --spider -q http://127.0.0.1:3000/martin/health || exit 1" ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
     depends_on:
       georiva-db:
         condition: service_healthy
