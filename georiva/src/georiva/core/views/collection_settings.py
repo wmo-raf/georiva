@@ -143,6 +143,11 @@ class AreaStatisticsTab(SettingsTab):
     # Each choice is explained beside the field, in the tab's template.
     help_texts = {"boundary_stats_timing": ""}
 
+    def get_context(self, request, form):
+        from georiva.analysis.zonal_stats.service import small_areas
+
+        return {"small_areas": small_areas(self.object)}
+
     def save(self, request, form):
         now = timezone.now()
         with transaction.atomic():

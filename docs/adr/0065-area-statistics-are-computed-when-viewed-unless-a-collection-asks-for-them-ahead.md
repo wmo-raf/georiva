@@ -130,6 +130,24 @@ the same arrangement for timeseries. (C) remains as the `compute_boundary_stats`
 
     A virtual Collection already on *on view* starts offering its area maps with this; nothing is migrated.
 
+13. **An area too small for the grid has the value of the cell it lies in, marked as such (#985).** An area's
+    statistics are those of the grid cells whose centre lies inside it. One that holds no centre used to be blank: 124
+    of Kenya's 300 level 2 boundaries on a 0.25° grid, and 1,079 of its 1,442 at level 3.
+    - Its mean, min and max are the value of the one cell holding a point inside it, and its **cell count is 0**, which
+      is what marks it, in the rows and the tiles. It has no sum and no spread: no cell is its own. Where that cell has
+      no value, or is off the grid, it stays blank. No cell is borrowed for an area that holds centres, all without a
+      value.
+    - The map's hover box says that the area is too small for the grid. A map of the sum leaves it out.
+    - The Area statistics tab says how many areas of each level loaded are too small, ticked or not, so that a level can
+      be judged before it is chosen. It stops nothing. It counts them on the grid of the Collection's newest Item, each
+      time the tab is opened (0.2 s for Kenya's three levels). A harvested Item, virtual ones included, does not record
+      its grid, so there it counts the statistics computed, and says nothing of a level that has none yet.
+    - Rows computed before this stay blank until they are computed again: the command's `--overwrite` does it for COGs.
+      A virtual forecast's are computed again only when its Asset changes; its later times are right from the start.
+
+    Averaging every cell touched was rejected: it draws on more ground outside the area, and counts a sliver as much
+    as a full cell. So was leaving it blank with a note: most of a level 3 map would be empty.
+
 ## Consequences
 
 - A fetch queues no area statistics unless an admin asked for them, so `georiva-bookkeeping` is mostly left to
@@ -141,8 +159,8 @@ the same arrangement for timeseries. (C) remains as the `compute_boundary_stats`
 - A `BoundaryZonalStats` row missing no longer means something went wrong, except in an *on arrival* Collection.
 - A web request now writes rows. It is a POST, and what it may write is bounded by §6.
 - A pruned forecast row may be computed again if its Item is still there and is viewed. The next sweep prunes it again.
-- Boundaries too small to hold a grid cell's centre have no value: 124 of Kenya's 300 level 2 boundaries on a 0.25°
-  grid. This decision does not change that.
+- A cell count of 0 beside a mean is not an error: it is an area too small for the grid (§13). Whoever reads the rows or
+  the tiles in bulk decides whether to count such areas.
 
 ## Alternatives considered
 

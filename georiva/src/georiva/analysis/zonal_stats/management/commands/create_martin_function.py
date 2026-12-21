@@ -32,6 +32,9 @@ function serves them in its served unit with the Variable's ``scale`` and
 ``sum·scale + offset·count``, std as ``std·|scale|``. Changing a Variable's
 served unit changes the tiles at once and touches no stored row.
 
+A ``count`` of 0 marks an area too small to hold a grid cell's centre: its mean,
+min and max are the value of the one cell it lies in, and it has no sum (#985).
+
 Usage
 -----
     python manage.py create_martin_function

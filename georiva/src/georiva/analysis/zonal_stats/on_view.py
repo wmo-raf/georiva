@@ -98,7 +98,7 @@ def area_map_answer(asset, level: int, statistic: str, own) -> dict:
     area style ``own``, or of the default style without one. Raises
     :class:`Unavailable`."""
     computed = have_stats(asset, [level])
-    bounds = extent_with_values(asset, level)
+    bounds = extent_with_values(asset, level, statistic)
     return {
         "computed": computed,
         "has_values": bounds is not None,

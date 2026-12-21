@@ -313,3 +313,12 @@ class BoundaryStatsServedUnitTests(TestCase):
             self._served(),
             {"mean": 290.5, "min": 280.25, "max": 300.75, "sum": 1162.0, "std": 4.5, "count": 4},
         )
+
+    def test_an_area_too_small_for_the_grid_is_told_by_its_count_and_has_no_sum(self):
+        """What the area map's hover box marks it by (#985)."""
+        BoundaryZonalStats.objects.filter(pk=self.row.pk).update(count=0, sum=None, std=None)
+
+        feature = self._served()
+
+        self.assertServed(feature, {"mean": 17.35, "count": 0})
+        self.assertNotIn("sum", feature)

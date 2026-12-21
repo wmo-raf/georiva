@@ -90,14 +90,31 @@ def _cells_inside(data: np.ndarray, transform, geom, rows: slice, cols: slice) -
     return np.concatenate(found)
 
 
+def _cell_of(data: np.ndarray, transform, geom) -> float | None:
+    """The value of the one cell that ``geom`` lies in, by a point inside it;
+    None where that cell is off the grid or has no value."""
+    inside = shapely.point_on_surface(geom)
+    col, row = (math.floor(at) for at in ~transform * (inside.x, inside.y))
+    height, width = data.shape
+    if not (0 <= row < height and 0 <= col < width) or not np.isfinite(data[row, col]):
+        return None
+    return float(data[row, col])
+
+
 def mask_and_aggregate(data: np.ndarray, transform, geom, *, label=None) -> dict:
     """
     Aggregate the cells of ``data`` whose centre lies inside ``geom``, NaN left
     out. ``geom`` is a shapely geometry in the grid's CRS.
 
     Only the window the geometry covers is looked at, so the cost follows the
-    geometry's size and not the grid's. Returns all-None stats if the geometry
-    is None or empty, or holds no cell centre.
+    geometry's size and not the grid's.
+
+    A geometry too small for the grid, holding no cell centre, is given the
+    value of the cell it lies in as its mean, min and max, with a ``count`` of 0
+    to tell it by and no sum or std: no cell is its own (#985).
+
+    Returns all-None stats if the geometry is None or empty, is off the grid, or
+    has only cells without a value.
     """
     if geom is None or geom.is_empty:
         return dict(EMPTY_STATS)
@@ -108,6 +125,12 @@ def mask_and_aggregate(data: np.ndarray, transform, geom, *, label=None) -> dict
             return dict(EMPTY_STATS)
         shapely.prepare(geom)  # kept on the geometry, so done once for one that is reused
         cells = _cells_inside(data, transform, geom, *window)
+        if len(cells) == 0:
+            value = _cell_of(data, transform, geom)
+            if value is None:
+                return dict(EMPTY_STATS)
+            return {**EMPTY_STATS, "mean": value, "min": value, "max": value, "count": 0}
+
         valid = cells[np.isfinite(cells)]
 
         if len(valid) == 0:
@@ -145,7 +168,8 @@ def zonal_stats_from_array(data, transform, crs, geometries) -> list[dict]:
     Returns
     -------
     list[dict]
-        One dict per geometry: ``{"key": key, mean, min, max, sum, std, count}``.
+        One dict per geometry: ``{"key": key, mean, min, max, sum, std, count}``,
+        ``count`` 0 for one too small for the grid (:func:`mask_and_aggregate`).
     """
     geometries = list(geometries)
     if not geometries:

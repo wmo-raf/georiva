@@ -1077,7 +1077,19 @@
     font-weight: 500;
 }
 
+.gr-boundary-tooltip-note {
+    max-width: 14rem;
+    margin: 0;
+    font-size: 0.72rem;
+    line-height: 1.35;
+    color: rgba(255, 255, 255, 0.7);
+}
+
 /* Light theme */
+.gr-map-canvas--light .gr-boundary-tooltip-note {
+    color: var(--gr-text-2);
+}
+
 .gr-map-canvas--light .gr-boundary-tooltip {
     background: rgba(255, 255, 255, 0.92);
     border-color: rgba(0, 0, 0, 0.08);

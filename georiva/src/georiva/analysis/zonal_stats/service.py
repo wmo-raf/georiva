@@ -56,7 +56,7 @@ def _shape_of(boundary_id, geom):
 
 
 def _stats_of_shapes(data: np.ndarray, transform, crs: str, shapes: Shapes) -> list[dict]:
-    """One dict per boundary: ``boundary_id`` + six stat keys, all None where no cell lies inside it."""
+    """One dict per boundary: ``boundary_id`` + the six stat keys of ``geoprocessing.zonal.mask_and_aggregate``."""
     rows = zonal_stats_from_array(data, transform, crs, shapes)
     for row in rows:
         row["boundary_id"] = row.pop("key")
@@ -76,7 +76,8 @@ def compute_stats_from_array(
     reprojects to the raster CRS and does the masking and aggregation.
 
     Returns one dict per boundary: ``boundary_id`` + six stat keys.
-    Boundaries with no pixel intersection return all-None stats.
+    Boundaries off the grid return all-None stats; one too small to hold a
+    cell's centre has the value of the cell it lies in and a ``count`` of 0.
     """
     return _stats_of_shapes(data, transform, crs, [_shape_of(b.pk, b.geom) for b in boundaries])
 
@@ -356,9 +357,10 @@ def offered_levels_of(variable: Variable) -> list[int]:
     return offered_levels(variable.collection) if variable.has_area_map else []
 
 
-def extent_with_values(asset: Asset, level: int) -> list[float] | None:
-    """``[west, south, east, north]`` of the boundaries of ``level`` that have a
-    value for ``asset``, ``None`` when none has."""
+def extent_with_values(asset: Asset, level: int, statistic: str) -> list[float] | None:
+    """``[west, south, east, north]`` of the boundaries of ``level`` that have
+    ``statistic`` for ``asset``, ``None`` when none has. One too small for the
+    grid has a mean and no sum."""
     from django.contrib.gis.db.models import Extent
 
     from .models import BoundaryZonalStats
@@ -368,7 +370,7 @@ def extent_with_values(asset: Asset, level: int) -> list[float] | None:
         item=asset.item,
         variable=asset.variable,
         boundary__level=level,
-        mean__isnull=False,
+        **{f"{statistic}__isnull": False},
     ).aggregate(extent=Extent("boundary__geom"))["extent"]
     return list(extent) if extent else None
 
@@ -376,13 +378,89 @@ def extent_with_values(asset: Asset, level: int) -> list[float] | None:
 def tiles_version(asset: Asset, level: int) -> str:
     """
     What an area map's tiles are drawn from, for their address: the bytes the
-    rows describe, the boundaries loaded and the Variable's conversion to its
-    served unit. A tile cached before any of them changed, by Martin or a
+    rows describe, how many of the boundaries have a value, the boundaries
+    loaded and the Variable's conversion to its served unit. A tile cached before any of them changed, by Martin or a
     browser, is then at another address and never shown.
     """
     from adminboundarymanager.models import AdminBoundary
     from django.db.models import Max
 
+    from .models import BoundaryZonalStats
+
     newest = AdminBoundary.objects.filter(level=level).aggregate(pk=Max("pk"))["pk"]
     variable = asset.variable
-    return f"{asset.modified.timestamp():.6f}-{newest}-{variable.scale}-{variable.offset}"
+    # Rows from before #985 left areas too small for the grid blank. Computed
+    # again they have values, and still carry the stamp of the same asset.
+    valued = BoundaryZonalStats.objects.filter(
+        time=asset.item.time, item=asset.item, variable=variable, boundary__level=level, mean__isnull=False
+    ).count()
+    return f"{asset.modified.timestamp():.6f}-{valued}-{newest}-{variable.scale}-{variable.offset}"
+
+
+# ---------------------------------------------------------------------------
+# Areas too small for the grid (#985)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class SmallAreas:
+    """How many of the boundaries of ``level`` hold no cell's centre of a collection's grid."""
+
+    level: int
+    small: int
+    total: int
+
+
+def small_areas(collection) -> list[SmallAreas]:
+    """
+    The boundary levels, of all those loaded, with areas too small for
+    ``collection``'s grid, lowest first. Empty too where its grid is not known.
+
+    Counted on the grid of its newest Item. A harvested Item, virtual ones
+    included, does not record its grid, and a store is slow to open, so there it
+    is read from the statistics computed at each level: nothing is said of a
+    level until it has some, and an area whose one cell has no value is not
+    counted.
+    """
+    from adminboundarymanager.models import AdminBoundary
+    from django.db.models import Count
+
+    from georiva.core.models.collection import ADM_LEVEL_CHOICES
+
+    offered = [level for level, _label in ADM_LEVEL_CHOICES]
+    loaded = AdminBoundary.objects.filter(level__in=offered).values("level").annotate(total=Count("pk"))
+    totals = dict(loaded.order_by("level").values_list("level", "total"))
+    grid = _grid_of(collection) if totals else None
+    counted = {
+        level: _small_on_grid(grid, level) if grid else _small_in_newest_stats(collection, level) for level in totals
+    }
+    return [SmallAreas(level, small, totals[level]) for level, small in counted.items() if small]
+
+
+def _grid_of(collection) -> Band | None:
+    """The grid of ``collection``'s newest Item to record it, every cell of it 0; None without one."""
+    from rasterio.transform import from_bounds
+
+    item = (
+        collection.items.filter(width__gt=0, height__gt=0, bounds__isnull=False)
+        .only("width", "height", "bounds", "crs")
+        .order_by("-time")
+        .first()
+    )
+    if item is None:
+        return None
+    zeros = np.broadcast_to(np.float32(0), (item.height, item.width))  # one cell in memory, however fine the grid
+    return Band(data=zeros, transform=from_bounds(*item.bounds, item.width, item.height), crs=item.crs)
+
+
+def _small_on_grid(grid: Band, level: int) -> int:
+    return sum(row["count"] == 0 for row in compute_stats_from_band(grid, shapes_of_level(level)))
+
+
+def _small_in_newest_stats(collection, level: int) -> int:
+    from .models import BoundaryZonalStats
+
+    rows = BoundaryZonalStats.objects.filter(variable__collection=collection, boundary__level=level)
+    # The newest with any: rows from before #985 left such areas blank, and may be of a later time.
+    newest = rows.filter(count=0).order_by("-time").values("time", "item", "variable").first()
+    return rows.filter(**newest, count=0).count() if newest else 0
