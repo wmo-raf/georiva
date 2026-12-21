@@ -53,15 +53,6 @@ SESSION_SCHEME = "georiva_session"
 DOWNLOAD_AUTH_REFS = (API_KEY_HEADER_SCHEME, BEARER_SCHEME, SESSION_SCHEME)
 
 
-def _calendar_slot(item):
-    """``(slot, baseline)`` of an Item that is one calendar slot over a baseline (ADR 0066 §17), or ``None``."""
-    properties = item.properties or {}
-    slot, baseline = properties.get("georiva:slot"), properties.get("georiva:baseline")
-    if not slots.is_slot(slot) or not isinstance(baseline, list) or len(baseline) != 2:
-        return None
-    return slot, baseline
-
-
 def download_auth_schemes() -> dict:
     """The ``auth:schemes`` the Download gate accepts: an API key, or a browser session."""
     from django.conf import settings
@@ -367,8 +358,8 @@ class STACItemSerializer(serializers.Serializer, STACBaseURLMixin):
         variable = self._get_variable()
         variable_name = variable.name if variable else obj.collection.name
         time_resolution = obj.collection.time_resolution or ""
-        slot = _calendar_slot(obj)
-        time_label = slots.label(*slot) if slot else obj.display_time(time_resolution)
+        slot = obj.calendar_slot
+        time_label = obj.display_time(time_resolution)
         if obj.is_forecast:
             ref_label = obj.reference_time.strftime("%d %b %Y %H:%M")
             title = f"{variable_name} (Ref {ref_label}) (Valid {time_label})"

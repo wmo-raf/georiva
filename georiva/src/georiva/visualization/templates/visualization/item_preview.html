@@ -1,7 +1,7 @@
 {% extends "wagtailadmin/generic/base.html" %}
 {% load i18n static wagtailadmin_tags georiva_tags %}
 
-{% block titletag %}{{ item.collection.name }} - {{ item.time|date:"Y-m-d H:i" }}{% endblock %}
+{% block titletag %}{{ item.collection.name }} - {{ item.time_label }}{% endblock %}
 
 {% block extra_css %}
     {{ block.super }}
@@ -726,7 +726,7 @@
             <dl class="gr-item-panel__facts">
                 <div>
                     <dt class="gr-item-panel__label">Time</dt>
-                    <dd class="gr-item-panel__value">{{ item.time|date:"Y-m-d H:i" }} UTC</dd>
+                    <dd class="gr-item-panel__value">{{ item.time_label }}{% if not item.calendar_slot %} UTC{% endif %}</dd>
                 </div>
                 {% if item.width and item.height %}
                     {# A Store asset's grid is the store's: its item has no size of its own (#685). #}

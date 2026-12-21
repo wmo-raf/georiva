@@ -148,19 +148,25 @@ class ProductUnits:
 
     def output_variable(self, units: str, unit=None, band: str | None = None, array=None):
         """The output Variable — or that of ``band``, for a result of several fields — created in the
-        result's unit the first time it is written, drawn as its template or process says over ``array``,
-        the first field written (``display``)."""
+        result's unit the first time it is written, named and with the time statistic its template or
+        workflow gives (``create.output_name``, ``create.output_statistic``), drawn as its template or
+        process says over ``array``, the first field written (``display``)."""
         from georiva.core.models import Unit, Variable
 
         found, _ = Unit.objects.get_or_create(symbol=units, defaults={"name": units})
         collection = self.provision_collection(unit)
-        from .create import band_label
-
-        name = f"{collection.name}: {band_label(self.product, band)}" if band else collection.name
+        named = create.output_name(self.product) or collection.name
+        name = f"{named}: {create.band_label(self.product, band)}" if band else named
         variable, created = Variable.objects.get_or_create(
             collection=collection,
             slug=band or self.product.output_variable,
-            defaults={"name": name, "source_unit": found, "unit": found},
+            # What one of its values is over time, as its workflow or template says (ADR 0051).
+            defaults={
+                "name": name,
+                "source_unit": found,
+                "unit": found,
+                **create.output_statistic(self.product, units).fields(),
+            },
         )
         if variable.source_unit_id != found.pk:
             raise ValueError(

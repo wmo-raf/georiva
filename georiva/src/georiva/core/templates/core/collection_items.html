@@ -410,9 +410,14 @@
                             <code class="w-font-mono ci-variable__slug">{{ var.slug }}</code>
                         </td>
                         <td>
-                            {{ var.get_transform_type_display }}
-                            {% if var.sources_param_list %}
-                                <div><code class="w-font-mono ci-variable__slug">{{ var.sources_param_list|join:", " }}</code></div>
+                            {% if var.made_by_product %}
+                                {% trans "Derived product" %}
+                                <div><a href="{{ var.made_by_product.url }}">{{ var.made_by_product.name }}</a></div>
+                            {% else %}
+                                {{ var.get_transform_type_display }}
+                                {% if var.sources_param_list %}
+                                    <div><code class="w-font-mono ci-variable__slug">{{ var.sources_param_list|join:", " }}</code></div>
+                                {% endif %}
                             {% endif %}
                         </td>
                         <td>
@@ -422,7 +427,8 @@
                                 {% else %}{{ source|default:"—" }} → {{ var.shown_unit|default:"—" }}{% endif %}
                             {% endwith %}
                         </td>
-                        <td class="w-font-mono">{{ var.value_min|floatformat:"-3" }} – {{ var.value_max|floatformat:"-3" }}</td>
+                        {# Areas are outlines, drawn by their levels: no range of values to colour over. #}
+                        <td class="w-font-mono">{% if var.no_range %}<span class="ci-muted">—</span>{% else %}{{ var.value_min|floatformat:"-3" }} – {{ var.value_max|floatformat:"-3" }}{% endif %}</td>
                         <td>
                             {% if var.time_statistic == "instant" %}
                                 <span class="ci-muted">—</span>
@@ -596,7 +602,7 @@
                         {% if can_delete_items %}
                             <td class="ci-select-cell">
                                 <input type="checkbox" name="id" value="{{ item.pk }}" class="ci-select-item"
-                                       aria-label="{% blocktrans with time=item.time|date:'Y-m-d H:i' %}Select the item valid {{ time }}{% endblocktrans %}">
+                                       aria-label="{% blocktrans with time=item.time_label %}Select the item valid {{ time }}{% endblocktrans %}">
                             </td>
                         {% endif %}
                         {% if has_runs %}
@@ -610,7 +616,7 @@
                         {% endif %}
 
                         <td class="w-text-14 w-font-mono">
-                            {{ item.time|date:"Y-m-d H:i" }}
+                            {{ item.time_label }}
                             {% if item.reference_time %}
                                 <span class="help-text ci-horizon-note">
                                     (+{{ item.horizon_hours|floatformat:0 }}h)

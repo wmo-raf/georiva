@@ -3,10 +3,12 @@
 An output Variable starts drawable: its template's ``display["styles"]`` for its band
 (``""`` for a result of one field), else what its result's process says
 (``ProcessEntry.display``) — SPI from dry browns to wet blues over ±3. A hint is fixed
-stops (``{"stops": [[value, colour], …]}``) or colours laid over the first field written
-(``{"colours": […]}``). With no hint, the Variable's range is still the first field's,
-so its grey ramp shows something. Only a Variable just made is given one: whatever is
-set on its Styling page afterwards is the operator's. A preview of the output is drawn by
+stops (``{"stops": [[value, colour], …]}``), colours laid over the first field written
+(``{"colours": […]}``), or colours laid evenly about zero over the first field's widest side
+(``{"diverging": […]}``: an anomaly, a trend), on a diverging scale. With no hint, the
+Variable's range is still the first field's, so its grey ramp shows something. Only a
+Variable just made is given one: whatever is set on its Styling page afterwards is the
+operator's. A preview of the output is drawn by
 the same hint (``previews.draw``), so it looks as the output will once published.
 """
 
@@ -20,16 +22,33 @@ TAIL_PERCENT = 2
 
 def hints(product) -> dict[str, dict]:
     """How each of ``product``'s outputs is drawn by default, by band (``""`` for a result of one field):
-    its template's, else its result's process's. A band neither says anything about is left out."""
-    from ..workflows.templates import template_catalogue
-    from .create import _result_process
+    its template's, else its result's process's. A band neither says anything about is left out.
 
-    entry = _result_process(product.graph)
+    A hint may say how an amount is drawn instead (``{"amounts": {…}}``): taken when the output is a total —
+    an anomaly of rain drawn drier to wetter, where one of temperature is drawn colder to warmer."""
+    from ..workflows.templates import template_catalogue
+    from . import create
+
+    entry = create._result_process(product.graph)
     found = {str(key): dict(value) for key, value in (entry.display if entry is not None else {}).items()}
     template = template_catalogue.get(product.template) if product.template else None
     styles = (template.display.get("styles") or {}) if template is not None else {}
     found.update({str(key): dict(value) for key, value in styles.items()})
+    if any(AMOUNTS in value for value in found.values()):
+        amount = create.output_statistic(product).statistic == "sum"
+        found = {
+            key: dict(value[AMOUNTS]) if amount and AMOUNTS in value else _without_amounts(value)
+            for key, value in found.items()
+        }
     return found
+
+
+#: The key of a hint's other hint, for an output that is an amount.
+AMOUNTS = "amounts"
+
+
+def _without_amounts(hint: dict) -> dict:
+    return {key: value for key, value in hint.items() if key != AMOUNTS}
 
 
 def hint(product, band: str | None = None) -> dict:
@@ -40,15 +59,21 @@ def hint(product, band: str | None = None) -> dict:
 
 def stops(hint: dict, array=None) -> list[list] | None:
     """The stops ``hint`` draws with, ``[[value, colour], …]``: its fixed ones, or its colours laid evenly
-    over :func:`first_range` of ``array``. ``None`` when it says neither, or lays colours over no value."""
+    over :func:`first_range` of ``array`` — about zero, for colours ``diverging``. ``None`` when it says
+    none of these, or lays colours over no value."""
     fixed = [[float(value), str(colour)] for value, colour in hint.get("stops") or []]
     if fixed:
         return fixed
-    colours = list(hint.get("colours") or [])
+    diverging = list(hint.get("diverging") or [])
+    colours = diverging or list(hint.get("colours") or [])
     span = first_range(array) if colours and array is not None else None
     if span is None:
         return None
     low, high = span
+    if diverging:
+        # Its middle colour at zero exactly, each side as wide as the field's wider one.
+        widest, last = max(abs(low), abs(high)), max(len(colours) - 1, 1)
+        return [[widest * (2 * i - last) / last, str(colour)] for i, colour in enumerate(colours)]
     step = (high - low) / max(len(colours) - 1, 1)
     return [[low + i * step, str(colour)] for i, colour in enumerate(colours)]
 
@@ -84,7 +109,11 @@ def seed(variable, hint: dict, array=None) -> None:
     if span is None:
         return
     variable.set_served_range(*span)
-    variable.save(update_fields=["value_min", "value_max", "scale", "offset", "modified"])
+    fields = ["value_min", "value_max", "scale", "offset", "modified"]
+    if hint.get("diverging"):
+        variable.scale_type = type(variable).ScaleType.DIVERGING
+        fields.append("scale_type")
+    variable.save(update_fields=fields)
     if drawn:
         VariableStyle.objects.create(
             variable=variable,

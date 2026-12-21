@@ -147,6 +147,14 @@ def band_label(product, band: str) -> str:
     return entry.band_label(band) if entry is not None and band in entry.bands else band
 
 
+def draws_areas(product) -> bool:
+    """Whether ``product``'s output is areas (outlines, a vector result), not a field of values."""
+    from ..workflows.processes import Kind
+
+    entry = _result_process(product.graph)
+    return entry is not None and entry.produces == Kind.VECTOR
+
+
 def _result_process(graph: dict):
     """The registered process of ``graph``'s result step, or ``None``."""
     from ..workflows.processes import process_registry
@@ -197,6 +205,115 @@ def output_units(product, band: str | None = None) -> str:
     if not found:
         raise ValueError(f"The unit of {product.name}'s output cannot be followed")
     return found
+
+
+def _template_display(product) -> dict:
+    """What ``product``'s template says of how its output is shown, or nothing."""
+    from ..workflows.templates import template_catalogue
+
+    template = template_catalogue.get(product.template) if product.template else None
+    return dict(template.display or {}) if template is not None else {}
+
+
+def output_name(product) -> str | None:
+    """The name ``product``'s template gives its output Variable (``display["name"]``), or ``None``: then it
+    is named after its collection."""
+    return _template_display(product).get("name") or None
+
+
+def output_statistic(product, units: str | None = None):
+    """What one value of ``product``'s output is over time (ADR 0051), as its output Variable is made with it.
+
+    Its template's ``display["statistic"]`` (``"instant"``, or ``[statistic, window]``) when it says; a value
+    at its time when the result has no unit (``units``: a ratio, a relative anomaly — added up, its values
+    would mean nothing); else followed from the result back to the data it reads, through each step's rule
+    (``StatisticRule``): a mean of monthly totals is a monthly total, a day of a running total undone is a
+    day's total, an index is a value at its time. Where it cannot be followed, a value at its time.
+    """
+    from georiva.core.time_statistic import INSTANT, INSTANT_STATISTIC, PRECEDING_INTERVAL, Declared
+
+    from ..workflows.processes import StatisticRule, process_registry
+
+    declared = _template_display(product).get("statistic")
+    if declared:
+        return INSTANT if declared == INSTANT_STATISTIC else Declared(*declared)
+    if units == DIMENSIONLESS:
+        return INSTANT
+    nodes = workflow.nodes(product.graph)
+    parameters = dict(product.arguments or {})
+
+    def follow(node_id, seen=()):
+        node = nodes.get(node_id)
+        if node is None or node_id in seen:
+            return INSTANT
+        arguments = node.get("arguments", {})
+        if node.get("process_id") == "load_collection":
+            return _load_statistic(product, arguments, parameters)
+        entry = process_registry.get(node.get("process_id", ""))
+        rule = entry.statistic if entry is not None else StatisticRule.SAME
+        if rule == StatisticRule.INSTANT:
+            return INSTANT
+        if rule == StatisticRule.REDUCER:
+            read = _first_step_input(arguments, entry)
+            found = follow(read, (*seen, node_id)) if read else INSTANT
+            reducer = _reducer(arguments.get("reducer"), parameters)
+            return Declared(reducer, PRECEDING_INTERVAL) if found.is_instant and reducer else found
+        if rule == StatisticRule.ARGUMENT:
+            statistic = arguments.get("statistic")
+            if refs.is_parameter_ref(statistic):
+                statistic = parameters.get(statistic["from_parameter"])
+            return Declared(statistic, PRECEDING_INTERVAL) if statistic else INSTANT
+        read = _first_step_input(arguments, entry)
+        found = follow(read, (*seen, node_id)) if read else INSTANT
+        if rule == StatisticRule.INTERVAL and not found.is_instant:
+            return Declared(found.statistic, PRECEDING_INTERVAL)
+        return found
+
+    return follow(workflow.result_node(product.graph) or "")
+
+
+#: The unit of a result that has none: a ratio of one unit to itself.
+DIMENSIONLESS = "dimensionless"
+
+#: The reducers whose name is a time statistic.
+TIME_REDUCERS = ("sum", "mean", "max", "min")
+
+
+def _reducer(value, parameters: dict) -> str | None:
+    """The time statistic a reduction's ``reducer`` is: a name (``aggregate_period``'s, or a parameter giving
+    it), or a callback of one process (``reduce_dimension``'s); ``None`` for any other."""
+    if refs.is_parameter_ref(value):
+        value = parameters.get(value["from_parameter"])
+    if isinstance(value, dict):
+        callback = list(workflow.nodes(value).values())
+        value = callback[0].get("process_id") if len(callback) == 1 else None
+    return value if value in TIME_REDUCERS else None
+
+
+def _first_step_input(arguments: dict, entry) -> str | None:
+    """The step a step reads first: its ``data``, else its first parameter another step feeds (``x``)."""
+    names = ["data", *(p.get("name") for p in (entry.parameters if entry is not None else []))]
+    for name in names:
+        if refs.is_node_ref(arguments.get(name)):
+            return arguments[name]["from_node"]
+    return next((value["from_node"] for value in arguments.values() if refs.is_node_ref(value)), None)
+
+
+def _load_statistic(product, arguments: dict, parameters: dict):
+    """The time statistic of the Variable a ``load_collection`` step reads: a value at its time when it cannot
+    be found (a product's output not made yet, a collection gone)."""
+    from georiva.core.time_statistic import INSTANT
+
+    collection_id = arguments.get("id")
+    if refs.is_parameter_ref(collection_id):
+        collection_id = parameters.get(collection_id["from_parameter"])
+    if not collection_id:
+        return INSTANT
+    try:
+        collection = load.find_collection(product.organisation, collection_id)
+        return load.find_variable(collection, arguments.get("bands")).declared
+    except (load.CollectionNotFound, ValueError):
+        return INSTANT
 
 
 def running_totals(graph: dict, inputs: list) -> list:

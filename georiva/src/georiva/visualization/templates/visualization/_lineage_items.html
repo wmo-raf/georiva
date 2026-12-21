@@ -7,7 +7,7 @@
 <ul class="gr-item-lineage__list">
     {% for other in items %}
         <li>
-            {% if other.linked %}<a href="{% url 'item_preview' other.pk %}">{% endif %}{{ other.collection.catalog.name }} › {{ other.collection.name }} · {{ other.time|date:"Y-m-d H:i" }}{% if other.linked %}</a>{% endif %}
+            {% if other.linked %}<a href="{% url 'item_preview' other.pk %}">{% endif %}{{ other.collection.catalog.name }} › {{ other.collection.name }} · {{ other.time_label }}{% if other.linked %}</a>{% endif %}
         </li>
     {% endfor %}
 </ul>

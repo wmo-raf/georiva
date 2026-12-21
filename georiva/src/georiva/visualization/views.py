@@ -25,7 +25,7 @@ def item_preview(request, item_id):
     breadcrumbs_items = [
         {"url": reverse_lazy("wagtailadmin_home"), "label": _("Home")},
         {"url": reverse("wagtailsnippets_georivacore_item:list"), "label": _("Items")},
-        {"url": None, "label": f"{item.collection.name} · {item.time:%Y-%m-%d %H:%M}"},
+        {"url": None, "label": f"{item.collection.name} · {item.time_label}"},
     ]
 
     assets = item.assets.select_related("variable__unit")

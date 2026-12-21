@@ -11,7 +11,7 @@
         <ul>
             {% for input in inputs %}
                 <li>
-                    <strong>{{ input.collection }}</strong>{% if input.time %} · {{ input.time|date:"Y-m-d H:i" }}{% endif %}
+                    <strong>{{ input.collection }}</strong>{% if input.time %} · {{ input.time }}{% endif %}
                 </li>
             {% endfor %}
         </ul>

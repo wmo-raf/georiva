@@ -19,7 +19,7 @@ import pandas as pd
 from georiva.geoprocessing import slots
 from georiva.geoprocessing.temporal import SEASONS
 
-from .processes import Field, Group, UnitRule, process
+from .processes import Field, Group, StatisticRule, UnitRule, process
 from .refs import bounded_int
 
 #: What ``filter_season`` keeps everything for.
@@ -85,7 +85,14 @@ def period_starts(times: pd.DatetimeIndex, period: str) -> pd.DatetimeIndex:
 REDUCERS = ("mean", "sum", "min", "max")
 
 
-@process(label="Aggregate to a period", group=Group.TIME, palette=True, units=UnitRule.SAME, version="1")
+@process(
+    label="Aggregate to a period",
+    group=Group.TIME,
+    palette=True,
+    units=UnitRule.SAME,
+    statistic=StatisticRule.REDUCER,
+    version="1",
+)
 def aggregate_period(
     data,
     period: Literal["pentad", "dekad", "month", "year"],
@@ -156,7 +163,14 @@ def rolling_sum(data, size: int):
 STATISTICS = ("sum", "mean", "max", "min")
 
 
-@process(label="Undo running total", group=Group.TIME, palette=True, units=UnitRule.SAME, version="1")
+@process(
+    label="Undo running total",
+    group=Group.TIME,
+    palette=True,
+    units=UnitRule.SAME,
+    statistic=StatisticRule.INTERVAL,
+    version="1",
+)
 def deaccumulate(data):
     """What fell, or was gained, over each step: a running total since the run's start, undone.
 
@@ -182,6 +196,7 @@ def deaccumulate(data):
     group=Group.TIME,
     palette=True,
     units=UnitRule.SAME,
+    statistic=StatisticRule.ARGUMENT,
     version="1",
     fields={"window": Field.GIVEN},
     choices={"statistic": {"sum": "Total", "mean": "Mean", "max": "Highest", "min": "Lowest"}},

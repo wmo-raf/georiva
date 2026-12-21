@@ -24,7 +24,9 @@ def attempt_inputs(request, event_id):
         links = DerivationLink.objects.filter(derived_item_id=attempt.produced_item_id).select_related(
             "source_item__collection"
         )
-        inputs = [{"collection": link.source_item.collection.slug, "time": link.source_item.time} for link in links]
+        inputs = [
+            {"collection": link.source_item.collection.slug, "time": link.source_item.time_label} for link in links
+        ]
 
     return render(
         request,
