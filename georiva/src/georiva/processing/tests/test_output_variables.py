@@ -90,6 +90,17 @@ class CalendarNormalOutputTests(SlotProductTestCase):
 
         self.assertEqual(declared(Variable.objects.get(collection=self.product.output_collection)), SUM_OVER_INTERVAL)
 
+    def test_a_published_normal_is_recorded_over_its_baseline(self):
+        from georiva.processing.models import ProductOutputPublished
+
+        products.publish(self.product)
+        products.run_units(self.product, dispatch=False)
+
+        event = ProductOutputPublished.objects.filter(product=self.product).first()
+        slot, baseline = Item.objects.get(pk=event.produced_item_id).calendar_slot
+        self.assertEqual(event.item_baseline, baseline)
+        self.assertTrue(event.item_time_label.endswith(f", {baseline[0]}–{baseline[1]}"))
+
 
 class ThresholdAreasOutputTests(ThresholdProductTestCase):
     def test_the_areas_are_named_for_what_they_are_and_are_of_a_days_total(self):
@@ -251,14 +262,16 @@ class CalendarSlotTimeTests(SimpleTestCase):
         item = Item(time=datetime(2026, 3, 1, 6, tzinfo=UTC), properties={})
         self.assertEqual(item.time_label, "2026-03-01 06:00")
 
-    def test_a_published_normal_says_its_slot_not_its_storage_date(self):
+    def test_a_published_normal_says_its_slot_over_its_baseline_not_its_storage_date(self):
         from datetime import UTC, datetime
 
         from georiva.processing.models import ProductOutputPublished
 
         normal = ProductOutputPublished(
-            unit_key={"slot": {"resolution": "month", "index": 12}}, item_time=datetime(1991, 12, 1, tzinfo=UTC)
+            unit_key={"slot": {"resolution": "month", "index": 12}},
+            item_baseline=[1991, 2020],
+            item_time=datetime(1991, 12, 1, tzinfo=UTC),
         )
-        self.assertEqual(normal.item_time_label, "December")
+        self.assertEqual(normal.item_time_label, "December, 1991–2020")
         other = ProductOutputPublished(unit_key={}, item_time=datetime(2026, 3, 1, tzinfo=UTC))
         self.assertEqual(other.item_time_label, "2026-03-01")

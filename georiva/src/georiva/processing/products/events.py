@@ -26,6 +26,7 @@ def raster_summary(assets) -> dict:
 
 def _snapshot(product, unit, item) -> dict:
     collection = item.collection
+    slot = item.calendar_slot
     return {
         "product": product,
         "product_slug": product.slug,
@@ -37,6 +38,7 @@ def _snapshot(product, unit, item) -> dict:
         "catalog_slug": collection.catalog.slug,
         "produced_item_id": item.pk,
         "item_time": item.time,
+        "item_baseline": slot[1] if slot else None,
     }
 
 

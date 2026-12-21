@@ -24,6 +24,7 @@ from georiva.ingestion.models import PushFeed
 from georiva.organisations.testing import dial_org, make_org_tree, make_organisation
 from georiva.pages.home.models import GeoRivaSettings, PortalAppEntry
 from georiva.processing.models import DerivedProduct
+from georiva.processing.products import producer_of
 from georiva.sources.models import DataFeed, DataFeedCollectionLink
 
 User = get_user_model()
@@ -35,16 +36,17 @@ class FeedersTests(TestCase):
         self.catalog, self.collection = tree["catalog"], tree["collection"]
 
     def kinds(self):
-        return [(str(f["kind"]), f["name"]) for f in collection_feeders(self.collection)]
+        return [(str(f["kind"]), f["name"]) for f in self.feeders()]
+
+    def feeders(self):
+        return collection_feeders(self.collection, producer_of(self.collection))
 
     def test_a_pull_feed_linked_to_the_collection(self):
         feed = DataFeed.objects.create(name="CHIRPS", catalog=self.catalog)
         DataFeedCollectionLink.objects.create(data_feed=feed, collection=self.collection, definition_key="daily")
 
         self.assertEqual(self.kinds(), [("Pull feed", "CHIRPS")])
-        self.assertEqual(
-            collection_feeders(self.collection)[0]["url"], reverse("data_feed_detail", kwargs={"pk": feed.pk})
-        )
+        self.assertEqual(self.feeders()[0]["url"], reverse("data_feed_detail", kwargs={"pk": feed.pk}))
 
     def test_a_harvest_feed_is_named_as_one(self):
         feed = HarvestFeed.objects.create(
@@ -75,7 +77,7 @@ class FeedersTests(TestCase):
         self.collection.derived_by = product.engine_type
         self.collection.save()
 
-        feeders = collection_feeders(self.collection)
+        feeders = self.feeders()
 
         self.assertEqual([(str(f["kind"]), f["name"]) for f in feeders], [("Derived product", "Rain anomaly")])
         self.assertEqual(feeders[0]["url"], reverse("products_page", args=[product.pk]))
