@@ -2,7 +2,7 @@
 
 TimeseriesService — point and area time series, by Direct read (ADR 0058).
 
-A series is read from each COG asset in the requested window through
+A series is read from each readable asset in the requested window through
 ``core.values``: a local COG from our assets bucket, a Remote asset (ADR 0042)
 from upstream, both by range, in one reading session (ADR 0046 §12). There is
 no index to consult and no build to wait for, so a series is always current.
@@ -11,7 +11,10 @@ Of several forecast runs' assets at one valid time, the newest run's is read,
 unless the caller selects one run (``reference_time``): then that run's assets
 only. :func:`selected_run` turns what was asked (an ISO time or ``latest``) into
 the run's reference time, or says why it cannot.
-A Variable whose data is Upstream Store assets (ADR 0044) is not offered.
+A Variable of Upstream Store assets (ADR 0044), a vector one included (ADR 0048),
+is read from its store: each step is one whole field decoded, two for a vector.
+The store is one this process may have open already, if it was opened since the
+newest of the assets was written.
 
 A Collection on the Full Zarr route keeps a Timeseries store (ADR 0058,
 ``georiva.timeseries_store``). A point or area series is stitched: the steps
@@ -28,6 +31,7 @@ directly — under the step cap like any other Direct read.
 from __future__ import annotations
 
 import logging
+from contextlib import contextmanager
 from datetime import datetime
 from typing import TYPE_CHECKING
 
@@ -60,15 +64,28 @@ class DirectRangeTooLarge(RangeTooLarge):
     """
 
 
-class NotOfferedOverStore(Exception):
-    """Raised when a Variable's data is Store assets: a time series is not read
-    from an Upstream store (ADR 0044, out of scope). Its message is for the caller."""
+class UpstreamStoreRangeTooLarge(RangeTooLarge):
+    """Raised when a request would read more steps of an Upstream store than one
+    request may (#780). Each is a whole field fetched and decoded while the caller
+    waits. The bound is ``GEORIVA_TIMESERIES_MAX_STORE_STEPS``, counted after the
+    newest run wins.
+    """
+
+
+class Busy(Exception):
+    """Raised rather than read one more series from an Upstream store while as many
+    as may be, ``GEORIVA_TIMESERIES_MAX_CONCURRENT_STORE``, are being read. Its
+    message is for the caller."""
 
 
 class RunNotSelectable(Exception):
     """Raised when ``reference_time`` names no run the Collection can answer from.
     Its message is for the caller."""
 
+
+#: How long a series read from an Upstream store may hold its slot, in seconds: as
+#: long as the web server lets a request run. A slower one no longer counts.
+STORE_HOLD_SECONDS = 300
 
 #: The ``reference_time`` that asks for the Collection's newest closed run.
 LATEST = "latest"
@@ -214,8 +231,8 @@ class TimeseriesService:
     # -------------------------------------------------------------------------
 
     def _series(self, variable, time_start, time_end, *, name, reference_time, read) -> pd.Series:
-        """One series over the range: the value of each COG in the window, local
-        or Remote, read in one reading session (ADR 0046 §12) and joined in time
+        """One series over the range: the value of each readable asset in the window —
+        a COG, local or Remote, or a Store asset — read in one reading session (ADR 0046 §12) and joined in time
         order — from the Collection's Timeseries store where it has committed the
         run (ADR 0058), by Direct read otherwise. ``read(session, assets)`` answers one value per
         asset, in the order given. ``reference_time``, when given, narrows the
@@ -226,27 +243,22 @@ class TimeseriesService:
         """
         from georiva.core import values
         from georiva.core.models import Asset
-        from georiva.core.storage.asset_location import store_q
-
-        # Asked first: a Variable of Store assets has no COG to read.
-        if (
-            not self._assets(variable, None, None).exists()
-            and Asset.objects.filter(store_q(), variable=variable).exists()
-        ):
-            raise NotOfferedOverStore(
-                "Time series are not available for this collection yet: its data is read from an upstream "
-                "data store, which serves maps only."
-            )
 
         window = (time_start, time_end, reference_time)
         local = self._local_assets(variable, *window)
-        rows = self._newest_run_per_time(local + self._remote_assets(variable, *window))
-        reads = self._from_store(variable, rows, local)
+        remote, upstream = self._remote_assets(variable, *window), self._store_assets(variable, *window)
+        # Of one step held as several assets the last listed is read: our own copy before an upstream's.
+        rows = self._newest_run_per_time(upstream + remote + local)
+        in_stores = [asset for _, asset in rows if asset.location.is_store]
+        self._refuse_too_many_store_reads(in_stores)
+        # A store opened since the newest of its assets was written holds them all.
+        opened_since = max((asset.modified for asset in in_stores), default=None)
+        reads = self._from_timeseries_store(variable, rows, local)
         direct = {asset.pk for asset in reads if isinstance(asset, Asset)}
         self._refuse_too_many_direct_reads(rows, [asset for asset in local if asset.pk in direct])
         if not rows:
             return pd.Series([], index=pd.DatetimeIndex([]), name=name, dtype="float64")
-        with values.session() as session:
+        with self._a_store_slot(needed=bool(in_stores)), values.session(stores_opened_since=opened_since) as session:
             try:
                 read_values = read(session, reads)
             except values.TimeseriesStoreUnreadable:
@@ -258,7 +270,25 @@ class TimeseriesService:
         return self._as_series(rows, read_values, name)
 
     @staticmethod
-    def _from_store(variable, rows: list, local: list) -> list:
+    @contextmanager
+    def _a_store_slot(*, needed: bool):
+        """Hold one of the instance's slots for reading a series from an Upstream
+        store, where one is ``needed``. Raises Busy when none is free."""
+        from django.conf import settings
+
+        from georiva.core.concurrency import a_slot
+
+        if not needed:
+            yield
+            return
+        slots = settings.GEORIVA_TIMESERIES_MAX_CONCURRENT_STORE
+        with a_slot("timeseries-store-slot", slots=slots, seconds=STORE_HOLD_SECONDS) as free:
+            if not free:
+                raise Busy("Other time series are being read from upstream just now. Try again in a moment.")
+            yield
+
+    @staticmethod
+    def _from_timeseries_store(variable, rows: list, local: list) -> list:
         """What to read for each of ``rows`` (``(time, asset)``): a
         ``values.TimeseriesStoreStep`` where the Collection's Timeseries store
         has committed the asset's run (ADR 0058), the asset itself otherwise.
@@ -333,7 +363,7 @@ class TimeseriesService:
         from georiva.core import values
         from georiva.core.models import Asset
 
-        assets = values.cogs(Asset.objects.filter(variable=variable))
+        assets = values.readable(Asset.objects.filter(variable=variable))
         if reference_time is not None:
             assets = assets.filter(item__reference_time=reference_time)
         if time_start is not None:
@@ -349,7 +379,17 @@ class TimeseriesService:
         rows = (
             assets.order_by("item__time", "item__reference_time")
             .select_related("item")
-            .only("href", "format", "variable_id", "item__time", "item__reference_time")
+            .only(
+                "href",
+                "format",
+                "variable_id",
+                "store_array",
+                "store_selection",
+                "harvested_by_id",
+                "modified",
+                "item__time",
+                "item__reference_time",
+            )
         )
         return list(rows if limit is None else rows[:limit])
 
@@ -360,18 +400,30 @@ class TimeseriesService:
 
         return self._rows(self._assets(variable, time_start, time_end, reference_time).filter(local_q()))
 
+    def _store_assets(self, variable, time_start, time_end, reference_time) -> list:
+        """The Store assets in the range, in time order. Uncapped here, as the
+        local ones are (``_refuse_too_many_store_reads``)."""
+        from georiva.core.storage.asset_location import store_q
+
+        rows = self._rows(self._assets(variable, time_start, time_end, reference_time).filter(store_q()))
+        for row in rows:
+            # A vector's row is read by its Variable's u and v: the one in hand, not a query each.
+            row.variable = variable
+        return rows
+
     def _remote_assets(self, variable, time_start, time_end, reference_time) -> list:
-        """The Remote assets in the range, in time order.
+        """The Remote COGs in the range, in time order.
 
         Raises RemoteRangeTooLarge rather than start more upstream reads than
         one request may make.
         """
         from django.conf import settings
 
-        from georiva.core.storage.asset_location import remote_q
+        from georiva.core.storage.asset_location import remote_q, store_q
 
         limit = settings.GEORIVA_TIMESERIES_MAX_REMOTE_ASSETS
-        rows = self._rows(self._assets(variable, time_start, time_end, reference_time).filter(remote_q()), limit + 1)
+        remote = self._assets(variable, time_start, time_end, reference_time).filter(remote_q()).exclude(store_q())
+        rows = self._rows(remote, limit + 1)
         if len(rows) > limit:
             raise RemoteRangeTooLarge(
                 f"This time range spans more than {limit} remote timesteps, each read from upstream "
@@ -397,6 +449,20 @@ class TimeseriesService:
                 f"This time range spans more than {limit} timesteps, each read from its file while you wait. "
                 "Narrow the time range with time_start and time_end, or ask an admin to turn on Full Zarr "
                 "for this collection."
+            )
+
+    @staticmethod
+    def _refuse_too_many_store_reads(in_stores: list) -> None:
+        """Raises UpstreamStoreRangeTooLarge if there are more Store assets to
+        read, after the newest run wins, than one request may."""
+        from django.conf import settings
+
+        limit = settings.GEORIVA_TIMESERIES_MAX_STORE_STEPS
+        if len(in_stores) > limit:
+            raise UpstreamStoreRangeTooLarge(
+                f"This time range spans more than {limit} timesteps, each read from an upstream data store "
+                "while you wait. Narrow the time range with time_start and time_end, or name one run with "
+                "reference_time."
             )
 
     @staticmethod

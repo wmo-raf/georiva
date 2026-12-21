@@ -559,6 +559,16 @@ GEORIVA_TIMESERIES_MAX_REMOTE_ASSETS = env.int("GEORIVA_TIMESERIES_MAX_REMOTE_AS
 # the Remote bound above: a local read is cheaper than an upstream one.
 GEORIVA_TIMESERIES_MAX_DIRECT_ASSETS = env.int("GEORIVA_TIMESERIES_MAX_DIRECT_ASSETS", default=200)
 
+# The most steps of an Upstream store one timeseries request may read (#780),
+# counted after the newest run wins. Each is a whole field fetched and decoded
+# while the caller waits, two for a vector Variable.
+GEORIVA_TIMESERIES_MAX_STORE_STEPS = env.int("GEORIVA_TIMESERIES_MAX_STORE_STEPS", default=250)
+
+# How many timeseries requests read an Upstream store at once, across the
+# instance (#780). A whole run takes a minute or two and up to about 1 GB in a web
+# process; one over the limit is told to try again.
+GEORIVA_TIMESERIES_MAX_CONCURRENT_STORE = env.int("GEORIVA_TIMESERIES_MAX_CONCURRENT_STORE", default=2)
+
 # How long after a calendar period ends its Timeseries store chunk waits for
 # late files before it is written (ADR 0058 §7, #909) — for a Collection without
 # runs on Full Zarr. A file arriving later still is read directly until its

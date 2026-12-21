@@ -18,7 +18,7 @@ from georiva.core.storage.asset_location import AssetLocation, local_q, store_q
 from georiva.core.storage.manager import RASTER_OPEN_OPTIONS
 from georiva.geoprocessing.window import cells_under
 
-from .store import Fetched, OpenStores, StoreSlice, store_slice
+from .store import Fetched, OpenStores, StoreSlice, store_slices
 from .timeseries_store import OpenTimeseriesStores, TimeseriesStoreStep
 from .units import Conversion, Conversions
 
@@ -166,18 +166,14 @@ class Session:
 
     def point(self, asset, lon: float, lat: float, *, in_unit=_SESSION) -> float:
         """The value of the cell containing ``(lon, lat)``; NaN outside the field or on nodata."""
-        to = self._conversion(asset, in_unit)
-        with self._raster(asset) as src:
-            return _point(src, lon, lat, to)
+        return self._point_at(_location(asset), lon, lat, self._conversion(asset, in_unit))
 
     def area(self, asset, geometry: dict, aggregation: str, *, in_unit=_SESSION) -> float:
         """``aggregation`` over the cells whose centres fall inside a WGS84 GeoJSON
         ``geometry``; NaN where there are none with a value."""
         if aggregation not in AGGREGATIONS:
             raise ValueError(f"Unsupported aggregation {aggregation!r}. Choose from: {sorted(AGGREGATIONS)}")
-        to = self._conversion(asset, in_unit)
-        with self._raster(asset) as src:
-            return _area(src, geometry, aggregation, to)
+        return self._area_at(_location(asset), geometry, aggregation, self._conversion(asset, in_unit))
 
     def point_series(self, assets: Sequence, lon: float, lat: float) -> list[float]:
         """:meth:`point` of each asset, in the order given. A read that fails raises.
@@ -187,7 +183,7 @@ class Session:
         return self._stitched(
             assets,
             lambda steps: self._timeseries_stores.points(steps, lon, lat, convert=self._conversion),
-            lambda asset: self.point(asset, lon, lat),
+            lambda location, to: self._point_at(location, lon, lat, to, hold=False),
         )
 
     def area_series(self, assets: Sequence, geometry: dict, aggregation: str) -> list[float]:
@@ -203,14 +199,24 @@ class Session:
             with self._raster_env():
                 return self._timeseries_stores.areas(steps, geometry, aggregation, convert=self._conversion)
 
-        return self._stitched(assets, from_store, lambda asset: self.area(asset, geometry, aggregation))
+        return self._stitched(
+            assets, from_store, lambda location, to: self._area_at(location, geometry, aggregation, to, hold=False)
+        )
 
     # ---- helpers -------------------------------------------------------------
+
+    def _point_at(self, location, lon: float, lat: float, to: Conversion, *, hold: bool = True) -> float:
+        with self._raster(location, hold=hold) as src:
+            return _point(src, lon, lat, to)
+
+    def _area_at(self, location, geometry: dict, aggregation: str, to: Conversion, *, hold: bool = True) -> float:
+        with self._raster(location, hold=hold) as src:
+            return _area(src, geometry, aggregation, to)
 
     def _stitched(self, assets: Sequence, from_store, read) -> list[float]:
         """One value per asset, in the order given: the :class:`TimeseriesStoreStep`
         among them answered together by ``from_store(steps)``, every other asset
-        by ``read(asset)``."""
+        by ``read(location, conversion)``."""
         assets = list(assets)
         stored = [i for i, asset in enumerate(assets) if isinstance(asset, TimeseriesStoreStep)]
         if not stored:
@@ -228,16 +234,21 @@ class Session:
         return answered
 
     def _each(self, assets: Sequence, read) -> list[float]:
+        """``read(location, conversion)`` of each asset, several at a time.
+
+        Every conversion first: one that is refused is refused before any read.
+        Where each asset is, is asked here too: it may take the database, and a
+        reading thread would need a connection of its own (#780)."""
         from concurrent.futures import ThreadPoolExecutor
 
         assets = list(assets)
         if not assets:
             return []
-        for asset in assets:
-            # Every conversion first: one that is refused is refused before any read.
-            self._conversion(asset)
+        conversions = [self._conversion(asset) for asset in assets]
+        locations = _locations(assets)
+        self._stores.open(location for location in locations if isinstance(location, StoreSlice))
         with ThreadPoolExecutor(max_workers=min(SERIES_READ_WORKERS, len(assets))) as pool:
-            return list(pool.map(read, assets))
+            return list(pool.map(read, locations, conversions))
 
     def _conversion(self, asset, in_unit=_SESSION) -> Conversion:
         """How ``asset``'s raw values become values in the unit this read is in."""
@@ -248,12 +259,13 @@ class Session:
         return conversions.of(getattr(asset, "variable_id", None))
 
     @contextmanager
-    def _raster(self, asset):
-        """``asset``'s raster, open — and read — in this session's raster environment."""
+    def _raster(self, asset, *, hold: bool = True):
+        """``asset``'s raster, open — and read — in this session's raster environment.
+        A Store field is held for the session's next reads of it, unless ``hold`` is false."""
         self._check_open()
         location = _location(asset)
         if isinstance(location, StoreSlice):
-            yield self._stores.source(location)
+            yield self._stores.source(location) if hold else self._stores.passing(location)
             return
         with self._raster_env(), location.open_raster() as src:
             yield src
@@ -341,11 +353,27 @@ def is_local_cog(asset) -> bool:
 def _location(asset):
     """Where the bytes of whatever was asked for are: a raster to open, or a
     Store asset's field (:class:`StoreSlice`)."""
+    return _locations([asset])[0]
+
+
+def _locations(assets: Sequence) -> list:
+    """:func:`_location` of each of ``assets``, asking the database once for all
+    the Store assets among them."""
+    located = [_named(asset) for asset in assets]
+    # A bare location of a store names no field of it: only a row does.
+    rows = [i for i, asset in enumerate(assets) if not isinstance(asset, AssetLocation | Stored | StoreSlice)]
+    stores = [i for i in rows if located[i].is_store]
+    for i, wanted in zip(stores, store_slices([assets[i] for i in stores]), strict=True):
+        located[i] = wanted
+    return located
+
+
+def _named(asset):
+    """``asset`` itself where it is a location already, or its row's."""
     if isinstance(asset, AssetLocation | Stored | StoreSlice):
         return asset
-    location = getattr(type(asset), "location", None)
-    if location is not None:
-        return store_slice(asset) if asset.location.is_store else asset.location
+    if getattr(type(asset), "location", None) is not None:
+        return asset.location
     raise TypeError(f"Cannot read values from {asset!r}")
 
 

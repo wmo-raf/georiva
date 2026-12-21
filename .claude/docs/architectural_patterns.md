@@ -107,7 +107,7 @@ Access via import: `from georiva.core.storage import storage`
   reference time and valid time. Ask `asset.location.is_store` or filter with `store_q()`; `open_raster()` refuses
   one. Zonal statistics are computed over one only when someone views its area map
   (ADR 0065 §12): what computes them as data arrives, recovers them or backfills them selects `format=COG`. A time
-  series over one answers 501
+  series reads one through `values.session()`, at most `GEORIVA_TIMESERIES_MAX_STORE_STEPS` steps a request
 - **A vector Store asset** (ADR 0048) is a store collection's wind speed or direction: its Variable has a vector
   `transform_type` and `u_component` / `v_component` sources naming two mapped arrays, and its asset has an empty
   `store_array`. Ask `asset.store_vector` (a `VectorComponents`, or `None`) — never test `store_array` yourself. It

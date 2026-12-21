@@ -143,6 +143,25 @@ class StoreReadTests(ReadsALocalStore, SimpleTestCase):
 
         np.testing.assert_array_equal(later.data, expected(0, 0))
 
+    def test_a_series_holds_none_of_the_fields_it_reads(self):
+        # Each is a whole map, read for one value of it and not again.
+        area = {"type": "Polygon", "coordinates": [[[0, 0], [40, 0], [40, 20], [0, 20], [0, 0]]]}
+        steps = [self.at(run, step) for run in range(2) for step in range(3)]
+        with values.session() as s:
+            s.point_series(steps, 25.0, 5.0)
+            self.assertEqual(s.held_fields, 0)
+            s.area_series(steps, area, "max")
+            self.assertEqual(s.held_fields, 0)
+
+    def test_a_series_reads_a_field_already_held_without_decoding_it_again(self):
+        decode = values.store._OpenStore.field
+        with mock.patch.object(values.store._OpenStore, "field", autospec=True, wraps=decode) as decoding:
+            with values.session() as s:
+                s.field(self.at(0, 1))
+                s.point_series([self.at(0, 1)], 5.0, -15.0)
+
+        self.assertEqual(decoding.call_count, 1)
+
     def test_a_held_field_is_float32_whatever_the_store_keeps(self):
         # The local store's arrays are float64, as AIFS's are: held so, each
         # field would cost twice what the values a session returns need.
@@ -360,6 +379,7 @@ class VectorStoreAssetTests(TestCase):
         # Run 1, step 2: u = 4, v = 6.
         with values.session() as s:
             series = s.point_series([self.asset("wind-speed-10m", run, step) for run, step in [(0, 0), (1, 2)]], 5, 5)
+            self.assertEqual(s.held_fields, 0)  # nor the u and v it combined
 
         np.testing.assert_allclose(series, [5.0, np.hypot(4.0, 6.0)], rtol=1e-6)
 

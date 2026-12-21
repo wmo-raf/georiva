@@ -55,7 +55,7 @@ every step where both are held, and its values are computed from the two when it
 5. **A vector Variable has a Store asset wherever both its arrays are held.** The harvest adds it beside its parts on
    the step's item: the store's href, `format` Zarr, and an empty `store_array` — it names no array of its own; its
    Variable names two. So STAC, the runs API and WMTS list it like any Variable, and nothing is computed until it is
-   read. The timeseries API offers no store Variable yet, vector or not (wmo-raf/georiva#780).
+   read. The timeseries API reads it too, *since #780*.
 
 6. **It is judged with its parts.** It counts as mapped: a step where one of its parts is no longer held loses its
    row, a run closes only when the vector holds every step both its parts are expected at, and a vector declared
@@ -88,8 +88,8 @@ every step where both are held, and its values are computed from the two when it
   held, so a map of u, v and speed at one step decodes each part once.
 - The two arithmetic implementations — core's `geoprocessing.wind` and Titiler's `app/store.py` — must agree; each
   side's tests pin the same 3-4-5 values.
-- Virtual-Zarr manifests and the timeseries API still do not follow a Store asset (ADR 0044), vector or not; the last
-  is wmo-raf/georiva#780. Area statistics do since #984, when someone views them (ADR 0065 §12).
+- A time series of a vector Variable decodes two fields a step (#780); a Timeseries store never copies one (ADR 0058
+  §15). Area statistics are computed when someone views them, since #984 (ADR 0065 §12).
 
 ## Out of scope
 

@@ -25,7 +25,8 @@ batch reads one moment of a store that commits every few seconds — and its mos
 recently decoded fields (:data:`HELD_FIELDS`), as float32, so a point, window and
 area of one field decode it once. A field is a whole map — a global one is
 millions of cells — so a session that reads hundreds of them, as a publication
-over a whole forecast does, holds only the last few. Closing the session lets go
+over a whole forecast does, holds only the last few, and a point or area series,
+which reads each field once, holds none of its own. Closing the session lets go
 of all of it, unless the session asked for kept stores.
 
 **A process may keep stores between sessions** (:class:`KeptStores`), for a
@@ -48,7 +49,8 @@ import asyncio
 import re
 import threading
 from collections import OrderedDict
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
@@ -70,7 +72,7 @@ CONNECT_TIMEOUT = "5s"
 
 #: How many decoded fields a session holds at once, most recently read first. Each
 #: is a whole map (a 0.25° global one is 4 MB as float32): enough for the reads of
-#: one field to share one decode, and for a series' readers to work side by side.
+#: one field to share one decode. A series holds none of those it reads.
 HELD_FIELDS = 8
 
 #: How many stores a process keeps open between sessions, the least recently read
@@ -120,6 +122,11 @@ class StoreDataNotPinned(StoreUnreadable):
 
 class StoreAddressRefused(StoreUnreadable):
     """The store's address is one its reader may not open: plain ``http`` where it was not allowed (ADR 0042 §9)."""
+
+
+class StoreNotAnswering(OSError):
+    """The store could not be opened, or a read of it failed, for a reason that is
+    not what it holds: its host is down or slow. Asked again, it may answer."""
 
 
 @dataclass(frozen=True)
@@ -179,10 +186,19 @@ def store_slice(asset) -> StoreSlice:
     """The field a Store asset row names, with its harvest feed's Pinned locations
     and its word on plain ``http``. A row whose feed is gone pins nothing, so its
     data is followed nowhere, and allows no plain ``http``."""
+    return store_slices([asset])[0]
+
+
+def store_slices(assets) -> list[StoreSlice]:
+    """:func:`store_slice` of each of ``assets``, their feeds looked up once for all of them."""
     from georiva.core.machine_plane.remote_assets import NO_FEED, feed_store_access
 
+    access = feed_store_access(asset.harvested_by_id for asset in assets)
+    return [_slice(asset, access.get(asset.harvested_by_id, NO_FEED)) for asset in assets]
+
+
+def _slice(asset, access) -> StoreSlice:
     item = asset.item
-    access = feed_store_access([asset.harvested_by_id]).get(asset.harvested_by_id, NO_FEED)
     wanted = StoreSlice(
         store=asset.href,
         array=asset.store_array,
@@ -315,7 +331,7 @@ class OpenStores:
                 if held is not None:
                     self._fields.move_to_end(key)
                     return held
-            decoded = self._computed(wanted) if wanted.vector else self._read(wanted)
+            decoded = self._computed(wanted, self.source) if wanted.vector else self._read(wanted)
             with self._lock:
                 self._fields[key] = decoded
                 while len(self._fields) > HELD_FIELDS:
@@ -323,13 +339,22 @@ class OpenStores:
                     self._field_locks.pop(evicted, None)
             return decoded
 
-    def _computed(self, wanted: StoreSlice) -> _ArraySource:
-        """A vector field, from its u and v as held (ADR 0048)."""
+    def passing(self, wanted: StoreSlice) -> _ArraySource:
+        """As :meth:`source`, but not held: for a series, which reads each whole
+        map for one value and does not come back to it. One already held is read as it is."""
+        with self._lock:
+            held = self._fields.get(wanted.key)
+        if held is not None:
+            return held
+        return self._computed(wanted, self.passing) if wanted.vector else self._read(wanted)
+
+    def _computed(self, wanted: StoreSlice, source) -> _ArraySource:
+        """A vector field, from its u and v (ADR 0048), each got from ``source``."""
         from georiva.core.models import Variable
         from georiva.geoprocessing.wind import wind_from_direction, wind_speed
 
         vector = wanted.vector
-        u, v = (self.source(part) for part in wanted.components())
+        u, v = (source(part) for part in wanted.components())
         if u.transform != v.transform or u.shape != v.shape:
             raise StoreUnreadable(f"The upstream arrays “{vector.u}” and “{vector.v}” are not on one grid.")
         compute = wind_speed if vector.transform == Variable.TransformType.VECTOR_MAGNITUDE else wind_from_direction
@@ -344,8 +369,19 @@ class OpenStores:
             self._fields.clear()
             self._field_locks.clear()
 
+    def open(self, wanted: Iterable[StoreSlice]) -> None:
+        """Open the store of each of ``wanted``, once each, ahead of reading them from
+        several threads: one that does not answer is then tried once, not by each thread."""
+        for one in {self._store_key(one): one for one in wanted}.values():
+            with _answering():
+                self._store(one)
+
+    @staticmethod
+    def _store_key(wanted: StoreSlice) -> tuple:
+        return (wanted.store, wanted.pins, wanted.allow_http)
+
     def _store(self, wanted: StoreSlice) -> _OpenStore:
-        key = (wanted.store, wanted.pins, wanted.allow_http)
+        key = self._store_key(wanted)
         with self._lock_for(self._store_locks, key):
             if key not in self._stores:
 
@@ -357,19 +393,31 @@ class OpenStores:
             return self._stores[key]
 
     def _read(self, wanted: StoreSlice) -> _ArraySource:
-        store = self._store(wanted)
-        try:
-            return store.field(wanted)
-        except StoreUnreadable:
-            # The store answered: opened again it would say the same.
-            raise
-        except Exception:
-            KEPT.let_go(store)
-            raise
+        with _answering():
+            store = self._store(wanted)
+            try:
+                return store.field(wanted)
+            except StoreUnreadable:
+                # The store answered: opened again it would say the same.
+                raise
+            except Exception:
+                KEPT.let_go(store)
+                raise
 
     def _lock_for(self, locks: dict, key) -> threading.Lock:
         with self._lock:
             return locks.setdefault(key, threading.Lock())
+
+
+@contextmanager
+def _answering():
+    """Raise any failure that is not the store's own answer as :class:`StoreNotAnswering`."""
+    try:
+        yield
+    except StoreUnreadable:
+        raise
+    except Exception as exc:
+        raise StoreNotAnswering(str(exc)) from exc
 
 
 class KeptStores:
