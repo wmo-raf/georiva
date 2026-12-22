@@ -20,6 +20,7 @@ from georiva.organisations.testing import dial_org, make_organisation
 from georiva.sources.fetch.base import FailureScope, FetchResult, FileRequest
 from georiva.sources.loader import Loader
 from georiva.sources.models import DataFeed, FetchedFile, FetchRun
+from georiva.sources.tests.support import control_values
 
 
 class FileRequestRoundTripTests(TestCase):
@@ -332,9 +333,8 @@ class RunDetailRetryUITests(TestCase):
 
         # Exactly one per-row retry button and one bulk checkbox — both only
         # for the retryable failed row.
-        self.assertContains(response, 'name="retry_file_id"', count=1)
-        self.assertContains(response, f'value="{retryable.pk}"', count=2)
-        self.assertContains(response, 'type="checkbox" name="file_ids"', count=1)
+        self.assertEqual(control_values(response, "retry_file_id"), [str(retryable.pk)])
+        self.assertEqual(control_values(response, "file_ids"), [str(retryable.pk)])
 
     def test_waiting_and_fetching_rows_are_shown_but_never_retryable(self):
         self._file("next.tif", status=FetchedFile.Status.PENDING)
@@ -363,8 +363,8 @@ class RunDetailRetryUITests(TestCase):
 
         response = self.client.get(self._url())
 
-        self.assertContains(response, 'name="retry_file_id"', count=1)
-        self.assertContains(response, f'value="{not_attempted.pk}"', count=2)
+        self.assertEqual(control_values(response, "retry_file_id"), [str(not_attempted.pk)])
+        self.assertEqual(control_values(response, "file_ids"), [str(not_attempted.pk)])
 
     def test_single_retry_queues_the_task_and_confirms(self):
         retryable = self._file("retryable.tif")

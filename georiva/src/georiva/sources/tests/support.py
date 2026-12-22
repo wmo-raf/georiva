@@ -1,5 +1,7 @@
 """Shared test support for the sources admin pages."""
 
+from html.parser import HTMLParser
+
 
 def ensure_base_datafeed_viewset():
     """Render data_feed_detail for a plain base DataFeed in tests.
@@ -23,3 +25,26 @@ def ensure_base_datafeed_viewset():
 
     if "datafeed" not in data_feed_viewset_registry._viewsets:
         data_feed_viewset_registry.register(_BaseDataFeedViewSet)
+
+
+class _ControlValues(HTMLParser):
+    def __init__(self, name):
+        super().__init__()
+        self.name = name
+        self.values = []
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if tag in ("input", "button") and attrs.get("name") == self.name:
+            self.values.append(attrs.get("value"))
+
+
+def control_values(response, name):
+    """What each input or button called ``name`` on the page would submit, in page order.
+
+    Ask this, not whether ``value="<pk>"`` is in the page: Wagtail's own markup holds
+    ``…-value="100"`` on every admin page, so a row that is given pk 100 is counted twice.
+    """
+    parser = _ControlValues(name)
+    parser.feed(response.content.decode())
+    return parser.values
