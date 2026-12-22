@@ -6,7 +6,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
-from georiva.sources.fetch.base import BaseFetchStrategy, FileRequest
+from georiva.sources.fetch.base import BaseFetchStrategy, FetchResult, FileRequest, NotPublished
 
 
 class DataSourceType(str, Enum):
@@ -231,3 +231,14 @@ class BaseDataSource(ABC):
         Default: no-op.
         """
         return local_path, None
+
+    def not_published(self, request: FileRequest, fetch_result: FetchResult) -> NotPublished | None:
+        """
+        Optional hook: whether a fetch that failed failed because the upstream has
+        not published the file yet, and not because anything is wrong (ADR 0070).
+
+        Answer `NotPublished` only while the file is expected not to be there yet
+        (a period before its release day, say); past that, return None and the
+        failure stays a failure. Default: every failure is a failure.
+        """
+        return None

@@ -17,7 +17,7 @@ from django.conf import settings
 from django.utils import timezone
 
 from georiva.core.storage import BucketType, storage
-from georiva.sources.fetch.base import FailureScope, FetchResult, FileRequest
+from georiva.sources.fetch.base import FailureScope, FetchResult, FileRequest, NotPublished
 from georiva.sources.fetch_run_spine import RunResult, RunStopped, record_not_attempted, run_tracked
 
 
@@ -41,7 +41,12 @@ class LoaderRunResult(RunResult):
     files_skipped: int = 0
     files_failed: int = 0
     files_queued: int = 0  # For async sources (CDS API)
+    files_not_published: int = 0  # The source said: not out upstream yet (ADR 0070)
     bytes_transferred: int = 0
+
+    # What the run is waiting on upstream, one line per file not published yet;
+    # the run's message when nothing went wrong.
+    notes: list[str] = field(default_factory=list)
 
     # Details
     fetch_results: list = field(default_factory=list)
@@ -77,6 +82,7 @@ class LoaderRunResult(RunResult):
             "files_fetched": self.files_fetched,
             "files_skipped": self.files_skipped,
             "files_failed": self.files_failed,
+            "files_not_published": self.files_not_published,
             "bytes_transferred": self.bytes_transferred,
         }
 
@@ -84,7 +90,8 @@ class LoaderRunResult(RunResult):
         return (
             f"LoaderRunResult[{self.status}]: "
             f"{self.files_fetched} fetched, {self.files_skipped} skipped, "
-            f"{self.files_failed} failed, {self.bytes_transferred / 1024 / 1024:.1f} MB "
+            f"{self.files_failed} failed, {self.files_not_published} not published yet, "
+            f"{self.bytes_transferred / 1024 / 1024:.1f} MB "
             f"in {self.duration_seconds:.1f}s"
         )
 
@@ -98,6 +105,8 @@ class LoaderRunResult(RunResult):
             "files_skipped": self.files_skipped,
             "files_failed": self.files_failed,
             "files_queued": self.files_queued,
+            "files_not_published": self.files_not_published,
+            "notes": self.notes,
             "bytes_transferred": self.bytes_transferred,
             "duration_seconds": self.duration_seconds,
             "errors": self.errors,
@@ -365,6 +374,8 @@ class Loader:
             progress.count("fetched", result.files_fetched)
             progress.count("skipped", result.files_skipped)
             progress.count("failed", result.files_failed)
+            if result.files_not_published:
+                progress.count("not published yet", result.files_not_published)
 
         # Connect and generate requests from the data source. Either failing
         # means the source cannot serve this run (a plugin's run detection
@@ -512,6 +523,14 @@ class Loader:
 
             elif fetch_result.status == "queued":
                 result.files_queued += 1
+            elif waiting := self._not_published(request, fetch_result):
+                # Not out upstream yet: nothing went wrong, so nothing is failed,
+                # retried or counted against the feed; the next run plans it again.
+                result.files_not_published += 1
+                result.notes.append(f"{request.filename}: {waiting.describe()}")
+                if ff:
+                    ff.mark_not_published(reason=waiting.describe())
+                walk.in_flight = None
             else:
                 result.files_failed += 1
                 if fetch_result.retry_after:
@@ -526,6 +545,21 @@ class Loader:
             walk.in_flight = None
             progress.advance(label=request.filename)
             counted()
+
+    def _not_published(self, request, fetch_result) -> NotPublished | None:
+        """The source's word that a failed fetch is only not published yet, or None.
+
+        Only a failure about this one file can be: a source refusing us, or a
+        transfer that broke, is never the upstream not having it. A hook that
+        raises, or answers something else, leaves the failure a failure."""
+        if fetch_result.failure_scope != FailureScope.FILE:
+            return None
+        try:
+            answer = self.data_source.not_published(request, fetch_result)
+        except Exception:
+            self.logger.exception(f"Source's not_published check failed for {request.filename}")
+            return None
+        return answer if isinstance(answer, NotPublished) else None
 
     def _pace(self):
         """Wait the source's interval between two fetches, if it has one."""

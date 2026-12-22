@@ -181,8 +181,8 @@ _Avoid_: DataArrival, LoaderRun, DataFeedRun
 **FetchedFile**:
 Per-file acquisition record within a `FetchRun`. The run's whole plan is created up front, one row per request with its
 `request_payload`, before any file is fetched; the Loader then walks each row. One row per file per run (enforced).
-Status: `pending (shown as "Waiting") → fetching → stored / skipped / failed`. Skipped files (already exist in storage)
-are their planned row marked `skipped`. No row outlives its run as `pending`, nor as `fetching` under a run that
+Status: `pending (shown as "Waiting") → fetching → stored / skipped / failed / not_published`. Skipped files (already
+exist in storage) are their planned row marked `skipped`. A `not_published` row is a **Not published yet** file. No row outlives its run as `pending`, nor as `fetching` under a run that
 stopped: those become `failed` ("not attempted" / "interrupted") and are retryable. (A `queued` fetch result still
 leaves its row `fetching`; that path is unreachable today.) A `failed` row carries its **Failure scope**. Linked to
 `FileIngestion` via `file_path` — there is no FK.
@@ -197,6 +197,14 @@ cannot accept the file (a storage write or local disk error). `not attempted`: o
 stopped before reaching it. Set by the fetch strategy on a failed `FetchResult` (with `retry_after` when the source sent
 `Retry-After`), by the Loader for what fails after the download, and persisted as `FetchedFile.failure_scope`.
 _Avoid_: error type, failure kind, severity
+
+**Not published yet**:
+A file a source failed to fetch, and says its upstream has not put out yet: before its release date, a 404 is the
+upstream not having it, not anything being wrong (ADR 0070). The source says so through `BaseDataSource.not_published`,
+asked for `file` failures only. Its `FetchedFile` row is `not_published`, counted in `FetchRun.files_not_published`; it
+is not failed, not retried (the next run plans it again) and does not count against the feed's health. Past its release
+date the source says nothing, and the same 404 is a failure.
+_Avoid_: missing, unavailable, late (late is a failure)
 
 **Retry lineage**:
 The chain of `FetchRun`s that carry one run on, each linked to the one it retries by `resumed_from`; a run's depth is

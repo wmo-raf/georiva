@@ -332,6 +332,13 @@ class CardLookTests(FeedsListingBase):
         _pull("GFS", "gfs", last_run_status="failed", last_run_at=_ago(minutes=5), last_run_message=reason)
         self.assertEqual(self.card("GFS").find(class_="gr-cards-card__reason").get_text(strip=True), reason)
 
+    def test_a_feed_waiting_on_upstream_says_so_as_a_note(self):
+        waiting = "chirps-v2.0.2026.11.tif.gz: not published yet, due by 2026-12-25"
+        _pull("CHIRPS", "chirps", last_run_status="empty", last_run_at=_ago(minutes=5), last_run_message=waiting)
+        note = self.card("CHIRPS").find(class_="gr-cards-card__reason")
+        self.assertIn("gr-cards-card__reason--note", note["class"])
+        self.assertEqual(note.get_text(strip=True), waiting)
+
 
 def _run(feed, status, minutes_ago, files_failed=0):
     run = FetchRun.objects.create(data_feed=feed, status=status, files_failed=files_failed)
