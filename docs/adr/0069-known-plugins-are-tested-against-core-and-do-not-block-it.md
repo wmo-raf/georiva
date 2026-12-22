@@ -26,8 +26,7 @@ that the Forti publisher reversed.
 
 4. **A plugin is installed as a server installs it**, by `install-plugins` (ADR 0035), and mounted read-only. Each
    plugin is alone in its job, so one that stops Django starting does not hide the others. The job runs the plugin's own
-   tests, the missing-migration check, and the guards that judge whatever is installed. One difference is deliberate: the job
-   also writes the package metadata a site install leaves out, because plugins' tests read their own version from it.
+   tests, the missing-migration check, and the guards that judge whatever is installed.
 
 5. **Core checks what a plugin imports from it** (`core/tests/test_plugin_core_imports.py`). It reads the plugin's
    source, so an import inside a function is caught in a plugin whose tests never reach it, or that has none.
@@ -49,5 +48,4 @@ next release.
 
 - A pull request can show a red job its author did not cause, when a plugin's own default branch is broken.
 - The guard sees imported names, not attributes read off an imported module, URL names, or how a function is called. Only a plugin's tests see those.
-- A plugin that reads its own version from its package metadata passes here and finds none on a server.
 - A plugin with no tests (`georiva-source-cds` today) is checked for its imports, its migrations and that it loads.

@@ -78,8 +78,18 @@ def pip(requirements: list[str], target: Path, constraints: Path) -> None:
         _run(base + ["--no-deps", "--target", str(target), *missing], "installing plugin dependencies")
 
 
-def _run(cmd: list[str], doing: str) -> None:
-    result = subprocess.run(cmd, capture_output=True, text=True)
+def write_metadata(folder: Path) -> None:
+    """Write the plugin's ``.egg-info`` beside its package, where ``importlib.metadata`` finds it.
+
+    The plugin's own source is put on the path rather than pip-installed, so nothing
+    else records its name and version (#1061). Discovery skips the ``.egg-info``.
+    """
+    egg_info = ["--quiet", "egg_info", "--egg-base", "src"]
+    _run([sys.executable, "-c", "import setuptools; setuptools.setup()", *egg_info], "writing package metadata", folder)
+
+
+def _run(cmd: list[str], doing: str, cwd: Path | None = None) -> None:
+    result = subprocess.run(cmd, capture_output=True, text=True, cwd=cwd)
     if result.returncode:
         raise InstallError(f"{doing} failed:\n{result.stdout}{result.stderr}".rstrip())
 
@@ -100,6 +110,7 @@ def main(argv=None) -> int:
             constraints=Path(args.constraints),
             fetch=fetch,
             pip=pip,
+            write_metadata=write_metadata,
             environ=os.environ,
             force=args.force,
         )

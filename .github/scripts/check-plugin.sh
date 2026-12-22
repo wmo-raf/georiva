@@ -48,14 +48,6 @@ echo "::endgroup::"
 # The package under src/, which is the app's label; the folder is named after it.
 app=$(ls "$work/site/src")
 
-# A site install leaves a plugin without package metadata; the dev stack's editable
-# install has it, and a plugin's tests may read their own version from it. Written
-# beside the package, where importlib.metadata finds it.
-echo "::group::Write package metadata"
-in_core -v "$work/site:/georiva/site-plugins" -w "/georiva/site-plugins/src/$app" \
-  --entrypoint /georiva/venv/bin/python "$image" -c "import setuptools; setuptools.setup()" --quiet egg_info
-echo "::endgroup::"
-
 failed=()
 step() {
   local name=$1
