@@ -65,7 +65,9 @@ Four parts, top to bottom:
      what a day holds is its caller's (a feed's: `core/views/feed_calendar.py`). Another calendar brings its own
      outcomes and their groups, not a new way of judging a day;
    - a grid of **cards**, one per thing it holds — `gr-object-cards` / `gr-object-card`, or
-     `core/object_page/_collection_cards.html` for collections;
+     `core/object_page/_collection_cards.html` for collections being set up (a feed's Collections step). A tab that only
+     shows them (a feed's Collections tab, `core/views/feed_collections.py`) links each to its page, and has one button
+     to where they are changed;
    - an **empty state** that says what would fill it (`gr-object-empty`).
 4. **Pages under a tab** — one run, a form, a confirmation — keep the header panel and the tab strip, with their tab
    marked current and the breadcrumbs running through it (`shell_context(..., trail=[...], title=...)`). The ⋯ menu

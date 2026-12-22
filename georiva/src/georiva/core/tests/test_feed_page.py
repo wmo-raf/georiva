@@ -74,20 +74,22 @@ class EveryKindHasTheShellTests(FeedPageBase):
         soup = self.soup(reverse("data_feed_detail", kwargs={"pk": feed.pk}))
         self.assertEqual(soup.select_one(".gr-object-page__name").get_text(strip=True), "IFS forecasts")
         self.assertEqual(soup.select_one(".gr-object-page__kind-label").get_text(strip=True), "Pull feed")
-        self.assertEqual(self.tabs(soup), ["Runs", "Ingestions", "Derived products", "Settings"])
+        self.assertEqual(self.tabs(soup), ["Runs", "Ingestions", "Collections", "Derived products", "Settings"])
         self.assertEqual(self.current_tab(soup), "Runs")
 
     def test_a_harvest_feed_has_no_ingestions(self):
         feed = _harvest()
         soup = self.soup(reverse("data_feed_detail", kwargs={"pk": feed.pk}))
         self.assertEqual(soup.select_one(".gr-object-page__kind-label").get_text(strip=True), "Harvest feed")
-        self.assertEqual(self.tabs(soup), ["Runs", "Derived products", "Settings"])
+        self.assertEqual(self.tabs(soup), ["Runs", "Collections", "Derived products", "Settings"])
 
     def test_a_push_feed_opens_on_its_deliveries(self):
         feed = _push()
         soup = self.soup(reverse("push_feed_page", args=[feed.pk]))
         self.assertEqual(soup.select_one(".gr-object-page__kind-label").get_text(strip=True), "Push feed")
-        self.assertEqual(self.tabs(soup), ["Deliveries", "Upload", "Senders", "Derived products", "Settings"])
+        self.assertEqual(
+            self.tabs(soup), ["Deliveries", "Upload", "Senders", "Collections", "Derived products", "Settings"]
+        )
         self.assertEqual(self.current_tab(soup), "Deliveries")
 
     def test_every_tab_of_every_kind_draws_the_shell(self):
@@ -97,14 +99,17 @@ class EveryKindHasTheShellTests(FeedPageBase):
             reverse("feed_derived_products", args=[pull.pk]),
             reverse("feed_derived_products", args=[harvest.pk]),
             reverse("push_feed_derived_products", args=[push.pk]),
+            reverse("data_feed_settings_collections", kwargs={"pk": pull.pk}),
             reverse("data_feed_collections", kwargs={"pk": pull.pk}),
+            reverse("data_feed_collections", kwargs={"pk": harvest.pk}),
+            reverse("push_feed_collections", args=[push.pk]),
             reverse("data_feed_edit", kwargs={"pk": pull.pk}),
             reverse("data_feed_edit", kwargs={"pk": harvest.pk}),
             reverse("harvest_settings_upstream", args=[harvest.pk]),
             reverse("harvest_settings_variables", args=[harvest.pk]),
             reverse("push_feed_upload", args=[push.pk]),
             reverse("push_feed_senders", args=[push.pk]),
-            reverse("push_feed_collections", args=[push.pk]),
+            reverse("push_feed_settings_collections", args=[push.pk]),
             reverse("push_feed_edit", args=[push.pk]),
             reverse("push_feed_file_format", args=[push.pk]),
         ]
@@ -290,14 +295,14 @@ class CollectionsTests(FeedPageBase):
         feed = _harvest()
         collection = Collection.objects.create(catalog=feed.catalog, name="Rain", slug="rain")
         DataFeedCollectionLink.objects.create(data_feed=feed, collection=collection)
-        response = self.client.get(reverse("data_feed_collections", kwargs={"pk": feed.pk}))
+        response = self.client.get(reverse("data_feed_settings_collections", kwargs={"pk": feed.pk}))
         self.assertRedirects(response, reverse("feed_settings", kwargs={"kind": "pull", "feed_pk": feed.pk}), 302, 302)
 
     def test_a_collection_card_opens_its_settings_under_the_feed(self):
         feed = _pull()
         collection = Collection.objects.create(catalog=feed.catalog, name="Rain", slug="rain")
         DataFeedCollectionLink.objects.create(data_feed=feed, collection=collection)
-        soup = self.soup(reverse("data_feed_collections", kwargs={"pk": feed.pk}))
+        soup = self.soup(reverse("data_feed_settings_collections", kwargs={"pk": feed.pk}))
         links = {a.get_text(strip=True): a["href"] for a in soup.select(".gr-object-card__actions a")}
         self.assertNotIn("Edit config", links)
         self.assertEqual(
@@ -310,5 +315,5 @@ class CollectionsTests(FeedPageBase):
     def test_a_push_feed_shows_its_collections_as_cards(self):
         feed = _push()
         Collection.objects.create(catalog=feed.catalog, name="Surface", slug="surface")
-        soup = self.soup(reverse("push_feed_collections", args=[feed.pk]))
+        soup = self.soup(reverse("push_feed_settings_collections", args=[feed.pk]))
         self.assertEqual([card.get_text(strip=True) for card in soup.select(".gr-object-card__name")], ["Surface"])

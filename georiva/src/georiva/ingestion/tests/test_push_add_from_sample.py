@@ -71,7 +71,7 @@ class AddFromSampleBase(TestCase):
             sources=passthrough_sources("2t"),
         )
         self.base = f"/admin/push-feeds/{self.feed.pk}/settings/add-from-sample/"
-        self.collections_page = f"/admin/push-feeds/{self.feed.pk}/collections/"
+        self.collections_page = f"/admin/push-feeds/{self.feed.pk}/settings/collections/"
 
     def scan(self, plugin):
         sample = BytesIO(b"fake")

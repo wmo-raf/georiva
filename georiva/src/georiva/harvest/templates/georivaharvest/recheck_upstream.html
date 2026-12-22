@@ -99,7 +99,7 @@
             {% if fits %}
                 <button type="submit" class="button">{% trans "Save" %}</button>
             {% endif %}
-            <a href="{% url 'data_feed_collections' feed.pk %}" class="button button-secondary">{% trans "Back to the feed" %}</a>
+            <a href="{% url 'data_feed_settings_collections' feed.pk %}" class="button button-secondary">{% trans "Back to the feed" %}</a>
         </div>
     </form>
 {% endblock %}

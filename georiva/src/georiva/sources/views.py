@@ -195,7 +195,7 @@ def data_feed_detail(request, pk):
     return render(request, "georivasources/feed_runs.html", context)
 
 
-def data_feed_collections(request, pk):
+def data_feed_settings_collections(request, pk):
     """A pull feed's Collections step (ADR 0061 §2): the same card for every collection,
     whatever fills it, each opening its own settings under the feed."""
     from georiva.core.views.feed_settings import COLLECTIONS, settings_context, settings_url
@@ -425,11 +425,11 @@ def definition_collection_add(request, feed_pk, definition_key):
     definition = definitions.get(definition_key)
     if not definition:
         messages.error(request, _("Unknown collection definition: %s") % definition_key)
-        return redirect("data_feed_collections", pk=feed_pk)
+        return redirect("data_feed_settings_collections", pk=feed_pk)
 
     if not feed.catalog:
         messages.error(request, _("This DataFeed has no linked Catalog. Cannot add collections."))
-        return redirect("data_feed_collections", pk=feed_pk)
+        return redirect("data_feed_settings_collections", pk=feed_pk)
 
     config_form_cls = real_cls.get_collection_link_model().get_form_class()
 
@@ -462,7 +462,7 @@ def definition_collection_add(request, feed_pk, definition_key):
                 config_values=config_values,
             )
             messages.success(request, _("Collection '%s' added.") % definition.name)
-            return redirect("data_feed_collections", pk=feed_pk)
+            return redirect("data_feed_settings_collections", pk=feed_pk)
 
         for e in errors:
             messages.error(request, e)
@@ -553,7 +553,7 @@ def definition_collection_remove_confirm(request, feed_pk, link_pk):
         collection_name = collection.name
         collection.delete()  # cascades: link → Variables → Items → Assets
         messages.success(request, _("'%s' and all its data have been deleted.") % collection_name)
-        return redirect("data_feed_collections", pk=feed_pk)
+        return redirect("data_feed_settings_collections", pk=feed_pk)
 
     return render(
         request,

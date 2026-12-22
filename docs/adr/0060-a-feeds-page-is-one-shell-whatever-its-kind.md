@@ -6,7 +6,7 @@ accepted
 
 > **Amended by ADR 0061.** Collections is no longer a tab: it is a step of Settings, which is now a strip of steps that
 > follow the feed's wizard. A Harvest feed's Upstream panel is its Upstream step, and `setup_panel_template` is no
-> longer used by any kind core ships.
+> longer used by any kind core ships. Amended again: a Collections tab is back, only to look at what the feed fills.
 
 ## Context
 

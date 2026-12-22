@@ -25,6 +25,7 @@ from .views import (
     collection_history,
     collection_items_list,
     collection_styling,
+    feed_collections,
     feed_settings,
     plugin_list,
     variable_area_fit,
@@ -115,6 +116,7 @@ def urlconf_georivacore():
         *catalog_settings.urls(),
         *variable_settings.urls(),
         *feed_settings.urls(),
+        *feed_collections.urls(),
     ]
 
 

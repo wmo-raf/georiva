@@ -288,11 +288,11 @@ class CardLookTests(FeedsListingBase):
         feed = _push("WRF surface", "wrf", accepted_at=_ago(hours=1))
         feed.expected_interval = timedelta(hours=6)
         feed.save()
-        self.assertEqual(self.data(self.card("WRF surface")), "expected every 6 hours · 1 file")
+        self.assertEqual(self.data(self.card("WRF surface")), "expected every 6 hours · 1 file · 0 collections")
 
     def test_a_push_feed_with_no_schedule_says_no_cadence(self):
         _push("WRF surface", "wrf", accepted_at=_ago(hours=1))
-        self.assertEqual(self.data(self.card("WRF surface")), "1 file")
+        self.assertEqual(self.data(self.card("WRF surface")), "1 file · 0 collections")
 
     def test_an_inactive_feed_is_set_aside_not_a_state(self):
         _pull("CHIRPS Daily", "chirps", is_active=False)
