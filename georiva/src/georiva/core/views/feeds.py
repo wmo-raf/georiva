@@ -202,6 +202,11 @@ def _pull_rows(request, now, pk=None):
                         if health in (Health.FAILED, Health.PARTIAL) and feed.last_run_message
                         else ""
                     ),
+                    # A last run that failed nothing but found files not published yet
+                    # says what it waits on (ADR 0070); a later run that brings them clears it.
+                    "waiting_on": (
+                        feed.last_run_message if feed.last_run_status == "empty" and feed.last_run_message else ""
+                    ),
                 },
             )
         )

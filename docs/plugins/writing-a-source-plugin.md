@@ -215,6 +215,11 @@ This is the only genuinely source-specific code. The contract
   month/pentad/dekad boundary.
 - **`get_default_start_date()`** — the backfill floor when nothing is stored yet.
 - **`get_latest_available()`** — optional remote probing for the newest file.
+- **`not_published(request, fetch_result) -> NotPublished | None`** — for an
+  upstream that publishes late: answer `NotPublished(due_by=...)` for a failed
+  fetch (a 404, say) of a file that is not out yet, and the run waits for it
+  instead of failing (ADR 0070). Answer only before its release date; after it,
+  return `None` so a file that really is missing still fails.
 - **`post_process_fetched_file(request, local_path) -> (path, filename)`** — the
   escape hatch, called after fetch and before storage. CHIRPS uses it to gunzip
   `.tif.gz` → `.tif`, validate with rasterio, and stamp nodata.

@@ -82,6 +82,9 @@ def _run_mark(run) -> Mark:
     label = status.label
     if status == FetchRun.Status.COMPLETED and run["files_failed"]:
         colour, label = WARNING, _("Completed, some files failed")
+    elif status == FetchRun.Status.COMPLETED and run["files_not_published"] and not run["files_fetched"]:
+        # Nothing wrong and nothing new: what it asked for is not out upstream yet (ADR 0070).
+        colour, label = GREY, _("Waiting on upstream")
     return Mark(
         colour,
         _("%(outcome)s %(when)s ago") % {"outcome": label, "when": _ago(run["started_at"])},
@@ -220,7 +223,7 @@ def attach_history(rows, now):
         FetchRun.objects.all(),
         "data_feed_id",
         "started_at",
-        ("pk", "status", "started_at", "files_failed"),
+        ("pk", "status", "started_at", "files_failed", "files_not_published", "files_fetched"),
         _run_mark,
     )
     deliveries = _strips(

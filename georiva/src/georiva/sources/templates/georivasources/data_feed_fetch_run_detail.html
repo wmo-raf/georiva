@@ -91,6 +91,7 @@
 
         .gaqd-badge--cancelled,
         .gaqd-badge--skipped,
+        .gaqd-badge--not_published,
         .gaqd-badge--pending {
             background: transparent;
             color: var(--w-color-text-meta);
@@ -394,6 +395,9 @@
                     {% blocktrans with requested=run.files_requested fetched=run.files_fetched skipped=run.files_skipped failed=run.files_failed %}
                         {{ requested }} requested · {{ fetched }} fetched · {{ skipped }} skipped · {{ failed }} failed
                     {% endblocktrans %}
+                    {% if run.files_not_published %}
+                        {% blocktrans with waiting=run.files_not_published %}· {{ waiting }} not published yet{% endblocktrans %}
+                    {% endif %}
                 </td>
             </tr>
             <tr>

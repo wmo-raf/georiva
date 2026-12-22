@@ -92,6 +92,8 @@ def _run_row(feed, real_feed):
         colour, label = _RUN_COLOURS.get(status, GREY), status.label
         if status == FetchRun.Status.COMPLETED and run.files_failed:
             colour, label = WARNING, _("Partial")
+        elif status == FetchRun.Status.COMPLETED and run.files_not_published and not run.files_fetched:
+            colour, label = GREY, _("Waiting on upstream")
         if status == FetchRun.Status.RUNNING:
             summary = _("Under way")
         elif real_feed.fetches_files:
@@ -101,6 +103,8 @@ def _run_row(feed, real_feed):
                 "skipped": run.files_skipped,
                 "failed": run.files_failed,
             }
+            if run.files_not_published:
+                summary += " · " + _("%(waiting)d not published yet") % {"waiting": run.files_not_published}
         else:
             summary = _("%(indexed)d indexed · %(updated)d updated · %(removed)d removed · %(rejected)d rejected") % {
                 "indexed": run.harvest_indexed,

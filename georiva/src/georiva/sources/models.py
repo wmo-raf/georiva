@@ -284,7 +284,9 @@ class DataFeed(PolymorphicModel, TimeStampedModel, ClusterableModel):
 
         self.last_run_at = now
         self.last_run_status = result.status
-        self.last_run_message = "; ".join(result.errors[:3]) if result.errors else ""
+        # What went wrong; else what the run is waiting on upstream (ADR 0070).
+        lines = result.errors or getattr(result, "notes", [])
+        self.last_run_message = "; ".join(lines[:3])
         self.total_runs += 1
         # A loop that fetches no files (a harvest, ADR 0042) reports neither.
         counters = result.counters()
@@ -618,6 +620,11 @@ class FetchRun(models.Model):
     files_fetched = models.IntegerField(default=0)
     files_skipped = models.IntegerField(default=0)
     files_failed = models.IntegerField(default=0)
+    files_not_published = models.IntegerField(
+        default=0,
+        db_default=0,
+        help_text="Files the source said are not published yet (ADR 0070): neither fetched nor failed.",
+    )
     bytes_transferred = models.BigIntegerField(default=0)
     error_message = models.TextField(blank=True)
 
@@ -900,12 +907,14 @@ class FetchRun(models.Model):
             fetched=Count("id", filter=Q(status=FetchedFile.Status.STORED)),
             skipped=Count("id", filter=Q(status=FetchedFile.Status.SKIPPED)),
             failed=Count("id", filter=Q(status=FetchedFile.Status.FAILED)),
+            not_published=Count("id", filter=Q(status=FetchedFile.Status.NOT_PUBLISHED)),
             bytes=Sum("bytes_transferred"),
         )
         return {
             "files_fetched": agg["fetched"],
             "files_skipped": agg["skipped"],
             "files_failed": agg["failed"],
+            "files_not_published": agg["not_published"],
             "bytes_transferred": agg["bytes"] or 0,
         }
 
@@ -922,6 +931,7 @@ class FetchRun(models.Model):
                 "files_fetched",
                 "files_skipped",
                 "files_failed",
+                "files_not_published",
                 "bytes_transferred",
                 "parked",
             ]
@@ -939,6 +949,9 @@ class FetchedFile(models.Model):
         STORED = "stored", "Stored"
         SKIPPED = "skipped", "Skipped"
         FAILED = "failed", "Failed"
+        # The source said the upstream has not put it out yet (ADR 0070): not a
+        # failure, and not retried; the next run plans it again.
+        NOT_PUBLISHED = "not_published", "Not published yet"
 
     ORGANISATION_LOOKUP = "fetch_run__data_feed__catalog__organisation"
 
@@ -995,6 +1008,14 @@ class FetchedFile(models.Model):
         self.status = self.Status.SKIPPED
         self.skip_reason = reason
         self.save(update_fields=["status", "skip_reason"])
+
+    def mark_not_published(self, reason=""):
+        from django.utils import timezone
+
+        self.status = self.Status.NOT_PUBLISHED
+        self.skip_reason = reason[:255]
+        self.completed_at = timezone.now()
+        self.save(update_fields=["status", "skip_reason", "completed_at"])
 
     def mark_failed(self, error="", scope=None):
         """A failure nobody classified is TRANSIENT (#477)."""

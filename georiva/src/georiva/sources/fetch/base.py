@@ -2,7 +2,7 @@ import logging
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime
 from enum import Enum
 from pathlib import Path
 
@@ -93,6 +93,25 @@ class FailureScope(str, Enum):
     @property
     def label(self) -> str:
         return self.value.replace("_", " ").capitalize()
+
+
+@dataclass(frozen=True)
+class NotPublished:
+    """A source's answer that a file it failed to fetch is not published yet:
+    the upstream has not put it out, and asking again later is how it arrives.
+
+    Not a failure: the file is not counted as failed, not retried, and does not
+    count against the feed's health. A source gives it only while the file is
+    expected not to be there yet; past that, the same failure is a failure.
+    """
+
+    #: When the upstream is expected to have published it, if the source knows.
+    due_by: date | None = None
+
+    def describe(self) -> str:
+        if self.due_by:
+            return f"not published yet, due by {self.due_by.isoformat()}"
+        return "not published yet"
 
 
 @dataclass

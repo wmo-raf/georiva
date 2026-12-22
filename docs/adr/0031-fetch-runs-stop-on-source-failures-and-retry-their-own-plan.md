@@ -33,7 +33,9 @@ fetching the rows that failed, with no help from the source plugin.
    a 503 with `Retry-After`; or our side cannot accept the file). Rows the run
    never reached are `not_attempted`. Core strategies classify from transport
    facts; a source-plugin override hook is deferred until a plugin needs one
-   (ECMWF's step-0 404 after run detection said the run exists).
+   (ECMWF's step-0 404 after run detection said the run exists). Amended by
+   ADR 0070: a source may say a `file` failure is a file not published yet,
+   which is not a failure.
 
 2. **A run stops on the first `source` failure** (#478). Every remaining file
    would fail the same way, and continuing adds load to a source that is
