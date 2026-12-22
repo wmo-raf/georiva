@@ -15,6 +15,7 @@ from georiva.ingestion.ingestion_tracking import feed_file_ingestions
 from georiva.ingestion.models import FileIngestion
 from georiva.organisations.testing import dial_org, make_organisation
 from georiva.sources.models import DataFeed
+from georiva.sources.tests.support import control_values
 
 User = get_user_model()
 
@@ -292,9 +293,8 @@ class ReingestUITests(TestCase):
 
         response = self.client.get(self._url())
 
-        self.assertContains(response, 'name="reingest_id"', count=1)
-        self.assertContains(response, 'type="checkbox" name="record_ids"', count=1)
-        self.assertContains(response, f'value="{failed.pk}"', count=2)  # button + box
+        self.assertEqual(control_values(response, "reingest_id"), [str(failed.pk)])
+        self.assertEqual(control_values(response, "record_ids"), [str(failed.pk)])
 
     def test_single_reingest_resets_the_record_and_queues_processing(self):
         from unittest.mock import patch
