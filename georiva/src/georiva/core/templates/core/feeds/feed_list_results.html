@@ -62,7 +62,7 @@
         {% if row.extras.failure_reason %}
             <p class="gr-cards-card__reason">{{ row.extras.failure_reason }}</p>
         {% elif row.extras.waiting_on %}
-            <p class="gr-cards-card__reason gr-cards-card__reason--note">{{ row.extras.waiting_on }}</p>
+            <p class="gr-cards-card__reason gr-cards-card__reason--waiting">{{ row.extras.waiting_on }}</p>
         {% elif row.extras.recent_rejections %}
             <p class="gr-cards-card__reason gr-cards-card__reason--note">
                 {% blocktrans count counter=row.extras.recent_rejections %}{{ counter }} rejected in the last 7 days{% plural %}{{ counter }} rejected in the last 7 days{% endblocktrans %}

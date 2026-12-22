@@ -154,7 +154,7 @@ class FeedRow(CardRow):
 
 def _pull_rows(request, now, pk=None):
     """The organisation's pull and harvest feeds as rows; only the one with ``pk`` when it is given."""
-    queryset = DataFeed.objects.with_health()
+    queryset = DataFeed.objects.with_health().with_cadence()
     if pk is not None:
         queryset = queryset.filter(pk=pk)
     feeds = (
@@ -180,7 +180,7 @@ def _pull_rows(request, now, pk=None):
                 # Its Settings tab (ADR 0060).
                 edit_url=settings_url(feed),
                 delete_url=feed.delete_url,
-                cadence_label=_("every %(interval)s") % {"interval": _humanize_minutes(feed.interval_minutes)},
+                cadence_label=_("every %(interval)s") % {"interval": _humanize_minutes(feed.cadence_minutes)},
                 last_activity_at=feed.last_run_at,
                 extras={
                     # A feed that fetches no files has none to ingest, and no page of them.
