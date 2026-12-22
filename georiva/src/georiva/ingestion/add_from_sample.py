@@ -152,7 +152,7 @@ def _new_collection_fields(feed) -> dict:
     collections; it keeps its past forecasts as the feed's collections do, or, when they do not
     agree or there are none, keeps them: a default never deletes data (#851). A derived product's
     output in the feed's catalog has no say."""
-    kept = set(feed.collections().filter(derived_by="").values_list("retain_past_forecasts", flat=True))
+    kept = set(feed.filled_collections().values_list("retain_past_forecasts", flat=True))
     return {"is_forecast": feed.is_forecast, "retain_past_forecasts": kept.pop() if len(kept) == 1 else True}
 
 

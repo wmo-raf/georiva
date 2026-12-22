@@ -1424,7 +1424,7 @@ class PushFeed(models.Model):
 
         A derived product's output in the same catalog (ADR 0066 §14) is not the
         feed's to mark: its product's run mode says whether it is a forecast."""
-        collections = self.collections().filter(derived_by="")
+        collections = self.filled_collections()
         turning = collections.exclude(is_forecast=self.is_forecast)
         if self.is_forecast and retain_past_forecasts is None:
             # Made a forecast with nobody asked whether its past is kept: kept,
