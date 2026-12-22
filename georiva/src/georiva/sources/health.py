@@ -22,20 +22,21 @@ from django.db.models import (
     ExpressionWrapper,
     F,
     IntegerField,
+    Min,
     OuterRef,
     Q,
     Subquery,
     Value,
     When,
 )
-from django.db.models.functions import Extract, Greatest, Least, Now
+from django.db.models.functions import Coalesce, Extract, Greatest, Least, Now
 from django.db.models.lookups import GreaterThan
 from django.utils.translation import gettext_lazy as _
 from polymorphic.managers import PolymorphicManager
 from polymorphic.query import PolymorphicQuerySet
 
-#: A feed is overdue once it has gone longer than `interval_minutes * MULTIPLIER`
-#: without a run, clamped at both ends. The floor stops very frequent feeds
+#: A feed is overdue once it has gone longer than its cadence (`cadence_minutes`)
+#: times MULTIPLIER without a run, clamped at both ends. The floor stops very frequent feeds
 #: flickering on ordinary scheduler jitter; the ceiling stops a monthly feed
 #: hiding a two-month outage behind a plain 2x rule.
 STALE_MULTIPLIER = 2
@@ -130,9 +131,30 @@ def _seconds_since_last_run():
     )
 
 
+def cadence_minutes():
+    """How often the feed runs: the shortest interval any of its collections runs at,
+    each collection's own when it sets one, else the feed's; the feed's own when it has
+    no collections.
+
+    Not the feed's `interval_minutes` alone: that is only how often its schedule wakes
+    it (the shortest of the two, `sources/tasks.py`), and a wake-up with no collection
+    due runs nothing and leaves `last_run_at` as it was."""
+    from georiva.sources.models import DataFeedCollectionLink
+
+    shortest = (
+        DataFeedCollectionLink.objects.filter(data_feed=OuterRef("pk"))
+        .annotate(effective=Coalesce("interval_minutes", OuterRef("interval_minutes")))
+        .order_by()
+        .values("data_feed")
+        .annotate(shortest=Min("effective"))
+        .values("shortest")
+    )
+    return Coalesce(Subquery(shortest[:1]), F("interval_minutes"), output_field=IntegerField())
+
+
 def _stale_threshold_seconds():
     clamped_minutes = Least(
-        Greatest(F("interval_minutes") * STALE_MULTIPLIER, Value(STALE_FLOOR_MINUTES)),
+        Greatest(cadence_minutes() * STALE_MULTIPLIER, Value(STALE_FLOOR_MINUTES)),
         Value(STALE_CEILING_MINUTES),
     )
     return ExpressionWrapper(clamped_minutes * Value(60), output_field=IntegerField())
@@ -195,7 +217,8 @@ class Health(Enum):
         _("Overdue"),
         "warning",
         "time",
-        Q(is_active=True, last_run_at__isnull=False) & Q(_is_overdue()),
+        # Deferred: the cadence reads the collection links, defined after this module.
+        lambda: Q(is_active=True, last_run_at__isnull=False) & Q(_is_overdue()),
     )
     OK = _State(70, _("OK"), "positive", "check", None)
 
@@ -237,6 +260,10 @@ class DataFeedQuerySet(PolymorphicQuerySet):
     def with_health(self):
         """Annotate `health_rank` so health can be ordered, filtered and counted in SQL."""
         return self.annotate(health_rank=Health.as_case())
+
+    def with_cadence(self):
+        """Annotate `cadence_minutes`: how often the feed runs (`cadence_minutes()`)."""
+        return self.annotate(cadence_minutes=cadence_minutes())
 
 
 class DataFeedManager(PolymorphicManager.from_queryset(DataFeedQuerySet)):
