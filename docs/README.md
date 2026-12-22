@@ -42,6 +42,8 @@ reading order. If you're new, start at the top and work down.
     recorded in [ADR-0030](adr/0030-domain-events-beside-run-rows.md).
 11. **[Plugin Installation](plugins/installation.md)** — installing plugins on a server running the published images,
     baking them into your own image, and developing them locally; the `api_urls` and `web_app` route conventions.
+    Beside it, **[What a plugin may rely on](plugins/what-a-plugin-may-rely-on.md)** — the parts of core that are
+    supported, those that are not, and what to do when a core change turns a plugin's check red.
 
 ## Operating & validation
 
@@ -156,6 +158,7 @@ number order within each:
 | [0039](adr/0039-plugins-contribute-page-routes-under-a-reserved-prefix.md) | Plugins contribute page routes under a reserved prefix |
 | [0040](adr/0040-plugin-updates-restart-what-loads-them.md) | Plugin updates restart what loads them |
 | [0063](adr/0063-an-app-says-which-variables-it-shows-and-where.md) | An app says which Variables it shows, and where |
+| [0069](adr/0069-known-plugins-are-tested-against-core-and-do-not-block-it.md) | Known plugins are tested against core, and do not block it |
 
 **The admin surface**
 

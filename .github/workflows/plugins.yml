@@ -1,0 +1,113 @@
+name: Plugins
+
+# Tells a core change that it breaks a known plugin (#934, ADR 0069). Each plugin
+# lives in its own repository; this runs its tests, from its default branch,
+# against the core in this checkout.
+#
+# It reports and does not block. None of these jobs is a required check, and the
+# workflow is separate from CI so that a red plugin does not stop main's images
+# being published. A deliberate contract change therefore merges first, and the
+# plugin follows. Do not add these names to branch protection without reading the
+# ADR.
+#
+# A red job on a pull request may not be that pull request's doing: compare it
+# with the latest run on main, which is what `push` is here for.
+on:
+  pull_request:
+    branches: [main]
+    paths-ignore: ["docs/**", "**.md"]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  plugin:
+    name: Plugin ${{ matrix.plugin }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    strategy:
+      fail-fast: false
+      matrix:
+        # The known plugins: repositories under wmo-raf. This list is the
+        # declaration; a plugin not on it is not checked.
+        plugin:
+          - georiva-source-chirps
+          - georiva-source-cds
+          - georiva-source-ecmwf
+          - georiva-publisher-forti
+          - georiva-forecast-viewer
+
+    # The same services as ci.yml's django job; the reasons are there.
+    services:
+      postgres:
+        image: timescale/timescaledb-ha:pg18
+        env:
+          POSTGRES_USER: georiva
+          POSTGRES_PASSWORD: georiva
+          POSTGRES_DB: georiva
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U georiva"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 12
+
+      redis:
+        image: redis:alpine3.22
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 12
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Resolve runner uid/gid
+        id: ids
+        run: |
+          echo "uid=$(id -u)" >> "$GITHUB_OUTPUT"
+          echo "gid=$(id -g)" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v4
+
+      # Reads the cache ci.yml's run on main writes, and writes none itself.
+      - name: Build dev image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          target: dev
+          tags: georiva:dev
+          load: true
+          build-args: |
+            UID=${{ steps.ids.outputs.uid }}
+            GID=${{ steps.ids.outputs.gid }}
+          cache-from: type=gha
+
+      # AWS_S3_ENDPOINT_URL is one compose always sets and a plugin may read. The
+      # test runner keeps storage on local disk, so nothing connects to it.
+      - name: Write container environment
+        run: |
+          cat > "$RUNNER_TEMP/ci.env" <<'EOT'
+          DATABASE_URL=timescalegis://georiva:georiva@localhost:5432/georiva
+          REDIS_URL=redis://localhost:6379/1
+          PYTHONDONTWRITEBYTECODE=1
+          GEORIVA_LOG_LEVEL=WARNING
+          AWS_S3_ENDPOINT_URL=http://localhost:9000
+          EOT
+
+      - name: Check the plugin against this core
+        env:
+          GEORIVA_ENV_FILE: ${{ runner.temp }}/ci.env
+        run: .github/scripts/check-plugin.sh "${{ matrix.plugin }}"
