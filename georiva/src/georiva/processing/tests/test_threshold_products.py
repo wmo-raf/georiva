@@ -124,6 +124,81 @@ class MadeFromTheTemplateTests(ThresholdProductTestCase):
         self.assertEqual(made.arguments["statistic"], "max")
 
 
+class ATotalThatResetsTests(ThresholdProductTestCase):
+    """Rain that starts again every so many hours, as NOAA's GFS writes it (#1037): each day's total is
+    what fell that day. Read as each step's own rain, a cell of ~156 mm a day counted ~627."""
+
+    def setUp(self):
+        super().setUp()
+        from georiva.core.models import Collection, Variable
+
+        from .workflow_data import publish_forecast_run, unit
+
+        self.resetting = Collection.objects.create(
+            catalog=self.ecmwf, name="Resetting rain", slug="resetting", is_forecast=True
+        )
+        self.rain = Variable.objects.create(
+            collection=self.resetting,
+            name="Rain",
+            slug="rain",
+            source_unit=unit("mm"),
+            unit=unit("mm"),
+            standard_name="precipitation_amount",
+            time_statistic="sum",
+            statistic_window="since_reset",
+            statistic_reset_hours=12,
+            value_min=0.0,
+            value_max=1000.0,
+        )
+        self.run, _items = publish_forecast_run(self.materializer, self.resetting, self.rain, reset_hours=12)
+        self.run.close(RunIngestion.Closer.MANUAL)
+
+    def make(self, levels):
+        self.product = products.from_template(
+            template_catalogue.get(TEMPLATE),
+            organisation=self.organisation,
+            name="Resetting rain areas",
+            slug="resetting-rain-areas",
+            inputs={"load": self.rain},
+            arguments={"levels": levels, "holes": False, "days": 2, "min_area_km2": 0, "close_km": 0},
+        )
+
+    def test_a_day_is_what_fell_in_it(self):
+        # 160 mm falls at the centre on the first day; its steps' totals add up to 240.
+        self.make([100, 200])
+        products.validate(self.product)
+        self.start()
+
+        first, second = (self.document(item)[1]["features"] for item in self.outputs())
+        areas = {f["properties"]["level"]: shape(f["geometry"]) for f in first}
+        self.assertFalse(areas[100].is_empty)
+        self.assertTrue(200 not in areas or areas[200].is_empty)
+        self.assertTrue(all(shape(f["geometry"]).is_empty for f in second))
+
+    def test_the_builder_says_to_undo_it(self):
+        self.make([100])
+        graph = products.read_variable(template_catalogue.get(TEMPLATE).workflow, "load", self.organisation, self.rain)
+        inputs = products.inputs(self.product)
+
+        self.assertEqual([e.variable for e in products.running_totals(graph, inputs)], [self.rain])
+        self.assertEqual(products.running_totals(self.product.graph, inputs), [])
+
+    def test_undoing_one_of_no_forecast_run_is_said_not_to_fit(self):
+        from georiva.processing.workflows import step_list
+
+        self.make([100])
+        self.resetting.is_forecast = False
+        self.resetting.save(update_fields=["is_forecast"])
+        found = step_list.problems(
+            step_list.parse(self.product.graph),
+            arguments=self.product.arguments,
+            inputs=products.inputs(self.product),
+            run_mode=self.product.run_mode,
+        )
+
+        self.assertIn("Undo running total takes a running total", " ".join(p.message for p in found))
+
+
 class PerRunUnitTests(ThresholdProductTestCase):
     def test_a_unit_per_closed_run_and_day(self):
         self.run.close(RunIngestion.Closer.MANUAL)

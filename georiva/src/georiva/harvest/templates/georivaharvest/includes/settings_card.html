@@ -1,7 +1,7 @@
 {% load i18n l10n %}
 {% comment %}
     How one map appears, a field to a row: its name, description, units, the
-    range it is coloured by and — for a forecast field — whether it is fixed. The same card for a
+    range it is coloured by, what a total adds up where the store does not say, and — for a forecast field — whether it is fixed. The same card for a
     store's field (`row.path`; unticked from the list above, or by its Remove)
     and for a kind of image (`row.key`; shown or not by the box in its header).
     The page renders it, and so does the read that follows a tick.
@@ -49,6 +49,28 @@
             {% endif %}
         {% endfor %}
     </div>
+    {% if row.asks_window %}
+        {# A total whose array does not say what it is over: asked, never guessed (#1037). #}
+        <div class="w-field__wrapper">
+            <label class="w-field__label" for="window_{{ row.index }}">{% trans "Each value is a total. What does it add up?" %}</label>
+            <select name="window_{{ row.index }}" id="window_{{ row.index }}" class="w-field__input">
+                <option value="">{% trans "Choose…" %}</option>
+                {% for value, words in row.windows %}
+                    <option value="{{ value }}" {% if value == row.window %}selected{% endif %}>{{ words }}</option>
+                {% endfor %}
+            </select>
+            {% if row.comment %}
+                <p class="w-field__help-text">{% blocktrans with comment=row.comment %}The store says: “{{ comment }}”{% endblocktrans %}</p>
+            {% else %}
+                <p class="w-field__help-text">{% trans "The store does not say. Its provider's documentation may." %}</p>
+            {% endif %}
+        </div>
+        <div class="w-field__wrapper">
+            <label class="w-field__label" for="reset_hours_{{ row.index }}">{% trans "Hours between resets" %}</label>
+            <input type="number" min="1" step="1" name="reset_hours_{{ row.index }}" id="reset_hours_{{ row.index }}" class="w-field__input" value="{{ row.reset_hours|unlocalize }}">
+            <p class="w-field__help-text">{% trans "Only for a total that resets." %}</p>
+        </div>
+    {% endif %}
     {% if row.forecast %}
         {# A field the store holds at a run's first step only: a run does not wait for the rest (#782). #}
         <label class="hwiz-check" for="fixed_{{ row.index }}">

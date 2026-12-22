@@ -59,6 +59,82 @@ class DeaccumulateTests(SimpleTestCase):
             time_processes.deaccumulate(cube)
 
 
+class DeaccumulateATotalThatResetsTests(SimpleTestCase):
+    """A total that starts again every six hours, as NOAA's GFS and GEFS write rain (#1037)."""
+
+    #: One cell of a GFS run at +1h … +12h, in mm: it resets after +6h.
+    SAWTOOTH = {1: 28.8, 2: 69.1, 3: 106.7, 4: 125.4, 5: 141.4, 6: 156.1, 7: 9.8, 8: 12.0, 9: 12.0, 12: 15.0}
+
+    def cube(self, totals, **attrs):
+        data = np.broadcast_to(np.array(list(totals.values()), dtype="float32")[:, None, None], (len(totals), 2, 2))
+        return xr.DataArray(
+            data.copy(),
+            dims=("t", "y", "x"),
+            coords={"t": [RUN + pd.Timedelta(hours=h) for h in totals], "y": Y[:2], "x": X[:2]},
+            attrs={
+                "units": "mm",
+                "time_statistic": "sum",
+                "statistic_window": "since_reset",
+                "statistic_reset_hours": 6,
+                "reference_time": "2026-03-01T00:00:00Z",
+                **attrs,
+            },
+        )
+
+    def fell(self, totals, **attrs):
+        return time_processes.deaccumulate(self.cube(totals, **attrs))
+
+    def test_each_step_holds_what_fell_since_the_step_before(self):
+        amounts = self.fell(self.SAWTOOTH)
+
+        np.testing.assert_allclose(
+            amounts.isel(y=0, x=0).values, [28.8, 40.3, 37.6, 18.7, 16.0, 14.7, 9.8, 2.2, 0.0, 3.0], atol=1e-4
+        )
+        self.assertEqual(amounts.attrs["statistic_window"], "preceding_interval")
+        self.assertNotIn("statistic_reset_hours", amounts.attrs)
+
+    def test_a_window_over_two_resets_totals_what_fell_not_the_totals(self):
+        window = ["2026-03-01T00:00:00Z", "2026-03-01T12:00:00Z"]
+        total = time_processes.window_statistic(self.fell(self.SAWTOOTH), window, "sum")
+
+        self.assertAlmostEqual(float(total.isel(y=0, x=0)), 156.1 + 15.0, places=3)
+
+    def test_steps_further_apart_that_hold_each_reset(self):
+        amounts = self.fell({3: 5.0, 6: 8.0, 9: 1.0, 12: 4.0})
+
+        np.testing.assert_allclose(amounts.isel(y=0, x=0).values, [5, 3, 1, 3])
+
+    def test_a_place_with_no_value_at_the_reset_has_one_after_it(self):
+        cube = self.cube({3: 5.0, 6: 8.0, 9: 1.0})
+        cube[1, 0, 0] = np.nan
+
+        np.testing.assert_allclose(
+            time_processes.deaccumulate(cube).isel(y=0, x=0).values, [5, np.nan, 1], equal_nan=True
+        )
+
+    def test_the_hours_count_from_the_runs_start_not_the_clock(self):
+        # A 03 UTC run: its +6h is 09 UTC.
+        cube = self.cube({3: 5.0, 6: 8.0, 9: 1.0}, reference_time="2026-03-01T03:00:00Z")
+        cube = cube.assign_coords(t=cube["t"] + np.timedelta64(3, "h"))
+
+        np.testing.assert_allclose(time_processes.deaccumulate(cube).isel(y=0, x=0).values, [5, 3, 1])
+
+    def test_a_run_missing_the_step_a_total_reset_at_is_refused_naming_it(self):
+        for held in ({3: 5.0, 9: 1.0}, {9: 1.0, 12: 2.0}):
+            with self.subTest(held), self.assertRaisesMessage(ValueError, "holds no step at +6h"):
+                self.fell(held)
+
+    def test_it_takes_one_run(self):
+        cube = self.cube({3: 5.0})
+        del cube.attrs["reference_time"]
+        with self.assertRaisesMessage(ValueError, "forecast run"):
+            time_processes.deaccumulate(cube)
+
+    def test_a_mean_that_resets_is_no_running_total(self):
+        with self.assertRaisesMessage(ValueError, "running total"):
+            self.fell({3: 5.0}, time_statistic="mean")
+
+
 class WindowStatisticTests(SimpleTestCase):
     def test_a_window_holds_the_steps_after_its_start_up_to_its_end(self):
         amounts = time_processes.deaccumulate(running_total([1, 2, 3, 4, 5, 6, 7, 8]))

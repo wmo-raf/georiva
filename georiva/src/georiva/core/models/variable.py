@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 
 from django.core.exceptions import ObjectDoesNotExist, ValidationError
-from django.core.validators import RegexValidator
+from django.core.validators import MaxValueValidator, MinValueValidator, RegexValidator
 from django.db import models
 from django.utils.functional import cached_property
 from django.utils.translation import gettext_lazy as _
@@ -20,6 +20,9 @@ from georiva.core.unit_utils import Conversion, ConversionRefused
 from .download_access import download_access_field
 
 logger = logging.getLogger(__name__)
+
+#: The longest a total may run between resets, in hours: longer than any forecast.
+MAX_RESET_HOURS = 9999
 
 
 class SourceBlock(StructBlock):
@@ -148,6 +151,7 @@ class Variable(TimeStampedModel, ClusterableModel, Orderable):
     class StatisticWindow(models.TextChoices):
         RUN_START = "run_start", "Since the run started"
         PRECEDING_INTERVAL = "preceding_interval", "Over the interval before each step"
+        SINCE_RESET = "since_reset", "Since its last reset, every so many hours"
 
     class AreaStatistic(models.TextChoices):
         MEAN = "mean", _("Mean")
@@ -297,7 +301,19 @@ class Variable(TimeStampedModel, ClusterableModel, Orderable):
         default="",
         help_text=(
             "The window a statistic is over: since the forecast run started (a running total), "
-            "or the interval before each step. Left empty for an instantaneous value."
+            "the interval before each step, or since its last reset — a total that starts again every "
+            "so many hours, as rain does every 6 hours in NOAA's GFS and GEFS. Left empty for an "
+            "instantaneous value."
+        ),
+    )
+    statistic_reset_hours = models.PositiveSmallIntegerField(
+        null=True,
+        blank=True,
+        validators=[MinValueValidator(1), MaxValueValidator(MAX_RESET_HOURS)],
+        verbose_name="Hours between resets",
+        help_text=(
+            "For a window since its last reset only: how many hours come between resets, counted from the "
+            "forecast run's start (6 for GFS and GEFS)."
         ),
     )
 
@@ -426,7 +442,7 @@ class Variable(TimeStampedModel, ClusterableModel, Orderable):
     @property
     def declared(self) -> Declared:
         """Its time statistic and window."""
-        return Declared(self.time_statistic, self.statistic_window)
+        return Declared(self.time_statistic, self.statistic_window, self.statistic_reset_hours)
 
     @property
     def is_instant(self) -> bool:
@@ -443,6 +459,28 @@ class Variable(TimeStampedModel, ClusterableModel, Orderable):
         """Of a run's lead times (`timedelta`s), those this Variable is expected at."""
         return frozenset(lead for lead in leads if self.is_instant or lead != timedelta(0))
 
+    @classmethod
+    def window_words(cls, declared: Declared) -> str:
+        """The window `declared` is over, in words; empty where it has none."""
+        if not declared.window:
+            return ""
+        if declared.reset_hours:
+            return _("Since its last reset, every %(hours)s hours") % {"hours": declared.reset_hours}
+        return cls.StatisticWindow(declared.window).label
+
+    @property
+    def shown_window(self) -> str:
+        """The window its statistic is over, in words."""
+        return self.window_words(self.declared)
+
+    @property
+    def can_be_undone(self) -> bool:
+        """Whether *Undo running total* takes what it holds. A total that
+        resets is undone from its run's start, so only a forecast's is."""
+        if not self.declared.is_running_total:
+            return False
+        return self.statistic_window != self.StatisticWindow.SINCE_RESET or self.collection.is_forecast
+
     @property
     def zero_at_run_start(self) -> bool:
         """Whether it is a running total since its run started, so zero at the
@@ -452,8 +490,9 @@ class Variable(TimeStampedModel, ClusterableModel, Orderable):
     def agrees_with(self, declared: Declared | None, *, source: str) -> bool:
         """Whether what `source` declares of this Variable agrees with its own
         declaration. The stored value wins: a disagreement is logged, naming the
-        Variable, and nothing is changed. A source that says nothing agrees."""
-        if declared is None or declared == self.declared:
+        Variable, and nothing is changed. A source that says nothing agrees, and
+        one that does not say which window is only asked about the statistic."""
+        if self.declared.agrees_with(declared):
             return True
         collection = self.collection if self.collection_id is not None else None
         logger.warning(
@@ -491,6 +530,8 @@ class Variable(TimeStampedModel, ClusterableModel, Orderable):
 
         if not self.is_instant and not self.statistic_window:
             errors["statistic_window"] = _("Say which window this statistic is over.")
+        elif self.statistic_window == self.StatisticWindow.SINCE_RESET and not self.statistic_reset_hours:
+            errors["statistic_reset_hours"] = _("Say how many hours come between resets.")
 
         for validate in (
             lambda: self.validate_value_range(self.value_min, self.value_max),
@@ -547,6 +588,8 @@ class Variable(TimeStampedModel, ClusterableModel, Orderable):
         if self.is_instant:
             # An instantaneous value is over no window.
             self.statistic_window = ""
+        if self.statistic_window != self.StatisticWindow.SINCE_RESET:
+            self.statistic_reset_hours = None
         update_fields = kwargs.get("update_fields")
         if not getattr(self, "_correcting_source_unit", False) and (
             update_fields is None or "source_unit" in update_fields

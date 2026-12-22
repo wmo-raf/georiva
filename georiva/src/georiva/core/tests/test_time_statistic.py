@@ -33,10 +33,13 @@ class AStoreArraysDeclarationTests(SimpleTestCase):
 
         self.assertEqual(from_store_array("precipitation_surface", attrs), RUN_TOTAL)
 
-    def test_a_gfs_bucket_over_the_preceding_hours_is_over_the_preceding_interval(self):
+    def test_an_accumulation_whose_window_is_not_known_says_it_is_a_sum_and_no_more(self):
+        # `accum` names no window: it is asked, never guessed (#1037).
         attrs = {"step_type": "accum", "comment": "Accumulated over the preceding 1-6 hours of the forecast."}
 
-        self.assertEqual(from_store_array("total_precipitation_surface", attrs), Declared("sum", "preceding_interval"))
+        for said in (attrs, {"step_type": "accum"}):
+            with self.subTest(said):
+                self.assertEqual(from_store_array("total_precipitation_surface", said), Declared("sum"))
 
     def test_an_average_maximum_and_minimum_are_over_the_preceding_interval(self):
         for step_type, statistic in (("avg", "mean"), ("max", "max"), ("min", "min")):
@@ -48,6 +51,23 @@ class AStoreArraysDeclarationTests(SimpleTestCase):
     def test_an_array_that_says_nothing_has_no_declaration(self):
         self.assertIsNone(from_store_array("temperature_2m", {}))
         self.assertIsNone(from_store_array("temperature_2m", {"step_type": "something-else"}))
+
+
+class ADeclarationAndAnotherTests(SimpleTestCase):
+    def test_a_source_naming_no_window_agrees_with_any_window_of_its_statistic(self):
+        self.assertTrue(Declared("sum", "since_reset", 6).agrees_with(Declared("sum")))
+        self.assertTrue(RUN_TOTAL.agrees_with(Declared("sum")))
+        self.assertFalse(INSTANT.agrees_with(Declared("sum")))
+
+    def test_a_source_naming_its_window_agrees_with_that_window_only(self):
+        resetting = Declared("sum", "since_reset", 6)
+
+        self.assertTrue(resetting.agrees_with(Declared("sum", "since_reset", 6)))
+        self.assertFalse(resetting.agrees_with(Declared("sum", "since_reset", 12)))
+        self.assertFalse(resetting.agrees_with(RUN_TOTAL))
+
+    def test_a_source_saying_nothing_agrees(self):
+        self.assertTrue(INSTANT.agrees_with(None))
 
 
 class AGribStepTypeTests(SimpleTestCase):

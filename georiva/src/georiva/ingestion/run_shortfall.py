@@ -57,9 +57,8 @@ def declared_label(declared) -> str:
     from georiva.core.models import Variable
 
     statistic = Variable.TimeStatistic(declared.statistic).label.split(" (")[0].lower()
-    if not declared.window:
-        return statistic
-    return f"{statistic}, {Variable.StatisticWindow(declared.window).label.lower()}"
+    window = Variable.window_words(declared).lower()
+    return f"{statistic}, {window}" if window else statistic
 
 
 def explain(run) -> Shortfall | None:

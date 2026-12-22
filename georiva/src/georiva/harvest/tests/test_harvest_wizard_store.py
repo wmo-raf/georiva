@@ -1059,6 +1059,79 @@ class WizardSetsTheTimeStatisticTests(StoreWizardMixin, TestCase):
         self.assertEqual(set(Variable.objects.values_list("time_statistic", flat=True)), {"instant"})
 
 
+class WizardAsksWhatATotalIsOverTests(StoreWizardMixin, TestCase):
+    """A store's `accum` array is a total and does not say since when. The wizard
+    asks, showing what the store says of the array, and guesses nothing (#1037)."""
+
+    COMMENT = "Accumulated since the last lead time divisible by 6 before this step."
+
+    def setUp(self):
+        super().setUp()
+        self.arrays = {"rain_surface": (RUN_STEP_GRID, WHOLE_FIELD, {"title": "Rain", "unit": "°C"})}
+        self.upstream.field_declared = {"rain_surface": Declared("sum")}
+        self.upstream.field_comments = {"rain_surface": self.COMMENT}
+        self.store()
+        self.reach_fields()
+
+    def choose(self, **answer):
+        self.tick(0)
+        return self.tick(0, name_0="Rain", unit_0=self.celsius.pk, low_0="0", high_0="100", **answer)
+
+    def test_it_asks_with_what_the_store_says(self):
+        page = self.tick(0)
+
+        self.assertContains(page, "What does it add up?")
+        self.assertContains(page, self.COMMENT)
+
+    def test_a_total_not_said_what_over_goes_no_further(self):
+        refused = self.choose()
+
+        self.assertIn("Say what each value of “Rain” adds up", self.errors(refused))
+        self.assertRedirects(self.client.get(step(5)), step(4))
+
+    def test_a_total_that_resets_is_saved_with_its_hours(self):
+        self.choose(window_0="since_reset", reset_hours_0="6")
+        self.assertEqual(self.client.get(step(4)).context["details"][0]["reset_hours"], 6)
+        self.save_store()
+
+        self.assertEqual(Variable.objects.get().declared, Declared("sum", "since_reset", 6))
+
+    def test_a_total_that_resets_needs_its_hours(self):
+        for hours in ("", "0", "six", "²"):
+            with self.subTest(hours):
+                refused = self.choose(window_0="since_reset", reset_hours_0=hours)
+                self.assertIn("how many hours come between resets", self.errors(refused))
+
+    def test_a_total_over_each_step_is_saved_as_one(self):
+        self.choose(window_0="preceding_interval", reset_hours_0="6")
+        self.save_store()
+
+        self.assertEqual(Variable.objects.get().declared, Declared("sum", "preceding_interval"))
+
+    def test_a_total_whose_array_says_since_when_is_not_asked(self):
+        self.upstream.field_declared = {"rain_surface": Declared("sum", "run_start")}
+
+        self.assertNotContains(self.tick(0), "What does it add up?")
+
+
+class WizardAsksWhatATotalWithoutRunsIsOverTests(StoreWizardMixin, TestCase):
+    """An analysis has no run to total since the start of, but its totals may reset:
+    NOAA's GFS analysis restarts them at 00, 06, 12 and 18 UTC (#1037)."""
+
+    def test_it_may_reset(self):
+        self.arrays = {"rain_surface": (("time", "latitude", "longitude"), (1, 721, 1440), {"unit": "°C"})}
+        self.upstream.field_declared = {"rain_surface": Declared("sum")}
+        self.store(dimensions={"time": None, "latitude": 721, "longitude": 1440})
+        self.reach_fields()
+
+        offered = [value for value, _words in self.tick(0).context["details"][0]["windows"]]
+        self.assertEqual(offered, ["since_reset", "preceding_interval"])
+        self.choose_temperature(window_0="since_reset", reset_hours_0="6")
+        self.save_store(window_start="2024-01-01")
+
+        self.assertEqual(Variable.objects.get().declared, Declared("sum", "since_reset", 6))
+
+
 class WizardReadsAFieldAsItIsTickedTests(StoreWizardMixin, TestCase):
     """Step 4 reads a field as it is ticked and sends back how it appears, so
     Continue only saves (#823). The read is the one Continue makes without a script."""

@@ -1,7 +1,7 @@
 {% load i18n wagtailadmin_tags %}
 {% comment %}
     The wizard's suggestion for a running total (ADR 0066 §24): a dataset whose values add up
-    from the run's start, read by no "Undo running total" step, with a button adding that step.
+    from the run's start or its last reset, read by no "Undo running total" step, with a button adding that step.
     Takes `running_totals` (ProductInputs) and `editable`; posts `action=undo` and `node`. Then each
     `declared_otherwise`: a dataset whose store declares a running total its Variable does not (ADR 0062).
 {% endcomment %}
@@ -9,7 +9,11 @@
     <div class="help-block help-warning gr-running-total">
         {% icon name="warning" %}
         <p>
-            {% blocktrans with name=entry.variable.name %}{{ name }} is a running total: each value is all that fell since the run started. Add <em>Undo running total</em> first, so a day holds what fell that day.{% endblocktrans %}
+            {% if entry.variable.statistic_reset_hours %}
+                {% blocktrans with name=entry.variable.name hours=entry.variable.statistic_reset_hours %}{{ name }} is a running total that starts again every {{ hours }} hours: each value is all that fell since it last did. Add <em>Undo running total</em> first, so a day holds what fell that day.{% endblocktrans %}
+            {% else %}
+                {% blocktrans with name=entry.variable.name %}{{ name }} is a running total: each value is all that fell since the run started. Add <em>Undo running total</em> first, so a day holds what fell that day.{% endblocktrans %}
+            {% endif %}
         </p>
         {% if editable %}
             <form method="post" class="gr-running-total__form">
@@ -24,7 +28,7 @@
     <div class="help-block help-warning gr-declared-otherwise">
         {% icon name="warning" %}
         <p>
-            {% blocktrans with name=found.name store_says=found.store_says %}{{ name }}: the store it is harvested from says {{ store_says }}, but its Variable does not say it is a running total, so a day would add up totals since the run started. If the store is right, change the Variable's time statistic.{% endblocktrans %}
+            {% blocktrans with name=found.name store_says=found.store_says %}{{ name }}: the store it is harvested from says {{ store_says }}, but its Variable says otherwise, so a day would not hold what fell that day. If the store is right, change the Variable's time statistic.{% endblocktrans %}
             {% if found.url %}<a href="{{ found.url }}">{% trans "Change its time statistic" %}</a>{% endif %}
         </p>
     </div>

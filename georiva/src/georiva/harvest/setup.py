@@ -55,6 +55,7 @@ class PlannedVariable:
     #: What its array declares of its time statistic (ADR 0051); `instant` when it says nothing.
     time_statistic: str = "instant"
     statistic_window: str = ""
+    statistic_reset_hours: int | None = None
     #: The CF standard name its array declares, where it declares one (ADR 0066 §19).
     standard_name: str = ""
 
@@ -218,6 +219,7 @@ def _create_variables(
             "sort_order": position,
             "time_statistic": planned.time_statistic,
             "statistic_window": planned.statistic_window,
+            "statistic_reset_hours": planned.statistic_reset_hours,
             "standard_name": _standard_name(planned),
             **_vector_fields(planned),
         }

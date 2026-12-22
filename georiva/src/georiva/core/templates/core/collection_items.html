@@ -435,7 +435,7 @@
                             {% else %}
                                 {{ var.get_time_statistic_display }}
                                 {% if var.statistic_window %}
-                                    <span class="ci-muted">({{ var.get_statistic_window_display }})</span>
+                                    <span class="ci-muted">({{ var.shown_window }})</span>
                                 {% endif %}
                             {% endif %}
                         </td>

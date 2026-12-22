@@ -467,7 +467,8 @@ The pipeline reads both U and V components, computes √(u² + v²) and writes t
 
 A Variable says what one value is over time: `time_statistic` is `instant` (the field at its time — the default),
 `sum`, `mean`, `max` or `min`. Anything but `instant` must also say its `statistic_window`: `run_start` (a running
-total since the forecast run started) or `preceding_interval` (over the interval before each step).
+total since the forecast run started), `preceding_interval` (over the interval before each step) or `since_reset` (a
+total that starts again every `statistic_reset_hours` of the run, as rain does every 6 hours in GFS and GEFS).
 
 ```python
 Variable:
