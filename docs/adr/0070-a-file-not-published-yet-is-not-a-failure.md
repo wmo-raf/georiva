@@ -36,7 +36,8 @@ Only the source knows when its upstream publishes. Core cannot tell "not out yet
    is counted in `FetchRun.files_not_published`, not `files_failed`. It is not retried: the next scheduled run plans
    the period again, because the collection still does not hold it. A run whose files were all not published yet is
    `empty` ("nothing new"), so the feed stays **OK**; one that also stored files is a success. The feed's last-run
-   message says what it waits on (`<file>: not published yet, due by <date>`), and its card shows that as a note; the
+   message says what it waits on, as a count (`4 files not published yet, due by <date>`; each file's own date is on
+   its row), and its card shows that as a note; the
    run's mark on the history strip and its row on the Runs tab are grey, "Waiting on upstream".
 
 ## Considered

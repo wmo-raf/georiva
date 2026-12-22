@@ -45,7 +45,7 @@ class NotPublishedTests(TestCase):
         self.collection = Collection.objects.create(name="Monthly", slug="monthly", catalog=catalog)
         self.feed = DataFeed.objects.create(name="CHIRPS", catalog=catalog)
 
-    def _run(self, results, *, answer=None, raises=None):
+    def _run(self, results, *, answer=None, raises=None, answers=None):
         """Run the loader over one request per result; the source answers `answer`
         (or raises `raises`) when asked whether a failed file is not published yet."""
         requests = [r.request for r in results]
@@ -54,8 +54,8 @@ class NotPublishedTests(TestCase):
         source.name = "chirps"
         source.request_interval = 0
         source.generate_requests_for_collection.return_value = requests
-        if raises:
-            source.not_published.side_effect = raises
+        if raises or answers:
+            source.not_published.side_effect = raises or answers
         else:
             source.not_published.return_value = answer
         by_request = {id(r.request): r for r in results}
@@ -90,7 +90,26 @@ class NotPublishedTests(TestCase):
 
         self.assertEqual(self._health(), Health.OK)
         self.assertEqual(self.feed.last_run_status, "empty")
-        self.assertEqual(self.feed.last_run_message, "chirps-v2.0.2026.11.tif.gz: not published yet, due by 2026-12-25")
+        self.assertEqual(self.feed.last_run_message, "1 file not published yet, due by 2026-12-25")
+
+    def test_the_message_counts_the_files_it_waits_on(self):
+        self._run(
+            [_not_found(_request(f"chirps-v2.0.2026.12.{p}.tif.gz")) for p in (1, 2, 3, 4)],
+            answer=NotPublished(due_by=DUE),
+        )
+
+        self.assertEqual(self.feed.last_run_message, "4 files not published yet, due by 2026-12-25")
+
+    def test_files_due_on_different_dates_give_the_span(self):
+        files = [_not_found(_request("11.tif.gz")), _not_found(_request("12.tif.gz"))]
+        self._run(files, answers=[NotPublished(due_by=DUE), NotPublished(due_by=date(2027, 1, 25))])
+
+        self.assertEqual(self.feed.last_run_message, "2 files not published yet, due between 2026-12-25 and 2027-01-25")
+
+    def test_with_no_due_date_the_message_only_counts(self):
+        self._run([_not_found(_request("a.tif.gz"))], answer=NotPublished())
+
+        self.assertEqual(self.feed.last_run_message, "1 file not published yet")
 
     def test_its_mark_is_grey_waiting_on_upstream(self):
         _, run = self._run([_not_found(_request("a.tif.gz"))], answer=NotPublished())

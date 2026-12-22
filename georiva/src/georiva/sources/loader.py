@@ -44,9 +44,8 @@ class LoaderRunResult(RunResult):
     files_not_published: int = 0  # The source said: not out upstream yet (ADR 0070)
     bytes_transferred: int = 0
 
-    # What the run is waiting on upstream, one line per file not published yet;
-    # the run's message when nothing went wrong.
-    notes: list[str] = field(default_factory=list)
+    # When each file not published yet is due, None where the source did not say.
+    not_published_due: list = field(default_factory=list)
 
     # Details
     fetch_results: list = field(default_factory=list)
@@ -54,6 +53,21 @@ class LoaderRunResult(RunResult):
 
     # Context
     run_time: datetime | None = None  # For forecasts: which model run
+
+    @property
+    def notes(self) -> list[str]:
+        """What the run is waiting on upstream, as one line: the run's message when
+        nothing went wrong. Each file's own due date is on its row."""
+        count = self.files_not_published
+        if not count:
+            return []
+        line = f"{count} file{'s' if count != 1 else ''} not published yet"
+        due = sorted({d for d in self.not_published_due if d is not None})
+        if len(due) == 1:
+            line += f", due by {due[0].isoformat()}"
+        elif due:
+            line += f", due between {due[0].isoformat()} and {due[-1].isoformat()}"
+        return [line]
 
     @property
     def success(self) -> bool:
@@ -527,7 +541,7 @@ class Loader:
                 # Not out upstream yet: nothing went wrong, so nothing is failed,
                 # retried or counted against the feed; the next run plans it again.
                 result.files_not_published += 1
-                result.notes.append(f"{request.filename}: {waiting.describe()}")
+                result.not_published_due.append(waiting.due_by)
                 if ff:
                     ff.mark_not_published(reason=waiting.describe())
                 walk.in_flight = None
