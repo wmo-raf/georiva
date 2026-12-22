@@ -24,7 +24,7 @@ from georiva.core import values
 from georiva.core.models import Asset, Item
 from georiva.core.storage import Bucket, BucketType
 from georiva.core.storage.asset_location import AssetLocation
-from georiva.core.tests.test_asset_deletion import AssetsBucketTestCase
+from georiva.core.testing import AssetsBucketTestCase
 from georiva.harvest.testing import FakeUpstream
 from georiva.organisations.testing import make_org_tree, make_organisation
 

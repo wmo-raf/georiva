@@ -23,7 +23,8 @@ from rasterio.transform import from_origin
 
 from georiva.core.models import Asset, Collection, Item
 from georiva.core.storage.asset_location import AssetLocation, local_q, remote_q, store_q
-from georiva.core.tests.test_asset_deletion import DELAY, AssetsBucketTestCase
+from georiva.core.testing import AssetsBucketTestCase
+from georiva.core.tests.test_asset_deletion import DELAY
 from georiva.organisations.testing import dial_org, make_org_tree, make_organisation
 
 UPSTREAM = "https://data.upstream.example/chirps/2026/03/01/chirps-v2.0.2026.03.01.tif"

@@ -15,21 +15,17 @@ commit (within a skew margin) — whichever half of the rewrite has landed.
 dispatched in chunks.
 """
 
-import os
-import shutil
-import tempfile
 from datetime import UTC, datetime, timedelta
 from io import StringIO
 from unittest import mock
 
-from django.conf import settings
 from django.core.management import call_command
 from django.db import transaction
-from django.test import SimpleTestCase, TestCase, override_settings
+from django.test import SimpleTestCase, TestCase
 from django.utils import timezone
 
 from georiva.core.models import Asset, Collection, Item
-from georiva.core.storage import Bucket, BucketType, asset_deletion
+from georiva.core.storage import asset_deletion
 from georiva.core.storage.asset_cleanup import (
     DELETE,
     DELETION_MARGIN,
@@ -38,6 +34,7 @@ from georiva.core.storage.asset_cleanup import (
     SKIP_RECENT,
     deletion_verdict,
 )
+from georiva.core.testing import AssetsBucketTestCase
 from georiva.organisations.testing import make_org_tree, make_organisation
 
 DELAY = "georiva.core.tasks.delete_asset_objects.delay"
@@ -64,37 +61,6 @@ class DeletionVerdictTests(SimpleTestCase):
 
     def test_a_missing_object_is_not_an_error(self):
         self.assertEqual(deletion_verdict("k.tif", set(), None, COMMIT), MISSING)
-
-
-class AssetsBucketTestCase(TestCase):
-    """An assets bucket on a real filesystem in a temporary directory."""
-
-    def setUp(self):
-        self.tmp = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
-        override = override_settings(
-            STORAGES={
-                **settings.STORAGES,
-                "georiva-assets": {
-                    "BACKEND": "django.core.files.storage.FileSystemStorage",
-                    "OPTIONS": {"location": self.tmp, "base_url": "/assets/"},
-                },
-            }
-        )
-        override.enable()
-        self.addCleanup(override.disable)
-        self.bucket = Bucket(BucketType.ASSETS, "georiva-assets")
-
-    def put(self, key, *, modified):
-        path = os.path.join(self.tmp, key)
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "wb") as f:
-            f.write(b"cog")
-        os.utime(path, (modified.timestamp(), modified.timestamp()))
-        return key
-
-    def exists(self, key):
-        return os.path.exists(os.path.join(self.tmp, key))
 
 
 class DeleteObjectsTests(AssetsBucketTestCase):

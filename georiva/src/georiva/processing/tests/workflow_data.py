@@ -6,12 +6,18 @@ from unittest import mock
 
 import numpy as np
 
-from georiva.core.models import Catalog, Collection, Item, Unit, Variable
-from georiva.core.storage import storage
-from georiva.core.tests.test_asset_deletion import AssetsBucketTestCase
-from georiva.ingestion.asset_writer import AssetWriter
-from georiva.ingestion.materialization import AssetMaterializer
-from georiva.organisations.testing import make_organisation
+from georiva.core.models import Catalog, Collection, Item, Variable
+from georiva.processing.testing import (  # noqa: F401 -- the rest are here for core's tests
+    ARRIVING,
+    CHIRPS_REFERENCE,
+    DEKAD_16,
+    DEKAD_17,
+    PublishedDekadalRainfall,
+    PublishingTestCase,
+    arrive,
+    publish_dekadal,
+    unit,
+)
 
 HEIGHT, WIDTH = 4, 5
 BOUNDS = [30.0, -2.0, 35.0, 2.0]
@@ -60,11 +66,6 @@ def reduce_over_t(reducer="mean", *, collection_id="models/daily", temporal_exte
     }
 
 
-def unit(symbol):
-    found, _ = Unit.objects.get_or_create(symbol=symbol, defaults={"name": symbol})
-    return found
-
-
 def publish_daily(materializer, catalog, slug="daily", *, visibility=None):
     """A collection of the three days and one outside the range, in ``catalog``."""
     extra = {"visibility": visibility} if visibility else {}
@@ -97,25 +98,14 @@ def publish_daily(materializer, catalog, slug="daily", *, visibility=None):
     return collection, variable, items[:3]
 
 
-class PublishedDailyTemperature(AssetsBucketTestCase):
+class PublishedDailyTemperature(PublishingTestCase):
     """Organisation ``kenya`` publishes ``models/daily``: three days in the range and one after it."""
 
     def setUp(self):
         super().setUp()
-        storage.forget_buckets()
-        self.addCleanup(storage.forget_buckets)
-        reading = mock.patch("georiva.core.storage.asset_location.storage", mock.Mock(assets=self.bucket))
-        reading.start()
-        self.addCleanup(reading.stop)
-        writing = mock.patch.object(type(storage), "assets", new_callable=mock.PropertyMock, return_value=self.bucket)
-        writing.start()
-        self.addCleanup(writing.stop)
-
-        self.organisation = make_organisation("kenya")
         self.catalog = Catalog.objects.create(
             organisation=self.organisation, name="Models", slug="models", file_format="geotiff"
         )
-        self.materializer = AssetMaterializer(AssetWriter(self.bucket))
         self.collection, self.variable, self.items = publish_daily(self.materializer, self.catalog)
 
 
@@ -155,53 +145,8 @@ class LiveMeanTemperature(PublishedDailyTemperature):
 
 # ---- dekadal rainfall over a baseline: the CHIRPS normal's parity data (#1018's reference arrays) ----
 
-#: The spike's saved arrays: ``series`` (30 years of 11–20 June, mm, 6 x 7), ``series_time`` and
-#: ``normal``, the old CHIRPS climatology recipe's normal of them.
-CHIRPS_REFERENCE = np.load(Path(__file__).parent / "fixtures" / "chirps_reference.npz")
 #: 1991 up to 2021: the baseline 1991–2020.
 BASELINE_RANGE = ["1991-01-01T00:00:00Z", "2021-01-01T00:00:00Z"]
-DEKAD_16 = {"resolution": "dekad", "index": 16}
-DEKAD_17 = {"resolution": "dekad", "index": 17}
-
-
-def publish_dekadal(materializer, catalog, slug="chirps-dekadal"):
-    """A dekadal rainfall collection: the reference's 30 years of 11–20 June (dekad 17), and the
-    same at ten times the rain on 1–10 June (dekad 16). One more year, 2021, is outside the baseline."""
-    collection = Collection.objects.create(
-        catalog=catalog, name="CHIRPS Dekadal", slug=slug, time_resolution=Collection.TimeResolution.DEKADAL
-    )
-    variable = Variable.objects.create(
-        collection=collection,
-        name="Precipitation",
-        slug="precip",
-        source_unit=unit("mm"),
-        unit=unit("mm"),
-        time_statistic=Variable.TimeStatistic.SUM,
-        statistic_window=Variable.StatisticWindow.PRECEDING_INTERVAL,
-        value_min=0.0,
-        value_max=1000.0,
-    )
-    series = CHIRPS_REFERENCE["series"]
-    height, width = series.shape[1:]
-    bounds = [30.0, -6.0, 37.0, 0.0]
-    fields = []
-    for year, data in zip(range(1991, 2022), [*series, series[0] + 100], strict=True):
-        fields.append((datetime(year, 6, 11, tzinfo=UTC), data))
-        fields.append((datetime(year, 6, 1, tzinfo=UTC), data * 10))
-    items = {}
-    for moment, data in fields:
-        item = Item.objects.create(collection=collection, time=moment, bounds=bounds, width=width, height=height)
-        materializer.materialize_variable(
-            item=item,
-            variable=variable,
-            data=data,
-            bounds=bounds,
-            crs="EPSG:4326",
-            timestamp=moment,
-            checksum=f"{slug}/{moment:%Y%m%d}",
-        )
-        items[moment] = item
-    return collection, variable, items
 
 
 def slot_normal_graph(collection_id="chirps/chirps-dekadal"):
@@ -223,17 +168,6 @@ def slot_normal_graph(collection_id="chirps/chirps-dekadal"):
             },
         }
     }
-
-
-class PublishedDekadalRainfall(PublishedDailyTemperature):
-    """Organisation ``kenya`` also publishes ``chirps/chirps-dekadal``: 31 years of two June dekads."""
-
-    def setUp(self):
-        super().setUp()
-        self.chirps = Catalog.objects.create(
-            organisation=self.organisation, name="CHIRPS", slug="chirps", file_format="geotiff"
-        )
-        self.rainfall, self.precip, self.rain_items = publish_dekadal(self.materializer, self.chirps)
 
 
 def slot_anomaly_graph(collection_id="chirps/chirps-dekadal", normal_id="chirps/dekadal-normal"):
@@ -266,31 +200,6 @@ def slot_anomaly_graph(collection_id="chirps/chirps-dekadal", normal_id="chirps/
             },
         }
     }
-
-
-#: A dekad after the baseline: 11–20 June 2022, the reference's arriving ``value``.
-ARRIVING = datetime(2022, 6, 11, tzinfo=UTC)
-
-
-def arrive(materializer, collection, variable, moment=ARRIVING, data=None):
-    """A new period of ``collection`` published as ingestion publishes one, announced as it announces it."""
-    from georiva.ingestion.domain_signals import items_published
-
-    data = CHIRPS_REFERENCE["value"] if data is None else data
-    height, width = data.shape
-    bounds = [30.0, -6.0, 37.0, 0.0]
-    item = Item.objects.create(collection=collection, time=moment, bounds=bounds, width=width, height=height)
-    materializer.materialize_variable(
-        item=item,
-        variable=variable,
-        data=data,
-        bounds=bounds,
-        crs="EPSG:4326",
-        timestamp=moment,
-        checksum=f"{collection.slug}/{moment:%Y%m%d}/{float(np.nansum(data))}",
-    )
-    items_published.send(sender=None, collection=collection, items=[item])
-    return item
 
 
 # ---- a forecast run's running total of rain: what areas above thresholds are drawn on (#1024) ----

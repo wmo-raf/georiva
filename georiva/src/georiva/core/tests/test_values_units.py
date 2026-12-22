@@ -20,7 +20,7 @@ from rasterio.transform import from_origin
 from georiva.core import values
 from georiva.core.models import Catalog, Collection, Item, Unit, Variable
 from georiva.core.storage.asset_location import AssetLocation
-from georiva.core.tests.test_asset_deletion import AssetsBucketTestCase
+from georiva.core.testing import AssetsBucketTestCase
 from georiva.formats.geotiff import GeoTIFFFormatPlugin
 from georiva.ingestion.asset_writer import AssetWriter
 from georiva.ingestion.extractor import VariableExtractor

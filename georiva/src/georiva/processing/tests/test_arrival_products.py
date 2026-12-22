@@ -8,16 +8,15 @@ collections, one in mm and one without a unit.
 """
 
 from datetime import UTC, datetime
-from unittest import mock
 
 import numpy as np
 from django.core.exceptions import ValidationError
 
 from georiva.core import values
 from georiva.core.models import Asset, Collection, Item
-from georiva.events.context import ensure_context
 from georiva.processing import products
 from georiva.processing.models import DerivationLink, DerivationRun, DerivedProduct, ProductOutputRetracted
+from georiva.processing.testing import run_units_inline
 
 from .workflow_data import (
     ARRIVING,
@@ -25,6 +24,7 @@ from .workflow_data import (
     CHIRPS_REFERENCE,
     DEKAD_16,
     DEKAD_17,
+    PublishedDailyTemperature,
     PublishedDekadalRainfall,
     arrive,
     slot_anomaly_graph,
@@ -32,22 +32,10 @@ from .workflow_data import (
 )
 
 
-def _run_inline(**kwargs):
-    """A product's unit task, run where it is queued; another engine type's is not run."""
-    from georiva.processing.tasks import run_unit_task
-
-    if kwargs["engine_type"].startswith(DerivedProduct.ORIGIN_PREFIX):
-        with ensure_context(actor="test"):
-            return run_unit_task.apply(kwargs=kwargs)
-    return None
-
-
-class ArrivalTestCase(PublishedDekadalRainfall):
+class ArrivalTestCase(PublishedDailyTemperature, PublishedDekadalRainfall):
     def setUp(self):
         super().setUp()
-        dispatching = mock.patch("georiva.processing.tasks.run_unit_task.delay", side_effect=_run_inline)
-        dispatching.start()
-        self.addCleanup(dispatching.stop)
+        run_units_inline(self)
         self.normal = products.new_product(
             organisation=self.organisation,
             name="Dekadal normal",
