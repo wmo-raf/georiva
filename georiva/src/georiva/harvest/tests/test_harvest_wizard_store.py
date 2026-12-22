@@ -1114,6 +1114,24 @@ class WizardAsksWhatATotalIsOverTests(StoreWizardMixin, TestCase):
         self.assertNotContains(self.tick(0), "What does it add up?")
 
 
+class WizardAsksWhatATotalWithoutRunsIsOverTests(StoreWizardMixin, TestCase):
+    """An analysis has no run to total since the start of, but its totals may reset:
+    NOAA's GFS analysis restarts them at 00, 06, 12 and 18 UTC (#1037)."""
+
+    def test_it_may_reset(self):
+        self.arrays = {"rain_surface": (("time", "latitude", "longitude"), (1, 721, 1440), {"unit": "°C"})}
+        self.upstream.field_declared = {"rain_surface": Declared("sum")}
+        self.store(dimensions={"time": None, "latitude": 721, "longitude": 1440})
+        self.reach_fields()
+
+        offered = [value for value, _words in self.tick(0).context["details"][0]["windows"]]
+        self.assertEqual(offered, ["since_reset", "preceding_interval"])
+        self.choose_temperature(window_0="since_reset", reset_hours_0="6")
+        self.save_store(window_start="2024-01-01")
+
+        self.assertEqual(Variable.objects.get().declared, Declared("sum", "since_reset", 6))
+
+
 class WizardReadsAFieldAsItIsTickedTests(StoreWizardMixin, TestCase):
     """Step 4 reads a field as it is ticked and sends back how it appears, so
     Continue only saves (#823). The read is the one Continue makes without a script."""

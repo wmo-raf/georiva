@@ -323,13 +323,7 @@ def running_totals(graph: dict, inputs: list) -> list:
 
 
 def _running_total(variable) -> bool:
-    """Whether *Undo running total* takes what ``variable`` holds. A total that resets is undone from its
-    run's start, so only a forecast's is."""
-    from georiva.core.time_statistic import SINCE_RESET
-
-    if variable is None or not variable.declared.is_running_total:
-        return False
-    return variable.statistic_window != SINCE_RESET or variable.collection.is_forecast
+    return variable is not None and variable.can_be_undone
 
 
 def _undone(graph: dict, node_id: str) -> bool:

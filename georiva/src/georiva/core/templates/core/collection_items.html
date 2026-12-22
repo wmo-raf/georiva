@@ -435,7 +435,7 @@
                             {% else %}
                                 {{ var.get_time_statistic_display }}
                                 {% if var.statistic_window %}
-                                    <span class="ci-muted">({% if var.statistic_reset_hours %}{% blocktrans with hours=var.statistic_reset_hours %}Since its last reset, every {{ hours }} hours of the run{% endblocktrans %}{% else %}{{ var.get_statistic_window_display }}{% endif %})</span>
+                                    <span class="ci-muted">({{ var.shown_window }})</span>
                                 {% endif %}
                             {% endif %}
                         </td>

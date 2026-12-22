@@ -1186,20 +1186,20 @@ def _asks_window(sample: dict) -> bool:
 
 def _windows(array: dict) -> list[tuple[str, str]]:
     """The windows a field's statistic may be over, as `(value, words)`. Only a
-    forecast has a run to count from."""
-    interval = (PRECEDING_INTERVAL, _("The time since the step before"))
-    if "run" not in array["axes"]:
-        return [interval]
+    forecast has a run it can be since the start of."""
+    since_start = [(RUN_START, _("Since the forecast run started"))] if "run" in array["axes"] else []
     return [
-        (RUN_START, _("Since the forecast run started")),
-        (SINCE_RESET, _("Since its last reset: it starts again every few hours of the run")),
-        interval,
+        *since_start,
+        (SINCE_RESET, _("Since its last reset: it starts again every few hours")),
+        (PRECEDING_INTERVAL, _("The time since the step before")),
     ]
 
 
 def _settled_window(array: dict, name: str, sample: dict, posted) -> tuple[dict, list[str]]:
     """`(the time statistic's window, as Variable fields, what is wrong with it)`:
     what the array says, or where it does not say, what the person chose."""
+    from georiva.core.models.variable import MAX_RESET_HOURS
+
     if not _asks_window(sample):
         return {
             "statistic_window": sample.get("statistic_window", INSTANT.window),
@@ -1216,10 +1216,6 @@ def _settled_window(array: dict, name: str, sample: dict, posted) -> tuple[dict,
             return settled, [wrong % {"name": name, "most": MAX_RESET_HOURS}]
         settled["statistic_reset_hours"] = int(hours)
     return settled, []
-
-
-#: The longest a total may run between resets, in hours: longer than any forecast.
-MAX_RESET_HOURS = 9999
 
 
 def _proposed_fixed_fields(samples: dict) -> set[str]:

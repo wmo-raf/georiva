@@ -65,13 +65,11 @@
                 <p class="w-field__help-text">{% trans "The store does not say. Its provider's documentation may." %}</p>
             {% endif %}
         </div>
-        {% if row.forecast %}
-            <div class="w-field__wrapper">
-                <label class="w-field__label" for="reset_hours_{{ row.index }}">{% trans "Hours between resets" %}</label>
-                <input type="number" min="1" step="1" name="reset_hours_{{ row.index }}" id="reset_hours_{{ row.index }}" class="w-field__input" value="{{ row.reset_hours|unlocalize }}">
-                <p class="w-field__help-text">{% trans "Only for a total that resets: counted from the run's start." %}</p>
-            </div>
-        {% endif %}
+        <div class="w-field__wrapper">
+            <label class="w-field__label" for="reset_hours_{{ row.index }}">{% trans "Hours between resets" %}</label>
+            <input type="number" min="1" step="1" name="reset_hours_{{ row.index }}" id="reset_hours_{{ row.index }}" class="w-field__input" value="{{ row.reset_hours|unlocalize }}">
+            <p class="w-field__help-text">{% trans "Only for a total that resets." %}</p>
+        </div>
     {% endif %}
     {% if row.forecast %}
         {# A field the store holds at a run's first step only: a run does not wait for the rest (#782). #}

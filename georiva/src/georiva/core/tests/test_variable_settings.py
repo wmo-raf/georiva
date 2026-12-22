@@ -319,7 +319,7 @@ class TimeStatisticTabTests(_Settings):
         )
 
         self.assertEqual(self.saved().declared, Declared("sum", "since_reset", 6))
-        self.assertContains(self.client.get(self.page_url), "Since its last reset, every 6 hours of the run")
+        self.assertContains(self.client.get(self.page_url), "Since its last reset, every 6 hours")
 
     def test_a_total_that_resets_must_say_how_often(self):
         for hours in ("", "0"):

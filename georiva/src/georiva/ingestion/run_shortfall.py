@@ -14,8 +14,6 @@ from datetime import timedelta
 
 from django.urls import reverse
 
-from georiva.core.time_statistic import SINCE_RESET
-
 #: How many missing steps a row names before it counts the rest.
 NAMED_STEPS = 12
 
@@ -59,11 +57,8 @@ def declared_label(declared) -> str:
     from georiva.core.models import Variable
 
     statistic = Variable.TimeStatistic(declared.statistic).label.split(" (")[0].lower()
-    if not declared.window:
-        return statistic
-    if declared.window == SINCE_RESET and declared.reset_hours:
-        return f"{statistic}, since its last reset, every {declared.reset_hours} hours of the run"
-    return f"{statistic}, {Variable.StatisticWindow(declared.window).label.lower()}"
+    window = Variable.window_words(declared).lower()
+    return f"{statistic}, {window}" if window else statistic
 
 
 def explain(run) -> Shortfall | None:

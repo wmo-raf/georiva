@@ -183,6 +183,21 @@ class ATotalThatResetsTests(ThresholdProductTestCase):
         self.assertEqual([e.variable for e in products.running_totals(graph, inputs)], [self.rain])
         self.assertEqual(products.running_totals(self.product.graph, inputs), [])
 
+    def test_undoing_one_of_no_forecast_run_is_said_not_to_fit(self):
+        from georiva.processing.workflows import step_list
+
+        self.make([100])
+        self.resetting.is_forecast = False
+        self.resetting.save(update_fields=["is_forecast"])
+        found = step_list.problems(
+            step_list.parse(self.product.graph),
+            arguments=self.product.arguments,
+            inputs=products.inputs(self.product),
+            run_mode=self.product.run_mode,
+        )
+
+        self.assertIn("Undo running total takes a running total", " ".join(p.message for p in found))
+
 
 class PerRunUnitTests(ThresholdProductTestCase):
     def test_a_unit_per_closed_run_and_day(self):

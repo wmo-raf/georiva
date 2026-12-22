@@ -850,6 +850,11 @@ class UpsertVariableTimeStatisticTests(TestCase):
 
         self.assertEqual(self.provision(tp).declared, Declared("sum", "since_reset", 6))
 
+    def test_a_total_that_resets_must_say_how_often(self):
+        for hours in (None, 0):
+            with self.subTest(hours), self.assertRaisesMessage(ValueError, "statistic_reset_hours"):
+                self._tp(time_statistic="sum", statistic_window="since_reset", statistic_reset_hours=hours)
+
     def test_a_variable_declaring_nothing_is_instant(self):
         self.assertEqual(self.provision(self._tp()).time_statistic, "instant")
 

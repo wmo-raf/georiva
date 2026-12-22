@@ -10,7 +10,7 @@ It reads in the unit it is given (``units``), never one it infers: a product fil
 that argument with the Variable's served unit when the product is created, so it
 is part of the product's digest, and an admin changing the served unit later
 changes no product's output (ADR 0066 §16, ADR 0046 §13). The cube's ``units``
-attribute says it. The Variable's ``time_statistic`` and ``statistic_window`` ride
+attribute says it. The Variable's ``time_statistic``, ``statistic_window`` and ``statistic_reset_hours`` ride
 along as attributes, so a later step can tell a running total from an
 instantaneous field without asking the catalog again.
 

@@ -40,7 +40,7 @@ class Declared:
     def is_instant(self) -> bool:
         return self.statistic == INSTANT_STATISTIC
 
-    def fields(self) -> dict[str, str]:
+    def fields(self) -> dict[str, str | int | None]:
         """The Variable fields this declaration sets."""
         return {
             "time_statistic": self.statistic,

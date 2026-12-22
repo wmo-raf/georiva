@@ -15,7 +15,7 @@ Sources treat lead 0 in two ways:
 
 - **Running totals since run start** are present at lead 0 as a field of zeros: IFS open data `tp` / `ssrd`, the AIFS
   store's `*_run_total_*` arrays, GFS `*_run_total_*`.
-- **Statistics over the preceding interval** are absent at lead 0: GFS 1–6 h `total_precipitation_surface`, the `avg`
+- **Statistics over the preceding interval** are absent at lead 0: GFS 1–6 h `total_precipitation_surface` (since found to reset every 6 h: point 8), the `avg`
   arrays, `maximum_temperature_2m` / `minimum_temperature_2m`.
 
 GeoRiva had no single place that recorded which kind a Variable is. Harvest inferred it from the first step a store
@@ -26,7 +26,7 @@ kind a field is: a store array's `step_type` (with `_run_total` in its name or a
 
 ## Decision
 
-1. **A Variable declares its time statistic**, as two fields:
+1. **A Variable declares its time statistic**, as two fields (point 8 adds a third window, and its hours):
    - `time_statistic`: `instant` / `sum` / `mean` / `max` / `min`. Default `instant`, never null.
    - `statistic_window`: `run_start` / `preceding_interval`, required for a statistic, empty for `instant`.
 

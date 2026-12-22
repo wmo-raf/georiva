@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 
 from django.core.exceptions import ObjectDoesNotExist, ValidationError
-from django.core.validators import MinValueValidator, RegexValidator
+from django.core.validators import MaxValueValidator, MinValueValidator, RegexValidator
 from django.db import models
 from django.utils.functional import cached_property
 from django.utils.translation import gettext_lazy as _
@@ -20,6 +20,9 @@ from georiva.core.unit_utils import Conversion, ConversionRefused
 from .download_access import download_access_field
 
 logger = logging.getLogger(__name__)
+
+#: The longest a total may run between resets, in hours: longer than any forecast.
+MAX_RESET_HOURS = 9999
 
 
 class SourceBlock(StructBlock):
@@ -148,7 +151,7 @@ class Variable(TimeStampedModel, ClusterableModel, Orderable):
     class StatisticWindow(models.TextChoices):
         RUN_START = "run_start", "Since the run started"
         PRECEDING_INTERVAL = "preceding_interval", "Over the interval before each step"
-        SINCE_RESET = "since_reset", "Since its last reset, every so many hours of the run"
+        SINCE_RESET = "since_reset", "Since its last reset, every so many hours"
 
     class AreaStatistic(models.TextChoices):
         MEAN = "mean", _("Mean")
@@ -306,11 +309,11 @@ class Variable(TimeStampedModel, ClusterableModel, Orderable):
     statistic_reset_hours = models.PositiveSmallIntegerField(
         null=True,
         blank=True,
-        validators=[MinValueValidator(1)],
+        validators=[MinValueValidator(1), MaxValueValidator(MAX_RESET_HOURS)],
         verbose_name="Hours between resets",
         help_text=(
-            "For a window since its last reset only: how many hours of the forecast run come between "
-            "resets, counted from the run's start (6 for GFS and GEFS)."
+            "For a window since its last reset only: how many hours come between resets, counted from the "
+            "forecast run's start (6 for GFS and GEFS)."
         ),
     )
 
@@ -455,6 +458,28 @@ class Variable(TimeStampedModel, ClusterableModel, Orderable):
     def expected_leads(self, leads):
         """Of a run's lead times (`timedelta`s), those this Variable is expected at."""
         return frozenset(lead for lead in leads if self.is_instant or lead != timedelta(0))
+
+    @classmethod
+    def window_words(cls, declared: Declared) -> str:
+        """The window `declared` is over, in words; empty where it has none."""
+        if not declared.window:
+            return ""
+        if declared.reset_hours:
+            return _("Since its last reset, every %(hours)s hours") % {"hours": declared.reset_hours}
+        return cls.StatisticWindow(declared.window).label
+
+    @property
+    def shown_window(self) -> str:
+        """The window its statistic is over, in words."""
+        return self.window_words(self.declared)
+
+    @property
+    def can_be_undone(self) -> bool:
+        """Whether *Undo running total* takes what it holds. A total that
+        resets is undone from its run's start, so only a forecast's is."""
+        if not self.declared.is_running_total:
+            return False
+        return self.statistic_window != self.StatisticWindow.SINCE_RESET or self.collection.is_forecast
 
     @property
     def zero_at_run_start(self) -> bool:

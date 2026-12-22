@@ -9,6 +9,7 @@ service uses it to provision Collection + Variable + DataFeedCollectionLink reco
 
 from dataclasses import dataclass, field
 
+from georiva.core.time_statistic import SINCE_RESET
 from georiva.sources.parameters import SourceKey
 
 
@@ -85,6 +86,8 @@ class CollectionVariable:
             raise ValueError(f"CollectionVariable '{self.key}': passthrough transform requires 'source_variable'")
         if self.transform != "passthrough" and self.components is None:
             raise ValueError(f"CollectionVariable '{self.key}': derived transform requires 'components'")
+        if self.statistic_window == SINCE_RESET and not self.statistic_reset_hours:
+            raise ValueError(f"CollectionVariable '{self.key}': a total that resets requires 'statistic_reset_hours'")
 
     @property
     def exposed_units(self) -> str:
