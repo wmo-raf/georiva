@@ -19,17 +19,15 @@ from pathlib import Path
 from django.conf import settings
 from django.test import SimpleTestCase
 
-_IMPORT_ERRORS = {"ImportError", "ModuleNotFoundError"}
+_IMPORT_ERRORS = {"ImportError", "ModuleNotFoundError", "Exception", "BaseException"}
 
 
 def _is_guarded(node):
     """Whether a ``try`` handles the import failing."""
     return any(
-        name.id in _IMPORT_ERRORS
+        handler.type is None
+        or any(isinstance(name, ast.Name) and name.id in _IMPORT_ERRORS for name in ast.walk(handler.type))
         for handler in node.handlers
-        if handler.type is not None
-        for name in ast.walk(handler.type)
-        if isinstance(name, ast.Name)
     )
 
 
@@ -119,6 +117,12 @@ class MissingCoreNamesTests(SimpleTestCase):
             "    from georiva.core.models import AlsoGone\n"
         )
         self.assertEqual(missing_core_names(source), [(4, "georiva.core.models.AlsoGone")])
+
+    def test_a_catch_all_guards_an_import_too(self):
+        for handler in ("except Exception:", "except:"):
+            with self.subTest(handler=handler):
+                source = f"try:\n    from georiva.core.models import Gone\n{handler}\n    pass\n"
+                self.assertEqual(missing_core_names(source), [])
 
     def test_a_try_that_does_not_handle_the_import_guards_nothing(self):
         source = "try:\n    from georiva.core.models import Gone\nexcept ValueError:\n    pass\n"

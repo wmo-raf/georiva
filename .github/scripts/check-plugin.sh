@@ -1,20 +1,19 @@
 #!/usr/bin/env bash
 # Checks one plugin against this checkout of core (#934, ADR 0069).
 #
-#   check-plugin.sh georiva-source-chirps [branch or tag]
+#   check-plugin.sh georiva-source-chirps
 #
 # Installs the plugin the way a server does — core's own `install-plugins`, into
 # a site-plugins directory mounted read-only afterwards — then runs its tests,
-# with the guards core holds a plugin to. Runs every step even when one fails, so
-# one run says everything that is wrong.
+# with the guards core holds a plugin to. Once installed, every step runs even when
+# one fails, so one run says everything that is wrong.
 #
 # Needs a dev image built from this checkout (GEORIVA_IMAGE), and an env file
 # (GEORIVA_ENV_FILE) naming a Postgres that may CREATE DATABASE, a Redis, and the
 # settings compose always gives a plugin (AWS_S3_ENDPOINT_URL).
 set -euo pipefail
 
-repo=${1:?usage: check-plugin.sh <repository> [branch or tag]}
-tag=${2:-}
+repo=${1:?usage: check-plugin.sh <repository>}
 image=${GEORIVA_IMAGE:-georiva:dev}
 env_file=${GEORIVA_ENV_FILE:?set GEORIVA_ENV_FILE}
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -35,16 +34,15 @@ mkdir "$work/site"
   echo "[[plugins]]"
   echo "name = \"$repo\""
   echo "git = \"https://github.com/wmo-raf/$repo.git\""
-  [ -z "$tag" ] || echo "tag = \"$tag\""
 } > "$work/plugins.toml"
 
-core() {
+in_core() {
   docker run --rm --network host --env-file "$env_file" -v "$root/georiva:/georiva/app" "$@"
 }
 
 echo "::group::Install $repo"
-core -v "$work/plugins.toml:/georiva/plugins.toml:ro" -v "$work/site:/georiva/site-plugins" \
-  "$image" install-plugins
+in_core -v "$work/plugins.toml:/georiva/plugins.toml:ro" -v "$work/site:/georiva/site-plugins" \
+  "$image" install-plugins || { echo "::error title=$repo::Could not install the plugin"; exit 1; }
 echo "::endgroup::"
 
 # The package under src/, which is the app's label; the folder is named after it.
@@ -54,7 +52,7 @@ app=$(ls "$work/site/src")
 # install has it, and a plugin's tests may read their own version from it. Written
 # beside the package, where importlib.metadata finds it.
 echo "::group::Write package metadata"
-core -v "$work/site:/georiva/site-plugins" -w "/georiva/site-plugins/src/$app" \
+in_core -v "$work/site:/georiva/site-plugins" -w "/georiva/site-plugins/src/$app" \
   --entrypoint /georiva/venv/bin/python "$image" -c "import setuptools; setuptools.setup()" --quiet egg_info
 echo "::endgroup::"
 
@@ -63,7 +61,7 @@ step() {
   local name=$1
   shift
   echo "::group::$name"
-  core -v "$work/site:/georiva/site-plugins:ro" "$image" manage "$@" || failed+=("$name")
+  in_core -v "$work/site:/georiva/site-plugins:ro" "$image" manage "$@" || failed+=("$name")
   echo "::endgroup::"
 }
 
@@ -77,4 +75,4 @@ if [ ${#failed[@]} -gt 0 ]; then
   done
   exit 1
 fi
-echo "$repo works with this version of core"
+echo "$repo passes every check against this version of core"

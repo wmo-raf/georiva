@@ -332,8 +332,8 @@ Defined in `api/urls.py`:
   follow the wizard — a new wizard question gets a place on its step, and a Catalog, Collection or Variable reached
   from a feed is linked with `feed_settings.collection_url(feed, obj)` (likewise `catalog_url`, `variable_url`), not
   its own settings page
-- **Plugins against core**: `.github/workflows/plugins.yml` runs each known plugin's tests against every core PR,
-  without blocking it (ADR 0069). What a plugin may rely on is `docs/plugins/what-a-plugin-may-rely-on.md`: a change to
+- **Plugins against core**: `.github/workflows/plugins.yml` runs each known plugin's tests against every core PR
+  that changes code, without blocking it (ADR 0069). What a plugin may rely on is `docs/plugins/what-a-plugin-may-rely-on.md`: a change to
   anything listed there says so in its PR and gets a PR in the plugin too
 - **Singletons**: `storage`, `format_registry`, `data_feed_viewset_registry` — import from their modules
 - **Celery tasks**: Late imports inside task body to avoid circular imports; `bind=True` + `acks_late=True`
