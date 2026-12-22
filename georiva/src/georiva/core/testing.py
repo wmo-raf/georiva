@@ -5,7 +5,18 @@ colormaps open on tellably different colors — recurs across every surface
 that serves styling: the machine plane, STAC, EDR and the dataset pages. One
 helper, in the pattern of ``organisations.testing``, so the arrangement
 cannot drift between the suites guarding those surfaces.
+
+``AssetsBucketTestCase`` is the other shared piece: an assets bucket on disk.
 """
+
+import os
+import shutil
+import tempfile
+
+from django.conf import settings
+from django.test import TestCase, override_settings
+
+from georiva.core.storage import Bucket, BucketType
 
 #: An alternate palette whose 256-entry colormap opens on a color no other
 #: fixture here uses — tests tell styles apart by that first entry.
@@ -50,3 +61,34 @@ def sign_in_member(client, *codenames, username="member", slug=None):
     )
     client.force_login(user)
     return user
+
+
+class AssetsBucketTestCase(TestCase):
+    """An assets bucket on a real filesystem in a temporary directory."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        override = override_settings(
+            STORAGES={
+                **settings.STORAGES,
+                "georiva-assets": {
+                    "BACKEND": "django.core.files.storage.FileSystemStorage",
+                    "OPTIONS": {"location": self.tmp, "base_url": "/assets/"},
+                },
+            }
+        )
+        override.enable()
+        self.addCleanup(override.disable)
+        self.bucket = Bucket(BucketType.ASSETS, "georiva-assets")
+
+    def put(self, key, *, modified):
+        path = os.path.join(self.tmp, key)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(b"cog")
+        os.utime(path, (modified.timestamp(), modified.timestamp()))
+        return key
+
+    def exists(self, key):
+        return os.path.exists(os.path.join(self.tmp, key))

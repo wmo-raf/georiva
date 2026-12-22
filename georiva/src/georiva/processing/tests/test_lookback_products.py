@@ -15,10 +15,10 @@ from django.core.exceptions import ValidationError
 
 from georiva.core import values
 from georiva.core.models import Asset, Catalog, Collection, Item, Variable
-from georiva.events.context import ensure_context
 from georiva.ingestion.domain_signals import items_published
 from georiva.processing import products
 from georiva.processing.models import DerivationLink, DerivationRun, DerivedProduct
+from georiva.processing.testing import run_units_inline
 from georiva.processing.workflows import load
 
 from .workflow_data import PublishedDailyTemperature, unit
@@ -88,22 +88,10 @@ def mean_graph(collection_id="rain/rain-dekadal"):
     }
 
 
-def _run_inline(**kwargs):
-    """A product's unit task, run where it is queued; another engine type's is not run."""
-    from georiva.processing.tasks import run_unit_task
-
-    if kwargs["engine_type"].startswith(DerivedProduct.ORIGIN_PREFIX):
-        with ensure_context(actor="test"):
-            return run_unit_task.apply(kwargs=kwargs)
-    return None
-
-
 class LookbackTestCase(PublishedDailyTemperature):
     def setUp(self):
         super().setUp()
-        dispatching = mock.patch("georiva.processing.tasks.run_unit_task.delay", side_effect=_run_inline)
-        dispatching.start()
-        self.addCleanup(dispatching.stop)
+        run_units_inline(self)
         self.rain = Catalog.objects.create(
             organisation=self.organisation, name="Rain", slug="rain", file_format="geotiff"
         )

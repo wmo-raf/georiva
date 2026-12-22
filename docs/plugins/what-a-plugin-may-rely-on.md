@@ -22,7 +22,7 @@ Core changes these deliberately: the pull request says so, and the known plugins
 | Admin menu hooks and tile addresses | `georiva.core.menus`, `georiva.core.machine_plane.addresses` | |
 | Admin building blocks: card listings, badges, links to a Settings tab | `georiva.core.views` (`cards`, `badges`, `catalog_settings`, `collection_settings`, `variable_settings`) | |
 | Models, read through the ORM | `georiva.core.models`, `RunIngestion`, `RunIngestionClosed` and `FileIngestion` in `georiva.ingestion.models`, `DerivedProduct` in `georiva.processing.models` | [Data model](../georiva-data-model-guide.md) |
-| Test helpers | the `testing` modules, such as `georiva.organisations.testing` and `georiva.harvest.testing` | |
+| Test helpers | the `testing` modules, such as `georiva.organisations.testing`, `georiva.harvest.testing` and, for product templates, `georiva.processing.testing` | |
 | The public HTTP APIs | `/api/…` | |
 
 ## Not promised

@@ -13,102 +13,35 @@ from datetime import UTC, datetime
 from unittest import mock
 
 import numpy as np
-import pandas as pd
 import xarray as xr
 from bs4 import BeautifulSoup
 from django.core.exceptions import ValidationError
 
 from georiva.core import values
-from georiva.core.models import Asset, Catalog, Collection, Item, Variable
-from georiva.events.context import ensure_context
+from georiva.core.models import Asset, Item, Variable
 from georiva.processing import products
 from georiva.processing.models import DerivationLink, DerivedProduct
+from georiva.processing.testing import (
+    CALIBRATION,
+    JULY,
+    JUNE,
+    MONTHS,
+    PublishedLongMonthlyRainfall,
+    run_units_inline,
+    xclim_spi,
+)
 from georiva.processing.workflows.climate import xclim_stats
 
 from .plugin_with_spi_templates.product_templates import FIT, SPI
-from .workflow_data import PublishedDailyTemperature, spi_fit_graph, spi_graph, unit
+from .workflow_data import spi_fit_graph, spi_graph
 
-TIMES = pd.date_range("2001-01-01", "2011-07-01", freq="MS")
-CALIBRATION = ["2001-01-01T00:00:00Z", "2011-01-01T00:00:00Z"]
-JUNE, JULY = {"resolution": "month", "index": 6}, {"resolution": "month", "index": 7}
-BOUNDS = [30.0, -3.0, 34.0, 0.0]
 SPI_BANDS = ("alpha", "beta", "prob_zero")
 
 
-def rainfall():
-    """Monthly rain, mm, 3 x 4; one place always dry, one dry about one month in three."""
-    rng = np.random.default_rng(11)
-    data = rng.gamma(2.0, 40.0, size=(len(TIMES), 3, 4)).astype("float32")
-    data[:, 0, 0] = 0.0
-    data[rng.random(len(TIMES)) < 0.35, 0, 1] = 0.0
-    return data
-
-
-def xclim_spi(data):
-    """SPI-3 by xclim directly, fitted over 2001–2010: the independent reference."""
-    standardized_index = xclim_stats().standardized_index
-    pr = xr.DataArray(data.astype("float64"), dims=("time", "y", "x"), coords={"time": TIMES}, attrs={"units": "mm"})
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        index = standardized_index(
-            pr,
-            freq=None,
-            window=3,
-            dist="gamma",
-            method="ML",
-            zero_inflated=True,
-            fitkwargs={"floc": 0},
-            cal_start="2001-01-01",
-            cal_end="2010-12-31",
-        )
-    return index
-
-
-def _run_inline(**kwargs):
-    from georiva.processing.tasks import run_unit_task
-
-    if kwargs["engine_type"].startswith(DerivedProduct.ORIGIN_PREFIX):
-        with ensure_context(actor="test"):
-            return run_unit_task.apply(kwargs=kwargs)
-    return None
-
-
-class SpiTestCase(PublishedDailyTemperature):
+class SpiTestCase(PublishedLongMonthlyRainfall):
     def setUp(self):
         super().setUp()
-        dispatching = mock.patch("georiva.processing.tasks.run_unit_task.delay", side_effect=_run_inline)
-        dispatching.start()
-        self.addCleanup(dispatching.stop)
-        self.climate = climate = Catalog.objects.create(
-            organisation=self.organisation, name="Climate", slug="climate", file_format="geotiff"
-        )
-        self.monthly = Collection.objects.create(
-            catalog=climate, name="Monthly rain", slug="rain-monthly", time_resolution=Collection.TimeResolution.MONTHLY
-        )
-        self.rain = rain = Variable.objects.create(
-            collection=self.monthly,
-            name="Rainfall",
-            slug="rain",
-            source_unit=unit("mm"),
-            unit=unit("mm"),
-            time_statistic=Variable.TimeStatistic.SUM,
-            statistic_window=Variable.StatisticWindow.PRECEDING_INTERVAL,
-            value_min=0.0,
-            value_max=2000.0,
-        )
-        self.data = rainfall()
-        for moment, field in zip(TIMES, self.data, strict=True):
-            moment = moment.to_pydatetime().replace(tzinfo=UTC)
-            item = Item.objects.create(collection=self.monthly, time=moment, bounds=BOUNDS, width=4, height=3)
-            self.materializer.materialize_variable(
-                item=item,
-                variable=rain,
-                data=field,
-                bounds=BOUNDS,
-                crs="EPSG:4326",
-                timestamp=moment,
-                checksum=f"rain/{moment:%Y%m}",
-            )
+        run_units_inline(self)
         self.fit = products.new_product(
             organisation=self.organisation,
             name="SPI-3 fit",
@@ -150,7 +83,7 @@ class FitTests(SpiTestCase):
         standardized_index_fit_params = xclim_stats().standardized_index_fit_params
         products.start(self.fit)
         calibration = self.data[:120].astype("float64")
-        pr = xr.DataArray(calibration, dims=("time", "y", "x"), coords={"time": TIMES[:120]}, attrs={"units": "mm"})
+        pr = xr.DataArray(calibration, dims=("time", "y", "x"), coords={"time": MONTHS[:120]}, attrs={"units": "mm"})
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             expected = standardized_index_fit_params(

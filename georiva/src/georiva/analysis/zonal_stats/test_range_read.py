@@ -19,7 +19,7 @@ from georiva.analysis.zonal_stats.models import BoundaryZonalStats
 from georiva.analysis.zonal_stats.service import compute_stats_from_array
 from georiva.core.models import Asset
 from georiva.core.storage import Bucket
-from georiva.core.tests.test_asset_deletion import AssetsBucketTestCase
+from georiva.core.testing import AssetsBucketTestCase
 from georiva.organisations.testing import make_org_tree, make_organisation
 
 KEY = "kenya/c/c/v/2026/03/01/rain.tif"

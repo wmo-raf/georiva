@@ -14,15 +14,16 @@ from django.test import SimpleTestCase
 
 from georiva.core.models import Asset, Collection, Item, Variable
 from georiva.core.storage import storage
-from georiva.events.context import ensure_context
 from georiva.processing import products
-from georiva.processing.models import DerivedProduct, ProductOutputPublished
+from georiva.processing.models import ProductOutputPublished
 from georiva.processing.suggestions import suggestions
+from georiva.processing.testing import run_queued_unit
 from georiva.processing.workflows.templates import template_catalogue
 
 from .workflow_data import (
     ARRIVING,
     CHIRPS_REFERENCE,
+    PublishedDailyTemperature,
     PublishedDekadalRainfall,
     arrive,
     reduce_over_t,
@@ -37,16 +38,7 @@ PER_PERIOD = "core:areas-above-or-below-thresholds-per-period"
 AS_DRAWN = {"close_km": 0, "min_area_km2": 0, "simplify_km": 0, "holes": False}
 
 
-def _run_inline(**kwargs):
-    from georiva.processing.tasks import run_unit_task
-
-    if kwargs["engine_type"].startswith(DerivedProduct.ORIGIN_PREFIX):
-        with ensure_context(actor="test"):
-            return run_unit_task.apply(kwargs=kwargs)
-    return None
-
-
-class PerPeriodTestCase(PublishedDekadalRainfall):
+class PerPeriodTestCase(PublishedDailyTemperature, PublishedDekadalRainfall):
     def setUp(self):
         super().setUp()
         Variable.objects.filter(pk=self.precip.pk).update(standard_name="precipitation_amount")
@@ -138,7 +130,7 @@ class ArrivingPeriodTests(PerPeriodTestCase):
             output_catalog=self.chirps,
         )
         products.publish(product)
-        self.dispatch.side_effect = _run_inline
+        self.dispatch.side_effect = run_queued_unit
         product.refresh_from_db()
         return product
 
