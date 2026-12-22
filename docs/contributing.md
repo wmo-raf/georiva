@@ -129,6 +129,9 @@ just lint      # what CI runs: the same checks, reporting only
 CI runs `just lint` and fails the pull request on any difference. It also runs the Django, Titiler and
 STAC Browser config tests and checks for missing migrations. Rules live in `ruff.toml` at the repo root.
 
+The **Plugins** jobs run each known plugin's tests against your change. They do not block a merge; what to do when one is
+red is in [What a plugin may rely on](plugins/what-a-plugin-may-rely-on.md#how-it-is-checked).
+
 ---
 
 ## Ways to Contribute

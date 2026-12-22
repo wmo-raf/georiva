@@ -2,7 +2,9 @@
 
 An orientation guide for implementing a new GeoRiva source plugin, using
 `georiva-source-chirps` as the worked reference. For installing and running
-plugins (production and local dev), see [installation.md](installation.md).
+plugins (production and local dev), see [installation.md](installation.md). For
+which parts of core are safe to build on, see
+[what-a-plugin-may-rely-on.md](what-a-plugin-may-rely-on.md).
 
 ---
 
