@@ -2,7 +2,6 @@ import json
 import logging
 
 from celery import shared_task
-from django.db.models import Min
 from django_celery_beat.models import IntervalSchedule, PeriodicTask
 
 from georiva.config.celery import app
@@ -156,10 +155,7 @@ def create_or_update_data_feed_periodic_task(data_feed):
     if data_feed_collections.exists():
         # Fire at the shortest effective interval so no collection is starved.
         # Per-collection overrides can be shorter than the feed's global interval.
-        min_override = data_feed_collections.aggregate(m=Min("interval_minutes"))["m"]
-        min_interval = min(x for x in [data_feed.interval_minutes, min_override] if x is not None)
-
-        options["interval"] = interval_schedule(min_interval, IntervalSchedule.MINUTES)
+        options["interval"] = interval_schedule(data_feed.wake_interval_minutes(), IntervalSchedule.MINUTES)
 
         if data_feed.is_active:
             options["enabled"] = True

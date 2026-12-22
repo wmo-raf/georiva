@@ -427,6 +427,21 @@ class HistoryStripTests(FeedsListingBase):
         self.assertEqual(card.find(class_="gfeed-row__next").get_text(strip=True), "next run in ~20 hours")
         self.assertIn("every 1 day", card.find(class_="gr-cards-card__facts").get_text(" ", strip=True))
 
+    def test_a_collection_that_began_just_after_its_wake_up_runs_at_the_next(self):
+        from georiva.core.models import Collection
+        from georiva.sources.models import DataFeedCollectionLink
+
+        feed = _pull("AIFS", "aifs", last_run_status="success", last_run_at=_ago(hours=4), interval_minutes=360)
+        collection = Collection.objects.create(catalog=feed.catalog, name="AIFS", slug="aifs")
+        # Its run began a moment after the wake-up that started it.
+        began = _ago(hours=4) + timedelta(milliseconds=50)
+        DataFeedCollectionLink.objects.create(data_feed=feed, collection=collection, last_run_at=began)
+        PeriodicTask.objects.filter(name=f"georiva.sources.tasks.run_data_feed_loader:{feed.pk}").update(
+            last_run_at=_ago(hours=4)
+        )
+
+        self.assertEqual(self._next("AIFS"), "next run in ~2 hours")
+
     def _running(self, feed, phases=()):
         return FetchRun.objects.create(
             data_feed=feed, status=FetchRun.Status.RUNNING, heartbeat_at=timezone.now(), phases=list(phases)
