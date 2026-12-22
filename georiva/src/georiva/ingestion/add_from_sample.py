@@ -150,8 +150,9 @@ def push_feed_add_sample_scan(request, pk):
 def _new_collection_fields(feed) -> dict:
     """A new collection is a forecast exactly when the feed is one, as the wizard set its
     collections; it keeps its past forecasts as the feed's collections do, or, when they do not
-    agree or there are none, keeps them: a default never deletes data (#851)."""
-    kept = set(feed.collections().values_list("retain_past_forecasts", flat=True))
+    agree or there are none, keeps them: a default never deletes data (#851). A derived product's
+    output in the feed's catalog has no say."""
+    kept = set(feed.filled_collections().values_list("retain_past_forecasts", flat=True))
     return {"is_forecast": feed.is_forecast, "retain_past_forecasts": kept.pop() if len(kept) == 1 else True}
 
 

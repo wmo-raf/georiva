@@ -1420,8 +1420,11 @@ class PushFeed(models.Model):
         """Make every collection of the feed a forecast exactly when the feed is
         one — run tracking and retention read the collection — and, when given,
         say whether each keeps its forecasts once their time has passed (#851).
-        Called as the feed is saved, so its collections never drift from it."""
-        collections = self.collections()
+        Called as the feed is saved, so its collections never drift from it.
+
+        A derived product's output in the same catalog (ADR 0066 §14) is not the
+        feed's to mark: its product's run mode says whether it is a forecast."""
+        collections = self.filled_collections()
         turning = collections.exclude(is_forecast=self.is_forecast)
         if self.is_forecast and retain_past_forecasts is None:
             # Made a forecast with nobody asked whether its past is kept: kept,
