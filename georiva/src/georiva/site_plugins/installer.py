@@ -1,6 +1,6 @@
 """The site install: fetch plugin sources, install their dependencies, stamp it.
 
-Everything that touches the network (``fetch``, ``pip``) is passed in, so the
+Everything that runs another program (``fetch``, ``pip``, ``write_metadata``) is passed in, so the
 logic here — stamping, staging, hook and ``requires_env`` checks — is testable
 alone. ``__main__`` supplies the real ones.
 
@@ -166,6 +166,7 @@ def install(
     constraints: Path,
     fetch: Callable[[PluginSpec, Path], str | None],
     pip: Callable[[list[str], Path, Path], None],
+    write_metadata: Callable[[Path], None],
     environ: Mapping[str, str],
     force: bool = False,
 ) -> Result:
@@ -204,6 +205,11 @@ def install(
             entries, _ = parse_requires_env(info or {})
             unset = missing_required_env(entries, environ)
             warnings += [f"{package} needs {e['name']}, which is not set" for e in unset]
+            try:
+                write_metadata(checkout)
+            except InstallError as exc:
+                # The plugin still runs; only what asks for its version goes without.
+                warnings.append(f"{package} has no package metadata, so it cannot read its own version: {exc}")
             checkout.rename(staging / "src" / package)
 
         if requirements:

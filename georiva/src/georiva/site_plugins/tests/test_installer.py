@@ -1,3 +1,4 @@
+import importlib.metadata
 import json
 import tempfile
 import textwrap
@@ -5,6 +6,7 @@ from pathlib import Path
 
 from django.test import SimpleTestCase
 
+from georiva.site_plugins.__main__ import write_metadata
 from georiva.site_plugins.installer import (
     INSTALLED,
     INSTALLED_LINE,
@@ -50,6 +52,7 @@ class Site:
         self.fetched = []
         self.pip_calls = []
         self.pip_error = None
+        self.metadata_error = None
         #: What the next fetch reports, per package: the commit, and the versions its
         #: plugin info and pyproject declare (``None`` leaves that file without one).
         self.commit = None
@@ -80,6 +83,11 @@ class Site:
         self.pip_calls.append((list(requirements), Path(target), Path(constraints)))
         Path(target).mkdir(parents=True, exist_ok=True)
 
+    def write_metadata(self, folder):
+        if self.metadata_error:
+            raise InstallError(self.metadata_error)
+        (folder / "src" / "x.egg-info").mkdir()
+
     def run(self, tag="v1", environ=None, force=False):
         return install(
             self.manifest,
@@ -88,6 +96,7 @@ class Site:
             constraints=self.constraints,
             fetch=self.fetch,
             pip=self.pip,
+            write_metadata=self.write_metadata,
             environ=environ or {},
             force=force,
         )
@@ -108,6 +117,22 @@ class InstallTests(SimpleTestCase):
         self.assertEqual(requirements, ["cdsapi>=0.7", "numpy"])
         self.assertEqual(target.name, "lib")
         self.assertEqual(constraints, site.constraints)
+
+    def test_each_plugin_keeps_its_package_metadata_beside_its_package(self):
+        site = Site(self)
+        result = site.run()
+        self.assertTrue((site.site / "src" / "georiva_source_cds" / "src" / "x.egg-info").is_dir())
+        self.assertEqual(result.warnings, [])
+
+    def test_metadata_that_cannot_be_written_is_reported_not_fatal(self):
+        site = Site(self)
+        site.metadata_error = "no version"
+        result = site.run()
+        self.assertTrue(result.installed)
+        self.assertEqual(
+            result.warnings,
+            ["georiva_source_cds has no package metadata, so it cannot read its own version: no version"],
+        )
 
     def test_a_matching_stamp_skips_everything(self):
         site = Site(self)
@@ -199,6 +224,32 @@ TWO_PLUGINS = MANIFEST + textwrap.dedent(
     tag  = "0.2.0"
     """
 )
+
+
+class WriteMetadataTests(SimpleTestCase):
+    """The real one, which needs no network: setuptools is in the image."""
+
+    def _plugin(self, pyproject):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        folder = Path(tmp.name)
+        (folder / "src" / "georiva_source_x").mkdir(parents=True)
+        (folder / "src" / "georiva_source_x" / "__init__.py").write_text("")
+        (folder / "pyproject.toml").write_text(pyproject)
+        return folder
+
+    def test_the_plugin_can_read_its_own_version(self):
+        folder = self._plugin('[project]\nname = "georiva-source-x"\nversion = "1.2.3"\n')
+        write_metadata(folder)
+        (dist,) = importlib.metadata.distributions(path=[str(folder / "src")])
+        self.assertEqual((dist.metadata["Name"], dist.version), ("georiva-source-x", "1.2.3"))
+        # How core finds the distribution of a plugin it knows only by its package.
+        self.assertEqual(dist.read_text("top_level.txt").split(), ["georiva_source_x"])
+
+    def test_a_pyproject_setuptools_refuses_is_an_install_error(self):
+        folder = self._plugin('[project]\nname = "georiva-source-x"\n')  # no version
+        with self.assertRaisesRegex(InstallError, "writing package metadata"):
+            write_metadata(folder)
 
 
 class InstalledRecordTests(SimpleTestCase):

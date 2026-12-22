@@ -30,6 +30,8 @@ shared and nothing survives `up` recreating a container.
   `depends_on` it with `service_completed_successfully`.
 - The installer puts each plugin's source at `site-plugins/src/<package>/`. Discovery already scans directories
   (`GEORIVA_PLUGIN_DIRS`), so the plugin's own code needs no install; only its third-party dependencies do.
+  The installer writes the plugin's package metadata (`.egg-info`) beside the package, so `importlib.metadata` can say
+  its version; metadata that cannot be written is a warning, not a failed install (#1061).
 - Dependencies go to `site-plugins/lib` with `pip install -c /georiva/constraints.txt`. The constraints are exported
   from `georiva/uv.lock` when the image is built, so a plugin can add packages but never move a version core depends on;
   a conflict fails the installer, before any app container starts. A dry run against the venv first names what is
