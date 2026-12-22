@@ -54,12 +54,15 @@ class TabStripTests(TabBase):
             ("", "Deliveries", self.base),
             ("upload/", "Upload", self.base + "upload/"),
             ("senders/", "Senders", self.base + "senders/"),
-            # Its Collections and its own settings are steps of its Settings (ADR 0061 §2).
-            ("collections/", "Settings", settings),
+            ("collections/", "Collections", self.base + "collections/"),
+            # Changing its Collections, and its own settings, are steps of its Settings (ADR 0061 §2).
+            ("settings/collections/", "Settings", settings),
             ("edit/", "Settings", settings),
         ):
             tabs = self._tabs(self.base + path)
-            self.assertEqual(set(tabs), {"Deliveries", "Upload", "Senders", "Derived products", "Settings"}, path)
+            self.assertEqual(
+                set(tabs), {"Deliveries", "Upload", "Senders", "Collections", "Derived products", "Settings"}, path
+            )
             self.assertEqual([name for name, (on, _) in tabs.items() if on], [active], path)
             self.assertEqual(tabs[active][1], href)
 

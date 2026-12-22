@@ -169,9 +169,9 @@ def _add_variables(feed, posted):
 
     Only a row that adds a variable is read. A row naming a variable that exists
     is ignored: its name, unit, water flag and range are its settings' (ADR 0059)."""
-    from georiva.core.models import Collection, Variable
+    from georiva.core.models import Variable
 
-    collections = {str(c.pk): c for c in Collection.objects.filter(catalog=feed.catalog)}
+    collections = {str(c.pk): c for c in feed.filled_collections()}
     errors, creations = [], []
     new_slugs = set()
     component_units = _component_units(feed)
@@ -290,7 +290,7 @@ def push_feed_add_derived(request, pk):
     from georiva.ingestion.push_feed_tabs import get_feed
 
     feed = get_feed(request, pk)
-    back = reverse("push_feed_collections", args=[feed.pk])
+    back = reverse("push_feed_settings_collections", args=[feed.pk])
     if request.method != "POST":
         return redirect(back)
     try:
@@ -302,12 +302,12 @@ def push_feed_add_derived(request, pk):
         return redirect(back)
     problems = _add_variables(feed, posted)
     if problems:
-        from georiva.ingestion.push_feed_tabs import push_feed_collections
+        from georiva.ingestion.push_feed_tabs import push_feed_settings_collections
 
         for problem in problems:
             messages.error(request, problem)
         # Shown again, with why: nothing was added.
-        return push_feed_collections(request, feed.pk)
+        return push_feed_settings_collections(request, feed.pk)
     messages.success(request, _("Variables added to '%s'.") % feed.name)
     return redirect(back)
 

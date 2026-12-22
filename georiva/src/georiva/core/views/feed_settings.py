@@ -115,7 +115,7 @@ def steps(request, feed) -> list[Step]:
             Step(CATALOG, _("Catalog"), catalog_url(feed)),
             Step(FEED, _("Feed"), reverse("push_feed_edit", args=[feed.pk])),
             Step(FILE_FORMAT, _("File format"), reverse("push_feed_file_format", args=[feed.pk])),
-            Step(COLLECTIONS, _("Collections"), reverse("push_feed_collections", args=[feed.pk])),
+            Step(COLLECTIONS, _("Collections"), reverse("push_feed_settings_collections", args=[feed.pk])),
         ]
     elif _is_harvest(real):
         found = [
@@ -130,7 +130,7 @@ def steps(request, feed) -> list[Step]:
         found = [
             Step(CATALOG, _("Catalog"), catalog_url(feed)),
             Step(FEED, _("Feed"), reverse("data_feed_edit", kwargs={"pk": feed.pk})),
-            Step(COLLECTIONS, _("Collections"), reverse("data_feed_collections", kwargs={"pk": feed.pk})),
+            Step(COLLECTIONS, _("Collections"), reverse("data_feed_settings_collections", kwargs={"pk": feed.pk})),
         ]
     if feed.catalog_id is None:
         found = [step for step in found if step.slug not in (CATALOG, COLLECTION)]
@@ -472,7 +472,10 @@ def _collection_variables(request, feed, collection, frame):
     if url_kind(feed) == PUSH:
         actions.append({"label": _("Add from a sample file"), "url": reverse("push_feed_add_sample", args=[feed.pk])})
         actions.append(
-            {"label": _("Add a derived variable"), "url": reverse("push_feed_collections", args=[feed.pk]) + "#derived"}
+            {
+                "label": _("Add a derived variable"),
+                "url": reverse("push_feed_settings_collections", args=[feed.pk]) + "#derived",
+            }
         )
     else:
         link = real.collection_links.filter(collection=collection).first()

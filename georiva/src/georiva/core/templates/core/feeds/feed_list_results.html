@@ -32,9 +32,11 @@
             {% blocktrans trimmed count counter=row.extras.accepted_files with n=row.extras.accepted_files|intcomma %}<b>{{ n }}</b> file{% plural %}<b>{{ n }}</b> files{% endblocktrans %}
             {% if row.extras.accepted_bytes %}&middot; {{ row.extras.accepted_bytes|filesizeformat }}{% endif %}
         {% endif %}
+        {% if row.cadence_label or row.extras.accepted_files %}&middot;{% endif %}
+        {% include "core/feeds/_collection_count.html" %}
     {% else %}
         {{ row.cadence_label }} &middot;
-        {% blocktrans trimmed count counter=row.feed.collection_count %}<b>{{ counter }}</b> collection{% plural %}<b>{{ counter }}</b> collections{% endblocktrans %}
+        {% include "core/feeds/_collection_count.html" %}
         {% if row.feed.total_runs %}
             &middot; {% blocktrans trimmed count counter=row.feed.total_runs with n=row.feed.total_runs|intcomma %}<b>{{ n }}</b> run{% plural %}<b>{{ n }}</b> runs{% endblocktrans %}
             {% if row.feed.total_bytes_transferred %}&middot; {{ row.feed.total_bytes_transferred|filesizeformat }}{% endif %}

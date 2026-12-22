@@ -333,9 +333,10 @@ _Avoid_: source, channel, route (for the record)
 **Feed page**:
 A feed's own page in the admin, one shell whatever its kind (ADR 0060). It has a header that says what the feed's
 card on the Feeds listing says, and why its health is what it is. Below that is a strip of tabs, each with its own
-address. Two tabs are common: Activity (Runs, or Deliveries for a push feed) and Settings. Between them
-sit the tabs only one kind has: Ingestions and Products, or Upload and Senders; a Harvest feed, which fetches no files,
-has no Ingestions tab. A feed's Collections are a step of its Settings (ADR 0061). The page opens on its Activity tab.
+address. Four tabs are common: Activity (Runs, or Deliveries for a push feed), Collections, Derived products and
+Settings. After Activity sit the tabs only one kind has: Ingestions, or Upload and Senders; a Harvest feed, which fetches no files,
+has no Ingestions tab. The Collections tab shows the collections the feed fills, not a derived product's output in the
+same catalog, and changes nothing; they are changed on the Collections step of its Settings (ADR 0061). The page opens on its Activity tab.
 _Avoid_: feed dashboard, feed detail (for the whole page)
 
 **DataFeed** (pull feed):

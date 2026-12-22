@@ -1,0 +1,3 @@
+{% load i18n %}
+{# How many collections a feed fills, leading to its Collections tab. Takes `row`, a FeedRow. #}
+<a class="gfeed-row__collections" href="{{ row.collections_url }}">{% blocktrans trimmed count counter=row.collection_count %}<b>{{ counter }}</b> collection{% plural %}<b>{{ counter }}</b> collections{% endblocktrans %}</a>

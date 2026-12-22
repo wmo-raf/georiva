@@ -119,7 +119,7 @@ def push_feed_page(request, pk):
     return render(request, "georivaingestion/push_feed_deliveries.html", context)
 
 
-def push_feed_collections(request, pk):
+def push_feed_settings_collections(request, pk):
     """A push feed's Collections step (ADR 0061 §2): the card every feed's collections share,
     each with the variables a file is read for and opening its own settings under the feed;
     and the variables it adds, worked out from two others."""
@@ -130,7 +130,7 @@ def push_feed_collections(request, pk):
 
     feed = get_feed(request, pk)
     cards = []
-    for collection in feed.collections().order_by("name"):
+    for collection in feed.filled_collections().order_by("name"):
         variables = list(collection.variables.order_by("name"))
         meta = [collection.get_time_resolution_display()] if collection.time_resolution else []
         if not variables:
@@ -163,7 +163,7 @@ def push_feed_collections(request, pk):
             "collection_cards": cards,
             "add_sample_url": reverse("push_feed_add_sample", args=[feed.pk]),
             "source_options": _source_options(feed),
-            "collection_options": [{"id": c.pk, "name": c.name} for c in feed.catalog.collections.order_by("name")],
+            "collection_options": [{"id": c.pk, "name": c.name} for c in feed.filled_collections().order_by("name")],
             "degree_unit_id": degree_unit().pk,
             "units": list(Unit.objects.order_by("name").values("id", "name", "symbol")),
         },

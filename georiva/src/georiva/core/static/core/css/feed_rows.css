@@ -50,3 +50,6 @@
 .gfeed-mark--info     { background: var(--w-color-info-100); }
 .gfeed-mark--grey     { background: var(--w-color-surface-button-inactive); }
 .gr-cards-card--inactive .gfeed-strip { opacity: 0.55; }
+
+/* The card's collection count leads to the feed's Collections tab: above the stretched link. */
+.gfeed-row__collections { position: relative; z-index: 2; }
