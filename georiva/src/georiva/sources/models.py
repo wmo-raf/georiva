@@ -308,6 +308,15 @@ class DataFeed(PolymorphicModel, TimeStampedModel, ClusterableModel):
             ]
         )
 
+    def wake_interval_minutes(self) -> int:
+        """How often the feed's schedule wakes it: the shortest of its own interval and
+        its collections' own, so no collection waits longer than its interval
+        (`sources/tasks.py`). A wake-up runs only the collections that are due."""
+        from django.db.models import Min
+
+        shortest_link = self.collection_links.aggregate(m=Min("interval_minutes"))["m"]
+        return min(x for x in (self.interval_minutes, shortest_link) if x is not None)
+
     def is_due(self) -> bool:
         """Check if data feed is due to run."""
         if not self.is_active:
@@ -482,15 +491,30 @@ class DataFeedCollectionLink(PolymorphicModel):
         return self.interval_minutes or self.data_feed.interval_minutes
 
     def is_due(self) -> bool:
-        """Return True if this collection is due to run."""
+        """Return True if this collection is due to run: its interval has passed
+        since its last run began, give or take half a wake-up.
+
+        Its last run began a little after the wake-up that started it (later still
+        behind the collections fetched before it in that tick), so a strict check at
+        the wake-up one interval on would find it not quite due, and leave it to the
+        next: a daily collection woken every 6 hours would run every 30. Half a
+        wake-up early picks the wake-up nearest its interval, and never two in a row.
+        """
         if not self.data_feed.is_active:
             return False
         if not self.last_run_at:
             return True
         from django.utils import timezone
 
-        next_run = self.last_run_at + timedelta(minutes=self.effective_interval)
-        return timezone.now() >= next_run
+        return timezone.now() >= self.next_due_at(self.data_feed.wake_interval_minutes())
+
+    def next_due_at(self, wake_interval_minutes):
+        """When this collection is next due, on a feed woken every `wake_interval_minutes`;
+        None if it has never run (it is due at once)."""
+        if not self.last_run_at:
+            return None
+        slack = timedelta(minutes=wake_interval_minutes) / 2
+        return self.last_run_at + timedelta(minutes=self.effective_interval) - slack
 
     @property
     def config(self) -> dict:

@@ -10,7 +10,7 @@ of the model runs each pull and harvest feed has Stuck (ADR 0062).
 """
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from django.db.models import F, Window
 from django.db.models.functions import RowNumber
@@ -139,7 +139,7 @@ def _schedules(rows):
         if since is not None:
             every = task.interval.schedule.run_every
             wakes[names[task.name]] = (since + every, every)
-    due = _soonest_due({row.feed.pk: row.feed for row in rows if row.feed.pk in wakes})
+    due = _soonest_due({row.feed.pk: row.feed for row in rows if row.feed.pk in wakes}, wakes)
     schedules = {}
     for pk, (wake, every) in wakes.items():
         if (soonest := due.get(pk)) is not None and soonest > wake and every:
@@ -149,20 +149,23 @@ def _schedules(rows):
     return schedules
 
 
-def _soonest_due(feeds):
+def _soonest_due(feeds, wakes):
     """When each feed's soonest collection is next due, keyed by the feed's pk;
-    absent for a feed with no collections, or one with a collection that never ran."""
+    absent for a feed with no collections, or one with a collection that never ran.
+
+    Due as `DataFeedCollectionLink.is_due` has it: half a wake-up early, so the
+    wake-up shown is the one that will run it."""
     from georiva.sources.models import DataFeedCollectionLink
 
     due, never_ran = {}, set()
-    for feed_id, interval, last_run_at in DataFeedCollectionLink.objects.filter(data_feed_id__in=feeds).values_list(
-        "data_feed_id", "interval_minutes", "last_run_at"
-    ):
-        if last_run_at is None:
-            never_ran.add(feed_id)
+    for link in DataFeedCollectionLink.objects.filter(data_feed_id__in=feeds).non_polymorphic():
+        link.data_feed = feeds[link.data_feed_id]
+        every = wakes[link.data_feed_id][1]
+        at = link.next_due_at(every.total_seconds() / 60)
+        if at is None:
+            never_ran.add(link.data_feed_id)
             continue
-        at = last_run_at + timedelta(minutes=interval or feeds[feed_id].interval_minutes)
-        due[feed_id] = min(due.get(feed_id, at), at)
+        due[link.data_feed_id] = min(due.get(link.data_feed_id, at), at)
     return {pk: at for pk, at in due.items() if pk not in never_ran}
 
 
