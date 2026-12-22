@@ -510,10 +510,10 @@ def problems(steps: list[Step], *, arguments=None, variants=None, inputs=(), run
             if previous is not None and previous.loads and step.process_id == "deaccumulate":
                 read = by_node.get(previous.node_id)
                 variable = getattr(read, "variable", None)
-                if variable is not None and variable.statistic_window != "run_start":
+                if variable is not None and not variable.declared.is_running_total:
                     found.append(
                         Problem(
-                            _("Undo running total takes a running total since the run's start; %(name)s is not one.")
+                            _("Undo running total takes a running total; %(name)s is not one.")
                             % {"name": variable.name},
                             step.node_id,
                         )

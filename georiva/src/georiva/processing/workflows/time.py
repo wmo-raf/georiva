@@ -16,6 +16,7 @@ from typing import Literal
 import numpy as np
 import pandas as pd
 
+from georiva.core.time_statistic import PRECEDING_INTERVAL, SINCE_RESET, Declared
 from georiva.geoprocessing import slots
 from georiva.geoprocessing.temporal import SEASONS
 
@@ -163,6 +164,34 @@ def rolling_sum(data, size: int):
 STATISTICS = ("sum", "mean", "max", "min")
 
 
+def _after_reset(data, reset_hours: int):
+    """Which steps of ``data``, one forecast run, are the first since its total last reset, every
+    ``reset_hours`` from the run's start. Raises where the run lacks a step a total reset at, and
+    the step after it cannot be told from the total before."""
+    import xarray as xr
+
+    from .load import _instant
+
+    reference_time = data.attrs.get("reference_time")
+    if not reference_time or not reset_hours:
+        raise ValueError("Undo running total takes one forecast run of a total that resets, and how often it does")
+    run = pd.Timestamp(_instant(reference_time)).tz_convert(None)
+    leads = [time - run for time in data.indexes["t"]]
+    every, start = pd.Timedelta(hours=reset_hours), pd.Timedelta(0)
+    first = []
+    for before, lead in zip([start, *leads], leads, strict=False):
+        # The reset this step's total began at: the last one before it, not at it.
+        reset = max(start, -(-lead // every) * every - every)
+        if before < reset:
+            hours = [f"+{at / pd.Timedelta(hours=1):g}h" for at in (lead, reset)]
+            raise ValueError(
+                f"Undo running total cannot tell what fell up to {hours[0]}: the run holds no step at {hours[1]}, "
+                "where its total last reset"
+            )
+        first.append(before == reset)
+    return xr.DataArray(first, dims="t", coords={"t": data["t"]})
+
+
 @process(
     label="Undo running total",
     group=Group.TIME,
@@ -172,22 +201,32 @@ STATISTICS = ("sum", "mean", "max", "min")
     version="1",
 )
 def deaccumulate(data):
-    """What fell, or was gained, over each step: a running total since the run's start, undone.
+    """What fell, or was gained, over each step: a running total, undone.
 
-    Each step holds its total less the total at the step before; the first step, the
-    total since the run's start, when the total was nothing. Load the run from its
-    start, so the first step is the run's own first.
+    The total is since the run's start, or since its last reset where it starts again
+    every so many hours. Each step holds its total less the total at the step before;
+    the first step, and the first after a reset, its own total, which began at nothing.
+    Load the run from its start, so the first step is the run's own first. A run without
+    the step a total reset at is refused: what fell before it is not known.
     """
-    if data.attrs.get("statistic_window") != "run_start":
+    declared = Declared(
+        data.attrs.get("time_statistic") or "",
+        data.attrs.get("statistic_window") or "",
+        data.attrs.get("statistic_reset_hours"),
+    )
+    if not declared.is_running_total:
         raise ValueError(
-            "Undo running total takes a running total since the run's start; "
-            f"this data is {data.attrs.get('statistic_window') or 'not a total'}"
+            "Undo running total takes a running total since the run's start or since its last reset; "
+            f"this data is {declared.window or 'not a total'}"
         )
     if "t" not in data.dims:
         raise ValueError("Undo running total takes data over time (t)")
     previous = data.shift(t=1, fill_value=0)
+    if declared.window == SINCE_RESET:
+        previous = previous.where(~_after_reset(data, declared.reset_hours), 0)
     amounts = data - previous
-    amounts.attrs = {**data.attrs, "statistic_window": "preceding_interval"}
+    amounts.attrs = {**data.attrs, "statistic_window": PRECEDING_INTERVAL}
+    amounts.attrs.pop("statistic_reset_hours", None)
     return amounts.transpose(*data.dims)
 
 

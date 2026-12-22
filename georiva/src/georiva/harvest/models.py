@@ -509,8 +509,7 @@ class VariableMapping(models.Model):
     @property
     def store_disagrees(self) -> bool:
         """Whether the store declares the array otherwise than its Variable does."""
-        declared = self.declared_by_store
-        return declared is not None and declared != self.variable.declared
+        return not self.variable.declared.agrees_with(self.declared_by_store)
 
     @property
     def fixed_statistic(self) -> bool:

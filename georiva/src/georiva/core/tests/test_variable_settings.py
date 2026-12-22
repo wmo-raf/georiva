@@ -11,6 +11,7 @@ from django.urls import reverse
 
 from georiva.core.models import Unit, Variable
 from georiva.core.testing import sign_in_member
+from georiva.core.time_statistic import Declared
 from georiva.organisations.testing import dial_org, make_org_tree, make_organisation
 
 User = get_user_model()
@@ -310,6 +311,34 @@ class TimeStatisticTabTests(_Settings):
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "Say which window this statistic is over.")
         self.assertEqual(self.saved().time_statistic, "instant")
+
+    def test_a_total_that_resets_is_saved_with_its_hours_between_resets(self):
+        self.client.post(
+            self.tab_url("time-statistic"),
+            {"time_statistic": "sum", "statistic_window": "since_reset", "statistic_reset_hours": "6"},
+        )
+
+        self.assertEqual(self.saved().declared, Declared("sum", "since_reset", 6))
+        self.assertContains(self.client.get(self.page_url), "Since its last reset, every 6 hours of the run")
+
+    def test_a_total_that_resets_must_say_how_often(self):
+        for hours in ("", "0"):
+            with self.subTest(hours):
+                response = self.client.post(
+                    self.tab_url("time-statistic"),
+                    {"time_statistic": "sum", "statistic_window": "since_reset", "statistic_reset_hours": hours},
+                )
+                self.assertEqual(response.status_code, 200)
+                self.assertIn("statistic_reset_hours", response.context["form"].errors)
+        self.assertEqual(self.saved().time_statistic, "instant")
+
+    def test_only_a_total_that_resets_keeps_hours_between_resets(self):
+        self.client.post(
+            self.tab_url("time-statistic"),
+            {"time_statistic": "sum", "statistic_window": "run_start", "statistic_reset_hours": "6"},
+        )
+
+        self.assertEqual(self.saved().declared, Declared("sum", "run_start"))
 
     def test_an_instantaneous_value_is_over_no_window(self):
         Variable.objects.filter(pk=self.variable.pk).update(time_statistic="sum", statistic_window="run_start")

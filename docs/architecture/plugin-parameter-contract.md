@@ -313,10 +313,11 @@ class CollectionVariable:
     palette_stops: tuple[tuple[float, str], ...] | None = None  # exact (value, hex) stops
     style_template: str | None = None  # Style template slug, e.g. "precipitation-0-5-to-200mm"
     time_statistic: str | None = None  # 'instant', or 'sum' / 'mean' / 'max' / 'min' over statistic_window
-    statistic_window: str = ''  # 'run_start' | 'preceding_interval'
+    statistic_window: str = ''  # 'run_start' | 'preceding_interval' | 'since_reset'
+    statistic_reset_hours: int | None = None  # for 'since_reset': hours of the run between resets
 ```
 
-`time_statistic` and `statistic_window` declare the Variable's time statistic (ADR 0051). Like the
+`time_statistic`, `statistic_window` and `statistic_reset_hours` declare the Variable's time statistic (ADR 0051). Like the
 styling seed they are create-only: after that the operator's value wins. `None` declares nothing,
 and the Variable is created `instant`. `water` (ADR 0046) says the values are water, and the
 dict shorthand of §3.3 reads it as `"water": True`.

@@ -317,13 +317,19 @@ def _load_statistic(product, arguments: dict, parameters: dict):
 
 
 def running_totals(graph: dict, inputs: list) -> list:
-    """The inputs (``ProductInput``) read as a running total since the run's start whose step
-    nothing undoes: the wizard suggests *Undo running total* for each (ADR 0066 §24)."""
+    """The inputs (``ProductInput``) read as a running total — since the run's start, or since its
+    last reset — whose step nothing undoes: the wizard suggests *Undo running total* for each (ADR 0066 §24)."""
     return [entry for entry in inputs if _running_total(entry.variable) and not _undone(graph, entry.node_id)]
 
 
 def _running_total(variable) -> bool:
-    return variable is not None and getattr(variable, "statistic_window", "") == "run_start"
+    """Whether *Undo running total* takes what ``variable`` holds. A total that resets is undone from its
+    run's start, so only a forecast's is."""
+    from georiva.core.time_statistic import SINCE_RESET
+
+    if variable is None or not variable.declared.is_running_total:
+        return False
+    return variable.statistic_window != SINCE_RESET or variable.collection.is_forecast
 
 
 def _undone(graph: dict, node_id: str) -> bool:
@@ -334,7 +340,7 @@ def _undone(graph: dict, node_id: str) -> bool:
 
 
 def undo_running_totals(graph: dict, chosen: dict) -> tuple[dict, dict]:
-    """``(graph, arguments)``: ``graph`` with each running total since the run's start among ``chosen``
+    """``(graph, arguments)``: ``graph`` with each running total among ``chosen``
     (the Variable each load step reads) undone before anything reads it, and the arguments that asks
     (a window over it sums). A template's workflow reads amounts over its windows: a template's dataset
     that is a running total is read undone when the product is made, never summed as it is (ADR 0066 §24)."""
@@ -347,8 +353,8 @@ def undo_running_totals(graph: dict, chosen: dict) -> tuple[dict, dict]:
 
 def declared_otherwise(inputs: list) -> list:
     """``(input, what its store says)`` for each input (``ProductInput``) whose Variable is not a running
-    total though the store it is harvested from declares one since the run's start: its days would add up
-    running totals. The Variable's own statistic decides (ADR 0051, ADR 0062); this says where to change it."""
+    total since the run's start though the store it is harvested from declares one: its days would not be
+    what fell in them. The Variable's own statistic decides (ADR 0051, ADR 0062); this says where to change it."""
     from georiva.core.time_statistic import RUN_START
     from georiva.harvest.models import VariableMapping
 
@@ -358,7 +364,7 @@ def declared_otherwise(inputs: list) -> list:
     for mapping in mappings:
         entry = variables[mapping.variable_id]
         declared = mapping.declared_by_store
-        if declared is not None and declared.window == RUN_START and not _running_total(entry.variable):
+        if declared is not None and declared.window == RUN_START and entry.variable.statistic_window != RUN_START:
             found.append((entry, declared))
     return found
 

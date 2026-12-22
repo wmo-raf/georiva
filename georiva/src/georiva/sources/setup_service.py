@@ -371,7 +371,11 @@ class SourceSetupService:
 
         defaults = {**base_defaults, "transform_type": transform, "sources": sources_data}
 
-        declared = Declared(var_def.time_statistic, var_def.statistic_window) if var_def.time_statistic else None
+        declared = (
+            Declared(var_def.time_statistic, var_def.statistic_window, var_def.statistic_reset_hours)
+            if var_def.time_statistic
+            else None
+        )
         variable, created = Variable.objects.update_or_create(
             collection=collection,
             slug=slug,

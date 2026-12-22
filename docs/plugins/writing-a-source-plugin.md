@@ -128,7 +128,8 @@ Key per-variable fields:
   read (ADR 0046). `output_units` defaults to `source_units`: no conversion.
 - `time_statistic` / `statistic_window` — the variable's time statistic
   (ADR 0051): `instant`, or a `sum` / `mean` / `max` / `min` over
-  `run_start` or `preceding_interval`. Declare it for anything that is not
+  `run_start`, `preceding_interval` or `since_reset` — a total that starts
+  again every `statistic_reset_hours` of the run (6 for GFS). Declare it for anything that is not
   instantaneous — an accumulation has no step 0, and GeoRiva needs to know.
   A create-only seed, like the styling fields. The dict form reads it for
   passthrough variables only; a vector-derived one is created `instant`.

@@ -48,7 +48,7 @@ from django.views.decorators.http import require_POST
 # The Push Feed Wizard's Sample File needs the same two things of a scanned
 # variable — a Unit for its unit string, and bounds rounded outward — and has them.
 from georiva.core.selection import chooses, described, field_key, selection_of
-from georiva.core.time_statistic import INSTANT
+from georiva.core.time_statistic import INSTANT, PRECEDING_INTERVAL, RUN_START, SINCE_RESET, Declared
 from georiva.core.unit_utils import Conversion, ConversionRefused, proposes_water
 from georiva.ingestion.upload_wizard_views import _nice_bounds, _resolve_unit
 from georiva.organisations.access import require_active_org, scoped_queryset
@@ -1033,6 +1033,7 @@ def _read_samples(
                 "steps": list(sample.held_steps),
                 # What the array declares of its time statistic: its Variable's, when created (ADR 0051).
                 **(sample.declared or INSTANT).fields(),
+                "comment": sample.comment,
                 "standard_name": sample.standard_name,
             }
             continue
@@ -1149,6 +1150,11 @@ def _field_row(array: dict, earlier: dict, samples: dict, posted, proposed: set)
             about=array["description"],
             forecast="run" in array["axes"],
             fixed=key in proposed,
+            asks_window=_asks_window(sample),
+            windows=_windows(array),
+            comment=sample.get("comment", ""),
+            window="",
+            reset_hours="",
         )
         if key in earlier:
             field = earlier[key]
@@ -1156,6 +1162,8 @@ def _field_row(array: dict, earlier: dict, samples: dict, posted, proposed: set)
                 name=field["name"],
                 about=field["description"],
                 fixed=field.get("fixed", False),
+                window=field.get("statistic_window", ""),
+                reset_hours=field.get("statistic_reset_hours") or "",
                 **_units_chosen_earlier(field),
             )
         if posted is not None and f"name_{index}" in posted:
@@ -1163,9 +1171,55 @@ def _field_row(array: dict, earlier: dict, samples: dict, posted, proposed: set)
                 name=posted.get(f"name_{index}", ""),
                 about=posted.get(f"about_{index}", ""),
                 fixed=bool(posted.get(f"fixed_{index}")),
+                window=posted.get(f"window_{index}", ""),
+                reset_hours=posted.get(f"reset_hours_{index}", ""),
                 **_units_posted(row, index, posted),
             )
     return row if row["detailed"] else None
+
+
+def _asks_window(sample: dict) -> bool:
+    """Whether the person must say what window a field's statistic is over: its
+    array says it is a sum and not since when (#1037)."""
+    return Declared(sample.get("time_statistic", INSTANT.statistic), sample.get("statistic_window", "")).window_unstated
+
+
+def _windows(array: dict) -> list[tuple[str, str]]:
+    """The windows a field's statistic may be over, as `(value, words)`. Only a
+    forecast has a run to count from."""
+    interval = (PRECEDING_INTERVAL, _("The time since the step before"))
+    if "run" not in array["axes"]:
+        return [interval]
+    return [
+        (RUN_START, _("Since the forecast run started")),
+        (SINCE_RESET, _("Since its last reset: it starts again every few hours of the run")),
+        interval,
+    ]
+
+
+def _settled_window(array: dict, name: str, sample: dict, posted) -> tuple[dict, list[str]]:
+    """`(the time statistic's window, as Variable fields, what is wrong with it)`:
+    what the array says, or where it does not say, what the person chose."""
+    if not _asks_window(sample):
+        return {
+            "statistic_window": sample.get("statistic_window", INSTANT.window),
+            "statistic_reset_hours": sample.get("statistic_reset_hours"),
+        }, []
+    window = posted.get(f"window_{array['index']}", "")
+    settled = {"statistic_window": window, "statistic_reset_hours": None}
+    if window not in dict(_windows(array)):
+        return settled, [_("Say what each value of “%(name)s” adds up.") % {"name": name}]
+    if window == SINCE_RESET:
+        hours = posted.get(f"reset_hours_{array['index']}", "").strip()
+        if not (hours.isascii() and hours.isdigit() and 1 <= int(hours) <= MAX_RESET_HOURS):
+            wrong = _("Say how many hours come between resets of “%(name)s”: a whole number, 1 to %(most)s.")
+            return settled, [wrong % {"name": name, "most": MAX_RESET_HOURS}]
+        settled["statistic_reset_hours"] = int(hours)
+    return settled, []
+
+
+#: The longest a total may run between resets, in hours: longer than any forecast.
+MAX_RESET_HOURS = 9999
 
 
 def _proposed_fixed_fields(samples: dict) -> set[str]:
@@ -1213,6 +1267,8 @@ def _chosen_fields(ticked: list[dict], posted, samples: dict) -> tuple[list[dict
         statistic = sample.get("time_statistic", INSTANT.statistic)
         if fixed and (problem := fixed_field_problem(statistic)):
             errors.append(f"“{name}”: {problem}")
+        window, wrong = _settled_window(array, name, sample, posted)
+        errors += wrong
         chosen.append(
             {
                 # Its field key: its path, with its Selection after it where it has one (#830).
@@ -1225,7 +1281,7 @@ def _chosen_fields(ticked: list[dict], posted, samples: dict) -> tuple[list[dict
                 "description": posted.get(f"about_{index}", "").strip(),
                 "fixed": fixed,
                 "time_statistic": statistic,
-                "statistic_window": sample.get("statistic_window", INSTANT.window),
+                **window,
                 "standard_name": sample.get("standard_name", ""),
             }
         )
@@ -1584,6 +1640,7 @@ def planned_fields(session: dict) -> list[PlannedVariable]:
             fixed_field=field.get("fixed", False),
             time_statistic=field.get("time_statistic", INSTANT.statistic),
             statistic_window=field.get("statistic_window", INSTANT.window),
+            statistic_reset_hours=field.get("statistic_reset_hours"),
             standard_name=field.get("standard_name", ""),
         )
         for field in session["chosen"]

@@ -68,11 +68,13 @@ class CollectionVariable:
     palette_stops: tuple[tuple[float, str], ...] | None = None
     style_template: str | None = None
     #: Its time statistic (ADR 0051): `instant`, or a `sum` / `mean` / `max` /
-    #: `min` over `statistic_window` — `run_start` or `preceding_interval`.
+    #: `min` over `statistic_window` — `run_start`, `preceding_interval`, or
+    #: `since_reset` with the hours between resets in `statistic_reset_hours`.
     #: Create-only, like the styling seed: after that the operator's value
     #: wins. `None` declares nothing: the Variable is created `instant`.
     time_statistic: str | None = None
     statistic_window: str = ""
+    statistic_reset_hours: int | None = None
     #: What it measures, as a CF standard name (ADR 0066 §19): product templates are
     #: suggested on it. Set on a new Variable and filled on one without; an operator's
     #: value is kept.
@@ -252,6 +254,7 @@ def _parse_variable(v: dict) -> CollectionVariable:
             water=v.get("water", False),
             time_statistic=v.get("time_statistic"),
             statistic_window=v.get("statistic_window", ""),
+            statistic_reset_hours=v.get("statistic_reset_hours"),
             standard_name=v.get("standard_name", ""),
         )
 

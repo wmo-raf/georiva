@@ -174,5 +174,13 @@ class CoreTemplateTests(MatchingTestCase):
         self.variable(
             analysis, "tp", standard_name="precipitation_amount", time_statistic="sum", statistic_window="run_start"
         )
+        self.variable(
+            analysis,
+            "resetting",
+            standard_name="precipitation_amount",
+            time_statistic="sum",
+            statistic_window="since_reset",
+            statistic_reset_hours=6,
+        )
         mean = template_catalogue.get("core:mean-over-range")
         self.assertEqual(self.suggested([forecast, analysis], mean), [])

@@ -8,6 +8,7 @@ from django.test import TestCase
 
 from georiva.core.models import Catalog, Collection, ColorRamp, ColorRampStop, StyleTemplate, Unit
 from georiva.core.models.visualization import generate_stops
+from georiva.core.time_statistic import Declared
 from georiva.core.unit_utils import ureg
 from georiva.organisations.testing import make_organisation
 from georiva.sources.collection_definitions import (
@@ -825,6 +826,29 @@ class UpsertVariableTimeStatisticTests(TestCase):
         variable = self.provision(self._tp(time_statistic="sum", statistic_window="run_start"))
 
         self.assertEqual((variable.time_statistic, variable.statistic_window), ("sum", "run_start"))
+
+    def test_a_declared_total_that_resets_is_created_as_one(self):
+        tp = parse_collection_defs(
+            {
+                "gfs": {
+                    "name": "GFS",
+                    "time_resolution": "hourly",
+                    "variables": [
+                        {
+                            "key": "tp",
+                            "name": "Total precipitation",
+                            "source_units": "m",
+                            "source_variable": "tp",
+                            "time_statistic": "sum",
+                            "statistic_window": "since_reset",
+                            "statistic_reset_hours": 6,
+                        }
+                    ],
+                }
+            }
+        )[0].variables[0]
+
+        self.assertEqual(self.provision(tp).declared, Declared("sum", "since_reset", 6))
 
     def test_a_variable_declaring_nothing_is_instant(self):
         self.assertEqual(self.provision(self._tp()).time_statistic, "instant")

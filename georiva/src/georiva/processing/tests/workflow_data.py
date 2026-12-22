@@ -315,8 +315,11 @@ def rain_blob(peak, cx=30.5, cy=0.5, radius=0.4):
 SIX_HOURLY = [rain_blob(40.0)] * 4 + [np.zeros((FORECAST_SIZE, FORECAST_SIZE), dtype="float32")] * 4
 
 
-def publish_forecast_run(materializer, collection, variable, run_time=RUN_TIME, six_hourly=SIX_HOURLY):
-    """One run of ``collection``: its running total since the run's start, step by step, and closed."""
+def publish_forecast_run(
+    materializer, collection, variable, run_time=RUN_TIME, six_hourly=SIX_HOURLY, reset_hours=None
+):
+    """One run of ``collection``: its running total since the run's start — or since its last reset,
+    every ``reset_hours`` — step by step."""
     from datetime import timedelta
 
     from georiva.ingestion.models import RunIngestion
@@ -324,7 +327,8 @@ def publish_forecast_run(materializer, collection, variable, run_time=RUN_TIME, 
     items = []
     total = np.zeros((FORECAST_SIZE, FORECAST_SIZE), dtype="float32")
     for hours, amount in zip(LEAD_HOURS, six_hourly, strict=True):
-        total = total + amount
+        begins = reset_hours and (hours - LEAD_HOURS[0]) % reset_hours == 0
+        total = amount if begins else total + amount
         moment = run_time + timedelta(hours=hours)
         item = Item.objects.create(
             collection=collection,

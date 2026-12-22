@@ -225,6 +225,10 @@ class StoreField:
         return field_key(self.path, self.selection)
 
 
+#: How much of an array's comment is kept for a person to read.
+COMMENT_LENGTH = 500
+
+
 @dataclass(frozen=True)
 class FieldSample:
     """What reading one field of an Upstream store showed. Nothing here is
@@ -246,6 +250,8 @@ class FieldSample:
     held_steps: tuple[int, ...] = ()
     #: What the field declares of its time statistic, where it declares one (ADR 0051).
     declared: Declared | None = None
+    #: What its array's `comment` says of it, for a person to read; empty where it says nothing.
+    comment: str = ""
     #: The CF standard name its array declares; empty where it declares none (ADR 0066 §19).
     standard_name: str = ""
 
@@ -1205,6 +1211,7 @@ def _sample(store, field: StoreField, ask: Callable[[str, tuple], str | None] | 
         value_max=high,
         held_steps=held_steps,
         declared=from_store_array(field.path, array.attrs),
+        comment=str(array.attrs.get("comment") or "")[:COMMENT_LENGTH],
         standard_name=str(array.attrs.get("standard_name") or ""),
     )
 

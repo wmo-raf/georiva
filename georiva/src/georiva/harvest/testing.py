@@ -150,6 +150,8 @@ class FakeUpstream:
         self.field_steps: dict[str, tuple[int, ...]] = {}
         #: What each field's sample says it declares of its time statistic (ADR 0051), by path.
         self.field_declared: dict = {}
+        #: What each array's `comment` says of it, by its path.
+        self.field_comments: dict = {}
         #: The CF standard name each array's attributes declare, by its path.
         self.field_standard_names: dict = {}
         #: Why a sample of an array cannot be read, by path.
@@ -526,6 +528,7 @@ class FakeUpstream:
                     value_max=high,
                     held_steps=steps,
                     declared=self.field_declared.get(field.path),
+                    comment=self.field_comments.get(field.path, ""),
                     standard_name=self.field_standard_names.get(field.path, ""),
                 )
         return samples

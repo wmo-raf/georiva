@@ -290,6 +290,7 @@ def load_collection(
             "units": units,
             "time_statistic": variable.time_statistic,
             "statistic_window": variable.statistic_window,
+            **({"statistic_reset_hours": variable.statistic_reset_hours} if variable.statistic_reset_hours else {}),
             "crs": "EPSG:4326",
             **({"reference_time": str(reference_time)} if reference_time is not None else {}),
         },

@@ -95,7 +95,7 @@ class _TimeStatisticForm(OwnFieldsForm):
 class TimeStatisticTab(VariableTab):
     slug = "time-statistic"
     label = _("Time statistic")
-    fields = ("time_statistic", "statistic_window")
+    fields = ("time_statistic", "statistic_window", "statistic_reset_hours")
     intro = _(
         "What one value of this variable is over time: the field at its time, or a statistic over a window "
         "(a rainfall total, a daily maximum)."

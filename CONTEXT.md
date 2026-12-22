@@ -147,10 +147,12 @@ non-uniform across the forecast range (e.g. ECMWF IFS: 3-hourly to 144h, 6-hourl
 _Avoid_: forecast_hour (in new code), timestep (for lead time)
 
 **Time statistic**:
-What one value of a Variable is over time, declared on the Variable as two fields (ADR 0051): the statistic —
+What one value of a Variable is over time, declared on the Variable (ADR 0051): the statistic —
 `instant` (the field at its time), or a `sum`, `mean`, `max` or `min` — and, for a statistic, its window: since the
-run started (`run_start`, a running total such as ECMWF `tp` or AIFS `*_run_total_*`) or over the interval before
-each step (`preceding_interval`, such as a GFS 1–6 h bucket or CHIRPS daily rainfall). A statistic's window is empty
+run started (`run_start`, a running total such as ECMWF `tp` or AIFS `*_run_total_*`), over the interval before
+each step (`preceding_interval`, such as CHIRPS daily rainfall), or since its last reset (`since_reset`, a total that
+starts again every `statistic_reset_hours` of the run, as NOAA's GFS and GEFS write rain every 6 h). A source that
+names a statistic and not its window is asked about, never guessed. A statistic's window is empty
 at its run's first step, so **a non-instant Variable has no lead-0 step**: it is never written, by a harvest or an
 ingestion, and is not expected for a run to close. The rule applies only to a step of a run. The source sets it when
 the Variable is created — a store array's `step_type`, GRIB's `stepType`, NetCDF's `cell_methods`, a plugin's

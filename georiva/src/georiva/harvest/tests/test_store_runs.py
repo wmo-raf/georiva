@@ -507,6 +507,18 @@ class WhatTheStoreDeclaresTests(StoreRunsMixin, TestCase):
 
         self.assertFalse(self.mapping().store_disagrees)
 
+    def test_a_store_naming_no_window_does_not_disagree_with_the_variables(self):
+        Variable.objects.filter(pk=self.cloud.pk).update(
+            time_statistic="sum", statistic_window="since_reset", statistic_reset_hours=6
+        )
+        self.upstream.declare(CLOUD, Declared("sum"))
+
+        with self.assertNoLogs("georiva.core.models.variable", "WARNING"):
+            self.harvest()
+
+        self.assertEqual(self.mapping().declared_by_store, Declared("sum"))
+        self.assertFalse(self.mapping().store_disagrees)
+
     def test_an_array_the_store_says_nothing_of_keeps_nothing(self):
         with self.assertLogs("georiva.core.models.variable", "WARNING"):
             self.harvest()

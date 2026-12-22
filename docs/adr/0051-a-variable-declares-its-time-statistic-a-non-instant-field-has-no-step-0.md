@@ -71,6 +71,20 @@ kind a field is: a store array's `step_type` (with `_run_total` in its name or a
    `period` is left out: a running total's window grows with each step, and an interval's length is not recorded.
    STAC is left for later.
 
+8. **A third window: since the last reset** (wmo-raf/georiva#1037). `since_reset`, with `statistic_reset_hours`, is a
+   statistic that starts again every so many hours of the run, counted from its start. NOAA's GFS and GEFS write rain
+   this way: +1h to +6h grow, +7h starts again. Read as `preceding_interval`, a day of ~156 mm was counted as ~627.
+   - *Undo running total* takes such a sum: a step's amount is its total less the one before, or its own total just
+     after a reset. A run without the step a total reset at is refused, naming the step: what fell before it is lost,
+     and a total short of it would not say so. A total that resets outside a forecast run is not undone, nor is a
+     mean that resets.
+   - **A window a source does not state is asked, not guessed.** A store array's `step_type: accum` says a field is a
+     sum and not since when. Unless its name or comment says since the run started, its window is unstated: the
+     Harvest Feed Wizard asks, showing the array's comment, and a later harvest compares the statistic alone. Core
+     does not learn a publisher's wording for a reset; the wording is one publisher's, the window is anyone's.
+   - Variables made before this keep the window they were given, and must be corrected by hand: nothing the store says
+     shows that they are wrong.
+
 ## Consequences
 
 - A forecast's first map of precipitation or radiation is no longer a blank field of zeros: the step is absent.
@@ -79,6 +93,7 @@ kind a field is: a store array's `step_type` (with `_run_total` in its name or a
   run, from the array's own `step_type`. This is the cost of the declaration deciding instead of the store's
   holdings.
 - GFS GRIB accumulation buckets read through GRIB ingestion are proposed as `run_start`; the lead-0 rule is the same
-  either way, and an admin may correct the window.
+  either way, and an admin may correct the window (to `since_reset`, point 8). GRIB's `stepType` still reads as
+  `run_start`, so an ingestion logs that it disagrees.
 - Turning running totals into interval totals for display ("rain in the last 6 h") is a follow-up that builds on
   this field; the interval arithmetic already exists in Forti's `accumulation_window`.
