@@ -251,7 +251,7 @@ def push_feed_add_sample_collections(request, pk):
                 variables = provision_variables(found, assignments, scanned, fresh_slugs=True)
             _forget(request, feed)
             messages.success(request, _added_message(feed, collections, found, variables))
-            return redirect("push_feed_collections", pk=feed.pk)
+            return redirect("push_feed_settings_collections", pk=feed.pk)
         for error in errors:
             messages.error(request, error)
 

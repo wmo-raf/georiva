@@ -85,6 +85,8 @@ georiva/src/georiva/          # Main Django application
 │   │                         #   (last runs or deliveries, the last one, what happens next), then a strip of tabs, each
 │   │                         #   kind's tabs declared there; every tab, and every page under one,
 │   │                         #   extends templates/core/feeds/page/base.html with `shell_context`;
+│   │                         #   feed_collections.py is its Collections tab: the collections it fills
+│   │                         #   (`feed.filled_collections()`, never a derived product's output), to look at only;
 │   │                         #   feed_settings.py is a feed's Settings tab (ADR 0061): a strip of steps that
 │   │                         #   follow its wizard (`steps()`), each a page extending templates/core/feeds/settings/
 │   │                         #   base.html with `settings_context`; its Catalog, Collections and Variables are

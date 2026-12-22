@@ -5,6 +5,8 @@
 accepted. Supersedes the alternative ADR 0059 rejected, "the feed's page as the home of every setting"; completes ADR
 0060 §3's deferred split of a feed's Settings.
 
+> **Amended (December 2026).** A feed's page has a Collections tab again, only to look: see §2.
+
 ## Context
 
 Each kind of feed is created by a wizard (Harvest Feed Wizard, New Push Feed Wizard, the pull Source Setup Wizard).
@@ -53,6 +55,18 @@ Describe, Units, Time statistic and Styling. A tab the feed owns is put beside t
 The Collections tab leaves the feed's tab strip: it is the Collections step. Products stays a tab, because most of
 what it holds is acted on (run, toggle, re-bind), not set.
 
+**Amended: a Collections tab, to look at.** With Collections only a step, a feed's page showed the products made from
+its data but not the data: what it has filled and how recent that is was found under Settings or in the Catalogs tree.
+Every kind of feed now has a **Collections** tab, before Derived products. It holds a card for each collection *the feed
+fills*, saying what the Catalogs tree says of it (badges, items and how recent, each Variable's colours, from the tree's
+own code) and opening its Collection page. It judges nothing: health stays the feed's. It changes nothing: adding,
+removing and setting up stay on the step, which its one "Manage collections" button leads to. The tab has the address
+`…/collections/`; the step moved to `…/settings/collections/`. A Harvest feed has the tab too, for its one collection.
+
+A derived product's output is put in the catalog of its first input (ADR 0066 §14), so a push feed's catalog can hold
+collections the feed does not fill. They are on neither the tab, nor the step, nor in the count on the feed's card
+(`filled_collections`); the product leads to them.
+
 ### 3. One form, two places
 
 A Catalog, Collection or Variable tab under a feed is the same `SettingsTab` its own settings page uses
@@ -95,5 +109,5 @@ finds), `allow_http` (an operator's switch), and a Publishing step in the wizard
   wizard's steps. "A wizard creates; it is not used to change" still holds.
 - ADR 0059 §1's list of where a catalog object is changed gains "its feed's Settings"; "Download access is set only
   on the Data access page" becomes "through the Download access page's own proposal", from either place.
-- ADR 0060 §3's tab table loses Collections.
+- ADR 0060 §3's tab table loses Collections (it is back, only to look: §2, amended).
 - A plugin species' extra fields are on its Feed step; a plugin still adds no step of its own.

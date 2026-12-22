@@ -16,7 +16,8 @@ a list.
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from django.db.models import Count
+from django.db.models import Count, IntegerField, OuterRef, Subquery
+from django.db.models.functions import Coalesce
 from django.http import QueryDict
 from django.shortcuts import redirect
 from django.urls import reverse
@@ -28,6 +29,7 @@ from django.utils.translation import gettext_lazy
 from wagtail.admin.views.generic.base import BaseListingView
 from wagtail.admin.widgets import HeaderButton
 
+from georiva.core.models import Collection
 from georiva.harvest.models import HarvestFeed
 from georiva.ingestion.models import PushFeed
 from georiva.ingestion.push_health import PushHealth, annotate_push_feeds, push_health
@@ -97,6 +99,9 @@ class FeedRow(CardRow):
     delete_url: str | None
     cadence_label: str
     last_activity_at: datetime | None
+    #: How many collections the feed fills, and its tab listing them (ADR 0061 §2, amended).
+    collection_count: int
+    collections_url: str
     extras: dict = field(default_factory=dict)
     #: The last runs or deliveries, oldest first, and when it next runs: set for a page by
     #: :func:`~georiva.core.views.feed_history.attach_history`.
@@ -182,6 +187,8 @@ def _pull_rows(request, now, pk=None):
                 delete_url=feed.delete_url,
                 cadence_label=_("every %(interval)s") % {"interval": _humanize_minutes(feed.cadence_minutes)},
                 last_activity_at=feed.last_run_at,
+                collection_count=feed.collection_count,
+                collections_url=reverse("data_feed_collections", kwargs={"pk": feed.pk}),
                 extras={
                     # A feed that fetches no files has none to ingest, and no page of them.
                     "ingestions_url": (
@@ -215,7 +222,17 @@ def _pull_rows(request, now, pk=None):
 
 def _push_rows(request, now, pk=None):
     """The organisation's push feeds as rows; only the one with ``pk`` when it is given."""
-    queryset = PushFeed.objects.select_related("catalog")
+    # Counted apart from the deliveries, whose joins would multiply it: ``PushFeed.filled_collections``.
+    filled = (
+        Collection.objects.filter(catalog_id=OuterRef("catalog_id"), derived_by="")
+        .order_by()
+        .values("catalog_id")
+        .annotate(n=Count("pk"))
+        .values("n")
+    )
+    queryset = PushFeed.objects.select_related("catalog").annotate(
+        collection_count=Coalesce(Subquery(filled, output_field=IntegerField()), 0)
+    )
     if pk is not None:
         queryset = queryset.filter(pk=pk)
     feeds = scope_rows(request, annotate_push_feeds(queryset, now))
@@ -240,6 +257,8 @@ def _push_rows(request, now, pk=None):
                     else ""
                 ),
                 last_activity_at=feed.last_delivery_at(),
+                collection_count=feed.collection_count,
+                collections_url=reverse("push_feed_collections", args=[feed.pk]),
                 extras={
                     "recent_rejections": feed.recent_rejections,
                     "accepted_files": feed.accepted_files,

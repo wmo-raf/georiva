@@ -1411,6 +1411,11 @@ class PushFeed(models.Model):
 
         return Collection.objects.filter(catalog_id=self.catalog_id)
 
+    def filled_collections(self):
+        """The collections its files fill: its catalog's, less those a derived product
+        writes there (a product's output goes beside its first input, ADR 0066 §14)."""
+        return self.collections().filter(derived_by="")
+
     def mark_collections(self, *, retain_past_forecasts: bool | None = None) -> None:
         """Make every collection of the feed a forecast exactly when the feed is
         one — run tracking and retention read the collection — and, when given,

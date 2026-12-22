@@ -308,6 +308,12 @@ class DataFeed(PolymorphicModel, TimeStampedModel, ClusterableModel):
             ]
         )
 
+    def filled_collections(self):
+        """The collections it fills: those it is linked to."""
+        from georiva.core.models import Collection
+
+        return Collection.objects.filter(feed_links__data_feed=self)
+
     def wake_interval_minutes(self) -> int:
         """How often the feed's schedule wakes it: the shortest of its own interval and
         its collections' own, so no collection waits longer than its interval
