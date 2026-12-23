@@ -12,18 +12,25 @@ of ours, and that takes it out of the Mirror's Jurisdiction for good.
 The Upstream is the fake, and our storage a writer that keeps what it is given.
 """
 
+import shutil
+import tempfile
+from pathlib import Path
 from unittest import mock
 
 import numpy
+import rasterio
 from django.core.cache import cache
 from django.db import connection
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.urls import reverse
 from django_redis import get_redis_connection
+from rasterio.io import MemoryFile
+from rasterio.transform import Affine
 from wagtail import hooks
 
 from georiva.core.models import Asset, Item
 from georiva.core.storage.asset_location import AssetLocation
+from georiva.formats.tests.published import FolderBucket, place
 from georiva.harvest import tasks
 from georiva.harvest.materialize import (
     LEFT,
@@ -42,6 +49,7 @@ from georiva.harvest.materialize import (
     refusals,
 )
 from georiva.harvest.upstream import UpstreamAsset
+from georiva.ingestion.asset_writer import AssetWriter
 from georiva.ingestion.constants import GEORIVA_AFTER_SAVE_ASSET
 from georiva.organisations.testing import make_organisation
 
@@ -451,6 +459,40 @@ class AMaterializedCopyHoldsWhatTheUpstreamFileHeldTests(MaterializeMixin, TestC
         self.copy_of(data)
 
         self.assertEqual((self.asset.stats_min, self.asset.stats_max), (18, 73))
+
+
+class ASouthUpUpstreamFileIsKeptTheRightWayUpTests(MaterializeMixin, TestCase):
+    """A file whose first row is its southernmost is copied north up, over the
+    same box, every band (#1074, bug 7)."""
+
+    def test_each_cell_of_the_copy_holds_its_own_place(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        self.enterContext(override_settings(GEORIVA_TEMP_DIR=str(root)))
+        self.writer = AssetWriter(FolderBucket(root / "assets"))
+        lats, lons = numpy.arange(-9.5, 10.0), numpy.arange(20.5, 50.0)
+        bands = numpy.stack([place(lats, lons), -place(lats, lons)])
+        with MemoryFile() as file:
+            with file.open(
+                driver="GTiff",
+                width=30,
+                height=20,
+                count=2,
+                dtype="float32",
+                crs="EPSG:4326",
+                transform=Affine(1, 0, 20, 0, 1, -10),
+            ) as out:
+                out.write(bands)
+            self.upstream.files[rain_href(3)] = file.read()
+        self.harvest()
+        asset = self.asset_on(3)
+
+        self.assertEqual(self.materialize(asset.pk), MATERIALIZED)
+
+        asset.refresh_from_db()
+        with rasterio.open(root / "assets" / asset.href) as src:
+            self.assertEqual(src.transform[:6], (1, 0, 20, 0, -1, 10))
+            numpy.testing.assert_array_equal(src.read(), bands[:, ::-1])
 
 
 class AMaterializedAssetKeepsItsUpstreamAsHistoryTests(MaterializeMixin, TestCase):

@@ -41,8 +41,8 @@ The typical workflow is: discover what's in a file, then open a specific variabl
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `data` | `xr.DataArray` | Dask-backed, lazy. No RAM used until computed. |
-| `bounds` | `(west, south, east, north)` | Geographic bounding box. |
+| `data` | `xr.DataArray` | Dask-backed, lazy. No RAM used until computed. Its last two dimensions are rows, then columns west to east. |
+| `bounds` | `(west, south, east, north)` | Geographic bounding box; south < north whichever way up the file is. |
 | `crs` | `str` | Coordinate reference system (e.g. `"EPSG:4326"`). |
 | `width`, `height` | `int` | Grid dimensions. |
 | `resolution` | `(x_res, y_res)` | Pixel size in CRS units. |
@@ -79,7 +79,9 @@ Return sorted timestamps available for a variable. `variable_name` is always req
 
 **`open_variable(file_path, variable_name, *, timestamp, window, **kwargs) → ContextManager[VariableInfo]`**
 
-The core method. Opens a variable lazily and yields a `VariableInfo`. Must be a context manager (`@contextmanager`) to ensure file handles are cleaned up. All operations up to the `yield` should be lazy — no `.values` or `.compute()` calls.
+The core method. Opens a variable lazily and yields a `VariableInfo`. Must be a context manager (`@contextmanager`) to ensure file handles are cleaned up. All operations up to the `yield` should be lazy — no `.values` or `.compute()` calls on the field.
+
+`window` is `(x_offset, y_offset, width, height)`, its rows counted **from the north** and its columns from the west, whatever order the file stores them in. See [Window slicing](#window-slicing).
 
 ### Optional (concrete, overridable)
 
@@ -135,6 +137,9 @@ reordering the columns with the coordinates, so a global grid is not placed 180 
 the recentred grid. A regional 0..360 grid that straddles 180 is refused with `UnsupportedGridError`. The NetCDF handler
 does the same through the shared helpers in `formats/grid.py`.
 
+**Scan order:** a message may scan its points from the south, from the east, or down each column in turn. The values are
+put back at the coordinates the message gives them before anything is cut from the grid.
+
 **Usage:**
 
 ```python
@@ -174,6 +179,9 @@ Handles NetCDF files (.nc, .nc4) using xarray.
   coordinates over 2D auxiliary ones, then by CF `standard_name` or `units` (`degrees_north`/`degrees_east`, which is
   how raw WRF's `XLAT`/`XLONG` are recognised). A grid with no recognisable coordinates, or with axes outside degree
   range and no declared CRS, is refused rather than placed at a placeholder.
+- Takes the rows and columns from the dimensions those coordinates run along, whatever they are called and in whatever
+  order the variable has them: `(time, lon, lat)` is read the right way round, and so are columns stored east to west.
+  Latitude and longitude along one dimension (a list of points) are refused.
 - Lays 0..360 longitudes out from -180 to 180, reordering the columns with the coordinates so a global grid is not
   placed 180 degrees off. A regional 0..360 grid that straddles 180 is refused.
 - Detects CRS from dataset attributes or `spatial_ref` variable (not hardcoded to EPSG:4326 like GRIB).
@@ -207,6 +215,8 @@ Handles GeoTIFF files using rasterio and rioxarray.
 - Timestamps come from filename parsing (GeoTIFF has no standard time metadata). Supports patterns: ISO datetime, `YYYYMMDD_HHMM`, `YYYYMMDDHHMMSS`, `YYYYMMDD`, `YYYY-MM-DD`.
 - `open_variable()` uses rioxarray for dask-backed lazy access.
 - `extract_variable()` overrides the base to use rasterio windowed reads — more efficient than materializing a dask graph for single-band extraction, since rasterio reads exactly the bytes needed from disk.
+- A file stored south up (a positive row step in its geotransform) is read north up. One that is rotated or stored east
+  to west is refused with `UnsupportedGridError`.
 - `get_metadata_for_variable()` overrides the base to read directly from the rasterio file header — avoids opening an xarray dataset entirely.
 
 **Usage:**
@@ -319,13 +329,16 @@ def open_variable(self, file_path, variable_name, *, timestamp=None, window=None
         if timestamp and time_dim:
             var = var.sel({time_dim: timestamp}, method="nearest")
 
+        # Rows, then columns — a file may store them the other way round
+        y_dim, x_dim = ...
+        var = var.transpose(..., y_dim, x_dim)
+
         # Orientation check
         needs_flip = ...  # check if lat is ascending
 
-        # Window slicing (lazy)
+        # Window slicing (lazy): its rows count from the north
         if window:
-            y_dim, x_dim = ...
-            x_off, y_off, w, h = window
+            x_off, y_off, w, h = stored_window(window, var.sizes[x_dim], var.sizes[y_dim], south_up=needs_flip)
             var = var.isel({x_dim: slice(x_off, x_off + w), y_dim: slice(y_off, y_off + h)})
 
         bounds, resolution = ...  # compute from coordinates
@@ -392,6 +405,9 @@ format needs a new choice there, and the migration that goes with it.
 - [ ] `open_variable` is a `@contextmanager` with `try/finally` for cleanup
 - [ ] `open_variable` keeps everything lazy until `yield`
 - [ ] `VariableInfo.needs_flip` set correctly for south-to-north data
+- [ ] `VariableInfo.data` has rows before columns, and its columns run west to east
+- [ ] Windows turned round with `stored_window` for south-to-north data
+- [ ] `bounds` have south < north for south-to-north data
 - [ ] `metadata` dict includes `source_file`, `full_width`, `full_height`
 - [ ] No `.values` or `.compute()` calls inside `open_variable`
 - [ ] 0–360° longitudes recentred with `recentre_longitudes` before windowing
@@ -410,11 +426,25 @@ Geospatial data can store latitude either north-to-south (image order) or south-
 2. Set `needs_flip=True` on `VariableInfo` if so
 3. `VariableInfo.compute()` calls `np.flipud()` automatically
 
-This happens only on materialize — lazy operations work in the file's native orientation.
+Only the row flip waits for materialize: lazy operations on `data` see the rows as the file stores them. Columns are put
+west to east, and rows before columns, in `open_variable` itself (`formats.grid.recentre_longitudes` orders the columns
+of a geographic grid, `west_to_east` those of a projected one).
 
 ### Window slicing
 
-The `window` parameter is `(x_offset, y_offset, width, height)` in pixel coordinates. Slicing is applied lazily via `xr.DataArray.isel()` — it adjusts the dask task graph without reading data. For GeoTIFF, the `extract_variable` override uses rasterio's `Window` object for byte-level efficiency.
+The `window` parameter is `(x_offset, y_offset, width, height)` in pixel coordinates, on the north-up grid that
+`get_metadata_for_variable` describes: row 0 is the northernmost and column 0 the westernmost, whatever order the file
+stores them in. A file stored south to north holds those rows counted from its other end, so its window is turned round
+before the cut — cutting first and flipping after reads the mirrored latitudes:
+
+```python
+from georiva.formats.grid import stored_window
+
+x_off, y_off, w, h = stored_window(window, full_width, full_height, south_up=needs_flip)
+var = var.isel({x_dim: slice(x_off, x_off + w), y_dim: slice(y_off, y_off + h)})
+```
+
+Slicing is applied lazily via `xr.DataArray.isel()` — it adjusts the dask task graph without reading data. For GeoTIFF, the `extract_variable` override uses rasterio's `Window` object for byte-level efficiency.
 
 ### Longitude normalization
 

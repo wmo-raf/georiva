@@ -4,6 +4,9 @@ A handler publishes a grid as its bounds and one cell size per axis. That only
 holds for 1D, evenly spaced axes laid out west to east within -180..180; the
 helpers here check the first and arrange the second, raising
 UnsupportedGridError for a grid they cannot make placeable (#543, #616).
+
+A file stores its rows either way up, and a window counts them from the north;
+``stored_window`` turns one into the other (#1074).
 """
 
 from __future__ import annotations
@@ -45,10 +48,35 @@ def require_even_spacing(coords: np.ndarray, name: str) -> None:
         )
 
 
-def recentre_longitudes(var, lon_name: str):
-    """Lay a 1D 0..360 longitude axis out from -180 to 180, west to east.
+def stored_window(
+    window: tuple[int, int, int, int], width: int, height: int, *, south_up: bool
+) -> tuple[int, int, int, int]:
+    """Where a grid of ``width`` × ``height`` cells stores the cells of ``window``.
 
-    Wrapping the coordinate values alone would leave the columns in their stored
+    ``window`` is ``(x_offset, y_offset, width, height)`` with its rows counted
+    from the north, as every caller of a format plugin counts them. A grid stored
+    ``south_up`` holds those rows counted from its other end. A window reaching
+    past the grid's east or south edge is cut to it first.
+    """
+    x_off, y_off, w, h = window
+    w = min(w, width - x_off)
+    h = min(h, height - y_off)
+    return x_off, height - y_off - h if south_up else y_off, w, h
+
+
+def west_to_east(var, lon_name: str):
+    """*var* with the columns of its 1D ``lon_name`` axis running west to east,
+    reordered with their coordinates where the file stores them the other way."""
+    lons = var.coords[lon_name].values
+    if lons.size > 1 and lons[0] > lons[-1]:
+        return var.isel({var.coords[lon_name].dims[0]: slice(None, None, -1)})
+    return var
+
+
+def recentre_longitudes(var, lon_name: str):
+    """Lay a 1D longitude axis out within -180..180, west to east.
+
+    Wrapping a 0..360 axis's coordinate values alone would leave the columns in their stored
     order, so a global grid starting at Greenwich would be placed 180 degrees
     off; the columns are reordered with it. A global grid that repeats its seam
     column (0..360 inclusive) loses the repeat, and a grid lying wholly at or
@@ -58,7 +86,7 @@ def recentre_longitudes(var, lon_name: str):
     """
     lons = np.asarray(var.coords[lon_name].values, dtype=np.float64)
     if lons.max() <= 180:
-        return var
+        return west_to_east(var, lon_name)
     dim = var.coords[lon_name].dims[0]
     repeat = np.isclose(lons, lons.min() + 360)
     if repeat.any():

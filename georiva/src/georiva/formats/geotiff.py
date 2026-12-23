@@ -30,7 +30,8 @@ from rasterio.windows import Window
 
 from georiva.utils.path import PathLike
 
-from .base import BaseFormatPlugin, ExtractedVariable, VariableInfo
+from .base import BaseFormatPlugin, ExtractedVariable, UnsupportedGridError, VariableInfo
+from .grid import REPROJECT_ADVICE, SPACING_TOLERANCE_CELLS, stored_window
 
 logger = logging.getLogger(__name__)
 
@@ -138,16 +139,6 @@ class GeoTIFFFormatPlugin(BaseFormatPlugin):
                     raise ValueError(f"Band {band} not found (file has {var.sizes['band']} bands)")
                 var = var.sel(band=band)
 
-            # Window slicing (lazy)
-            y_dim, x_dim = self._spatial_dims(var)
-            if window and y_dim and x_dim:
-                x_off, y_off, w, h = window
-                full_w = var.sizes.get(x_dim, var.shape[-1])
-                full_h = var.sizes.get(y_dim, var.shape[-2])
-                w = min(w, full_w - x_off)
-                h = min(h, full_h - y_off)
-                var = var.isel({x_dim: slice(x_off, x_off + w), y_dim: slice(y_off, y_off + h)})
-
             # Spatial info from rasterio (more reliable than xarray coords for GeoTIFF)
             with rasterio.open(file_path) as src:
                 bounds, resolution, crs, needs_flip = self._spatial_from_rasterio(src, window)
@@ -161,6 +152,12 @@ class GeoTIFFFormatPlugin(BaseFormatPlugin):
                     unit = src_units[band - 1] or ""
                 if band - 1 < len(src_descs):
                     long_name = src_descs[band - 1] or ""
+
+            # Window slicing (lazy)
+            y_dim, x_dim = self._spatial_dims(var)
+            if window and y_dim and x_dim:
+                x_off, y_off, w, h = stored_window(window, full_width, full_height, south_up=needs_flip)
+                var = var.isel({x_dim: slice(x_off, x_off + w), y_dim: slice(y_off, y_off + h)})
 
             valid_time = timestamp
             if valid_time is None:
@@ -210,9 +207,11 @@ class GeoTIFFFormatPlugin(BaseFormatPlugin):
             if band < 1 or band > src.count:
                 raise ValueError(f"Band {band} not found (file has {src.count} bands)")
 
+            bounds, resolution, crs, needs_flip = self._spatial_from_rasterio(src, window)
+
             rio_window = None
             if window:
-                x_off, y_off, w, h = window
+                x_off, y_off, w, h = stored_window(window, src.width, src.height, south_up=needs_flip)
                 rio_window = Window(col_off=x_off, row_off=y_off, width=w, height=h)
 
             data = src.read(band, window=rio_window)
@@ -222,7 +221,6 @@ class GeoTIFFFormatPlugin(BaseFormatPlugin):
                 data = data.astype(float, copy=False)
                 data = np.where(data == src.nodata, np.nan, data)
 
-            bounds, resolution, crs, needs_flip = self._spatial_from_rasterio(src, window)
             if needs_flip:
                 data = np.flipud(data)
 
@@ -271,12 +269,12 @@ class GeoTIFFFormatPlugin(BaseFormatPlugin):
             if band < 1 or band > src.count:
                 raise ValueError(f"Band {band} not found (file has {src.count} bands)")
 
-            b = src.bounds
+            bounds, _, crs, _ = self._spatial_from_rasterio(src, None)
             return {
                 "width": int(src.width),
                 "height": int(src.height),
-                "bounds": (float(b.left), float(b.bottom), float(b.right), float(b.top)),
-                "crs": str(src.crs) if src.crs else "EPSG:4326",
+                "bounds": bounds,
+                "crs": crs,
             }
 
     # ------------------------------------------------------------------
@@ -313,25 +311,37 @@ class GeoTIFFFormatPlugin(BaseFormatPlugin):
     @staticmethod
     def _spatial_from_rasterio(
         src, window: tuple[int, int, int, int] | None
-    ) -> tuple[tuple[float, ...], tuple[float, float], str, bool]:
+    ) -> tuple[tuple[float, float, float, float], tuple[float, float], str, bool]:
         """
         Extract bounds, resolution, CRS, and flip flag from a rasterio source.
 
-        Returns: (bounds, resolution, crs, needs_flip)
-        """
-        if window:
-            x_off, y_off, w, h = window
-            rio_window = Window(col_off=x_off, row_off=y_off, width=w, height=h)
-            wb = src.window_bounds(rio_window)
-            bounds = (float(wb[0]), float(wb[1]), float(wb[2]), float(wb[3]))
-        else:
-            b = src.bounds
-            bounds = (float(b[0]), float(b[1]), float(b[2]), float(b[3]))
+        ``window`` counts rows from the north, whichever way the file stores them.
 
+        Returns: (bounds, resolution, crs, needs_flip), the bounds as (west,
+        south, east, north) for a file stored south up too, whose own top and
+        bottom rasterio gives the other way round.
+        """
         transform = src.transform
+        # A skew that carries the grid's far corner off its axes; less than the tolerance is rounding in the header.
+        skewed = abs(transform.b * src.height) > SPACING_TOLERANCE_CELLS * abs(transform.a) or abs(
+            transform.d * src.width
+        ) > SPACING_TOLERANCE_CELLS * abs(transform.e)
+        if skewed or transform.a < 0:
+            raise UnsupportedGridError(
+                f"The raster is rotated or stored east to west (its geotransform is {tuple(transform)[:6]}), "
+                f"so its cells cannot be placed. {REPROJECT_ADVICE}"
+            )
+        needs_flip = transform.e > 0
+
+        if window:
+            x_off, y_off, w, h = stored_window(window, src.width, src.height, south_up=needs_flip)
+            left, bottom, right, top = src.window_bounds(Window(col_off=x_off, row_off=y_off, width=w, height=h))
+        else:
+            left, bottom, right, top = src.bounds
+        bounds = (float(left), float(min(bottom, top)), float(right), float(max(bottom, top)))
+
         resolution = (float(abs(transform.a)), float(abs(transform.e)))
         crs = str(src.crs) if src.crs else "EPSG:4326"
-        needs_flip = transform.e > 0
 
         return bounds, resolution, crs, needs_flip
 
