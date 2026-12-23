@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 
+from django.db.models import Exists, OuterRef
 from django.utils.translation import gettext_lazy as _
 
 #: What a definition is called when its author gave it no name.
@@ -24,13 +25,13 @@ def crs_of_collections(collection_pks: Iterable[int]) -> dict[int, list[str]]:
     """Each collection's distinct Item CRSs, as recorded: codes first, in order. One query, however many
     collections, and a second where an Item says none; a collection none of whose Items records one is not in
     the answer."""
-    recorded = {pk: [crs for crs in several if crs] for pk, several in _recorded(collection_pks).items()}
+    recorded = {pk: [crs for crs in several if crs] for pk, several in _recorded(collection_pks)[0].items()}
     return {pk: several for pk, several in recorded.items() if several}
 
 
-def _recorded(collection_pks: Iterable[int]) -> dict[int, list[str]]:
-    """The same, with "" last where an Item, and its Assets, record none."""
-    from georiva.core.models import Item
+def _recorded(collection_pks: Iterable[int]) -> tuple[dict[int, list[str]], list[int]]:
+    """The same, a collection with Items and no CRS included, and the collections an Item of which says none."""
+    from georiva.core.models import Asset, Item
 
     found: dict[int, list[str]] = {}
     # The model's ordering by time is dropped: with it, every Item would be distinct.
@@ -40,20 +41,30 @@ def _recorded(collection_pks: Iterable[int]) -> dict[int, list[str]]:
     # An Item says none where nobody has said, or where its Assets are in several: then they say.
     unsaid = [pk for pk, several in found.items() if "" in several]
     if unsaid:
-        rows = Item.objects.filter(collection__in=unsaid, crs="").order_by()
         for pk in unsaid:
             found[pk].remove("")
-        for pk, crs in rows.values_list("collection_id", "assets__crs").distinct():
-            if (crs or "") not in found[pk]:
-                found[pk].append(crs or "")
+        # Only the Assets that say one: a harvested collection has an Item saying none per upstream item, and
+        # joining every one of them to its Assets is four times the work (0.12 s to 0.03 s at 300,000).
+        saying = Asset.objects.filter(item__collection__in=unsaid, item__crs="", crs__gt="").order_by()
+        for pk, crs in saying.values_list("item__collection_id", "crs").distinct():
+            if crs not in found[pk]:
+                found[pk].append(crs)
     for several in found.values():
-        several.sort(key=lambda crs: (not crs, epsg(crs) is None, epsg(crs) or 0, crs))
-    return found
+        several.sort(key=lambda crs: (epsg(crs) is None, epsg(crs) or 0, crs))
+    return found, unsaid
 
 
 def labels_of_collection(collection) -> list[str]:
     """The names a page shows for the CRSs of ``collection``'s rasters; empty when it has no Items."""
-    return list(dict.fromkeys(label(crs) for crs in _recorded([collection.pk]).get(collection.pk, [])))
+    from georiva.core.models import Asset, Item
+
+    found, unsaid = _recorded([collection.pk])
+    several = found.get(collection.pk, [])
+    if unsaid:
+        says = Asset.objects.filter(item=OuterRef("pk"), crs__gt="")
+        if Item.objects.filter(~Exists(says), collection=collection, crs="").exists():
+            several = [*several, ""]
+    return list(dict.fromkeys(label(crs) for crs in several))
 
 
 def epsg(crs: str) -> int | None:

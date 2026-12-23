@@ -48,8 +48,8 @@ logger = logging.getLogger(__name__)
     build_log_model="georivatimeseriesstore.TimeseriesStoreBuildLog",
 )
 def update_timeseries_store(self, store_id: int, claim: str = "") -> None:
-    """Drop left-out Variables, backfill kept ones, then write the oldest closed run the
-    store does not hold at its revision, in one commit, and queue the next if any is left.
+    """Drop left-out Variables, backfill kept ones, then write one closed run the store
+    does not hold at its revision (``writer.next_run``), in one commit, and queue the next if any is left.
 
     One run per task: a backfill (a route switched to Full Zarr) is a chain of
     tasks, so it makes its progress run by run, shares the bookkeeping queue

@@ -105,6 +105,16 @@ class TimeseriesStore(BuildDisciplinedModel):
             "when none is; readers keep the committed snapshot until it is done."
         ),
     )
+    refused = models.JSONField(
+        default=dict,
+        blank=True,
+        editable=False,
+        help_text=(
+            "What was not written because it is on another grid than the store's: the runs or periods (at), by "
+            "start, and the Variables, by slug, each with why and what it was judged over. Not tried again until "
+            "that changes."
+        ),
+    )
     committed_snapshot_id = models.CharField(
         max_length=64,
         blank=True,

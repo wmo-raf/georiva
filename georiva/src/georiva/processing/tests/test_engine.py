@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from unittest.mock import MagicMock, patch
 
 import numpy as np
+from django.utils import timezone
 
 from georiva.core.models import Asset, Item
 from georiva.processing.engine import run
@@ -43,6 +44,17 @@ class UnitThroughTheEngineTests(LiveMeanTemperature):
             {(link.engine_type, link.digest, link.input_hash) for link in links},
             {(self.engine_type, self.product.published_digest, result.input_hash)},
         )
+
+    def test_an_item_made_again_says_when(self):
+        """STAC's ``updated`` and the item page's "Updated" are the Item's own ``modified``."""
+        item = Item.objects.get(pk=self.run_unit().item_id)
+        Item.objects.filter(pk=item.pk).update(modified=datetime(2026, 1, 9, tzinfo=UTC), properties={})
+        before = timezone.now()
+
+        self.assertEqual(self.run_unit().item_id, item.pk)
+
+        item.refresh_from_db()
+        self.assertGreaterEqual(item.modified, before)
 
     def test_derivation_run_records_lifecycle(self):
         result = self.run_unit()

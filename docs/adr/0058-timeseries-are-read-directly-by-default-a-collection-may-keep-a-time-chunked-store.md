@@ -122,8 +122,14 @@ is dropped. (D) stays what it is: boundary statistics.
 10. **Values are stored raw.** float32, NaN for nodata, zstd-compressed, in the source unit; converted to the served
     unit when read, like every other value (ADR 0046).
 
-    *Since #1074:* a store holds one grid. A run or period with a field on another, by shape, place or CRS, is not
-    written; the store's record says which and why, and Direct reads go on answering for it.
+    *Since #1074:* a store holds one grid, that of the newest run or period when it is first written. One with a field
+    on another, by shape, place or CRS, is left out, and those around it are written. The store's record keeps the
+    refusal, with the assets and Variables it was judged over, and does not try it again until those change or the
+    store is rebuilt. Direct reads answer for it, and the Timeseries panel names it. A kept Variable that cannot be
+    backfilled for the same reason is left out by itself. The untried are taken from both ends, and an end is given up
+    once the three nearest to it were refused: a store whose own grid is the wrong one costs a few reads, not one per
+    run. A run that closes later is always tried. When the three newest are all refused, the panel says to rebuild.
+    A good run between two such rows of three is missed, and counted among those not tried.
 
 11. **Store updates go on `georiva-bookkeeping`** (ADR 0037), dispatched with `delay`. A backed-up queue only delays
     the store, which stitched reads make harmless. The store record uses build discipline (ADR 0027) for its claim,

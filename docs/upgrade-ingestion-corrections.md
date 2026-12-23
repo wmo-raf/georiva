@@ -54,8 +54,10 @@ through to its result. Take a database backup first, and try one collection befo
 - GeoTIFF bands that declare a scale or an offset are stored as real values. A variable whose unit, range or style was
   set for the packed numbers must be changed.
 - A global grid moves by up to half a cell, to its true place. A Full Zarr collection that is global and not clipped
-  keeps its old grid, and takes no new run or period until you rebuild its store (see [Recompute](#3-recompute-what-was-made-from-it)).
-  Its time series stay right meanwhile: they are read from the files.
+  keeps its old grid, so new runs and periods are left out of it until you rebuild its store (see [Recompute](#3-recompute-what-was-made-from-it)).
+  Its Timeseries panel says so. The time series of what is left out stay right: they are read from the files.
+- A derived product that reads files from before and after the upgrade together, of a global collection that is not clipped, fails: they are
+  on two grids. See [Products that read both](#products-that-read-files-from-before-and-after-the-upgrade).
 - Variables of one file, and files that fill one item, may be on different grids. Each is stored, drawn and described on its own. The
   item covers them all, and says a size, a resolution and a CRS only where they share it. STAC then gives the `proj:` fields on the asset.
 - Deleting an item in the admin now brings back every file that filled it, not only the last one.
@@ -133,11 +135,12 @@ show(other_size)
 ```
 
 Files on several grids filled these items, and the item describes the last one. The files themselves are right. This reads
-where each is from the file, and corrects its item. It writes to the database, and is safe to run again:
+where each is from the file, and corrects its item, then the area of the collections. It writes to the database, and is safe to run again:
 
 ```python
 from django.db import transaction
 from georiva.core import grids
+corrected = set()
 for asset in list(other_size):
     with storage.assets.open_raster(asset.href) as cog:
         found = grids.recorded(cog.bounds, cog.crs.to_string(), cog.width, cog.height)
@@ -145,7 +148,50 @@ for asset in list(other_size):
         item = Item.objects.select_for_update().get(pk=asset.item_id)
         Asset.objects.filter(pk=asset.pk).update(**found)
         grids.settle(item)
+    corrected.add(item.collection_id)
+
+for collection in Collection.objects.filter(pk__in=corrected):
+    collection.recalculate_extent()
 ```
+
+<a id="products-that-read-files-from-before-and-after-the-upgrade"></a>
+**Products that read files from before and after the upgrade.** The files of a global collection that is not clipped moved by up to half a
+cell. A product reads one grid, so a run that reads both kinds fails with "is on one grid at … and on another at …", and says that they are
+less than a cell apart. What it made before stays served. This lists every product that reads a variable whose files are on several grids,
+and when each grid was used. It takes a while on millions of files. A product is refused only where one run reads across the change.
+
+```python
+from django.db.models import Count, Max, Min
+from georiva.processing.models import DerivedProduct
+from georiva.processing.products import inputs
+
+grids_of = {}
+rows = ours.filter(item__harvested_by=None).values(
+    "variable", "raster_bounds", "item__raster_bounds", "item__bounds", "width", "height"
+).annotate(files=Count("pk"), first=Min("item__time"), last=Max("item__time")).order_by("variable", "first")
+for row in rows:
+    edges = row["raster_bounds"] or row["item__raster_bounds"] or row["item__bounds"] or []
+    grid = (row["width"], row["height"], *[round(edge, 3) for edge in edges])
+    grids_of.setdefault(row["variable"], {}).setdefault(grid, []).append((row["first"], row["last"], row["files"]))
+
+for product in DerivedProduct.objects.select_related("organisation"):
+    for read in inputs(product):
+        found = grids_of.get(read.variable.pk, {}) if read.variable else {}
+        if len(found) > 1:
+            print(f"{product.organisation.slug}/{product.slug} reads {read.variable.slug} of {read.collection.slug}:")
+            for grid, spans in found.items():
+                files = sum(span[2] for span in spans)
+                print("  ", files, "files", min(s[0] for s in spans), "to", max(s[1] for s in spans), "on", grid)
+```
+
+Repair it by ingesting the older files again ([Repair](#2-ingest-the-files-again)). The runs that read them then follow, or see
+[Recompute](#3-recompute-what-was-made-from-it). Where the older source files are gone, choose one:
+
+- A product with a fixed time range: set its Time to begin with the first file on the new grid.
+- A product run on each arrival over the last days or months: wait. It works again once its window no longer reaches back over the change.
+- Otherwise delete the older items. They are half a cell off, and nothing can combine them with the new ones.
+
+A failed run is not repeated by itself. It is tried again when a file it reads arrives, so such a product fails once for each new file.
 
 **GeoTIFF push feeds that stored hours or steps at midnight.** Each day, or each run, has one item at 00:00 holding whichever
 file came last. A feed listed here whose items are all at 00:00 is affected.
@@ -292,7 +338,8 @@ Do this after the files are in again.
   ```
 
 - **A Full Zarr timeseries store.** Set the collection's time series setting to Direct, confirm the deletion, and set it to Full
-  Zarr again. The store is filled anew from the items, one run at a time.
+  Zarr again. The store is filled anew from the items, one run at a time, on the grid of the newest. Items still on the old grid are
+  left out and read from their files, so ingest the older files again first if you want them in it.
 
 - **A collection's dates and area** could move back when two files were ingested at once, and before this release they never
   shrank when items were deleted, by hand or by forecast retention. From
@@ -324,8 +371,10 @@ Do this after the files are in again.
 - What a file wrote at which times is recorded from the upgrade on. A file ingested before it is judged by its first and
   last valid time, so when its data is gone and another file of the same collection and run has data in between, it is
   not ingested again by itself. Use **Reingest** for such a file; its times are recorded then.
-- A Full Zarr store keeps its grid when files arrive on another (#1081). It takes no run or period holding such a file, its page says why,
-  and those are read from the files. Rebuild it if every variable changed grid; if one variable is on a grid of its own, leave it out of the store.
+- A Full Zarr store keeps its grid when files arrive on another (#1081). A run or period holding such a file is left out and read from its
+  files; those after it are written. The collection's Timeseries panel names it, with why. It is tried again when its files change. Where three
+  in a row are refused, those beyond them are not tried, only counted. When none of the newest fits, the panel says to rebuild the store.
+  If one variable is on a grid of its own, leave it out of the store.
 - An asset from before the upgrade does not say its grid: its item speaks for it, unless their sizes differ. Two files of the same size
   over different places, filling one item, are therefore not found by the query above. Send them again.
 - Harvested items outside their feed's window are not listed by a harvest, so those from before the upgrade still say EPSG:4326.

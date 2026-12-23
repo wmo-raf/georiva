@@ -66,8 +66,10 @@ def on_variable_saved(sender, instance, **kwargs) -> None:
     if not collection.keeps_timeseries_store:
         return
     store = TimeseriesStore.objects.filter(collection=collection).first()
-    if store is None or instance.in_timeseries_store == (instance.slug in store.held_variables):
+    if store is None:
         return
+    if instance.in_timeseries_store == (instance.slug in store.held_variables) and not store.refused:
+        return  # with something refused, which Variables are written decides whether it is tried again
 
     def update():
         from .tasks import dispatch_update

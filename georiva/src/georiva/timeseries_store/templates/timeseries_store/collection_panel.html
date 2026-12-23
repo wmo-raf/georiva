@@ -44,7 +44,7 @@
                 <tr>
                     <th scope="row">{% trans "Build state" %}</th>
                     <td>
-                        {% if store.status == "ready" %}
+                        {% if store.status == "ready" and not left_out %}
                             {% status label=store.get_status_display classname="w-status--primary" %}
                         {% else %}
                             {% status label=store.get_status_display %}
@@ -94,6 +94,40 @@
                         {% endif %}
                     </td>
                 </tr>
+                {% if left_out %}
+                    <tr>
+                        <th scope="row">{% trans "Not in the store" %}</th>
+                        <td>
+                            {% if left_out.count %}
+                                <p>
+                                    {% if by_period %}
+                                        {% blocktrans count n=left_out.count %}<strong>{{ n }} period left out</strong> of the store: it is on another grid than the store's. It is read from its files.{% plural %}<strong>{{ n }} periods left out</strong> of the store: they are on another grid than the store's. They are read from their files.{% endblocktrans %}
+                                    {% else %}
+                                        {% blocktrans count n=left_out.count %}<strong>{{ n }} run left out</strong> of the store: it is on another grid than the store's. It is read from its files.{% plural %}<strong>{{ n }} runs left out</strong> of the store: they are on another grid than the store's. They are read from their files.{% endblocktrans %}
+                                    {% endif %}
+                                    {% if left_out.untried %}
+                                        {% blocktrans with n=left_out.untried %}{{ n }} of them were not tried, because those before and after them were refused.{% endblocktrans %}
+                                    {% endif %}
+                                </p>
+                                <ul>
+                                    {% for start, why in left_out.refused %}
+                                        <li><span class="w-font-mono">{{ start|date:"Y-m-d H:i" }}</span>: {{ why }}</li>
+                                    {% endfor %}
+                                </ul>
+                            {% endif %}
+                            {% for name, why in left_out.variables %}
+                                <p>{% blocktrans %}<strong>{{ name }}</strong> is left out of the store, and read from its files: {{ why }}{% endblocktrans %}</p>
+                            {% endfor %}
+                            <p>
+                                {% if left_out.stale %}
+                                    {% trans "None of the newest fits the store. If every variable has changed grid, rebuild the store: set the timeseries route to Direct, delete the store, and set it to Full Zarr again. If one variable is on a grid of its own, leave that one out in its settings." %}
+                                {% else %}
+                                    {% trans "Send the files again on the store's grid, and they are tried again. If one variable is on a grid of its own, leave it out of the store in its settings." %}
+                                {% endif %}
+                            </p>
+                        </td>
+                    </tr>
+                {% endif %}
                 <tr>
                     <th scope="row">{% trans "Last error" %}</th>
                     <td>

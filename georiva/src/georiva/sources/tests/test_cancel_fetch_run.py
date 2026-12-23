@@ -205,6 +205,16 @@ class WhatThePagesSayTests(CancelFromTheAdminTestCase):
         self.run_.refresh_from_db()
         self.assertIsNone(self.run_.cancel_requested_at)
 
+    def test_it_says_when_the_collections_not_started_are_fetched(self):
+        """A tick's were due. A job's need not have been, and each then waits for its own turn."""
+        self.assertContains(self.client.get(self.url("cancel")), "are still due: the feed's next run starts them")
+
+        FetchRun.objects.update(loader_job=self.make_job(state="started"))
+        page = self.client.get(self.url("cancel"))
+
+        self.assertContains(page, "each is fetched when its own interval has passed")
+        self.assertNotContains(page, "are still due")
+
     def test_a_feed_switched_off_promises_no_next_run(self):
         DataFeed.objects.update(is_active=False)
 

@@ -196,18 +196,20 @@ def settle_items(item_pks: Iterable[int]) -> int:
     on several grids. How many were asked."""
     from django.db.models import Exists, OuterRef
 
+    from .extent_recalculation import moves_asked_once
     from .models import Asset, Item
 
     placed = Asset.objects.filter(item=OuterRef("pk"), raster_bounds__isnull=False)
     # An Item that says a size says it of all its Assets, whichever of them went.
     pks = Item.objects.filter(Exists(placed), pk__in=list(item_pks), width__isnull=True).values_list("pk", flat=True)
     asked = 0
-    for pk in list(pks):
-        with transaction.atomic():
-            row = Item.objects.select_for_update(of=("self",)).select_related("collection").filter(pk=pk).first()
-            if row is not None:
-                settle(row)
-                asked += 1
+    with moves_asked_once():
+        for pk in list(pks):
+            with transaction.atomic():
+                row = Item.objects.select_for_update(of=("self",)).select_related("collection").filter(pk=pk).first()
+                if row is not None:
+                    settle(row)
+                    asked += 1
     return asked
 
 

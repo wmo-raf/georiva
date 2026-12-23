@@ -1012,9 +1012,13 @@ class FileIngestion(models.Model):
             if not FileIngestion.objects.select_for_update().filter(pk=self.pk).exists():
                 return
             replaced = self.written.all() if whole else self.written.filter(variable__in=times)
+            ranges = set()
             if not whole:
-                earlier = dict(replaced.filter(times__isnull=False).values_list("variable_id", "times"))
-                times = {pk: {*wrote, *earlier.get(pk, ())} for pk, wrote in times.items()}
+                for pk, held, first, last in replaced.values_list("variable_id", "times", "first_time", "last_time"):
+                    # One from before the times were recorded says a range, and goes on saying one.
+                    times = {**times, pk: {*times[pk], *(held if held is not None else (first, last))}}
+                    if held is None:
+                        ranges.add(pk)
             replaced.delete()
             # One deleted while it was written cannot be named, and must not fail the file.
             still_there = Variable.objects.filter(pk__in=times).values_list("pk", flat=True)
@@ -1022,7 +1026,7 @@ class FileIngestion(models.Model):
                 WrittenVariable(
                     ingestion=self,
                     variable_id=pk,
-                    times=sorted(times[pk]),
+                    times=None if pk in ranges else sorted(times[pk]),
                     first_time=min(times[pk]),
                     last_time=max(times[pk]),
                 )

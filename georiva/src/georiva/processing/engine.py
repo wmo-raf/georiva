@@ -120,7 +120,7 @@ def _register_item(out_item, product, input_hash: str):
         "input_hash": input_hash,
     }
     item.properties = props
-    item.save(update_fields=["properties"])
+    item.save(update_fields=["properties", "modified"])
     return item
 
 

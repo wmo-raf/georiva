@@ -172,14 +172,19 @@ def _grid(asset) -> tuple[np.ndarray, np.ndarray] | None:
 
 def _same_cells(one, other) -> bool:
     """Whether two grids' ``(y, x)`` name the same places, to within the rounding of their coordinates."""
+    return _apart(one, other) <= SPACING_TOLERANCE_CELLS
+
+
+def _apart(one, other) -> float:
+    """How far apart two grids' ``(y, x)`` are at most, in cells of the first; infinite where one has more cells."""
+    furthest = 0.0
     for mine, theirs in zip(one, other, strict=True):
         if len(mine) != len(theirs):
-            return False
+            return np.inf
         # A single row or column does not say how high or wide it is: one of a degree, then.
         cell = abs(mine[-1] - mine[0]) / (len(mine) - 1) if len(mine) > 1 else 1.0
-        if np.abs(mine - theirs).max() > SPACING_TOLERANCE_CELLS * cell:
-            return False
-    return True
+        furthest = max(furthest, np.abs(mine - theirs).max() / cell)
+    return furthest
 
 
 def _described(grid) -> str:
@@ -298,10 +303,17 @@ def load_collection(
 
     def require_same_grid(item, asset, other):
         if other is not None and not _same_cells(whole, other):
+            if _apart(whole, other) < 1:
+                advice = (
+                    "They are less than a cell apart, as a global grid's files from before and after the upgrade that "
+                    "corrected where it is placed are: ingest the older files again"
+                )
+            else:
+                advice = "Ingest its files again on the same one"
             raise ValueError(
                 f"{collection.name}'s {variable.name} is on one grid at {first_item.time:%Y-%m-%d %H:%M} "
                 f"({_described(whole)}) and on another at {item.time:%Y-%m-%d %H:%M} (asset {asset.pk}, "
-                f"{_described(other)}). A product reads one grid: ingest its files again on the same one"
+                f"{_described(other)}). A product reads one grid. {advice}"
             )
 
     for item, asset in inputs[1:]:
