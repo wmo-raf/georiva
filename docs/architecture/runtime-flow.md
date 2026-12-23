@@ -144,7 +144,9 @@ single-file re-fetch, and a run's retry of its own plan, possible later.
 A run that stops is marked failed with the reason, its remaining rows are
 marked not attempted, and it is given a retry time; the retry repeats only the
 failed requests (ADR-0031). A running run beats a heartbeat, and
-`sweep_stale_fetch_runs` interrupts one that has gone quiet. The loop names its
+`sweep_stale_fetch_runs` interrupts one that has gone quiet. An operator's
+cancel is recorded on the run and asked by the loop between files
+(`result.stop_if_cancelled()`): the run ends cancelled, with no retry. The loop names its
 stages (planning, fetching) on `result.progress`, shown on the run's page.
 
 Every fetched file lands in the **SOURCES** bucket, whatever products read its

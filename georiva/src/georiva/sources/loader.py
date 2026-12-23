@@ -212,7 +212,6 @@ class Loader:
         *,
         data_feed=None,
         on_file_fetched: Callable | None = None,  # Callback after each file
-        is_cancelled: Callable[[], bool] | None = None,  # Asked between files; once true, the run is cancelled
         loader_job=None,  # LoaderJob this run runs in, if any
         resumed_from=None,  # FetchRun this run retries; its failed requests are the plan
         clock: Callable[[], float] = time.monotonic,  # Seam for the run time limit
@@ -222,7 +221,6 @@ class Loader:
         self.fetch_strategy = self.data_source.fetch_strategy()
         self.collection = collection
         self.on_file_fetched = on_file_fetched
-        self.is_cancelled = is_cancelled
         self.data_feed = data_feed
         self.resumed_from = resumed_from
         self.loader_job = loader_job
@@ -367,7 +365,7 @@ class Loader:
         """
         plan_walk = _PlanWalk(LoaderRunResult())
         result = run_tracked(
-            lambda fetch_run: self._walk_unless_cancelled(
+            lambda fetch_run: self._walk_plan(
                 fetch_run, plan_walk, dry_run=dry_run, max_files=max_files, skip_existing=skip_existing
             ),
             result=plan_walk.result,
@@ -381,25 +379,11 @@ class Loader:
         self.logger.info(result.summary())
         return result
 
-    def _walk_unless_cancelled(self, *args, **kwargs):
-        """Walk the plan; a run that was cancelled ends cancelled even if it went
-        wrong before it heard, since a failed one would be retried."""
-        try:
-            self._walk_plan(*args, **kwargs)
-        except Exception:
-            self._stop_if_cancelled()
-            raise
-
-    def _stop_if_cancelled(self):
-        """Raise JobCancelled once the job running this has been cancelled."""
-        if self.is_cancelled is not None and self.is_cancelled():
-            raise JobCancelled
-
     def _walk_plan(self, fetch_run, walk: _PlanWalk, *, dry_run: bool, max_files: int | None, skip_existing: bool):
         """The file loop: plan the run, persist the plan, then fetch each
         request the run does not already hold. Runs inside `fetch_run`, whose
         lifecycle is the spine's; raises RunStopped when the source cannot
-        serve it (#478), and JobCancelled once the job running it is cancelled,
+        serve it (#478), and JobCancelled once an operator cancelled it,
         asked between files whether or not anything is being fetched."""
         from georiva.sources.models import FetchedFile
 
@@ -468,7 +452,7 @@ class Loader:
         to_fetch = []
         considered = 0
         for request, ff in zip(requests, rows, strict=True):
-            self._stop_if_cancelled()
+            result.stop_if_cancelled()
             considered += 1
             storage_path = self._get_storage_path(request)
 
@@ -531,7 +515,7 @@ class Loader:
         progress.phase(FETCHING, total=result.files_requested)
         progress.advance(result.files_requested - len(to_fetch))
         counted()
-        self._stop_if_cancelled()
+        result.stop_if_cancelled()
 
         # Fetch files
         for i, (request, ff) in enumerate(to_fetch, 1):
@@ -550,7 +534,7 @@ class Loader:
 
             if i > 1:
                 self._pace()
-            fetch_result = self._fetch_patiently(request)
+            fetch_result = self._fetch_patiently(request, result)
             result.fetch_results.append(fetch_result)
             cancelled = False
 
@@ -602,7 +586,7 @@ class Loader:
             counted()
             if cancelled:
                 raise JobCancelled
-            self._stop_if_cancelled()
+            result.stop_if_cancelled()
 
     def _not_published(self, request, fetch_result) -> NotPublished | None:
         """The source's word that a failed fetch is only not published yet, or None.
@@ -625,7 +609,7 @@ class Loader:
         if isinstance(interval, int | float) and interval > 0:
             self.sleep(interval)
 
-    def _fetch_patiently(self, request):
+    def _fetch_patiently(self, request, result):
         """Fetch and store `request`; when the source says it is asked too often,
         wait as it asks (within the cap) and ask again, a few times, before the
         refusal goes to the run as a failure."""
@@ -639,7 +623,7 @@ class Loader:
             )
             self.logger.warning(f"Rate limited on {request.filename}: waiting {wait:g}s before asking again")
             self.sleep(wait)
-            self._stop_if_cancelled()
+            result.stop_if_cancelled()
             fetch_result = self._fetch_and_store(request)
         return fetch_result
 

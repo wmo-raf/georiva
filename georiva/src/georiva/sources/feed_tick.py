@@ -77,6 +77,10 @@ class FeedTick:
                 continue
 
             result, source_down = self._run(link.collection)
+            if result.cancelled:
+                # Whoever cancelled the run wanted the fetch to stop, as a job's does (ADR 0031 §11).
+                # The collections not reached are still due: the feed's next wake-up runs them.
+                return result.to_dict(), None
             rest = self.link_ids[i + 1 :]
             remainder = FeedTick(self.data_feed, rest, source_down) if rest else None
             return result.to_dict(), remainder

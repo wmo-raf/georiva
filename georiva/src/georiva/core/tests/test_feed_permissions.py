@@ -310,11 +310,25 @@ class OnlyWhatOneMayDoIsOfferedTests(FeedsBase):
         pull, push, harvest = self.pull.pk, self.push.pk, self.harvest.pk
         for page, absent in (
             (reverse("feed_list"), [reverse("add_data"), reverse("push_feed_upload", args=[push])]),
-            (reverse("data_feed_detail", args=[pull]), ["fetch_now", "check_new_files"]),
+            (
+                reverse("data_feed_detail", args=[pull]),
+                [
+                    "fetch_now",
+                    "check_new_files",
+                    reverse("data_feed_fetch_run_cancel", args=[pull, self.run.pk]),
+                ],
+            ),
             (reverse("data_feed_ingestions", args=[pull]), ["ingest_now", "check_unprocessed"]),
             (
                 reverse("data_feed_fetch_run_detail", args=[pull, self.run.pk]),
-                [reverse("data_feed_fetch_run_recover", args=[pull, self.run.pk])],
+                [
+                    reverse("data_feed_fetch_run_recover", args=[pull, self.run.pk]),
+                    reverse("data_feed_fetch_run_cancel", args=[pull, self.run.pk]),
+                ],
+            ),
+            (
+                reverse("data_feed_fetch_run_progress", args=[pull, self.run.pk]),
+                [reverse("data_feed_fetch_run_cancel", args=[pull, self.run.pk])],
             ),
             (reverse("run_ingestion_detail", args=[self.model_run.pk]), ["Close this run"]),
             (

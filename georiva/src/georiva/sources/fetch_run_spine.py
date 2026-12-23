@@ -4,7 +4,7 @@ The run-tracking spine: the `FetchRun` lifecycle, around a loop it does not own.
 A run begins, a loop does the work, and the run ends `completed` or — when the
 loop stopped or an exception escaped it — `failed` with its stop reason, due
 its retry, its feed and collection link stamped, its events recorded (ADR 0031).
-A loop whose job was cancelled ends it `cancelled` instead: no retry, no event.
+A loop that hears an operator's cancel ends it `cancelled` instead: no retry, no event.
 What the loop does is its own business: the Loader walks a plan of files; a
 harvest lists an upstream window and has no `FetchedFile` rows at all
 (ADR 0042 §4–5). Nothing here reads a plan row or a file count.
@@ -13,6 +13,7 @@ harvest lists an upstream window and has no `FetchedFile` rows at all
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -27,7 +28,7 @@ from georiva.sources.run_heartbeat import RunHeartbeat
 logger = logging.getLogger(__name__)
 
 
-#: The stop reason of a run whose job was cancelled, as its unreached rows give it.
+#: The stop reason of a run that was cancelled, as its unreached rows give it.
 CANCELLED_BY_OPERATOR = "cancelled by operator"
 
 
@@ -74,7 +75,7 @@ class RunResult:
     # Set when it stopped because the source cannot serve us: the feed's other
     # collections are then not attempted in the same tick.
     source_unavailable: str | None = None
-    # Set when it stopped because its job was cancelled; `stop_reason` says so too.
+    # Set when it stopped because it was cancelled; `stop_reason` says so too.
     cancelled: bool = False
     # The longest wait the source asked for, in seconds: a floor under the
     # retry backoff (#480). The loop sets it.
@@ -82,6 +83,11 @@ class RunResult:
     # The stages the loop names as it goes (ADR 0031 §10). The spine ties it to
     # the run's row; with no run it tracks them in memory only.
     progress: PhaseTracker = field(default_factory=PhaseTracker, repr=False, compare=False)
+    # Asks the run's row whether it is to be cancelled (`FetchRun.cancel_asked`). The
+    # spine sets it; with no run there is nobody to ask, and nothing to cancel.
+    ask_cancel: Callable[[], bool] | None = field(default=None, repr=False, compare=False)
+    _cancel_asked: bool = field(default=False, repr=False, compare=False)
+    _cancel_looked_at: float | None = field(default=None, repr=False, compare=False)
 
     @property
     def success(self) -> bool:
@@ -93,6 +99,23 @@ class RunResult:
         if self.cancelled:
             return "cancelled"
         return "failed" if self.stop_reason else "success"
+
+    def cancel_asked(self, *, within: float = 0) -> bool:
+        """Whether an operator asked for this run to be cancelled (ADR 0031 §11). A no
+        found less than `within` seconds ago stands, for a loop whose steps cost less than
+        the question; a yes stands for good."""
+        if self._cancel_asked or self.ask_cancel is None:
+            return self._cancel_asked
+        now = time.monotonic()
+        if self._cancel_looked_at is None or now - self._cancel_looked_at >= within:
+            self._cancel_looked_at = now
+            self._cancel_asked = self.ask_cancel()
+        return self._cancel_asked
+
+    def stop_if_cancelled(self) -> None:
+        """Raise `JobCancelled`, which ends the run cancelled, once that was asked for."""
+        if self.cancel_asked():
+            raise JobCancelled
 
     def counters(self) -> dict[str, int]:
         """The `FetchRun` counter fields this loop owns, as they stand now. A
@@ -133,9 +156,12 @@ def run_tracked(
     `walk(fetch_run)` is the loop. It returns when it has done all it meant to
     (the run ends COMPLETED, whatever failed along the way), raises `RunStopped`
     when the source cannot serve it, or lets an exception escape; both of those
-    end the run FAILED, `Stopped: <reason>`, and neither propagates. task_ferry's
-    `JobCancelled` ends it CANCELLED and does not propagate either: a caller with
-    more to do in the same job reads `result.cancelled`.
+    end the run FAILED, `Stopped: <reason>`, and neither propagates.
+
+    The loop calls `result.stop_if_cancelled()` between its steps. The `JobCancelled`
+    that raises ends the run CANCELLED and does not propagate either: a caller with
+    more to do after this run reads `result.cancelled`. A run that was asked to stop
+    and went wrong before it heard is cancelled too, since a failed one is retried.
 
     `settle(fetch_run, stop_reason)`, if given, runs once the loop has ended,
     however it ended and before the run is: where the loop lets go of what it
@@ -174,9 +200,10 @@ def run_tracked(
 
     if fetch_run:
         result.progress = PhaseTracker(write=fetch_run.write_phases)
+        result.ask_cancel = fetch_run.cancel_asked
     heartbeat = RunHeartbeat(fetch_run.pk).start() if fetch_run else None
     try:
-        walk(fetch_run)
+        _walk_unless_cancelled(walk, fetch_run, result)
 
     except RunStopped as stop:
         logger.warning(f"Run stopped: {stop.reason}")
@@ -223,6 +250,16 @@ def run_tracked(
             data_feed._update_run_stats(result, collection, started_at=began_at)
 
     return result
+
+
+def _walk_unless_cancelled(walk, fetch_run, result) -> None:
+    try:
+        walk(fetch_run)
+    except JobCancelled:
+        raise
+    except Exception:
+        result.stop_if_cancelled()
+        raise
 
 
 def _claim(data_feed) -> None:
