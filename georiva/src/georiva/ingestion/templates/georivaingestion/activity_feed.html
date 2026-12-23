@@ -54,12 +54,18 @@
             text-transform: capitalize;
         }
 
-        .iaf-collection {
-            color: var(--w-color-text-meta);
+        .iaf-filename {
+            min-width: 0;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+            font-family: monospace;
+            color: var(--w-color-text-label);
         }
 
         .iaf-time {
             margin-left: auto;
+            flex-shrink: 0;
             color: var(--w-color-text-meta);
             font-size: 0.85em;
         }
@@ -67,6 +73,7 @@
         .iaf-status-pill {
             padding: 0.1em 0.6em;
             border-radius: 1em;
+            flex-shrink: 0;
             font-size: 0.8em;
             font-weight: 600;
             background: color-mix(in srgb, var(--w-color-text-meta) 15%, transparent);
@@ -88,9 +95,9 @@
             color: var(--w-color-white);
         }
 
-        .iaf-status-pill--partial {
-            background: var(--w-color-warning-100);
-            color: var(--w-color-text-label);
+        .iaf-status-pill--cancelled {
+            background: var(--w-color-surface-button-inactive);
+            color: var(--w-color-white);
         }
 
         .iaf-card-body {
@@ -178,12 +185,16 @@
             }
 
             function pillClass(status) {
-                const map = {
-                    processing: '--processing', completed: '--completed',
-                    failed: '--failed', pending: '--pending'
-                };
-                return 'iaf-status-pill' + (map[status] || '');
+                return 'iaf-status-pill iaf-status-pill--' + status;
             }
+
+            const STATUS_LABELS = {
+                pending: '{% trans "pending" as pending %}{{ pending|escapejs }}',
+                processing: '{% trans "processing" as processing %}{{ processing|escapejs }}',
+                completed: '{% trans "completed" as completed %}{{ completed|escapejs }}',
+                failed: '{% trans "failed" as failed_status %}{{ failed_status|escapejs }}',
+                cancelled: '{% trans "cancelled" as cancelled_status %}{{ cancelled_status|escapejs }}',
+            };
 
             function csrfHeaders() {
                 // Asked for as a script, a refusal is a 403 rather than a redirect that looks like success.
@@ -269,6 +280,7 @@
                 header.append(
                     element('span', 'iaf-chevron', '▾'),
                     element('span', 'iaf-trigger', fi.bucket),
+                    element('span', 'iaf-filename', fi.file_path.split('/').pop()),
                     mark(element('span', ''), 'statusPill'),
                     element('span', 'iaf-time', fmtTime(fi.created_at)),
                 );
@@ -303,8 +315,10 @@
             function showStatus(card, fi) {
                 card.dataset.status = fi.status;
                 const pill = card.querySelector('[data-status-pill]');
-                pill.textContent = fi.status;
-                pill.className = pillClass(fi.status);
+                // A cancelled file is stored as failed: only its label tells the two apart.
+                const shown = fi.cancelled ? 'cancelled' : fi.status;
+                pill.textContent = STATUS_LABELS[shown] || shown;
+                pill.className = pillClass(shown);
                 if (fi.status === 'failed' && fi.error) showSummary(card, fi.error, true);
             }
 
