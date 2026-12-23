@@ -735,8 +735,7 @@ The one state a feed's card, page header and Feed health panel square show. A pu
 tested: Inactive, Running, Retrying, Failed, Ingestion failing (a file its run brought did not make it in), Gaps (a
 **Parked run** in the last 48 hours), Stuck (a **Stuck run**), Partial, Derivation failing (a product's latest
 attempt failed), Never run, Overdue, No completed run (it only had cancelled ones), OK. A push
-feed's: Rejections, Ingestion failing, Overdue, No deliveries,
-OK. Every state worse than Running — Retrying included — counts as Needs attention.
+feed's: Rejections, Ingestion failing, Overdue, No deliveries, OK. Every state worse than Running — Retrying included — counts as Needs attention.
 _Avoid_: feed status (that is a run's), collection health
 
 **Ingestion Feed**:

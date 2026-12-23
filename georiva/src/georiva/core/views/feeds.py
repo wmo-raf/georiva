@@ -74,7 +74,7 @@ HEALTH_KEYS = {
     Health.RUNNING: "running",
     Health.OK: "ok",
     Health.NEW: "new",
-    Health.NO_RESULT: "new",
+    Health.NO_RESULT: "no-result",
     Health.INACTIVE: "inactive",
     PushHealth.REJECTIONS: "rejections",
     PushHealth.OVERDUE: "overdue",
@@ -83,7 +83,7 @@ HEALTH_KEYS = {
 }
 
 #: A chip's label where the states sharing its key read differently on their cards: a pull
-#: feed that has never run, or never to an end, and a push feed with no deliveries yet are all New.
+#: feed that has never run and a push feed with no deliveries yet are both New.
 CHIP_LABELS = {"new": gettext_lazy("New")}
 
 
@@ -285,16 +285,21 @@ def _push_rows(request, now, pk=None):
 ATTENTION_RANK = Health.RUNNING.rank
 
 #: The five groups the home page's Feed health panel counts, each a ``?health=`` value on
-#: the listing. Needs attention is several states, so it is a key of its own, matching them all.
+#: the listing. Needs attention is several states, so it is a key of its own, matching them all;
+#: New also matches a pull feed that ran and never to an end, which has a chip of its own too.
 ATTENTION, HEALTHY, RUNNING, NEW, INACTIVE = "attention", "ok", "running", "new", "inactive"
-HEALTH_GROUPS = {ATTENTION: {key for state, key in HEALTH_KEYS.items() if state.rank < ATTENTION_RANK}}
+HEALTH_GROUPS = {
+    ATTENTION: {key for state, key in HEALTH_KEYS.items() if state.rank < ATTENTION_RANK},
+    NEW: {HEALTH_KEYS[Health.NEW], HEALTH_KEYS[Health.NO_RESULT]},
+}
 
 
 def health_group(state):
     """Which of the panel's five groups ``state`` is in."""
     if state.rank < ATTENTION_RANK:
         return ATTENTION
-    return HEALTH_KEYS[state]
+    key = HEALTH_KEYS[state]
+    return NEW if key in HEALTH_GROUPS[NEW] else key
 
 
 def _kind_order(row):

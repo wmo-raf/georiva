@@ -430,6 +430,10 @@ class WhatACancelLeavesAloneTests(FetchJobTestCase):
         self.run_job()
 
         self.assertEqual(self.shown_health(), (Health.NO_RESULT, Health.NO_RESULT, {"new": 1}))
+        for key, shown in (("new", 1), ("no-result", 1), ("ok", 0)):
+            with self.subTest(health=key):
+                rows = self.client.get(reverse("feed_list"), {"health": key}).context["object_list"]
+                self.assertEqual(len(rows), shown)
 
     def test_nor_does_it_hide_that_it_is_overdue(self):
         self.during["surface1"] = self.cancel
