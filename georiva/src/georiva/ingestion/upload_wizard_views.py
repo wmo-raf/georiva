@@ -166,7 +166,7 @@ def _save_session(request, data):
 @adds_a_feed(_push_feed)
 def upload_wizard_step1(request):
     from georiva.core.models import Catalog
-    from georiva.core.provisioning import catalog_slug_taken
+    from georiva.core.provisioning import catalog_slug_taken, slug_is_valid
     from georiva.organisations.access import require_active_org
 
     org = require_active_org(request)
@@ -206,7 +206,11 @@ def upload_wizard_step1(request):
                 errors.append(_("Please enter a name for the new Catalog."))
             if not new_catalog_format:
                 errors.append(_("Please choose a file format."))
-            if new_catalog_slug and catalog_slug_taken(org, new_catalog_slug):
+            if new_catalog_name and not slug_is_valid(Catalog, new_catalog_slug):
+                errors.append(
+                    _("The slug must be 1 to 100 letters (a-z), digits and hyphens. Type one if the name makes none.")
+                )
+            elif new_catalog_slug and catalog_slug_taken(org, new_catalog_slug):
                 errors.append(_("A Catalog with slug '%s' already exists.") % new_catalog_slug)
 
         if errors:
@@ -228,6 +232,16 @@ def upload_wizard_step1(request):
             return redirect("upload_wizard_step2")
 
     session = _session(request)
+    if request.method == "POST":
+        # Refused: what was typed stays on the page, and out of the session.
+        session = {
+            **session,
+            "catalog_mode": catalog_mode,
+            "new_catalog_name": new_catalog_name,
+            "new_catalog_slug": new_catalog_slug,
+            "new_catalog_format": new_catalog_format,
+            "new_catalog_description": new_catalog_description,
+        }
     return render(
         request,
         "georivaingestion/wizard_step1_catalog.html",
@@ -648,6 +662,10 @@ def check_collection_setup(collections, assignments, scanned_variables, *, catal
     variable's name from its display name, a direction's unit, the water flag. ``catalog_id``
     is the catalog they go into when it exists already, whose Variables are checked against too.
     """
+    from georiva.core.models import Collection, Unit, Variable
+    from georiva.core.provisioning import slug_is_valid
+    from georiva.core.unit_utils import ureg
+
     errors = []
     if not collections:
         errors.append(_("Please define at least one collection."))
@@ -657,14 +675,20 @@ def check_collection_setup(collections, assignments, scanned_variables, *, catal
             errors.append(_("Collection %d has no name.") % (i + 1))
         if not c.get("slug", "").strip():
             c["slug"] = slugify(c.get("name", ""))
+        if c.get("existing_id") is not None or not c.get("name", "").strip():
+            continue
+        if not c["slug"]:
+            errors.append(_("Collection '%s' needs a name with a Latin letter or digit in it.") % c["name"])
+        elif not slug_is_valid(Collection, c["slug"]):
+            errors.append(
+                _("Collection '%(name)s' cannot have the slug '%(slug)s'. Choose a shorter or simpler name.")
+                % {"name": c["name"], "slug": c["slug"]}
+            )
 
     assigned_idxs = {a.get("collection_idx") for a in assignments}
     for i in range(len(collections)):
         if i not in assigned_idxs:
             errors.append(_("Collection '%s' has no variables assigned to it.") % collections[i].get("name", i + 1))
-
-    from georiva.core.models import Unit, Variable
-    from georiva.core.unit_utils import ureg
 
     for a in assignments:
         derived = a.get("derived")

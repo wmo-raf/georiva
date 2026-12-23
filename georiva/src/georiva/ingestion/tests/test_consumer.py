@@ -156,6 +156,33 @@ class MachineDeliveryAttributionTests(TestCase):
         self.assertEqual(delivery.status, Delivery.Status.REJECTED)
         self.assertIsNone(delivery.push_sender)
 
+    def test_a_key_is_read_as_storage_writes_it_in_a_notification(self):
+        # What the storage sends for each name: a space as `+`, a real `+` as `%2B` (#1075).
+        for notified, name in (
+            ("WRF+run+1.nc", "WRF run 1.nc"),
+            ("wrf%2Bd01.nc", "wrf+d01.nc"),
+            ("%E1%8B%9D%E1%8A%93%E1%89%A5+1.nc", "ዝናብ 1.nc"),
+        ):
+            with self.subTest(name):
+                key = f"test-org/wrf/{name}"
+                task = self._arrive("AKALPHA", f"test-org%2Fwrf%2F{notified}", sequencer=name)
+                self.assertEqual(task.delay.call_args.kwargs["file_path"], key)
+                self.assertTrue(self.alpha.deliveries.filter(file_path=key, status="accepted").exists())
+                self.assertTrue(FileIngestion.objects.filter(file_path=key).exists())
+
+    def test_a_persons_upload_with_a_space_in_its_name_is_matched_to_its_delivery(self):
+        from django.contrib.auth.models import User
+
+        from georiva.ingestion.models import Delivery
+
+        person = User.objects.create(username="amina")
+        key = "test-org/wrf/WRF run 1.nc"
+        delivery = Delivery.receive(push_feed=self.feed, filename="WRF run 1.nc", file_path=key, sent_by=person)
+        self._arrive("minioadmin", "test-org%2Fwrf%2FWRF+run+1.nc")
+        delivery.refresh_from_db()
+        self.assertEqual(delivery.status, Delivery.Status.ACCEPTED)
+        self.assertEqual(Delivery.objects.count(), 1)
+
     def test_a_persons_upload_is_not_recorded_twice(self):
         from django.contrib.auth.models import User
 
