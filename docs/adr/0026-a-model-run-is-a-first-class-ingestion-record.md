@@ -5,9 +5,11 @@
 > **Amended by [ADR 0034](0034-push-feeds-replace-manual-upload.md)** — a push feed closes a run as `declared_set`
 > once its `files_per_run` deliveries have ingested.
 
-> **Also amended**, in sections of their own below: by [ADR 0030](0030-domain-events-beside-run-rows.md) (domain events), and by the public runs route
-> (issue #592, headed "ADR 0036" below), on when the upload closer is asked (#1075), and on partly ingested files (#1074, last section). [ADR 0044](0044-an-upstream-store-is-harvested-step-by-step-and-titiler-reads-the-store.md) §6 adds a closer: a store harvest closes a run once every mapped
-> Variable holds every step.
+> **Also amended**, in sections of their own below: by [ADR 0030](0030-domain-events-beside-run-rows.md) (domain
+> events), by the public runs route (issue #592, headed "ADR 0036" below), on when the upload closer is asked (#1075),
+> on what a pull feed's declared set holds (#1074) and on partly ingested files (#1074).
+> [ADR 0044](0044-an-upstream-store-is-harvested-step-by-step-and-titiler-reads-the-store.md) §6
+> adds a closer: a store harvest closes a run once every mapped Variable holds every step.
 
 ## Status
 
@@ -104,7 +106,7 @@ ingestion it is bookkeeping for.
 
 | Route | Closer | Fires |
 | --- | --- | --- |
-| DataFeed | every declared key has arrived | on arrival |
+| DataFeed | every declared key has arrived | on arrival, and when a fetch ends (#1074) |
 | Manual upload | every feeding session is closed and all its stored files have ingested | on arrival, and when a session settles (#1075) |
 | Drop / sweep | quiet period | periodic task, `georiva-default` |
 
@@ -260,6 +262,29 @@ session's ingested files belong to (`run_closers.close_runs_fed_by`). The condit
 *and* every file it stored has ingested. So the reason for not closing on session completion still holds: a session that
 settles before its files are ingested closes nothing, and the last of them to arrive does.
 
+## Amendment — the declared set is the whole plan, and the end of a fetch asks too (issue #1074)
+
+The declared-set closer read only the plan's `stored` and `skipped` rows. That was the whole set when it was written;
+since #474 the Loader writes every row as `pending` first, so a run whose first file was ingested while the rest were
+being fetched had a declared set of one and closed as `declared_set`. Each later file reopened and closed it again, and
+`/api/runs/` offered a one-step run as `latest_complete`. Now:
+
+- **The declared set includes the files a running fetch has not brought yet** (`pending` and `fetching` rows). Such a
+  row counts only while its `FetchRun` is running: one left behind by a fetch that ended brings nothing.
+- **A file being fetched again counts as still to come**, though an earlier fetch brought it. A run published again
+  therefore closes once more, not once per file. The cost: two overlapping fetches hold a run open until both have
+  passed it, even when the first brought everything.
+- **The end of a fetch asks the closer** about the open runs it planned files of (`run_closers.close_runs_fetched_by`),
+  however it ended: completed, stopped, cancelled, or declared dead by the recovery sweep. A plan can end with a file
+  that failed, is not published yet or was never reached, and no arrival follows it. It is asked from
+  `FetchRun._finish`, once the end is committed.
+- **The quiet period waits for a running fetch**: one slower than the settle window is not quiet. It also waits for a
+  failed ingestion with tries left, which the Sweep takes up again.
+
+Unchanged: a file the fetch failed to bring is not waited for, so its retry (ADR 0031 §7) reopens the run, once. A file
+that was fetched and whose *ingestion* fails for good stays in the declared set, and its run closes as `quiet_period`:
+the run is short of a file it was promised.
+
 ## Amendment — a partly ingested file opens its run and has not arrived (issue #1074)
 
 A file of which some was written and some was lost used to be `completed`, so it counted as arrived and a run could
@@ -270,5 +295,5 @@ run that means:
   `/api/runs/`. This is the one opener besides `mark_completed`; both go through `FileIngestion._record_run_arrival`.
 - **It is not counted**: not in `file_count`, nor by any closer that asks which files arrived (`arrived_paths`). No
   evidence-based closer is asked when it lands.
-- **A run short of it for good closes on quiet**, recorded as `quiet_period`. Its retries end within about 15 minutes
-  and each restarts the quiet clock, so an ordinary retry finishes before that; a later one reopens the run.
+- **A run short of it for good closes on quiet**, recorded as `quiet_period`. The quiet period waits
+  while it has tries left, as for any failed file (the amendment above); a later attempt reopens the run.
