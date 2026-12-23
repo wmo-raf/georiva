@@ -35,7 +35,7 @@ from georiva.core.time_statistic import from_cell_methods
 from georiva.utils.path import PathLike
 
 from .base import BaseFormatPlugin, ExtractedVariable, UnsupportedGridError, VariableInfo
-from .grid import REPROJECT_ADVICE, recentre_longitudes, require_even_spacing
+from .grid import REPROJECT_ADVICE, recentre_longitudes, require_even_spacing, stored_window, west_to_east
 from .reference_time import SourceKind, one_run_time, parse_stamp
 
 logger = logging.getLogger(__name__)
@@ -246,22 +246,20 @@ class NetCDFFormatPlugin(BaseFormatPlugin):
             crs = self._detect_crs(ds)
             var = self._regular_grid(var, lat_name, lon_name, crs)
 
-            # Orientation check
-            y_dim, x_dim = self._spatial_dims(var)
-            needs_flip = False
-            if y_dim and y_dim in var.coords:
-                y_vals = var.coords[y_dim].values
-                if len(y_vals) > 1 and y_vals[0] < y_vals[-1]:
-                    needs_flip = True
+            # Rows, then columns: the dimensions the coordinates found above run
+            # along, whatever the file calls them and in whatever order it has them.
+            (y_dim,), (x_dim,) = var.coords[lat_name].dims, var.coords[lon_name].dims
+            var = var.transpose(..., y_dim, x_dim)
 
-            full_height = var.sizes.get(y_dim, var.shape[-2])
-            full_width = var.sizes.get(x_dim, var.shape[-1])
+            lats = var.coords[lat_name].values
+            needs_flip = bool(lats[0] < lats[-1])
+
+            full_height = var.sizes[y_dim]
+            full_width = var.sizes[x_dim]
 
             # Window slicing (lazy — just adjusts dask graph)
-            if window and y_dim and x_dim:
-                x_off, y_off, w, h = window
-                w = min(w, full_width - x_off)
-                h = min(h, full_height - y_off)
+            if window:
+                x_off, y_off, w, h = stored_window(window, full_width, full_height, south_up=needs_flip)
                 var = var.isel({x_dim: slice(x_off, x_off + w), y_dim: slice(y_off, y_off + h)})
 
             bounds, resolution = self._spatial_info(var, lat_name, lon_name)
@@ -270,8 +268,8 @@ class NetCDFFormatPlugin(BaseFormatPlugin):
                 data=var,
                 bounds=bounds,
                 crs=crs,
-                width=var.sizes.get(x_dim, var.shape[-1]),
-                height=var.sizes.get(y_dim, var.shape[-2]),
+                width=var.sizes[x_dim],
+                height=var.sizes[y_dim],
                 resolution=resolution,
                 timestamp=valid_time,
                 variable_name=variable_name,
@@ -380,16 +378,6 @@ class NetCDFFormatPlugin(BaseFormatPlugin):
     _Y_NAMES = {"latitude", "lat", "y"}
     _X_NAMES = {"longitude", "lon", "x"}
 
-    def _spatial_dims(self, var) -> tuple[str | None, str | None]:
-        y_dim = x_dim = None
-        for d in var.dims:
-            dl = d.lower()
-            if dl in self._Y_NAMES:
-                y_dim = d
-            elif dl in self._X_NAMES:
-                x_dim = d
-        return y_dim, x_dim
-
     def _spatial_info(self, var, lat_name: str, lon_name: str) -> tuple[tuple[float, ...], tuple[float, float]]:
         """Returns (bounds, resolution) of a grid _regular_grid has accepted."""
         lats = np.asarray(var.coords[lat_name].values, dtype=np.float64)
@@ -449,8 +437,13 @@ class NetCDFFormatPlugin(BaseFormatPlugin):
         lons = np.asarray(var.coords[lon_name].values)
         # Before the 0..360 recentring, which reorders a global axis.
         self._require_regular_grid(lats, lat_name, lons, lon_name)
+        if var.coords[lat_name].dims == var.coords[lon_name].dims:
+            raise UnsupportedGridError(
+                f"'{lat_name}' and '{lon_name}' both run along '{var.coords[lat_name].dims[0]}': the file "
+                f"holds a list of points, not a grid. {REPROJECT_ADVICE}"
+            )
         if not self._is_geographic(crs):
-            return var
+            return west_to_east(var, lon_name)
         if np.abs(lats).max() > 90 or lons.min() < -180 or lons.max() > 360:
             raise UnsupportedGridError(
                 f"The grid's '{lat_name}'/'{lon_name}' axes are not in degrees (they span "
