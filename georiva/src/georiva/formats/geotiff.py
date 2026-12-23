@@ -28,6 +28,7 @@ import rasterio
 import xarray as xr
 from rasterio.windows import Window
 
+from georiva.core.storage.filename import parse_filename, split_valid_time
 from georiva.utils.path import PathLike
 
 from .base import BaseFormatPlugin, ExtractedVariable, UnsupportedGridError, VariableInfo
@@ -349,26 +350,31 @@ class GeoTIFFFormatPlugin(BaseFormatPlugin):
     # Internal: time handling
     # ------------------------------------------------------------------
 
+    # Whole numbers only: a time cut out of a longer number would drop its hour, or be no time.
     _TIMESTAMP_PATTERNS = [
         (r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})", "%Y-%m-%dT%H:%M:%S"),
         (r"(\d{4}-\d{2}-\d{2})", "%Y-%m-%d"),
-        (r"(\d{8})_(\d{4})", None),  # YYYYMMDD_HHMM
-        (r"(\d{14})", "%Y%m%d%H%M%S"),
-        (r"(\d{8})", "%Y%m%d"),
+        (r"(?<!\d)(\d{8})[_T](\d{6})(?!\d)", "%Y%m%d%H%M%S"),
+        (r"(?<!\d)(\d{8})[_T](\d{4})(?!\d)", "%Y%m%d%H%M"),
+        (r"(?<!\d)(\d{14})(?!\d)", "%Y%m%d%H%M%S"),
+        (r"(?<!\d)(\d{12})(?!\d)", "%Y%m%d%H%M"),
+        (r"(?<!\d)(\d{10})(?!\d)", "%Y%m%d%H"),
+        (r"(?<!\d)(\d{8})(?!\d)", "%Y%m%d"),
     ]
 
     @classmethod
     def _parse_timestamp_from_filename(cls, filename: str) -> datetime | None:
+        """The valid time a name states, by the usual ways of writing one. The GR-- prefix is the
+        run's time, never the valid time; a VT-- prefix is the valid time."""
+        stated, name = split_valid_time(parse_filename(filename)["original_name"])
+        if stated is not None:
+            return stated.replace(tzinfo=None)
         for pattern, fmt in cls._TIMESTAMP_PATTERNS:
-            match = re.search(pattern, filename)
+            match = re.search(pattern, name)
             if not match:
                 continue
             try:
-                if fmt is None:
-                    date_str = match.group(1) + match.group(2)
-                    return datetime.strptime(date_str, "%Y%m%d%H%M")
-                else:
-                    return datetime.strptime(match.group(1), fmt)
-            except (ValueError, IndexError):
+                return datetime.strptime("".join(match.groups()), fmt)
+            except ValueError:
                 continue
         return None

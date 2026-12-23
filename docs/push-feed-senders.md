@@ -63,8 +63,17 @@ quarantine (kept 30 days) and shows on the feed's page as a **rejected** Deliver
 told: check the feed's page after setting a sender up, and whenever the feed is reported overdue. The causes a sender
 controls:
 
-- **No valid time in the filename.** For a format with no time inside the file (GeoTIFF), the filename must match the
-  feed's valid-time format, for example `rainfall_20261027.tif` for a daily feed.
+- **No valid time in the filename.** For a format with no time inside the file (GeoTIFF), the whole filename, without
+  its extension, must be the valid time in UTC in the feed's filename format, and nothing else:
+
+  | Feed's format  | Filename           | Stored at        |
+  | -------------- | ------------------ | ---------------- |
+  | `YYYYMMDD`     | `20261027.tif`     | 2026-10-27 00:00 |
+  | `YYYYMMDDHH`   | `2026102706.tif`   | 2026-10-27 06:00 |
+  | `YYYYMMDDHHMM` | `202610270630.tif` | 2026-10-27 06:30 |
+
+  `rainfall_20261027.tif` is refused, and so is `20261027.tif` on a `YYYYMMDDHH` feed. A forecast's file has its run in
+  front: `GR--20261027T0600--2026102712.tif` is the 06:00 run's field for 12:00.
 - **A forecast file that states no model run time.** A file sent to a forecast feed must say which run it belongs to
   ([ADR-0056](adr/0056-a-forecast-push-states-its-run-or-is-refused.md)). GeoRiva looks, in order, at a
   `GR--YYYYMMDDTHHMM--` prefix on the filename, then at the place the feed's settings name (an attribute, a variable,

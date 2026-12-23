@@ -157,9 +157,15 @@ GR--20250115T0600--gfs_025.grib2          ← GFS 06Z run
 - `GR--` is a namespace: source files often carry dates of their own (`gfs_20250115_12z.grib2`), and a bare date
   prefix would be ambiguous.
 
-The prefix is for raw files only; an asset's name is the pattern [above](#assets). A source plugin gets the prefix by
-setting `FileRequest.reference_time` — the Loader builds the filename. A push feed's sender names its files this way
-itself, or the feed states where else its run time is found
+A second prefix, `VT--{YYYYMMDDTHHMM}--` (after `GR--` when a name has both), states a GeoTIFF's **valid** time. The
+Upload page adds it when a person types a date the filename does not give in the feed's format
+(`VT--20250302T0630--scene.tif`). The name is all that admission, the Sweep, a Retry and a Reingest have to go by, so
+the typed date holds for each. It is read before the feed's `valid_time_format` and before the format plugin's own
+patterns.
+
+These prefixes are for raw files only; an asset's name is the pattern [above](#assets). A source plugin gets the
+`GR--` prefix by setting `FileRequest.reference_time` — the Loader builds the filename. A push feed's sender names its
+files this way itself, or the feed states where else its run time is found
 ([ADR 0056](../adr/0056-a-forecast-push-states-its-run-or-is-refused.md)).
 
 ---
