@@ -132,6 +132,14 @@ class UploadPageRenderTests(TestCase):
         self.assertContains(response, "upload_session_id")
         self.assertNotContains(response, "data_arrival_id")
 
+    def test_the_files_and_their_errors_are_not_hidden_with_the_form(self):
+        """What is hidden once a batch is sent must not hold how its files fared (#1075)."""
+        _, _, config, _ = _geotiff_setup()
+        html = self.client.get(PAGE_URL.format(config.pk)).content.decode()
+        setup = html[html.index('<div class="mup-setup">') : html.index('<div id="file-queue">')]
+        self.assertEqual(setup.count("<div"), setup.count("</div>"))
+        self.assertNotIn("form.style.display", html)
+
     def test_upload_form_has_id_for_js_targeting(self):
         _, _, config, _ = _geotiff_setup()
         response = self.client.get(PAGE_URL.format(config.pk))
@@ -874,3 +882,98 @@ class UploadSessionStatusEndpointTests(TestCase):
         session = self._make_session(status=UploadSession.Status.FAILED)
         response = self.client.get(UPLOAD_SESSION_STATUS_URL.format(session.pk))
         self.assertEqual(response.json()["status"], UploadSession.Status.FAILED)
+
+
+class UploadSessionOutcomeTests(TestCase):
+    """The poll says how each file ended, so the page misses nothing it was not listening for (#1075)."""
+
+    KEY = "test-org/imagery/a.tif"
+
+    def setUp(self):
+        dial_org(self.client)
+        self.user = User.objects.create_superuser("admin_out", "o@p.com", "pw")
+        self.client.force_login(self.user)
+        _, _, feed, _ = _geotiff_setup()
+        self.session = UploadSession.objects.create(push_feed=feed, user=self.user)
+        self.delivery = Delivery.receive(
+            push_feed=feed, filename="a.tif", file_path=self.KEY, session=self.session, sent_by=self.user
+        )
+
+    def _file(self):
+        return self.client.get(UPLOAD_SESSION_STATUS_URL.format(self.session.pk)).json()["files"][0]
+
+    def _ingestion(self, status, **fields):
+        return FileIngestion.objects.create(bucket="incoming", file_path=self.KEY, status=status, **fields)
+
+    def _job(self, state):
+        from django.contrib.contenttypes.models import ContentType
+
+        ct = ContentType.objects.get_for_model(FileIngestionJob, for_concrete_model=False)
+        return FileIngestionJob.objects.create(content_type=ct, file_path=self.KEY, bucket="incoming", state=state)
+
+    def test_a_file_being_ingested_is_pending(self):
+        self.delivery.mark_accepted()
+        self._ingestion("processing")
+        self._job("started")
+
+        self.assertEqual(self._file()["outcome"], "pending")
+
+    def test_a_file_that_was_ingested_says_so(self):
+        self.delivery.mark_accepted()
+        self._ingestion("completed")
+
+        self.assertEqual(self._file()["outcome"], "ingested")
+
+    def test_a_file_whose_ingestion_failed_says_why(self):
+        self.delivery.mark_accepted()
+        self._ingestion("failed", error="band missing")
+
+        file = self._file()
+
+        self.assertEqual((file["outcome"], file["error"]), ("ingestion_failed", "band missing"))
+
+    def test_a_rejected_file_says_why(self):
+        self.delivery.mark_rejected("no valid time")
+
+        file = self._file()
+
+        self.assertEqual((file["outcome"], file["error"]), ("rejected", "no valid time"))
+
+    def test_a_file_whose_job_was_cancelled_before_it_started_has_ended(self):
+        self.delivery.mark_accepted()
+        self._ingestion("pending")
+        self._job("cancelled")
+
+        self.assertEqual(self._file()["outcome"], "ingestion_failed")
+
+    def test_a_file_cancelled_while_it_is_being_ingested_has_not_ended_yet(self):
+        """It may still complete, when its data was written before the cancel was noticed."""
+        self.delivery.mark_accepted()
+        self._ingestion("processing")
+        self._job("cancelled")
+
+        self.assertEqual(self._file()["outcome"], "pending")
+
+    def test_a_job_that_skipped_a_locked_file_does_not_mean_it_was_ingested(self):
+        self.delivery.mark_accepted()
+        self._ingestion("processing")
+        self._job("finished")
+
+        self.assertEqual(self._file()["outcome"], "pending")
+
+    def test_an_upload_not_yet_completed_is_pending_whatever_its_key_did_before(self):
+        self.delivery.awaits_completion = True
+        self.delivery.save()
+        self.delivery.mark_accepted()
+        self._ingestion("completed")
+
+        self.assertEqual(self._file()["outcome"], "pending")
+
+    def test_the_reason_is_for_those_who_may_upload(self):
+        self.delivery.mark_accepted()
+        self._ingestion("failed", error="/srv/secret: band missing")
+        self.client.logout()
+
+        file = self._file()
+
+        self.assertEqual((file["outcome"], file["error"]), ("ingestion_failed", ""))

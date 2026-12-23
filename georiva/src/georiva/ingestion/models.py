@@ -1582,25 +1582,21 @@ class UploadSession(models.Model):
         self._finish(self.Status.CANCELLED)
 
     def close_if_settled(self):
-        """Close a session nothing is still waiting on: completed if a file was accepted, else failed."""
-        if self.status != self.Status.ACTIVE:
-            return
-        statuses = set(self.deliveries.values_list("status", flat=True))
-        if Delivery.Status.RECEIVED in statuses:
-            return
-        if Delivery.Status.ACCEPTED in statuses:
-            self._finish(self.Status.COMPLETED)
-        else:
-            self.mark_failed()
+        """Close a session nothing is still waiting on: completed if a file was accepted, else failed.
 
-    def _check_auto_complete(self):
-        """Auto-complete when all deliveries have reached a terminal state."""
-        if self.status != self.Status.ACTIVE:
-            return
-        terminal = {Delivery.Status.ACCEPTED}
-        deliveries = list(self.deliveries.values_list("status", flat=True))
-        if deliveries and all(s in terminal for s in deliveries):
-            self._finish(self.Status.COMPLETED)
+        The row is locked, so two files settling at once cannot each see the other still waiting.
+        """
+        with transaction.atomic():
+            self.status = UploadSession.objects.select_for_update().values_list("status", flat=True).get(pk=self.pk)
+            if self.status != self.Status.ACTIVE:
+                return
+            statuses = set(self.deliveries.values_list("status", flat=True))
+            if Delivery.Status.RECEIVED in statuses:
+                return
+            if Delivery.Status.ACCEPTED in statuses:
+                self._finish(self.Status.COMPLETED)
+            else:
+                self.mark_failed()
 
 
 class DeliveryQuerySet(models.QuerySet):
@@ -1803,25 +1799,58 @@ class Delivery(models.Model):
         """True when a delivery to ``file_path`` was accepted after ``moment``: a write made since then."""
         return cls.objects.filter(file_path=file_path, status=cls.Status.ACCEPTED, accepted_at__gt=moment).exists()
 
-    def mark_accepted(self, file_path="", bytes=0, *, check_session=True):
-        """Accept the delivery. A caller still adding to the batch passes ``check_session=False``
-        and checks once at the end, so the session cannot complete on a partial batch."""
+    def mark_accepted(self, file_path="", bytes=0, *, at=None, check_session=True):
+        """Accept the delivery, ``at`` the moment its file came when that is not now. A caller still
+        adding to the batch passes ``check_session=False`` and checks once at the end, so the
+        session cannot complete on a partial batch."""
         from django.utils import timezone
 
         self.status = self.Status.ACCEPTED
         self.file_path = file_path or self.file_path
         self.bytes = bytes
-        self.accepted_at = timezone.now()
+        self.accepted_at = at or timezone.now()
         self.save(update_fields=["status", "file_path", "bytes", "accepted_at"])
         if check_session and self.session_id:
-            self.session._check_auto_complete()
+            self.session.close_if_settled()
+
+    def accept_unannounced(self, *, at=None):
+        """Accept a delivery whose file came though neither a notification nor its uploader said so.
+
+        Nobody is left to report completion, so nothing waits for it any longer.
+        """
+        self.awaits_completion = False
+        self.save(update_fields=["awaits_completion"])
+        self.mark_accepted(at=at)
+
+    def file_arrived_at(self):
+        """When this delivery's file came, read from the ingestion of its key, or None.
+
+        An ingestion that began and ended before the delivery was recorded read an earlier
+        file sent under the same key, and one a later accepted delivery accounts for is that one's.
+        """
+        from georiva.core.storage import BucketType
+
+        later = Delivery.objects.filter(file_path=self.file_path, status=self.Status.ACCEPTED, pk__gt=self.pk)
+        if later.exists():
+            return None
+        log = FileIngestion.objects.filter(bucket=BucketType.INCOMING, file_path=self.file_path).first()
+        if log is None:
+            return None
+        moments = (log.created_at, log.locked_at, log.completed_at)
+        return min((m for m in moments if m is not None and m >= self.received_at), default=None)
 
     def mark_rejected(self, reason: str, bytes=0):
-        """Reject the delivery: its file has left ``incoming`` for quarantine, or never arrived."""
+        """Reject the delivery: its file has left ``incoming`` for quarantine, or never arrived.
+
+        A rejection settles its batch as an acceptance does; the page records a whole batch before
+        the first file is sent, so none is still to be added.
+        """
         self.status = self.Status.REJECTED
         self.reason = reason
         self.bytes = bytes or self.bytes
         self.save(update_fields=["status", "reason", "bytes"])
+        if self.session_id:
+            self.session.close_if_settled()
 
     def timeline_url(self):
         from django.urls import reverse

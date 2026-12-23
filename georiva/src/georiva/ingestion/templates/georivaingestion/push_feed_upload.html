@@ -16,6 +16,8 @@
         font-size: 0.95em; margin-top: 1em;
     }
     .mup-error--visible { display: block; }
+    /* Once sent, what was asked goes; how each file fared, and any error, stays. */
+    .mup-form--sent .mup-setup, .mup-form--sent .mup-actions { display: none; }
 
     /* File queue */
     .mup-queue {
@@ -82,7 +84,7 @@
         font-size: 0.88em; line-height: 1.9; color: var(--w-color-text-label);
     }
     .mup-log-steps li::before { content: "›  "; color: var(--w-color-text-meta); }
-    .mup-log-summary { padding: 0.5em 1em 0.8em; font-size: 0.88em; }
+    .mup-log-summary { padding: 0.5em 1em 0.8em; font-size: 0.88em; overflow-wrap: anywhere; }
     .mup-log-summary--success { color: var(--w-color-positive-100); font-weight: 600; }
     .mup-log-summary--error   { color: var(--w-color-critical-200); }
 </style>
@@ -114,6 +116,7 @@
 <form id="upload-form" class="mup-form">
     {% csrf_token %}
 
+    <div class="mup-setup">
     {% if not is_geotiff %}
     <div class="mup-field">
         <div class="w-field__label">{% trans "Collections to be processed" %}</div>
@@ -148,6 +151,7 @@
                accept="{{ accept_extensions }}" multiple required>
         <div class="mup-help">{{ format_label }} {% trans "files only" %} ({{ accept_extensions }})</div>
     </div>
+    </div>
 
     <div id="file-queue"></div>
 
@@ -180,12 +184,12 @@ document.addEventListener('DOMContentLoaded', function () {
     const EXTRACT_URL  = '{% url "push_feed_extract_times" feed.pk %}';
     const SUBMIT_URL   = '{% url "push_feed_submit" feed.pk %}';
     const PREPARE_URL  = '{% url "push_feed_prepare" feed.pk %}';
+    const SIGN_URL     = '{% url "push_feed_sign" feed.pk %}';
     const COMPLETE_URL = '{% url "push_feed_complete" feed.pk %}';
     const STATUS_URL   = '{% url "upload_session_status_api" 999999999 %}';
     const SSE_URL      = '/admin/api/ingestion/events/';
     const CSRF_TOKEN   = document.querySelector('[name=csrfmiddlewaretoken]').value;
     const POLL_MS      = 2500;
-    const TERMINAL     = ['completed', 'failed', 'cancelled'];
     const IS_GEOTIFF   = {{ is_geotiff|yesno:"true,false" }};
     // The endpoint can never be reached from this page (see the banner above the form).
     const UPLOAD_BLOCKED = {% if upload_endpoint.blocked %}true{% else %}false{% endif %};
@@ -200,7 +204,6 @@ document.addEventListener('DOMContentLoaded', function () {
     const queueEl      = document.getElementById('file-queue');
 
     let fileRows = [];
-    let pollTimer = null;
 
     function showError(msg) {
         formError.textContent = msg;
@@ -262,10 +265,11 @@ document.addEventListener('DOMContentLoaded', function () {
         return row;
     }
 
-    function setRowStatus(row, status, label) {
+    function setRowStatus(row, status, label, detail) {
         const el = row.querySelector('[data-status-el]');
         if (!el) return;
         el.textContent = label || status;
+        el.title = detail || '';
         el.className = 'mup-row-status mup-row-status--' + status;
     }
 
@@ -322,80 +326,103 @@ document.addEventListener('DOMContentLoaded', function () {
         queueEl.appendChild(wrap);
     });
 
-    // ── Progress log ───────────────────────────────────────────────────────
-    function mountIngestionProgress(jobIds) {
-        if (!jobIds.length) return;
-        const logEl    = document.getElementById('progress-log');
-        const spinner  = document.getElementById('log-spinner');
-        const titleEl  = document.getElementById('log-title');
+    // ── Following the batch ────────────────────────────────────────────────
+    // The session's status says how each file ended, and is asked until every file sent has an
+    // ending. The event stream only adds the steps and asks sooner: an event sent before the page
+    // listened, or lost with the connection, changes nothing.
+    function followBatch(sessionId) {
+        const logEl     = document.getElementById('progress-log');
+        const spinner   = document.getElementById('log-spinner');
+        const titleEl   = document.getElementById('log-title');
         const stepsList = document.getElementById('log-steps');
         const summaryEl = document.getElementById('log-summary');
 
-        logEl.classList.add('mup-log--visible');
-
-        const pending = new Set(jobIds);
-        let es = null;
+        const pending  = new Map();  // delivery id → {name, row}, for each file being ingested
+        const jobIds   = new Set();
+        const failures = [];
+        let allSent = false;
         let done = false;
+        let pollTimer = null;
+        let es = null;
 
-        function appendStep(state) {
-            const li = document.createElement('li');
-            li.textContent = state;
-            stepsList.appendChild(li);
+        function close() {
+            done = true;
+            clearTimeout(pollTimer);
+            if (es) es.close();
         }
 
-        function finish(isError) {
-            if (done) return;
-            done = true;
-            if (es) { es.close(); es = null; }
+        function finishIfOver() {
+            if (done || !allSent || pending.size) return;
+            close();
+            const ok = failures.length === 0;
             spinner.classList.add('mup-spinner--hidden');
-            const allOk = !isError;
-            titleEl.textContent = allOk
+            titleEl.textContent = ok
                 ? '{% trans "Ingestion complete" %}'
                 : '{% trans "Ingestion finished with errors" %}';
-            summaryEl.textContent = allOk
+            summaryEl.textContent = ok
                 ? '{% trans "Items and assets created successfully." %}'
-                : '{% trans "Some files failed — check logs for details." %}';
-            summaryEl.className = 'mup-log-summary ' + (allOk ? 'mup-log-summary--success' : 'mup-log-summary--error');
-            submitBtn.disabled = false;
+                : '{% trans "These files failed:" %} ' + failures.join(', ');
+            summaryEl.className = 'mup-log-summary ' + (ok ? 'mup-log-summary--success' : 'mup-log-summary--error');
         }
 
-        try { es = new EventSource(SSE_URL); } catch (e) { finish(true); return; }
-
-        es.addEventListener('job.progress_updated', function (ev) {
-            const data = JSON.parse(ev.data);
-            if (pending.has(data.job_id) && data.state) appendStep(data.state);
-        });
-
-        es.addEventListener('job.state_changed', function (ev) {
-            const data = JSON.parse(ev.data);
-            if (!pending.has(data.id)) return;
-            if (data.state === 'finished') { pending.delete(data.id); }
-            else if (data.state === 'failed' || data.state === 'cancelled') { pending.delete(data.id); }
-            if (pending.size === 0) {
-                const hasError = data.state === 'failed' || data.state === 'cancelled';
-                finish(hasError);
+        function settle(file) {
+            const sent = pending.get(file.id);
+            if (!sent || file.outcome === 'pending') return;
+            pending.delete(file.id);
+            if (file.outcome === 'ingested') {
+                setRowStatus(sent.row, 'accepted', '{% trans "ingested" %}');
+                return;
             }
-        });
+            setRowStatus(sent.row, 'failed', '{% trans "failed" %}', file.error);
+            failures.push(sent.name + (file.error ? ' (' + file.error + ')' : ''));
+        }
 
-        es.onerror = function () { if (es) { es.close(); es = null; } };
-    }
-
-    // ── Upload session polling (fallback / session completion) ─────────────
-    function poll(sessionId) {
-        fetch(STATUS_URL.replace('999999999', String(sessionId)))
-            .then(function (r) { return r.json(); })
-            .then(function (data) {
-                // Update per-file row statuses from polling response.
-                (data.files || []).forEach(function (f, i) {
-                    if (fileRows[i]) setRowStatus(fileRows[i], f.status);
+        function poll() {
+            clearTimeout(pollTimer);
+            if (done) return;
+            fetch(STATUS_URL.replace('999999999', String(sessionId)))
+                .then(function (r) {
+                    if (!r.ok) throw new Error('HTTP ' + r.status);
+                    return r.json();
+                })
+                .then(function (data) { data.files.forEach(settle); })
+                .catch(function () { /* asked again below */ })
+                .then(function () {
+                    finishIfOver();
+                    clearTimeout(pollTimer);
+                    if (!done && pending.size) pollTimer = setTimeout(poll, POLL_MS);
                 });
-                if (!TERMINAL.includes(data.status)) {
-                    pollTimer = setTimeout(function () { poll(sessionId); }, POLL_MS);
-                }
-            })
-            .catch(function () {
-                pollTimer = setTimeout(function () { poll(sessionId); }, POLL_MS);
+        }
+
+        try {
+            es = new EventSource(SSE_URL);
+            es.addEventListener('job.progress_updated', function (ev) {
+                const data = JSON.parse(ev.data);
+                if (!jobIds.has(data.job_id) || !data.state) return;
+                const li = document.createElement('li');
+                li.textContent = data.state;
+                stepsList.appendChild(li);
             });
+            es.addEventListener('job.state_changed', function (ev) {
+                if (jobIds.has(JSON.parse(ev.data).id)) poll();
+            });
+        } catch (e) { /* the polling is enough */ }
+
+        return {
+            // A file reached storage and its ingestion was started.
+            sent: function (deliveryId, jobId, name, row) {
+                pending.set(deliveryId, { name: name, row: row });
+                if (jobId) jobIds.add(jobId);
+                setRowStatus(row, 'uploading', '{% trans "ingesting" %}');
+                logEl.classList.add('mup-log--visible');
+                poll();
+            },
+            // A file never got as far as ingestion.
+            notSent: function (description) { failures.push(description); },
+            // Nothing more will be sent.
+            allSent: function () { allSent = true; finishIfOver(); },
+            close: close,
+        };
     }
 
     // ── Submit ─────────────────────────────────────────────────────────────
@@ -416,9 +443,46 @@ document.addEventListener('DOMContentLoaded', function () {
         return { variableIds: variableIds, times: times };
     }
 
+    // While files are being sent, the queue must stay the one they were chosen in.
+    function lockInputs(locked) {
+        fileInput.disabled = locked;
+        submitBtn.disabled = locked || UPLOAD_BLOCKED;
+        fileRows.forEach(function (row) {
+            if (row._variableSel) row._variableSel.disabled = locked;
+            if (row._timeInput) row._timeInput.disabled = locked;
+        });
+    }
+
     function resetRows() {
-        submitBtn.disabled = UPLOAD_BLOCKED;
+        lockInputs(false);
         fileRows.forEach(function (row) { setRowStatus(row, 'pending'); });
+    }
+
+    // The batch is over, one way or another: say which files did not go. With none sent, the form
+    // stays as it was, to try again.
+    function endSending(batch, failed, total) {
+        if (failed.length) {
+            showError('{% trans "These files were not uploaded:" %} ' + failed.join(', '));
+        }
+        if (failed.length === total) {
+            batch.close();
+            resetRows();
+            return;
+        }
+        form.classList.add('mup-form--sent');
+        batch.allSent();
+    }
+
+    function postDelivery(url, deliveryId, fallback) {
+        const fd = new FormData();
+        fd.append('csrfmiddlewaretoken', CSRF_TOKEN);
+        fd.append('delivery_id', deliveryId);
+        return fetch(url, { method: 'POST', body: fd })
+            .then(function (r) { return r.json().then(function (data) { return { ok: r.ok, data: data }; }); })
+            .then(function (res) {
+                if (!res.ok || res.data.error) throw new Error(res.data.error || fallback);
+                return res.data;
+            });
     }
 
     // Send one file straight to storage on its presigned URL, reporting percent done.
@@ -461,72 +525,63 @@ document.addEventListener('DOMContentLoaded', function () {
                     return;
                 }
 
-                const jobIds = [];
-                (res.data.files || []).forEach(function (f, i) {
-                    if (fileRows[i]) setRowStatus(fileRows[i], f.status);
-                    if (f.job_id) jobIds.push(f.job_id);
+                const batch = followBatch(res.data.upload_session_id);
+                const failed = [];
+                res.data.files.forEach(function (f, i) {
+                    if (f.id) {
+                        batch.sent(f.id, f.job_id, files[i].name, fileRows[i]);
+                        return;
+                    }
+                    const description = files[i].name + (f.error ? ' (' + f.error + ')' : '');
+                    setRowStatus(fileRows[i], 'failed', '{% trans "failed" %}', f.error);
+                    failed.push(description);
+                    batch.notSent(description);
                 });
-
-                form.style.display = 'none';
-                mountIngestionProgress(jobIds);
-                poll(res.data.upload_session_id);
+                endSending(batch, failed, files.length);
             });
     }
 
     // Each file goes from the browser to storage on its own presigned URL, then the server
-    // is told it is there and starts its ingestion. One at a time, to share the connection.
+    // is told it is there and starts its ingestion. One at a time, to share the connection; each
+    // URL is asked for as its file's turn comes, or it could expire in the queue.
     function uploadPresigned(files, prepared) {
-        const jobIds = [];
+        const batch = followBatch(prepared.upload_session_id);
         const failed = [];
 
         function sendFrom(i) {
             if (i >= files.length) return Promise.resolve();
             const row = fileRows[i];
-            const target = prepared.files[i];
+            const deliveryId = prepared.files[i].delivery_id;
 
-            return putFile(files[i], target.upload_url, function (pct) {
-                setRowStatus(row, 'uploading', pct + '%');
-            })
+            return postDelivery(SIGN_URL, deliveryId, 'sign failed')
+                .then(function (signed) {
+                    return putFile(files[i], signed.upload_url, function (pct) {
+                        setRowStatus(row, 'uploading', pct + '%');
+                    });
+                })
                 .then(function () {
                     setRowStatus(row, 'uploading', '{% trans "starting" %}');
-                    const fd = new FormData();
-                    fd.append('csrfmiddlewaretoken', CSRF_TOKEN);
-                    fd.append('delivery_id', target.delivery_id);
-                    return fetch(COMPLETE_URL, { method: 'POST', body: fd });
+                    return postDelivery(COMPLETE_URL, deliveryId, 'complete failed');
                 })
-                .then(function (r) { return r.json().then(function (data) { return { ok: r.ok, data: data }; }); })
-                .then(function (res) {
-                    if (!res.ok || res.data.error) throw new Error(res.data.error || 'complete failed');
-                    setRowStatus(row, res.data.status);
-                    if (res.data.job_id) jobIds.push(res.data.job_id);
+                .then(function (completed) {
+                    batch.sent(deliveryId, completed.job_id, files[i].name, row);
                 })
                 .catch(function (err) {
                     const reason = err && err.message ? err.message : '';
                     setRowStatus(row, 'failed', reason ? '{% trans "failed" %}: ' + reason : '');
                     failed.push(files[i].name + (reason ? ' (' + reason + ')' : ''));
+                    batch.notSent(failed[failed.length - 1]);
                 })
                 .then(function () { return sendFrom(i + 1); });
         }
 
-        return sendFrom(0).then(function () {
-            if (failed.length) {
-                showError('{% trans "These files were not uploaded:" %} ' + failed.join(', '));
-            }
-            if (failed.length === files.length) {
-                resetRows();
-                return;
-            }
-            form.style.display = 'none';
-            mountIngestionProgress(jobIds);
-            poll(prepared.upload_session_id);
-        });
+        return sendFrom(0).then(function () { endSending(batch, failed, files.length); });
     }
 
     form.addEventListener('submit', function (e) {
         e.preventDefault();
         clearError();
         if (UPLOAD_BLOCKED) return;
-        if (pollTimer) clearTimeout(pollTimer);
 
         const files = Array.from(fileInput.files);
         if (!files.length) {
@@ -544,7 +599,7 @@ document.addEventListener('DOMContentLoaded', function () {
         fields.variableIds.forEach(function (v) { fd.append('variable_ids', v); });
         fields.times.forEach(function (t) { fd.append('times', t); });
 
-        submitBtn.disabled = true;
+        lockInputs(true);
         fileRows.forEach(function (row) { setRowStatus(row, 'uploading'); });
 
         fetch(PREPARE_URL, { method: 'POST', body: fd })
