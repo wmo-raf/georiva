@@ -391,10 +391,10 @@ class FileIngestion(models.Model):
                 if run is None:
                     continue
                 # The evidence-based closers are checked on arrival, not on a
-                # timer: the last file to arrive is the only moment either
-                # condition becomes true, and each is a stronger claim than the
-                # quiet period that would otherwise close the run 20 minutes
-                # later. Neither fires when its route did not produce this run —
+                # timer: the last file to arrive is when their conditions become
+                # true, and each is a stronger claim than the quiet period that
+                # would otherwise close the run 20 minutes later. (An upload batch
+                # can also settle last; ``UploadSession`` asks then.) Neither fires when its route did not produce this run —
                 # both return False on no evidence.
                 if not close_if_declared_set_complete(run) and not close_if_files_per_run_reached(run):
                     close_if_upload_batches_complete(run)
@@ -1585,7 +1585,10 @@ class UploadSession(models.Model):
         """Close a session nothing is still waiting on: completed if a file was accepted, else failed.
 
         The row is locked, so two files settling at once cannot each see the other still waiting.
+        Once closed, the runs its files fed are asked whether they are complete (ADR 0026).
         """
+        from georiva.ingestion.run_closers import close_runs_fed_by
+
         with transaction.atomic():
             self.status = UploadSession.objects.select_for_update().values_list("status", flat=True).get(pk=self.pk)
             if self.status != self.Status.ACTIVE:
@@ -1595,6 +1598,8 @@ class UploadSession(models.Model):
                 return
             if Delivery.Status.ACCEPTED in statuses:
                 self._finish(self.Status.COMPLETED)
+                # robust: closing a run is bookkeeping, never worth failing the delivery for.
+                transaction.on_commit(partial(close_runs_fed_by, self), robust=True)
             else:
                 self.mark_failed()
 
@@ -1822,6 +1827,10 @@ class Delivery(models.Model):
         self.save(update_fields=["awaits_completion"])
         self.mark_accepted(at=at)
 
+    def later_for_its_key(self):
+        """The deliveries of this one's key recorded after it."""
+        return Delivery.objects.filter(file_path=self.file_path, pk__gt=self.pk)
+
     def file_arrived_at(self):
         """When this delivery's file came, read from the ingestion of its key, or None.
 
@@ -1830,8 +1839,7 @@ class Delivery(models.Model):
         """
         from georiva.core.storage import BucketType
 
-        later = Delivery.objects.filter(file_path=self.file_path, status=self.Status.ACCEPTED, pk__gt=self.pk)
-        if later.exists():
+        if self.later_for_its_key().filter(status=self.Status.ACCEPTED).exists():
             return None
         log = FileIngestion.objects.filter(bucket=BucketType.INCOMING, file_path=self.file_path).first()
         if log is None:
