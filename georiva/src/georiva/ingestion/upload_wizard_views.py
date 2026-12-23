@@ -717,6 +717,15 @@ def check_collection_setup(collections, assignments, scanned_variables, *, catal
             if is_direction(derived.get("transform")):
                 # Direction is always degrees: one unit, nothing to convert.
                 a.update(unit_id=degree_unit().pk, unit_create="", units="", source_symbol="", source_unit_id=None)
+        elif a.get("variable_name") and not slugify(a["variable_name"]):
+            # Its slug comes from its name in the file, which nothing on the page can change.
+            errors.append(
+                _(
+                    "File variable '%s' has no Latin letter or digit in its name, so it cannot be stored. "
+                    "Leave it out, or rename it in the files."
+                )
+                % a["variable_name"]
+            )
         var_label = a.get("variable_name", "?")
         vmin, vmax = a.get("value_min"), a.get("value_max")
         if (
