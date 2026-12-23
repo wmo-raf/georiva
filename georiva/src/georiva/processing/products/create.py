@@ -469,19 +469,20 @@ KM_PER_DEGREE = 111.32
 
 def cell_km(variable) -> float | None:
     """The side of a cell of ``variable``'s grid, in km (the root of its area at the grid's middle), or
-    ``None`` when it cannot be told: from its collection's latest Item that says its grid, else from a
-    small window of its latest field read through ``core.values`` (a harvested Item says none)."""
+    ``None`` when it cannot be told: from the grid its latest Asset records, else from a
+    small window of its latest field read through ``core.values`` (a harvested one records none)."""
     import math
 
     from georiva.core import values
-    from georiva.core.models import Asset, Item
+    from georiva.core.grids import latest_asset
+    from georiva.core.models import Asset
 
     if variable is None:
         return None
-    latest = Item.objects.filter(collection_id=variable.collection_id).order_by("-time", "-pk")
-    found = latest.exclude(width=None).exclude(bounds=None).values_list("width", "height", "bounds").first()
-    if found is not None and found[0] and found[1] and found[2]:
-        width, height, (west, south, east, north) = found
+    latest = latest_asset(variable)
+    grid = latest.grid if latest is not None else None
+    if grid is not None:
+        width, height, (west, south, east, north) = grid.width, grid.height, grid.extent
         dx, dy, middle = (east - west) / width, (north - south) / height, (north + south) / 2
     else:
         asset = values.readable(Asset.objects.filter(variable=variable)).order_by("-item__time", "-pk").first()

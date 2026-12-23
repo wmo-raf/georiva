@@ -28,6 +28,7 @@ import numpy as np
 from django.db import transaction
 from wagtail import hooks
 
+from georiva.core import grids
 from georiva.core.models import Asset, Item
 from georiva.core.storage import storage
 from georiva.core.storage.asset_deletion import drop_unrecorded
@@ -56,6 +57,9 @@ class WrittenCog:
     href: str
     width: int
     height: int
+    #: Its outer edges, in ``crs``.
+    bounds: tuple
+    crs: str
     #: Where it is, in longitude and latitude within -180..180: what its Collection's extent grows by.
     extent: list
     stats: dict
@@ -216,6 +220,8 @@ class AssetMaterializer:
             href=stored,
             width=width,
             height=height,
+            bounds=bounds,
+            crs=crs,
             extent=extent,
             stats=stats,
             bands=bands,
@@ -233,8 +239,9 @@ class AssetMaterializer:
         checksum: str = "",
     ) -> list[Asset]:
         """
-        The database half: upsert the Asset row for a COG ``write_cog`` stored,
-        run the after-save hooks and expand the owning Collection's extent.
+        The database half: upsert the Asset row for a COG ``write_cog`` stored, with the grid it
+        was written on, make its Item say what is now true of all its Assets (``core.grids``), run
+        the after-save hooks and expand the owning Collection's extent. ``item`` then says what its row does.
         """
         stats = written.stats
         cog_defaults = {
@@ -242,8 +249,7 @@ class AssetMaterializer:
             "media_type": ("image/tiff; application=geotiff; profile=cloud-optimized"),
             "roles": ["data"],
             "file_size": self._get_file_size(written.href),
-            "width": written.width,
-            "height": written.height,
+            **grids.recorded(written.bounds, written.crs, written.width, written.height),
             "bands": written.bands,
             "stats_min": stats.get("min"),
             "stats_max": stats.get("max"),
@@ -265,10 +271,11 @@ class AssetMaterializer:
         # not as an IntegrityError at commit. Ingestion writes its Item and each Asset in separate
         # transactions, so the Item may be gone already (#704).
         with transaction.atomic():
-            item_gone = not Item.objects.select_for_update().filter(pk=item.pk).exists()
+            row = Item.objects.select_for_update().filter(pk=item.pk).first()
+            item_gone = row is None
             if not item_gone:
                 try:
-                    data_asset, _ = Asset.objects.update_or_create(
+                    data_asset, added = Asset.objects.update_or_create(
                         item=item,
                         variable=variable,
                         format=Asset.Format.COG,
@@ -277,6 +284,7 @@ class AssetMaterializer:
                 except Exception as e:
                     logger.error("COG save failed for %s: %s", variable.slug, e)
                     raise
+                settle_item(item, row, data_asset, added=added)
         if item_gone:
             # After the lock, when no caller holds a transaction open (ingestion
             # does not): no storage call while the Item row is locked.
@@ -330,6 +338,15 @@ class AssetMaterializer:
             return int(self.writer.bucket.size(path))
         except Exception:
             return None
+
+
+def settle_item(item: Item, row: Item, asset: Asset, *, added: bool) -> None:
+    """``core.grids.settle`` for ``asset``, just written to the Item whose locked row is ``row``; the caller's
+    ``item`` then says the same."""
+    row.collection = item.collection
+    grids.settle(row, asset, added=added)
+    for name in grids.ITEM_FIELDS:
+        setattr(item, name, getattr(row, name))
 
 
 def mask_fill(dtype) -> float | int:

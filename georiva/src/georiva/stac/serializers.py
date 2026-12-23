@@ -24,6 +24,7 @@ from datetime import timedelta
 from rest_framework import serializers
 
 from georiva.core import raster_crs
+from georiva.core.grids import several_grids
 from georiva.core.machine_plane import titiler_encoded_preview_url, titiler_preview_url
 from georiva.core.machine_plane.colour_table import as_colormap, colour_table, encoding_curve, render_expression
 from georiva.core.machine_plane.render_contract import render_contract
@@ -86,6 +87,9 @@ def download_auth_schemes() -> dict:
 
 #: The context key a list of collections puts their Items' CRSs under, asked in one query.
 ITEM_CRS = "_item_crs"
+
+#: The context key telling an asset of an Item on several grids to say its own.
+OWN_GRID = "_own_grid"
 
 #: The formats of a data asset: what an Item's data entry and a render can name.
 DATA_FORMATS = (Asset.Format.COG, Asset.Format.GEOTIFF, Asset.Format.ZARR)
@@ -258,6 +262,15 @@ class STACAssetSerializer(serializers.Serializer):
                 }
             data["raster:bands"] = [band]
 
+        # Projection extension: where the Item's assets are on several grids, each says its own; else the Item does.
+        grid = instance.grid if self.context.get(OWN_GRID) else None
+        if grid is not None:
+            across, down = grid.resolution
+            data["proj:epsg"] = raster_crs.epsg(grid.crs)
+            data["proj:wkt2"] = raster_crs.wkt(grid.crs)
+            data["proj:shape"] = [grid.height, grid.width]
+            data["proj:transform"] = [across, 0, grid.bounds[0], 0, -down, grid.bounds[3]]
+
         # File extension
         if instance.file_size:
             data["file:size"] = instance.file_size
@@ -336,11 +349,29 @@ class STACItemSerializer(serializers.Serializer, STACBaseURLMixin):
     def get_id(self, obj):
         return stac_item_id(obj)
 
+    def _several_grids(self, obj) -> bool:
+        """Whether the Item's assets are on several grids: then none of what it says of one is said here."""
+        asked = self.context.setdefault("_several_grids", {})
+        if obj.pk not in asked:
+            asked[obj.pk] = several_grids(obj)
+        return asked[obj.pk]
+
+    def _extent(self, obj) -> list | None:
+        """The area of the assets this document carries, where the Item's are on several grids; else the Item's.
+        The encoded texture of an asset is laid over it."""
+        if not self._several_grids(obj):
+            return obj.bounds
+        extents = [extent for asset in self._served_assets(obj) if (extent := asset.extent)]
+        if not extents:
+            return obj.bounds
+        west, south, east, north = zip(*extents, strict=True)
+        return [min(west), min(south), max(east), max(north)]
+
     def get_geometry(self, obj):
         if obj.geometry:
             return obj.geometry
-        if obj.bounds:
-            west, south, east, north = obj.bounds
+        if bounds := self._extent(obj):
+            west, south, east, north = bounds
             return {
                 "type": "Polygon",
                 "coordinates": [
@@ -356,7 +387,7 @@ class STACItemSerializer(serializers.Serializer, STACBaseURLMixin):
         return None
 
     def get_bbox(self, obj):
-        return obj.bounds
+        return self._extent(obj)
 
     def get_properties(self, obj):
         variable = self._get_variable()
@@ -395,14 +426,15 @@ class STACItemSerializer(serializers.Serializer, STACBaseURLMixin):
             if obj.horizon_hours is not None:
                 props["forecast:horizon"] = f"PT{int(obj.horizon_hours)}H"
 
-        # Projection extension
-        if obj.width and obj.height:
-            props["proj:shape"] = [obj.height, obj.width]
-        if obj.crs:
-            props["proj:epsg"] = raster_crs.epsg(obj.crs)
-            props["proj:wkt2"] = raster_crs.wkt(obj.crs)
-        if obj.resolution_x and obj.resolution_y:
-            props["proj:transform"] = self._build_transform(obj)
+        # Projection extension; on each asset instead where they are on several grids (``STACAssetSerializer``).
+        if not self._several_grids(obj):
+            if obj.width and obj.height:
+                props["proj:shape"] = [obj.height, obj.width]
+            if obj.crs:
+                props["proj:epsg"] = raster_crs.epsg(obj.crs)
+                props["proj:wkt2"] = raster_crs.wkt(obj.crs)
+            if obj.resolution_x and obj.resolution_y:
+                props["proj:transform"] = self._build_transform(obj)
 
         # Render extension — the same names the parent collection's
         # `renders` enumerates, without repeating its colormaps.
@@ -512,10 +544,11 @@ class STACItemSerializer(serializers.Serializer, STACBaseURLMixin):
         """Only include assets for the context variable."""
         variable = self._get_variable()
         assets = {}
+        context = {**self.context, OWN_GRID: self._several_grids(obj)}
 
         for asset in self._served_assets(obj):
             key = f"{asset.variable.slug}_{asset.format}" if asset.format else asset.variable.slug
-            assets[key] = STACAssetSerializer(asset, context=self.context).data
+            assets[key] = STACAssetSerializer(asset, context=context).data
 
         # Computed assets from Titiler — derived on demand, never stored
         # (ADR 0021): the colorized thumbnail and the value-encoded texture

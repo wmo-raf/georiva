@@ -24,8 +24,8 @@ class ItemHandler:
     Manages Item creation and spatial-field maintenance.
 
     One Item represents one (collection, valid_time, reference_time) tuple.
-    On re-ingest the Item is updated rather than duplicated so that Asset
-    records always point to the most recent spatial metadata.
+    On re-ingest the Item is updated rather than duplicated. Where it is follows
+    its Assets, as each is recorded (``core.grids``): this file may write only some.
     """
 
     def get_or_create(
@@ -45,9 +45,8 @@ class ItemHandler:
         Return (item, created).
 
         ``bounds`` are the raster's own, in ``crs``; the Item records the extent
-        they cover beside them. If the Item already exists its spatial fields are
-        updated when they differ from the incoming values — useful when
-        re-ingesting a corrected or higher-resolution file.
+        they cover beside them. An Item that exists and holds Assets keeps what it
+        says of them until this file's are recorded; one without any takes these.
         """
         ts_utc = ensure_utc(timestamp)
         ref_utc = ensure_utc(reference_time) if reference_time else None
@@ -71,23 +70,26 @@ class ItemHandler:
             self.increment_collection_item_count(collection)
         else:
             logger.info("Item already exists for %s @ %s — updating assets", collection, ts_utc)
-            update_fields = []
-
-            for name, value in {"source_file": source_file, **spatial}.items():
-                if getattr(item, name) != value:
-                    setattr(item, name, value)
-                    update_fields.append(name)
-
-            if "bounds" in update_fields:
-                with transaction.atomic():
-                    # Read again under the lock: another file may have moved it since.
-                    was = Item.objects.select_for_update().filter(pk=item.pk).values_list("bounds", flat=True).first()
-                    item.save(update_fields=update_fields)
-                    item_moved(item, was)
-            elif update_fields:
-                item.save(update_fields=update_fields)
+            if item.source_file != source_file:
+                item.source_file = source_file
+                item.save(update_fields=["source_file"])
+            if any(getattr(item, name) != value for name, value in spatial.items()):
+                self._place_if_empty(item, spatial)
 
         return item, created
+
+    def _place_if_empty(self, item: Item, spatial: dict) -> None:
+        """Give an Item no Asset speaks for the grid of the file that fills it now."""
+        with transaction.atomic():
+            # Read again under the lock: another file may have moved it since.
+            row = Item.objects.select_for_update().filter(pk=item.pk).first()
+            if row is None or row.assets.exists():
+                return
+            was = row.bounds
+            for name, value in spatial.items():
+                setattr(item, name, value)
+            item.save(update_fields=list(spatial))
+            item_moved(item, was)
 
     def increment_collection_item_count(self, collection: Collection) -> None:
         """Atomically increment Collection.item_count as a new Item is created."""

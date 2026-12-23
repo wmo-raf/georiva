@@ -25,6 +25,7 @@ from datetime import datetime
 
 import numpy as np
 
+from georiva.formats.grid import SPACING_TOLERANCE_CELLS
 from georiva.geoprocessing.placement import is_geographic
 
 from .processes import Field, Group, Kind, UnitRule, process
@@ -152,21 +153,38 @@ def reduction(width: int, max_width: int | None) -> int:
     return -(-width // max_width)
 
 
-def _grid(item) -> tuple[np.ndarray, np.ndarray] | None:
-    """Cell-centre ``(y, x)`` coordinates of an Item's grid, row 0 north; ``None`` when the Item says none.
+def _grid(asset) -> tuple[np.ndarray, np.ndarray] | None:
+    """Cell-centre ``(y, x)`` coordinates of an Asset's grid, row 0 north; ``None`` when it records none.
 
-    A COG we wrote says its grid on its Item; a harvested Item (a Remote COG, a Store asset) holds only
-    its extent, and its grid is the one its values are read on (:func:`_field_grid`).
+    A COG we wrote says its grid (``Asset.grid``); a Remote COG or a Store asset does not, and its grid is
+    the one its values are read on (:func:`_field_grid`).
     """
-    if not item.bounds or not item.width or not item.height:
+    grid = asset.grid
+    if grid is None:
         return None
-    _require_degrees(item.crs)
-    west, south, east, north = item.grid_bounds
-    dx = (east - west) / item.width
-    dy = (north - south) / item.height
-    x = west + dx * (np.arange(item.width) + 0.5)
-    y = north - dy * (np.arange(item.height) + 0.5)
+    _require_degrees(grid.crs)
+    west, _south, _east, north = grid.bounds
+    dx, dy = grid.resolution
+    x = west + dx * (np.arange(grid.width) + 0.5)
+    y = north - dy * (np.arange(grid.height) + 0.5)
     return y, x
+
+
+def _same_cells(one, other) -> bool:
+    """Whether two grids' ``(y, x)`` name the same places, to within the rounding of their coordinates."""
+    for mine, theirs in zip(one, other, strict=True):
+        if len(mine) != len(theirs):
+            return False
+        # A single row or column does not say how high or wide it is: one of a degree, then.
+        cell = abs(mine[-1] - mine[0]) / (len(mine) - 1) if len(mine) > 1 else 1.0
+        if np.abs(mine - theirs).max() > SPACING_TOLERANCE_CELLS * cell:
+            return False
+    return True
+
+
+def _described(grid) -> str:
+    y, x = grid
+    return f"{len(x)} × {len(y)} cells from {x[0]:g}, {y[0]:g} to {x[-1]:g}, {y[-1]:g}"
 
 
 def _require_degrees(crs) -> None:
@@ -248,8 +266,8 @@ def load_collection(
     """The collection ``id`` as a lazy ``t, y, x`` cube, read in ``units``.
 
     Read through the run's reading session (``core.values``), from the collections
-    the run's organisation may read. Every Item read must share the first one's grid: the one its Item
-    says, or, for a harvested Item that says none, the one its values are read on.
+    the run's organisation may read. Every Asset read must be on the first one's grid, the one it records
+    or, for one that records none, the one its values are read on; one on another is refused by name.
     """
     import dask
     import dask.array as da
@@ -271,13 +289,23 @@ def load_collection(
     session = run.session
     first_item, first_asset = inputs[0]
     first = None
-    grid = _grid(first_item)
+    grid = _grid(first_asset)
     if grid is None:
         # The grid is the values' own: the first step is read now, and kept for the cube.
         first = session.field(first_asset, in_unit=units)
         grid = _field_grid(first)
-    y, x = grid
-    full = (len(y), len(x))
+    whole = y, x = grid
+
+    def require_same_grid(item, asset, other):
+        if other is not None and not _same_cells(whole, other):
+            raise ValueError(
+                f"{collection.name}'s {variable.name} is on one grid at {first_item.time:%Y-%m-%d %H:%M} "
+                f"({_described(whole)}) and on another at {item.time:%Y-%m-%d %H:%M} (asset {asset.pk}, "
+                f"{_described(other)}). A product reads one grid: ingest its files again on the same one"
+            )
+
+    for item, asset in inputs[1:]:
+        require_same_grid(item, asset, _grid(asset))
     widths_read = getattr(run, "widths_read", None)
     if widths_read is not None:
         widths_read.append(len(x))
@@ -286,13 +314,12 @@ def load_collection(
     y, x = y[::step], x[::step]
     shape = (len(y), len(x))
 
-    def read(asset):
-        data = first.data if first is not None and asset is first_asset else session.field(asset, in_unit=units).data
-        if data.shape != full:
-            raise ValueError(f"Asset {asset.pk} is {data.shape}, not the collection's grid {full}")
-        return data[::step, ::step]
+    def read(item, asset):
+        field = first if first is not None and asset is first_asset else session.field(asset, in_unit=units)
+        require_same_grid(item, asset, _field_grid(field))
+        return field.data[::step, ::step]
 
-    steps = [da.from_delayed(dask.delayed(read)(asset), shape=shape, dtype="float32") for _, asset in inputs]
+    steps = [da.from_delayed(dask.delayed(read)(item, asset), shape=shape, dtype="float32") for item, asset in inputs]
     times = pd.DatetimeIndex([item.time for item, _ in inputs]).tz_convert(None)
     cube = xr.DataArray(
         da.stack(steps),

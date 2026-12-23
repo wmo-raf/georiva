@@ -48,7 +48,8 @@ class AbstractSpatialItem(models.Model):
         help_text=_("Original source file path"),
     )
 
-    # Spatial metadata
+    # Spatial metadata. Written by ``core.grids.settle``: what is true of all the Item's Assets, each of which
+    # says its own grid.
     bounds = ArrayField(
         models.FloatField(),
         size=4,
@@ -69,13 +70,14 @@ class AbstractSpatialItem(models.Model):
         help_text=_("GeoJSON geometry for non-rectangular footprints"),
     )
 
-    # Raster dimensions
+    # Raster dimensions, where all the Assets are on one grid; else empty.
     width = models.IntegerField(null=True, blank=True)
     height = models.IntegerField(null=True, blank=True)
     resolution_x = models.FloatField(null=True, blank=True)
     resolution_y = models.FloatField(null=True, blank=True)
     # The raster's: a code, or its WKT where it has none. ``bounds`` are longitude and latitude whatever it is.
-    # Empty where nobody has said: a Remote Item whose Upstream states none, until its file is read here.
+    # Empty where nobody has said (a Remote Item whose Upstream states none, until its file is read here), and
+    # where the Assets are in several.
     crs = models.TextField(default="EPSG:4326")
 
     # Flexible metadata
@@ -138,7 +140,19 @@ class AbstractAsset(models.Model):
     file_size = models.BigIntegerField(null=True, blank=True)
     checksum = models.CharField(max_length=64, blank=True)
 
-    # Raster info (if different from Item)
+    # Raster info. Where its cells are: read ``Asset.grid``, not these (``core.grids``).
+    raster_bounds = ArrayField(
+        models.FloatField(),
+        size=4,
+        null=True,
+        blank=True,
+        editable=False,
+        help_text=_(
+            "The outer edges [west, south, east, north], in its CRS, of its raster, or of the area its shapes were "
+            "drawn over. Empty for a file that is not ours, and for one written before this was recorded."
+        ),
+    )
+    crs = models.TextField(null=True, blank=True, editable=False, help_text=_("The CRS of those edges."))
     width = models.IntegerField(null=True, blank=True)
     height = models.IntegerField(null=True, blank=True)
     bands = models.IntegerField(null=True, blank=True, default=1)

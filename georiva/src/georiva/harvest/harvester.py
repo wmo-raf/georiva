@@ -42,6 +42,7 @@ from georiva.analysis.zonal_stats.tasks import (
     enqueue_lost_boundary_stats,
 )
 from georiva.core.extent_recalculation import item_moved, moves_asked_once
+from georiva.core.grids import settle_items
 from georiva.core.machine_plane.remote_assets import publish_variable
 from georiva.core.selection import as_dict, split_field_key
 from georiva.core.storage.asset_location import remote_q, store_q
@@ -810,23 +811,30 @@ class _Jurisdiction:
 
     def _replace_placement(self, mine: _Mine, item: UpstreamItem) -> None:
         """Give the Item of a re-synced asset the CRS and the area the Upstream now states, each if it
-        states one, and widen the collection to hold it (#1074). Only this feed's Item, and only while
-        it records no raster written here: one that does describes that raster."""
+        states one, and widen the collection to hold it (#1074). Only this feed's Item, and only while it
+        says no grid of a raster ingested here. What it holds of files copied here it goes on covering
+        (``core.grids``)."""
         from georiva.core.models import Item
 
-        unread = Item.objects.filter(assets=mine.pk, harvested_by_id=self.feed.pk, width__isnull=True)
-        if item.crs:
-            unread.exclude(crs=item.crs).update(crs=item.crs)
-        if not item.bbox:
-            return
         with transaction.atomic():
-            row = unread.filter(~Q(bounds=item.bbox) | Q(bounds__isnull=True)).select_for_update(of=("self",)).first()
+            unread = Item.objects.filter(pk=mine.item_pk, harvested_by_id=self.feed.pk, width__isnull=True)
+            row = unread.select_for_update(of=("self",)).first()
             if row is None:
                 return
-            was, row.bounds, row.geometry = row.bounds, item.bbox, item.geometry
+            was, changed = row.bounds, {}
+            if item.crs and item.crs != row.crs:
+                changed["crs"] = item.crs
+            if item.bbox and item.bbox != row.bounds:
+                changed |= {"bounds": item.bbox, "geometry": item.geometry}
+            if not changed:
+                return
+            Item.objects.filter(pk=row.pk).update(**changed)
+            settle_items([row.pk])
+            if "bounds" not in changed:
+                return
+            row.refresh_from_db(fields=["bounds"])
             row.collection = self.collection
-            Item.objects.filter(pk=row.pk).update(bounds=row.bounds, geometry=row.geometry)
-            self.collection.widen_extent(item.datetime, item.datetime, item.bbox)
+            self.collection.widen_extent(item.datetime, item.datetime, row.bounds)
             item_moved(row, was)
 
     def remove_gone(self, upstream_times: set, upstream_places: set, mapped: set, settled: set = frozenset()) -> int:

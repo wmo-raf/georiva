@@ -57,6 +57,7 @@ from .shared import (
     fingerprints,
     kept_variables,
     local_cogs,
+    require_grid,
     update,
     variable_array,
     variable_arrays,
@@ -217,11 +218,7 @@ def _write_run_into(root, store, reference_time, rows, *, chunk=None, only: bool
                 _fit_arrays(root)
             block = np.full((root[STEP].shape[0], height, width), np.nan, dtype=np.float32)
             for asset, field in zip(assets, fields, strict=True):
-                if field.data.shape != (height, width):
-                    raise ValueError(
-                        f"{asset.href} is {field.data.shape[0]}×{field.data.shape[1]} cells; the store's grid is "
-                        f"{height}×{width}."
-                    )
+                require_grid(root, asset, field)
                 block[step_index[int((asset.item.time - reference_time).total_seconds())]] = field.data
             dimensions = [REFERENCE_TIME, STEP, "y", "x"]
             array = variable_array(root, variable.slug, chunk, shape=_shape(root), dimension_names=dimensions)

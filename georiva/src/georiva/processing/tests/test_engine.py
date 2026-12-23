@@ -162,7 +162,7 @@ class RegisterAssetMaterializationTests(LiveMeanTemperature):
         item = Item.objects.create(collection=self.collection, time=datetime(2020, 1, 1, tzinfo=UTC))
         data = np.full((3, 2), 12.0, dtype="float32")
 
-        assets, grid = _register_asset(
+        assets = _register_asset(
             item,
             OutputAsset(variable=self.variable, array=data, bounds=[0, 0, 1, 1], width=2, height=3),
             writer,
@@ -171,8 +171,9 @@ class RegisterAssetMaterializationTests(LiveMeanTemperature):
 
         writer.write_cog.assert_called_once()
         self.assertEqual({a.format for a in assets}, {Asset.Format.COG})
-        # The grid the array was written with — run_unit stamps it on the item.
-        self.assertEqual((grid["bounds"], grid["width"], grid["height"]), ([0, 0, 1, 1], 2, 3))
+        # The grid the array was written with, on its asset and on the item that holds no other.
+        self.assertEqual((assets[0].raster_bounds, assets[0].width, assets[0].height), ([0, 0, 1, 1], 2, 3))
+        self.assertEqual((item.bounds, item.width, item.height), ([0, 0, 1, 1], 2, 3))
 
 
 class AssetOutputPathTests(LiveMeanTemperature):

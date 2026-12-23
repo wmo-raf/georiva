@@ -52,6 +52,7 @@ from .addresses import (  # noqa: F401
     render_config_token,
     scope_of,
     style_version_token,
+    texture_bounds,
     titiler_encoded_preview_url,
     titiler_preview_url,
     titiler_variable_root,

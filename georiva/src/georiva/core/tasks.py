@@ -130,6 +130,22 @@ def recalculate_extents(self, collection_ids: list[int]) -> int:
     return changed
 
 
+@app.task(
+    name="georiva.core.tasks.settle_item_grids",
+    base=ReadSideTask,
+    bind=True,
+    acks_late=True,
+    max_retries=0,
+    # Nothing waits on it: until it runs the Item covers more than it holds, and says no grid. Idempotent.
+    queue="georiva-default",
+)
+def settle_item_grids(self, item_ids: list[int]) -> int:
+    """Make Items that lost an Asset say what is true of those they still hold (``core/grids.py``)."""
+    from georiva.core.grids import settle_items
+
+    return settle_items(item_ids)
+
+
 @app.on_after_finalize.connect
 def setup_periodic_tasks(sender, **kwargs):
     register_periodic_tasks(

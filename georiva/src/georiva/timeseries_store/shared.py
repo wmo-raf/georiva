@@ -13,6 +13,7 @@ import numpy as np
 
 from georiva.core import values
 from georiva.core.values.timeseries_store import GRID, PERIOD, REFERENCE_TIME, STEP, TIME, repository
+from georiva.formats.grid import SPACING_TOLERANCE_CELLS
 
 logger = logging.getLogger(__name__)
 
@@ -91,7 +92,8 @@ def update(store, fields: dict) -> None:
 
 
 def grid(root, field) -> tuple[int, int]:
-    """The store's grid, set from ``field`` by the first write."""
+    """The store's grid, set from ``field`` by the first write: every array in it is on that one, and
+    :func:`require_grid` refuses a field on another."""
     if GRID not in root.attrs:
         root.attrs[GRID] = {
             "transform": list(field.transform)[:6],
@@ -101,6 +103,27 @@ def grid(root, field) -> tuple[int, int]:
         }
     held = root.attrs[GRID]
     return int(held["height"]), int(held["width"])
+
+
+def require_grid(root, asset, field) -> None:
+    """Refuse a field that is not on the store's grid: it would be answered for at other places than its own.
+
+    Variables of one Collection may be on grids of their own (``core.grids``); one store holds one."""
+    held = root.attrs[GRID]
+    height, width = int(held["height"]), int(held["width"])
+    where = f"{asset.href} ({asset.variable.slug})"
+    advice = "Leave its Variable out of the timeseries store, or rebuild the store if every Variable has changed grid."
+    if field.data.shape != (height, width):
+        raise ValueError(
+            f"{where} is {field.height}×{field.width} cells; the store's grid is {height}×{width}. {advice}"
+        )
+    mine, theirs = np.array(list(field.transform)[:6]), np.array(held["transform"][:6])
+    a, _, _, _, e, _ = theirs
+    # Judged at both ends of the grid, in cells: the rounding of a file's coordinates is a small part of one.
+    corners = np.array([[0, 0, 1], [width, height, 1]]).T
+    apart = np.abs((mine - theirs).reshape(2, 3) @ corners) / np.abs([[a], [e]])
+    if field.crs != held["crs"] or apart.max() > SPACING_TOLERANCE_CELLS:
+        raise ValueError(f"{where} is on other cells than the store's, as many of them. {advice}")
 
 
 def coordinate(root, name: str, wanted: list[int]) -> dict[int, int]:

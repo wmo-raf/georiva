@@ -453,10 +453,9 @@ def _write(asset, feed, raster: _Raster, writer) -> bool:
         )
         if upstream is not None:
             # The same row: `update_or_create` on (item, Variable, COG) finds it,
-            # and rewrites only what ingestion writes — its Provenance is not among them.
+            # and rewrites only what ingestion writes — its Provenance is not among them. The file has been
+            # read, so the asset says its grid, whatever the Upstream said of it (#1074).
             (local,) = materializer.record_cog(item=item, variable=asset.variable, written=written, timestamp=item.time)
-            # The file has been read, so its CRS is known whatever the Upstream said of it (#1074).
-            type(item).objects.filter(pk=item.pk, width__isnull=True).update(crs=raster.crs)
             # The upstream's checksum and metadata describe its file, not ours: kept as history only.
             Asset.objects.filter(pk=local.pk).update(
                 checksum="",

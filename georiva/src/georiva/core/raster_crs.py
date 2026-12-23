@@ -1,6 +1,7 @@
 """The CRS a collection's rasters are in, asked of its Items (#1074).
 
-Each Item records the CRS of its own raster. ``Collection.crs`` is another thing: the CRS of the collection's
+Each Item records the CRS its rasters are in, and where they are in several, each Asset its own
+(``core.grids``). ``Collection.crs`` is another thing: the CRS of the collection's
 extent, longitude and latitude whatever the rasters are in. STAC, the dataset pages and the Collection page
 ask here how a collection's data is projected. EDR's ``x-georiva.crs`` does not: it serves the extent's CRS.
 """
@@ -21,13 +22,14 @@ NOT_STATED = _("Not stated")
 
 def crs_of_collections(collection_pks: Iterable[int]) -> dict[int, list[str]]:
     """Each collection's distinct Item CRSs, as recorded: codes first, in order. One query, however many
-    collections; a collection none of whose Items records one is not in the answer."""
+    collections, and a second where an Item says none; a collection none of whose Items records one is not in
+    the answer."""
     recorded = {pk: [crs for crs in several if crs] for pk, several in _recorded(collection_pks).items()}
     return {pk: several for pk, several in recorded.items() if several}
 
 
 def _recorded(collection_pks: Iterable[int]) -> dict[int, list[str]]:
-    """The same, with "" last where an Item records none."""
+    """The same, with "" last where an Item, and its Assets, record none."""
     from georiva.core.models import Item
 
     found: dict[int, list[str]] = {}
@@ -35,6 +37,15 @@ def _recorded(collection_pks: Iterable[int]) -> dict[int, list[str]]:
     rows = Item.objects.filter(collection__in=set(collection_pks)).order_by()
     for pk, crs in rows.values_list("collection_id", "crs").distinct():
         found.setdefault(pk, []).append(crs)
+    # An Item says none where nobody has said, or where its Assets are in several: then they say.
+    unsaid = [pk for pk, several in found.items() if "" in several]
+    if unsaid:
+        rows = Item.objects.filter(collection__in=unsaid, crs="").order_by()
+        for pk in unsaid:
+            found[pk].remove("")
+        for pk, crs in rows.values_list("collection_id", "assets__crs").distinct():
+            if (crs or "") not in found[pk]:
+                found[pk].append(crs or "")
     for several in found.values():
         several.sort(key=lambda crs: (not crs, epsg(crs) is None, epsg(crs) or 0, crs))
     return found
