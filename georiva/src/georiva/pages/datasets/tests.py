@@ -1518,6 +1518,8 @@ class CollectionMetadataSectionTests(ForecastRunsFixture):
         Collection.objects.filter(pk=self.collection.pk).update(
             time_resolution="", time_start=None, time_end=None, item_count=0, crs="", bounds=None
         )
+        # The page says the Items' CRS, not the collection's (#1074).
+        Item.objects.filter(collection=self.collection).update(crs="")
         keys = [k for k, _ in self._table()]
 
         self.assertEqual(keys, ["File format", "Status", "EDR Collection"])

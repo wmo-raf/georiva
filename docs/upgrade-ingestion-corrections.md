@@ -292,4 +292,6 @@ Do this after the files are in again.
   keeps the wider area until an item is next deleted from it, or `recalculate_extents` is run.
 - A Full Zarr store keeps its grid when files arrive at another resolution (#1081).
 - A file of a multi-file item that is on another grid than the others is placed correctly itself, but the item describes the last file's grid.
+- A harvested item whose upstream does not state a CRS (the STAC projection extension) is shown as EPSG:4326 until its file is
+  copied here. Items harvested before the upgrade are too, until the upstream republishes them.
 - A partly ingested file that is fetched again reopens its model run, which then closes again after a quiet period.

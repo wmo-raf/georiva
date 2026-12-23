@@ -23,6 +23,7 @@ from datetime import timedelta
 
 from rest_framework import serializers
 
+from georiva.core import raster_crs
 from georiva.core.machine_plane import titiler_encoded_preview_url, titiler_preview_url
 from georiva.core.machine_plane.colour_table import as_colormap, colour_table, encoding_curve, render_expression
 from georiva.core.machine_plane.render_contract import render_contract
@@ -82,6 +83,9 @@ def download_auth_schemes() -> dict:
         },
     }
 
+
+#: The context key a list of collections puts their Items' CRSs under, asked in one query.
+ITEM_CRS = "_item_crs"
 
 #: The formats of a data asset: what an Item's data entry and a render can name.
 DATA_FORMATS = (Asset.Format.COG, Asset.Format.GEOTIFF, Asset.Format.ZARR)
@@ -395,8 +399,8 @@ class STACItemSerializer(serializers.Serializer, STACBaseURLMixin):
         if obj.width and obj.height:
             props["proj:shape"] = [obj.height, obj.width]
         if obj.crs:
-            props["proj:epsg"] = self._parse_epsg(obj.crs)
-            props["proj:wkt2"] = self._crs_to_wkt2(obj.crs)
+            props["proj:epsg"] = raster_crs.epsg(obj.crs)
+            props["proj:wkt2"] = raster_crs.wkt(obj.crs)
         if obj.resolution_x and obj.resolution_y:
             props["proj:transform"] = self._build_transform(obj)
 
@@ -479,22 +483,6 @@ class STACItemSerializer(serializers.Serializer, STACBaseURLMixin):
             return day_start(start).isoformat(), day_end(end).isoformat()
 
         return None, None
-
-    def _parse_epsg(self, crs: str) -> int | None:
-        if crs and crs.upper().startswith("EPSG:"):
-            try:
-                return int(crs.split(":")[1])
-            except (ValueError, IndexError):
-                pass
-        return None
-
-    def _crs_to_wkt2(self, crs: str) -> str | None:
-        try:
-            from rasterio.crs import CRS
-
-            return CRS.from_user_input(crs).to_wkt()
-        except Exception:
-            return None
 
     def _build_transform(self, obj) -> list | None:
         if obj.grid_bounds and obj.resolution_x:
@@ -700,8 +688,14 @@ class STACVariableCollectionSerializer(serializers.Serializer, STACBaseURLMixin)
         if collection.time_resolution:
             summaries["georiva:time_resolution"] = collection.time_resolution
 
-        if collection.crs:
-            summaries["proj:epsg"] = [self._parse_epsg(collection.crs)]
+        # Projection extension: what the Items' own fields hold. A CRS with no EPSG code is null there, as the
+        # extension has it, and its definition stands beside it. No Items, nothing to summarise.
+        several = self._item_crs(collection)
+        if several:
+            summaries["proj:epsg"] = list(dict.fromkeys(raster_crs.epsg(crs) for crs in several))
+            uncoded = [raster_crs.wkt(crs) for crs in several if raster_crs.epsg(crs) is None]
+            if any(uncoded):
+                summaries["proj:wkt2"] = [definition for definition in uncoded if definition]
 
         # Forecast metadata
         if collection.is_forecast:
@@ -711,13 +705,12 @@ class STACVariableCollectionSerializer(serializers.Serializer, STACBaseURLMixin)
 
         return summaries
 
-    def _parse_epsg(self, crs: str) -> int | None:
-        if crs and crs.upper().startswith("EPSG:"):
-            try:
-                return int(crs.split(":")[1])
-            except (ValueError, IndexError):
-                pass
-        return None
+    def _item_crs(self, collection) -> list[str]:
+        """The CRSs of ``collection``'s Items: from the context where a list asked for all of its own at once."""
+        asked = self.context.get(ITEM_CRS)
+        if asked is None:
+            asked = raster_crs.crs_of_collections([collection.pk])
+        return asked.get(collection.pk, [])
 
     def get_item_assets(self, obj):
         """Declare expected assets for this variable."""
@@ -1067,8 +1060,9 @@ class STACVariableCollectionListSerializer(serializers.Serializer, STACBaseURLMi
     links = serializers.SerializerMethodField()
 
     def get_collections(self, obj):
-        variables = obj.get("variables", [])
-        return [STACVariableCollectionSerializer(v, context=self.context).data for v in variables]
+        variables = list(obj.get("variables", []))
+        context = {**self.context, ITEM_CRS: raster_crs.crs_of_collections(v.collection_id for v in variables)}
+        return [STACVariableCollectionSerializer(v, context=context).data for v in variables]
 
     def get_links(self, obj):
         base_url = self._get_base_url()

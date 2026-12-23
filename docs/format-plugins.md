@@ -525,7 +525,8 @@ GeoTIFF handler does.
 A plugin hands out the grid's true edges in its own CRS, and the COG is written with them. Ingestion works out the
 extent an Item records in `bounds` — longitude and latitude, cut to -180..180 and -90..90 — with
 `geoprocessing.placement.wgs84_extent`, and keeps the raster's own edges in `raster_bounds` where they differ. Read
-`Item.grid_bounds` (with `crs`, `width` and `height`) for where the cells are, never `bounds`. Derived products do not
+`Item.grid_bounds` (with `crs`, `width` and `height`) for where the cells are, never `bounds`. `Collection.crs` is
+the CRS of the collection's extent, not of its rasters: ask `core/raster_crs.py`, which reads the Items. Derived products do not
 read a projected grid; they refuse it.
 
 ### Bounds computation

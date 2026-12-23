@@ -42,8 +42,10 @@ class FieldsWithNoFormTests(TestCase):
 
     def test_the_six_fields_are_shown(self):
         Collection.objects.filter(pk=self.collection.pk).update(
-            crs="EPSG:32736", bounds=[33.5, -4.75, 41.9, 5.5], time_resolution="daily", is_forecast=True
+            bounds=[33.5, -4.75, 41.9, 5.5], time_resolution="daily", is_forecast=True
         )
+        # Its rasters' CRS, which its Items record (#1074).
+        self.collection.items.update(crs="EPSG:32736")
 
         rows = details_rows(self.client.get(self.url))
 

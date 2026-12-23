@@ -12,7 +12,7 @@ from wagtail.contrib.routable_page.models import RoutablePageMixin, path
 from wagtail.models import Page
 
 from georiva.analysis.zonal_stats.service import offered_levels
-from georiva.core import retention
+from georiva.core import raster_crs, retention
 from georiva.core.machine_plane import (
     MARTIN_PREFIX,
     martin_boundary_stats_url,
@@ -397,6 +397,7 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
                 "page": self,
                 "catalog": catalog,
                 "collection": collection,
+                "crs_labels": raster_crs.labels_of_collection(collection),
                 "variables": variables,
                 "ungrouped_variables": ungrouped_variables,
                 "variable_groups": variable_groups,

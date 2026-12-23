@@ -235,12 +235,14 @@ class MirrorResyncsWhatChangedUpstreamTests(HarvestFeedMixin, TestCase):
             day(1),
             {"rainfall": UpstreamAsset(href=rain_href(1), checksum="bbbb")},
             bbox=[20.0, -10.0, 50.0, 10.0],
+            crs="EPSG:32737",
             updated=self.UPDATED + timedelta(days=1),
         )
 
         self.harvest()
 
         item = Asset.objects.get().item
+        self.assertEqual(item.crs, "EPSG:32737")
         self.assertEqual(item.bounds, [20.0, -10.0, 50.0, 10.0])
         self.assertEqual(item.collection.bounds, [20.0, -10.0, 50.0, 10.0])
 
