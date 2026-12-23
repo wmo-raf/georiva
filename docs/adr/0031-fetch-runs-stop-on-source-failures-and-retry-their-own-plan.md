@@ -129,11 +129,15 @@ fetching the rows that failed, with no help from the source plugin.
       a cancelled harvest never reaches that stage. A cancel that comes once
       it is withdrawing is too late, and the run completes.
     - **What does not start.** The later collections of the same job, or of the same
-      scheduled tick (ADR 0068). They stay due, so the feed's next wake-up runs them.
+      scheduled tick (ADR 0068). A tick's stay due, so the feed's next wake-up runs
+      them. A job's need not have been due: Run now fetches every collection, and one
+      not reached is fetched when its own interval has passed.
     - **What comes next.** A cancelled run is not retried, nor is one that was
       asked to stop and ended another way before it heard. The schedule is
       untouched: the cancelled collection is due again once its interval has passed
-      since the run began, and a harvest reads its whole window again.
+      since the run began. A harvest of a catalog reads its whole window again; one of a
+      store asks again about the runs it does not hold whole, and only Run now
+      re-checks those that are closed and complete (ADR 0044 §6).
     - **What is recorded.** No `FetchRunFinished`, and the feed's `last_run_status`
       stays as it was: a cancel says nothing about the source. A feed none of whose
       runs came to anything but a cancel reads **No completed run**, with the new

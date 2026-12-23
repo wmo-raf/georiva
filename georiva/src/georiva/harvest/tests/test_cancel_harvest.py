@@ -14,6 +14,7 @@ from django.urls import reverse
 from georiva.core.machine_plane.remote_assets import publish_variable
 from georiva.core.models import Asset, Collection, Item
 from georiva.harvest import harvester
+from georiva.harvest.models import UpstreamShape
 from georiva.harvest.tasks import run_harvest
 from georiva.harvest.upstream import UpstreamUnreachable
 from georiva.organisations.testing import dial_org
@@ -165,3 +166,12 @@ class CancelAHarvestTests(HarvestFeedMixin, TestCase):
 
         self.assertContains(page, "nothing is removed")
         self.assertContains(page, "whole window")
+
+    def test_of_a_store_it_says_that_whole_runs_are_not_asked_about_again(self):
+        type(self.feed).objects.filter(pk=self.feed.pk).update(upstream_shape=UpstreamShape.STORE)
+        run = FetchRun.begin(data_feed=self.feed, collection=self.feed.ensure_collection())
+
+        page = self.client.get(reverse("data_feed_fetch_run_cancel", args=[self.feed.pk, run.pk]))
+
+        self.assertNotContains(page, "whole window again")
+        self.assertContains(page, "A closed run that is complete is checked again only by “Harvest now”")

@@ -33,7 +33,14 @@
                 {% if not feed.is_active %}
                     <li>{% trans "This feed is switched off, so nothing runs after it until you press “Run now”." %}</li>
                 {% elif real_feed.fetches_files %}
-                    <li>{% trans "The feed's schedule does not change. This collection is due again once its interval has passed, and that run fetches what the source then offers and is not here yet. Collections not started are due at the feed's next run." %}</li>
+                    <li>{% trans "The feed's schedule does not change. This collection is due again once its interval has passed, and that run fetches what the source then offers and is not here yet." %}</li>
+                    {% if run.loader_job_id %}
+                        <li>{% trans "This run was not started by the schedule, so collections not started may not be due: each is fetched when its own interval has passed." %}</li>
+                    {% else %}
+                        <li>{% trans "Collections not started are still due: the feed's next run starts them." %}</li>
+                    {% endif %}
+                {% elif real_feed.is_store %}
+                    <li>{% trans "The feed's schedule does not change. The next harvest asks the store again about every run in the window it does not hold whole. A closed run that is complete is checked again only by “Harvest now”." %}</li>
                 {% else %}
                     <li>{% trans "The feed's schedule does not change. The next harvest reads the whole window again." %}</li>
                 {% endif %}
