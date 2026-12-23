@@ -461,6 +461,7 @@ class Loader:
                         walk.in_flight = ff
                     try:
                         self._bucket.copy(existing_path, dest_path)
+                        self._take_up_again(dest_path)
                         # Counted only once its row says so: a row that cannot be
                         # marked goes to the re-download, which counts it there.
                         if ff:
@@ -664,7 +665,7 @@ class Loader:
         Strategy:
         1. FileIngestion query (fast, no storage I/O) — only PENDING/PROCESSING
            because COMPLETED means the source file was already deleted by
-           SourceFileManager.cleanup().
+           SourceFileManager.settle().
         2. Direct storage check on sibling collection paths — catches the case
            where the file exists in MinIO but has no FileIngestion entry
            (dropped event, manual upload, consumer restart, etc.).
@@ -748,6 +749,7 @@ class Loader:
                 self.logger.exception(f"Failed to store {storage_path}")
                 return fetch_result.fail(f"Storage write failed: {e}", FailureScope.SOURCE)
 
+            self._take_up_again(storage_path, processed_path)
             self.logger.debug(f"Stored: {storage_path}")
 
             fetch_result.duration_seconds = time.time() - start_time
@@ -823,6 +825,20 @@ class Loader:
         """Store file in the sources bucket."""
         with open(local_path, "rb") as f:
             self._bucket.save(storage_path, f)
+
+    def _take_up_again(self, storage_path: str, local_copy: Path | None = None):
+        """Decide what becomes of a file ingested, or failed, before and now stored again.
+
+        The consumer decides the same from the Bucket notification. Here too, so that it is
+        settled before the file counts as stored: a run fetched again would otherwise be
+        closed as this fetch ends, on what it held before (ADR 0026). Never fails the fetch.
+        """
+        from georiva.ingestion.rewrites import take_up_fetched_again
+
+        try:
+            take_up_fetched_again(storage_path, just_written=True, local_copy=local_copy)
+        except Exception:
+            self.logger.exception(f"Left for the consumer to compare with what was ingested: {storage_path}")
 
     # =========================================================================
     # Temp Directory Management

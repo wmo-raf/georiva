@@ -54,6 +54,9 @@ class IngestionResult:
     # Which write of the file was read (Bucket.version_of), None when nothing was stored
     read_version: str | None = None
 
+    # SHA-256 of the file as read, for one from the sources bucket (``FileIngestion.read_digest``).
+    read_digest: str = ""
+
     # Turned away rather than broken: retrying the same file with the same feed
     # settings cannot succeed (ADR 0056). Recorded as ``refused``, never retried by the Sweep.
     refused: bool = False

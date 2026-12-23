@@ -235,6 +235,10 @@ retries it up to `MAX_RETRIES`, and it opens its model run without counting as a
 deleted (`SourceFileManager.settle`) only after `completed` is recorded; until that is done the row is
 `source_unsettled`, and the Sweep finishes it.
 
+A key written again after its row ended goes through `ingestion/rewrites.py`: `unread_write` says whether the last
+attempt read what is stored (`FileIngestion.read_version`), and `take_up_fetched_again` decides for `sources`, where only
+changed content is ingested and an unchanged copy is deleted. Compare content by ETag or `read_digest`, never by version.
+
 What the file does not hold (a variable, or one at some steps) is not a failure: `IngestionResult.add_not_held` notes
 it, `FileIngestion.not_held` keeps it for the file's page, and the file completes. So a format plugin raises for what
 it cannot read and answers "no times" only for what is not there. A file holding none of what is asked of it fails.

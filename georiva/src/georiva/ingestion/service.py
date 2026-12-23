@@ -1,6 +1,7 @@
 import logging
 from datetime import datetime
 from functools import partial
+from hashlib import sha256
 
 import pytz
 from django.db import transaction
@@ -243,14 +244,17 @@ class IngestionService:
             # Read before the download, never after: a write landing in between is then
             # one the cleanup will not delete, rather than one it deletes unread.
             read_version = origin.version_of(file_path)
-            result.read_version = read_version
+            result.read_version = read_version or FileIngestion.NO_WRITE
 
             try:
                 sfm = self._source_file_manager
                 nothing_to_write = 0
                 found_any = False
                 timestamps, n_vars = [], 0
-                with sfm.download_to_temp(origin, file_path) as local_path:
+                # Only a file fetched again is compared with what was ingested; a sent one never is.
+                digest = sha256() if origin_bucket == BucketType.SOURCES else None
+                with sfm.download_to_temp(origin, file_path, digest=digest) as local_path:
+                    result.read_digest = digest.hexdigest() if digest else ""
                     ctx.beat()
                     if reference_time is None and (feed := PushFeed.forecast_feed_of(catalog)) is not None:
                         try:

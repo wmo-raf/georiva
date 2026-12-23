@@ -32,13 +32,13 @@ class SourceFileManager:
     # =========================================================================
 
     @contextmanager
-    def download_to_temp(self, origin: "Bucket", file_path: str):
+    def download_to_temp(self, origin: "Bucket", file_path: str, *, digest=None):
         """
         Stream a file from *origin* to a local temporary directory.
 
         Yields the local Path and cleans up automatically on exit.
         Streams in 8 MB chunks to keep memory flat regardless of file
-        size — important for large files.
+        size — important for large files. ``digest``, a hashlib object, is fed what is read.
         """
         original_name = Path(file_path).name
 
@@ -48,6 +48,8 @@ class SourceFileManager:
             with origin.open(file_path, "rb") as src, open(tmp_path, "wb") as dst:
                 while chunk := src.read(8 * 1024 * 1024):  # 8 MB chunks
                     dst.write(chunk)
+                    if digest is not None:
+                        digest.update(chunk)
 
             yield tmp_path
 

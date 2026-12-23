@@ -10,7 +10,6 @@ from unittest.mock import patch
 
 import numpy as np
 from django.contrib.auth import get_user_model
-from django.contrib.contenttypes.models import ContentType
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase
 from django.urls import reverse
@@ -20,7 +19,7 @@ from rasterio.transform import from_bounds
 from georiva.core.models import Asset, Catalog, Collection, Unit, Variable
 from georiva.core.storage import BucketType, get_bucket_config, storage
 from georiva.ingestion.consumer import _handle_event
-from georiva.ingestion.models import Delivery, FileIngestion, FileIngestionJob, PushFeed, PushSender
+from georiva.ingestion.models import Delivery, FileIngestion, PushFeed, PushSender
 from georiva.ingestion.tasks import process_incoming_file, sweep_unprocessed
 from georiva.ingestion.unprocessed import reingest_records
 from georiva.organisations.testing import dial_org, make_organisation
@@ -76,11 +75,12 @@ class GeoTIFFCatalogFixture(TestCase):
         for key in bucket.list_keys("test-org"):
             bucket.delete(key)
 
-    def notify(self, key, bucket=BucketType.INCOMING, principal="AKSENDER"):
+    def notify(self, key, bucket=BucketType.INCOMING, principal="AKSENDER", sequencer=None, version_id=None):
         """The bucket's notification of a write, as the consumer hears it."""
+        write = {name: value for name, value in (("sequencer", sequencer), ("versionId", version_id)) if value}
         _handle_event(
             {
-                "s3": {"bucket": {"name": get_bucket_config()[bucket]["name"]}, "object": {"key": key}},
+                "s3": {"bucket": {"name": get_bucket_config()[bucket]["name"]}, "object": {"key": key, **write}},
                 "userIdentity": {"principalId": principal},
             }
         )
@@ -89,15 +89,6 @@ class GeoTIFFCatalogFixture(TestCase):
         """Run every ingestion queued so far, as the worker would."""
         while self.dispatched:
             kwargs = self.dispatched.pop(0)
-            job = FileIngestionJob.objects.filter(pk=kwargs.get("job_id")).first()
-            if job is None:  # as the task does for a file nobody uploaded
-                job = FileIngestionJob.objects.create(
-                    content_type=ContentType.objects.get_for_model(FileIngestionJob, for_concrete_model=False),
-                    file_path=kwargs["file_path"],
-                    bucket=kwargs["origin_bucket"],
-                )
-                kwargs["job_id"] = job.pk
-            job.clear_cache()  # rolled-back tests reuse job ids, and a job's state is cached by id
             try:
                 process_incoming_file.run(**kwargs)
             except Exception:  # noqa: S110 - a failed file is judged by its row

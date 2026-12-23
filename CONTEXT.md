@@ -256,6 +256,9 @@ ingested**: `failed` with items to its name, its source kept, retried by the Swe
 arrived in its model run (ADR 0026). What the file simply does not hold (one file per variable, no step 0 of an
 average) is no loss: the file completes, and `not_held` lists it for the operator. A file holding nothing asked of it
 fails.
+A key written again after its file ended is one more ingestion of the same record: always after a failure, always for a
+file sent to `incoming`, but for a file fetched into `sources` only when its content changed (`read_digest`); an
+unchanged one is deleted from the bucket.
 _Avoid_: IngestionLog
 
 **RunIngestion**:
@@ -382,7 +385,8 @@ _Avoid_: dead letter, rejected folder
 A periodic safety-net task that finds files in MinIO that have no corresponding `FileIngestion` record and
 registers them for processing. Sweep is not an acquisition event — it creates `FileIngestion` records directly,
 without a `FetchRun` or `UploadSession`. In `incoming`, what it finds becomes a Delivery marked "found by sweep",
-unless one is still waiting for that file (a person's upload, or a Retry): then that one is accepted.
+unless one is still waiting for that file (a person's upload, or a Retry): then that one is accepted. It also finds a
+file written again since its ingestion completed or failed, when the notification was lost.
 _Avoid_: sweep arrival, sweep ingestion
 
 ### Remote collections

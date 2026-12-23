@@ -107,6 +107,8 @@ georiva/src/georiva/          # Main Django application
 │   ├── service.py            # Main IngestionService (orchestrates full pipeline)
 │   ├── tasks.py              # Celery tasks (process_incoming_file, sweep_unprocessed)
 │   ├── models.py             # FileIngestion (distributed locking, state machine), RunIngestion, PushFeed, Delivery
+│   ├── rewrites.py           # A key written again after its file ended: a fetched file is ingested only if its content
+│   │                         #   changed, else its copy is deleted; anything sent over a failed file is ingested
 │   ├── extractor.py          # Data extraction
 │   ├── asset_writer.py       # COG asset writer (encoded textures on-demand, ADR 0021)
 │   └── clipper.py            # Boundary clipping (clip_mode none/bbox/mask; `display` crops only the map, ADR 0038)
