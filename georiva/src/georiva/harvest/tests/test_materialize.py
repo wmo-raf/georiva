@@ -91,7 +91,7 @@ class KeptWriter:
         self.versions: dict[str, int] = {}
         self.bucket = KeptBucket(self.written, self.versions)
 
-    def write_cog(self, data, output_path, bounds, crs="EPSG:4326", nodata=None):
+    def write_cog(self, data, output_path, bounds, crs="EPSG:4326", nodata=None, overview_resampling="average"):
         self.depths.append(len(connection.savepoint_ids))
         self.written[output_path] = numpy.array(data)
         self.nodata[output_path] = nodata

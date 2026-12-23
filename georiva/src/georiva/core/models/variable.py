@@ -120,6 +120,11 @@ class VectorComponents:
         return split_field_key(self.u)[1] == split_field_key(self.v)[1]
 
 
+#: The words of a CF standard name that say its values are angles on a circle:
+#: ``wind_from_direction``, ``direction_of_sea_ice_velocity``, ``solar_azimuth_angle``.
+_CIRCULAR_WORDS = frozenset({"direction", "azimuth"})
+
+
 class Variable(TimeStampedModel, ClusterableModel, Orderable):
     """
     A user-facing variable
@@ -724,6 +729,23 @@ class Variable(TimeStampedModel, ClusterableModel, Orderable):
     @property
     def is_derived(self):
         return self.transform_type != self.TransformType.PASSTHROUGH
+
+    @property
+    def holds_direction(self) -> bool:
+        """Whether its values are angles on a circle, such as a wind's direction, so an average of
+        them is misleading: that of 350° and 10° is 180° (#1074).
+
+        One computed from u and v says so by its transform. Any other — read from a file, copied from
+        an Upstream, made by a product — says it by its CF standard name; and one with no standard
+        name is taken for a direction when it is stored in degrees or radians, since nothing says it
+        is an angle that may be averaged."""
+        from georiva.core.unit_utils import is_angle
+
+        if self.transform_type == self.TransformType.VECTOR_DIRECTION:
+            return True
+        if self.standard_name:
+            return not _CIRCULAR_WORDS.isdisjoint(self.standard_name.split("_"))
+        return is_angle(self.source_unit.symbol)
 
     def _named_sources(self) -> dict[str, str]:
         """Each of its sources' kind (``primary``, ``u_component``, …) with the name it gives."""

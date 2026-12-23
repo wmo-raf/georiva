@@ -173,6 +173,9 @@ class AssetMaterializer:
         first), and the statistics are band 1's, without that value. Only a
         geometry mask over an array with no nodata gives it one: NaN, or for
         integers a value of the dtype's own (``mask_fill``) (#725).
+
+        The overviews average the cells under them, except a direction's
+        (``Variable.holds_direction``), which take one of them (#1074).
         """
         bounds = normalize_bounds(bounds)
 
@@ -189,7 +192,14 @@ class AssetMaterializer:
         bands = data.shape[0] if data.ndim == 3 else 1
         path = self.cog_path(item, variable, timestamp)
         try:
-            stored, receipt = self.writer.write_cog(data, path, tuple(bounds), crs, nodata=nodata)
+            stored, receipt = self.writer.write_cog(
+                data,
+                path,
+                tuple(bounds),
+                crs,
+                nodata=nodata,
+                overview_resampling="nearest" if variable.holds_direction else "average",
+            )
         except Exception as e:
             logger.error("COG save failed for %s: %s", variable.slug, e)
             raise

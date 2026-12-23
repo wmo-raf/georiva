@@ -107,7 +107,8 @@ never copied.**
    one band, holds the newest single-band asset's dtype, shape and chunks; a multi-band copy, or one of a dtype its
    older copies do not share (those made before #725 were `float32`), is left out of it by reason, shown on the
    Variable's Virtual Zarr pages, rather than stalling every later append (#732). Overviews are
-   still built by averaging, so a categorical integer upstream's coarse zoom levels are averages of its classes. It does not take the Loader's
+   still built by averaging, so a categorical integer upstream's coarse zoom levels are averages of its classes; only
+   a direction's are not (`Variable.holds_direction`, #1074), since 350° and 10° average to 180°. It does not take the Loader's
    bucket round-trip: ingestion from a file ingests every Variable that names a source in it, and a harvested
    Variable names none — each upstream file is one Variable at one time already. So a materialization leaves no
    `FetchedFile` row; what fails stays Remote and due, and a later harvest sends it again — except an href the
