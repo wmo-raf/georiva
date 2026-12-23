@@ -30,6 +30,13 @@ def org_slug_from_key(key):
     return head or None
 
 
+def catalog_slug_from_key(key):
+    """The catalog slug a bucket key is filed under, or ``None`` when it names none."""
+    segments = str(key or "").lstrip("/").split("/")
+    # The last segment is the file's own name.
+    return segments[1] or None if len(segments) > 2 else None
+
+
 def resolve_org_catalog(org_slug, catalog_slug, *, require_active=True):
     """Resolve ``(org_slug, catalog_slug)`` to a Catalog.
 

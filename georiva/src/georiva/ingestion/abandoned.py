@@ -94,9 +94,7 @@ def _ingest_from_storage(delivery) -> bool:
         log, created = FileIngestion.register(BucketType.INCOMING, key, reference_time=reference_time)
         if not created:
             FileIngestion.reset_for_reingest(BucketType.INCOMING, key)
-        intervention = write_sweep_intervention(
-            SWEEP_NAME, "unprocessed_file_found", log.pk, BucketType.INCOMING, key
-        )
+        intervention = write_sweep_intervention(SWEEP_NAME, "unprocessed_file_found", log.pk, BucketType.INCOMING, key)
         with caused_by(intervention):
             tasks.process_incoming_file.delay(
                 file_path=key,

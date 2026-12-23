@@ -413,10 +413,8 @@ def push_feed_sign(request, pk):
     in the queue. For the same reason this restarts the wait (``WAITING_WINDOW``) for this file
     and those behind it: their page is still open, however long the batch takes.
     """
-    from django.utils import timezone
-
     from georiva.core.storage import storage
-    from georiva.ingestion.models import Delivery, PushFeed
+    from georiva.ingestion.models import PushFeed
 
     if request.method != "POST":
         return JsonResponse({"error": "Method not allowed"}, status=405)
@@ -427,12 +425,10 @@ def push_feed_sign(request, pk):
     if refusal is not None:
         return refusal
 
-    waiting = config.deliveries.filter(status=Delivery.Status.RECEIVED, awaits_completion=True)
-    if not waiting.filter(pk=delivery.pk).exists():
+    if not delivery.restart_wait():
         return JsonResponse(
             {"error": delivery.reason or str(_("This file is no longer waiting to be sent."))}, status=409
         )
-    waiting.filter(session_id=delivery.session_id, pk__gte=delivery.pk).update(received_at=timezone.now())
 
     return JsonResponse({"upload_url": storage.incoming.get_upload_url(delivery.file_path, PRESIGN_TTL)})
 

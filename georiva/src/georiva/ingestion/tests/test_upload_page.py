@@ -216,7 +216,7 @@ class UploadDestinationTests(TestCase):
 
         self.assertContains(response, "new URL(url).host")
         self.assertContains(response, "'HTTP ' + xhr.status")
-        self.assertContains(response, "failed.push(files[i].name + (reason")
+        self.assertContains(response, "batch.failedToSend(files[i].name, reason)")
 
 
 class ExtractTimesTests(TestCase):

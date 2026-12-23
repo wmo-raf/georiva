@@ -210,6 +210,7 @@ class FileTransitionEventTests(IngestionEventsTestCase):
 
         self.assertEqual((event["id"], event["org"], event["status"]), (self.fi.pk, "test-org", "processing"))
         self.assertEqual((event["bucket"], event["file_path"]), ("incoming", self.PATH))
+        self.assertEqual(event["catalog"], "cat")
         self.assertIsNotNone(event["created_at"])
 
     def test_a_lock_not_taken_publishes_nothing(self):

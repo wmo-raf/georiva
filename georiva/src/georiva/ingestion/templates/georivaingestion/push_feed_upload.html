@@ -273,6 +273,11 @@ document.addEventListener('DOMContentLoaded', function () {
         el.className = 'mup-row-status mup-row-status--' + status;
     }
 
+    // A file that failed, as the page names it: with the reason when there is one.
+    function describeFailure(name, reason) {
+        return name + (reason ? ' (' + reason + ')' : '');
+    }
+
     // ── Time pre-fill (GeoTIFF rows) ───────────────────────────────────────
     function prefillRowTime(file, row) {
         const fd = new FormData();
@@ -339,7 +344,8 @@ document.addEventListener('DOMContentLoaded', function () {
 
         const pending  = new Map();  // delivery id → {name, row}, for each file being ingested
         const jobIds   = new Set();
-        const failures = [];
+        const notSent  = [];         // files that never reached ingestion, as described
+        const failures = [];         // files whose ingestion failed, likewise
         let allSent = false;
         let done = false;
         let pollTimer = null;
@@ -354,14 +360,15 @@ document.addEventListener('DOMContentLoaded', function () {
         function finishIfOver() {
             if (done || !allSent || pending.size) return;
             close();
-            const ok = failures.length === 0;
+            const failed = notSent.concat(failures);
+            const ok = failed.length === 0;
             spinner.classList.add('mup-spinner--hidden');
             titleEl.textContent = ok
                 ? '{% trans "Ingestion complete" %}'
                 : '{% trans "Ingestion finished with errors" %}';
             summaryEl.textContent = ok
                 ? '{% trans "Items and assets created successfully." %}'
-                : '{% trans "These files failed:" %} ' + failures.join(', ');
+                : '{% trans "These files failed:" %} ' + failed.join(', ');
             summaryEl.className = 'mup-log-summary ' + (ok ? 'mup-log-summary--success' : 'mup-log-summary--error');
         }
 
@@ -374,7 +381,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 return;
             }
             setRowStatus(sent.row, 'failed', '{% trans "failed" %}', file.error);
-            failures.push(sent.name + (file.error ? ' (' + file.error + ')' : ''));
+            failures.push(describeFailure(sent.name, file.error));
         }
 
         function poll() {
@@ -418,7 +425,8 @@ document.addEventListener('DOMContentLoaded', function () {
                 poll();
             },
             // A file never got as far as ingestion.
-            notSent: function (description) { failures.push(description); },
+            failedToSend: function (name, reason) { notSent.push(describeFailure(name, reason)); },
+            notSent: notSent,
             // Nothing more will be sent.
             allSent: function () { allSent = true; finishIfOver(); },
             close: close,
@@ -460,11 +468,11 @@ document.addEventListener('DOMContentLoaded', function () {
 
     // The batch is over, one way or another: say which files did not go. With none sent, the form
     // stays as it was, to try again.
-    function endSending(batch, failed, total) {
-        if (failed.length) {
-            showError('{% trans "These files were not uploaded:" %} ' + failed.join(', '));
+    function endSending(batch, total) {
+        if (batch.notSent.length) {
+            showError('{% trans "These files were not uploaded:" %} ' + batch.notSent.join(', '));
         }
-        if (failed.length === total) {
+        if (batch.notSent.length === total) {
             batch.close();
             resetRows();
             return;
@@ -526,18 +534,15 @@ document.addEventListener('DOMContentLoaded', function () {
                 }
 
                 const batch = followBatch(res.data.upload_session_id);
-                const failed = [];
                 res.data.files.forEach(function (f, i) {
                     if (f.id) {
                         batch.sent(f.id, f.job_id, files[i].name, fileRows[i]);
                         return;
                     }
-                    const description = files[i].name + (f.error ? ' (' + f.error + ')' : '');
                     setRowStatus(fileRows[i], 'failed', '{% trans "failed" %}', f.error);
-                    failed.push(description);
-                    batch.notSent(description);
+                    batch.failedToSend(files[i].name, f.error);
                 });
-                endSending(batch, failed, files.length);
+                endSending(batch, files.length);
             });
     }
 
@@ -546,7 +551,6 @@ document.addEventListener('DOMContentLoaded', function () {
     // URL is asked for as its file's turn comes, or it could expire in the queue.
     function uploadPresigned(files, prepared) {
         const batch = followBatch(prepared.upload_session_id);
-        const failed = [];
 
         function sendFrom(i) {
             if (i >= files.length) return Promise.resolve();
@@ -569,13 +573,12 @@ document.addEventListener('DOMContentLoaded', function () {
                 .catch(function (err) {
                     const reason = err && err.message ? err.message : '';
                     setRowStatus(row, 'failed', reason ? '{% trans "failed" %}: ' + reason : '');
-                    failed.push(files[i].name + (reason ? ' (' + reason + ')' : ''));
-                    batch.notSent(failed[failed.length - 1]);
+                    batch.failedToSend(files[i].name, reason);
                 })
                 .then(function () { return sendFrom(i + 1); });
         }
 
-        return sendFrom(0).then(function () { endSending(batch, failed, files.length); });
+        return sendFrom(0).then(function () { endSending(batch, files.length); });
     }
 
     form.addEventListener('submit', function (e) {

@@ -17,6 +17,7 @@ from georiva.core.testing import sign_in_member
 from georiva.ingestion.models import FileIngestion, FileIngestionFinished, FileIngestionJob, PushFeed
 from georiva.ingestion.result import IngestionResult
 from georiva.ingestion.service import IngestionService
+from georiva.ingestion.testing import use_own_channel
 from georiva.organisations.testing import dial_org, make_organisation
 
 KEY = "test-org/wrf/surface/wrf.nc"
@@ -34,6 +35,7 @@ def make_job(path=KEY):
 
 class CancelBase(TestCase):
     def setUp(self):
+        use_own_channel(self)
         dial_org(self.client)
         self.catalog = Catalog.objects.create(
             organisation=make_organisation(), name="WRF", slug="wrf", file_format="netcdf"
