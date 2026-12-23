@@ -42,6 +42,7 @@ def _tree(organisation, visibility=Collection.Visibility.PUBLIC, collection_slug
         value_min=0,
         value_max=1,
         is_active=True,
+        sources=[("primary", {"source_name": "band_1"})],
     )
     return catalog, collection
 
@@ -61,7 +62,6 @@ def _process(file_path, timestamps, *, fail=False):
         patch("georiva.ingestion.service.storage"),
         patch("georiva.ingestion.service.format_registry") as registry,
         patch("georiva.ingestion.service.IngestionHandler", return_value=handler),
-        patch.object(IngestionService, "_get_first_variable_name", return_value="rain"),
     ):
         registry.get.return_value = plugin
         service = IngestionService()

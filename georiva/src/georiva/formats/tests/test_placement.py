@@ -366,6 +366,8 @@ class GRIBPlacementTests(GlobalGridTests, NarrowWindowTests, PublishedFixture):
         path = self.root / "reduced.grib2"
         try:
             eccodes.codes_set(handle, "shortName", "2t")
+            eccodes.codes_set(handle, "dataDate", 20260101)
+            eccodes.codes_set(handle, "dataTime", 0)
             with open(path, "wb") as f:
                 eccodes.codes_write(handle, f)
         finally:

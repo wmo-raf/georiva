@@ -40,6 +40,10 @@
             <dt>{% trans "Error" %}</dt>
             <dd>{{ log.error }}</dd>
         {% endif %}
+        {% if log.not_held %}
+            <dt>{% trans "Not in the file" %}</dt>
+            <dd>{{ log.not_held|linebreaksbr }}</dd>
+        {% endif %}
     </dl>
 
     {% history_panel history %}

@@ -400,8 +400,10 @@ Catalog: ERA5
         └── Source: Z (vertical_value: 500)
 ```
 
-Each Variable specifies which pressure level to extract via its Source block's `vertical_value`. The pipeline reads the 3D
-file once and extracts the correct slice for each Variable.
+Each Variable specifies which pressure level to extract via its Source block's `vertical_value`. The pipeline scans the
+file once and reads each Variable's level at each valid time. A Variable that names no level of a file holding several is
+refused, never given the first. The push feed wizard lists each level of a sample file as a variable of its own and fills
+in both fields.
 
 ### Satellite imagery with indices
 

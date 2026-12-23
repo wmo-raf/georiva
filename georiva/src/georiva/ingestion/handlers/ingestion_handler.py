@@ -60,9 +60,11 @@ class IngestionHandler:
         timestamp: datetime,
         source_file: str,
         progress=None,
+        variables: list | None = None,
     ) -> tuple[Item | None, list[Asset], dict, list[str]]:
         """
-        Process all Variables for *collection* at *timestamp*.
+        Process Variables of *collection* at *timestamp*: ``variables``, those the file holds
+        there, or all its active ones.
 
         Returns:
             (item, assets, clip_info, failed_variables)
@@ -77,7 +79,8 @@ class IngestionHandler:
         """
         logger.info("Processing %s @ %s", collection, timestamp)
 
-        variables = [v for v in collection.variables.all() if v.is_active]
+        if variables is None:
+            variables = [v for v in collection.variables.all() if v.is_active]
         if not variables:
             raise ValueError(f"Collection '{collection.slug}' has no active variables")
 
@@ -93,9 +96,21 @@ class IngestionHandler:
             logger.info("%s @ %s: no Variable has a step at its run's start", collection, timestamp)
             return None, [], {"original_size": None, "clipped_size": None}, []
 
-        # ── Spatial metadata from first variable ──────────────────────────────
-        first_var = variables[0]
-        meta = ctx.extractor.get_metadata(first_var, local_path, timestamp)
+        failed_variables: list[str] = []
+
+        # ── Spatial metadata, from the first variable whose grid can be read ──
+        meta, refusals = None, []
+        for variable in list(stepping):
+            try:
+                meta = ctx.extractor.get_metadata(variable, local_path, timestamp)
+                break
+            except Exception as e:
+                logger.exception("The grid of variable %s cannot be read", variable.slug)
+                refusals.append(e)
+                failed_variables.append(f"{variable.slug}: {e}")
+                stepping.remove(variable)
+        if meta is None:
+            raise refusals[0] if len(refusals) == 1 else ValueError("; ".join(failed_variables))
         src_width, src_height = meta["width"], meta["height"]
         src_bounds = tuple(meta["bounds"])
 
@@ -151,7 +166,6 @@ class IngestionHandler:
 
         # ── Per-variable asset processing ─────────────────────────────────────
         assets: list[Asset] = []
-        failed_variables: list[str] = []
 
         for variable in stepping:
             ctx.beat()

@@ -240,6 +240,8 @@ pending → processing → completed
 - **processing** — a worker holds the lock; `locked_at` and `locked_by` are recorded, and `heartbeat_at` moves with
   every timestep and variable.
 - **completed** — everything in the file was ingested; `archive_path`, `items_created` and `assets_created` are filled in.
+  What a file **does not hold** of the variables asked of it (one file per variable, no step 0 of an average) is not a
+  failure: it completes, and the file's page lists it (`not_held`). A file holding none of them fails.
 - **failed** — `error` says why. A file is retried up to `MAX_RETRIES` (3) times. A file that is *refused* — one
   that can never ingest as sent, such as a forecast file stating no run — is failed with no retries left.
   A file **partly ingested** is failed too, with `items_created` above 0 (`is_partial`): what was written stays and is

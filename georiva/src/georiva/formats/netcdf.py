@@ -13,6 +13,10 @@ Design:
   grid (2D lat/lon, e.g. WRF on Lambert) or an unevenly spaced axis (e.g. WRF on
   Mercator) cannot be described by bounds plus one resolution, so it is refused
   with UnsupportedGridError rather than stretched into a box and misplaced.
+- A variable's valid times come from the coordinate that holds them, of whatever shape
+  (``_valid_times``): one time, an axis, or runs by steps. A read takes the one grid at
+  exactly the time asked for; a level is chosen by its value, in the name
+  (``t (level=850)``) or a VariableKey; any other dimension longer than one is refused.
 - CRS detection and fill-value handling.
 """
 
@@ -21,7 +25,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Generator
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -34,7 +38,18 @@ from georiva.core.time_statistic import from_cell_methods
 from georiva.geoprocessing.placement import crs_name, is_geographic
 from georiva.utils.path import PathLike
 
-from .base import BaseFormatPlugin, ExtractedVariable, UnsupportedGridError, VariableInfo
+from .base import (
+    AmbiguousVariableError,
+    BaseFormatPlugin,
+    ExtractedVariable,
+    NotInFileError,
+    UnsupportedGridError,
+    VariableInfo,
+    naive_utc,
+    require_one_grid,
+    stamp,
+)
+from .field_name import FieldName
 from .grid import (
     REPROJECT_ADVICE,
     bounds_of,
@@ -75,12 +90,14 @@ class NetCDFFormatPlugin(BaseFormatPlugin):
         List all data variables in the NetCDF file.
 
         Returns a list of dicts, each containing:
-            - name: variable name (use in open_variable / get_timestamps)
+            - name: variable name (use in open_variable / get_timestamps); one entry per level of a
+              variable of several, each named with its own (``t (level=850)``)
             - long_name: human-readable name
             - units: variable units
             - standard_name: CF standard name
             - dimensions: list of dimension names
             - shape: tuple of dimension sizes
+            - problem: why it cannot be read, where it cannot ("" otherwise)
         """
         file_path = Path(file_path)
         results: list[dict] = []
@@ -89,39 +106,44 @@ class NetCDFFormatPlugin(BaseFormatPlugin):
             with self._open(file_path) as ds:
                 for var_name, var in ds.data_vars.items():
                     declared = from_cell_methods(var.attrs.get("cell_methods"))
-                    results.append(
-                        {
-                            "name": var_name,
-                            "long_name": var.attrs.get("long_name", var_name),
-                            "units": var.attrs.get("units", ""),
-                            "standard_name": var.attrs.get("standard_name", ""),
-                            "dimensions": list(var.dims),
-                            "shape": tuple(var.shape),
-                            # What its cell_methods declare of its time statistic (ADR 0051).
-                            **(declared.fields() if declared else {}),
-                        }
-                    )
+                    left = self._undecided_dims(ds, var)
+                    levels = self._levels(var, left)
+                    problem = self._several_grids(var_name, var, left) if left and not levels else ""
+                    for name in levels or [var_name]:
+                        results.append(
+                            {
+                                "name": name,
+                                "long_name": var.attrs.get("long_name", var_name),
+                                "units": var.attrs.get("units", ""),
+                                "standard_name": var.attrs.get("standard_name", ""),
+                                "dimensions": list(var.dims),
+                                "shape": tuple(var.shape),
+                                "problem": problem,
+                                # What its cell_methods declare of its time statistic (ADR 0051).
+                                **(declared.fields() if declared else {}),
+                            }
+                        )
         except Exception as e:
             self.logger.error(f"Failed to list variables in {file_path}: {e}")
 
         return results
 
-    def get_timestamps(self, file_path: PathLike, variable_name: str) -> list[datetime]:
-        """Get timestamps for a specific variable."""
-        file_path = Path(file_path)
+    def get_timestamps(self, file_path: PathLike, variable_name: str, *, key=None, **kwargs) -> list[datetime]:
+        """The valid times of one variable, in UTC without a tzinfo; none when the file does not hold it.
 
-        try:
-            with self._open(file_path) as ds:
-                if variable_name not in ds.data_vars:
-                    return []
-                var = ds[variable_name]
-                time_dim = self._time_dim(var)
-                if not time_dim:
-                    return []
-                return self._collect_timestamps(var.coords[time_dim])
-        except Exception as e:
-            self.logger.error(f"Failed to get timestamps from {file_path}: {e}")
-            return []
+        Raises ValueError, saying why, for a variable whose times cannot be told."""
+        with self._open(Path(file_path)) as ds:
+            try:
+                var = self._variable(ds, variable_name, key)
+            except NotInFileError:
+                return []
+            times = self._valid_times(ds, var)
+            if times is None:
+                raise ValueError(
+                    f"No timestamps found for '{variable_name}': it has no time coordinate that can be read "
+                    f"(its coordinates: {', '.join(map(str, var.coords)) or 'none'})."
+                )
+            return sorted(set(times.values.ravel().tolist()))
 
     #: Names of an axis that says a field is a forecast: its model run, or how far ahead of it.
     _FORECAST_NAMES = (
@@ -222,32 +244,18 @@ class NetCDFFormatPlugin(BaseFormatPlugin):
         *,
         timestamp: datetime | None = None,
         window: tuple[int, int, int, int] | None = None,
+        key=None,
         **kwargs,
     ) -> Generator[VariableInfo, None, None]:
-        """Open a NetCDF variable lazily."""
+        """Open the grid of a NetCDF variable at ``timestamp`` lazily (its first when None).
+
+        ``key`` is a VariableKey, whose level is taken where the variable has several."""
         file_path = Path(file_path)
 
         ds = self._open(file_path)
         try:
-            if variable_name not in ds.data_vars:
-                raise ValueError(f"Variable '{variable_name}' not found in {file_path}")
-
-            var = ds[variable_name]
-
-            # Time selection (lazy)
-            time_dim = self._time_dim(var)
-            if timestamp is not None and time_dim:
-                sel_ts = timestamp
-                # If the file's time axis is tz-naive but our timestamp is tz-aware,
-                # strip tzinfo before selection — pandas refuses to compare the two.
-                coord_tz = getattr(var.coords[time_dim].dtype, "tz", None)
-                if coord_tz is None and getattr(timestamp, "tzinfo", None) is not None:
-                    sel_ts = timestamp.replace(tzinfo=None)
-                var = var.sel({time_dim: sel_ts}, method="nearest")
-            elif time_dim and var[time_dim].size > 0:
-                var = var.isel({time_dim: 0})
-
-            valid_time = self._resolve_valid_time(var, ds, timestamp)
+            var = self._at_time(ds, self._variable(ds, variable_name, key), variable_name, timestamp)
+            valid_time = self._resolve_valid_time(ds, var, timestamp)
 
             # Refuse a grid that cannot be placed, and lay 0..360 longitudes out
             # west to east — on the whole grid, before any window is cut from it.
@@ -259,6 +267,8 @@ class NetCDFFormatPlugin(BaseFormatPlugin):
             # along, whatever the file calls them and in whatever order it has them.
             (y_dim,), (x_dim,) = var.coords[lat_name].dims, var.coords[lon_name].dims
             var = var.transpose(..., y_dim, x_dim)
+            # The time and the level are chosen by now: what else is longer than one is not ours to choose.
+            require_one_grid(var, variable_name)
 
             lats = var.coords[lat_name].values
             needs_flip = bool(lats[0] < lats[-1])
@@ -347,40 +357,170 @@ class NetCDFFormatPlugin(BaseFormatPlugin):
     # Internal: time handling
     # ------------------------------------------------------------------
 
-    _TIME_NAMES = {"time", "valid_time", "t", "datetime", "xtime"}
+    #: Names of a coordinate of valid times, the surest first. Any case.
+    _TIME_NAMES = ("valid_time", "time", "xtime", "datetime", "t")
+    #: Names of a coordinate of how far ahead of its run a field is.
+    _LEAD_NAMES = ("step", "forecast_period", "lead_time", "leadtime")
+    _RUN_NAMES = ("forecast_reference_time", "reference_time", "init_time", "run_time")
+    _LEAD_UNITS = {"seconds": 1, "second": 1, "s": 1, "minutes": 60, "minute": 60, "min": 60} | {
+        "hours": 3600,
+        "hour": 3600,
+        "h": 3600,
+        "hr": 3600,
+        "days": 86400,
+        "day": 86400,
+        "d": 86400,
+    }
 
-    def _time_dim(self, var) -> str | None:
-        for d in var.dims:
-            if d.lower() in self._TIME_NAMES:
-                return d
+    def _valid_times(self, ds: xr.Dataset, var: xr.DataArray) -> xr.DataArray | None:
+        """*var*'s valid times as datetimes in UTC without a tzinfo, along whichever of its dimensions
+        they change: none for a single time, two for runs by steps. None when it has no time."""
+        named = {str(name).lower(): ds[name] for name in ds.variables if set(ds[name].dims) <= set(var.dims)}
+        # A variable's own coordinates before what merely lies in the file beside it.
+        named |= {str(name).lower(): var.coords[name] for name in var.coords}
+        times = {name: c for name, c in named.items() if self._holds_times(c)}
+
+        def is_run(name, coord):
+            return name in self._RUN_NAMES or (
+                coord.attrs.get("standard_name") == "forecast_reference_time" and name not in self._TIME_NAMES
+            )
+
+        valid = [times[name] for name in self._TIME_NAMES if name in times]
+        valid += [c for n, c in times.items() if c.attrs.get("standard_name") == "time" and n not in self._TIME_NAMES]
+        # One that says a time for every step, over one that says the run's alone.
+        valid.sort(key=lambda c: -sum(1 for dim in c.dims if var.sizes[dim] > 1))
+        runs = [c for name, c in times.items() if is_run(name, c)]
+
+        lead = next((named[name] for name in self._LEAD_NAMES if name in named), None)
+        if valid and (lead is None or not lead.dims or set(lead.dims) & set(valid[0].dims)):
+            return self._as_datetimes(valid[0])
+        if valid and valid[0] is times.get("valid_time"):
+            return self._as_datetimes(valid[0])
+        # A lead time along a dimension of its own: what is called its time is its run's.
+        if lead is not None and (valid or runs):
+            return self._ahead_of(self._as_datetimes((valid or runs)[0]), lead)
         return None
 
-    def _collect_timestamps(self, time_coord) -> list[datetime]:
-        timestamps: list[datetime] = []
-        values = np.atleast_1d(time_coord.values)
-        for t in values:
-            if isinstance(t, np.datetime64):
-                timestamps.append(pd.Timestamp(t).to_pydatetime())
-        return sorted(timestamps)
+    @staticmethod
+    def _holds_times(coord: xr.DataArray) -> bool:
+        if coord.dtype.kind == "M":
+            return True
+        first = coord.values.flat[0] if coord.dtype.kind == "O" and coord.size else None
+        return hasattr(first, "calendar") and hasattr(first, "strftime")
 
-    def _resolve_valid_time(self, var, ds: xr.Dataset, requested_time: datetime | None) -> datetime:
-        if requested_time is not None:
-            return requested_time
-
-        for coord_name in ("valid_time", "time", "t"):
-            if coord_name in var.coords:
-                t = var.coords[coord_name].values
-                if isinstance(t, np.datetime64):
-                    return pd.Timestamp(t).to_pydatetime()
-
-        for attr in ("time_coverage_start", "date_created"):
-            if attr in ds.attrs:
+    @staticmethod
+    def _as_datetimes(coord: xr.DataArray) -> xr.DataArray:
+        """A coordinate's times as datetimes. One of a model calendar (noleap, 360_day, julian) is the
+        date of the same name; a date only that calendar has names no day here, and is refused."""
+        if coord.dtype.kind == "M":
+            if np.isnat(coord.values).any():
+                raise ValueError(f"The time coordinate '{coord.name}' has missing values.")
+            found = [pd.Timestamp(t).floor("us").to_pydatetime() for t in np.ravel(coord.values)]
+        else:
+            found = []
+            for t in np.ravel(coord.values):
                 try:
-                    return pd.Timestamp(ds.attrs[attr]).to_pydatetime()
-                except Exception:
-                    pass
+                    found.append(datetime(t.year, t.month, t.day, t.hour, t.minute, t.second, t.microsecond))
+                except ValueError:
+                    raise ValueError(
+                        f"The file's times are in the '{t.calendar}' calendar, whose "
+                        f"{t.year:04d}-{t.month:02d}-{t.day:02d} is no date of the standard one. Convert the file to "
+                        "the standard calendar before sending it."
+                    ) from None
+        values = np.empty(len(found), dtype=object)
+        values[:] = found
+        return xr.DataArray(values.reshape(coord.shape), dims=coord.dims)
 
-        return datetime.now(UTC)
+    def _ahead_of(self, runs: xr.DataArray, lead: xr.DataArray) -> xr.DataArray:
+        """Each run's time plus each lead."""
+        if lead.dtype.kind == "m":
+            microseconds = np.ravel(lead.values.astype("timedelta64[us]")).astype(int)
+            leads = [timedelta(microseconds=int(v)) for v in microseconds]
+        else:
+            seconds = self._LEAD_UNITS.get(str(lead.attrs.get("units", "")).lower())
+            if seconds is None:
+                raise ValueError(
+                    f"The lead times '{lead.name}' are in '{lead.attrs.get('units', '')}', which is no unit of time "
+                    "that can be read, so the times of its steps are not known."
+                )
+            leads = [timedelta(seconds=float(v) * seconds) for v in np.ravel(lead.values)]
+        values = np.empty(len(leads), dtype=object)
+        values[:] = leads
+        return runs + xr.DataArray(values.reshape(lead.shape), dims=lead.dims)
+
+    def _at_time(self, ds: xr.Dataset, var: xr.DataArray, name: str, timestamp: datetime | None) -> xr.DataArray:
+        """*var* at exactly ``timestamp``, or at its first time when None."""
+        times = self._valid_times(ds, var)
+        if times is None:
+            return var
+        if timestamp is None:
+            return var.isel(dict.fromkeys(times.dims, 0))
+        wanted = naive_utc(timestamp)
+        found = np.argwhere(np.asarray(times.values == wanted))
+        if not len(found):
+            raise NotInFileError(f"'{name}' has no field at {stamp(wanted)}")
+        if len(found) > 1:
+            raise AmbiguousVariableError(
+                f"The file holds {len(found)} fields of '{name}' at {stamp(wanted)}, along "
+                f"{' and '.join(f'“{dim}”' for dim in times.dims)}, and one field a time is stored."
+            )
+        return var.isel({dim: int(index) for dim, index in zip(times.dims, found[0], strict=True)})
+
+    def _resolve_valid_time(self, ds: xr.Dataset, var: xr.DataArray, requested: datetime | None) -> datetime | None:
+        if requested is not None:
+            return requested
+        times = self._valid_times(ds, var)
+        return times.values.flat[0] if times is not None else None
+
+    # ------------------------------------------------------------------
+    # Internal: which variable, at which level
+    # ------------------------------------------------------------------
+
+    def _variable(self, ds: xr.Dataset, name: str, key=None) -> xr.DataArray:
+        """The variable *name* means, at the level it or ``key`` says. A variable with no such
+        dimension has no levels to choose from, and is taken as it is."""
+        said = FieldName(name) if name in ds.data_vars else FieldName.parse(name)
+        level = (key.type_of_level, key.level) if key is not None and key.level is not None else said.level
+        if said.base not in ds.data_vars:
+            raise NotInFileError(f"Variable '{name}' not found in the file")
+        var = ds[said.base]
+        if level is None:
+            return var
+        dimension, value = level
+        if dimension not in var.coords or var.coords[dimension].dtype.kind not in "iuf":
+            return var
+        at = np.flatnonzero(np.isclose(np.ravel(var.coords[dimension].values).astype(float), value, rtol=1e-6))
+        if len(at) != 1:
+            raise NotInFileError(f"'{said.base}' has no level {dimension}={value:g}")
+        return var.isel({dimension: int(at[0])}) if dimension in var.dims else var
+
+    def _undecided_dims(self, ds: xr.Dataset, var: xr.DataArray) -> list[str]:
+        """The dimensions longer than one that neither place a cell nor say its time."""
+        try:
+            lat_name, lon_name = self._find_lat_lon_coords(var)
+            decided = {*var.coords[lat_name].dims, *var.coords[lon_name].dims}
+            times = self._valid_times(ds, var)
+        except ValueError:
+            return []  # refused for that, when it is read
+        decided |= set(times.dims) if times is not None else set()
+        return [dim for dim in var.dims if dim not in decided and var.sizes[dim] > 1]
+
+    #: Dimensions of an ensemble: its members are no levels to make a Variable each of.
+    _MEMBER_NAMES = {"number", "member", "realization", "ensemble", "ens"}
+
+    def _levels(self, var: xr.DataArray, left: list[str]) -> list[str]:
+        """A name for each level of a variable whose only undecided dimension is one of numbers."""
+        if len(left) != 1 or left[0].lower() in self._MEMBER_NAMES or left[0] not in var.coords:
+            return []
+        coord = var.coords[left[0]]
+        if coord.dtype.kind not in "iuf" or coord.attrs.get("standard_name") == "realization":
+            return []
+        return [str(FieldName(str(var.name), (left[0], float(value)))) for value in coord.values]
+
+    @staticmethod
+    def _several_grids(name: str, var: xr.DataArray, left: list[str]) -> str:
+        said = " and ".join(f"{var.sizes[dim]} along “{dim}”" for dim in left)
+        return f"'{name}' holds several grids at one time ({said}); one a time can be stored."
 
     # ------------------------------------------------------------------
     # Internal: spatial helpers

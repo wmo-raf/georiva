@@ -235,6 +235,10 @@ retries it up to `MAX_RETRIES`, and it opens its model run without counting as a
 deleted (`SourceFileManager.settle`) only after `completed` is recorded; until that is done the row is
 `source_unsettled`, and the Sweep finishes it.
 
+What the file does not hold (a variable, or one at some steps) is not a failure: `IngestionResult.add_not_held` notes
+it, `FileIngestion.not_held` keeps it for the file's page, and the file completes. So a format plugin raises for what
+it cannot read and answers "no times" only for what is not there. A file holding none of what is asked of it fails.
+
 ## 10. Wagtail Hook Integration
 
 Multiple apps register Wagtail admin customizations via `wagtail_hooks.py` files:

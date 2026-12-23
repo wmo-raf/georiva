@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 import numpy as np
 from django.contrib.auth import get_user_model
+from django.contrib.contenttypes.models import ContentType
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase
 from django.urls import reverse
@@ -88,8 +89,15 @@ class GeoTIFFCatalogFixture(TestCase):
         """Run every ingestion queued so far, as the worker would."""
         while self.dispatched:
             kwargs = self.dispatched.pop(0)
-            for job in FileIngestionJob.objects.filter(pk=kwargs.get("job_id")):
-                job.clear_cache()  # rolled-back tests reuse job ids, and a job's state is cached by id
+            job = FileIngestionJob.objects.filter(pk=kwargs.get("job_id")).first()
+            if job is None:  # as the task does for a file nobody uploaded
+                job = FileIngestionJob.objects.create(
+                    content_type=ContentType.objects.get_for_model(FileIngestionJob, for_concrete_model=False),
+                    file_path=kwargs["file_path"],
+                    bucket=kwargs["origin_bucket"],
+                )
+                kwargs["job_id"] = job.pk
+            job.clear_cache()  # rolled-back tests reuse job ids, and a job's state is cached by id
             try:
                 process_incoming_file.run(**kwargs)
             except Exception:  # noqa: S110 - a failed file is judged by its row

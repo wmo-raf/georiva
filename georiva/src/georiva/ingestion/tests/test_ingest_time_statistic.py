@@ -84,7 +84,6 @@ class AFileOfARunsStartTests(TestCase):
             patch("georiva.ingestion.service.storage"),
             patch("georiva.ingestion.service.format_registry") as registry,
             patch("georiva.ingestion.service.IngestionHandler", return_value=handler),
-            patch.object(IngestionService, "_get_first_variable_name", return_value="rain"),
         ):
             registry.get.return_value = plugin
             service = IngestionService()

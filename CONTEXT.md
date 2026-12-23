@@ -253,7 +253,9 @@ Items produced by a FileIngestion are found via `Item.source_file` (indexed, val
 correct for all formats, including GRIB/NetCDF multi-item files.
 `completed` means the whole file was ingested. A file of which a step, a variable or a collection was lost is **partly
 ingested**: `failed` with items to its name, its source kept, retried by the Sweep like any failure, and not yet
-arrived in its model run (ADR 0026).
+arrived in its model run (ADR 0026). What the file simply does not hold (one file per variable, no step 0 of an
+average) is no loss: the file completes, and `not_held` lists it for the operator. A file holding nothing asked of it
+fails.
 _Avoid_: IngestionLog
 
 **RunIngestion**:
