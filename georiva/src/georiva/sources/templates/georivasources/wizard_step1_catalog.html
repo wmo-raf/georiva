@@ -115,10 +115,10 @@
                     {% trans "Slug" %} <sup>*</sup>
                 </label>
                 <input type="text" name="new_catalog_slug" id="new_catalog_slug" class="w-field__input"
-                       value="{{ session.new_catalog_slug|default:catalog_defaults.name|lower|slugify }}"
+                       value="{% if session.new_catalog_name %}{{ session.new_catalog_slug }}{% else %}{{ catalog_defaults.name|slugify }}{% endif %}"
                        pattern="[a-z0-9\-]+">
                 <p class="w-field__help-text">
-                    {% trans "Lowercase letters, digits, and hyphens. Cannot be changed after data is ingested." %}
+                    {% trans "Lowercase letters, digits, and hyphens. Type one if the name has no Latin letters. Cannot be changed after data is ingested." %}
                 </p>
             </div>
             <div class="w-field__wrapper gwiz-field">

@@ -835,7 +835,7 @@ def wizard_step1_catalog(request, model_name):
     from django.utils.text import slugify
 
     from georiva.core.models import Catalog
-    from georiva.core.provisioning import catalog_slug_taken
+    from georiva.core.provisioning import catalog_slug_taken, slug_is_valid
     from georiva.organisations.access import require_active_org
 
     model_cls, err = _get_model_or_redirect(request, model_name)
@@ -883,7 +883,11 @@ def wizard_step1_catalog(request, model_name):
                 errors.append(_("Please enter a name for the new Catalog."))
             if not new_catalog_format:
                 errors.append(_("Please choose a file format."))
-            if new_catalog_slug and catalog_slug_taken(org, new_catalog_slug):
+            if new_catalog_name and not slug_is_valid(Catalog, new_catalog_slug):
+                errors.append(
+                    _("The slug must be 1 to 100 letters (a-z), digits and hyphens. Type one if the name makes none.")
+                )
+            elif new_catalog_slug and catalog_slug_taken(org, new_catalog_slug):
                 errors.append(_("A Catalog with slug '%s' already exists.") % new_catalog_slug)
 
         if errors:
@@ -905,6 +909,16 @@ def wizard_step1_catalog(request, model_name):
             return redirect("wizard_step2_feed", model_name=model_name)
 
     session_data = request.session.get(_wizard_session_key(model_name), {})
+    if request.method == "POST":
+        # Refused: what was typed stays on the page, and out of the session.
+        session_data = {
+            **session_data,
+            "catalog_mode": catalog_mode,
+            "new_catalog_name": new_catalog_name,
+            "new_catalog_slug": new_catalog_slug,
+            "new_catalog_format": new_catalog_format,
+            "new_catalog_description": new_catalog_description,
+        }
 
     breadcrumbs = [
         {"url": reverse_lazy("wagtailadmin_home"), "label": _("Home")},
