@@ -307,7 +307,8 @@ If yes → one Collection. If no → consider multiple Collections.
 
 **2. Do all parameters share the same spatial grid?**
 
-Same resolution, same extent, same CRS → same Collection. Different grids → separate Collections.
+Same resolution, same extent, same CRS → same Collection. Different grids → separate Collections: of one file's
+variables in a Collection, those on another grid than the first are not stored, and the file fails naming them.
 
 **3. Do all parameters share the same temporal resolution?**
 

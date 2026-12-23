@@ -7,7 +7,8 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from georiva.core.models import Variable
-from georiva.formats.base import BaseFormatPlugin
+from georiva.formats.base import BaseFormatPlugin, UnsupportedGridError
+from georiva.formats.grid import described, same_grid
 from georiva.geoprocessing import wind_from_direction
 
 if TYPE_CHECKING:
@@ -97,7 +98,10 @@ class VariableExtractor:
         timestamp: datetime = None,
     ) -> dict:
         """
-        Get spatial metadata for a Variable from its primary source.
+        The grid of a Variable, which is that of every source it is computed from.
+
+        Sources on grids of their own (WRF has u and v half a cell apart) are refused: their
+        cells are not of the same places, whether or not there are as many of each.
 
         Returns:
             dict with 'width', 'height', 'bounds', 'crs'
@@ -106,19 +110,28 @@ class VariableExtractor:
         if not sources:
             raise ValueError(f"Variable '{variable.slug}' has no sources")
 
-        # Vector variables have no primary block; both components share a grid
+        # Vector variables have no primary block
         try:
-            primary = self._get_primary_source(sources)
+            read = [self._get_primary_source(sources)]
         except ValueError:
-            primary = self._get_source_by_role(sources, "u_component")
-        kwargs = self._build_plugin_kwargs(primary)
+            read = [self._get_source_by_role(sources, role) for role in ("u_component", "v_component")]
 
-        return self.plugin.get_metadata_for_variable(
-            file_path=file_path,
-            variable_name=primary["source_name"],
-            timestamp=timestamp,
-            **kwargs,
-        )
+        grids = [
+            self.plugin.get_metadata_for_variable(
+                file_path=file_path,
+                variable_name=source["source_name"],
+                timestamp=timestamp,
+                **self._build_plugin_kwargs(source),
+            )
+            for source in read
+        ]
+        for source, grid in zip(read[1:], grids[1:], strict=True):
+            if not same_grid(grids[0], grid):
+                raise UnsupportedGridError(
+                    f"it is computed from fields on two grids: '{read[0]['source_name']}' has {described(grids[0])}, "
+                    f"'{source['source_name']}' has {described(grid)}. Put both on one grid before sending the file."
+                )
+        return grids[0]
 
     def valid_times(self, variable: "Variable", file_path: Path, named_time: datetime | None = None) -> list[datetime]:
         """The times the file holds the Variable at: every field it is read or computed from.

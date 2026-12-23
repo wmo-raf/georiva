@@ -16,6 +16,8 @@ from django.utils import timezone
 
 from georiva.core import retention
 from georiva.core.models import Asset, Collection, Item
+from georiva.formats.base import UnsupportedGridError
+from georiva.formats.grid import described, same_grid
 from georiva.ingestion.handlers.asset_handler import AssetHandler
 from georiva.ingestion.handlers.context import IngestionContext
 from georiva.ingestion.handlers.item_handler import ItemHandler
@@ -98,17 +100,26 @@ class IngestionHandler:
 
         failed_variables: list[str] = []
 
-        # ── Spatial metadata, from the first variable whose grid can be read ──
-        meta, refusals = None, []
+        # ── The Item's grid: that of the first variable whose grid can be read ──
+        # All of an Item's variables are cut and placed by it, so one on another grid is lost, not misplaced.
+        meta, first, refusals = None, None, []
         for variable in list(stepping):
             try:
-                meta = ctx.extractor.get_metadata(variable, local_path, timestamp)
-                break
+                grid = ctx.extractor.get_metadata(variable, local_path, timestamp)
+                if meta is None:
+                    meta, first = grid, variable
+                elif not same_grid(meta, grid):
+                    raise UnsupportedGridError(
+                        f"its grid ({described(grid)}) is not that of '{first.slug}' ({described(meta)}), and an Item "
+                        "has one. Move the variable to a collection of its own."
+                    )
             except Exception as e:
-                logger.exception("The grid of variable %s cannot be read", variable.slug)
+                logger.exception("The grid of variable %s cannot be used", variable.slug)
                 refusals.append(e)
                 failed_variables.append(f"{variable.slug}: {e}")
                 stepping.remove(variable)
+                if progress is not None:
+                    progress.increment(state=f"{variable.slug}: failed — {e}")
         if meta is None:
             raise refusals[0] if len(refusals) == 1 else ValueError("; ".join(failed_variables))
         src_width, src_height = meta["width"], meta["height"]
