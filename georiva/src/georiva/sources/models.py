@@ -624,8 +624,14 @@ class FetchRun(models.Model):
         blank=True,
         on_delete=models.SET_NULL,
         related_name="fetch_runs",
-        help_text="The job this run ran in: whether it was cancelled is asked of it when the worker died before "
-        "hearing so. Null for a scheduled tick and a harvest, which run in no job, and once the job is cleaned up.",
+        help_text="The job this run ran in: cancelling either cancels both. Null for a scheduled tick and a "
+        "harvest, which run in no job, and once the job is cleaned up.",
+    )
+    cancel_requested_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="When an operator asked for this run to be cancelled. Its loop asks between files, or items, and "
+        "ends the run cancelled (ADR 0031 §11).",
     )
     retry_due_at = models.DateTimeField(
         null=True,
@@ -866,7 +872,8 @@ class FetchRun(models.Model):
 
         self.retry_due_at = None
         self.parked = False
-        if not self.needs_retry:
+        # Whoever asked for it to stop is not given a retry, though it ended before it heard.
+        if not self.needs_retry or self.cancel_asked():
             return
         delay = retry_delay(self.resume_generation(), retry_after)
         if delay is None:
@@ -924,6 +931,36 @@ class FetchRun(models.Model):
         if self.status != self.Status.FAILED:
             return None
         return self.error_message.removeprefix(self.STOPPED_PREFIX) or None
+
+    def request_cancel(self) -> bool:
+        """Ask the worker running this run to stop at its next file, or item, and cancel
+        the job it runs in, so that job starts none of its later collections. The run
+        ends `cancelled` once the worker hears it, or once the sweep finds that worker dead
+        (ADR 0031 §11). Returns False, changing nothing, for a run that has ended or was
+        already asked."""
+        from task_ferry.exceptions import JobDoesNotExist, JobNotCancellable
+        from task_ferry.handler import JobHandler
+
+        running = type(self).objects.filter(pk=self.pk, status=self.Status.RUNNING)
+        asked = running.filter(cancel_requested_at=None).update(cancel_requested_at=timezone.now())
+        self.refresh_from_db()
+        if not asked:
+            return False
+        if self.loader_job_id:
+            try:
+                JobHandler.cancel(None, self.loader_job_id)
+            except (JobDoesNotExist, JobNotCancellable):
+                logger.info("FetchRun %s: its job %s had already ended", self.pk, self.loader_job_id)
+        return True
+
+    def cancel_asked(self) -> bool:
+        """Whether this run was asked to stop, itself or through the job it runs in: read
+        from the database, for whoever asks holds a row read long before."""
+        from django.db.models import Q
+        from task_ferry.models import JOB_CANCELLED
+
+        asked = Q(cancel_requested_at__isnull=False) | Q(loader_job__state=JOB_CANCELLED)
+        return type(self).objects.filter(asked, pk=self.pk).exists()
 
     def mark_cancelled(self, **counters):
         """Cancel the run; `counters` as for mark_completed, for a run that got part way."""

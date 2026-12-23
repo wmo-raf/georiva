@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Optional
 from django.db import transaction
 from django.db.models import F
 
+from georiva.core.extent_recalculation import item_moved
 from georiva.core.models import Collection, Item
 from georiva.ingestion.utils import ensure_utc, grid_fields
 
@@ -77,7 +78,13 @@ class ItemHandler:
                     setattr(item, name, value)
                     update_fields.append(name)
 
-            if update_fields:
+            if "bounds" in update_fields:
+                with transaction.atomic():
+                    # Read again under the lock: another file may have moved it since.
+                    was = Item.objects.select_for_update().filter(pk=item.pk).values_list("bounds", flat=True).first()
+                    item.save(update_fields=update_fields)
+                    item_moved(item, was)
+            elif update_fields:
                 item.save(update_fields=update_fields)
 
         return item, created

@@ -75,6 +75,7 @@ class AbstractSpatialItem(models.Model):
     resolution_x = models.FloatField(null=True, blank=True)
     resolution_y = models.FloatField(null=True, blank=True)
     # The raster's: a code, or its WKT where it has none. ``bounds`` are longitude and latitude whatever it is.
+    # Empty where nobody has said: a Remote Item whose Upstream states none, until its file is read here.
     crs = models.TextField(default="EPSG:4326")
 
     # Flexible metadata

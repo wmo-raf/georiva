@@ -1,7 +1,7 @@
 {% load i18n %}
 {% comment %}
     A run's stages, and while it runs when its worker was last heard from
-    (ADR 0031 §10). Rendered in the run page and alone as the fragment that page
+    (ADR 0031 §10), with the button cancelling it, or that a cancel was asked for (§11). Rendered in the run page and alone as the fragment that page
     fetches every few seconds while the run runs.
 {% endcomment %}
 {% if progress %}
@@ -12,13 +12,26 @@
             <h2 class="gr-run-progress-panel__title">{% trans "Progress" %}</h2>
             {% if progress.running %}
                 <span class="gr-run-progress-panel__note">{% trans "Updates every few seconds" %}</span>
+                {% if may_change and not progress.cancel_asked %}
+                    <a class="button button-small button-secondary gr-run-progress-panel__action"
+                       href="{{ cancel_run_url }}">{% trans "Cancel this run…" %}</a>
+                {% endif %}
             {% endif %}
         </header>
         <div class="gr-run-progress-panel__body">
+            {% if progress.cancel_asked %}
+                <p class="gr-run-progress-heard gr-run-progress-cancel">
+                    {% blocktrans with first=run_words.finished_first %}Cancel asked for: {{ first }}.{% endblocktrans %}
+                </p>
+            {% endif %}
             {% if progress.heard_display %}
                 {% if progress.quiet %}
                     <p class="gr-run-progress-heard gr-run-progress-quiet">
+                        {% if progress.cancel_asked %}
+                        {% blocktrans with heard=progress.heard_display %}Worker last heard from {{ heard }} ago. It has gone quiet: the worker running this run has stopped, and the recovery sweep will end it as cancelled.{% endblocktrans %}
+                        {% else %}
                         {% blocktrans with heard=progress.heard_display %}Worker last heard from {{ heard }} ago. It has gone quiet: the worker running this run has stopped, and the recovery sweep will interrupt it and queue its retry.{% endblocktrans %}
+                        {% endif %}
                     </p>
                 {% else %}
                     <p class="gr-run-progress-heard">

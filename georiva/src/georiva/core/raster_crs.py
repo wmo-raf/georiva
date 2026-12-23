@@ -10,28 +10,39 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 
+from django.utils.translation import gettext_lazy as _
+
 #: What a definition is called when its author gave it no name.
 _NAMELESS = {"", "unknown", "unnamed", "undefined"}
+
+#: What a page shows for an Item recording none: a Remote one whose Upstream states none, until its file is read.
+NOT_STATED = _("Not stated")
 
 
 def crs_of_collections(collection_pks: Iterable[int]) -> dict[int, list[str]]:
     """Each collection's distinct Item CRSs, as recorded: codes first, in order. One query, however many
-    collections; a collection with no Items is not in the answer."""
+    collections; a collection none of whose Items records one is not in the answer."""
+    recorded = {pk: [crs for crs in several if crs] for pk, several in _recorded(collection_pks).items()}
+    return {pk: several for pk, several in recorded.items() if several}
+
+
+def _recorded(collection_pks: Iterable[int]) -> dict[int, list[str]]:
+    """The same, with "" last where an Item records none."""
     from georiva.core.models import Item
 
     found: dict[int, list[str]] = {}
     # The model's ordering by time is dropped: with it, every Item would be distinct.
-    rows = Item.objects.filter(collection__in=set(collection_pks)).exclude(crs="").order_by()
+    rows = Item.objects.filter(collection__in=set(collection_pks)).order_by()
     for pk, crs in rows.values_list("collection_id", "crs").distinct():
         found.setdefault(pk, []).append(crs)
     for several in found.values():
-        several.sort(key=lambda crs: (epsg(crs) is None, epsg(crs) or 0, crs))
+        several.sort(key=lambda crs: (not crs, epsg(crs) is None, epsg(crs) or 0, crs))
     return found
 
 
 def labels_of_collection(collection) -> list[str]:
     """The names a page shows for the CRSs of ``collection``'s rasters; empty when it has no Items."""
-    return list(dict.fromkeys(label(crs) for crs in crs_of_collections([collection.pk]).get(collection.pk, [])))
+    return list(dict.fromkeys(label(crs) for crs in _recorded([collection.pk]).get(collection.pk, [])))
 
 
 def epsg(crs: str) -> int | None:
@@ -57,6 +68,8 @@ def wkt(crs: str) -> str | None:
 def label(crs: str) -> str:
     """A recorded CRS as a page shows it, never its WKT: the code, or the name in the WKT of one without a
     code, or the projection's where the WKT names nothing."""
+    if not crs:
+        return str(NOT_STATED)
     quoted = crs.split('"')
     if len(quoted) == 1:
         return crs

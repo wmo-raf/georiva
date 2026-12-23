@@ -5,7 +5,7 @@ the source, the transfer of a file and the look into storage are faked. A cancel
 one the jobs API makes, `JobHandler.cancel`, arriving while a file is being fetched.
 """
 
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock, patch
 
@@ -75,8 +75,9 @@ class FetchJobTestCase(TestCase):
         source.generate_requests_for_collection.side_effect = generate
         return source
 
-    def run_job(self, job=None):
-        self.job = job or self.make_job()
+    @contextmanager
+    def source_faked(self):
+        """Fetches answered from `during` and `held`; what the run leaves for its commit is done."""
 
         def fetch(request):
             name = request.filename.removesuffix(".grib2")
@@ -101,6 +102,11 @@ class FetchJobTestCase(TestCase):
             ):
                 stack.enter_context(patch.object(target, name, fake))
             stack.enter_context(self.captureOnCommitCallbacks(execute=True))
+            yield
+
+    def run_job(self, job=None):
+        self.job = job or self.make_job()
+        with self.source_faked():
             JobHandler.run(self.job)
         self.job = LoaderJob.objects.get(pk=self.job.pk)
         return self.job

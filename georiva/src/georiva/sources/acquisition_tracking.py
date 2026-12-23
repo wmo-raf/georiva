@@ -133,8 +133,8 @@ def run_progress_display(run, now=None):
     ended run whose loop named none.
 
     While it runs: each stage's status, how far through it is and its figures,
-    and when the worker running it was last heard from — `quiet` once that is
-    longer ago than the sweep's dead window. Once it has ended: how long each
+    whether it was asked to stop, and when the worker running it was last heard
+    from — `quiet` once that is longer ago than the sweep's dead window. Once it has ended: how long each
     stage took.
     """
     from datetime import datetime
@@ -168,7 +168,7 @@ def run_progress_display(run, now=None):
             }
         )
 
-    progress = {"running": running, "stages": stages}
+    progress = {"running": running, "stages": stages, "cancel_asked": running and run.cancel_asked()}
     if running and run.heartbeat_at:
         heard = (now - run.heartbeat_at).total_seconds()
         progress["heard_display"] = format_duration(heard)

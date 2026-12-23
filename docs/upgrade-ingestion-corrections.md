@@ -33,8 +33,9 @@ through to its result. Take a database backup first, and try one collection befo
   source offers it. Earlier it was never fetched again. A cancelled file stays cancelled.
 - A file fetched again unchanged is not ingested again. After changing a collection's settings, use **Reingest**.
 - A model run of a pull feed closes once, when the last file its fetch can bring is in. Earlier it could close on its first.
-- Cancelling a pull feed's fetch job stops it at the next file. What it stored is ingested, and it is not retried. Earlier the
-  fetch went on to its end.
+- A running fetch or harvest can be cancelled from its page, or from the feed's Runs tab, whatever started it. It stops at the
+  next file or item. What it stored is ingested, a harvest removes nothing, and it is not retried; the feed's schedule goes on.
+  Earlier only the person who pressed **Run now** could cancel, through the jobs API, and the fetch went on to its end.
 - When the archive refuses a file, the source is kept until the archive takes it. Watch the size of `sources` if the
   archive bucket is full.
 
@@ -56,7 +57,11 @@ through to its result. Take a database backup first, and try one collection befo
   keeps its old grid: rebuild its store (see [Recompute](#3-recompute-what-was-made-from-it)).
 - Deleting an item in the admin now brings back every file that filled it, not only the last one.
 - A collection's dates and area shrink when its items are deleted, moments later: by hand, by forecast retention, or because a
-  harvest or a product withdrew them. An emptied collection has none.
+  harvest or a product withdrew them. An emptied collection has none. Its area also shrinks when an item stays and moves to a
+  smaller one: ingested again from a corrected file, republished upstream, or computed again.
+- The next harvest gives the items in its window the CRS their upstream states. Where the upstream states none (the STAC
+  projection extension), pages say "Not stated" and STAC leaves `proj:epsg` out, until the file is copied here. Both used to say
+  EPSG:4326.
 
 **Plugins.** A format plugin of your own that reads windows must count rows from the north; see
 [Format plugins](format-plugins.md).
@@ -290,9 +295,9 @@ Do this after the files are in again.
 
 ## Known limits after the upgrade
 
-- When an item stays but moves to a smaller area (ingested again from a corrected file, or re-synced by a harvest), its collection
-  keeps the wider area until an item is next deleted from it, or `recalculate_extents` is run.
-- A collection is corrected in the background after its items are deleted. If long writes hold it, the correction waits 10 seconds
+- If a harvest's worker is killed after items moved to a smaller area, their collection keeps the wider area until an item is next
+  deleted from it or moves, or `recalculate_extents` is run.
+- A collection is corrected in the background after its items are deleted or moved. If long writes hold it, the correction waits 10 seconds
   and is tried 5 times more, over about 15 minutes; then it gives up. The collection keeps its too wide dates and area, and the
   `default` worker logs an error, "recalculate_extents: gave up on collection(s) …". `recalculate_extents` repairs it.
 - What a file wrote at which times is recorded from the upgrade on. A file ingested before it is judged by its first and
@@ -300,6 +305,7 @@ Do this after the files are in again.
   not ingested again by itself. Use **Reingest** for such a file; its times are recorded then.
 - A Full Zarr store keeps its grid when files arrive at another resolution (#1081).
 - A file of a multi-file item that is on another grid than the others is placed correctly itself, but the item describes the last file's grid.
-- A harvested item whose upstream does not state a CRS (the STAC projection extension) is shown as EPSG:4326 until its file is
-  copied here. Items harvested before the upgrade are too, until the upstream republishes them.
+- Harvested items outside their feed's window are not listed by a harvest, so those from before the upgrade still say EPSG:4326.
+  Widen the window, harvest once, and set it back: items of files outside a window are kept. So do items whose file was copied here before the
+  upgrade, if it is in another CRS: a harvest leaves an item holding a copy alone. Delete those items and harvest again (*not tried*).
 - A partly ingested file that is fetched again reopens its model run, which then closes again after a quiet period.

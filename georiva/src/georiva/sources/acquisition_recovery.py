@@ -9,7 +9,7 @@ declares such runs dead and marks them INTERRUPTED: once the heartbeat their
 worker stamps has gone quiet (run_heartbeat, ADR 0031 §9), or, as a backstop,
 once they have run past the age limit.
 
-A run whose job was cancelled before its worker died is ended CANCELLED instead,
+A run that was asked to stop before its worker died is ended CANCELLED instead,
 as its worker would have ended it, and is not retried (ADR 0031 §11).
 
 Interrupted runs and runs that ended with failures share one way to carry on:
@@ -135,7 +135,7 @@ def _sweep_run(run, reason) -> None:
     from georiva.sources.fetch_run_spine import CANCELLED_BY_OPERATOR, cut_off, not_attempted
     from georiva.sources.models import FetchedFile
 
-    cancelled = _was_cancelled(run)
+    cancelled = run.cancel_asked()
     dangling = run.fetched_files.filter(
         status__in=[FetchedFile.Status.PENDING, FetchedFile.Status.FETCHING],
     )
@@ -153,7 +153,7 @@ def _sweep_run(run, reason) -> None:
     if cancelled:
         run.mark_cancelled(phases=stopped(run.phases))
         _record_cancelled_run(run)
-        logger.warning("FetchRun %d (%s): its worker died after its job was cancelled", run.pk, run.data_feed.name)
+        logger.warning("FetchRun %d (%s): its worker died after it was cancelled", run.pk, run.data_feed.name)
         return
     run.mark_interrupted(error=reason, phases=stopped(run.phases))
     _backfill_feed_stats(run)
@@ -163,15 +163,6 @@ def _sweep_run(run, reason) -> None:
         run.data_feed.name,
         reason,
     )
-
-
-def _was_cancelled(run) -> bool:
-    """Whether the job ``run`` ran in was cancelled: asked of its row, for the run's worker died before it did."""
-    from task_ferry.models import JOB_CANCELLED
-
-    from georiva.ingestion.models import LoaderJob
-
-    return LoaderJob.objects.filter(pk=run.loader_job_id, state=JOB_CANCELLED).exists()
 
 
 def _record_cancelled_run(run) -> None:
@@ -198,7 +189,7 @@ def _backfill_feed_stats(run) -> None:
 def recover_run(run) -> str:
     """Operator recovery of a single running FetchRun (the admin's Recover
     button): sweep it as interrupted, then dispatch its retry now rather than
-    at its backoff time. One whose job was cancelled ends cancelled, with no
+    at its backoff time. One that was asked to stop ends cancelled, with no
     retry. Returns the reason code so the caller can tell the
     operator whether a new fetch actually started."""
     _sweep_run(run, OPERATOR_SWEEP_REASON)

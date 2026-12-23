@@ -96,6 +96,46 @@ class UnitThroughTheEngineTests(LiveMeanTemperature):
         self.assertEqual(collection.bounds, [30.0, -2.0, 35.0, 2.0])
         self.assertEqual(collection.time_start, datetime(2026, 1, 1, tzinfo=UTC))
 
+    def rebuild_over(self, bounds):
+        """Build the unit, then again after its output was recorded over ``bounds``; the recalculations asked."""
+        item = Item.objects.get(pk=self.run_unit().item_id)
+        Item.objects.filter(pk=item.pk).update(bounds=bounds)
+        item.collection.widen_extent(item.time, item.time, bounds)
+        Asset.objects.filter(item=self.items[0]).update(checksum="DIFFERENT")
+        with (
+            patch("georiva.core.tasks.recalculate_extents.delay") as delay,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            self.assertEqual(self.run_unit().status, "completed")
+        return item.collection, delay
+
+    def test_a_unit_rebuilt_over_a_smaller_area_asks_for_its_collections_extent(self):
+        collection, delay = self.rebuild_over([20.0, -9.0, 50.0, 9.0])
+
+        delay.assert_called_once_with([collection.pk])
+        self.assertTrue(collection.recalculate_extent())
+        self.assertEqual(collection.bounds, [30.0, -2.0, 35.0, 2.0])
+
+    def test_a_unit_rebuilt_over_the_same_area_asks_nothing(self):
+        _, delay = self.rebuild_over([30.0, -2.0, 35.0, 2.0])
+
+        delay.assert_not_called()
+
+    def test_nor_does_one_in_a_clipped_catalog(self):
+        """Its Item is first registered over the whole grid, then over what was cut from it."""
+
+        def cropped(materializer, data, bounds, clipper, crs="EPSG:4326"):
+            return data, [31.0, -1.0, 34.0, 1.0]
+
+        with (
+            patch("georiva.processing.engine.catalog_clipper", return_value=MagicMock(is_active=False)),
+            patch("georiva.ingestion.materialization.AssetMaterializer.clip_array", cropped),
+        ):
+            collection, delay = self.rebuild_over([31.0, -1.0, 34.0, 1.0])
+
+        self.assertEqual(collection.items.get().bounds, [31.0, -1.0, 34.0, 1.0])
+        delay.assert_not_called()
+
 
 class OriginTests(LiveMeanTemperature):
     def test_run_unit_stamps_origin_on_the_derivation_run(self):
