@@ -42,7 +42,9 @@ Manual Upload already covers the human half of "files are sent to us": `ManualUp
 4. **A push feed has senders: machine senders and people.**
    - **Machine senders** use MinIO credentials that GeoRiva creates through the MinIO admin API. Their policy allows only
      `PutObject` on `incoming/<org>/<catalog>/*`, built from the feed's own catalog. The secret is shown once; GeoRiva
-     keeps the access key. Rotate and Revoke are on the feed's page, and deleting the feed revokes its senders.
+     keeps the access key. Rotate and Revoke are on the feed's page, and deleting the feed revokes its senders. A
+     storage failure stops the revoke or the delete, so no live credential outlives its sender; a user already gone
+     from storage does not.
    - **People** upload on the feed's page. GeoRiva writes the object and records the delivery itself.
    - Managing machine senders needs `manage_push_senders`. The feed itself uses the same organisation-scoped model
      permissions as pull feeds (`core/feed_permissions.py`): `add` to set one up, `change` to change it, upload to it
