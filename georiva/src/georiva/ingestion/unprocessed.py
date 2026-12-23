@@ -131,17 +131,25 @@ def reingest_records(records) -> int:
     return count
 
 
-def settle_kept_sources() -> int:
+def settle_kept_sources(*, sweep: str) -> int:
     """Archive and delete the source of each completed file still waiting for it; how many are done.
 
     Left by a worker that stopped right after recording its ingestion, or by an archive
-    bucket that refused the copy: then the source stays, and is tried again next time.
+    bucket that refused the copy: then the source stays, and is tried again next time. That
+    worker may not have told the file's model run of it either, so that is done first.
     """
+    from georiva.events.context import use_context
+    from georiva.ingestion.chains import context_for_revival
     from georiva.ingestion.models import FileIngestion
     from georiva.ingestion.service import IngestionService
 
     service = IngestionService()
-    return sum(service.settle_source(log) for log in FileIngestion.get_unsettled())
+    settled = 0
+    for log in FileIngestion.get_unsettled():
+        with use_context(context_for_revival(log.bucket, log.file_path, sweep)):
+            log.record_missed_arrival()
+        settled += service.settle_source(log)
+    return settled
 
 
 def fail_sourceless(found: list[UnprocessedFile], *, sweep: str) -> int:

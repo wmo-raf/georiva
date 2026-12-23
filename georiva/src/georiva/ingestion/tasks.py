@@ -213,7 +213,7 @@ def sweep_unprocessed(sync: bool = False):
     # Phase 3: Finish with the sources of completed files
     # -----------------------------------------------------------------
 
-    settled = settle_kept_sources()
+    settled = settle_kept_sources(sweep="unprocessed")
     if settled:
         logger.info("Archived or deleted %d sources left by completed ingestions", settled)
 

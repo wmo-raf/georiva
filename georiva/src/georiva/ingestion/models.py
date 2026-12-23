@@ -471,7 +471,7 @@ class FileIngestion(models.Model):
         return bool(updated)
 
     @classmethod
-    def _record_run_arrival(cls, bucket: str, file_path: str, completed_at, *, whole: bool = True):
+    def _record_run_arrival(cls, bucket: str, file_path: str, completed_at, *, whole: bool = True, only=None):
         """Open (or reopen) the ``RunIngestion`` this file belongs to (ADR 0026).
 
         Runs after the row is COMPLETED so ``RunIngestion.file_count``, which
@@ -485,7 +485,7 @@ class FileIngestion(models.Model):
         Only forecast collections have run boundaries, and the collections M2M is
         written during ingestion — before this point, and only once resolution
         succeeded. A file that failed resolution has no collections and opens
-        nothing. Never allowed to fail the ingestion it is bookkeeping for.
+        nothing. ``only`` narrows it to some of them. Never allowed to fail the ingestion it is bookkeeping for.
         """
         try:
             log = (
@@ -503,7 +503,7 @@ class FileIngestion(models.Model):
             )
 
             for collection in log.collections.all():
-                if not collection.is_forecast:
+                if not collection.is_forecast or (only is not None and collection.pk not in only):
                     continue
                 run, _reopened = RunIngestion.record_file(collection, log.reference_time, completed_at)
                 if run is None or not whole:
@@ -519,6 +519,25 @@ class FileIngestion(models.Model):
                     close_if_upload_batches_complete(run)
         except Exception:
             logger.exception("RunIngestion bookkeeping failed for %s:%s", bucket, file_path)
+
+    def record_missed_arrival(self) -> None:
+        """Record this completed file's arrival in its model run, unless the run has heard of it.
+
+        For a worker killed right after recording the file as completed, and before this. A run
+        whose last file completed no earlier has counted this one too. Safe to repeat: a run
+        that knows of the file is left closed.
+        """
+        if self.reference_time is None:
+            return
+        heard = RunIngestion.objects.filter(
+            collection=models.OuterRef("pk"),
+            reference_time=self.reference_time,
+            last_file_at__gte=self.completed_at,
+        )
+        missed = set(self.collections.filter(~models.Exists(heard), is_forecast=True).values_list("pk", flat=True))
+        if missed:
+            logger.warning("Its model run never heard of %s:%s, telling it", self.bucket, self.file_path)
+            self._record_run_arrival(self.bucket, self.file_path, self.completed_at, only=missed)
 
     @classmethod
     def mark_failed(
