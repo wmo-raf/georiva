@@ -70,7 +70,10 @@ def item_moved(item, was: list | None) -> None:
 @contextmanager
 def moves_asked_once():
     """What moves inside is asked for once, at the end, however it ends: for work that moves many Items, each
-    in a transaction of its own. A process killed inside asks nothing."""
+    in a transaction of its own. Inside another, it is the outer one's end. A process killed inside asks nothing."""
+    if _moved.get() is not None:
+        yield
+        return
     gathered: set[int] = set()
     token = _moved.set(gathered)
     try:
