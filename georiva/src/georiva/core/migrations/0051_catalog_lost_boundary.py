@@ -3,7 +3,7 @@ from django.db import migrations, models
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("georivacore", "0049_variable_statistic_reset_hours"),
+        ("georivacore", "0050_item_raster_bounds"),
     ]
 
     operations = [
