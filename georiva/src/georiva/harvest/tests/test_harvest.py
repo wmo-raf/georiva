@@ -47,7 +47,7 @@ class HarvestIndexesMappedAssetsTests(HarvestFeedMixin, TestCase):
         self.harvest()
 
         recorded = dict(Item.objects.values_list("time", "crs"))
-        self.assertEqual(recorded, {day(1): "EPSG:32737", day(2): "EPSG:4326"})
+        self.assertEqual(recorded, {day(1): "EPSG:32737", day(2): ""})
 
     def test_the_collection_is_created_in_the_feeds_catalog_and_described_by_the_upstream(self):
         self.harvest()
@@ -188,7 +188,7 @@ class UnreadableProjectionTests(HarvestFeedMixin, TestCase):
         self.assertEqual(FetchRun.objects.get().status, FetchRun.Status.COMPLETED)
         self.assertEqual(
             list(Item.objects.order_by("time").values_list("time", "crs")),
-            [(day(1), "EPSG:4326"), (day(2), "EPSG:4326"), (day(3), "EPSG:4326"), (day(4), "EPSG:32737")],
+            [(day(1), ""), (day(2), ""), (day(3), ""), (day(4), "EPSG:32737")],
         )
         self.assertEqual(Asset.objects.count(), 4)
 

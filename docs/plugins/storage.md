@@ -186,7 +186,7 @@ files this way itself, or the feed states where else its run time is found
    d. load the catalog's format plugin; download the file once
    e. for each collection × timestamp: get or create the Item; for each active Variable,
       extract → clip → write one COG → create or update the Asset; widen the Collection's extent
-      (deleting Items narrows it again, `core/extent_recalculation.py`)
+      (deleting Items, or moving one to a smaller area, narrows it again, `core/extent_recalculation.py`)
 7. The FileIngestion is marked completed (all of the file is in) or failed
 8. Once completed, the raw file is archived and deleted (see below)
 ```

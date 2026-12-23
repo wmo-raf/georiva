@@ -390,6 +390,7 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
             "run": run_str,
         }
 
+        crs_labels = raster_crs.labels_of_collection(collection)
         return render(
             request,
             "datasets/collection_detail.html",
@@ -397,7 +398,8 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
                 "page": self,
                 "catalog": catalog,
                 "collection": collection,
-                "crs_labels": raster_crs.labels_of_collection(collection),
+                # A fact nobody stated has no row, as any other here.
+                "crs_labels": [] if crs_labels == [str(raster_crs.NOT_STATED)] else crs_labels,
                 "variables": variables,
                 "ungrouped_variables": ungrouped_variables,
                 "variable_groups": variable_groups,

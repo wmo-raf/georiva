@@ -109,6 +109,24 @@ class CollectionCrsTests(TestCase):
         self.assertIn("No items yet", self.admin_page().split("CRS</th>")[1].split("</td>")[0])
         self.assertNotIn("CRS</th>", self.public_page())
 
+    def test_a_crs_nobody_stated_is_not_claimed(self):
+        """A Remote Item whose Upstream states none."""
+        self.items_in("")
+
+        self.assertNotIn("proj:epsg", self.summaries())
+        self.assertIn("Not stated", self.admin_page().split("CRS</th>")[1].split("</td>")[0])
+        self.assertNotIn("CRS</th>", self.public_page())
+
+        item = self.collection.items.get()
+        page = self.client.get(f"{self.index.url}{self.catalog.slug}/{self.collection.slug}/items/{item.pk}/")
+        self.assertContains(page, '<td class="gr-mono">Not stated</td>', html=True)
+
+    def test_beside_items_that_state_one_it_is_told_apart(self):
+        self.items_in("EPSG:32737", "")
+
+        self.assertEqual(self.summaries()["proj:epsg"], [32737])
+        self.assert_pages_show("Differs between items: EPSG:32737, Not stated")
+
     def test_a_catalogs_list_asks_once_for_every_collection(self):
         self.items_in("EPSG:32737")
         other = Collection.objects.create(catalog=self.catalog, name="Other", slug="other")

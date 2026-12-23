@@ -32,13 +32,14 @@ from georiva.wmts.cache import capabilities_cache_key
 DELAY = "georiva.core.tasks.recalculate_extents.delay"
 SMALL = [30.0, -5.0, 40.0, 5.0]
 WIDE = [20.0, -9.0, 50.0, 9.0]
+TINY = [33.0, -1.0, 34.0, 1.0]
 
 
 def day(n):
     return datetime(2026, 1, n, tzinfo=UTC)
 
 
-class ShrinkTests(TestCase):
+class ThreeItems(TestCase):
     """Three items, days 1 to 3; day 1 covers the wider area."""
 
     def setUp(self):
@@ -76,6 +77,8 @@ class ShrinkTests(TestCase):
         now = Collection.objects.get(pk=self.collection.pk)
         self.assertEqual((now.time_start, now.time_end, now.bounds), (start, end, bounds))
 
+
+class ShrinkTests(ThreeItems):
     def test_deleting_an_item_leaves_the_extent_of_those_that_remain(self):
         with self.committed():
             self.items[0].delete()
@@ -185,6 +188,57 @@ class ShrinkTests(TestCase):
         self.assert_extent(day(1), day(3), WIDE)
 
 
+class AFileIngestedAgainElsewhereTests(ThreeItems):
+    """The Item stays and says another area: the collection follows it inwards, as it does outwards."""
+
+    def ingest_again(self, n, bounds):
+        """A corrected file for day ``n``, up to its Item; the COG written after it widens the extent."""
+        ItemHandler().get_or_create(
+            collection=self.collection,
+            timestamp=day(n),
+            reference_time=None,
+            source_file="again.tif",
+            ingestion_log=None,
+            bounds=bounds,
+            width=4,
+            height=4,
+            crs="EPSG:4326",
+        )
+
+    def test_a_smaller_area_narrows_the_collection(self):
+        with self.committed():
+            self.ingest_again(1, SMALL)
+
+        self.assertEqual(self.asked, [[self.collection.pk]])
+        self.assert_extent(day(1), day(3), SMALL)
+
+    def test_one_edge_alone(self):
+        with self.committed():
+            self.ingest_again(1, [20.0, -9.0, 50.0, 5.0])
+
+        self.assert_extent(day(1), day(3), [20.0, -9.0, 50.0, 5.0])
+
+    def test_what_cannot_narrow_it_asks_nothing(self):
+        for what, n, bounds in (
+            ("the same area", 1, WIDE),
+            ("an Item inside the recorded area", 2, TINY),
+            ("a larger area", 3, [10.0, -10.0, 60.0, 10.0]),
+            ("a new Item", 5, SMALL),
+        ):
+            with self.subTest(what), self.committed():
+                self.ingest_again(n, bounds)
+            self.assertEqual(self.asked, [], what)
+
+    def test_several_in_one_transaction_ask_once(self):
+        with self.committed(), transaction.atomic():
+            self.ingest_again(1, SMALL)
+            self.add(4, WIDE).delete()
+            self.ingest_again(2, TINY)
+            self.ingest_again(3, TINY)
+
+        self.assertEqual(self.asked, [[self.collection.pk]])
+
+
 class ReadersOfAnEmptiedCollectionTests(TestCase):
     """What serves an extent answers for a collection that had one and lost it, as for one never filled."""
 
@@ -250,7 +304,7 @@ class ARecalculationBesideAWriterTests(TransactionTestCase):
         central = Organisation.objects.get(site__is_default_site=True)
         catalog = Catalog.objects.create(organisation=central, name="Cat", slug="shrink-1074", file_format="grib")
         patcher = mock.patch(DELAY)
-        patcher.start()
+        self.delay = patcher.start()
         self.addCleanup(patcher.stop)
         self.addCleanup(Catalog.objects.filter(pk=catalog.pk).delete)
         self.pk = Collection.objects.create(
@@ -348,6 +402,40 @@ class ARecalculationBesideAWriterTests(TransactionTestCase):
             join()
 
         self.assert_holds(day(15), WIDE)
+
+    def test_an_item_that_moves_during_a_recalculation_is_judged_by_the_narrower_extent(self):
+        """The recorded area is WIDE and about to be SMALL, its one Item's. That Item moves to TINY after it
+        was read: judged by WIDE, whose edges it never reached, nothing would ask for SMALL to go."""
+        read = threading.Event()
+        extent = Collection._extent_of_items
+
+        def slow(collection):
+            found = extent(collection)
+            if connection.in_atomic_block:
+                read.set()
+                time.sleep(0.5)
+            return found
+
+        with mock.patch.object(Collection, "_extent_of_items", slow):
+            _, join = self.start(lambda: self.read().recalculate_extent())
+            self.assertTrue(read.wait(10))
+            ItemHandler().get_or_create(
+                collection=self.read(),
+                timestamp=day(1),
+                reference_time=None,
+                source_file="again.tif",
+                ingestion_log=None,
+                bounds=TINY,
+                width=4,
+                height=4,
+                crs="EPSG:4326",
+            )
+            join()
+
+        self.assert_holds(day(1), SMALL)
+        self.delay.assert_called_once_with([self.pk])
+        self.read().recalculate_extent()
+        self.assert_holds(day(1), TINY)
 
     def test_writers_do_not_wait_for_each_other_nor_for_a_recalculation_that_waits(self):
         with transaction.atomic():
