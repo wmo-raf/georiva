@@ -138,13 +138,16 @@ now partly empty. And a *derived* item deleted directly only sets
 from several, so the name is no answer to "is this file's data gone?": files sharing an item each looked lost while
 another's name stood on it, and were ingested again without end. Two changes:
 
-- `lost_its_data` looks for the assets of the Variables the file wrote (`FileIngestion.variables_written`), in its run and
-  its valid times. A completed file that wrote nothing (a running total's step 0) has lost nothing. So a file whose own
+- `lost_its_data` looks for the assets of the Variables the file wrote, in its run, each at the times the file wrote it
+  at (`WrittenVariable`: a row per file and Variable, its valid times in an array). So another file's data at the times
+  in between does not hide the loss. A completed file that wrote nothing (a running total's step 0) has lost nothing. So a file whose own
   assets were deleted is found even when its item lives on.
 - The delete marks every completed file that filled a deleted item (`FileIngestion.that_filled`), not only the one it
-  names (§8). A file whose valid times only reach around the item is marked too, and costs one ingestion.
+  names (§8).
 
-A file ingested before `variables_written` existed is judged by the items in its collections, run and valid times.
+A file ingested before its times were recorded is judged by less: the items in its collections, in its run and between
+its first and last valid time. Another file's data in between can still hide its loss, and an item deleted in between
+marks it too, which costs one ingestion. Ingesting it again records its times.
 
 ## Alternatives considered
 

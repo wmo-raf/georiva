@@ -252,7 +252,8 @@ when no Items are created. Summary fields populated on completion: `variables_di
 `valid_time_start` (datetime), `valid_time_end` (datetime), `timestep_count` (int), `reference_time` (datetime).
 One file is not one Item: a file of several steps fills several Items, and several files (one per variable) may fill
 one. `Item.source_file` (`"{bucket}:{file_path}"`) names only the last file that wrote the Item. The data of a file is
-the assets of the Variables it wrote (`variables_written`) in its run and valid times (`FileIngestion.live_items()`);
+the assets of the Variables it wrote in its run, each at the valid times it wrote it at (`WrittenVariable`, one row per
+file and Variable; asked through `FileIngestion.live_items()`), even where a later file wrote the same ones over;
 when a completed file has none left, it has **lost its data** (`lost_its_data`) and is ingested again, unless forecast
 retention removed them. A file that rightly wrote nothing has lost nothing.
 `completed` means the whole file was ingested. A file of which a step, a variable or a collection was lost is **partly

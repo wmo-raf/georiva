@@ -108,7 +108,8 @@ georiva/src/georiva/          # Main Django application
 ├── ingestion/                # Data ingestion pipeline
 │   ├── service.py            # Main IngestionService (orchestrates full pipeline)
 │   ├── tasks.py              # Celery tasks (process_incoming_file, sweep_unprocessed)
-│   ├── models.py             # FileIngestion (distributed locking, state machine), RunIngestion, PushFeed, Delivery
+│   ├── models.py             # FileIngestion (distributed locking, state machine), WrittenVariable (the times a file
+│   │                         #   wrote each Variable at, by which its data is told from another file's), RunIngestion, PushFeed, Delivery
 │   ├── rewrites.py           # A key written again after its file ended: a fetched file is ingested only if its content
 │   │                         #   changed, else its copy is deleted; anything sent over a failed file is ingested
 │   ├── extractor.py          # Data extraction

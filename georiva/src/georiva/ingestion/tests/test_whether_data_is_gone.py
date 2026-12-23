@@ -22,7 +22,8 @@ from django.utils import timezone
 
 from georiva.core.models import Asset, Catalog, Item, Variable
 from georiva.core.storage import BucketType, storage
-from georiva.ingestion.models import FileIngestion, RunIngestion
+from georiva.ingestion.handlers.asset_handler import AssetHandler
+from georiva.ingestion.models import FileIngestion, RunIngestion, WrittenVariable
 from georiva.ingestion.tests.test_filename_times import GeoTIFFCatalogFixture
 from georiva.ingestion.tests.test_sent_again import SentAgainFixture
 from georiva.ingestion.unprocessed import find_unprocessed
@@ -34,6 +35,10 @@ RUN = timezone.now().replace(hour=0, minute=0, second=0, microsecond=0) + timede
 LATS = np.array([5.0, 3.0, 1.0, -1.0], dtype="float32")
 LONS = np.array([30.0, 32.0, 34.0], dtype="float32")
 SCALE = {"t": 1, "rain": 100}
+
+
+def at(lead):
+    return RUN + timedelta(hours=lead)
 
 
 def netcdf(*names, leads, plus=0):
@@ -214,13 +219,135 @@ class TwoFilesInOneItemTests(OneFilePerVariableFixture):
         self.refuse_archives()
         self.ingest()
         for log in FileIngestion.objects.all():
-            log.variables_written.clear()
+            log.written.all().delete()
 
         self.assertEqual(self.sweeps(3), [0, 0, 0])
         Item.objects.all().delete()
         self.assertEqual(self.sweeps(3), [2, 0, 0])
 
         self.assertEqual(self.served(), self.WHOLE)
+
+
+class FilesAtInterleavedTimesTests(OneFilePerVariableFixture):
+    """Two files of one variable, whose times lie between each other's."""
+
+    WHOLE = {("t", 6): 6, ("t", 12): 12, ("t", 18): 18, ("t", 24): 24}
+
+    def setUp(self):
+        super().setUp()
+        self.files = {"a": netcdf("t", leads=[6, 18]), "b": netcdf("t", leads=[12, 24])}
+
+    def ingest(self):
+        self.refuse_archives()
+        self.fetch(self.files)
+        self.work()
+        self.assertEqual((self.served(), self.statuses()), (self.WHOLE, {"completed"}))
+
+    def test_the_one_whose_items_are_gone_is_ingested_again_and_the_other_is_not(self):
+        self.ingest()
+        Item.objects.filter(time__in=[at(6), at(18)]).delete()
+
+        self.assertEqual(self.sweeps(3), [1, 0, 0])
+
+        self.assertEqual(self.served(), self.WHOLE)
+
+    def log(self, name):
+        return FileIngestion.objects.get(file_path=self.key(name))
+
+    def leads(self, name):
+        """The lead hours at which the file's data is in the catalog."""
+        times = self.log(name).live_items().values_list("time", flat=True)
+        return sorted(int((time - RUN).total_seconds() // 3600) for time in times)
+
+    def test_each_file_has_the_times_it_wrote(self):
+        self.ingest()
+
+        self.assertEqual((self.leads("a"), self.leads("b")), ([6, 18], [12, 24]))
+
+    def test_each_variable_is_looked_for_at_its_own_times(self):
+        """``t`` at 6 and ``rain`` at 12 from one file, the other way round from the other."""
+        self.files = {"a": netcdf("t", "rain", leads=[6, 12]), "b": netcdf("t", "rain", leads=[6, 12])}
+        self.WHOLE = {("t", 6): 6, ("rain", 6): 600, ("t", 12): 12, ("rain", 12): 1200}
+        self.ingest()
+        t, rain = self.variable.pk, Variable.objects.get(slug="rain").pk
+        self.log("a").record_written({t: {at(6)}, rain: {at(12)}}, whole=True)
+        self.log("b").record_written({t: {at(12)}, rain: {at(6)}}, whole=True)
+
+        Asset.objects.filter(variable=t, item__time=at(6)).delete()
+        Asset.objects.filter(variable=rain, item__time=at(12)).delete()
+
+        self.assertEqual((self.log("a").lost_its_data, self.log("b").lost_its_data), (True, False))
+
+    def test_one_overwritten_by_a_later_file_has_not_lost_its_data(self):
+        self.ingest()
+        self.fetch({"c": netcdf("t", leads=[6, 18], plus=1)})
+        self.work()
+
+        self.assertEqual(self.sweeps(3), [0, 0, 0])
+        self.assertEqual(self.served(), {**self.WHOLE, ("t", 6): 7, ("t", 18): 19})
+        self.assertEqual((self.leads("a"), self.leads("c")), ([6, 18], [6, 18]))
+
+    def test_one_that_now_holds_fewer_times_is_judged_by_those(self):
+        self.fetch(self.files)
+        self.work()
+        fewer = {"a": netcdf("t", leads=[6], plus=1)}
+        self.fetch(fewer)
+        self.work()
+        self.assertEqual(self.leads("a"), [6])
+
+        Item.objects.filter(time=at(6)).delete()
+
+        self.assertEqual(self.rounds(fewer), [1, 0, 0])
+        self.assertEqual(self.served(), {**self.WHOLE, ("t", 6): 7})
+
+    def test_an_admin_deleting_an_item_brings_back_only_the_file_that_wrote_it(self):
+        from georiva.core.item_deletion import delete, items_of
+
+        self.ingest()
+
+        delete(self.collection, items_of(self.collection, item_ids=[Item.objects.get(time=at(12)).pk]))
+
+        self.assertEqual((self.log("a").force_reingest, self.log("b").force_reingest), (False, True))
+        self.assertEqual(self.sweeps(3), [1, 0, 0])
+        self.assertEqual(self.served(), self.WHOLE)
+
+    def test_files_ingested_before_their_times_were_recorded_are_judged_by_their_range(self):
+        self.ingest()
+        WrittenVariable.objects.update(times=None)
+        self.assertEqual(self.sweeps(3), [0, 0, 0])
+
+        Item.objects.filter(time__in=[at(6), at(18)]).delete()
+        self.assertEqual(self.sweeps(3), [0, 0, 0])
+
+        Item.objects.all().delete()
+        self.assertEqual(self.sweeps(3), [2, 0, 0])
+        self.assertEqual(self.served(), self.WHOLE)
+
+    def test_what_each_attempt_at_a_partly_ingested_file_wrote_is_its_data(self):
+        """Another file has filled the same Items since, so none of them names it."""
+        self.refuse_archives()
+        with self.losing(at(18)):
+            self.fetch({"a": self.files["a"]})
+            self.work()
+        with self.losing(at(6)):
+            self.assertEqual(self.sweep(), 1)
+        self.assertEqual(self.log("a").status, "failed")
+        self.fetch({"c": netcdf("rain", leads=[6, 18])})
+        self.work()
+
+        self.assertEqual(self.leads("a"), [6, 18])
+        self.assertEqual(self.leads("c"), [6, 18])
+
+    def losing(self, moment):
+        """Writing any variable fails at ``moment``."""
+        write = AssetHandler.process_variable
+
+        def unless_then(handler, *, timestamp, **kwargs):
+            if timestamp == moment:
+                raise OSError("no space")
+            return write(handler, timestamp=timestamp, **kwargs)
+
+        return patch.object(AssetHandler, "process_variable", unless_then)
 
 
 class AFileWithNothingToWriteTests(OneFilePerVariableFixture):
@@ -282,7 +409,7 @@ class WhatTheScanCostsTests(OneFilePerVariableFixture):
                 valid_time_start=ingested.valid_time_start,
                 valid_time_end=ingested.valid_time_end,
             )
-            copy.variables_written.set([self.variable])
+            copy.record_written({self.variable.pk: {at(6)}}, whole=True)
 
         with self.assertNumQueries(2 + 21):  # the records, what they wrote, and each file
             self.assertEqual(find_unprocessed(), [])

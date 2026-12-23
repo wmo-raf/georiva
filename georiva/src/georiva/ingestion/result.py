@@ -51,8 +51,8 @@ class IngestionResult:
     valid_time_end: datetime | None = None
     timestep_count: int | None = None
 
-    # The Variables something was written of (``FileIngestion.variables_written``).
-    variables_written: set = field(default_factory=set)
+    # The valid times each Variable was written at, by its pk (``WrittenVariable``).
+    written: dict[int, set[datetime]] = field(default_factory=dict)
 
     # Which write of the file was read (Bucket.version_of), None when nothing was stored
     read_version: str | None = None
@@ -74,6 +74,11 @@ class IngestionResult:
 
     # Stopped by an operator between timesteps: what was written stays, the file is kept.
     cancelled: bool = False
+
+    def note_written(self, assets, valid_time: datetime):
+        """Note which Variables were written at ``valid_time``."""
+        for asset in assets:
+            self.written.setdefault(asset.variable_id, set()).add(valid_time)
 
     def add_error(self, msg: str):
         self.errors.append(msg)

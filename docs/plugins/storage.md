@@ -230,8 +230,8 @@ the same content. A different ETag proves nothing (a multipart upload's depends 
 in `FileIngestion.read_digest` decides. A file ingested before digests were recorded, whose ETag differs, is ingested
 once more. To ingest an unchanged file again, after changing its collection's settings, use **Reingest**.
 
-A completed file is also ingested again when its data is gone: none of the assets it wrote is left in its run and valid
-times, and forecast retention did not remove them (`FileIngestion.lost_its_data`). Another file having filled the same
+A completed file is also ingested again when its data is gone: none of the assets it wrote is left in its run, at the
+times it wrote them at, and forecast retention did not remove them (`FileIngestion.lost_its_data`). Another file having filled the same
 items does not matter, and a file that rightly wrote nothing (a running total's step 0) has lost nothing.
 
 ### Queues
