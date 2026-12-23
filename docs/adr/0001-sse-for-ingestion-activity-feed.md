@@ -31,7 +31,7 @@ channel layer for a problem SSE solves with a plain async Django view.
 - `FileIngestion`'s transitions are bulk `update()`s, which send no `post_save`. Each publishes for itself through
   `live_updates.publish_file_status`, after commit. A new transition must call it, or go through `_record_finished`.
 - Every event carries `org`, progress events included; one without it reaches nobody. File events carry what a card
-  needs (`bucket`, `file_path`, `catalog`, `created_at`, `error`). `job.state_changed` carries `error` and `file_ingestion_id`,
+  needs (`bucket`, `file_path`, `catalog`, `created_at`, `error`, `cancelled`). `job.state_changed` carries `error` and `file_ingestion_id`,
   which is set only once the job holds the file, so a second job skipped on the lock is not followed. The feed's
   Upload page reads the same stream: add fields, never rename or remove them.
 - Cancel posts to `ingestion/jobs/<id>/cancel/` in the admin, not task_ferry's `/api/jobs/<id>/cancel/`, which finds
@@ -39,4 +39,4 @@ channel layer for a problem SSE solves with a plain async Django view.
   job's key and asks for permission to change the feed that fills the catalog.
 - A cancelled file stops before its next timestep. Items already written stay and are announced, and the source file is
   kept. The file ends `failed`, "Cancelled by operator", with its retries used up, so the Sweep leaves it; a Retry
-  or a new write ingests it again. A cancel after the last timestep is too late, and the file completes.
+  or a new write ingests it again. Its event and the snapshot say `cancelled`, so the page labels it so. A cancel after the last timestep is too late, and the file completes.

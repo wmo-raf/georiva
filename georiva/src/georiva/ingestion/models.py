@@ -184,6 +184,9 @@ class FileIngestion(models.Model):
     # =========================================================================
 
     MAX_RETRIES = 3
+
+    #: The error of a file an operator cancelled, which is how it is told from one that broke.
+    CANCELLED = "Cancelled by operator"
     RETRIES_EXHAUSTED = "Gave up after {max} attempts without finishing"
     LOCK_TIMEOUT = timedelta(minutes=30)
     # A pending row older than this has lost its dispatched task (#401).
@@ -458,6 +461,11 @@ class FileIngestion(models.Model):
             reference_time=None,
         )
 
+    @property
+    def was_cancelled(self) -> bool:
+        """Whether it is failed because an operator cancelled it, rather than because it broke."""
+        return self.status == self.Status.FAILED and self.error == self.CANCELLED
+
     def refused_at(self):
         """When its last attempt was refused, or None when it was not (ADR 0056)."""
         if self.status != self.Status.FAILED:
@@ -495,7 +503,7 @@ class FileIngestion(models.Model):
         if waiting:
             cancelled |= Q(status=cls.Status.PENDING)
         with ensure_context(actor="system:ingestion", organisation_id=organisation_id_for_key(file_path)):
-            return cls._fail(cancelled, bucket, file_path, "Cancelled by operator", retry_count=cls.MAX_RETRIES)
+            return cls._fail(cancelled, bucket, file_path, cls.CANCELLED, retry_count=cls.MAX_RETRIES)
 
     @classmethod
     def _record_finished(cls, bucket: str, file_path: str, outcome: str):

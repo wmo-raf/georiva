@@ -24,6 +24,7 @@ def _build_file_ingestion_dict(fi) -> dict:
         "valid_time_end": fi.valid_time_end.isoformat() if fi.valid_time_end else None,
         "timestep_count": fi.timestep_count,
         "error": fi.error or "",
+        "cancelled": fi.was_cancelled,
     }
 
 

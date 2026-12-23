@@ -225,6 +225,17 @@ class FileTransitionEventTests(IngestionEventsTestCase):
         [event] = self._published(self.fi.mark_failed, "incoming", self.PATH, "grid not regular")
         self.assertEqual((event["status"], event["error"]), ("failed", "grid not regular"))
 
+    def test_a_cancelled_file_is_told_from_one_that_failed(self):
+        self.fi.acquire("incoming", self.PATH, "w")
+        [event] = self._published(self.fi.mark_cancelled, "incoming", self.PATH, "w")
+        self.assertEqual((event["status"], event["cancelled"]), ("failed", True))
+
+        [event] = self._published(self.fi.reset_for_reingest, "incoming", self.PATH)
+        self.assertFalse(event["cancelled"])
+
+        [event] = self._published(self.fi.mark_failed, "incoming", self.PATH, "grid not regular")
+        self.assertFalse(event["cancelled"])
+
     def test_a_crash_publishes_failed(self):
         self.fi.acquire("incoming", self.PATH, "w")
         [event] = self._published(self.fi.fail_if_held_by, "incoming", self.PATH, "w", "boom")
