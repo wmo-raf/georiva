@@ -101,6 +101,10 @@ class ParseTests(SimpleTestCase):
             ({"proj:epsg": 4326}, "EPSG:4326"),
             ({"proj:epsg": None, "proj:wkt2": wkt}, wkt),
             ({"proj:code": "EPSG:0"}, ""),
+            ({"proj:code": "EPSG:4326abc"}, ""),
+            ({"proj:code": "EPSG:99999999999999999999"}, ""),
+            ({"proj:epsg": True}, ""),
+            ({"proj:code": "EPSG:4326abc", "proj:wkt2": wkt}, wkt),
             ({"proj:epsg": None}, ""),
             ({}, ""),
         ):

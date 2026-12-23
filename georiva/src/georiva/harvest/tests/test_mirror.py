@@ -246,6 +246,23 @@ class MirrorResyncsWhatChangedUpstreamTests(HarvestFeedMixin, TestCase):
         self.assertEqual(item.bounds, [20.0, -10.0, 50.0, 10.0])
         self.assertEqual(item.collection.bounds, [20.0, -10.0, 50.0, 10.0])
 
+    def test_a_corrected_crs_is_taken_from_an_item_republished_without_its_area(self):
+        """The asset is then stamped current, so a CRS left behind here would stay wrong for good (#1074)."""
+        before = Asset.objects.get().item.bounds
+        self.upstream.items.clear()
+        self.upstream.add_item(
+            day(1),
+            {"rainfall": UpstreamAsset(href=rain_href(1), checksum="bbbb")},
+            bbox=None,
+            crs="EPSG:32737",
+            updated=self.UPDATED + timedelta(days=1),
+        )
+
+        self.harvest()
+
+        item = Asset.objects.get().item
+        self.assertEqual((item.crs, item.bounds), ("EPSG:32737", before))
+
     def test_the_grid_of_a_file_ingested_at_that_time_is_left_alone(self):
         """An Item with a raster of ours describes that raster, not the Upstream's file."""
         Item.objects.update(width=9, height=10, bounds=[33.0, -5.0, 42.0, 5.0])

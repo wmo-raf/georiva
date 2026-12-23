@@ -14,6 +14,7 @@ from collections.abc import Sequence
 from functools import lru_cache
 
 from rasterio.crs import CRS
+from rasterio.errors import CRSError
 from rasterio.warp import transform_bounds
 
 WGS84 = "EPSG:4326"
@@ -25,7 +26,13 @@ _OUTER_HALF_CELL = 5.0
 
 @lru_cache(maxsize=256)
 def _parsed(crs: str) -> CRS:
-    return CRS.from_user_input(crs)
+    try:
+        return CRS.from_user_input(crs)
+    except CRSError:
+        raise
+    except (ValueError, OverflowError) as exc:
+        # rasterio reads the digits of an EPSG code itself, and lets int() complain of `EPSG:4326abc`.
+        raise CRSError(f"{crs!r} names no CRS: {exc}") from exc
 
 
 def is_wgs84(crs) -> bool:

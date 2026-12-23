@@ -124,7 +124,11 @@ fetching the rows that failed, with no help from the source plugin.
     `last_run_status` as it was: a cancel says nothing about the source. A run that
     was cancelled and then failed before it heard is cancelled too, or it would be
     retried. Cancelling a retry before it has a run parks the run it would have
-    retried. A run ends so for any loop that raises task_ferry's `JobCancelled`;
+    retried. If the worker dies before it hears, the recovery sweep ends the run
+    cancelled in its place: a run names the job it runs in (`FetchRun.loader_job`),
+    and the sweep asks that job's row. A feed none of whose runs came to anything but
+    a cancel reads **No completed run**, with the new feeds, not OK. A run ends so for
+    any loop that raises task_ferry's `JobCancelled`;
     a harvest and a scheduled tick run in no job, so nothing cancels them.
 
 ## Consequences

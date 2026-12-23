@@ -518,7 +518,8 @@ class Collection(AbstractCollection, HarvestProvenance, TimeStampedModel, Cluste
     def _extent_of_items(self) -> dict:
         """The extent of the Items committed now, the recorded area standing in for one no Item tells."""
         edges = {"west": models.Min, "south": models.Min, "east": models.Max, "north": models.Max}
-        found = self.items.using(router.db_for_write(type(self), instance=self)).aggregate(
+        using = router.db_for_write(type(self), instance=self)
+        found = self.items.using(using).aggregate(
             time_start=models.Min("time"),
             time_end=models.Max("time"),
             **{name: edge(f"bounds__{n}") for n, (name, edge) in enumerate(edges.items())},
@@ -527,7 +528,7 @@ class Collection(AbstractCollection, HarvestProvenance, TimeStampedModel, Cluste
         if None in bounds:
             bounds = None
             if found["time_start"] is not None:
-                bounds = type(self).objects.filter(pk=self.pk).values_list("bounds", flat=True).first()
+                bounds = type(self).objects.using(using).filter(pk=self.pk).values_list("bounds", flat=True).first()
         return {**found, "bounds": bounds}
 
     @property

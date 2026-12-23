@@ -9,6 +9,9 @@ declares such runs dead and marks them INTERRUPTED: once the heartbeat their
 worker stamps has gone quiet (run_heartbeat, ADR 0031 §9), or, as a backstop,
 once they have run past the age limit.
 
+A run whose job was cancelled before its worker died is ended CANCELLED instead,
+as its worker would have ended it, and is not retried (ADR 0031 §11).
+
 Interrupted runs and runs that ended with failures share one way to carry on:
 the finished run is given a `retry_due_at` (see retry_policy), and this sweep
 dispatches every run whose time has passed as a system LoaderJob scoped to the
@@ -129,8 +132,10 @@ def _why_dead(run, cutoff, hours) -> str:
 
 def _sweep_run(run, reason) -> None:
     from georiva.sources.fetch.base import FailureScope
+    from georiva.sources.fetch_run_spine import CANCELLED_BY_OPERATOR, cut_off, not_attempted
     from georiva.sources.models import FetchedFile
 
+    cancelled = _was_cancelled(run)
     dangling = run.fetched_files.filter(
         status__in=[FetchedFile.Status.PENDING, FetchedFile.Status.FETCHING],
     )
@@ -138,10 +143,18 @@ def _sweep_run(run, reason) -> None:
         # A row still Waiting was never reached; one Fetching was cut off mid-way.
         reached = fetched_file.status == FetchedFile.Status.FETCHING
         scope = FailureScope.TRANSIENT if reached else FailureScope.NOT_ATTEMPTED
-        fetched_file.mark_failed(error=INTERRUPTED_FILE_ERROR, scope=scope)
+        error = INTERRUPTED_FILE_ERROR
+        if cancelled:
+            error = (cut_off if reached else not_attempted)(CANCELLED_BY_OPERATOR)
+        fetched_file.mark_failed(error=error, scope=scope)
 
     run.recompute_counters()
     # The stage it was in when its worker died is where it failed (ADR 0031 §10).
+    if cancelled:
+        run.mark_cancelled(phases=stopped(run.phases))
+        _record_cancelled_run(run)
+        logger.warning("FetchRun %d (%s): its worker died after its job was cancelled", run.pk, run.data_feed.name)
+        return
     run.mark_interrupted(error=reason, phases=stopped(run.phases))
     _backfill_feed_stats(run)
     logger.warning(
@@ -150,6 +163,23 @@ def _sweep_run(run, reason) -> None:
         run.data_feed.name,
         reason,
     )
+
+
+def _was_cancelled(run) -> bool:
+    """Whether the job ``run`` ran in was cancelled: asked of its row, for the run's worker died before it did."""
+    from task_ferry.models import JOB_CANCELLED
+
+    from georiva.ingestion.models import LoaderJob
+
+    return LoaderJob.objects.filter(pk=run.loader_job_id, state=JOB_CANCELLED).exists()
+
+
+def _record_cancelled_run(run) -> None:
+    """Count the run in the feed's schedule, as its worker would have: not due again at once,
+    and nothing said of the source. A newer run's stamps stand."""
+    before = Q(last_run_at__isnull=True) | Q(last_run_at__lt=run.started_at)
+    run.data_feed.collection_links.filter(before, collection=run.collection_id).update(last_run_at=run.started_at)
+    type(run.data_feed)._base_manager.filter(before, pk=run.data_feed_id).update(last_run_at=run.started_at)
 
 
 def _backfill_feed_stats(run) -> None:
@@ -168,10 +198,13 @@ def _backfill_feed_stats(run) -> None:
 def recover_run(run) -> str:
     """Operator recovery of a single running FetchRun (the admin's Recover
     button): sweep it as interrupted, then dispatch its retry now rather than
-    at its backoff time. Returns the reason code so the caller can tell the
+    at its backoff time. One whose job was cancelled ends cancelled, with no
+    retry. Returns the reason code so the caller can tell the
     operator whether a new fetch actually started."""
     _sweep_run(run, OPERATOR_SWEEP_REASON)
     run.refresh_from_db()
+    if run.status == run.Status.CANCELLED:
+        return RETRY_CANCELLED
     if run.parked:
         return RETRY_CAP_REACHED
     return dispatch_retry(run)

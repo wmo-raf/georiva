@@ -220,6 +220,9 @@ class Health(Enum):
         # Deferred: the cadence reads the collection links, defined after this module.
         lambda: Q(is_active=True, last_run_at__isnull=False) & Q(_is_overdue()),
     )
+    # It ran, but nothing came of it: each of its runs was cancelled, which says nothing of
+    # the source (ADR 0031 §11). Neither healthy nor failed, and grouped with the new ones.
+    NO_RESULT = _State(81, _("No completed run"), "grey", "time", Q(last_run_at__isnull=False) & Q(last_run_status=""))
     OK = _State(70, _("OK"), "positive", "check", None)
 
     @property

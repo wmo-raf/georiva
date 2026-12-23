@@ -618,6 +618,15 @@ class FetchRun(models.Model):
         related_name="+",
         help_text="The collection this run fetched; a retry is scoped to it. Null on runs that predate the field.",
     )
+    loader_job = models.ForeignKey(
+        "georivaingestion.LoaderJob",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="fetch_runs",
+        help_text="The job this run ran in: whether it was cancelled is asked of it when the worker died before "
+        "hearing so. Null for a scheduled tick and a harvest, which run in no job, and once the job is cleaned up.",
+    )
     retry_due_at = models.DateTimeField(
         null=True,
         blank=True,

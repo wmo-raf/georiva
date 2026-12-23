@@ -30,7 +30,8 @@ ingest, a model run stays open for good, or a derived product's attempts fail, a
 
 2. **It reads the listing's own rows and health**, so the panel, the listing and a feed's page cannot disagree.
    Each group opens the listing filtered to it. Needs attention, several states, is a `?health=` key and a chip of
-   its own; a pull feed's Never run and a push feed's No deliveries share one key and one chip, New, while their
+   its own; a pull feed's Never run and a push feed's No deliveries share one
+   key and one chip, New (which also matches No completed run, ADR 0031 §11, a chip of its own too), while their
    cards keep their own words. A feed page's reason band says what the panel's row says.
 
 3. **Feed health gains three states**, each clearing on the next success, as Failed does:

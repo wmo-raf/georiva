@@ -1,8 +1,8 @@
 """The CRS a collection's rasters are in, asked of its Items (#1074).
 
 Each Item records the CRS of its own raster. ``Collection.crs`` is another thing: the CRS of the collection's
-extent, longitude and latitude whatever the rasters are in. Whatever says how a collection's data is
-projected asks here.
+extent, longitude and latitude whatever the rasters are in. STAC, the dataset pages and the Collection page
+ask here how a collection's data is projected. EDR's ``x-georiva.crs`` does not: it serves the extent's CRS.
 """
 
 from __future__ import annotations

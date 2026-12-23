@@ -235,6 +235,6 @@ class CoreConfig(AppConfig):
         post_delete.connect(on_item_delete, sender=Item)
 
         # Its extent follows them too, once per transaction and after it (#1074).
-        from .extent_recalculation import on_item_deleted
+        from .extent_recalculation import request_recalculation
 
-        post_delete.connect(on_item_deleted, sender=Item)
+        post_delete.connect(request_recalculation, sender=Item)

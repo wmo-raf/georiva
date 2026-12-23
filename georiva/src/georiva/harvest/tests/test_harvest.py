@@ -16,11 +16,12 @@ from django.urls import reverse
 from georiva.core.models import Asset, Collection, Item
 from georiva.harvest.harvester import harvest
 from georiva.harvest.testing import FakeUpstream
-from georiva.harvest.upstream import UpstreamAsset, UpstreamStatistics
+from georiva.harvest.upstream import StacApiClient, UpstreamAsset, UpstreamStatistics
 from georiva.organisations.testing import dial_org
 from georiva.sources.models import FetchedFile, FetchRun
 
-from .support import ASSET_HOST, HarvestFeedMixin, day, rain_href
+from .support import ASSET_HOST, UPSTREAM_URL, HarvestFeedMixin, day, rain_href
+from .test_stac_api_client import _Session, feature
 
 
 class HarvestIndexesMappedAssetsTests(HarvestFeedMixin, TestCase):
@@ -149,6 +150,47 @@ class HarvestIndexesMappedAssetsTests(HarvestFeedMixin, TestCase):
         local.refresh_from_db()
         self.assertEqual((local.href, local.harvested_by_id), ("org/chirps/chirps-daily/rain/a.tif", None))
         self.assertEqual((Asset.objects.count(), result.indexed), (1, 0))
+
+
+class UnreadableProjectionTests(HarvestFeedMixin, TestCase):
+    """One item stating a CRS nobody can read, among the answers of a real catalog client (#1074)."""
+
+    def setUp(self):
+        super().setUp()
+        self.map_variable("rainfall")
+
+        def item(n, **properties):
+            found = feature(f"day{n}", f"2026-03-0{n}T00:00:00Z", rainfall={"href": rain_href(n), "type": "image/tiff"})
+            found["properties"].update(properties)
+            return found
+
+        features = [item(1), item(2, **{"proj:code": "EPSG:4326abc"}), item(3, **{"proj:epsg": True})]
+        features.append(item(4, **{"proj:code": "EPSG:32737"}))
+        root = {
+            "conformsTo": ["https://api.stacspec.org/v1.0.0/core"],
+            "links": [{"rel": "data", "href": "collections"}],
+        }
+        self.upstream = StacApiClient(
+            UPSTREAM_URL,
+            session=_Session(
+                {
+                    UPSTREAM_URL: root,
+                    f"{UPSTREAM_URL}/collections": {"collections": [{"id": "chirps-daily"}]},
+                    f"{UPSTREAM_URL}/collections/chirps-daily/items": {"features": features},
+                }
+            ),
+        )
+        self.enterContext(patch.object(self.upstream, "resolve_host", lambda host: ["93.184.216.34"]))
+
+    def test_every_item_is_indexed_and_it_counts_as_stating_none(self):
+        self.harvest()
+
+        self.assertEqual(FetchRun.objects.get().status, FetchRun.Status.COMPLETED)
+        self.assertEqual(
+            list(Item.objects.order_by("time").values_list("time", "crs")),
+            [(day(1), "EPSG:4326"), (day(2), "EPSG:4326"), (day(3), "EPSG:4326"), (day(4), "EPSG:32737")],
+        )
+        self.assertEqual(Asset.objects.count(), 4)
 
 
 class HarvestWindowTests(HarvestFeedMixin, TestCase):
