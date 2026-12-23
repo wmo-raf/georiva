@@ -315,8 +315,13 @@ def record_overdue_push_feeds():
     queue="georiva-default",
 )
 def reject_abandoned_deliveries():
-    """Reject deliveries a person prepared but never uploaded, once the consumer would no longer wait for them."""
-    from georiva.ingestion.abandoned import reject_abandoned
+    """Settle deliveries nobody will finish: reject those a person prepared but never uploaded, once the
+    consumer would no longer wait for them, and ingest those that arrived but were never reported complete."""
+    from georiva.ingestion.abandoned import ingest_unreported, reject_abandoned
+
+    queued = ingest_unreported()
+    if queued:
+        logger.info("Queued %d uploaded file(s) whose page never reported back", queued)
 
     rejected = reject_abandoned()
     if rejected:
