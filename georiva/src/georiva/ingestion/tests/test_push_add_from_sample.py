@@ -1,20 +1,25 @@
 """A push feed adds a collection or a file variable after setup, from a new sample file (ADR 0061 §6)."""
 
 import json
+import threading
+from importlib import import_module
 from io import BytesIO
 from unittest.mock import MagicMock, patch
 
 import numpy as np
 import xarray as xr
+from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.contrib.messages import get_messages
-from django.test import TestCase
+from django.db import connection
+from django.test import Client, TestCase, TransactionTestCase
 
 from georiva.core.models import Catalog, Collection, Unit, Variable
 from georiva.core.provisioning import passthrough_sources
 from georiva.ingestion.add_from_sample import SESSION_KEY
 from georiva.ingestion.derived_variables import primary_source_name
 from georiva.ingestion.models import PushFeed
+from georiva.organisations.models import Organisation
 from georiva.organisations.testing import dial_org, make_organisation
 
 User = get_user_model()
@@ -167,6 +172,12 @@ class SaveTests(AddFromSampleBase):
         self.assertEqual(Collection.objects.filter(catalog=self.catalog).count(), 1)
         self.assertFalse(Variable.objects.filter(slug="10u").exists())
 
+    def test_a_new_collection_whose_name_makes_no_slug_is_refused_once(self):
+        response = self.save([{"name": "የዝናብ መጠን"}], [_assignment("10u")])
+        self.assertEqual(len([m for m in self.messages(response) if "የዝናብ መጠን" in m]), 1)
+        self.assertEqual(len(self.messages(response)), 1)
+        self.assertEqual(Collection.objects.filter(catalog=self.catalog).count(), 1)
+
     def test_a_slug_the_collection_has_already_is_made_free(self):
         # A hand-made variable took the slug the new file variable would get.
         Variable.objects.create(
@@ -215,6 +226,117 @@ class SaveTests(AddFromSampleBase):
         )
         self.assertEqual(response.status_code, 200)
         self.assertEqual(self.surface.variables.count(), 1)
+
+
+class SubmittedTwiceTests(AddFromSampleBase):
+    """A double click sends the form twice, both loaded with the session before the first
+    submission cleared it (#1075)."""
+
+    def setUp(self):
+        super().setUp()
+        self.scan(_plugin())
+        self.pick(["10u", "10v"])
+
+    def save_twice(self, collections, assignments):
+        loaded = self.client.session[SESSION_KEY]
+        first = self.save(collections, assignments)
+        self.assertRedirects(first, self.collections_page, fetch_redirect_response=False)
+        session = self.client.session
+        session[SESSION_KEY] = loaded
+        session.save()
+        return self.save(collections, assignments)
+
+    def slugs(self):
+        return sorted(Variable.objects.filter(collection__catalog=self.catalog).values_list("slug", flat=True))
+
+    def test_the_second_submission_adds_nothing(self):
+        response = self.save_twice([{"existing_id": self.surface.pk}], [_assignment("10u"), _assignment("10v")])
+        self.assertEqual(self.slugs(), ["10u", "10v", "2t"])
+        self.assertRedirects(response, self.collections_page, fetch_redirect_response=False)
+        self.assertIn("'Surface' already reads 10u, 10v, so nothing more was added.", self.messages(response))
+        self.assertNotIn(str(self.feed.pk), self.client.session.get(SESSION_KEY, {}))
+
+    def test_the_second_submission_of_a_new_collection_adds_nothing(self):
+        response = self.save_twice([{"name": "Winds"}], [_assignment("10u"), _assignment("10v")])
+        self.assertEqual(self.slugs(), ["10u", "10v", "2t"])
+        self.assertEqual(Collection.objects.filter(catalog=self.catalog).count(), 2)
+        self.assertRedirects(response, self.collections_page, fetch_redirect_response=False)
+
+    def test_the_second_submission_of_a_wind_speed_alone_adds_nothing(self):
+        speed = _assignment(
+            "",
+            long_name="Wind speed",
+            derived={"transform": "vector_magnitude", "u_source": "10u", "v_source": "10v"},
+        )
+        response = self.save_twice([{"existing_id": self.surface.pk}], [speed])
+        self.assertEqual(self.slugs(), ["2t", "wind-speed"])
+        self.assertRedirects(response, self.collections_page, fetch_redirect_response=False)
+
+
+class SubmittedAtOnceTests(TransactionTestCase):
+    """Two submissions running at the same moment: needs two connections, hence real transactions."""
+
+    def _fixture_teardown(self):
+        # No flush: it would take the migrations' data with it (see
+        # core/tests/test_item_delete_races_asset_write.py). The test removes what it made.
+        pass
+
+    def setUp(self):
+        self.user = User.objects.create_superuser("race-1075", "race@x.com", "pw")
+        self.addCleanup(User.objects.filter(pk=self.user.pk).delete)
+        central = Organisation.objects.get(site__is_default_site=True)
+        self.catalog = Catalog.objects.create(organisation=central, name="Race", slug="race-1075", file_format="grib2")
+        self.addCleanup(Catalog.objects.filter(pk=self.catalog.pk).delete)
+        self.feed = PushFeed.objects.create(catalog=self.catalog, name="Race", valid_time_format="CONTENT")
+        self.surface = Collection.objects.create(catalog=self.catalog, name="Surface", slug="surface")
+
+    def _client(self):
+        client = Client(raise_request_exception=False)
+        client.force_login(self.user)
+        session = client.session
+        scanned = [{"name": "10u", "long_name": "10u long", "units": "K"}]
+        session[SESSION_KEY] = {
+            str(self.feed.pk): {"scanned": scanned, "variables": scanned, "selected_variable_names": ["10u"]}
+        }
+        session.save()
+        self.addCleanup(import_module(settings.SESSION_ENGINE).SessionStore(session.session_key).delete)
+        return client
+
+    def test_two_submissions_at_once_create_each_variable_once(self):
+        from georiva.ingestion import upload_wizard_views
+
+        provision, both_saving = upload_wizard_views.provision_variables, threading.Barrier(2)
+
+        def provision_together(*args, **kwargs):
+            # Lets both past every check before either writes, unless one is made to wait for the other.
+            try:
+                both_saving.wait(2)
+            except threading.BrokenBarrierError:
+                pass
+            return provision(*args, **kwargs)
+
+        form = {
+            "collections_json": json.dumps([{"existing_id": self.surface.pk}]),
+            "assignments_json": json.dumps([_assignment("10u")]),
+        }
+        statuses = []
+
+        def submit(client):
+            try:
+                url = f"/admin/push-feeds/{self.feed.pk}/settings/add-from-sample/collections/"
+                statuses.append(client.post(url, form).status_code)
+            finally:
+                connection.close()
+
+        with patch.object(upload_wizard_views, "provision_variables", provision_together):
+            threads = [threading.Thread(target=submit, args=(self._client(),)) for _ in range(2)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(20)
+
+        self.assertEqual(statuses, [302, 302])
+        self.assertEqual([v.slug for v in self.surface.variables.all()], ["10u"])
 
 
 class ForecastFeedTests(AddFromSampleBase):

@@ -237,7 +237,9 @@ _Avoid_: upload, drop, UploadedFile, arrival
 
 **UploadSession**:
 A person's batch of deliveries on a push feed's page. Owned by `push_feed` + `user`. Status:
-`active → completed / failed / cancelled`. Transitions to `completed` once all its deliveries reach a terminal state.
+`active → completed / failed / cancelled`. Settles once none of its deliveries is still `received`: `completed` when any
+was accepted, `failed` when none was. That their files arrived, not that they were ingested. Settling asks again whether
+the model runs its files fed are complete.
 _Avoid_: DataArrival, upload batch, upload job
 
 **FileIngestion**:
@@ -372,7 +374,8 @@ _Avoid_: dead letter, rejected folder
 **Sweep**:
 A periodic safety-net task that finds files in MinIO that have no corresponding `FileIngestion` record and
 registers them for processing. Sweep is not an acquisition event — it creates `FileIngestion` records directly,
-without a `FetchRun` or `UploadSession`. In `incoming`, what it finds becomes a Delivery marked "found by sweep".
+without a `FetchRun` or `UploadSession`. In `incoming`, what it finds becomes a Delivery marked "found by sweep",
+unless one is still waiting for that file (a person's upload, or a Retry): then that one is accepted.
 _Avoid_: sweep arrival, sweep ingestion
 
 ### Remote collections
@@ -655,9 +658,10 @@ _Avoid_: seed file, template file
 **Upload Page**:
 The admin page on a push feed where a person submits files, with multi-file upload (like Wagtail's
 images/multiple/add interface). Each submission creates one `UploadSession` with one `Delivery` per file, written to
-`incoming`. The browser sends each file straight to MinIO on a presigned URL GeoRiva signs for it, then reports
-completion, which starts ingestion; a backend with nothing to sign for falls back to posting the files to GeoRiva.
-After submit, the page shows per-file progress in real time. Machine senders write to MinIO with their own
+`incoming`. The browser sends the files one at a time, each straight to MinIO on a presigned URL GeoRiva signs as its
+turn comes, then reports completion, which starts ingestion; a backend with nothing to sign for falls back to posting
+the files to GeoRiva. The page follows each file until it is ingested, fails or is rejected, and its summary names
+every file that failed, on the way or in ingestion. Machine senders write to MinIO with their own
 credentials.
 _Avoid_: upload form, upload interface
 

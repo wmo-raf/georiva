@@ -6,7 +6,7 @@
 > once its `files_per_run` deliveries have ingested.
 
 > **Also amended**, in sections of their own below: by [ADR 0030](0030-domain-events-beside-run-rows.md) (domain events), and by the public runs route
-> (issue #592, headed "ADR 0036" below). [ADR 0044](0044-an-upstream-store-is-harvested-step-by-step-and-titiler-reads-the-store.md) §6 adds a closer: a store harvest closes a run once every mapped
+> (issue #592, headed "ADR 0036" below), and on when the upload closer is asked (#1075, last section). [ADR 0044](0044-an-upstream-store-is-harvested-step-by-step-and-titiler-reads-the-store.md) §6 adds a closer: a store harvest closes a run once every mapped
 > Variable holds every step.
 
 ## Status
@@ -105,7 +105,7 @@ ingestion it is bookkeeping for.
 | Route | Closer | Fires |
 | --- | --- | --- |
 | DataFeed | every declared key has arrived | on arrival |
-| Manual upload | every feeding session is closed and all its stored files have ingested | on arrival |
+| Manual upload | every feeding session is closed and all its stored files have ingested | on arrival, and when a session settles (#1075) |
 | Drop / sweep | quiet period | periodic task, `georiva-default` |
 
 The first two fire on a file *arriving*, because the last file to arrive is the
@@ -248,3 +248,14 @@ time along. The bound and the answer are split between the two routes a forecast
   of a 48-step model is ~9,600 timestamps, worse than what was reported. `reference_time` narrows the `runs` listing only,
   never `latest_complete`, exactly as `closed_by` touches only `latest_complete`; unparseable is a 400 and no match is
   an empty listing.
+
+## Amendment — a settling session asks the upload closer again (issue #1075)
+
+The upload closer was asked only when a file arrived, on the ground that the last file to arrive is the only moment
+its condition becomes true. It is not: a person's batch can end with a file being **rejected**, or abandoned, after
+its others were ingested. No file arrives after that, so the run waited for the quiet period.
+
+`UploadSession.close_if_settled` now asks the closer, once the session's end is committed, about the open runs the
+session's ingested files belong to (`run_closers.close_runs_fed_by`). The condition is unchanged: the session is closed
+*and* every file it stored has ingested. So the reason for not closing on session completion still holds: a session that
+settles before its files are ingested closes nothing, and the last of them to arrive does.

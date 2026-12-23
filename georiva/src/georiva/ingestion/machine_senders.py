@@ -16,6 +16,7 @@ from urllib.parse import urlparse
 
 from django.conf import settings
 from django.db import transaction
+from minio.error import MinioAdminException
 from minio.minioadmin import MinioAdmin
 
 from georiva.core.storage import BucketType, get_bucket_config
@@ -117,15 +118,17 @@ def rotate_sender(sender, user=None, admin=None):
     """Replace the sender's secret; the old one stops working. Returns the new secret."""
     admin = admin or get_admin()
     secret = _new_secret()
-    # ``user_add`` on an existing user sets its secret.
+    # ``user_add`` on an existing user sets its secret. One gone from storage (a rebuilt volume)
+    # it creates, allowed nothing until it has the feed's policy, which may be gone too.
     admin.user_add(sender.access_key, secret)
+    _apply_policy(admin, sender.push_feed, sender.access_key)
     with transaction.atomic():
         _record(PushSenderRotated, sender, sender.push_feed, user)
     return secret
 
 
 def revoke_sender(sender, user=None, admin=None):
-    """Remove the sender's MinIO user and its row."""
+    """Remove the sender's MinIO user, if it still exists, and its row."""
     admin = admin or get_admin()
     _remove_user(admin, sender.access_key, strict=True)
     with transaction.atomic():
@@ -148,9 +151,16 @@ def revoke_all(push_feed, user=None, admin=None):
 
 
 def _remove_user(admin, access_key, strict=False):
+    """Remove the MinIO user. With ``strict`` a failure is raised, except that the user is
+    gone already: an earlier delete was undone after removing it, or storage was rebuilt.
+    """
     try:
         admin.user_remove(access_key)
-    except Exception:
+    except Exception as exc:
+        # The client keeps the answer's code only in the exception's text.
+        if isinstance(exc, MinioAdminException) and "XMinioAdminNoSuchUser" in str(exc):
+            logger.info("MinIO user %s was already gone", access_key)
+            return
         if strict:
             raise
         logger.warning("Could not remove MinIO user %s", access_key, exc_info=True)

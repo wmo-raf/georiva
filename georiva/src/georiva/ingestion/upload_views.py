@@ -6,13 +6,13 @@ their ingestion progress:
 
 1. GET  push_feed_upload        — render the upload form
 2. POST push_feed_extract_times — pre-fill the time field from a filename
-3. POST push_feed_prepare       — validate, record an UploadSession + Deliveries, and hand the
-                                      browser a presigned PUT URL per file
+3. POST push_feed_prepare       — validate, record an UploadSession + Deliveries
+   POST push_feed_sign          — per file, as its turn comes: a presigned PUT URL for it
    (browser PUTs each file straight to MinIO ``incoming``; the bytes never touch this process)
    POST push_feed_complete      — per file, once the PUT is done: confirm it landed, start ingestion
    POST push_feed_submit        — the same for a backend with nothing to sign for: the files come
                                       in the request, are written to ``incoming`` here, and ingested
-4. Client polls GET /api/arrivals/{id}/status/ until a terminal status.
+4. Client polls GET /api/upload-sessions/{id}/status/ until every file it sent has an outcome.
 """
 
 import logging
@@ -32,8 +32,9 @@ logger = logging.getLogger(__name__)
 #: S3 takes a single PUT up to this size; anything larger needs a multipart upload.
 MAX_SINGLE_PUT_BYTES = 5 * 1024**3
 
-#: How long a presigned URL may wait before the browser starts its PUT. The upload itself
-#: may run longer: the URL is only checked as the request begins.
+#: How long a presigned URL may wait before the browser starts its PUT. Each file's is signed
+#: just before it is sent, so the queue ahead of it never counts. The upload itself may run
+#: longer: the URL is only checked as the request begins.
 PRESIGN_TTL = 3600
 
 
@@ -308,20 +309,17 @@ def push_feed_submit(request, pk):
 
     # Checked once the batch is whole: completing on the first accept would close
     # the session before the later files had a delivery at all.
-    if session.deliveries.exists():
-        session._check_auto_complete()
-    else:
-        session.mark_failed()
+    session.close_if_settled()
 
     return JsonResponse({"upload_session_id": session.pk, "files": result_files})
 
 
 def push_feed_prepare(request, pk):
-    """Record a batch of deliveries and hand the browser a presigned PUT URL for each file.
+    """Record a batch of deliveries, which the browser then sends one at a time.
 
     The browser sends the bytes straight to ``incoming``, so a large file never passes through
     this process. The key, its organisation segment and the times are still decided here: the
-    browser only receives a URL good for the one key it was given.
+    browser only receives, from ``push_feed_sign``, a URL good for the one key it was given.
 
     Each delivery is recorded before its URL is used, as a submitted one is before its write,
     so the Bucket notification finds it and admits the file as this person's. They are marked
@@ -389,14 +387,50 @@ def push_feed_prepare(request, pk):
                 correlation_id=inbound_correlation_id(request),
                 awaits_completion=True,
             )
-            files.append(
-                {
-                    "delivery_id": delivery.pk,
-                    "upload_url": storage.incoming.get_upload_url(file_path, PRESIGN_TTL),
-                }
-            )
+            files.append({"delivery_id": delivery.pk})
 
     return JsonResponse({"mode": "presigned", "upload_session_id": session.pk, "files": files})
+
+
+def _own_delivery(request, config):
+    """The delivery a page's script names, one its own person sent to this feed: ``(delivery, None)``,
+    or ``(None, response)`` refusing it."""
+    try:
+        delivery_id = int(request.POST.get("delivery_id", ""))
+    except ValueError:
+        return None, JsonResponse({"error": str(_("No delivery given."))}, status=400)
+
+    delivery = config.deliveries.select_related("session").filter(pk=delivery_id, sent_by=request.user).first()
+    if delivery is None:
+        return None, JsonResponse({"error": "Not found"}, status=404)
+    return delivery, None
+
+
+def push_feed_sign(request, pk):
+    """The browser is about to send one file: hand it a presigned PUT URL for that file's key.
+
+    Files are sent one after another, so signing them together would let the later URLs expire
+    in the queue. For the same reason this restarts the wait (``WAITING_WINDOW``) for this file
+    and those behind it: their page is still open, however long the batch takes.
+    """
+    from georiva.core.storage import storage
+    from georiva.ingestion.models import PushFeed
+
+    if request.method != "POST":
+        return JsonResponse({"error": "Method not allowed"}, status=405)
+
+    config = get_org_object_or_404(request, PushFeed, pk=pk)
+    feed_permissions.require(feed_permissions.may_change(request.user, config))
+    delivery, refusal = _own_delivery(request, config)
+    if refusal is not None:
+        return refusal
+
+    if not delivery.restart_wait():
+        return JsonResponse(
+            {"error": delivery.reason or str(_("This file is no longer waiting to be sent."))}, status=409
+        )
+
+    return JsonResponse({"upload_url": storage.incoming.get_upload_url(delivery.file_path, PRESIGN_TTL)})
 
 
 def push_feed_complete(request, pk):
@@ -419,14 +453,9 @@ def push_feed_complete(request, pk):
     config = get_org_object_or_404(request, PushFeed, pk=pk)
     feed_permissions.require(feed_permissions.may_change(request.user, config))
 
-    try:
-        delivery_id = int(request.POST.get("delivery_id", ""))
-    except ValueError:
-        return JsonResponse({"error": str(_("No delivery given."))}, status=400)
-
-    delivery = config.deliveries.select_related("session").filter(pk=delivery_id, sent_by=request.user).first()
-    if delivery is None:
-        return JsonResponse({"error": "Not found"}, status=404)
+    delivery, refusal = _own_delivery(request, config)
+    if refusal is not None:
+        return refusal
 
     key = delivery.file_path
 
@@ -471,6 +500,6 @@ def push_feed_complete(request, pk):
     )
 
     if delivery.session_id:
-        delivery.session._check_auto_complete()
+        delivery.session.close_if_settled()
 
     return JsonResponse({"id": delivery.pk, "status": "accepted", "job_id": job.pk})

@@ -32,6 +32,22 @@ def catalog_slug_taken(organisation, slug):
     return Catalog.objects.filter(organisation=organisation, slug=slug).exists()
 
 
+def slug_is_valid(model, slug) -> bool:
+    """Whether ``slug`` can be the slug of a new ``model`` row: not empty, and what its field allows.
+
+    A slug is a segment of every storage key and serving address under it, and creating a
+    row validates nothing, so a wizard asks here first. A name in a script ``slugify`` has
+    no letters for (Amharic, Arabic) makes an empty one.
+    """
+    from django.core.exceptions import ValidationError
+
+    try:
+        model._meta.get_field("slug").clean(slug, None)
+    except ValidationError:
+        return False
+    return True
+
+
 def resolve_unit(symbol: str):
     """
     Resolve a Unit from a loose symbol, creating it if necessary.

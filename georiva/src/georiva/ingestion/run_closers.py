@@ -181,13 +181,13 @@ def close_if_files_per_run_reached(run) -> bool:
 def close_if_upload_batches_complete(run) -> bool:
     """Close ``run`` iff every upload batch that fed it has finished landing.
 
-    Hooked on a file *arriving*, not on ``UploadSession._check_auto_complete``.
-    A session completes when its files reach a terminal *upload* state — the
-    bytes are in MinIO — and ingestion of those bytes happens afterwards,
-    asynchronously. Closing at session completion would therefore close a run
-    before a single file of it had been ingested. The two conditions that
+    A session completing is not enough. It completes when its files reach a
+    terminal *upload* state — the bytes are in MinIO — and ingestion of those
+    bytes happens afterwards, asynchronously; closing on that alone would close
+    a run before a single file of it had been ingested. The two conditions that
     actually matter are: the session is closed to new files, and every file it
-    stored has finished ingesting.
+    stored has finished ingesting. Either can become true last, so this is asked
+    when a file arrives and when a session settles (``close_runs_fed_by``).
 
     ``Delivery`` carries no ``reference_time`` of its own — unlike
     ``FetchedFile``, whose ``request_payload`` persists one — so the link runs
@@ -234,6 +234,43 @@ def close_if_upload_batches_complete(run) -> bool:
         return False
 
     return run.close(RunIngestion.Closer.UPLOAD_SESSION)
+
+
+def close_runs_fed_by(session) -> int:
+    """Ask again about each open run ``session``'s ingested files belong to; return how many closed.
+
+    For a session that has just settled: when its last file is rejected after the
+    others were ingested, no file arrives to ask. Call it once the session's end is
+    committed, or a file completing at the same moment and this could each miss the other.
+    """
+    from georiva.ingestion.models import Delivery, FileIngestion, RunIngestion
+
+    fed = (
+        FileIngestion.objects.filter(
+            file_path__in=session.deliveries.filter(status=Delivery.Status.ACCEPTED).values("file_path"),
+            status=FileIngestion.Status.COMPLETED,
+            reference_time__isnull=False,
+        )
+        .order_by()
+        .values_list("collections", "reference_time")
+        .distinct()
+    )
+    closed = 0
+    for collection_id, reference_time in fed:
+        run = (
+            RunIngestion.objects.filter(
+                collection_id=collection_id, reference_time=reference_time, status=RunIngestion.Status.OPEN
+            )
+            .select_related("collection__catalog__organisation")
+            .first()
+        )
+        if run is None:
+            continue
+        # A chain of the run's own: what settled the session may span organisations, or be another file's.
+        with new_chain(organisation_id=run.collection.catalog.organisation_id, actor="system:run_closer"):
+            if close_if_upload_batches_complete(run):
+                closed += 1
+    return closed
 
 
 # ---------------------------------------------------------------------------

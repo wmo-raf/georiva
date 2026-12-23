@@ -42,7 +42,9 @@ Manual Upload already covers the human half of "files are sent to us": `ManualUp
 4. **A push feed has senders: machine senders and people.**
    - **Machine senders** use MinIO credentials that GeoRiva creates through the MinIO admin API. Their policy allows only
      `PutObject` on `incoming/<org>/<catalog>/*`, built from the feed's own catalog. The secret is shown once; GeoRiva
-     keeps the access key. Rotate and Revoke are on the feed's page, and deleting the feed revokes its senders.
+     keeps the access key. Rotate and Revoke are on the feed's page, and deleting the feed revokes its senders. A
+     storage failure stops the revoke or the delete, so no live credential outlives its sender; a user already gone
+     from storage does not.
    - **People** upload on the feed's page. GeoRiva writes the object and records the delivery itself.
    - Managing machine senders needs `manage_push_senders`. The feed itself uses the same organisation-scoped model
      permissions as pull feeds (`core/feed_permissions.py`): `add` to set one up, `change` to change it, upload to it
@@ -54,14 +56,21 @@ Manual Upload already covers the human half of "files are sent to us": `ManualUp
    matched against the feed's machine senders.
    - A person's upload is already recorded by the upload view, and is not recorded twice.
    - A file the Sweep finds has no principal. It is accepted, attributed by prefix and marked "found by sweep", which is
-     safe because only the feed's senders and GeoRiva can write there.
+     safe because only the feed's senders and GeoRiva can write there. When a person's upload or a Retry is still
+     waiting for that file, that delivery is accepted instead of a new one being made (#1075).
    - A file written by anyone else (root or other admin credentials), or under a key that belongs to no push feed, is
      **rejected**.
 7. **A `Delivery` is `received → accepted | rejected`.** An accepted delivery hands off to ingestion; its outcome stays
    on the linked `FileIngestion`. A rejected file moves to a **quarantine bucket** under the same key, where the Sweep
    never sees it, and expires after 30 days. **Retry** moves it back. Each rejection records a refused
    `DeliveryRejected` event: on the organisation's Failures panel, or among Unattributed events when the key's
-   organisation does not exist. A delivery starts its own Correlation, as a fetch does.
+   organisation does not exist. A delivery starts its own Correlation, as a fetch does. A person's `UploadSession`
+   closes once none of its deliveries is still `received`: completed when any was accepted, failed when none was. An
+   upload nothing arrived for within six hours is rejected as "Upload never arrived"; the six hours restart for the
+   files still queued each time the page starts sending one. Before rejecting, storage is asked: a file written to the
+   key since the wait began is admitted and ingested, an older one is not taken for it, and when storage cannot answer
+   nothing is rejected. A Retry's file is looked for in the same way, but a Retry is never rejected as abandoned
+   (#1075).
 8. **A push feed closes a run as `declared_set`** once `files_per_run` accepted deliveries for one reference time have
    ingested. Anything that does not add up falls back to `quiet_period`; a person's batch still closes through
    `upload_session`.

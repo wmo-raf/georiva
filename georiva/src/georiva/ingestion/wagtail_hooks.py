@@ -21,7 +21,7 @@ register_snippet(RunIngestionViewSet)
 
 @hooks.register("register_admin_urls")
 def register_ingestion_urls():
-    from .activity_views import ingestion_activity_feed
+    from .activity_views import ingestion_activity_feed, ingestion_job_cancel
     from .run_views import file_ingestion_detail, file_ingestion_history, run_ingestion_detail, run_ingestion_history
     from .sse_views import ingestion_events_sse
 
@@ -39,6 +39,7 @@ def register_ingestion_urls():
             name="file_ingestion_detail",
         ),
         path("ingestion/activity/", ingestion_activity_feed, name="ingestion_activity_feed"),
+        path("ingestion/jobs/<int:job_id>/cancel/", ingestion_job_cancel, name="ingestion_job_cancel"),
         path("api/ingestion/events/", ingestion_events_sse, name="ingestion_events_sse"),
     ]
 
@@ -67,6 +68,7 @@ def register_push_feed_urls():
         push_feed_complete,
         push_feed_extract_times,
         push_feed_prepare,
+        push_feed_sign,
         push_feed_submit,
         push_feed_upload,
     )
@@ -101,6 +103,7 @@ def register_push_feed_urls():
         path("push-feeds/<int:pk>/extract-times/", push_feed_extract_times, name="push_feed_extract_times"),
         path("push-feeds/<int:pk>/submit/", push_feed_submit, name="push_feed_submit"),
         path("push-feeds/<int:pk>/prepare/", push_feed_prepare, name="push_feed_prepare"),
+        path("push-feeds/<int:pk>/sign/", push_feed_sign, name="push_feed_sign"),
         path("push-feeds/<int:pk>/complete/", push_feed_complete, name="push_feed_complete"),
         path("push-feeds/<int:pk>/deliveries/<int:delivery_pk>/retry/", delivery_retry, name="delivery_retry"),
         path("push-feeds/<int:pk>/senders/add/", push_sender_add, name="push_sender_add"),

@@ -30,9 +30,14 @@ def _run(request, run_ingestion_id):
 
 def _may_run(user, run) -> bool:
     """Whether ``user`` may run the feed the model run came through; with no feed left, change runs."""
+    return may_run_feed_of(user, run.collection.catalog_id)
+
+
+def may_run_feed_of(user, catalog_id) -> bool:
+    """Whether ``user`` may run the feed that fills a catalog; with no feed, change model runs."""
     from georiva.core.views.feed_settings import feed_of_catalog
 
-    feed = feed_of_catalog(run.collection.catalog_id)
+    feed = feed_of_catalog(catalog_id)
     if feed is None:
         return ModelPermissionPolicy(RunIngestion).user_has_permission(user, "change")
     return feed_permissions.may_change(user, feed)

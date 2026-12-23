@@ -129,6 +129,26 @@ class Step1CatalogTests(TestCase):
         )
         self.assertEqual(response.status_code, 200)
 
+    def _create(self, **overrides):
+        posted = {"catalog_mode": "create", "new_catalog_name": "የዝናብ መጠን", "new_catalog_format": "grib2"}
+        return self.client.post(STEP1_URL, {**posted, **overrides})
+
+    def test_step1_name_that_makes_no_slug_is_refused_and_kept_on_the_page(self):
+        response = self._create(new_catalog_slug="")
+        self.assertContains(response, "The slug must be")
+        self.assertContains(response, "የዝናብ መጠን")
+        self.assertNotIn(SESSION_KEY, self.client.session)
+
+    def test_step1_slug_storage_cannot_be_filed_under_is_refused(self):
+        for slug in ("rain/fall", "rain fall", "ዝናብ", "r" * 101):
+            with self.subTest(slug):
+                self.assertContains(self._create(new_catalog_slug=slug), "The slug must be")
+
+    def test_step1_name_in_any_script_is_accepted_with_a_slug(self):
+        response = self._create(new_catalog_slug="rainfall")
+        self.assertRedirects(response, STEP2_URL, fetch_redirect_response=False)
+        self.assertEqual(self.client.session[SESSION_KEY]["new_catalog_name"], "የዝናብ መጠን")
+
     def test_step1_select_existing_catalog(self):
         catalog = _make_catalog("existing")
         response = self.client.post(
@@ -547,6 +567,48 @@ class Step4CollectionsTests(TestCase):
             },
         )
         self.assertEqual(response.status_code, 200)
+
+    def test_step4_collection_whose_name_makes_no_slug_is_refused(self):
+        for posted, reason in (
+            ({"name": "የዝናብ መጠን", "slug": ""}, "needs a name with a Latin letter or digit in it"),
+            ({"name": "Rain", "slug": "rain/fall"}, "cannot have the slug"),
+        ):
+            with self.subTest(posted["name"]):
+                response = self.client.post(
+                    STEP4_URL,
+                    {"collections_json": json.dumps([posted]), "assignments_json": json.dumps([_assignment()])},
+                )
+                self.assertContains(response, reason)
+                self.assertNotIn("collections", self.client.session[SESSION_KEY])
+
+    def test_step4_two_collections_whose_names_make_one_slug_are_refused_by_name(self):
+        """Saved, the second would be merged into the first without a word."""
+        response = self.client.post(
+            STEP4_URL,
+            {
+                "collections_json": json.dumps([{"name": "ዝናብ 2024"}, {"name": "ሙቀት 2024"}]),
+                "assignments_json": json.dumps(
+                    [_assignment(), _assignment(variable_name="tp", collection_idx=1)],
+                ),
+            },
+        )
+
+        [message] = [str(m) for m in response.context["messages"]]
+        self.assertIn("'ዝናብ 2024' and 'ሙቀት 2024' would both have the slug '2024'", message)
+        self.assertNotIn("collections", self.client.session[SESSION_KEY])
+
+    def test_step4_file_variable_whose_name_makes_no_slug_is_refused(self):
+        response = self.client.post(
+            STEP4_URL,
+            {
+                "collections_json": json.dumps([{"name": "Rain"}]),
+                "assignments_json": json.dumps([_assignment(variable_name="ዝናብ")]),
+            },
+        )
+
+        [message] = [str(m) for m in response.context["messages"]]
+        self.assertIn("'ዝናብ' has no Latin letter or digit in its name", message)
+        self.assertNotIn("collections", self.client.session[SESSION_KEY])
 
     def test_step4_collection_with_no_variables_rerenders(self):
         # Two collections but only one variable — second collection is empty

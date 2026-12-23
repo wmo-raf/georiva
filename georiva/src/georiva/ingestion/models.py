@@ -26,11 +26,13 @@ from django.core.validators import MinValueValidator
 from django.db import models, transaction
 from django.db.models import Max, Q
 from django.utils import timezone as dj_timezone
+from django.utils.translation import gettext
 from django.utils.translation import gettext_lazy as _
 
 from georiva.events.context import ensure_context, update_context, use_context
 from georiva.events.models import DomainEvent
 from georiva.events.recording import record
+from georiva.ingestion.live_updates import publish_file_status
 from georiva.organisations.lookups import NOT_ORM_SCOPABLE
 
 logger = logging.getLogger(__name__)
@@ -289,6 +291,7 @@ class FileIngestion(models.Model):
         )
 
         if updated:
+            publish_file_status(bucket, file_path)
             return True
 
         # Case 3: stale lock — worker probably crashed
@@ -304,6 +307,8 @@ class FileIngestion(models.Model):
             retry_count=models.F("retry_count") + 1,
         )
 
+        if updated:
+            publish_file_status(bucket, file_path)
         return updated > 0
 
     # =========================================================================
@@ -387,11 +392,12 @@ class FileIngestion(models.Model):
                 if run is None:
                     continue
                 # The evidence-based closers are checked on arrival, not on a
-                # timer: the last file to arrive is the only moment either
-                # condition becomes true, and each is a stronger claim than the
-                # quiet period that would otherwise close the run 20 minutes
-                # later. Neither fires when its route did not produce this run —
-                # both return False on no evidence.
+                # timer: the last file to arrive is when their conditions become
+                # true, and each is a stronger claim than the quiet period that
+                # would otherwise close the run 20 minutes later. (An upload batch
+                # can also settle last; ``UploadSession`` asks then.) Neither fires
+                # when its route did not produce this run — both return False on
+                # no evidence.
                 if not close_if_declared_set_complete(run) and not close_if_files_per_run_reached(run):
                     close_if_upload_batches_complete(run)
         except Exception:
@@ -407,23 +413,29 @@ class FileIngestion(models.Model):
         catalog cannot be trusted to exist, so it is nobody's to show. ``fields``
         are written in the same UPDATE.
         """
-        outcome = outcome or FileIngestionFinished.Outcome.FAILED
         with ensure_context(actor="system:ingestion", organisation_id=organisation_id_for_key(file_path)):
             if unattributed:
                 update_context(organisation_id=None)
-            with transaction.atomic():
-                updated = cls.objects.filter(
-                    bucket=bucket,
-                    file_path=file_path,
-                ).update(
-                    status=cls.Status.FAILED,
-                    locked_at=None,
-                    locked_by="",
-                    error=error[:2000],
-                    **fields,
-                )
-                if updated:
-                    cls._record_finished(bucket, file_path, outcome)
+            cls._fail(Q(), bucket, file_path, error, outcome=outcome, **fields)
+
+    @classmethod
+    def _fail(cls, condition, bucket: str, file_path: str, error: str, *, outcome=None, **fields) -> bool:
+        """Fail a file and release its lock, if its row still meets ``condition``; returns whether it did.
+
+        The condition is part of the UPDATE, so of those who would end the file only one
+        does, and only it writes the event. ``fields`` are written with it.
+        """
+        with transaction.atomic():
+            updated = cls.objects.filter(condition, bucket=bucket, file_path=file_path).update(
+                status=cls.Status.FAILED,
+                locked_at=None,
+                locked_by="",
+                error=error[:2000],
+                **fields,
+            )
+            if updated:
+                cls._record_finished(bucket, file_path, outcome or FileIngestionFinished.Outcome.FAILED)
+        return bool(updated)
 
     @classmethod
     def mark_refused(cls, bucket: str, file_path: str, error: str, *, read_version: str = ""):
@@ -457,31 +469,30 @@ class FileIngestion(models.Model):
 
     @classmethod
     def fail_if_held_by(cls, bucket: str, file_path: str, locked_by: str, error: str) -> bool:
-        """Fail a file still locked by ``locked_by`` — the job crashed holding it.
-
-        The conditional UPDATE is what makes the winner: only the worker that
-        still holds the lock marks the failure, and only it writes the event.
-        """
+        """Fail a file still locked by ``locked_by`` — the job crashed holding it."""
+        held = Q(status=cls.Status.PROCESSING, locked_by=locked_by)
         with ensure_context(actor="system:ingestion", organisation_id=organisation_id_for_key(file_path)):
-            with transaction.atomic():
-                updated = cls.objects.filter(
-                    bucket=bucket,
-                    file_path=file_path,
-                    status=cls.Status.PROCESSING,
-                    locked_by=locked_by,
-                ).update(
-                    status=cls.Status.FAILED,
-                    locked_at=None,
-                    locked_by="",
-                    error=error[:2000],
-                )
-                if updated:
-                    cls._record_finished(bucket, file_path, FileIngestionFinished.Outcome.FAILED)
-        return bool(updated)
+            return cls._fail(held, bucket, file_path, error)
+
+    @classmethod
+    def mark_cancelled(cls, bucket: str, file_path: str, worker_id: str, *, waiting: bool = False) -> bool:
+        """End a file whose job an operator cancelled: one held by ``worker_id`` or, with ``waiting``, one
+        no job has taken yet.
+
+        Its retries are used up in the same UPDATE, so neither the Sweep nor another job
+        queued for it takes it up again; an operator's Retry or a new write does
+        (``reset_for_reingest``). A file another job holds, or one that has ended, is left.
+        """
+        cancelled = Q(status=cls.Status.PROCESSING, locked_by=worker_id)
+        if waiting:
+            cancelled |= Q(status=cls.Status.PENDING)
+        with ensure_context(actor="system:ingestion", organisation_id=organisation_id_for_key(file_path)):
+            return cls._fail(cancelled, bucket, file_path, "Cancelled by operator", retry_count=cls.MAX_RETRIES)
 
     @classmethod
     def _record_finished(cls, bucket: str, file_path: str, outcome: str):
-        """Write ``FileIngestionFinished`` from the row as the winning UPDATE left it."""
+        """Write ``FileIngestionFinished`` from the row as the winning UPDATE left it, and publish its status."""
+        publish_file_status(bucket, file_path)
         log = cls.objects.filter(bucket=bucket, file_path=file_path).first()
         if log is None:
             return None
@@ -537,10 +548,12 @@ class FileIngestion(models.Model):
         # Read before the update: afterwards nothing says which rows it touched.
         # The reset and its events commit together or not at all.
         with transaction.atomic():
-            targets = list(retryable.values_list("pk", "bucket", "file_path")) if sweep else []
+            targets = list(retryable.values_list("pk", "bucket", "file_path"))
             updated = retryable.update(status=cls.Status.PENDING, locked_at=None, locked_by="")
             for pk, bucket, file_path in targets:
-                record_sweep_intervention(sweep, "stale_lock_reclaimed", pk, bucket, file_path)
+                if sweep:
+                    record_sweep_intervention(sweep, "stale_lock_reclaimed", pk, bucket, file_path)
+                publish_file_status(bucket, file_path)
             failed = cls._give_up(stale.filter(retry_count__gte=cls.MAX_RETRIES), sweep)
         return updated + failed
 
@@ -682,6 +695,8 @@ class FileIngestion(models.Model):
             assets_created=0,
             force_reingest=False,
         )
+        if updated:
+            publish_file_status(bucket, file_path)
         return updated > 0
 
 
@@ -1548,25 +1563,26 @@ class UploadSession(models.Model):
         self._finish(self.Status.CANCELLED)
 
     def close_if_settled(self):
-        """Close a session nothing is still waiting on: completed if a file was accepted, else failed."""
-        if self.status != self.Status.ACTIVE:
-            return
-        statuses = set(self.deliveries.values_list("status", flat=True))
-        if Delivery.Status.RECEIVED in statuses:
-            return
-        if Delivery.Status.ACCEPTED in statuses:
-            self._finish(self.Status.COMPLETED)
-        else:
-            self.mark_failed()
+        """Close a session nothing is still waiting on: completed if a file was accepted, else failed.
 
-    def _check_auto_complete(self):
-        """Auto-complete when all deliveries have reached a terminal state."""
-        if self.status != self.Status.ACTIVE:
-            return
-        terminal = {Delivery.Status.ACCEPTED}
-        deliveries = list(self.deliveries.values_list("status", flat=True))
-        if deliveries and all(s in terminal for s in deliveries):
-            self._finish(self.Status.COMPLETED)
+        The row is locked, so two files settling at once cannot each see the other still waiting.
+        Once closed, the runs its files fed are asked whether they are complete (ADR 0026).
+        """
+        from georiva.ingestion.run_closers import close_runs_fed_by
+
+        with transaction.atomic():
+            self.status = UploadSession.objects.select_for_update().values_list("status", flat=True).get(pk=self.pk)
+            if self.status != self.Status.ACTIVE:
+                return
+            statuses = set(self.deliveries.values_list("status", flat=True))
+            if Delivery.Status.RECEIVED in statuses:
+                return
+            if Delivery.Status.ACCEPTED in statuses:
+                self._finish(self.Status.COMPLETED)
+                # robust: closing a run is bookkeeping, never worth failing the delivery for.
+                transaction.on_commit(partial(close_runs_fed_by, self), robust=True)
+            else:
+                self.mark_failed()
 
 
 class DeliveryQuerySet(models.QuerySet):
@@ -1769,25 +1785,104 @@ class Delivery(models.Model):
         """True when a delivery to ``file_path`` was accepted after ``moment``: a write made since then."""
         return cls.objects.filter(file_path=file_path, status=cls.Status.ACCEPTED, accepted_at__gt=moment).exists()
 
-    def mark_accepted(self, file_path="", bytes=0, *, check_session=True):
-        """Accept the delivery. A caller still adding to the batch passes ``check_session=False``
-        and checks once at the end, so the session cannot complete on a partial batch."""
+    def mark_accepted(self, file_path="", bytes=0, *, at=None, check_session=True):
+        """Accept the delivery, ``at`` the moment its file came when that is not now. A caller still
+        adding to the batch passes ``check_session=False`` and checks once at the end, so the
+        session cannot complete on a partial batch."""
         from django.utils import timezone
 
         self.status = self.Status.ACCEPTED
         self.file_path = file_path or self.file_path
         self.bytes = bytes
-        self.accepted_at = timezone.now()
+        self.accepted_at = at or timezone.now()
         self.save(update_fields=["status", "file_path", "bytes", "accepted_at"])
         if check_session and self.session_id:
-            self.session._check_auto_complete()
+            self.session.close_if_settled()
+
+    def accept_unannounced(self, *, at=None):
+        """Accept a delivery whose file came though neither a notification nor its uploader said so.
+
+        Nobody is left to report completion, so nothing waits for it any longer.
+        """
+        self.awaits_completion = False
+        self.save(update_fields=["awaits_completion"])
+        self.mark_accepted(at=at)
+
+    def restart_wait(self) -> bool:
+        """The page is about to send this upload: restart the wait (``WAITING_WINDOW``) for it and
+        for the files of its batch behind it. False when it is no longer waiting to be sent."""
+        from django.utils import timezone
+
+        waiting = Delivery.objects.filter(status=self.Status.RECEIVED, awaits_completion=True)
+        if not waiting.filter(pk=self.pk).exists():
+            return False
+        waiting.filter(session_id=self.session_id, pk__gte=self.pk).update(received_at=timezone.now())
+        return True
+
+    def later_for_its_key(self):
+        """The deliveries of this one's key recorded after it."""
+        return Delivery.objects.filter(file_path=self.file_path, pk__gt=self.pk)
+
+    def file_arrived_at(self):
+        """When this delivery's file came, read from the ingestion of its key, or None.
+
+        An ingestion that began and ended before the delivery was recorded read an earlier
+        file sent under the same key, and one a later accepted delivery accounts for is that one's.
+        """
+        from georiva.core.storage import BucketType
+
+        if self.later_for_its_key().filter(status=self.Status.ACCEPTED).exists():
+            return None
+        log = FileIngestion.objects.filter(bucket=BucketType.INCOMING, file_path=self.file_path).first()
+        if log is None:
+            return None
+        moments = (log.created_at, log.locked_at, log.completed_at)
+        return min((m for m in moments if m is not None and m >= self.received_at), default=None)
 
     def mark_rejected(self, reason: str, bytes=0):
-        """Reject the delivery: its file has left ``incoming`` for quarantine, or never arrived."""
+        """Reject the delivery: its file has left ``incoming`` for quarantine, or never arrived.
+
+        A rejection settles its batch as an acceptance does; the page records a whole batch before
+        the first file is sent, so none is still to be added.
+        """
         self.status = self.Status.REJECTED
         self.reason = reason
         self.bytes = bytes or self.bytes
         self.save(update_fields=["status", "reason", "bytes"])
+        if self.session_id:
+            self.session.close_if_settled()
+
+    def ending(self) -> tuple[str, str]:
+        """How its file ended, and why when it failed: ``pending`` until it has.
+
+        Expects the ``with_outcome`` annotations. The upload page decides that a file is done
+        from this alone, so an event it was not listening for costs it nothing.
+        """
+        from task_ferry.models import JOB_CANCELLED
+
+        from georiva.core.storage import BucketType
+
+        if self.outcome == self.Outcome.REJECTED:
+            return self.Outcome.REJECTED, self.reason
+        if self.awaits_completion:
+            # Its ingestion is not started yet: whatever the key's record says is an earlier file's.
+            return self.Outcome.PENDING, ""
+        if self.outcome == self.Outcome.INGESTION_FAILED:
+            log = FileIngestion.objects.filter(bucket=BucketType.INCOMING, file_path=self.file_path).first()
+            return self.Outcome.INGESTION_FAILED, log.error if log else ""
+        if self.outcome == self.Outcome.PENDING and self.ingestion_status == FileIngestion.Status.PENDING:
+            # Cancelled while queued: the file's own record says so only once a worker reaches the job.
+            # One cancelled while it runs may still complete, so its record is waited for.
+            job = (
+                FileIngestionJob.objects.filter(
+                    bucket=BucketType.INCOMING, file_path=self.file_path, created_at__gte=self.received_at
+                )
+                .order_by("-pk")
+                .first()
+            )
+            if job is not None and job.state == JOB_CANCELLED:
+                return self.Outcome.INGESTION_FAILED, gettext("Its ingestion was cancelled.")
+        return self.outcome, ""
 
     def timeline_url(self):
         from django.urls import reverse

@@ -166,7 +166,7 @@ def _check_collections(feed, collections) -> list[str]:
 
     catalog_collections = {c.pk: c for c in Collection.objects.filter(catalog=feed.catalog)}
     taken = {c.slug for c in catalog_collections.values()}
-    errors, new_slugs = [], set()
+    errors = []
     for coll in collections:
         if coll.get("existing_id") is not None:
             try:
@@ -180,27 +180,49 @@ def _check_collections(feed, collections) -> list[str]:
             continue
         name = (coll.get("name") or "").strip()
         coll["name"], coll["slug"] = name, slugify(name)
-        if not name:
-            continue  # check_collection_setup says so
         if not coll["slug"]:
-            errors.append(_("Give the new collection a name with a letter or digit in it."))
-        elif coll["slug"] in taken:
+            continue  # check_collection_setup says so, and when two new ones have one slug
+        if coll["slug"] in taken:
             errors.append(
                 _("This feed already has a collection '%(slug)s'. Choose it instead, or name the new one differently.")
                 % {"slug": coll["slug"]}
             )
-        elif coll["slug"] in new_slugs:
-            errors.append(_("Two new collections would both be '%s'.") % coll["slug"])
-        new_slugs.add(coll["slug"])
     return errors
+
+
+def _already_added(feed, collections, assignments) -> list[str]:
+    """The posted variables the feed has by now, by name: file variables it reads, and wind speeds
+    or directions their collection already computes from the same two. The page offered none of
+    the first, so they were added since it was loaded, most likely by this same form sent twice.
+    ``collections`` have been through ``_check_collections``, which settles their slugs."""
+    from georiva.ingestion.derived_variables import read_derived
+
+    read = read_source_names(feed)
+    computed = {
+        (v.collection.slug, d["transform"], d["u_source"], d["v_source"])
+        for v in feed.variables().select_related("collection")
+        if (d := read_derived(v))
+    }
+    added = []
+    for a in assignments:
+        if d := a.get("derived"):
+            slug = collections[a["collection_idx"]].get("slug")
+            u, v = (d.get("u_source") or "").strip(), (d.get("v_source") or "").strip()
+            if (slug, d.get("transform"), u, v) in computed:
+                added.append(a.get("long_name") or "?")
+        elif a["variable_name"] in read:
+            added.append(a["variable_name"])
+    return added
 
 
 def push_feed_add_sample_collections(request, pk):
     """The Collection Setup page: each picked variable into one of the feed's collections or a
     new one, with its name, units, water flag and range; and wind speed or direction from two of
-    the file's variables. Saving creates them all or none."""
+    the file's variables. Saving creates them all or none, and once: a second submission of the
+    same variables adds nothing."""
     from georiva.core.models import Unit
     from georiva.ingestion.derived_variables import degree_unit
+    from georiva.ingestion.models import PushFeed
     from georiva.ingestion.upload_wizard_views import (
         check_collection_setup,
         provision_collections,
@@ -241,18 +263,31 @@ def push_feed_add_sample_collections(request, pk):
             for a in assignments
         ):
             errors.append(_("Choose a collection for every variable."))
-        errors.extend(_check_collections(feed, collections))
-        # Variables of the catalog are not checked by slug: the feed reads none of these files'
-        # variables yet, and a slug its collection has already is made free as it is saved.
-        errors.extend(check_collection_setup(collections, assignments, scanned))
+        with transaction.atomic():
+            # One submission of a feed at a time: a double click sends two, and the second must
+            # see what the first added.
+            PushFeed.objects.select_for_update().get(pk=feed.pk)
+            collection_errors = _check_collections(feed, collections)
+            if not errors and (added := _already_added(feed, collections, assignments)):
+                _forget(request, feed)
+                messages.info(
+                    request,
+                    _("'%(feed)s' already reads %(variables)s, so nothing more was added.")
+                    % {"feed": feed.name, "variables": ", ".join(added)},
+                )
+                return redirect("push_feed_settings_collections", pk=feed.pk)
+            errors.extend(collection_errors)
+            # Variables of the catalog are not checked by slug: the feed reads none of these files'
+            # variables yet, and a slug its collection has already is made free as it is saved.
+            errors.extend(check_collection_setup(collections, assignments, scanned))
 
-        if not errors:
-            with transaction.atomic():
+            if not errors:
                 found = provision_collections(
                     feed.catalog, collections, new_collection_fields=_new_collection_fields(feed)
                 )
                 feed.mark_collections()
                 variables = provision_variables(found, assignments, scanned, fresh_slugs=True)
+        if not errors:
             _forget(request, feed)
             messages.success(request, _added_message(feed, collections, found, variables))
             return redirect("push_feed_settings_collections", pk=feed.pk)
