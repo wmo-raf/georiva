@@ -154,6 +154,7 @@ class IngestionHandler:
         failed_variables: list[str] = []
 
         for variable in stepping:
+            ctx.beat()
             process = partial(
                 self.asset_handler.process_variable,
                 variable=variable,

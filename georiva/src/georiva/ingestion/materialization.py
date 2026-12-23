@@ -181,6 +181,9 @@ class AssetMaterializer:
         with them: a grid reaching half a cell past a pole, or in metres, keeps
         its cells where they are (#1074). Only one lying wholly past 180 is
         moved a whole turn west, where readers look for it.
+
+        The overviews average the cells under them, except a direction's
+        (``Variable.holds_direction``), which take one of them (#1074).
         """
         bounds = turned(bounds, crs)
         extent = wgs84_extent(bounds, crs)
@@ -198,7 +201,14 @@ class AssetMaterializer:
         bands = data.shape[0] if data.ndim == 3 else 1
         path = self.cog_path(item, variable, timestamp)
         try:
-            stored, receipt = self.writer.write_cog(data, path, bounds, crs, nodata=nodata)
+            stored, receipt = self.writer.write_cog(
+                data,
+                path,
+                bounds,
+                crs,
+                nodata=nodata,
+                overview_resampling="nearest" if variable.holds_direction else "average",
+            )
         except Exception as e:
             logger.error("COG save failed for %s: %s", variable.slug, e)
             raise

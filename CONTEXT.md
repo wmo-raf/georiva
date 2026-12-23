@@ -251,13 +251,17 @@ when no Items are created. Summary fields populated on completion: `variables_di
 `valid_time_start` (datetime), `valid_time_end` (datetime), `timestep_count` (int), `reference_time` (datetime).
 Items produced by a FileIngestion are found via `Item.source_file` (indexed, value: `"{bucket}:{file_path}"`) —
 correct for all formats, including GRIB/NetCDF multi-item files.
+`completed` means the whole file was ingested. A file of which a step, a variable or a collection was lost is **partly
+ingested**: `failed` with items to its name, its source kept, retried by the Sweep like any failure, and not yet
+arrived in its model run (ADR 0026).
 _Avoid_: IngestionLog
 
 **RunIngestion**:
 The per-run record of one model run arriving into one collection — one row per `(collection, reference_time)`, forecast
 collections only (ADR 0026). Where `FileIngestion` is one *file* arriving, this is one *model run* arriving. Opens on
 the first `FileIngestion` reaching `completed` for that key, from inside `mark_completed` (the sole writer of
-`completed`, and a bulk `update()` that emits no `post_save`). Status: `open → closed`, and **back to `open`** on any
+`completed`, and a bulk `update()` that emits no `post_save`), or on a partly ingested one, which is not counted as
+arrived. Status: `open → closed`, and **back to `open`** on any
 later file for the same key, bumping `revision`. Closed by whichever signal its arrival route has, recorded in
 `closed_by`: `declared_set` (a pull feed: every key the Loader declared has arrived; a push feed: `files_per_run`
 accepted deliveries from its machine **Senders** for the reference time have ingested; a person's upload never counts —
@@ -669,8 +673,10 @@ _Avoid_: upload form, upload interface
 The process of determining `reference_time` and `valid_time` from an incoming file before it is processed. Attempted in
 order: (1) parse the filename using universal conventions + the push feed's `valid_time_format`, (2) read file content
 (GRIB/NetCDF only). Universal filename conventions: `GR--{reftime}--` prefix extracts `reference_time`; the whole
-filename stem (what follows the prefix, without the extension) is parsed as `valid_time` using the push feed's format,
-whose `CONTENT` choice says to read it from the file instead. A forecast's run time that the name does not state is read
+filename stem (what follows the prefix, without the extension) must be the `valid_time` exactly in the push feed's
+format, whose `CONTENT` choice says to read it from the file instead and is not offered for a GeoTIFF, which has none.
+For a GeoTIFF the time so read is also the one the file is stored at. A date typed on the Upload Page that the name does
+not give travels in the stored name, as a `VT--{validtime}--` prefix. A forecast's run time that the name does not state is read
 during ingestion from the feed's **Run time source**, and the file refused if none is found (ADR 0056). On the Upload
 Page, success pre-fills the time fields and failure shows manual entry fields; a machine delivery whose time cannot be
 extracted is rejected.

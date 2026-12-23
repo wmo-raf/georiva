@@ -24,7 +24,8 @@ from django.shortcuts import render
 from django.utils.translation import gettext as _
 
 from georiva.core import feed_permissions
-from georiva.core.storage.filename import build_filename, parse_filename
+from georiva.core.storage.filename import build_filename, parse_filename, with_valid_time
+from georiva.ingestion.time_extraction import extract_times
 from georiva.organisations.access import get_org_object_or_404
 
 logger = logging.getLogger(__name__)
@@ -56,12 +57,11 @@ def _resolve_times(config, filename: str, operator_time):
     """
     Combine extract_times() output with the operator-supplied time.
 
-    Extraction from the filename wins; the operator field fills whichever
-    slot the config's semantics assign it (reference time for forecasts,
-    valid time otherwise).
+    The operator field fills whichever slot the config's semantics assign it:
+    a forecast's reference time, where a GR-- prefix wins since one field serves
+    the whole batch; otherwise the valid time, where the operator wins, having
+    seen what the filename says pre-filled.
     """
-    from georiva.ingestion.time_extraction import extract_times
-
     extracted = extract_times(filename, config.valid_time_format)
     reference_time = extracted.get("reference_time")
     valid_time = extracted.get("valid_time")
@@ -69,7 +69,7 @@ def _resolve_times(config, filename: str, operator_time):
     if config.is_forecast:
         reference_time = reference_time or operator_time
     else:
-        valid_time = valid_time or operator_time
+        valid_time = operator_time or valid_time
 
     return reference_time, valid_time
 
@@ -82,14 +82,21 @@ def _build_incoming_path(config, variable, filename: str, reference_time, valid_
     GRIB/NetCDF:  {org}/{catalog}/{filename}  (GR-- prefixed when a reference time
                   exists, so the whole file is processed against every collection)
 
+    A GeoTIFF whose name does not state ``valid_time`` in the feed's format gets it as a
+    VT-- prefix. The key is all that admission, the Sweep, a Retry and a Reingest have to go
+    by, so the typed time holds for every one of them.
+
     The org segment comes from ``config.catalog.organisation``, never from the
     uploading client — an operator cannot file data into another institution.
     """
     catalog_prefix = config.catalog.storage_prefix
     original_name = parse_filename(filename)["original_name"]
+    is_geotiff = config.catalog.file_format == "geotiff"
+    if is_geotiff and extract_times(original_name, config.valid_time_format).get("valid_time") != valid_time:
+        original_name = with_valid_time(original_name, valid_time)
     final_name = build_filename(original_name, reference_time)
 
-    if config.catalog.file_format == "geotiff":
+    if is_geotiff:
         var_slug = variable.slug
         coll_slug = variable.collection.slug
         return f"{catalog_prefix}/{coll_slug}/{var_slug}/{valid_time:%Y}/{valid_time:%m}/{valid_time:%d}/{final_name}"

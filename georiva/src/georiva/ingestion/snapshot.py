@@ -25,6 +25,7 @@ def _build_file_ingestion_dict(fi) -> dict:
         "timestep_count": fi.timestep_count,
         "error": fi.error or "",
         "cancelled": fi.was_cancelled,
+        "partial": fi.is_partial,
     }
 
 

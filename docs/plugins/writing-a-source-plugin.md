@@ -228,7 +228,8 @@ Two subtleties that will bite you:
 
 **The filename is a contract with the format plugin.** CHIRPS embeds
 `YYYY-MM-DDTHH:MM:SS` in every filename because `GeoTIFFFormatPlugin.get_timestamps()`
-parses it back out. Check what your target format plugin expects before you
+parses it back out. (It also reads `YYYYMMDD`, with an hour, minutes and seconds after it
+where the name has them; a number of any other length is not a time.) Check what your target format plugin expects before you
 choose a naming scheme.
 
 **Fetch strategy is a separate concern.** `HTTPFetchStrategy` / `FTPFetchStrategy`

@@ -9,6 +9,11 @@ Files without a reference time use their original name as-is:
 
     {original_name}.{ext}
 
+A GeoTIFF whose valid time a person typed on the Upload page carries it in a VT-- prefix
+(after the GR-- one, when it has both), so the time stays with the file wherever it goes:
+
+    VT--{YYYYMMDDTHHMM}--{original_name}.{ext}
+
 Path convention — the first segment of every key, on every bucket, is the
 owning organisation's slug (collection is optional):
     georiva-{bucket}/{org}/{catalog}/[{collection}/][GR--YYYYMMDDTHHMM--]{name}.{ext}
@@ -30,6 +35,9 @@ import pytz
 # Pattern: GR--YYYYMMDDTHHMM--rest_of_filename
 GEORIVA_REFTIME_PATTERN = re.compile(r"^GR--(\d{8}T\d{4})--(.+)$")
 GEORIVA_REFTIME_FORMAT = "%Y%m%dT%H%M"
+
+# Pattern: VT--YYYYMMDDTHHMM--rest_of_filename
+GEORIVA_VALIDTIME_PATTERN = re.compile(r"^VT--([0-9]{8}T[0-9]{4})--(.+)$")
 
 
 # =============================================================================
@@ -122,6 +130,36 @@ def build_filename(
     utc_time = reference_time.astimezone(pytz.utc)
     ref_str = utc_time.strftime(GEORIVA_REFTIME_FORMAT)
     return f"GR--{ref_str}--{original_filename}"
+
+
+def split_valid_time(original_name: str) -> tuple[datetime | None, str]:
+    """The valid time a VT-- prefix states (UTC), and the name without it.
+
+    ``original_name`` is what ``parse_filename`` leaves once the GR-- prefix is off.
+
+    Examples:
+        >>> split_valid_time("VT--20250302T0630--scene.tif")
+        (datetime(2025,3,2,6,30, tzinfo=utc), 'scene.tif')
+
+        >>> split_valid_time("scene.tif")
+        (None, 'scene.tif')
+    """
+    match = GEORIVA_VALIDTIME_PATTERN.match(original_name)
+    if not match:
+        return None, original_name
+    try:
+        valid_time = pytz.utc.localize(datetime.strptime(match.group(1), GEORIVA_REFTIME_FORMAT))
+    except ValueError:
+        return None, original_name
+    return valid_time, match.group(2)
+
+
+def with_valid_time(original_name: str, valid_time: datetime) -> str:
+    """``original_name`` with a VT-- prefix stating ``valid_time`` (aware), in place of any it had."""
+    if valid_time.tzinfo is None:
+        raise ValueError("valid_time must be timezone-aware (UTC). Got naive datetime.")
+    _stated, name = split_valid_time(original_name)
+    return f"VT--{valid_time.astimezone(pytz.utc).strftime(GEORIVA_REFTIME_FORMAT)}--{name}"
 
 
 # =============================================================================

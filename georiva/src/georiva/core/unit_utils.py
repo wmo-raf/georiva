@@ -343,6 +343,16 @@ def proposes_water(*names: str) -> bool:
     return any(_WATER_WORDS.search(re.sub(r"[_/.\-]+", " ", name.lower())) for name in names if name)
 
 
+def is_angle(symbol) -> bool:
+    """Whether ``symbol`` is a plain angle's: degrees or radians. GRIB's "Degree true", clockwise from
+    north, is one; a latitude's or longitude's own degrees (``degrees_north``) are not."""
+    said = re.sub(r"[\s_]+true$", "", str(symbol or "").strip().lower())
+    try:
+        return ureg(said).units in (ureg.degree, ureg.radian)
+    except (pint.errors.PintError, AttributeError, TypeError, ValueError):
+        return False
+
+
 #: Symbols of a quantity with no unit: a legend or a summary prints nothing for them.
 UNITLESS = frozenset({"", "1", "-", "dimensionless", "none", "unitless"})
 

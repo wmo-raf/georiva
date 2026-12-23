@@ -7,6 +7,7 @@ handler.  Avoids threading 8+ arguments through nested call stacks.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING
@@ -37,3 +38,7 @@ class IngestionContext:
     origin_bucket: str
     reference_time: datetime | None = None
     ingestion_log: FileIngestion | None = None
+
+    # Called between units of work: says the worker is alive, and raises ``LockLost`` once
+    # the file is no longer its own.
+    beat: Callable[[], None] = lambda: None

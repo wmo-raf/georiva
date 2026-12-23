@@ -55,6 +55,7 @@ class AssetWriter:
         bounds: tuple,
         crs: str = "EPSG:4326",
         nodata=FROM_DTYPE,
+        overview_resampling: str = "average",
     ) -> tuple[str, str | None]:
         """
         Write a numpy array to storage as a Cloud-Optimized GeoTIFF: a 2D
@@ -80,6 +81,10 @@ class AssetWriter:
             crs:         Coordinate reference system (default EPSG:4326).
             nodata:      NoData value; None declares none. ``FROM_DTYPE``
                          (the default) derives one from the dtype.
+            overview_resampling: How a cell of an overview is made from the
+                         cells under it. "average" suits a continuous field;
+                         "nearest", which takes one of them as it is, one whose
+                         average misleads: a direction (#1074).
 
         Returns:
             The stored path, and the receipt for this write
@@ -134,15 +139,12 @@ class AssetWriter:
                 dst.write(bands)
 
             # Pass 2 — build overviews and rewrite in true COG byte order.
-            # overview_resampling="average" is appropriate for continuous
-            # fields (precipitation, temperature). Use "nearest" for
-            # categorical data (land cover, alert levels).
             cog_translate(
                 tmp_path,
                 cog_path,
                 cog_profile,
                 overview_level=overview_levels,
-                overview_resampling="average",
+                overview_resampling=overview_resampling,
                 nodata=_nodata,
                 forward_band_tags=True,  # preserve band-level CF metadata
                 quiet=True,  # suppress progress bar in production

@@ -120,6 +120,10 @@ what to choose in those screens, not a form to fill in.
 > | `vector_magnitude` | `u_component` + `v_component`| wind speed √(u² + v²)                    |
 > | `vector_direction` | `u_component` + `v_component`| meteorological wind direction (atan2)   |
 >
+> A direction can also be a `passthrough`: a file's own wind or wave direction. Give it its CF **standard name**
+> (`wind_from_direction`, `sea_surface_wave_from_direction`), so that zoomed-out maps do not average it. With no standard
+> name, a variable stored in degrees or radians is taken for a direction (`Variable.holds_direction`).
+>
 > **Arbitrary band math is not implemented yet.** There is no `band_math` transform and no
 > `transform_expression` field, so the NDVI/EVI and other band-arithmetic examples below are included to
 > illustrate *how you would structure* such data — they describe a planned capability, not current behavior.
@@ -572,7 +576,8 @@ The organisation is always the first segment; a key without one is refused.
          8. Read source(s) from file using the Variable's Source blocks
          9. Apply transform (passthrough, vector_magnitude, or vector_direction)
          10. Clip to boundary (values stay in the source unit)
-         11. Write a COG to georiva-assets
+         11. Write a COG to georiva-assets (its overviews average the cells under them, except a direction's,
+             which take one of them: 350° and 10° average to 180°)
       12. Register one Item for the timestamp, with one Asset per variable
 ```
 
