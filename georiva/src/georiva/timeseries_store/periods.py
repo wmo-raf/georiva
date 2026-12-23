@@ -30,22 +30,28 @@ from itertools import groupby
 import numpy as np
 from django.conf import settings
 from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 
 from georiva.core import values
 from georiva.core.values.timeseries_store import LAYOUT, NO_TIME, PERIOD, TIME, epoch_seconds, repository
 
+from . import refusals
 from .layout import NoPeriod, period_end, period_has_ended, period_layout
 from .shared import (
     NO_ASSETS,
     coordinate,
     drop_left_out,
     fingerprints,
-    kept_variables,
+    judged_over,
     local_cogs,
+    refuse,
+    refuse_variable,
+    refused_variables,
     require_grid,
     update,
     variable_array,
     variable_arrays,
+    written_variables,
 )
 from .shared import grid as set_grid
 
@@ -71,13 +77,18 @@ def blocked_reason(collection) -> str | None:
     return None
 
 
-def assets(collection):
+def assets(collection, *, leaving_out=()):
     """The local COG assets of no run, every kept Variable's (#911): what a store by period holds."""
-    return local_cogs(collection, item__reference_time__isnull=True)
+    return local_cogs(collection, leaving_out=leaving_out, item__reference_time__isnull=True)
 
 
-def period_assets(collection, start: datetime, period: str):
-    return assets(collection).filter(item__time__gte=start, item__time__lt=period_end(start, period))
+def period_assets(store, start: datetime, period: str):
+    """What the store writes of the period: less the Variables it had to refuse."""
+    return assets(store.collection, leaving_out=refused_variables(store)).filter(**_within(start, period))
+
+
+def _within(start: datetime, period: str) -> dict:
+    return {"item__time__gte": start, "item__time__lt": period_end(start, period)}
 
 
 def period_fingerprints(collection, period: str, starts) -> dict[datetime, str]:
@@ -125,7 +136,7 @@ def ended_periods(store, now: datetime | None = None, *, period: str | None = No
         return []
     now = now or timezone.now()
     starts = (
-        assets(store.collection)
+        assets(store.collection, leaving_out=refused_variables(store))
         .annotate(start=Trunc("item__time", period, tzinfo=UTC))
         .values_list("start", flat=True)
         .distinct()
@@ -140,16 +151,47 @@ def pending_periods(store, now: datetime | None = None) -> list[datetime]:
     return sorted(new | set(revised_periods(store)))
 
 
+def standings(store, now: datetime | None = None) -> tuple[list, dict, set]:
+    """The store's periods as they now are: those pending, those refused among them (why, by start), and those held."""
+    pending = pending_periods(store, now)
+    return pending, refused_periods(store, store.period), store.committed_period_starts() - set(pending)
+
+
+def refused_periods(store, period: str) -> dict[datetime, str]:
+    """The periods refused over what they are now, by start: why."""
+    current = period_fingerprints(store.collection, period, _refused_starts(store))
+    return refusals.standing(store.refused.get("at", {}), judged_over(store, _states(period, current)))
+
+
+def _refused_starts(store) -> set[datetime]:
+    return {parse_datetime(stamp) for stamp in store.refused.get("at", {})}
+
+
+def _states(period: str, fingerprints_: dict) -> dict:
+    return {start: f"{period} {value}" for start, value in fingerprints_.items()}
+
+
+def refuse_period(store, start: datetime, period: str, *, held, why: str) -> None:
+    """Leave the period starting at ``start`` out of the store, being on another grid (``refusals``)."""
+    current = period_fingerprints(store.collection, period, {*_refused_starts(store), start})
+    refuse(store, start, states=_states(period, current), held=held, why=why)
+
+
+def next_period(store, now: datetime | None = None) -> datetime | None:
+    """The period to write next, or None when nothing is left to write but what is refused."""
+    return refusals.next_to_write(*standings(store, now))
+
+
 def choose_layout(store) -> bool:
     """Choose the store's period and chunk from the Collection's cadence and grid,
-    if not chosen yet; whether the store has them. The grid is the first asset's."""
+    if not chosen yet; whether the store has them. The grid is the newest asset's."""
     if store.period:
         return True
-    first = assets(store.collection).order_by("item__time").first()
-    if first is None:
+    newest = assets(store.collection).order_by("-item__time").first()
+    if newest is None:
         return False
     with values.session(in_unit=values.SOURCE_UNIT) as reading:
-        field = reading.field(first)
+        field = reading.field(newest)
     layout = wanted_layout(store.collection, height=field.height, width=field.width)
     fields = {"period": layout.period, "chunk_shape": list(layout.chunk)}
     type(store).objects.filter(pk=store.pk).update(**fields)
@@ -176,7 +218,7 @@ def needs_update(store, now: datetime | None = None) -> bool:
     """Whether a build would write anything: an ended period uncommitted, or a layout not yet chosen over assets."""
     if not store.period:
         return assets(store.collection).exists()
-    return bool(pending_periods(store, now))
+    return next_period(store, now) is not None
 
 
 def notice_ended_periods(now: datetime | None = None) -> int:
@@ -217,7 +259,7 @@ def write_period(store, start: datetime, *, only: str | None = None) -> str | No
 
     # Fingerprinted before the assets are read: one that changes meanwhile is rewritten again.
     written_over = period_fingerprints(store.collection, store.period, [start]).get(start, NO_ASSETS)
-    every = period_assets(store.collection, start, store.period).select_related("item", "variable")
+    every = period_assets(store, start, store.period).select_related("item", "variable")
     rows = list((every.filter(variable__slug=only) if only else every).order_by("variable__slug", "item__time"))
     if not rows:
         return None if only else _drop_period(store, start)
@@ -337,8 +379,12 @@ def backfill(store, slug: str) -> int:
     record it held (#911); commits made. Until then a reader reads it directly."""
     commits = 0
     for start in sorted(store.committed_period_starts()):
-        if period_assets(store.collection, start, store.period).filter(variable__slug=slug).exists():
-            write_period(store, start, only=slug)
+        if period_assets(store, start, store.period).filter(variable__slug=slug).exists():
+            try:
+                write_period(store, start, only=slug)
+            except refusals.OffGrid as off:
+                refuse_variable(store, slug, _within(start, store.period), str(off))
+                return commits
             commits += 1
     update(store, {"held_variables": sorted({*store.held_variables, slug})})
     if commits:
@@ -348,8 +394,9 @@ def backfill(store, slug: str) -> int:
 
 def bring_up_to_date(store, facts, *, at_most: int | None = None) -> int:
     """Drop every left-out Variable's array, backfill every kept Variable the store
-    does not hold, then write the ended periods the store has not committed,
-    oldest first — ``at_most`` of them, or all; how many periods were written.
+    does not hold, then write the ended periods the store has not committed
+    (:func:`next_period`) — ``at_most`` of them, or all; how many periods were
+    written. One on another grid than the store's is refused, and passed over.
 
     The update task asks for one (#910): a long archive is a chain of tasks, one
     period each, the next queued while any is left (``writer.needs_update``)."""
@@ -358,15 +405,24 @@ def bring_up_to_date(store, facts, *, at_most: int | None = None) -> int:
         facts.phase("periods", total=0)
         return 0
     drop_left_out(store)
-    for slug in sorted(kept_variables(store.collection) - set(store.held_variables)):
+    for slug in sorted(written_variables(store) - set(store.held_variables)):
         backfill(store, slug)
-    starts = pending_periods(store)[:at_most]
-    facts.phase("periods", total=len(starts))
-    written = 0
-    for start in starts:
+    total = len(pending_periods(store)[:at_most])
+    facts.phase("periods", total=total)
+    written = refused = 0
+    for _ in range(total):
+        start = next_period(store)
+        if start is None:
+            break
         facts.advance(0, label=start.isoformat())
-        if write_period(store, start) is not None:
-            written += 1
+        try:
+            if write_period(store, start) is not None:
+                written += 1
+        except refusals.OffGrid as off:
+            held = store.committed_period_starts() - {start}
+            refuse_period(store, start, store.period, held=held, why=str(off))
+            refused += 1
+            facts.count("refused", refused)
         facts["runs_written"] = written
         facts["snapshot_id"] = store.committed_snapshot_id
         facts.advance()
