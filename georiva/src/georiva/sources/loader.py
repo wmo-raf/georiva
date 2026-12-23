@@ -649,9 +649,18 @@ class Loader:
     # =========================================================================
 
     def _already_exists(self, request) -> bool:
-        """Check if file already exists in storage for this collection."""
+        """Whether storage already holds the file for this collection.
+
+        One whose ingestion was given up does not count, now and then: its source is asked
+        again, less and less often (``FileIngestion.may_be_fetched_again``).
+        """
+        from georiva.ingestion.models import FileIngestion
+
         storage_path = self._get_storage_path(request)
-        return self._bucket.exists(storage_path)
+        if not self._bucket.exists(storage_path):
+            return False
+        given_up = FileIngestion.given_up(BucketType.SOURCES, storage_path)
+        return given_up is None or not given_up.may_be_fetched_again()
 
     def _find_existing_catalog_path(self, request) -> str | None:
         """
@@ -668,7 +677,8 @@ class Loader:
            SourceFileManager.settle().
         2. Direct storage check on sibling collection paths — catches the case
            where the file exists in MinIO but has no FileIngestion entry
-           (dropped event, manual upload, consumer restart, etc.).
+           (dropped event, manual upload, consumer restart, etc.). One whose
+           ingestion was given up is left: a copy would be as broken.
         """
         from georiva.core.storage.filename import build_filename
         from georiva.ingestion.models import FileIngestion
@@ -707,7 +717,7 @@ class Loader:
             ):
                 sibling = link.collection
                 candidate = f"{sibling.catalog.storage_prefix}/{sibling.slug}/{filename}"
-                if self._bucket.exists(candidate):
+                if self._bucket.exists(candidate) and not FileIngestion.given_up(BucketType.SOURCES, candidate):
                     return candidate
 
         return None
@@ -822,7 +832,10 @@ class Loader:
         return f"{self.collection.catalog.storage_prefix}/{self.collection.slug}/{filename}"
 
     def _store_file(self, local_path: Path, storage_path: str):
-        """Store file in the sources bucket."""
+        """Store file in the sources bucket, over the one that is there."""
+        if not self._bucket.is_s3:
+            # A local save next to a file of the same name stores the new one under another.
+            self._bucket.delete(storage_path)
         with open(local_path, "rb") as f:
             self._bucket.save(storage_path, f)
 

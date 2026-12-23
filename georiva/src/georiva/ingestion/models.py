@@ -259,6 +259,10 @@ class FileIngestion(models.Model):
     CANCELLED = "Cancelled by operator"
     RETRIES_EXHAUSTED = "Gave up after {max} attempts without finishing"
     LOCK_TIMEOUT = timedelta(minutes=30)
+    #: How long a fetched file that failed for good is left before its source is asked for it again.
+    REFETCH_WAIT = timedelta(days=1)
+    #: A feed that ticks once a day does so a little early as often as late.
+    REFETCH_SLACK = timedelta(hours=1)
     # A pending row older than this has lost its dispatched task (#401).
     PENDING_TIMEOUT = timedelta(minutes=45)
 
@@ -780,6 +784,32 @@ class FileIngestion(models.Model):
             file_path=file_path,
             status=cls.Status.COMPLETED,
         ).exists()
+
+    @classmethod
+    def given_up(cls, bucket: str, file_path: str) -> "FileIngestion | None":
+        """The record of a file that broke, or was refused, with no attempts left: what is stored under
+        its key is of no use. One an operator cancelled is not that; nothing says it is broken."""
+        log = cls.objects.filter(
+            bucket=bucket, file_path=file_path, status=cls.Status.FAILED, retry_count__gte=cls.MAX_RETRIES
+        ).first()
+        return None if log is None or log.was_cancelled else log
+
+    def may_be_fetched_again(self) -> bool:
+        """Whether to ask the source again for this file that was given up.
+
+        It may have been cut short on the way, or its provider may have corrected it since. Asked a
+        day after it failed, and then after as long as it has been failing, so after 1, 2, 4, 8
+        days and so on: one that never gets better costs a handful of downloads, not one a tick.
+        """
+        endings = FileIngestionFinished.objects.filter(file_ingestion=self).order_by("-occurred_at")
+        last = first = None
+        for outcome, occurred_at in endings.values_list("outcome", "occurred_at").iterator():
+            if outcome == FileIngestionFinished.Outcome.COMPLETED:
+                break
+            last, first = last or occurred_at, occurred_at
+        last = last or self.updated_at
+        wait = max(self.REFETCH_WAIT, last - (first or last))
+        return dj_timezone.now() - last >= wait - self.REFETCH_SLACK
 
     @classmethod
     def reset_stale_locks(cls, sweep=None) -> int:
