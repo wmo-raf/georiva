@@ -107,6 +107,7 @@ def ingest_unprocessed(found: list[UnprocessedFile]) -> int:
             origin_bucket=unprocessed_file.bucket,
             reference_time=(unprocessed_file.reference_time.isoformat() if unprocessed_file.reference_time else None),
         )
+        FileIngestion.record_dispatched(unprocessed_file.bucket, unprocessed_file.file_path)
         queued += 1
     return queued
 

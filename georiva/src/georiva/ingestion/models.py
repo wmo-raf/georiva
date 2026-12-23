@@ -81,6 +81,24 @@ def organisation_id_for_key(file_path: str):
     return Organisation.objects.filter(slug=slug).values_list("pk", flat=True).first()
 
 
+class FileIngestionQuerySet(models.QuerySet):
+    #: A worker saying it is still at a file changes nothing about the file.
+    NOT_A_CHANGE = frozenset({"heartbeat_at"})
+
+    def update(self, **fields):
+        """An UPDATE that moves ``updated_at``, which ``auto_now`` does only for ``save()``.
+
+        Every transition of a file is one of these, and readers of ``updated_at`` go by when it
+        last changed: how long it has been waiting, how long it has been done with, which
+        file was active last. A caller that names ``updated_at`` itself has its way.
+        """
+        if fields.keys() - self.NOT_A_CHANGE:
+            fields.setdefault("updated_at", dj_timezone.now())
+        return super().update(**fields)
+
+    update.alters_data = True
+
+
 class FileIngestion(models.Model):
     """Per-file record of processing a single file from MinIO into STAC items and assets."""
 
@@ -90,6 +108,8 @@ class FileIngestion(models.Model):
     # (the ingestion SSE snapshot) filters on that prefix directly. That is why it
     # is not a snippet: it is read on the ingestion pages, never on generic ones.
     ORGANISATION_LOOKUP = NOT_ORM_SCOPABLE
+
+    objects = FileIngestionQuerySet.as_manager()
 
     class Status(models.TextChoices):
         PENDING = "pending", "Pending"
@@ -204,6 +224,7 @@ class FileIngestion(models.Model):
     # =========================================================================
 
     created_at = models.DateTimeField(auto_now_add=True)
+    #: When its state last changed: every ``update()`` moves it, a heartbeat apart.
     updated_at = models.DateTimeField(auto_now=True)
 
     force_reingest = models.BooleanField(default=False)
@@ -689,7 +710,7 @@ class FileIngestion(models.Model):
         for as long as it does (``prune_old_records``). Nor when a Reingest was asked for
         meanwhile, which needs the file.
         """
-        if self._while_unsettled().update(read_version=version, updated_at=dj_timezone.now()):
+        if self._while_unsettled().update(read_version=version):
             return False
         as_it_was = type(self).objects.filter(
             pk=self.pk, status=self.Status.COMPLETED, completed_at=self.completed_at, force_reingest=False
@@ -698,7 +719,7 @@ class FileIngestion(models.Model):
 
     def record_unsettled(self, reason: str) -> None:
         """Its source is kept for ``reason``. ``updated_at`` moves, so the Sweep tries others first."""
-        if self._while_unsettled().update(error=reason[:2000], updated_at=dj_timezone.now()):
+        if self._while_unsettled().update(error=reason[:2000]):
             publish_file_status(self.bucket, self.file_path)
 
     @classmethod
@@ -747,7 +768,15 @@ class FileIngestion(models.Model):
         # The reset and its events commit together or not at all.
         with transaction.atomic():
             targets = list(retryable.values_list("pk", "bucket", "file_path"))
-            updated = retryable.update(status=cls.Status.PENDING, locked_at=None, locked_by="", heartbeat_at=None)
+            # Not a change of the file's own: ``updated_at`` stays where its worker left it, so
+            # that the file reads as overdue (``get_stale_pending``) to the Sweep that reset it.
+            updated = retryable.update(
+                status=cls.Status.PENDING,
+                locked_at=None,
+                locked_by="",
+                heartbeat_at=None,
+                updated_at=models.F("updated_at"),
+            )
             for pk, bucket, file_path in targets:
                 if sweep:
                     record_sweep_intervention(sweep, "stale_lock_reclaimed", pk, bucket, file_path)
@@ -800,14 +829,28 @@ class FileIngestion(models.Model):
 
     @classmethod
     def is_stale_pending(cls, bucket, file_path) -> bool:
-        """True when the file is pending and has sat past PENDING_TIMEOUT."""
+        """True when the file is pending and its dispatched task was lost (``get_stale_pending``)."""
         return cls.get_stale_pending().filter(bucket=bucket, file_path=file_path).exists()
 
     @classmethod
     def get_stale_pending(cls):
-        """Files pending past PENDING_TIMEOUT, whose dispatched task was lost."""
-        cutoff = dj_timezone.now() - cls.PENDING_TIMEOUT
-        return cls.objects.filter(status=cls.Status.PENDING, updated_at__lt=cutoff)
+        """Files pending whose dispatched task was lost: past PENDING_TIMEOUT, or taken back from a
+        worker that died with it, and not dispatched since.
+
+        A file taken back is told by the attempt it has used: one put back to be ingested
+        anew has none. It last changed when that worker locked it, LOCK_TIMEOUT ago or more.
+        """
+        now = dj_timezone.now()
+        waited = Q(updated_at__lt=now - cls.PENDING_TIMEOUT)
+        taken_back = Q(retry_count__gt=0, updated_at__lt=now - cls.LOCK_TIMEOUT)
+        return cls.objects.filter(waited | taken_back, status=cls.Status.PENDING)
+
+    @classmethod
+    def record_dispatched(cls, bucket: str, file_path: str) -> None:
+        """A pending file was dispatched again: its wait starts over, so the next Sweep does not send another."""
+        cls.objects.filter(bucket=bucket, file_path=file_path, status=cls.Status.PENDING).update(
+            updated_at=dj_timezone.now()
+        )
 
     def fail_without_source(self) -> bool:
         """Fail this pending file whose source is gone: nothing can ever ingest it from here.

@@ -284,7 +284,7 @@
                     element('span', 'iaf-trigger', fi.bucket),
                     element('span', 'iaf-filename', fi.file_path.split('/').pop()),
                     mark(element('span', ''), 'statusPill'),
-                    element('span', 'iaf-time', fmtTime(fi.created_at)),
+                    element('span', 'iaf-time', ''),
                 );
 
                 const summaryParts = [];
@@ -321,6 +321,7 @@
                 const shown = fi.cancelled ? 'cancelled' : fi.partial ? 'partial' : fi.status;
                 pill.textContent = STATUS_LABELS[shown] || shown;
                 pill.className = pillClass(shown);
+                card.querySelector('.iaf-time').textContent = fmtTime(fi.updated_at);
                 if (fi.status === 'failed' && fi.error) showSummary(card, fi.error, true);
             }
 

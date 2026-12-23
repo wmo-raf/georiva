@@ -60,7 +60,8 @@ never copied.**
    `FAILED`, rows untouched, and retries on the usual backoff.
 
 6. **Mirror semantics, inside the window.** Each completed harvest is authoritative for the feed's window: an item
-   gone upstream loses its rows here; an item whose upstream `updated` changed is re-synced (href, stats, checksum).
+   gone upstream loses its rows here; an item whose upstream `updated` changed is re-synced (href, stats, checksum,
+   and the extent of its Item, unless that Item describes a raster written here; #1074).
    **Removal happens only after the whole window was listed successfully.** A listing that fails part-way removes
    nothing, so an upstream outage can never read as "everything was deleted".
 

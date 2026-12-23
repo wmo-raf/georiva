@@ -163,6 +163,11 @@ and the `analysis/zonal_stats/service.py` functions.
 - `beat()`: The worker's heartbeat, per timestep and variable; False once the lock is another's (`LockLost`)
 - `is_stale` property: Detects crashed workers: no heartbeat for `LOCK_TIMEOUT` (30 min), however long the run
 - `reset_stale_locks()`: Reclaims stale locks for retry
+- `updated_at`: when the row last changed. `FileIngestionQuerySet.update()` moves it, so no transition sets it; a
+  heartbeat alone does not. A pending file is overdue, a finished one is pruned, and lists are ordered by it
+
+A Collection's recorded extent is widened only through `Collection.widen_extent()`: one conditional `UPDATE` with
+`LEAST`/`GREATEST`, because every writer holds an instance another may have overtaken. Nothing narrows it.
 
 The same locking + sweep pattern, for derived artefacts, is `core/build_discipline/` — `BuildDisciplinedModel`
 (`pending → building → ready → stale → failed`, `LOCK_TIMEOUT`, claim at dispatch, `sweep_builds`; ADR 0027).

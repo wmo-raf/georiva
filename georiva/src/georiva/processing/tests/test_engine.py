@@ -219,3 +219,20 @@ class GlobalGridBoundsTests(LiveMeanTemperature):
         with item.assets.get().location.open_raster() as cog:
             self.assertEqual(tuple(cog.bounds), (-185.0, -95.0, 175.0, 95.0))
         self.assertEqual(item.grid_bounds, [-185.0, -95.0, 175.0, 95.0])
+
+    def test_a_unit_run_again_on_a_finer_grid_says_its_new_size(self):
+        """#1074, bug 33: the Item is updated in place, its grid with it."""
+        with patch("georiva.processing.workflows.run.run_graph", return_value=self.global_result()):
+            self.run_unit()
+        Asset.objects.filter(item=self.items[0]).update(checksum="DIFFERENT")
+        finer = self.global_result().interp(y=np.linspace(90.0, -90.0, 37), x=np.arange(-180.0, 175.0, 5.0))
+
+        with patch("georiva.processing.workflows.run.run_graph", return_value=finer):
+            self.assertEqual(self.run_unit().status, "completed")
+
+        self.product.refresh_from_db()
+        item = Item.objects.get(collection=self.product.output_collection)
+        with item.assets.get().location.open_raster() as cog:
+            self.assertEqual((cog.width, cog.height), (71, 37))
+            self.assertEqual((item.width, item.height), (cog.width, cog.height))
+            self.assertEqual(item.grid_bounds, list(cog.bounds))

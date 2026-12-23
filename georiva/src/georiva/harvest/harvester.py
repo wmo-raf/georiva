@@ -739,7 +739,24 @@ class _Jurisdiction:
 
         lifted = _lifted(asset, item)
         lifted["extra_fields"] = rewritten(drop=_LIFTED_EXTRA, put=lifted["extra_fields"])
-        return self._rows().filter(pk=mine.pk).update(**lifted, modified=timezone.now())
+        count = self._rows().filter(pk=mine.pk).update(**lifted, modified=timezone.now())
+        if count and item.bbox:
+            self._replace_extent(mine, item)
+        return count
+
+    def _replace_extent(self, mine: _Mine, item: UpstreamItem) -> None:
+        """Move the Item of a re-synced asset to where the Upstream now says it is, and widen the
+        collection to hold it (#1074). Only this feed's Item, and only while it records no raster
+        written here: one that does describes that raster."""
+        from georiva.core.models import Item
+
+        moved = (
+            Item.objects.filter(assets=mine.pk, harvested_by_id=self.feed.pk, width__isnull=True)
+            .filter(~Q(bounds=item.bbox) | Q(bounds__isnull=True))
+            .update(bounds=item.bbox, geometry=item.geometry)
+        )
+        if moved:
+            self.collection.widen_extent(item.datetime, item.datetime, item.bbox)
 
     def remove_gone(self, upstream_times: set, upstream_places: set, mapped: set, settled: set = frozenset()) -> int:
         """Remove the assets that are gone upstream, and then every item of this
@@ -875,7 +892,9 @@ def _describe(collection, described, feed) -> None:
     if described.description and not collection.description:
         changes["description"] = described.description
     if described.bbox and not collection.bounds:
-        changes["bounds"] = described.bbox
+        # Only into a row that still has none: another writer may have given it one since it was read.
+        type(collection).objects.filter(pk=collection.pk, bounds__isnull=True).update(bounds=described.bbox)
+        collection.refresh_from_db(fields=["bounds"])
     if changes:
         for name, value in changes.items():
             setattr(collection, name, value)
@@ -901,25 +920,13 @@ def _extend_collection(collection, created_items) -> None:
 
     if not created_items:
         return
+    # Updates, not a save: nothing else about the collection is this run's to write.
+    Collection.objects.filter(pk=collection.pk).update(item_count=F("item_count") + len(created_items))
+
     times = [row.time for row in created_items]
-    changes = {"item_count": F("item_count") + len(created_items)}
-    if collection.time_start is None or min(times) < collection.time_start:
-        changes["time_start"] = min(times)
-    if collection.time_end is None or max(times) > collection.time_end:
-        changes["time_end"] = max(times)
-
     boxes = [row.bounds for row in created_items if row.bounds]
-    if collection.bounds and len(collection.bounds) == 4:
-        boxes.append(list(collection.bounds))
+    bounds = None
     if boxes:
-        bounds = [
-            min(b[0] for b in boxes),
-            min(b[1] for b in boxes),
-            max(b[2] for b in boxes),
-            max(b[3] for b in boxes),
-        ]
-        if bounds != collection.bounds:
-            changes["bounds"] = bounds
-
-    # An update, not a save: nothing else about the collection is this run's to write.
-    Collection.objects.filter(pk=collection.pk).update(**changes)
+        wests, souths, easts, norths = zip(*boxes, strict=True)
+        bounds = [min(wests), min(souths), max(easts), max(norths)]
+    collection.widen_extent(min(times), max(times), bounds)
