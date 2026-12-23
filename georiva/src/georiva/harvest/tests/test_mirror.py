@@ -13,13 +13,16 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from unittest import mock
 
+from django.db import connection
 from django.test import TestCase
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 
 from georiva.core.models import Asset, Collection, Item
 from georiva.core.tasks import recalculate_extents
 from georiva.harvest.upstream import UpstreamAsset, UpstreamStatistics
-from georiva.organisations.testing import dial_org
+from georiva.organisations.testing import dial_org, make_organisation
+from georiva.sources.fetch_run_spine import RunStopped
 from georiva.sources.models import FetchRun
 
 from .support import ASSET_HOST, HarvestFeedMixin, day, rain_href
@@ -246,6 +249,41 @@ class MirrorResyncsWhatChangedUpstreamTests(HarvestFeedMixin, TestCase):
         self.assertEqual(item.bounds, [20.0, -10.0, 50.0, 10.0])
         self.assertEqual(item.collection.bounds, [20.0, -10.0, 50.0, 10.0])
 
+    def test_items_republished_over_a_smaller_area_narrow_the_collection_asking_once(self):
+        for n in (2, 3):
+            self.upstream.add_item(day(n), {"rainfall": rain_href(n)}, updated=self.UPDATED)
+        self.harvest()
+        smaller = [35.0, -4.0, 40.0, 4.0]
+        self.upstream.items = [
+            replace(item, bbox=smaller, updated=self.UPDATED + timedelta(days=1)) for item in self.upstream.items
+        ]
+
+        with mock.patch(
+            "georiva.core.tasks.recalculate_extents.delay",
+            side_effect=lambda pks: recalculate_extents.apply(args=[pks]).get(),
+        ) as delay:
+            with self.captureOnCommitCallbacks(execute=True):
+                self.harvest()
+
+        delay.assert_called_once_with([self.asset.item.collection_id])
+        self.assertEqual(Collection.objects.get().bounds, smaller)
+
+    def test_a_harvest_that_stops_part_way_still_asks_for_what_it_moved(self):
+        self.upstream.items = [
+            replace(item, bbox=[35.0, -4.0, 40.0, 4.0], updated=self.UPDATED + timedelta(days=1))
+            for item in self.upstream.items
+        ]
+
+        with (
+            mock.patch("georiva.core.tasks.recalculate_extents.delay") as delay,
+            mock.patch("georiva.harvest.harvester._extend_collection", side_effect=RunStopped("stopped")),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            self.harvest()
+
+        self.assertEqual(FetchRun.objects.order_by("pk").last().status, FetchRun.Status.FAILED)
+        delay.assert_called_once_with([self.asset.item.collection_id])
+
     def test_a_corrected_crs_is_taken_from_an_item_republished_without_its_area(self):
         """The asset is then stamped current, so a CRS left behind here would stay wrong for good (#1074)."""
         before = Asset.objects.get().item.bounds
@@ -322,6 +360,87 @@ class MirrorResyncsWhatChangedUpstreamTests(HarvestFeedMixin, TestCase):
 
         self.assertEqual(rows(), before)
         self.assertEqual((result.rejected, result.updated, result.removed), (1, 0, 0))
+
+
+class ItemsIndexedBeforeTheirCrsWasTests(HarvestFeedMixin, TestCase):
+    """Items harvested before a CRS was read say the column's default, EPSG:4326, whatever the Upstream
+    states. An unchanged Item is not re-synced, so each harvest compares what is listed anyway (#1074)."""
+
+    def setUp(self):
+        super().setUp()
+        self.map_variable("rainfall")
+        self.map_variable("quality", slug="quality")
+        for n in (1, 2):
+            self.add(n, crs="EPSG:32737")
+        self.add(3)
+        self.harvest()
+        Item.objects.update(crs="EPSG:4326")
+
+    def add(self, n, **fields):
+        self.upstream.add_item(day(n), {"rainfall": rain_href(n), "quality": rain_href(n + 10)}, **fields)
+
+    def recorded(self):
+        return dict(Item.objects.values_list("time__day", "crs"))
+
+    def test_an_unchanged_item_takes_the_crs_the_upstream_states_and_its_assets_stay_as_they_were(self):
+        assets = rows()["assets"]
+
+        result = self.harvest()
+
+        self.assertEqual(self.recorded(), {1: "EPSG:32737", 2: "EPSG:32737", 3: ""})
+        self.assertEqual(rows()["assets"], assets)
+        self.assertEqual((result.updated, result.indexed), (0, 0))
+
+    def test_the_next_harvest_writes_no_item(self):
+        self.harvest()
+
+        with CaptureQueriesContext(connection) as queries:
+            self.harvest()
+
+        self.assertFalse([q["sql"] for q in queries if q["sql"].startswith('UPDATE "georivacore_item"')])
+
+    def test_one_that_records_a_raster_of_ours_is_left_alone(self):
+        Item.objects.filter(time=day(1)).update(width=9, height=10)
+        # Materialized: its CRS was read from the file, and its other asset is still Remote.
+        Asset.objects.filter(item__time=day(2), variable__slug="rain").update(href=LOCAL_KEY)
+
+        self.harvest()
+
+        self.assertEqual(self.recorded(), {1: "EPSG:4326", 2: "EPSG:4326", 3: ""})
+
+    def test_one_of_another_feed_is_left_alone(self):
+        other = self.make_feed(organisation=make_organisation("other"))
+        Item.objects.update(harvested_by=other)
+
+        self.harvest()
+
+        self.assertEqual(set(self.recorded().values()), {"EPSG:4326"})
+
+    def test_of_two_upstream_items_at_one_time_the_first_listed_speaks(self):
+        self.add(1, crs="EPSG:32636", id="second")
+
+        self.harvest()
+        self.harvest()
+
+        self.assertEqual(self.recorded()[1], "EPSG:32737")
+
+    def test_a_crs_the_upstream_stops_stating_is_kept(self):
+        Item.objects.update(crs="EPSG:32736")
+
+        self.harvest()
+
+        self.assertEqual(self.recorded(), {1: "EPSG:32737", 2: "EPSG:32737", 3: "EPSG:32736"})
+
+    def test_items_outside_the_window_are_corrected_once_it_holds_them_again(self):
+        self.feed.window_start = day(2)
+        self.feed.save()
+        self.harvest()
+        self.assertEqual(self.recorded(), {1: "EPSG:4326", 2: "EPSG:32737", 3: ""})
+
+        self.feed.window_start = None
+        self.feed.save()
+        self.harvest()
+        self.assertEqual(self.recorded()[1], "EPSG:32737")
 
 
 class MirrorJurisdictionTests(HarvestFeedMixin, TestCase):

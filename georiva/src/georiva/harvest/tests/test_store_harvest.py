@@ -182,6 +182,7 @@ class StoreHarvestTests(StoreFeedMixin, TestCase):
         item = Item.objects.get()
         self.assertEqual((item.reference_time, item.time), (self.run, self.run + hours(3)))
         self.assertEqual(item.harvested_by_id, self.feed.pk)
+        self.assertEqual(item.crs, "EPSG:4326")  # what a store's field is read in, though nobody states it
         collection = self.feed.collection
         self.assertEqual(collection.item_count, 1)
         self.assertEqual(collection.name, "NOAA GFS forecast")

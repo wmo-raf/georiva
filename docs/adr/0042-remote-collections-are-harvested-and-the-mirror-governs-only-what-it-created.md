@@ -61,7 +61,9 @@ never copied.**
 
 6. **Mirror semantics, inside the window.** Each completed harvest is authoritative for the feed's window: an item
    gone upstream loses its rows here; an item whose upstream `updated` changed is re-synced (href, stats, checksum,
-   and the extent of its Item, unless that Item describes a raster written here; #1074).
+   and the extent of its Item, unless that Item describes a raster written here; #1074). The CRS an item states is
+   compared at every harvest, `updated` or not, and corrects this feed's Item, never an asset nor an Item holding a
+   raster written here: Items indexed before CRSs were read all said EPSG:4326.
    **Removal happens only after the whole window was listed successfully.** A listing that fails part-way removes
    nothing, so an upstream outage can never read as "everything was deleted".
 
@@ -70,7 +72,7 @@ never copied.**
    upstream described in that run. Neither described nor listed, the run is a `source` failure and removes nothing.
 
    The upstream's area is a placeholder for the collection's: it is written only where none is recorded, and the first
-   time an item goes, the area of the items that remain takes its place (#1074). It says what is here, not all the
+   time an item goes, or moves in from an edge of the recorded area, the area of the items that remain takes its place (#1074). It says what is here, not all the
    upstream holds. It stays while no item here has a bbox of its own, and an emptied collection gets it again at the
    next harvest.
 
@@ -106,7 +108,8 @@ never copied.**
    and its local copy differ in nothing but the href. It keeps the file's CRS and the edges of its cells as well
    (#1074), a grid in metres, on 0..360 or centred on the poles alike; only what the collection's extent grows by is
    in longitude and latitude. The Item records the CRS its upstream item states (the projection extension), and the
-   file's own once it is materialized; until then an Item whose Upstream states none says EPSG:4326. A file declaring no nodata is given none. Nor is the copy
+   file's own once it is materialized; until then an Item whose Upstream states none records none, and is shown as "Not stated" (a store's Items say
+   EPSG:4326, which their fields are read in). A file declaring no nodata is given none. Nor is the copy
    clipped to the catalog's boundary, as an ingested file is (#726): its Remote neighbours are served as the
    Upstream publishes them, so a clipped copy would give a Mixed collection two footprints — in tiles, STAC bbox
    and timeseries alike. A `display` catalog crops both kinds alike, on the map only (ADR 0038). The item keeps

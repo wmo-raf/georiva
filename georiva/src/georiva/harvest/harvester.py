@@ -41,6 +41,7 @@ from georiva.analysis.zonal_stats.tasks import (
     enqueue_harvested_boundary_stats,
     enqueue_lost_boundary_stats,
 )
+from georiva.core.extent_recalculation import item_moved, moves_asked_once
 from georiva.core.machine_plane.remote_assets import publish_variable
 from georiva.core.selection import as_dict, split_field_key
 from georiva.core.storage.asset_location import remote_q, store_q
@@ -77,8 +78,11 @@ MAX_CHECKSUM_LENGTH = 64
 #: what the next harvest compares to tell whether the item changed (ADR 0042 §6).
 UPSTREAM_UPDATED = "upstream_updated"
 
-#: Rows removed per statement when a window loses many at once.
+#: Rows removed, or whose CRS is corrected, per statement when there are many at once.
 REMOVAL_BATCH = 500
+
+#: What an Item says of its CRS when nothing was said: the column's default.
+UNREAD_CRS = "EPSG:4326"
 
 #: A harvest's stages, in order, as its run shows them (ADR 0031 §10).
 CHECKING = "Checking upstream"
@@ -145,7 +149,8 @@ def harvest(
     result = HarvestResult()
 
     def walk(fetch_run):
-        _index_window(feed, collection, upstream, result, recheck=recheck)
+        with moves_asked_once():
+            _index_window(feed, collection, upstream, result, recheck=recheck)
 
     return run_tracked(
         walk,
@@ -282,6 +287,7 @@ def _index_window(feed, collection, upstream, result: HarvestResult, *, recheck:
                 if place in judged:
                     continue
                 judged.add(place)
+                jurisdiction.compare_crs(mine, item)
                 if mine.is_current(item, asset, store=reach.is_store) or refused(key, asset, item):
                     continue
                 rewritten = jurisdiction.resync(mine, asset, item)
@@ -308,6 +314,7 @@ def _index_window(feed, collection, upstream, result: HarvestResult, *, recheck:
             created_items.append(row)
 
     _extend_collection(collection, created_items)
+    jurisdiction.correct_crs()
 
     counted()
 
@@ -624,6 +631,7 @@ class _Index:
         from georiva.core.models import Asset
 
         self.collection = collection
+        self.reach = reach
         # An item of COGs is an observation at a valid time: no reference time.
         self._assets = set(
             Asset.objects.filter(
@@ -656,8 +664,9 @@ class _Index:
                 "bounds": item.bbox,
                 "geometry": item.geometry,
                 "harvested_by": feed,
-                # Left at the default, longitude and latitude, where the Upstream does not say.
-                **({"crs": item.crs} if item.crs else {}),
+                # Empty where the Upstream does not say: nobody has read the file. A store's field is read
+                # in longitude and latitude, the default.
+                **({} if self.reach.is_store else {"crs": item.crs}),
             },
         )
         return row, created
@@ -672,6 +681,8 @@ class _Mine:
     href: str = ""
     store_array: str = ""
     store_selection: dict | None = None
+    item_pk: int | None = None
+    item_crs: str = ""
 
     def is_current(self, item: UpstreamItem, asset: UpstreamAsset, *, store: bool = False) -> bool:
         """Whether the upstream item's `updated` is the one this asset was last
@@ -704,8 +715,8 @@ class _Jurisdiction:
         self.reach = reach
         #: By place: the asset's run, or none, its valid time and its Variable's pk.
         self.assets = {
-            (run, when, variable_pk): _Mine(pk, extra_fields, href, store_array, store_selection)
-            for pk, run, when, variable_pk, extra_fields, href, store_array, store_selection in (
+            (run, when, variable_pk): _Mine(pk, extra_fields, href, store_array, store_selection, item_pk, item_crs)
+            for pk, run, when, variable_pk, extra_fields, href, store_array, store_selection, item_pk, item_crs in (
                 self.judged_rows().values_list(
                     "pk",
                     "item__reference_time",
@@ -715,9 +726,15 @@ class _Jurisdiction:
                     "href",
                     "store_array",
                     "store_selection",
+                    "item_id",
+                    "item__crs",
                 )
             )
         }
+        #: The Items whose CRS was compared with the Upstream's, and those to correct,
+        #: by the CRS recorded and the one to record.
+        self._crs_compared: set[int] = set()
+        self._crs_to_correct: dict[tuple[str, str], list[int]] = {}
 
     def judged_rows(self):
         """The Jurisdiction's rows the Mirror judges: mine, still Remote, of the
@@ -746,6 +763,38 @@ class _Jurisdiction:
             self._replace_placement(mine, item)
         return count
 
+    def compare_crs(self, mine: _Mine, item: UpstreamItem) -> None:
+        """Note the Item of an asset, changed upstream or not, whose recorded CRS is not the one the Upstream
+        states (#1074): one indexed before a CRS was read says the column's default, and an unchanged one is
+        never re-synced. Where the Upstream states none, that default is nobody's word and is taken back;
+        any other CRS was stated once, and stands. Of the items at one time, the first listed speaks.
+
+        A step of a store is read in longitude and latitude, as its Item says."""
+        if self.reach.is_store or mine.item_pk in self._crs_compared:
+            return
+        self._crs_compared.add(mine.item_pk)
+        if mine.item_crs != item.crs and (item.crs or mine.item_crs == UNREAD_CRS):
+            self._crs_to_correct.setdefault((mine.item_crs, item.crs), []).append(mine.item_pk)
+
+    def correct_crs(self) -> None:
+        """Record what :meth:`compare_crs` noted: on this feed's Items only, and only where no asset is a
+        raster written here, for its CRS was read from the file. No Asset changes."""
+        from georiva.core.models import Asset, Item
+
+        for (recorded, stated), pks in self._crs_to_correct.items():
+            for start in range(0, len(pks), REMOVAL_BATCH):
+                correctable = Item.objects.filter(
+                    ~Exists(Asset.objects.filter(~remote_q(), item=OuterRef("pk"))),
+                    pk__in=pks[start : start + REMOVAL_BATCH],
+                    crs=recorded,
+                    harvested_by_id=self.feed.pk,
+                    width__isnull=True,
+                )
+                with transaction.atomic():
+                    # Asked again of the rows locked: a materialization records its asset with the Item locked.
+                    locked = list(correctable.select_for_update(of=("self",)).values_list("pk", flat=True))
+                    correctable.filter(pk__in=locked).update(crs=stated)
+
     def _replace_placement(self, mine: _Mine, item: UpstreamItem) -> None:
         """Give the Item of a re-synced asset the CRS and the area the Upstream now states, each if it
         states one, and widen the collection to hold it (#1074). Only this feed's Item, and only while
@@ -757,11 +806,15 @@ class _Jurisdiction:
             unread.exclude(crs=item.crs).update(crs=item.crs)
         if not item.bbox:
             return
-        moved = unread.filter(~Q(bounds=item.bbox) | Q(bounds__isnull=True)).update(
-            bounds=item.bbox, geometry=item.geometry
-        )
-        if moved:
+        with transaction.atomic():
+            row = unread.filter(~Q(bounds=item.bbox) | Q(bounds__isnull=True)).select_for_update(of=("self",)).first()
+            if row is None:
+                return
+            was, row.bounds, row.geometry = row.bounds, item.bbox, item.geometry
+            row.collection = self.collection
+            Item.objects.filter(pk=row.pk).update(bounds=row.bounds, geometry=row.geometry)
             self.collection.widen_extent(item.datetime, item.datetime, item.bbox)
+            item_moved(row, was)
 
     def remove_gone(self, upstream_times: set, upstream_places: set, mapped: set, settled: set = frozenset()) -> int:
         """Remove the assets that are gone upstream, and then every item of this

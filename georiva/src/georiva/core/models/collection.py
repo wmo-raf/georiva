@@ -75,14 +75,14 @@ def visible_q(request, prefix=""):
     return public | (private & models.Q(**{f"{prefix}pk__in": granted}))
 
 
-def _held_key_share(collections) -> bool:
-    """Lock the one row of ``collections`` ``FOR KEY SHARE`` and return its ``short``. Django has no such lock.
-    PostgreSQL works ``short`` out again on a row it had to wait for."""
-    sql, params = collections.order_by().values_list("short", flat=True).query.sql_with_params()
+def _held_key_share(collections, field: str):
+    """Lock the one row of ``collections`` ``FOR KEY SHARE`` and return its ``field``. Django has no such lock.
+    PostgreSQL works ``field`` out again on a row it had to wait for."""
+    sql, params = collections.order_by().values_list(field, flat=True).query.sql_with_params()
     with connections[collections.db].cursor() as cursor:
         cursor.execute(f"{sql} FOR KEY SHARE", params)
         row = cursor.fetchone()
-    return bool(row and row[0])
+    return row and row[0]
 
 
 class CollectionQuerySet(models.QuerySet):
@@ -463,18 +463,38 @@ class Collection(AbstractCollection, HarvestProvenance, TimeStampedModel, Cluste
             short |= models.Q(bounds__isnull=True) | models.Q(bounds__0__gt=west) | models.Q(bounds__1__gt=south)
             short |= models.Q(bounds__2__lt=east) | models.Q(bounds__3__lt=north)
         collections = type(self).objects.using(router.db_for_write(type(self), instance=self)).filter(pk=self.pk)
-        if not _held_key_share(collections.annotate(short=models.ExpressionWrapper(short, models.BooleanField()))):
+        short_now = models.ExpressionWrapper(short, models.BooleanField())
+        if not _held_key_share(collections.annotate(short=short_now), "short"):
             return
         if collections.filter(short).update(**wider):
             self.refresh_from_db(fields=["time_start", "time_end", "bounds"])
 
     widen_extent.alters_data = True
 
+    def reached_only_by(self, was: list | tuple, now: list | tuple | None) -> bool:
+        """Whether an Item that covered ``was`` and now covers ``now`` was at an edge of the recorded area it
+        has left: only then may the area have narrowed. Another Item may still be at that edge.
+
+        The row is locked as :meth:`widen_extent` locks it. A recalculation under way has read the Item where
+        it was and may be about to narrow the area to it: judged by the wider one, the Item is at no edge and
+        nobody asks again. So this waits for it, and a later one waits for the caller's commit.
+        """
+        collections = type(self).objects.using(router.db_for_write(type(self), instance=self)).filter(pk=self.pk)
+        recorded = _held_key_share(collections, "bounds")
+        if not recorded:
+            return False
+        # Negated, the two upper edges are judged as the lower ones are: less is further out.
+        signs = (1, 1, -1, -1)
+        return any(
+            sign * before <= sign * edge and (after is None or sign * after > sign * before)
+            for sign, edge, before, after in zip(signs, recorded, was, now or (None,) * 4, strict=True)
+        )
+
     def recalculate_extent(self, *, dry_run: bool = False) -> bool:
         """Set the recorded extent to that of the Items the collection holds; whether it changed.
         This instance then says what the row does or, with ``dry_run``, what it would.
 
-        The one way an extent narrows (#1074). It is asked after Items were deleted, once per
+        The one way an extent narrows (#1074). It is asked after Items were deleted or moved, once per
         transaction (``core/extent_recalculation.py``), never by a writer. A collection with no Items has
         no extent. An Item with no ``bounds`` says nothing of the area, as when it was added; when no Item
         left has any, the recorded area stays, for it may be the Upstream's own (ADR 0042 §6) and nothing

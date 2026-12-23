@@ -17,6 +17,7 @@ import logging
 import time
 from dataclasses import dataclass
 
+from georiva.core.extent_recalculation import item_moved
 from georiva.events.context import ensure_context
 
 from .units import (
@@ -84,7 +85,8 @@ def catalog_clipper(collection):
 
 
 def _register_item(out_item, product, input_hash: str):
-    """Create or update (overwrite-in-place) the Published Item for a unit.
+    """Create or update (overwrite-in-place) the Published Item for a unit: ``(item, was)``, ``was`` the
+    ``bounds`` of the one there already.
 
     The clip window is NOT computed here — the asset materialization crops the
     actual arrays, and ``run_unit`` stamps the item with the grid the assets
@@ -99,7 +101,7 @@ def _register_item(out_item, product, input_hash: str):
     if out_item.bounds is not None:
         placed = grid_fields(out_item.bounds, out_item.crs, out_item.width, out_item.height)
 
-    item, _ = Item.objects.get_or_create(
+    item, created = Item.objects.get_or_create(
         collection=out_item.collection,
         time=time,
         reference_time=ref,
@@ -110,6 +112,8 @@ def _register_item(out_item, product, input_hash: str):
             **placed,
         },
     )
+
+    was = None if created else item.bounds
 
     # Overwrite-in-place: refresh spatial metadata + derivation provenance.
     if placed:
@@ -126,7 +130,7 @@ def _register_item(out_item, product, input_hash: str):
     }
     item.properties = props
     item.save()
-    return item
+    return item, was
 
 
 def _register_asset(item, oa, writer, materializer, clipper=None):
@@ -466,7 +470,7 @@ def _run_unit(
 
         logger.info("[unit %s] %s step 5/6 — writing %d asset(s) + registering item…", pos, tag, len(out_assets))
         with transaction.atomic():
-            item = _register_item(out_item, product, ihash)
+            item, was = _register_item(out_item, product, ihash)
             item_grid = None
             written = []
             for j, oa in enumerate(out_assets, 1):
@@ -492,6 +496,8 @@ def _run_unit(
                 item.save(update_fields=list(item_grid))
             # Every COG widened it already; a GeoJSON document has nothing else to do it.
             item.collection.widen_extent(item.time, item.time, item.bounds)
+            # Asked of where the Item ends up: registered over the whole grid, it may have been cut since.
+            item_moved(item, was)
             _write_links(item, resolved, product, ihash)
             event = run.mark_completed(produced_item=item, input_hash=ihash)
             _record_published(out_item, item, event)
