@@ -323,6 +323,20 @@ class FilesAtInterleavedTimesTests(OneFilePerVariableFixture):
         self.assertEqual(self.sweeps(3), [2, 0, 0])
         self.assertEqual(self.served(), self.WHOLE)
 
+    def test_an_attempt_that_wrote_part_of_such_a_file_adds_to_its_range(self):
+        self.ingest()
+        WrittenVariable.objects.update(times=None)
+
+        self.log("a").record_written({self.variable.pk: {at(18)}}, whole=False)
+
+        Item.objects.filter(time__in=[at(18)]).delete()
+        self.assertEqual(self.leads("a"), [6, 12])  # any time of its range may be its own
+        self.log("a").record_written({self.variable.pk: {at(24)}}, whole=False)
+        self.assertEqual(self.leads("a"), [6, 12, 24])
+
+        self.log("a").record_written({self.variable.pk: {at(6)}}, whole=True)
+        self.assertEqual(self.leads("a"), [6])
+
     def test_what_each_attempt_at_a_partly_ingested_file_wrote_is_its_data(self):
         """Another file has filled the same Items since, so none of them names it."""
         self.refuse_archives()
