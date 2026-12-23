@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, patch
 
 from django.contrib.contenttypes.models import ContentType
 from django.core.files.storage import FileSystemStorage
-from django.test import SimpleTestCase, TestCase
+from django.test import TestCase
 from django.utils import timezone
 
 from georiva.core.models import Catalog
@@ -174,20 +174,27 @@ class RewriteDuringIngestionTests(TestCase):
         self.assertEqual(self._status(), FileIngestion.Status.COMPLETED)
 
 
-class CleanupDeletesOnlyTheReadWriteTests(SimpleTestCase):
+class SettlingDeletesOnlyTheReadWriteTests(TestCase):
     def setUp(self):
+        Catalog.objects.create(organisation=make_organisation("test-org"), name="WRF", slug="wrf", file_format="netcdf")
         root = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, root)
         self.origin = Bucket(BucketType.INCOMING, "incoming")
         self.origin._storage = FileSystemStorage(location=root)
-        self.catalog = MagicMock(archive_source_files=False)
-        self.result = _result(True)
+        patcher = patch("georiva.ingestion.handlers.source_file_manager.storage")
+        patcher.start().bucket.return_value = self.origin
+        self.addCleanup(patcher.stop)
+
+    def _settle(self, read_version):
+        FileIngestion.register(BucketType.INCOMING, KEY)
+        FileIngestion.mark_completed(BucketType.INCOMING, KEY, read_version=read_version, source_unsettled=True)
+        self.assertTrue(SourceFileManager().settle(FileIngestion.objects.get(file_path=KEY)))
+        self.assertFalse(FileIngestion.objects.get(file_path=KEY).source_unsettled)
 
     def test_the_file_that_was_read_is_deleted(self):
         self.origin.save(KEY, b"first run")
-        read = self.origin.version_of(KEY)
 
-        SourceFileManager().cleanup(self.origin, KEY, self.catalog, self.result, read_version=read)
+        self._settle(self.origin.version_of(KEY))
 
         self.assertFalse(self.origin.exists(KEY))
 
@@ -197,6 +204,6 @@ class CleanupDeletesOnlyTheReadWriteTests(SimpleTestCase):
         self.origin.delete(KEY)
         self.origin.save(KEY, b"the corrected run")
 
-        SourceFileManager().cleanup(self.origin, KEY, self.catalog, self.result, read_version=read)
+        self._settle(read)
 
         self.assertEqual(self.origin.read_bytes(KEY), b"the corrected run")

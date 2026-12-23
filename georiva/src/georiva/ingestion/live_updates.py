@@ -29,6 +29,7 @@ def file_ingestion_event(event_type: str, log) -> dict:
         "created_at": log.created_at.isoformat() if log.created_at else None,
         "error": log.error or "",
         "cancelled": log.was_cancelled,
+        "partial": log.is_partial,
     }
 
 

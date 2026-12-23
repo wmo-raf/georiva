@@ -105,7 +105,7 @@ strategies are tried in order:
 1. **A `FileIngestion` query (fast, no storage I/O).** It looks for a row in the sources
    bucket, under the catalog's `{org}/{catalog}/` prefix, whose path ends in the filename and is
    not under this collection, with status `PENDING` or `PROCESSING`. `COMPLETED` is excluded
-   because `SourceFileManager.cleanup()` deletes a source file once it has ingested; a completed
+   because `SourceFileManager.settle()` deletes a source file once it has ingested; a completed
    row names a path that no longer exists.
 2. **A direct existence check (fallback).** For each other link in `collection_links`, it asks
    the sources bucket for `{org}/{catalog}/{sibling}/{filename}`. This catches a file that is in

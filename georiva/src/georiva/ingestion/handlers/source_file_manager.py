@@ -3,8 +3,7 @@ SourceFileManager — all raw-file I/O for a single ingestion run.
 
 Owns:
   - Streaming download from origin bucket to a local temp directory
-  - Archiving the raw file to georiva-archive
-  - The archive-then-delete decision once processing is complete
+  - Archiving the raw file to georiva-archive, then deleting it, once its ingestion is recorded
 """
 
 import logging
@@ -14,10 +13,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from georiva.core.storage import storage
+from georiva.core.storage.path_resolution import resolve_org_catalog
 
 if TYPE_CHECKING:
     from georiva.core.storage import Bucket
-    from georiva.ingestion.result import IngestionResult
+    from georiva.ingestion.models import FileIngestion
 
 logger = logging.getLogger(__name__)
 
@@ -52,73 +52,50 @@ class SourceFileManager:
             yield tmp_path
 
     # =========================================================================
-    # Archive
+    # After ingestion
     # =========================================================================
 
-    def archive(self, origin: "Bucket", file_path: str) -> str | None:
+    def settle(self, log: "FileIngestion") -> bool:
         """
-        Copy the raw source file to georiva-archive.
+        Archive (where the catalog asks for it) and delete the source of a wholly ingested file.
 
-        Archive failure is non-fatal — a warning is logged but ingestion
-        continues.  Returns the archive path on success, None on failure.
+        Called once the row says completed, never before: an interruption in between leaves
+        a source too many, which the Sweep settles from here, rather than a row that waits
+        for a file no longer there. Safe to repeat. Only the write that was ingested is
+        touched: a sender may have written the key again, and that write is ingested next.
+
+        When the archive refuses the copy, or the delete fails, the source stays, the row
+        says why, and the Sweep tries again. Returns whether the source is settled.
         """
+        origin = storage.bucket(log.bucket)
+        step = "read back"
         try:
-            archived = storage.archive_raw(origin, file_path)
-            logger.info(
-                "Archived: %s/%s → archive/%s",
-                origin.bucket_name,
-                file_path,
-                archived,
-            )
-            return archived
+            catalog, _error = resolve_org_catalog(*log.file_path.split("/")[:2], require_active=False)
+            stored = origin.version_of(log.file_path) if log.read_version else None
+            if stored is not None and stored != log.read_version:
+                logger.info("Written again since it was ingested, keeping the newer write: %s", log.file_path)
+            elif stored is not None and catalog is None:
+                # Nobody is left to say whether an archive copy is wanted.
+                logger.warning("No catalog for an ingested file, keeping it: %s/%s", log.bucket, log.file_path)
+            elif stored is not None:
+                if catalog.archive_source_files and not log.archive_path:
+                    step = "archived"
+                    log.record_archived(self._archive(origin, log.file_path))
+                step = "deleted"
+                if not log.awaits_settling():
+                    return False  # queued to be ingested again meanwhile: that ingestion needs it
+                if not origin.delete_if_version(log.file_path, log.read_version):
+                    logger.info("Written again since it was ingested, keeping the newer write: %s", log.file_path)
         except Exception as e:
-            logger.warning(
-                "Archive failed: %s/%s — %s",
-                origin.bucket_name,
-                file_path,
-                e,
-            )
-            return None
+            logger.warning("Source of %s/%s could not be %s", log.bucket, log.file_path, step, exc_info=True)
+            log.record_unsettled(f"Ingested, but its source file could not be {step} and is kept in {log.bucket}: {e}")
+            return False
+        log.record_settled()
+        return True
 
-    # =========================================================================
-    # Cleanup
-    # =========================================================================
-
-    def cleanup(
-        self,
-        origin: "Bucket",
-        file_path: str,
-        catalog,
-        result: "IngestionResult",
-        *,
-        read_version: str | None,
-    ) -> None:
-        """
-        Archive and/or delete the source file based on the ingestion outcome.
-
-        Rules:
-          Full success (no partial failures)
-            → archive if catalog.archive_source_files
-            → delete from origin bucket, but only ``read_version``: a sender may have
-              written the key again during the run, and that write is ingested next
-
-          Partial success (some variables failed)
-            → keep in origin so sweep_unprocessed can retry
-
-          No items created (complete failure)
-            → keep in origin (FileIngestion already marks it failed)
-        """
-        has_partial_failures = any("Partial failure" in e for e in result.errors)
-
-        if result.success and not has_partial_failures:
-            if catalog.archive_source_files:
-                archived = self.archive(origin, file_path)
-                result.archive_path = archived or ""
-            if not origin.delete_if_version(file_path, read_version):
-                logger.info("Written again while it was ingested, keeping the newer write: %s", file_path)
-
-        elif result.success and has_partial_failures:
-            logger.warning(
-                "Partial variable failures — keeping source file for re-processing: %s",
-                file_path,
-            )
+    @staticmethod
+    def _archive(origin: "Bucket", file_path: str) -> str:
+        """Copy the raw source file to georiva-archive; returns its path there."""
+        archived = storage.archive_raw(origin, file_path)
+        logger.info("Archived: %s/%s → archive/%s", origin.bucket_name, file_path, archived)
+        return archived

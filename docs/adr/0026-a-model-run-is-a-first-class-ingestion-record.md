@@ -6,7 +6,7 @@
 > once its `files_per_run` deliveries have ingested.
 
 > **Also amended**, in sections of their own below: by [ADR 0030](0030-domain-events-beside-run-rows.md) (domain events), and by the public runs route
-> (issue #592, headed "ADR 0036" below), and on when the upload closer is asked (#1075, last section). [ADR 0044](0044-an-upstream-store-is-harvested-step-by-step-and-titiler-reads-the-store.md) §6 adds a closer: a store harvest closes a run once every mapped
+> (issue #592, headed "ADR 0036" below), on when the upload closer is asked (#1075), and on partly ingested files (#1074, last section). [ADR 0044](0044-an-upstream-store-is-harvested-step-by-step-and-titiler-reads-the-store.md) §6 adds a closer: a store harvest closes a run once every mapped
 > Variable holds every step.
 
 ## Status
@@ -259,3 +259,16 @@ its others were ingested. No file arrives after that, so the run waited for the 
 session's ingested files belong to (`run_closers.close_runs_fed_by`). The condition is unchanged: the session is closed
 *and* every file it stored has ingested. So the reason for not closing on session completion still holds: a session that
 settles before its files are ingested closes nothing, and the last of them to arrive does.
+
+## Amendment — a partly ingested file opens its run and has not arrived (issue #1074)
+
+A file of which some was written and some was lost used to be `completed`, so it counted as arrived and a run could
+close on evidence without the missing variable or step. It is now `failed` until an attempt ingests all of it. For the
+run that means:
+
+- **It opens (or reopens) the run**, since its data is served: a run with items and no row would be missing from
+  `/api/runs/`. This is the one opener besides `mark_completed`; both go through `FileIngestion._record_run_arrival`.
+- **It is not counted**: not in `file_count`, nor by any closer that asks which files arrived (`arrived_paths`). No
+  evidence-based closer is asked when it lands.
+- **A run short of it for good closes on quiet**, recorded as `quiet_period`. Its retries end within about 15 minutes
+  and each restarts the quiet clock, so an ordinary retry finishes before that; a later one reopens the run.

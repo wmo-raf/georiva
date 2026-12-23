@@ -90,6 +90,7 @@
             color: var(--w-color-white);
         }
 
+        .iaf-status-pill--partial,
         .iaf-status-pill--failed {
             background: var(--w-color-critical-200);
             color: var(--w-color-white);
@@ -193,6 +194,7 @@
                 processing: '{% trans "processing" as processing %}{{ processing|escapejs }}',
                 completed: '{% trans "completed" as completed %}{{ completed|escapejs }}',
                 failed: '{% trans "failed" as failed_status %}{{ failed_status|escapejs }}',
+                partial: '{% trans "partly ingested" as partial_status %}{{ partial_status|escapejs }}',
                 cancelled: '{% trans "cancelled" as cancelled_status %}{{ cancelled_status|escapejs }}',
             };
 
@@ -315,8 +317,8 @@
             function showStatus(card, fi) {
                 card.dataset.status = fi.status;
                 const pill = card.querySelector('[data-status-pill]');
-                // A cancelled file is stored as failed: only its label tells the two apart.
-                const shown = fi.cancelled ? 'cancelled' : fi.status;
+                // Cancelled and partly ingested files are stored as failed: only the label tells them apart.
+                const shown = fi.cancelled ? 'cancelled' : fi.partial ? 'partial' : fi.status;
                 pill.textContent = STATUS_LABELS[shown] || shown;
                 pill.className = pillClass(shown);
                 if (fi.status === 'failed' && fi.error) showSummary(card, fi.error, true);
