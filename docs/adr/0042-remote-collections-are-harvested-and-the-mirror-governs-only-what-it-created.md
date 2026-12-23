@@ -97,7 +97,9 @@ never copied.**
    rewrites the same `Asset` in place and runs the after-save hooks (zonal statistics, virtual-Zarr manifest). The
    copy holds what the upstream file held (#725): every band, in the file's own dtype, with its own nodata value —
    not narrowed to band 1 and re-encoded with NaN for nodata as ingestion treats a source file — so a Remote asset
-   and its local copy differ in nothing but the href. A file declaring no nodata is given none. Nor is the copy
+   and its local copy differ in nothing but the href. It keeps the file's CRS and the edges of its cells as well
+   (#1074), a grid in metres, on 0..360 or centred on the poles alike; only what the collection's extent grows by is
+   in longitude and latitude. A file declaring no nodata is given none. Nor is the copy
    clipped to the catalog's boundary, as an ingested file is (#726): its Remote neighbours are served as the
    Upstream publishes them, so a clipped copy would give a Mixed collection two footprints — in tiles, STAC bbox
    and timeseries alike. A `display` catalog crops both kinds alike, on the map only (ADR 0038). The item keeps

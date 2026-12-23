@@ -42,7 +42,7 @@ The typical workflow is: discover what's in a file, then open a specific variabl
 | Field | Type | Description |
 |-------|------|-------------|
 | `data` | `xr.DataArray` | Dask-backed, lazy. No RAM used until computed. Its last two dimensions are rows, then columns west to east. |
-| `bounds` | `(west, south, east, north)` | Geographic bounding box; south < north whichever way up the file is. |
+| `bounds` | `(west, south, east, north)` | The grid's own outer cell edges, in `crs`; south < north whichever way up the file is. Never cut to -180..180 or -90..90: a global grid centred on the poles reaches half a cell past them. |
 | `crs` | `str` | Coordinate reference system (e.g. `"EPSG:4326"`). |
 | `width`, `height` | `int` | Grid dimensions. |
 | `resolution` | `(x_res, y_res)` | Pixel size in CRS units. |
@@ -134,8 +134,12 @@ class VariableKey:
 
 **Longitudes:** a 0..360 longitude axis (common for ERA5 and other global GRIB products) is laid out from -180 to 180,
 reordering the columns with the coordinates, so a global grid is not placed 180 degrees off and a window is cut from
-the recentred grid. A regional 0..360 grid that straddles 180 is refused with `UnsupportedGridError`. The NetCDF handler
-does the same through the shared helpers in `formats/grid.py`.
+the recentred grid. The 180 column of a global grid becomes its -180 one, so it is laid out as a grid stored from -180
+is. A regional 0..360 grid that straddles 180 is refused with `UnsupportedGridError`. The NetCDF and GeoTIFF handlers
+do the same through the shared helpers in `formats/grid.py`.
+
+**Grid types:** only `regular_ll` and `regular_gg` are placed. Any other (Lambert, polar stereographic, rotated,
+reduced Gaussian) is refused with `UnsupportedGridError` naming its type: reproject it onto a latitude-longitude grid.
 
 **Scan order:** a message may scan its points from the south, from the east, or down each column in turn. The values are
 put back at the coordinates the message gives them before anything is cut from the grid.
@@ -184,7 +188,8 @@ Handles NetCDF files (.nc, .nc4) using xarray.
   Latitude and longitude along one dimension (a list of points) are refused.
 - Lays 0..360 longitudes out from -180 to 180, reordering the columns with the coordinates so a global grid is not
   placed 180 degrees off. A regional 0..360 grid that straddles 180 is refused.
-- Detects CRS from dataset attributes or `spatial_ref` variable (not hardcoded to EPSG:4326 like GRIB).
+- Detects CRS from the dataset's `crs` attribute or `spatial_ref` variable (not hardcoded to EPSG:4326 like GRIB). A
+  grid in a projected CRS is stored in it; its axes must be in metres. A CRS that cannot be read is refused.
 - Handles `_FillValue` replacement: both from `encoding["_FillValue"]` and `attrs["_FillValue"]`.
 
 **Overrides `extract_variable`** to apply fill-value replacement after materialization. The lazy DataArray doesn't have fill values replaced — this only happens when you call `extract_variable()` or manually compute and apply the fill value yourself.
@@ -448,7 +453,7 @@ Slicing is applied lazily via `xr.DataArray.isel()` — it adjusts the dask task
 
 ### Longitude normalization
 
-GRIB and NetCDF files may use 0–360° longitude. Wrapping the coordinate values alone is not enough: the columns
+Files may use 0–360° longitude. Wrapping the coordinate values alone is not enough: the columns
 would stay in their stored order, and a global grid that starts at Greenwich would be placed 180° off. Call
 `formats.grid.recentre_longitudes` in `open_variable`, on the whole grid and before any window is cut from it:
 
@@ -458,8 +463,18 @@ from georiva.formats.grid import recentre_longitudes
 var = recentre_longitudes(var, lon_name)   # reorders the columns with their coordinates
 ```
 
-It leaves a grid already within -180–180° alone, drops a repeated seam column, and raises `UnsupportedGridError`
-for a regional grid that straddles 180°. Bounds are then computed from the recentred axis.
+It leaves a grid already within -180–180° alone, drops a repeated seam column, puts a global grid's 180 column at
+-180, and raises `UnsupportedGridError` for a regional grid that straddles 180°. Bounds are then computed from the
+recentred axis. A reader without an xarray axis asks `formats.grid.recentred` for the order of the columns, as the
+GeoTIFF handler does.
+
+### Where the raster is, and what the catalog says of it
+
+A plugin hands out the grid's true edges in its own CRS, and the COG is written with them. Ingestion works out the
+extent an Item records in `bounds` — longitude and latitude, cut to -180..180 and -90..90 — with
+`geoprocessing.placement.wgs84_extent`, and keeps the raster's own edges in `raster_bounds` where they differ. Read
+`Item.grid_bounds` (with `crs`, `width` and `height`) for where the cells are, never `bounds`. Derived products do not
+read a projected grid; they refuse it.
 
 ### Bounds computation
 
