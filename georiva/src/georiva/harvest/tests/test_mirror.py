@@ -185,6 +185,38 @@ class MirrorResyncsWhatChangedUpstreamTests(HarvestFeedMixin, TestCase):
         self.assertEqual((asset.stats_min, asset.stats_max, asset.stats_mean, asset.stats_std), (None,) * 4)
         self.assertEqual(asset.checksum, "")
 
+    def test_an_item_republished_over_another_area_says_so(self):
+        """The Item is where the Upstream now says its files are, and the collection reaches it (#1074)."""
+        self.upstream.items.clear()
+        self.upstream.add_item(
+            day(1),
+            {"rainfall": UpstreamAsset(href=rain_href(1), checksum="bbbb")},
+            bbox=[20.0, -10.0, 50.0, 10.0],
+            updated=self.UPDATED + timedelta(days=1),
+        )
+
+        self.harvest()
+
+        item = Asset.objects.get().item
+        self.assertEqual(item.bounds, [20.0, -10.0, 50.0, 10.0])
+        self.assertEqual(item.collection.bounds, [20.0, -10.0, 50.0, 10.0])
+
+    def test_the_grid_of_a_file_ingested_at_that_time_is_left_alone(self):
+        """An Item with a raster of ours describes that raster, not the Upstream's file."""
+        Item.objects.update(width=9, height=10, bounds=[33.0, -5.0, 42.0, 5.0])
+        self.upstream.items.clear()
+        self.upstream.add_item(
+            day(1),
+            {"rainfall": UpstreamAsset(href=rain_href(1), checksum="bbbb")},
+            bbox=[20.0, -10.0, 50.0, 10.0],
+            updated=self.UPDATED + timedelta(days=1),
+        )
+
+        self.harvest()
+
+        self.assertEqual(Asset.objects.get().checksum, "bbbb")
+        self.assertEqual(Item.objects.get().bounds, [33.0, -5.0, 42.0, 5.0])
+
     def test_a_resynced_item_is_not_rewritten_again_by_the_next_harvest(self):
         self._republish(UpstreamAsset(href=rain_href(1), checksum="bbbb"), updated=self.UPDATED + timedelta(days=1))
         self.harvest()

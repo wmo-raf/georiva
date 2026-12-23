@@ -3,6 +3,7 @@ from datetime import datetime
 from django.contrib.postgres.fields import ArrayField
 from django.core.exceptions import ValidationError
 from django.db import models
+from django.db.models.functions import Greatest, Least
 from django.utils.translation import gettext_lazy as _
 from django_extensions.db.models import TimeStampedModel
 from modelcluster.models import ClusterableModel
@@ -412,6 +413,39 @@ class Collection(AbstractCollection, HarvestProvenance, TimeStampedModel, Cluste
             extent = boundary.geom.extent  # (west, south, east, north) from GEOS
             return list(extent)
         return self.bounds
+
+    def widen_extent(self, start: datetime, end: datetime, bounds: list | tuple | None = None) -> None:
+        """Widen the recorded extent to hold what was written: ``start`` to ``end`` and, given, ``bounds``
+        (west, south, east, north in degrees).
+
+        The one way a writer extends it. The database widens the row as it stands, so an instance
+        read before another writer's update cannot move the extent back (#1074), and an extent
+        narrowed or cleared in the meantime is not brought back either. A row that holds it
+        already is not written, nor locked. This instance then says what the row does.
+        """
+        wider = {
+            "time_start": Least(models.F("time_start"), models.Value(start)),
+            "time_end": Greatest(models.F("time_end"), models.Value(end)),
+        }
+        short = models.Q(time_start__isnull=True) | models.Q(time_start__gt=start)
+        short |= models.Q(time_end__isnull=True) | models.Q(time_end__lt=end)
+        if bounds:
+            west, south, east, north = (float(edge) for edge in bounds)
+            # PostgreSQL's LEAST and GREATEST pass over a null, which an edge not recorded yet reads as.
+            wider["bounds"] = models.Func(
+                Least(models.F("bounds__0"), models.Value(west)),
+                Least(models.F("bounds__1"), models.Value(south)),
+                Greatest(models.F("bounds__2"), models.Value(east)),
+                Greatest(models.F("bounds__3"), models.Value(north)),
+                template="ARRAY[%(expressions)s]",
+                output_field=ArrayField(models.FloatField()),
+            )
+            short |= models.Q(bounds__isnull=True) | models.Q(bounds__0__gt=west) | models.Q(bounds__1__gt=south)
+            short |= models.Q(bounds__2__lt=east) | models.Q(bounds__3__lt=north)
+        if type(self).objects.filter(short, pk=self.pk).update(**wider):
+            self.refresh_from_db(fields=["time_start", "time_end", "bounds"])
+
+    widen_extent.alters_data = True
 
     @property
     def date_picker_type(self) -> str:

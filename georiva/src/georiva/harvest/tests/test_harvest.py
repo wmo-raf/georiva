@@ -6,7 +6,9 @@ Every test here drives a real Harvest feed through a real run; the only fake is
 the Upstream catalog client, and nothing reaches a network.
 """
 
+from dataclasses import replace
 from datetime import timedelta
+from unittest.mock import patch
 
 from django.test import TestCase
 from django.urls import reverse
@@ -89,6 +91,39 @@ class HarvestIndexesMappedAssetsTests(HarvestFeedMixin, TestCase):
         collection = Collection.objects.get()
         self.assertEqual((collection.item_count, collection.time_start, collection.time_end), (2, day(1), day(3)))
         self.assertEqual(collection.bounds, [30.0, -6.0, 42.0, 5.0])
+
+    def test_an_extent_widened_while_it_harvests_is_not_moved_back(self):
+        """A harvest reads its collection when it starts, and another writer may write it meanwhile (#1074)."""
+        self.map_variable("rainfall")
+        self.upstream.add_item(day(2), {"rainfall": rain_href(2)}, bbox=[33.0, -5.0, 42.0, 5.0])
+        self.harvest()
+        self.upstream.add_item(day(3), {"rainfall": rain_href(3)}, bbox=[33.0, -5.0, 43.0, 5.0])
+        listed = self.upstream.list_items
+
+        def list_items(*args, **kwargs):
+            Collection.objects.update(time_start=day(1), time_end=day(9), bounds=[10.0, -5.0, 50.0, 5.0])
+            return listed(*args, **kwargs)
+
+        with patch.object(self.upstream, "list_items", list_items):
+            self.harvest()
+
+        collection = Collection.objects.get()
+        self.assertEqual((collection.item_count, collection.time_start, collection.time_end), (2, day(1), day(9)))
+        self.assertEqual(collection.bounds, [10.0, -5.0, 50.0, 5.0])
+
+    def test_the_upstreams_extent_does_not_replace_one_given_while_it_was_asked(self):
+        self.map_variable("rainfall")
+        self.upstream.collections = [replace(self.upstream.collections[0], bbox=[33.0, -5.0, 42.0, 5.0])]
+        listed = self.upstream.list_collections
+
+        def list_collections(*args, **kwargs):
+            Collection.objects.update(bounds=[10.0, -5.0, 50.0, 5.0])
+            return listed(*args, **kwargs)
+
+        with patch.object(self.upstream, "list_collections", list_collections):
+            self.harvest()
+
+        self.assertEqual(Collection.objects.get().bounds, [10.0, -5.0, 50.0, 5.0])
 
     def test_an_asset_already_there_for_that_time_and_variable_is_left_alone(self):
         """A mixed collection: the local asset is not the harvest's to rewrite."""
