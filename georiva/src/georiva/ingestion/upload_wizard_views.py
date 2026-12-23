@@ -670,6 +670,7 @@ def check_collection_setup(collections, assignments, scanned_variables, *, catal
     if not collections:
         errors.append(_("Please define at least one collection."))
 
+    new_names = {}  # slug → the new collection that has it
     for i, c in enumerate(collections):
         if not c.get("name", "").strip():
             errors.append(_("Collection %d has no name.") % (i + 1))
@@ -684,6 +685,14 @@ def check_collection_setup(collections, assignments, scanned_variables, *, catal
                 _("Collection '%(name)s' cannot have the slug '%(slug)s'. Choose a shorter or simpler name.")
                 % {"name": c["name"], "slug": c["slug"]}
             )
+        elif c["slug"] in new_names:
+            # Saved, this one would be merged into the first without a word.
+            errors.append(
+                _("Collections '%(c1)s' and '%(c2)s' would both have the slug '%(slug)s'. Rename one of them.")
+                % {"c1": new_names[c["slug"]], "c2": c["name"], "slug": c["slug"]}
+            )
+        else:
+            new_names[c["slug"]] = c["name"]
 
     assigned_idxs = {a.get("collection_idx") for a in assignments}
     for i in range(len(collections)):

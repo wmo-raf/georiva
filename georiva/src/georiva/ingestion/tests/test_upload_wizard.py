@@ -581,6 +581,22 @@ class Step4CollectionsTests(TestCase):
                 self.assertContains(response, reason)
                 self.assertNotIn("collections", self.client.session[SESSION_KEY])
 
+    def test_step4_two_collections_whose_names_make_one_slug_are_refused_by_name(self):
+        """Saved, the second would be merged into the first without a word."""
+        response = self.client.post(
+            STEP4_URL,
+            {
+                "collections_json": json.dumps([{"name": "ዝናብ 2024"}, {"name": "ሙቀት 2024"}]),
+                "assignments_json": json.dumps(
+                    [_assignment(), _assignment(variable_name="tp", collection_idx=1)],
+                ),
+            },
+        )
+
+        [message] = [str(m) for m in response.context["messages"]]
+        self.assertIn("'ዝናብ 2024' and 'ሙቀት 2024' would both have the slug '2024'", message)
+        self.assertNotIn("collections", self.client.session[SESSION_KEY])
+
     def test_step4_collection_with_no_variables_rerenders(self):
         # Two collections but only one variable — second collection is empty
         collections = [
