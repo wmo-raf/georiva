@@ -13,6 +13,7 @@ from modelcluster.fields import ParentalKey
 from modelcluster.models import ClusterableModel
 from wagtail.models import Orderable
 
+from georiva.core import raster_crs
 from georiva.core.utils import iso_utc_z
 
 from .base import AbstractAsset, AbstractSpatialItem, HarvestProvenance
@@ -329,8 +330,7 @@ class Item(AbstractSpatialItem, HarvestProvenance, TimeStampedModel, Clusterable
     @property
     def crs_label(self) -> str:
         """``crs`` as a page shows it: the code, or the name in the WKT of one without a code."""
-        named = self.crs.split('"')
-        return named[1] if len(named) > 1 else self.crs
+        return raster_crs.label(self.crs)
 
     @property
     def calendar_slot(self) -> tuple[dict, list] | None:

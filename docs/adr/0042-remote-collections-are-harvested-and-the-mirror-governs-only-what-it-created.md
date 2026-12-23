@@ -100,7 +100,8 @@ never copied.**
    not narrowed to band 1 and re-encoded with NaN for nodata as ingestion treats a source file — so a Remote asset
    and its local copy differ in nothing but the href. It keeps the file's CRS and the edges of its cells as well
    (#1074), a grid in metres, on 0..360 or centred on the poles alike; only what the collection's extent grows by is
-   in longitude and latitude. A file declaring no nodata is given none. Nor is the copy
+   in longitude and latitude. The Item records the CRS its upstream item states (the projection extension), and the
+   file's own once it is materialized; until then an Item whose Upstream states none says EPSG:4326. A file declaring no nodata is given none. Nor is the copy
    clipped to the catalog's boundary, as an ingested file is (#726): its Remote neighbours are served as the
    Upstream publishes them, so a clipped copy would give a Mixed collection two footprints — in tiles, STAC bbox
    and timeseries alike. A `display` catalog crops both kinds alike, on the map only (ADR 0038). The item keeps

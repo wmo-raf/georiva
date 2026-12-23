@@ -656,6 +656,8 @@ class _Index:
                 "bounds": item.bbox,
                 "geometry": item.geometry,
                 "harvested_by": feed,
+                # Left at the default, longitude and latitude, where the Upstream does not say.
+                **({"crs": item.crs} if item.crs else {}),
             },
         )
         return row, created
@@ -750,10 +752,11 @@ class _Jurisdiction:
         written here: one that does describes that raster."""
         from georiva.core.models import Item
 
-        moved = (
-            Item.objects.filter(assets=mine.pk, harvested_by_id=self.feed.pk, width__isnull=True)
-            .filter(~Q(bounds=item.bbox) | Q(bounds__isnull=True))
-            .update(bounds=item.bbox, geometry=item.geometry)
+        unread = Item.objects.filter(assets=mine.pk, harvested_by_id=self.feed.pk, width__isnull=True)
+        if item.crs:
+            unread.exclude(crs=item.crs).update(crs=item.crs)
+        moved = unread.filter(~Q(bounds=item.bbox) | Q(bounds__isnull=True)).update(
+            bounds=item.bbox, geometry=item.geometry
         )
         if moved:
             self.collection.widen_extent(item.datetime, item.datetime, item.bbox)
