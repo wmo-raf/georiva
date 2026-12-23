@@ -957,6 +957,12 @@ class FileIngestion(models.Model):
         ).order_by("created_at")
 
     @classmethod
+    def give_attempts_back(cls, prefix: str, error: str) -> int:
+        """Let the Sweep try again the files under ``prefix`` it had given up for ``error``, now settled; how many."""
+        given_up = cls.get_permanently_failed().order_by().filter(file_path__startswith=prefix, error=error[:2000])
+        return given_up.update(retry_count=0)
+
+    @classmethod
     def prune_old_records(cls, max_age_days: int = 30) -> dict:
         """Delete the records of files long done with.
 

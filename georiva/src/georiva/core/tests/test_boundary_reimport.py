@@ -303,6 +303,49 @@ class ALostBoundaryTests(BoundaryFixture):
         with self.assertRaisesMessage(ValueError, "no longer loaded"):
             catalog_clipper(self.lose().collections.get())
 
+    # -- the files that used up their attempts meanwhile
+
+    def fail_for_good(self, catalog):
+        """One file of ``catalog`` out of attempts for want of its boundary, and one that is broken."""
+        result, row = self.ingest(catalog)
+        FileIngestion.objects.filter(pk=row.pk).update(
+            status="failed", retry_count=FileIngestion.MAX_RETRIES, error="; ".join(result.errors)
+        )
+        broken = FileIngestion.objects.create(
+            bucket=BucketType.INCOMING,
+            file_path=f"{catalog.storage_prefix}/surface/GR--20260102T0000--wrf.nc",
+            status="failed",
+            retry_count=FileIngestion.MAX_RETRIES,
+            error="No timestamps found",
+        )
+        return row, broken
+
+    def assert_revived_only(self, row, broken):
+        """The Sweep takes ``row`` up again, with all its attempts."""
+        self.assertEqual([(log.pk, log.retry_count) for log in FileIngestion.get_retryable()], [(row.pk, 0)])
+        self.assertEqual(list(FileIngestion.get_permanently_failed()), [broken])
+
+    def test_loading_the_boundary_again_gives_them_their_attempts_back(self):
+        files = self.fail_for_good(self.lose())
+
+        self.load([("KE01", "Region KE01", NEW)])
+
+        self.assert_revived_only(*files)
+
+    def test_so_does_choosing_another_or_not_to_clip(self):
+        for choice in ({"boundary": self.other.pk, "clip_mode": "mask"}, {"boundary": "", "clip_mode": "none"}):
+            with self.subTest(choice):
+                FileIngestion.objects.all().delete()
+                boundary = self.boundary(f"KE-{choice['clip_mode']}", OLD)
+                catalog = self.make_catalog(choice["clip_mode"], boundary=boundary)
+                boundary.delete()
+                catalog.refresh_from_db()
+                files = self.fail_for_good(catalog)
+
+                self.clipping(catalog, **choice)
+
+                self.assert_revived_only(*files)
+
     # -- taking the country out of the boundary settings
 
     def save_settings(self, **countries):
