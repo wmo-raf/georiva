@@ -830,6 +830,12 @@ countries, and the model is a third party's, so per-org curation (if ever needed
 FK on someone else's model.
 _Avoid_: system data, common data
 
+**Lost boundary** (`Catalog.lost_boundary`):
+The boundary a Catalog was clipped to, once it has been deleted: its country, level and own code. Files such a Catalog
+would clip fail until a load brings a boundary with the same codes, which links it again, or someone chooses another or
+"No clipping". Not a Catalog that never chose a boundary, whose data is stored whole. See ADR 0038.
+_Avoid_: missing boundary, orphaned catalog
+
 **Global tier**:
 The ownerless rows of a model that *is* org-owned — a nullable organisation FK where null means "the instance's,
 readable by every Organisation and writable only by the instance admin". Color ramps, Style templates and **Towns** are

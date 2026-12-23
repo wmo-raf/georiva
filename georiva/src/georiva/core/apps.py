@@ -1,7 +1,7 @@
 import logging
 
 from django.apps import AppConfig
-from django.db.models.signals import post_delete, post_save
+from django.db.models.signals import post_delete, post_save, pre_delete
 
 logger = logging.getLogger(__name__)
 
@@ -23,20 +23,9 @@ def on_catalog_save(sender, instance, **kwargs):
     when nothing relevant changed — a handful of Redis writes — and a catalog
     with no variables yet has nothing to warm.
     """
-    from georiva.core.machine_plane.palette_cache import warm_variable
-    from georiva.core.machine_plane.remote_assets import publish_variable
+    from georiva.core.machine_plane.palette_cache import warm_catalog
 
-    from .models import Variable
-
-    variables = (
-        Variable.objects.filter(collection__catalog=instance, is_active=True)
-        .select_related("collection__catalog__organisation", "collection__catalog__boundary")
-        .prefetch_related("styles")
-    )
-    for variable in variables:
-        # A renamed catalog renames both keys; the hash moves with the palette.
-        publish_variable(variable)
-        warm_variable(variable)
+    warm_catalog(instance)
 
 
 def on_style_change(sender, instance, **kwargs):
@@ -224,6 +213,13 @@ class CoreConfig(AppConfig):
         from .models import Catalog
 
         post_save.connect(on_catalog_save, sender=Catalog)
+
+        # Whatever deletes a boundary, the catalogs clipped to it remember which it was.
+        from adminboundarymanager.models import AdminBoundary
+
+        from .boundaries import remember_lost_boundary
+
+        pre_delete.connect(remember_lost_boundary, sender=AdminBoundary)
         post_save.connect(on_variable_save, sender=Variable)
         post_delete.connect(on_variable_delete, sender=Variable)
         post_save.connect(on_style_change, sender=VariableStyle)

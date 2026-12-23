@@ -100,7 +100,12 @@ the same arrangement for timeseries. (C) remains as the `compute_boundary_stats`
 
 8. **Both ways write the same rows** in `BoundaryZonalStats`, through the same computation. Martin is unchanged.
 
-9. **The sweep for missing statistics and a harvest's recovery act only on *on arrival* Collections.**
+9. **The sweep for missing statistics and a harvest's recovery act only on *on arrival* Collections.** Both ask whether
+   an asset has a row for the boundary loaded last at each level (#1074). Any row at the level used to do, so a country
+   loaded again, whose rows went with its old boundaries, stayed without them beside a country that had its own. A load
+   that replaces boundaries also starts `restore_boundary_stats`, which goes once through the whole archive of those
+   Collections, newest first, a batch at a time: the sweep looks back 7 days only. It computes what was owed before
+   (§4), so it is no backfill.
 
 10. **Switching Off hides the area map and keeps the rows**, so switching back is immediate. Rows still go with their
     Items, and forecast retention still prunes them. Work already queued for a Collection that has left *on arrival*

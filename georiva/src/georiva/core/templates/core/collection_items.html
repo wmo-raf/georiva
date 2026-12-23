@@ -359,6 +359,11 @@
                         <span class="ci-muted">({{ catalog.get_clip_mode_display }})</span>
                     </td>
                 </tr>
+            {% elif catalog.lost_boundary and catalog.clip_mode != "none" %}
+                <tr>
+                    <th scope="row">{% trans "Clip" %}</th>
+                    <td>{% blocktrans with boundary=catalog.lost_boundary.name %}{{ boundary }} is no longer loaded: new files fail until the catalog's Clipping settings are changed{% endblocktrans %}</td>
+                </tr>
             {% endif %}
             </tbody>
         </table>
