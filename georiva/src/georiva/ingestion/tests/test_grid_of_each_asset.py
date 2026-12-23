@@ -4,18 +4,18 @@ Each cell holds its own place, ``1000 × latitude + longitude``, and what an Ass
 """
 
 from contextlib import contextmanager
+from datetime import timedelta
+from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
 import rasterio
-from django.db import connection, transaction
-from django.db.models import F, Q
+from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from rasterio.transform import from_origin
 
-from georiva.core import grids
 from georiva.core.grids import several_grids
-from georiva.core.models import Asset, Catalog, Item, Variable
+from georiva.core.models import Asset, Catalog, Collection, Item, Variable
 from georiva.core.raster_crs import crs_of_collections, labels_of_collection
 from georiva.core.storage import storage
 from georiva.core.tasks import recalculate_extents, settle_item_grids
@@ -31,6 +31,52 @@ COARSE_BOUNDS, FINE_BOUNDS = [30.0, -10.0, 40.0, 10.0], [30.0, 0.0, 34.0, 5.0]
 
 FIRST = "test-org/wrf/surface/GR--20260101T0000--first.nc"
 AGAIN = "test-org/wrf/surface/GR--20260101T0000--again.nc"
+
+#: The snippets docs/upgrade-ingestion-corrections.md has pasted, in order, to correct such Items: word for word.
+GUIDE = [
+    '''\
+from collections import Counter
+from django.db.models import F, Q
+from georiva.core.models import Asset, Catalog, Collection, Item, Variable
+from georiva.core.storage import storage
+from georiva.core.storage.asset_location import remote_q
+
+ours = Asset.objects.filter(format=Asset.Format.COG).exclude(remote_q())
+
+def show(assets):
+    """How many of these assets each variable has, and over which valid times."""
+    found = {}
+    for org, catalog, collection, variable, time in assets.values_list(
+        "item__collection__catalog__organisation__slug", "item__collection__catalog__slug",
+        "item__collection__slug", "variable__slug", "item__time",
+    ).iterator():
+        found.setdefault(f"{org}/{catalog}/{collection}/{variable}", []).append(time)
+    for name, times in sorted(found.items()):
+        print(len(times), name, min(times), "to", max(times))
+''',
+    """\
+other_size = ours.filter(raster_bounds=None, item__harvested_by=None).exclude(
+    Q(item__width=F("width")) & Q(item__height=F("height"))
+)
+show(other_size)
+""",
+    """\
+from django.db import transaction
+from georiva.core import grids
+corrected = set()
+for asset in list(other_size):
+    with storage.assets.open_raster(asset.href) as cog:
+        found = grids.recorded(cog.bounds, cog.crs.to_string(), cog.width, cog.height)
+    with transaction.atomic():
+        item = Item.objects.select_for_update().get(pk=asset.item_id)
+        Asset.objects.filter(pk=asset.pk).update(**found)
+        grids.settle(item)
+    corrected.add(item.collection_id)
+
+for collection in Collection.objects.filter(pk__in=corrected):
+    collection.recalculate_extent()
+""",
+]
 
 
 class TwoFilesOnTwoGridsTests(GridsFixture):
@@ -120,6 +166,25 @@ class TwoFilesOnTwoGridsTests(GridsFixture):
 
         item = Item.objects.get()
         self.assertEqual((item.bounds, item.width, item.height), (FINE_BOUNDS, 4, 5))
+
+    def test_items_of_one_collection_that_lost_an_asset_ask_for_one_recalculation(self):
+        self.assertTrue(self.send_grids(key=FIRST, a=COARSE, b=FINE))
+        item = Item.objects.get()
+        fine = Asset.objects.get(variable__slug="b")
+        for hour in (2, 3):
+            item.pk = fine.pk = None
+            item.time += timedelta(hours=hour)
+            item.save(force_insert=True)
+            fine.item = item
+            fine.save(force_insert=True)
+        Asset.objects.filter(variable__slug="a").delete()
+
+        # Each Item is settled in a transaction of its own, which a test's hides: what each asks is counted.
+        with patch("georiva.core.extent_recalculation._ask") as asked:
+            settle_item_grids.apply(args=[list(Item.objects.values_list("pk", flat=True))]).get()
+
+        self.assertEqual({tuple(item.bounds) for item in Item.objects.all()}, {tuple(FINE_BOUNDS)})
+        self.assertEqual([call.args[0] for call in asked.call_args_list], [self.collection.pk])
 
     def test_an_item_deleted_settles_nothing(self):
         self.assertTrue(self.send_grids(key=FIRST, a=COARSE, b=FINE))
@@ -215,26 +280,29 @@ class AssetsWrittenBeforeGridsWereRecordedTests(TwoFilesOnTwoGridsTests):
         self.assert_item_covers_both()
 
     def test_the_repair_the_upgrade_guide_gives(self):
-        """docs/upgrade-ingestion-corrections.md, "An item that says another size than its file"."""
         self.assertTrue(self.send_grids(key=FIRST, a=COARSE, b=FINE))
         Asset.objects.update(raster_bounds=None, crs=None)
         Item.objects.update(bounds=FINE_BOUNDS, width=4, height=5, resolution_x=1.0, resolution_y=1.0)
-        other_size = Asset.objects.filter(raster_bounds=None, item__harvested_by=None).exclude(
-            Q(item__width=F("width")) & Q(item__height=F("height"))
-        )
-        self.assertEqual([asset.variable.slug for asset in other_size], ["a"])
+        Collection.objects.update(bounds=FINE_BOUNDS)
+        shell = {}
 
-        for asset in list(other_size):
-            with storage.assets.open_raster(asset.href) as cog:
-                found = grids.recorded(cog.bounds, cog.crs.to_string(), cog.width, cog.height)
-            with transaction.atomic():
-                item = Item.objects.select_for_update().get(pk=asset.item_id)
-                Asset.objects.filter(pk=asset.pk).update(**found)
-                grids.settle(item)
+        with patch("builtins.print") as printed:
+            for snippet in GUIDE:
+                exec(snippet, shell)  # noqa: S102 -- as an operator pastes it
 
-        self.assertFalse(other_size.all().exists())
+        self.assertTrue(printed.call_args.args[1].endswith("/surface/a"), printed.call_args)
+        self.assertFalse(shell["other_size"].all().exists())
         self.assert_placed(a=COARSE_BOUNDS, b=FINE_BOUNDS)
         self.assert_item_covers_both()
+        self.collection.refresh_from_db()
+        self.assertEqual(self.collection.bounds, COARSE_BOUNDS)
+
+    def test_the_guide_gives_that_repair(self):
+        guide = Path(__file__).resolve().parents[5] / "docs" / "upgrade-ingestion-corrections.md"
+        if not guide.exists():
+            self.skipTest("only the code is mounted here, not the docs")
+        for snippet in GUIDE:
+            self.assertIn(f"```python\n{snippet}```", guide.read_text())
 
 
 class OneGridTests(GridsFixture):
