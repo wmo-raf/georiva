@@ -167,6 +167,12 @@ class SaveTests(AddFromSampleBase):
         self.assertEqual(Collection.objects.filter(catalog=self.catalog).count(), 1)
         self.assertFalse(Variable.objects.filter(slug="10u").exists())
 
+    def test_a_new_collection_whose_name_makes_no_slug_is_refused_once(self):
+        response = self.save([{"name": "የዝናብ መጠን"}], [_assignment("10u")])
+        self.assertEqual(len([m for m in self.messages(response) if "የዝናብ መጠን" in m]), 1)
+        self.assertEqual(len(self.messages(response)), 1)
+        self.assertEqual(Collection.objects.filter(catalog=self.catalog).count(), 1)
+
     def test_a_slug_the_collection_has_already_is_made_free(self):
         # A hand-made variable took the slug the new file variable would get.
         Variable.objects.create(
