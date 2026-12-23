@@ -1517,6 +1517,16 @@ class PushFeed(models.Model):
         YYMMDD = "YYMMDD", "YYMMDD"
         CONTENT = "CONTENT", "From file content"
 
+        @classmethod
+        def offered_for(cls, file_format: str) -> list[tuple[str, str]]:
+            """The choices a feed of ``file_format`` has: not its content where that states no time."""
+            from georiva.formats.registry import format_registry
+
+            plugin = format_registry.get(file_format)
+            if plugin is None or not plugin.time_from_filename:
+                return list(cls.choices)
+            return [choice for choice in cls.choices if choice[0] != cls.CONTENT]
+
     ORGANISATION_LOOKUP = "catalog__organisation"
 
     catalog = models.OneToOneField(

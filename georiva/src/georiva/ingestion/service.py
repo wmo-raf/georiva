@@ -25,6 +25,7 @@ from georiva.ingestion.handlers import (
 from georiva.ingestion.models import FileIngestion, PushFeed
 from georiva.ingestion.reference_time import ReferenceTimeRefused, resolve_reference_time
 from georiva.ingestion.result import IngestionResult, LockLost
+from georiva.ingestion.time_extraction import ValidTimeRefused, feed_valid_time
 from georiva.ingestion.utils import ensure_utc
 
 logger = logging.getLogger(__name__)
@@ -111,6 +112,9 @@ class IngestionService:
         or can be supplied explicitly. Without either, a forecast push feed's
         file is read for the run time it states, where the feed says it states
         it; a file stating none is refused (``result.refused``, ADR 0056).
+
+        A push feed's file of a format with no time of its own is stored at the valid
+        time its name states in the feed's format, and refused when it states none.
 
         Args:
             file_path:       Path relative to the bucket root.
@@ -199,6 +203,14 @@ class IngestionService:
             if ingestion_log:
                 ingestion_log.collections.set(collections)
 
+            # ── Valid time stated by the name ─────────────────────────────────
+            try:
+                named_time = feed_valid_time(catalog, plugin, file_path)
+            except ValidTimeRefused as e:
+                result.refused = True
+                result.add_error(str(e))
+                return result
+
             # ── Build shared context + handler ────────────────────────────────
             ctx = IngestionContext(
                 plugin=plugin,
@@ -254,7 +266,7 @@ class IngestionService:
                             result.add_loss(f"No active variables for: {collection.slug}")
                             continue
 
-                        timestamps = plugin.get_timestamps(local_path, first_variable_name)
+                        timestamps = self._valid_times(plugin, local_path, first_variable_name, named_time)
                         if not timestamps:
                             result.add_loss(f"No timestamps found for {collection.slug} in: {file_path}")
                             continue
@@ -443,6 +455,13 @@ class IngestionService:
         """Whether any of `variables` has a step at `timestamp` of its run (ADR 0051)."""
         run = ensure_utc(reference_time) if reference_time else None
         return any(variable.has_step(run, ensure_utc(timestamp)) for variable in variables)
+
+    @staticmethod
+    def _valid_times(plugin, local_path, variable_name: str, named_time: datetime | None) -> list[datetime]:
+        """The file's valid times: the one a push feed reads in its name, else what the plugin reads."""
+        if named_time is not None:
+            return [named_time]
+        return plugin.get_timestamps(local_path, variable_name)
 
     def _get_first_variable_name(self, collection: Collection) -> str | None:
         for variable in collection.variables.all():

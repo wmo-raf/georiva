@@ -96,6 +96,14 @@ class PushFeedFileFormatForm(forms.ModelForm):
         model = PushFeed
         fields = ["valid_time_format"]
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        field = self.fields["valid_time_format"]
+        offered = PushFeed.ValidTimeFormat.offered_for(self.instance.catalog.file_format)
+        # A blank first when what is stored is not offered, so a choice is made, never fallen into.
+        blank = [] if self.instance.valid_time_format in dict(offered) else [("", "---------")]
+        field.choices = blank + offered
+
 
 def _component_units(feed):
     """{file variable name: (Unit, assumed)} for the feed's passthrough variables.

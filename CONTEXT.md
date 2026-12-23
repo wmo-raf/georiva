@@ -673,8 +673,10 @@ _Avoid_: upload form, upload interface
 The process of determining `reference_time` and `valid_time` from an incoming file before it is processed. Attempted in
 order: (1) parse the filename using universal conventions + the push feed's `valid_time_format`, (2) read file content
 (GRIB/NetCDF only). Universal filename conventions: `GR--{reftime}--` prefix extracts `reference_time`; the whole
-filename stem (what follows the prefix, without the extension) is parsed as `valid_time` using the push feed's format,
-whose `CONTENT` choice says to read it from the file instead. A forecast's run time that the name does not state is read
+filename stem (what follows the prefix, without the extension) must be the `valid_time` exactly in the push feed's
+format, whose `CONTENT` choice says to read it from the file instead and is not offered for a GeoTIFF, which has none.
+For a GeoTIFF the time so read is also the one the file is stored at. A date typed on the Upload Page that the name does
+not give travels in the stored name, as a `VT--{validtime}--` prefix. A forecast's run time that the name does not state is read
 during ingestion from the feed's **Run time source**, and the file refused if none is found (ADR 0056). On the Upload
 Page, success pre-fills the time fields and failure shows manual entry fields; a machine delivery whose time cannot be
 extracted is rejected.

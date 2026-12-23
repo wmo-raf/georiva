@@ -97,7 +97,7 @@ Returns `{width, height, bounds, crs}` without reading pixel data. The default i
 
 **`time_from_filename: bool = False`**
 
-Set it to `True` for a format with no time of its own (GeoTIFF does). For a push feed on such a format, a file whose name does not give a valid time under the feed's `valid_time_format` is refused when it arrives, before ingestion.
+Set it to `True` for a format with no time of its own (GeoTIFF does). For a push feed on such a format, a file whose name does not give a valid time under the feed's `valid_time_format` is refused when it arrives, before ingestion, and the time the name does give is the one the file is stored at. `get_timestamps` is asked only for a catalog with no push feed; there, read the name without its `GR--` prefix, which is the run's time and not the valid time.
 
 **`get_reference_time(file_path, hint=None) → datetime | None`**, with `reference_time_hints` and `reference_time_auto_checks`
 

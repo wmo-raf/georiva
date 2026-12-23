@@ -531,8 +531,8 @@ def upload_wizard_step3(request):
     if not session.get("feed_name"):
         return redirect("upload_wizard_step2")
 
-    format_choices = PushFeed.ValidTimeFormat.choices
     catalog_format = _catalog_format_from_session(request, session)
+    format_choices = PushFeed.ValidTimeFormat.offered_for(catalog_format)
     accept_extensions = _CATALOG_FORMAT_ACCEPT.get(catalog_format, ",".join(_CATALOG_FORMAT_ACCEPT.values()))
     format_label = _CATALOG_FORMAT_LABEL.get(catalog_format, "NetCDF, GRIB2, or GeoTIFF")
     show_fmt = _show_filename_format(catalog_format)
@@ -551,7 +551,7 @@ def upload_wizard_step3(request):
         errors = []
         if not sample_filename or not variables_json_str:
             errors.append(_("Please upload a sample file first."))
-        if show_fmt and not valid_time_format:
+        if show_fmt and valid_time_format not in dict(format_choices):
             errors.append(_("Please choose a filename format."))
 
         variables = []
@@ -1133,6 +1133,11 @@ def upload_wizard_provision(request):
     if not session.get("valid_time_format"):
         messages.warning(request, _("Please complete all steps first."))
         return redirect("upload_wizard_step1")
+    # The catalog may have been changed for one of another format after the sample was read.
+    offered = PushFeed.ValidTimeFormat.offered_for(_catalog_format_from_session(request, session))
+    if session["valid_time_format"] not in dict(offered):
+        messages.error(request, _("Please choose a filename format."))
+        return redirect("upload_wizard_step3")
 
     try:
         with transaction.atomic():
