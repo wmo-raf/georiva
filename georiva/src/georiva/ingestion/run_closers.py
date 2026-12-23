@@ -181,7 +181,7 @@ def close_if_files_per_run_reached(run) -> bool:
 def close_if_upload_batches_complete(run) -> bool:
     """Close ``run`` iff every upload batch that fed it has finished landing.
 
-    Hooked on a file *arriving*, not on ``UploadSession._check_auto_complete``.
+    Hooked on a file *arriving*, not on ``UploadSession.close_if_settled``.
     A session completes when its files reach a terminal *upload* state — the
     bytes are in MinIO — and ingestion of those bytes happens afterwards,
     asynchronously. Closing at session completion would therefore close a run

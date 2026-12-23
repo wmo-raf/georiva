@@ -429,6 +429,30 @@ class QuarantineTests(TestCase):
         task.delay.assert_not_called()
         self._assert_quarantined(key)
 
+    def test_a_quarantined_file_settles_the_batch_it_was_uploaded_in(self):
+        """One refused file must not leave the session active for good (#1075)."""
+        from django.contrib.auth.models import User
+
+        from georiva.ingestion.models import Delivery, UploadSession
+
+        Catalog.objects.filter(pk=self.catalog.pk).update(file_format="geotiff")
+        self.feed.valid_time_format = "YYYYMMDD"
+        self.feed.save()
+        user = User.objects.create(username="amina")
+        session = UploadSession.objects.create(push_feed=self.feed, user=user)
+        good, bad = "test-org/wrf/c/v/2026/01/01/20260101.tif", "test-org/wrf/c/v/2026/01/01/scene.tif"
+        for key in (good, bad):
+            Delivery.receive(push_feed=self.feed, filename="x", file_path=key, sent_by=user, session=session)
+
+        self._arrive(good, principal="minioadmin")
+        session.refresh_from_db()
+        self.assertEqual(session.status, UploadSession.Status.ACTIVE)
+        self._arrive(bad, principal="minioadmin")
+
+        self._assert_quarantined(bad)
+        session.refresh_from_db()
+        self.assertEqual(session.status, UploadSession.Status.COMPLETED)
+
     def test_a_file_cannot_be_retried_twice(self):
         from django.contrib.auth.models import User
 
@@ -540,6 +564,47 @@ class SweepFoundIncomingTests(TestCase):
         self._sweep(key)
 
         self.assertEqual(Delivery.objects.filter(file_path=key).count(), 1)
+
+    def _persons_delivery(self, key, **extra):
+        from django.contrib.auth.models import User
+
+        from georiva.ingestion.models import Delivery
+
+        user = User.objects.create(username="amina")
+        return Delivery.receive(push_feed=self.feed, filename="wrf.nc", file_path=key, sent_by=user, **extra)
+
+    def test_a_persons_upload_whose_notification_was_lost_is_accepted(self):
+        """The tab closed before reporting back; the Sweep found the file it was waiting for (#1075)."""
+        from georiva.ingestion.models import Delivery, UploadSession
+
+        key = "test-org/wrf/GR--20260101T0000--wrf.nc"
+        session = UploadSession.objects.create(push_feed=self.feed)
+        delivery = self._persons_delivery(key, session=session, awaits_completion=True)
+
+        task = self._sweep(key)
+
+        task.run.assert_called_once()
+        delivery.refresh_from_db()
+        self.assertEqual(delivery.status, Delivery.Status.ACCEPTED)
+        self.assertFalse(delivery.awaits_completion)
+        session.refresh_from_db()
+        self.assertEqual(session.status, UploadSession.Status.COMPLETED)
+        self.assertEqual(Delivery.objects.filter(file_path=key).count(), 1)
+
+    def test_a_retry_whose_notification_was_lost_is_accepted_and_can_be_retried_again(self):
+        from georiva.ingestion.models import Delivery
+        from georiva.ingestion.quarantine import retry
+
+        key = "test-org/wrf/GR--20260101T0000--wrf.nc"
+        rejected = self._persons_delivery(key)
+        rejected.mark_rejected("not written by a sender of this feed")
+        fresh = retry(rejected, rejected.sent_by)
+
+        self._sweep(key)
+
+        fresh.refresh_from_db()
+        self.assertEqual(fresh.status, Delivery.Status.ACCEPTED)
+        self.assertEqual(retry(rejected, rejected.sent_by).status, Delivery.Status.RECEIVED)
 
     def test_a_failing_quarantine_does_not_stop_the_sweep(self):
         Catalog.objects.create(organisation=self.catalog.organisation, name="Pull", slug="pull", file_format="netcdf")

@@ -240,7 +240,8 @@ def admit_found_in_incoming(key: str) -> bool:
     The same attribution as a notification, with no principal: a key inside a push feed's
     area is safe to attribute by prefix, since only that feed's senders and GeoRiva can
     write there, and becomes an accepted Delivery found by sweep. Anything else is
-    quarantined. A file a delivery already covers is not recorded again; under a key
+    quarantined. A file a delivery already covers is not recorded again, and one still
+    waiting for it (a person's upload, or a Retry) is accepted; under a key
     whose ingestion completed, only a delivery received since that run started covers
     it, since the run read the write any earlier one was for (#549).
     """
@@ -271,7 +272,10 @@ def admit_found_in_incoming(key: str) -> bool:
         # From when the run took the lock: a write delivered while it ran is one the run
         # queues itself once it ends (#548), not one the Sweep found.
         covering = covering.filter(received_at__gt=completed.locked_at or completed.completed_at)
-    if _waiting_person_delivery(key) is not None or covering.exists():
+    delivery = covering.order_by("-id").first() or _waiting_person_delivery(key)
+    if delivery is not None:
+        if delivery.status == Delivery.Status.RECEIVED:
+            delivery.accept_unannounced()
         return True
 
     with transaction.atomic():

@@ -68,6 +68,7 @@ def register_push_feed_urls():
         push_feed_complete,
         push_feed_extract_times,
         push_feed_prepare,
+        push_feed_sign,
         push_feed_submit,
         push_feed_upload,
     )
@@ -102,6 +103,7 @@ def register_push_feed_urls():
         path("push-feeds/<int:pk>/extract-times/", push_feed_extract_times, name="push_feed_extract_times"),
         path("push-feeds/<int:pk>/submit/", push_feed_submit, name="push_feed_submit"),
         path("push-feeds/<int:pk>/prepare/", push_feed_prepare, name="push_feed_prepare"),
+        path("push-feeds/<int:pk>/sign/", push_feed_sign, name="push_feed_sign"),
         path("push-feeds/<int:pk>/complete/", push_feed_complete, name="push_feed_complete"),
         path("push-feeds/<int:pk>/deliveries/<int:delivery_pk>/retry/", delivery_retry, name="delivery_retry"),
         path("push-feeds/<int:pk>/senders/add/", push_sender_add, name="push_sender_add"),
