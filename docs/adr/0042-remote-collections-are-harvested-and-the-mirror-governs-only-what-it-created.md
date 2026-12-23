@@ -113,7 +113,9 @@ never copied.**
    clipped to the catalog's boundary, as an ingested file is (#726): its Remote neighbours are served as the
    Upstream publishes them, so a clipped copy would give a Mixed collection two footprints — in tiles, STAC bbox
    and timeseries alike. A `display` catalog crops both kinds alike, on the map only (ADR 0038). The item keeps
-   the Upstream's bbox for its bounds: the copy is the very file that bbox described. The statistics are band 1's —
+   the Upstream's bbox for its bounds: the copy is the very file that bbox described. *Since #1074* each copy records its
+   own grid on its Asset, the bounds grow where a copy reaches past the bbox, and an Item whose copies are in several
+   CRSs says none. The statistics are band 1's —
    the band the Variable maps and every reader draws — without the nodata value. A multi-band upstream is copied
    whole rather than refused: every reader opens the copy as it opened the Remote file, so cutting it to band 1 would be the one thing that told the two apart. A Variable's virtual Zarr, which holds one array of
    one band, holds the newest single-band asset's dtype, shape and chunks; a multi-band copy, or one of a dtype its

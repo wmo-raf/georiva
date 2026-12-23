@@ -220,7 +220,7 @@ class ReadersOfAProjectedGridTests(PublishedFixture):
 
     def test_a_product_refuses_it(self):
         with self.assertRaisesRegex(ValueError, "projected CRS EPSG:32737"):
-            load_grid(self.item)
+            load_grid(self.asset)
 
     def test_a_grid_in_degrees_ingested_over_it_replaces_all_it_said(self):
         self.ingest(write_geotiff(self.root, place(LATS, LONS), LATS, LONS))

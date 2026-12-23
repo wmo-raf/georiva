@@ -407,9 +407,12 @@ collection, with a **`FetchedFile`** per planned request; an operator's "Run now
   boundary per timestep, is the one TimescaleDB hypertable
   ([ADR-0047](../adr/0047-item-is-a-plain-table-only-zonal-stats-is-a-hypertable.md)).
 - **Footprints are plain columns:** An Item's extent is `bounds` (a four-float array, west/south/east/north, in longitude
-  and latitude whatever the raster's CRS; the raster's own edges are `raster_bounds` where they differ) and, for
+  and latitude whatever the raster's CRS, covering all its Assets) and, for
   a non-rectangular footprint, `geometry` (GeoJSON in a JSON column). Neither is a PostGIS column; PostGIS serves the
   administrative boundaries used for clipping and zonal statistics.
+- **The grid is the Asset's:** Several files on different grids can fill one Item, so each Asset records its raster's
+  own edges and CRS (`raster_bounds`, `crs`, beside `width` and `height`). The Item says a grid only where all its
+  Assets share it. The rule, and the fallback for Assets that record none, are in `core/grids.py`.
 - **JSONB for extensibility:** `extra_fields` and `properties` columns use PostgreSQL JSONB to accommodate STAC
   extensions and custom metadata without schema migrations.
 - **Variable as a first-class entity:** Standard STAC does not have a Variable concept. GeoRiva introduces it to hold

@@ -14,6 +14,7 @@ from modelcluster.models import ClusterableModel
 from wagtail.models import Orderable
 
 from georiva.core import raster_crs
+from georiva.core.grids import Grid, extent_of
 from georiva.core.utils import iso_utc_z
 
 from .base import AbstractAsset, AbstractSpatialItem, HarvestProvenance
@@ -198,7 +199,8 @@ class Item(AbstractSpatialItem, HarvestProvenance, TimeStampedModel, Clusterable
     query bought nothing (ADR 0047). ``time`` is the valid time.
 
     Spatial/raster fields (source_file, bounds, raster_bounds, geometry, width, height,
-    resolution_x/y, crs, properties) are inherited from AbstractSpatialItem.
+    resolution_x/y, crs, properties) are inherited from AbstractSpatialItem. They say what is true of
+    all its Assets (``core.grids``): where they are on several grids, only ``bounds``, which covers them.
     """
 
     # Excluded from Wagtail's reference index: an Item is machine-generated data
@@ -323,14 +325,21 @@ class Item(AbstractSpatialItem, HarvestProvenance, TimeStampedModel, Clusterable
 
     @property
     def grid_bounds(self) -> list | None:
-        """The edges of the raster's grid in its own ``crs``: with ``width`` and ``height``, where each cell is.
-        ``bounds`` is only the extent recorded for the catalog, cut to -180..180 and -90..90."""
+        """The edges, in ``crs``, of the grid all its Assets share: with ``width`` and ``height``, where each cell
+        is. ``bounds`` is only the extent recorded for the catalog, cut to -180..180 and -90..90.
+
+        Where they are on several grids there is no such grid, ``width`` and ``height`` are ``None``, and this is
+        only ``bounds``. ``Asset.grid`` says where one Asset's cells are."""
         return self.raster_bounds or self.bounds
 
     @property
     def crs_label(self) -> str:
-        """``crs`` as a page shows it: the code, or the name in the WKT of one without a code."""
-        return raster_crs.label(self.crs)
+        """``crs`` as a page shows it: the code, or the name in the WKT of one without a code. Of Assets in
+        several, each one's."""
+        if self.crs:
+            return raster_crs.label(self.crs)
+        several = dict.fromkeys(raster_crs.label(asset.crs) for asset in self.assets.all() if asset.crs)
+        return ", ".join(several) or raster_crs.label("")
 
     @property
     def calendar_slot(self) -> tuple[dict, list] | None:
@@ -435,6 +444,36 @@ class Asset(AbstractAsset, HarvestProvenance, TimeStampedModel, Orderable):
 
     def __str__(self):
         return f"{self.item} / {self.variable.slug} - {self.format}"
+
+    # =========================================================================
+    # Where it is (core.grids)
+    # =========================================================================
+
+    @property
+    def grid(self) -> Grid | None:
+        """Where the cells of its raster are, or ``None`` where that is not recorded: not a raster, or a Remote or
+        Store asset, whose own file says it. One written before it was recorded has its Item's, when they are of one
+        size."""
+        if self.format not in (self.Format.COG, self.Format.GEOTIFF):
+            return None
+        if self.raster_bounds:
+            if not (self.width and self.height):
+                return None
+            return Grid(tuple(self.raster_bounds), self.crs or "EPSG:4326", self.width, self.height)
+        item = self.item
+        if self.location.is_remote or not (item.width and item.height and item.grid_bounds):
+            return None
+        if self.width and (self.width, self.height) != (item.width, item.height):
+            return None
+        return Grid(tuple(item.grid_bounds), item.crs or "EPSG:4326", item.width, item.height)
+
+    @property
+    def extent(self) -> list | None:
+        """The area it covers, in longitude and latitude: a map lays its texture there. Its Item's where it is not
+        recorded."""
+        if self.raster_bounds:
+            return extent_of(self.raster_bounds, self.crs)
+        return self.item.bounds
 
     # =========================================================================
     # Properties from Variable (convenience accessors)

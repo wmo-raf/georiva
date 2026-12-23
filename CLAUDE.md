@@ -47,6 +47,8 @@ georiva/src/georiva/          # Main Django application
 │   │                         #   asset's store, array and pins, ADR 0044 §9)
 │   ├── raster_crs.py         # The CRS a collection's rasters are in, asked of its Items; `Collection.crs` is the extent's
 │   ├── extent_recalculation.py # After Items are deleted, asks once per commit for the extent of what is left
+│   ├── grids.py              # The grid is each Asset's (`Asset.grid`, `Asset.extent`); `settle` makes the Item say
+│   │                         #   what is true of all its Assets. Never read a grid off an Item for one of its Assets
 │   ├── concurrency.py        # `held` and `a_slot`: Redis limits on what runs at once across the instance
 │   ├── values/               # What values an asset holds (ADR 0046 §10): `values.session()` reads a field,
 │   │                         #   window, point or series of a local or Remote COG, north-up float32 / NaN;

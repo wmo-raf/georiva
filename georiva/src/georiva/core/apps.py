@@ -238,3 +238,8 @@ class CoreConfig(AppConfig):
         from .extent_recalculation import request_recalculation
 
         post_delete.connect(request_recalculation, sender=Item)
+
+        # What an Item says of its Assets follows one that goes and leaves it (#1074).
+        from .grids import asset_deleted
+
+        post_delete.connect(asset_deleted, sender=Asset)

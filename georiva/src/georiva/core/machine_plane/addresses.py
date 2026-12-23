@@ -271,6 +271,14 @@ def _drawable_asset(item, *, slug=None, variable_id=None):
     return None
 
 
+def texture_bounds(item, variable) -> list | None:
+    """The area, in longitude and latitude, that :func:`titiler_encoded_preview_url`'s picture is laid over: that of
+    the asset it is drawn from (``core.grids``)."""
+    asset = _drawable_asset(item, variable_id=variable.pk)
+    bounds = item.bounds if asset is None else asset.extent
+    return list(bounds) if bounds else None
+
+
 def data_version_token(asset) -> str:
     """A short hash of the stored bytes a preview was drawn from.
 

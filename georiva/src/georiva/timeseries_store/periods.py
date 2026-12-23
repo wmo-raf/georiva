@@ -42,6 +42,7 @@ from .shared import (
     fingerprints,
     kept_variables,
     local_cogs,
+    require_grid,
     update,
     variable_array,
     variable_arrays,
@@ -265,11 +266,7 @@ def write_period_into(root, store, start: datetime, rows, every, *, period: str,
                 root[TIME][span] = stamps
             block = np.full((slots, height, width), np.nan, dtype=np.float32)
             for asset, field in zip(assets_, fields, strict=True):
-                if field.data.shape != (height, width):
-                    raise ValueError(
-                        f"{asset.href} is {field.data.shape[0]}×{field.data.shape[1]} cells; the store's grid is "
-                        f"{height}×{width}."
-                    )
+                require_grid(root, asset, field)
                 block[slot[asset.item.time]] = field.data
             shape = (root[TIME].shape[0], height, width)
             variable_array(root, variable.slug, chunk, shape=shape, dimension_names=[TIME, "y", "x"])[span] = block

@@ -552,6 +552,59 @@ class TheCopyIsPlacedAsTheUpstreamFileIsTests(MaterializeMixin, TestCase):
     def test_a_global_file_with_cells_centred_on_the_poles(self):
         self.assert_copied("EPSG:4326", Affine(2.5, 0, -181.25, 0, -2.5, 91.25), 73, 144, [-180, -90, 178.75, 90])
 
+    def test_copies_on_two_grids_in_one_item_each_say_their_own(self):
+        """A projected file beside one in degrees, of one upstream item (#1074)."""
+        self.map_variable("humidity", "humidity")
+        rain, humidity = rain_href(3), rain_href(3).replace(".tif", "-humidity.tif")
+        self.upstream.items = [item for item in self.upstream.items if item.datetime != day(3)]
+        self.upstream.add_item(day(3), {"rainfall": rain, "humidity": humidity}, crs="EPSG:4326")
+        self.upstream_file("EPSG:6933", Affine(50_000, 0, 3_000_000, 0, -50_000, 1_000_000), 20, 30)
+        projected = self.upstream.files.pop(rain)
+        degrees = self.upstream_file("EPSG:4326", Affine(1, 0, 33, 0, -1, 5), 10, 9)
+        self.upstream.files[humidity] = projected
+        self.harvest()
+        item = Item.objects.get(time=day(3))
+        stated = item.bounds
+
+        by_slug = {asset.variable.slug: asset for asset in item.assets.select_related("variable")}
+        self.assertIsNone(by_slug["rain"].grid)  # Remote: its own file says it
+        self.assertEqual(self.materialize(by_slug["rain"].pk), MATERIALIZED)
+        item.refresh_from_db()
+        self.assertEqual((item.crs, item.bounds, item.width), ("EPSG:4326", stated, None))
+        self.assertEqual(self.materialize(by_slug["humidity"].pk), MATERIALIZED)
+
+        item.refresh_from_db()
+        for asset in item.assets.select_related("variable"):
+            with rasterio.open(self.root / "assets" / asset.href) as src:
+                self.assertEqual(asset.raster_bounds, list(src.bounds))
+                self.assertEqual((asset.crs, asset.width, asset.height), (src.crs.to_string(), src.width, src.height))
+                if asset.variable.slug == "rain":
+                    numpy.testing.assert_array_equal(src.read(1), degrees)
+        self.assertEqual((item.crs, item.width, item.raster_bounds), ("", None, None))
+        humid = item.assets.get(variable__slug="humidity").extent
+        # What the Upstream stated of the item stands, widened to what its files turned out to cover.
+        both = [*map(min, stated[:2], humid[:2]), *map(max, stated[2:], humid[2:])]
+        self.assertEqual(item.bounds, both)
+        self.assertLess(humid[0], stated[0])
+
+    def test_an_item_moved_upstream_goes_on_covering_the_copy(self):
+        self.map_variable("humidity", "humidity")
+        item = next(item for item in self.upstream.items if item.datetime == day(3))
+        self.upstream.items.remove(item)
+        assets = {"rainfall": rain_href(3), "humidity": rain_href(3).replace(".tif", "-humidity.tif")}
+        self.upstream.add_item(day(3), assets, updated=day(20))
+        self.upstream_file("EPSG:4326", Affine(1, 0, 33, 0, -1, 5), 10, 9)
+        self.harvest()
+        self.assertEqual(self.materialize(self.asset_on(3).pk), MATERIALIZED)
+
+        self.upstream.items = [item for item in self.upstream.items if item.datetime != day(3)]
+        self.upstream.add_item(day(3), assets, updated=day(21), bbox=[36.0, 0.0, 45.0, 2.0], crs="EPSG:32737")
+        self.harvest()
+
+        item = Item.objects.get(time=day(3))
+        self.assertEqual(item.bounds, [33.0, -5.0, 45.0, 5.0])
+        self.assertEqual(item.crs, "EPSG:4326")  # of the one file that was read
+
     def test_a_file_in_metres_that_says_no_crs_is_left_remote(self):
         self.upstream_file(None, Affine(50_000, 0, 200_000, 0, -50_000, 4_500_000), 10, 10)
         self.harvest()

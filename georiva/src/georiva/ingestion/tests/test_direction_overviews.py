@@ -146,7 +146,7 @@ class DirectionOverviewTests(DirectionsInACogTestCase):
             variable=self.variable("degree"), array=NORTHERLY, bounds=list(BOUNDS), width=SIZE, height=SIZE
         )
 
-        (asset,), _ = _register_asset(self.item, output, self.writer, AssetMaterializer(self.writer))
+        (asset,) = _register_asset(self.item, output, self.writer, AssetMaterializer(self.writer))
 
         self.assert_northerly(asset)
 
