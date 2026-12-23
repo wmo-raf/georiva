@@ -86,32 +86,34 @@ def catalog_clipper(collection):
 def _register_item(out_item, product, input_hash: str):
     """Create or update (overwrite-in-place) the Published Item for a unit.
 
-    Bounds are normalised here; the clip window is NOT computed here — the
-    asset materialization crops the actual arrays, and ``run_unit`` stamps
-    the item with the grid the assets really got, so the item's bounds can
-    never disagree with the PNG they place."""
+    The clip window is NOT computed here — the asset materialization crops the
+    actual arrays, and ``run_unit`` stamps the item with the grid the assets
+    really got, so the item's bounds can never disagree with the PNG they place."""
     from georiva.core.models import Item
-    from georiva.ingestion.utils import ensure_utc, normalize_bounds
+    from georiva.ingestion.utils import ensure_utc, grid_fields
 
     time = ensure_utc(out_item.time)
     ref = ensure_utc(out_item.reference_time) if out_item.reference_time else None
 
-    bounds = normalize_bounds(out_item.bounds) if out_item.bounds is not None else None
+    placed = {}
+    if out_item.bounds is not None:
+        placed = grid_fields(out_item.bounds, out_item.crs, out_item.width, out_item.height)
 
     item, _ = Item.objects.get_or_create(
         collection=out_item.collection,
         time=time,
         reference_time=ref,
         defaults={
-            "bounds": bounds,
             "crs": out_item.crs,
             "width": out_item.width,
             "height": out_item.height,
+            **placed,
         },
     )
 
     # Overwrite-in-place: refresh spatial metadata + derivation provenance.
-    item.bounds = bounds if bounds is not None else item.bounds
+    if placed:
+        item.bounds, item.raster_bounds = placed["bounds"], placed["raster_bounds"]
     item.crs = out_item.crs or item.crs
     item.width = out_item.width if out_item.width is not None else item.width
     item.height = out_item.height if out_item.height is not None else item.height
@@ -129,26 +131,23 @@ def _register_item(out_item, product, input_hash: str):
 
 def _register_asset(item, oa, writer, materializer, clipper=None):
     """Materialize an array asset through the shared ingestion sequence, or
-    write a GeoJSON document. Returns ``(assets, grid)`` where ``grid`` is the
-    ``(bounds, width, height)`` the array was actually written with (post-crop)
-    — ``run_unit`` stamps the item with it.
+    write a GeoJSON document. Returns ``(assets, grid)`` where ``grid`` is what an
+    Item records (``grid_fields``) of the grid the array was actually written with
+    (post-crop) — ``run_unit`` stamps the item with it.
 
     An array OutputAsset always yields the served COG via
     ``AssetMaterializer``, exactly what ingestion writes; visual textures are
     derived on demand by Titiler (ADR 0021)."""
-    from georiva.ingestion.utils import normalize_bounds
+    from georiva.ingestion.utils import grid_fields
 
     if oa.array is not None:
-        bounds = oa.bounds if oa.bounds is not None else item.bounds
+        bounds = oa.bounds if oa.bounds is not None else item.grid_bounds
         if bounds is None:
             raise ValueError("OutputAsset needs bounds (its own or the item's) to materialize")
-        # A global grid's cell edges lie half a cell past the poles and the antimeridian: the COG is
-        # written within longitude and latitude (as ingestion writes it), and its Item says so too.
-        bounds = normalize_bounds(bounds)
         data = oa.array
         stats = oa.stats or None
         if clipper is not None:
-            data, bounds = materializer.clip_array(data, bounds, clipper)
+            data, bounds = materializer.clip_array(data, bounds, clipper, oa.crs)
             stats = None  # full-grid stats are stale after cropping
         assets = materializer.materialize_variable(
             item=item,
@@ -162,7 +161,7 @@ def _register_asset(item, oa, writer, materializer, clipper=None):
             checksum=oa.checksum,
         )
         height, width = data.shape[:2]
-        return assets, (list(bounds), width, height)
+        return assets, grid_fields(bounds, oa.crs, width, height)
 
     if oa.document is not None:
         return _register_document(item, oa, writer)
@@ -179,7 +178,7 @@ def _register_document(item, oa, writer):
     import json
 
     from georiva.core.models import Asset
-    from georiva.ingestion.utils import normalize_bounds
+    from georiva.ingestion.utils import grid_fields
 
     content = json.dumps(oa.document, separators=(",", ":")).encode()
     path = _asset_output_path(item, oa.variable, oa.format)
@@ -200,7 +199,7 @@ def _register_document(item, oa, writer):
             "extra_fields": {"areas": oa.summary or {}},
         },
     )
-    grid = (normalize_bounds(oa.bounds), None, None) if oa.bounds is not None else None
+    grid = grid_fields(oa.bounds, oa.crs, None, None) if oa.bounds is not None else None
     return [asset], grid
 
 
@@ -488,8 +487,9 @@ def _run_unit(
             if item_grid is not None:
                 # The grid the arrays were actually written with (post-crop) —
                 # the one source of truth the map places the PNG by.
-                item.bounds, item.width, item.height = item_grid
-                item.save(update_fields=["bounds", "width", "height"])
+                for name, value in item_grid.items():
+                    setattr(item, name, value)
+                item.save(update_fields=list(item_grid))
             _write_links(item, resolved, product, ihash)
             event = run.mark_completed(produced_item=item, input_hash=ihash)
             _record_published(out_item, item, event)

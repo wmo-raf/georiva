@@ -406,7 +406,8 @@ collection, with a **`FetchedFile`** per planned request; an operator's "Run now
   hypertable bought it nothing but planning cost and the loss of a primary key. `BoundaryZonalStats`, written per
   boundary per timestep, is the one TimescaleDB hypertable
   ([ADR-0047](../adr/0047-item-is-a-plain-table-only-zonal-stats-is-a-hypertable.md)).
-- **Footprints are plain columns:** An Item's extent is `bounds` (a four-float array, west/south/east/north) and, for
+- **Footprints are plain columns:** An Item's extent is `bounds` (a four-float array, west/south/east/north, in longitude
+  and latitude whatever the raster's CRS; the raster's own edges are `raster_bounds` where they differ) and, for
   a non-rectangular footprint, `geometry` (GeoJSON in a JSON column). Neither is a PostGIS column; PostGIS serves the
   administrative boundaries used for clipping and zonal statistics.
 - **JSONB for extensibility:** `extra_fields` and `properties` columns use PostgreSQL JSONB to accommodate STAC

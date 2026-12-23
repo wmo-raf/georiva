@@ -181,7 +181,8 @@ georiva/src/georiva/          # Main Django application
 │   │                         #   preview.py (the preview page, MapLibre), forms.py, steps.py
 │   └── product_templates.py  # Core's generic templates (climatologies); domain ones live in their plugin
 ├── geoprocessing/            # Pure compute library — no Django, no storage, no request layer
-│                             #   algebra.py, calendar.py, regrid.py, temporal.py, wind.py, zonal.py
+│                             #   algebra.py, calendar.py, placement.py (a raster's extent in longitude and
+│                             #   latitude; its own edges are never cut), regrid.py, temporal.py, wind.py, zonal.py
 ├── organisations/            # Multi-tenancy (ADR 0011–0018)
 │   ├── ownership.py          # scope_rows / belongs_to_active_org — the tenancy choke point
 │   ├── access.py             # may_see_private, require_active_org

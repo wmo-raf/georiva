@@ -185,10 +185,10 @@ class NetCDFGridTests(SimpleTestCase):
 
         extracted = self.plugin.extract_variable(self._write(ds), "t2m", timestamp=TIME)
 
-        # Columns run west to east from -179 (stored as 181) to 180.
-        self.assertEqual(extracted.bounds[0], -179.5)
-        self.assertEqual(extracted.data[0, 0], 181.0)
-        self.assertEqual(extracted.data[0, -1], 180.0)
+        # Columns run west to east from -180 (stored as 180) to 179.
+        self.assertEqual(extracted.bounds[0], -180.5)
+        self.assertEqual(extracted.data[0, 0], 180.0)
+        self.assertEqual(extracted.data[0, -1], 179.0)
 
     def test_regional_grid_east_of_180_is_shifted_west(self):
         path = self._rectilinear(np.arange(-10, 10.01, 0.5), np.arange(190, 250.01, 0.5))

@@ -52,7 +52,14 @@ class AbstractSpatialItem(models.Model):
         size=4,
         null=True,
         blank=True,
-        help_text=_("Bounding box [west, south, east, north]"),
+        help_text=_("Bounding box [west, south, east, north] in longitude and latitude"),
+    )
+    raster_bounds = ArrayField(
+        models.FloatField(),
+        size=4,
+        null=True,
+        blank=True,
+        help_text=_("The raster's own edges [west, south, east, north] in its CRS, where the bounding box differs"),
     )
     geometry = models.JSONField(
         null=True,
@@ -65,7 +72,8 @@ class AbstractSpatialItem(models.Model):
     height = models.IntegerField(null=True, blank=True)
     resolution_x = models.FloatField(null=True, blank=True)
     resolution_y = models.FloatField(null=True, blank=True)
-    crs = models.CharField(max_length=50, default="EPSG:4326")
+    # The raster's: a code, or its WKT where it has none. ``bounds`` are longitude and latitude whatever it is.
+    crs = models.TextField(default="EPSG:4326")
 
     # Flexible metadata
     properties = models.JSONField(default=dict, blank=True)

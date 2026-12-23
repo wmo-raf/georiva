@@ -196,7 +196,7 @@ class Item(AbstractSpatialItem, HarvestProvenance, TimeStampedModel, Clusterable
     collection, not a time window, and a hypertable's planning cost on every
     query bought nothing (ADR 0047). ``time`` is the valid time.
 
-    Spatial/raster fields (source_file, bounds, geometry, width, height,
+    Spatial/raster fields (source_file, bounds, raster_bounds, geometry, width, height,
     resolution_x/y, crs, properties) are inherited from AbstractSpatialItem.
     """
 
@@ -319,6 +319,18 @@ class Item(AbstractSpatialItem, HarvestProvenance, TimeStampedModel, Clusterable
         "climatology": "%b %Y",
     }
     _TIME_FORMAT = "%d %b %Y %H:%M"
+
+    @property
+    def grid_bounds(self) -> list | None:
+        """The edges of the raster's grid in its own ``crs``: with ``width`` and ``height``, where each cell is.
+        ``bounds`` is only the extent recorded for the catalog, cut to -180..180 and -90..90."""
+        return self.raster_bounds or self.bounds
+
+    @property
+    def crs_label(self) -> str:
+        """``crs`` as a page shows it: the code, or the name in the WKT of one without a code."""
+        named = self.crs.split('"')
+        return named[1] if len(named) > 1 else self.crs
 
     @property
     def calendar_slot(self) -> tuple[dict, list] | None:

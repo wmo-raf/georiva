@@ -1,11 +1,15 @@
 import logging
 
 import numpy as np
+import shapely
 from adminboundarymanager.models import AdminBoundary
 from rasterio.features import geometry_mask
 from rasterio.transform import from_bounds
+from shapely.geometry import mapping
 
+from georiva.geoprocessing.placement import box_in, is_wgs84
 from georiva.geoprocessing.window import cells_under
+from georiva.geoprocessing.zonal import reproject_geometry
 
 logger = logging.getLogger(__name__)
 
@@ -55,14 +59,17 @@ class BoundaryClipper:
         src_bounds: tuple[float, float, float, float],
         src_width: int,
         src_height: int,
+        crs: str = "EPSG:4326",
     ) -> dict | None:
         """
         Compute pixel window for clipped extraction.
 
         Args:
-            src_bounds: Source data bounds [west, south, east, north]
+            src_bounds: Source data bounds [west, south, east, north], in ``crs``
             src_width: Source raster width in pixels
             src_height: Source raster height in pixels
+            crs: The source's CRS; the boundary, in longitude and latitude, is
+                taken into it
 
         Returns:
             dict with x_off, y_off, width, height, bounds
@@ -77,7 +84,7 @@ class BoundaryClipper:
         # (geoprocessing.window): a crop that keeps fewer cells than a read
         # inside it expects moves that read's point list.
         transform = from_bounds(*src_bounds, src_width, src_height)
-        x_off, y_off, win_width, win_height = cells_under(transform, src_width, src_height, self.bbox)
+        x_off, y_off, win_width, win_height = cells_under(transform, src_width, src_height, box_in(self.bbox, crs))
         if win_width == 0 or win_height == 0:
             raise ValueError(f"Boundary bbox {self.bbox} does not intersect source bounds {src_bounds}")
 
@@ -107,14 +114,16 @@ class BoundaryClipper:
         bounds: tuple[float, float, float, float],
         width: int,
         height: int,
+        crs: str = "EPSG:4326",
     ) -> np.ndarray:
         """
         Create a boolean mask from the boundary geometry.
 
         Args:
-            bounds: Data bounds [west, south, east, north]
+            bounds: Data bounds [west, south, east, north], in ``crs``
             width: Raster width
             height: Raster height
+            crs: The raster's CRS
 
         Returns:
             Boolean array where True = inside boundary
@@ -122,7 +131,7 @@ class BoundaryClipper:
         if not self.shapely_geom:
             return np.ones((height, width), dtype=bool)
 
-        cache_key = (tuple(bounds), width, height)
+        cache_key = (tuple(bounds), width, height, crs)
 
         if cache_key not in self._mask_cache:
             transform = from_bounds(*bounds, width, height)
@@ -130,26 +139,34 @@ class BoundaryClipper:
             # geometry_mask returns True where geometry is NOT
             # So we invert to get True where geometry IS
             self._mask_cache[cache_key] = ~geometry_mask(
-                [self.shapely_geom], out_shape=(height, width), transform=transform, invert=False
+                [self._geometry_in(crs)], out_shape=(height, width), transform=transform, invert=False
             )
 
             self._logger.debug("Mask computed and cached for bounds=%s size=%dx%d", bounds, width, height)
 
         return self._mask_cache[cache_key]
 
+    def _geometry_in(self, crs: str):
+        """The boundary in ``crs``, its long edges bent as the projection bends them."""
+        if is_wgs84(crs):
+            return self.shapely_geom
+        return reproject_geometry(mapping(shapely.segmentize(self.shapely_geom, 0.1)), crs)
+
     def apply_geometry_mask(
         self,
         data: np.ndarray,
         bounds: tuple[float, float, float, float],
         nodata: float = np.nan,
+        crs: str = "EPSG:4326",
     ) -> np.ndarray:
         """
         Mask data to boundary geometry.
 
         Args:
             data: 2D array to mask, or a 3D one (bands first), masked band by band
-            bounds: Data bounds
+            bounds: Data bounds, in ``crs``
             nodata: Value to use outside geometry
+            crs: The data's CRS
 
         Returns:
             Masked array (copy)
@@ -158,7 +175,7 @@ class BoundaryClipper:
             return data
 
         height, width = data.shape[-2:]
-        mask = self.create_mask(bounds, width, height)
+        mask = self.create_mask(bounds, width, height, crs)
 
         result = data.copy()
         result[..., ~mask] = nodata

@@ -36,7 +36,7 @@ class _StubClipper:
     is_active = True
     apply_mask = True
 
-    def apply_geometry_mask(self, data, bounds, nodata=np.nan):
+    def apply_geometry_mask(self, data, bounds, nodata=np.nan, crs="EPSG:4326"):
         out = data.copy()
         out[:, : out.shape[1] // 2] = nodata
         return out

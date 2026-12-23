@@ -76,7 +76,9 @@ class VariableInfo:
 
     def compute(self) -> np.ndarray:
         """Materialize to numpy with correct image orientation."""
-        data = self.data.values.squeeze()
+        data = self.data.values
+        # A time or level of one is dropped; a window of one row or column is still a grid (#1074).
+        data = data.squeeze(axis=tuple(axis for axis, size in enumerate(data.shape[:-2]) if size == 1))
         if self.needs_flip:
             data = np.flipud(data)
         return data
