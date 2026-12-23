@@ -1,5 +1,6 @@
 import logging
 from datetime import timedelta
+from functools import partial
 from typing import TYPE_CHECKING
 
 from django.core.exceptions import ValidationError
@@ -766,8 +767,14 @@ class FetchRun(models.Model):
 
         Only a running run ends. One the sweep has already declared dead, whose
         loop went on and returns now, stays as the sweep left it: its retry is
-        due or under way, and owns what the run comes to (ADR 0031 §9)."""
+        due or under way, and owns what the run comes to (ADR 0031 §9).
+
+        Every end of a run passes here, so the model runs it planned files of are
+        decided from here once it is committed: when its last files failed or were
+        never reached, no arrival asks (ADR 0026)."""
         from django.db import transaction
+
+        from georiva.ingestion.run_closers import close_runs_fetched_by
 
         with transaction.atomic():
             still_running = (
@@ -787,6 +794,7 @@ class FetchRun(models.Model):
                 )
                 return False
             self._end(status, retry_after=retry_after, **update_fields)
+            transaction.on_commit(partial(close_runs_fetched_by, self), robust=True)
         return True
 
     def _end(self, status, *, retry_after=None, **update_fields):
