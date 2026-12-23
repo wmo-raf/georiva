@@ -1,0 +1,289 @@
+# After the ingestion corrections (#1074): what changes, and what stored data to repair
+
+Read this when you upgrade an instance to the release holding #1074. That release fixes files that were stored in the
+wrong place, at the wrong time or with the wrong values, and files that were lost while the admin said "Completed".
+
+It corrects **new** ingestions. It does not touch what is already stored, and no list of affected data was made for you:
+nobody has inspected an operational instance. This page says what to look for and how to repair it.
+
+**What was tested.** Each Python snippet was run once in a test database holding one item of two variables, to see that it
+runs. Nothing on this page has been run against real data, and a step marked *not run* has not been carried
+through to its result. Take a database backup first, and try one collection before the rest.
+
+## At the upgrade
+
+1. Back up the database. If a catalog archives its source files, copy the `archive` bucket somewhere else too: copies are
+   deleted after 5 days, and turning that schedule off does not last, since every start turns it on again. The release has migrations; `docker compose up -d` applies them as usual.
+2. Within the first hour the **Sweep** (every 5 minutes) works through what was left in storage. Expect:
+   - a burst of ingestions: files that were fetched or sent again after a change and never read;
+   - a smaller `sources` bucket: unchanged copies left by repeated fetches are deleted;
+   - some files that said "Pending" for a long time turning **Failed** or **Partly ingested**: their source file is gone;
+   - a few files dispatched once more than needed. Each is ingested once; the lock absorbs the rest.
+3. Files that failed for good in `sources` before the upgrade are fetched again, if their source still offers them.
+
+## What behaves differently from now on
+
+**Files and their status**
+
+- A file of which something was lost is **Partly ingested**, not Completed. It is on the Failures page, its source is
+  kept, and it is tried three times in all. What it did write is served.
+- A variable the file simply does not hold is *not* a failure. The file completes, and its page lists it under "Not in
+  the file". A file that holds none of the variables asked of it fails.
+- A file that failed for good is asked of its source again after 1 day, then 2, 4, 8 days and so on, for as long as the
+  source offers it. Earlier it was never fetched again. A cancelled file stays cancelled.
+- A file fetched again unchanged is not ingested again. After changing a collection's settings, use **Reingest**.
+- A model run of a pull feed closes once, when the last file its fetch can bring is in. Earlier it could close on its first.
+- When the archive refuses a file, the source is kept until the archive takes it. Watch the size of `sources` if the
+  archive bucket is full.
+
+**Files now refused, with the reason in the error**
+
+| The error speaks of | What to do |
+|---|---|
+| several levels, or two accumulation windows (`t`, `tp`) | The variable names a field the file holds more than once. Add it again from a sample file, and deactivate the old one. |
+| a grid that is not that of another variable | Move the variable to a collection of its own. |
+| a projection or grid type that cannot be placed (Lambert GRIB, reduced Gaussian, a rotated GeoTIFF, projected NetCDF not in metres) | Have the file reprojected to a regular grid before it is sent. |
+| a boundary that is no longer loaded | Load the boundary again, or choose another in the catalog's Clipping settings. The files that failed for it are then tried again by themselves. |
+| no valid time in the name (GeoTIFF) | Name the file in the feed's format, or give the date on the Upload tab. A GeoTIFF feed set to "From file content" must choose a format. |
+
+**Values and places**
+
+- GeoTIFF bands that declare a scale or an offset are stored as real values. A variable whose unit, range or style was
+  set for the packed numbers must be changed.
+- A global grid moves by up to half a cell, to its true place. A Full Zarr collection that is global and not clipped
+  keeps its old grid: rebuild its store (see [Recompute](#3-recompute-what-was-made-from-it)).
+- Deleting an item in the admin now brings back every file that filled it, not only the last one.
+
+**Plugins.** A format plugin of your own that reads windows must count rows from the north; see
+[Format plugins](format-plugins.md).
+
+## Find what is wrong
+
+Open a shell and paste a snippet. None of these changes anything.
+
+```bash
+docker compose exec georiva georiva shell
+```
+
+Paste this first. The others use it.
+
+```python
+from collections import Counter
+from django.db.models import F, Q
+from georiva.core.models import Asset, Catalog, Collection, Item, Variable
+from georiva.core.storage import storage
+from georiva.core.storage.asset_location import remote_q
+
+ours = Asset.objects.filter(format=Asset.Format.COG).exclude(remote_q())
+
+def show(assets):
+    """How many of these assets each variable has, and over which valid times."""
+    found = {}
+    for org, catalog, collection, variable, time in assets.values_list(
+        "item__collection__catalog__organisation__slug", "item__collection__catalog__slug",
+        "item__collection__slug", "variable__slug", "item__time",
+    ).iterator():
+        found.setdefault(f"{org}/{catalog}/{collection}/{variable}", []).append(time)
+    for name, times in sorted(found.items()):
+        print(len(times), name, min(times), "to", max(times))
+```
+
+### Found by a query
+
+**The first step or level stored for every step.** GRIB files of several steps, levels or members, and NetCDF files with a
+step or level dimension. The COG has more than one band. Copies made by a harvest keep their bands on purpose.
+
+```python
+show(ours.filter(bands__gt=1, item__harvested_by=None))
+```
+
+**Missing cells stored as huge negative numbers.** NetCDF whole numbers in hours, days or minutes, with a fill value.
+
+```python
+show(ours.filter(stats_min__lt=-1e18))
+```
+
+**A direction with averaged overviews** (wrong only when zoomed out; values and statistics are right). Lists the
+variables that hold a direction. Every COG of theirs written before the upgrade is affected. Ingest it again, or run the product that made it again.
+
+```python
+directions = [v.pk for v in Variable.objects.select_related("source_unit") if v.holds_direction]
+show(ours.filter(variable__in=directions))
+```
+
+**An item that says another size than its file.**
+
+```python
+show(ours.exclude(Q(item__width=F("width")) & Q(item__height=F("height"))))
+```
+
+**GeoTIFF push feeds that stored hours or steps at midnight.** Each day, or each run, has one item at 00:00 holding whichever
+file came last. A feed listed here whose items are all at 00:00 is affected.
+
+```python
+from georiva.ingestion.models import PushFeed
+for feed in PushFeed.objects.filter(catalog__file_format="geotiff").select_related("catalog"):
+    if feed.is_forecast or feed.valid_time_format in ("YYYYMMDDHH", "YYYYMMDDHHMM"):
+        items = Item.objects.filter(collection__catalog=feed.catalog)
+        print(feed, feed.valid_time_format, Counter(items.values_list("time__hour", flat=True)))
+```
+
+**Catalogs that lost their boundary before the upgrade.** Loading boundaries again used to end the clipping without a word.
+A catalog that never chose a boundary is listed too: only you know which had one. Items that suddenly cover a wider area are the sign.
+
+```python
+for catalog in Catalog.objects.filter(boundary=None).exclude(clip_mode="none").select_related("organisation"):
+    print(catalog.organisation.slug, catalog.slug, catalog.clip_mode)
+```
+
+**Files that said Completed and lost something, with the source still there.** Completed files deleted their source, so
+one still stored is suspect. This asks storage about each file, so it can take minutes.
+
+```python
+from georiva.ingestion.models import FileIngestion
+suspects = []
+for name in ("incoming", "sources"):
+    bucket = storage.bucket(name)
+    for file in bucket.list_files(recursive=True):
+        log = FileIngestion.objects.filter(
+            bucket=name, file_path=file["path"], status="completed", source_unsettled=False
+        ).first()
+        if log and log.read_version and bucket.version_of(log.file_path) == log.read_version:
+            suspects.append(log)
+            print(log.completed_at, name, log.file_path)
+```
+
+### Found by opening the files
+
+**Rasters stored upside down.** GeoTIFFs with their first row in the south, and copies a harvest made of them. This opens
+every COG of ours, one request or more each. Narrow it to a collection by changing the first line.
+
+```python
+to_open = ours.filter(item__collection__slug__contains="")
+upside_down = []
+for asset in to_open.iterator():
+    try:
+        with storage.assets.open_raster(asset.href) as cog:
+            if cog.transform.e > 0:
+                upside_down.append(asset.pk)
+    except Exception as error:
+        print("could not open", asset.href, error)
+
+show(Asset.objects.filter(pk__in=upside_down))
+```
+
+### Known only from the source files
+
+Nothing in the stored data shows these. Ask which of your sources match, and check one map of each against another source.
+
+| Source | What is wrong in what was stored |
+|---|---|
+| Files whose first row is in the south, in a catalog clipped to a box or a mask | Values of the mirrored latitudes |
+| The same, not clipped, over 2048 rows and over about 16.8 million cells | Blocks of rows in the wrong place |
+| NetCDF with longitude before latitude, with axes known only by their units, or stored from east to west; GRIB scanned from the east or by column | Values in the wrong cells |
+| GeoTIFF from 0 to 360 degrees, clipped to a region crossing Greenwich | Everything west of 0 is missing |
+| Global grids whose edges pass 180 degrees or the poles, not clipped | Cells up to half a cell off |
+| GRIB on a projected grid (Lambert, polar) | An item near 0 E, 0 N at meaningless coordinates |
+| Harvested copies of projected, 0 to 360 or pole-centred files | The wrong place |
+| Variables of one collection on two grids; winds computed from staggered u and v | All but the first variable misplaced |
+| NetCDF of forecast runs by steps | Items at the run times instead of the valid times |
+| A variable naming only `t` over several levels, or `tp` over two windows | Another level, or another window, than meant |
+| Packed NetCDF whose fill value is also a real value (0 is common) | Holes where that value was |
+| NetCDF with `missing_value` written as text | Missing cells stored as that number |
+| GeoTIFF bands with a scale or an offset | The packed numbers |
+| GeoTIFF names with 10 or 12 digits, or a date only in the `GR--` prefix, and no push feed | All of a day, or of a run, at 00:00 |
+| Files whose first variable has no step 0 | Step 0 of the other variables is missing |
+
+## Repair
+
+### 1. Remove what is in the wrong place or at the wrong time
+
+Ingesting a file again overwrites an item at the same run and valid time. It leaves behind an item at a time or for a
+variable the corrected ingestion does not write. So **delete first** when the *time* was wrong, for GRIB on a projected
+grid, for a variable you moved to another collection, and for harvested copies (a harvest indexes the item again; *not run*).
+
+Delete on the collection's page: tick the items, or use "delete this model run". The confirmation says how each comes back.
+Do it for a time when nobody needs the maps: the data is gone until it is ingested again.
+
+### 2. Ingest the files again
+
+The values cannot be recovered from the stored COGs. The source file is needed. Which way depends on where it is:
+
+- **Still in the bucket** (the `suspects` above). Mark them, and the Sweep ingests them within minutes (*not run*):
+
+  ```python
+  FileIngestion.objects.filter(pk__in=[log.pk for log in suspects]).update(force_reingest=True)
+  ```
+
+- **From a pull feed.** Mark the collection's files, then press **Run now** on the feed. A file it fetches again is then
+  ingested even though it did not change. How far back a feed asks depends on its plugin and settings; many ask only for what is
+  newer than the latest item, so older files may need the feed's start date set back, or the later items deleted (*not run*):
+
+  ```python
+  collection = Collection.objects.get(catalog__organisation__slug="kenya", catalog__slug="gfs", slug="surface")
+  FileIngestion.objects.filter(collections=collection, bucket="sources").update(force_reingest=True)
+  ```
+
+- **From a push feed.** Have the sender send the files again, or upload them on the feed's **Upload** tab. Any file sent again is ingested.
+
+- **From the archive**, where the catalog archives its source files. Copies are removed after 5 days, so act
+  soon, or use the copy of the bucket you made before the upgrade. Files of a push feed: download the copy and use the
+  Upload tab, since a file put straight into `incoming` is quarantined. Files of a pull feed can be copied back (*not run*):
+
+  ```python
+  for log in FileIngestion.objects.filter(collections=collection, bucket="sources").exclude(archive_path=""):
+      FileIngestion.objects.filter(pk=log.pk).update(force_reingest=True)
+      storage.transfer(storage.archive, storage.sources, log.archive_path, log.file_path)
+  ```
+
+  Mark before copying, as here: an unmarked copy is taken for an unchanged file and deleted.
+
+- **Nowhere.** Ask the provider. If the data cannot be had again, delete the items rather than keep serving them.
+
+For a catalog that lost its boundary: choose the boundary in its Clipping settings first, then ingest again what arrived since.
+
+### 3. Recompute what was made from it
+
+Do this after the files are in again.
+
+- **Area statistics** (*not run for this purpose*). They are asynchronous; watch the `georiva-bookkeeping` queue.
+
+  ```bash
+  docker compose exec georiva georiva compute_boundary_stats --collection kenya/gfs/surface --overwrite
+  ```
+
+  Statistics that a reload of the boundaries deleted come back by themselves for the last 7 days. For older ones run the same
+  command without `--overwrite`, which skips what is up to date.
+
+- **Derived products** reading the collection run when new items arrive. To compute every output again (*not run for this purpose*):
+
+  ```bash
+  docker compose exec georiva georiva run_product kenya/t2m-mean --rebuild
+  ```
+
+- **A Full Zarr timeseries store.** Set the collection's time series setting to Direct, confirm the deletion, and set it to Full
+  Zarr again. The store is filled anew from the items, one run at a time.
+
+- **A collection's dates and area** could move back when two files were ingested at once. This widens every collection to its items.
+  It never narrows one (*not run on real data*):
+
+  ```python
+  from django.db.models import Max, Min
+  for c in Collection.objects.annotate(first=Min("items__time"), last=Max("items__time")).filter(first__isnull=False):
+      c.widen_extent(c.first, c.last)
+      for box in c.items.exclude(bounds=None).order_by().values_list("bounds", flat=True).distinct():
+          c.widen_extent(c.first, c.last, box)
+  ```
+
+## What cannot be repaired
+
+- A corrected file that arrived while the refused one was being quarantined was deleted. Ask the sender to send it again.
+- Steps lost before the upgrade, with the source deleted, left no trace but a missing step. The worker's log, if you keep
+  it that far back, says "Failed <collection> @ …".
+
+## Known limits after the upgrade
+
+- A collection's dates and area never shrink, even after its items are deleted.
+- A Full Zarr store keeps its grid when files arrive at another resolution (#1081).
+- A file of a multi-file item that is on another grid than the others is placed correctly itself, but the item describes the last file's grid.
+- A partly ingested file that is fetched again reopens its model run, which then closes again after a quiet period.
