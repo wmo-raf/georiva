@@ -85,6 +85,13 @@ kind a field is: a store array's `step_type` (with `_run_total` in its name or a
    - Variables made before this keep the window they were given, and must be corrected by hand: nothing the store says
      shows that they are wrong.
 
+9. **Two windows ending together are two fields** (wmo-raf/georiva#1074). A GFS file holds `tp` at +9 h both since the
+   run started (0-9) and since its last reset (6-9), under one name. The upload wizard lists them apart, as
+   `tp (run_start)` and `tp (interval)` (the latest start there is), and a Variable reads the one its source names. One
+   that names only `tp` is refused where a file holds both, with the two names: the first message of the file is not
+   taken for it. GRIB does say where a window starts (`startStep`), so an accumulation starting after its run is
+   proposed as `preceding_interval`, and an ingestion compares its statistic alone.
+
 ## Consequences
 
 - A forecast's first map of precipitation or radiation is no longer a blank field of zeros: the step is absent.

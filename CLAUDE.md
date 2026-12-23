@@ -110,6 +110,7 @@ georiva/src/georiva/          # Main Django application
 │   └── clipper.py            # Boundary clipping (clip_mode none/bbox/mask; `display` crops only the map, ADR 0038)
 ├── formats/                  # Format handler plugins (GRIB, NetCDF, GeoTIFF)
 │   ├── base.py               # BaseFormatPlugin ABC
+│   ├── field_name.py         # A field named with what tells it apart: `t (isobaricInhPa=850)`, `tp (run_start)`
 │   └── registry.py           # FormatRegistry (decorator-based registration)
 ├── sources/                  # Data source plugin framework
 │   ├── source.py             # DataSource protocol + BaseDataSource ABC
