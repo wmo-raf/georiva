@@ -4,7 +4,7 @@ import time
 from datetime import timedelta
 from functools import lru_cache
 from pathlib import Path
-from urllib.parse import unquote
+from urllib.parse import unquote_plus
 
 import redis
 from django.conf import settings
@@ -291,7 +291,8 @@ def _handle_event(ev: dict):
     if not key_raw or not bucket_name:
         return
 
-    key = unquote(key_raw)
+    # Written as in a query string: a space in the name arrives as `+`, a real `+` as `%2B`.
+    key = unquote_plus(key_raw)
 
     # Skip placeholder and hidden files (.keep, .gitkeep, etc.)
     if Path(key).name.startswith("."):

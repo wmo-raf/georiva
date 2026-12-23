@@ -180,11 +180,9 @@ def _check_collections(feed, collections) -> list[str]:
             continue
         name = (coll.get("name") or "").strip()
         coll["name"], coll["slug"] = name, slugify(name)
-        if not name:
-            continue  # check_collection_setup says so
         if not coll["slug"]:
-            errors.append(_("Give the new collection a name with a letter or digit in it."))
-        elif coll["slug"] in taken:
+            continue  # check_collection_setup says so
+        if coll["slug"] in taken:
             errors.append(
                 _("This feed already has a collection '%(slug)s'. Choose it instead, or name the new one differently.")
                 % {"slug": coll["slug"]}
