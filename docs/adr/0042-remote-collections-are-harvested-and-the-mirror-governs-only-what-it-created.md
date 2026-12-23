@@ -69,6 +69,11 @@ never copied.**
    answer while its item listing does is still harvested. But an empty listing is believed only of a collection the
    upstream described in that run. Neither described nor listed, the run is a `source` failure and removes nothing.
 
+   The upstream's area is a placeholder for the collection's: it is written only where none is recorded, and the first
+   time an item goes, the area of the items that remain takes its place (#1074). It says what is here, not all the
+   upstream holds. It stays while no item here has a bbox of its own, and an emptied collection gets it again at the
+   next harvest.
+
 7. **Jurisdiction is explicit: mine, and still remote.** Every harvested row carries durable provenance naming the
    feed that created it, set at creation. The mirror may delete or rewrite exactly the assets that (a) bear its own
    feed's provenance **and** (b) still have a remote href; both are checked. It is never inferred from the href alone:
