@@ -5,8 +5,9 @@ from unittest import mock
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Permission
+from django.db import transaction
 from django.test import TestCase, override_settings, tag
-from minio.error import S3Error
+from minio.error import MinioAdminException, S3Error
 
 from georiva.core.models import Catalog
 from georiva.core.storage import BucketType, get_bucket_config
@@ -33,6 +34,13 @@ class FakeAdmin:
         self.users[name] = secret
 
     def user_remove(self, name):
+        if name not in self.users:
+            # What the deployed storage answers (#1075).
+            raise MinioAdminException(
+                "404",
+                '{"Code":"XMinioAdminNoSuchUser","Message":"The specified user does not exist.",'
+                '"Resource":"/minio/admin/v3/remove-user"}',
+            )
         del self.users[name]
 
     def policy_add(self, name, path):
@@ -87,6 +95,49 @@ class SenderServiceTests(TestCase):
         self.assertEqual(self.admin.users, {})
         self.assertFalse(PushSender.objects.exists())
         self.assertEqual(PushSenderRevoked.objects.count(), 1)
+
+    def test_a_sender_whose_user_is_already_gone_can_be_revoked(self):
+        sender, _ = machine_senders.add_sender(self.feed, "ops", admin=self.admin)
+        self.admin.users.clear()  # e.g. the storage volume was rebuilt
+        machine_senders.revoke_sender(sender, admin=self.admin)
+        self.assertFalse(PushSender.objects.exists())
+        self.assertEqual(PushSenderRevoked.objects.count(), 1)
+
+    def test_any_other_answer_from_storage_keeps_the_sender(self):
+        sender, _ = machine_senders.add_sender(self.feed, "ops", admin=self.admin)
+        for failure in (
+            MinioAdminException("404", "404 page not found"),
+            MinioAdminException("403", '{"Code":"AccessDenied","Message":"Access Denied."}'),
+            ConnectionError("storage is down"),
+        ):
+            with self.subTest(failure=failure):
+                self.admin.user_remove = mock.Mock(side_effect=failure)
+                with self.assertRaises(type(failure)):
+                    machine_senders.revoke_sender(sender, admin=self.admin)
+                self.assertTrue(PushSender.objects.filter(pk=sender.pk).exists())
+
+    def test_a_feed_whose_delete_failed_half_way_can_be_deleted_again(self):
+        for label in ("a", "b"):
+            machine_senders.add_sender(self.feed, label, admin=self.admin)
+        remove, calls = self.admin.user_remove, []
+
+        def fail_on_the_second(name):
+            calls.append(name)
+            if len(calls) == 2:
+                raise ConnectionError("storage is down")
+            remove(name)
+
+        with mock.patch.object(machine_senders, "get_admin", return_value=self.admin):
+            with mock.patch.object(self.admin, "user_remove", fail_on_the_second):
+                with self.assertRaises(ConnectionError), transaction.atomic():
+                    PushFeed.objects.get(pk=self.feed.pk).delete()
+            # The delete was undone, but one of the two users is gone from storage.
+            self.assertEqual(PushSender.objects.count(), 2)
+            self.assertEqual(len(self.admin.users), 1)
+
+            PushFeed.objects.get(pk=self.feed.pk).delete()
+        self.assertFalse(PushFeed.objects.exists())
+        self.assertEqual(self.admin.users, {})
 
     def test_failed_policy_leaves_no_user_or_row(self):
         self.admin.policy_set = mock.Mock(side_effect=RuntimeError("boom"))
@@ -261,18 +312,31 @@ class SenderViewTests(TestCase):
 class SenderAgainstSiloTests(TestCase):
     """The service end to end against the dev silo; skips when it isn't reachable."""
 
+    def _admin(self):
+        try:
+            admin = machine_senders.get_admin()
+            admin.user_list()
+        except Exception:
+            self.skipTest("silo is not reachable")
+        return admin
+
+    def test_a_sender_whose_user_is_already_gone_can_be_revoked(self):
+        admin = self._admin()
+        # Made without add_sender: a policy is named by the feed's id, which a
+        # feed of the running app may have too.
+        access_key = f"snd-{uuid.uuid4().hex[:16]}"
+        admin.user_add(access_key, uuid.uuid4().hex)
+        admin.user_remove(access_key)
+        sender = PushSender.objects.create(push_feed=_feed(), label="ops", access_key=access_key)
+        machine_senders.revoke_sender(sender, admin=admin)
+        self.assertFalse(PushSender.objects.filter(pk=sender.pk).exists())
+
     def test_sender_uploads_inside_its_area_only_and_is_cut_off_by_revoke(self):
         from urllib.parse import urlparse
 
         from minio import Minio
 
-        try:
-            admin = machine_senders.get_admin()
-            urlparse(settings.AWS_S3_ENDPOINT_URL)
-            admin.user_list()
-        except Exception:
-            self.skipTest("silo is not reachable")
-
+        admin = self._admin()
         suffix = uuid.uuid4().hex[:6]
         feed = _feed(org=f"sp{suffix}", slug="wrf")
         parsed = urlparse(settings.AWS_S3_ENDPOINT_URL)
