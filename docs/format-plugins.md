@@ -21,7 +21,7 @@ The system follows a **lazy-first** design. The primary interface, `open_variabl
 BaseFormatPlugin (ABC)
 ├── GRIBFormatPlugin      — GRIB1/GRIB2 via cfgrib + xarray
 ├── NetCDFFormatPlugin    — NetCDF via xarray
-└── GeoTIFFFormatPlugin   — GeoTIFF via rasterio + rioxarray
+└── GeoTIFFFormatPlugin   — GeoTIFF via rasterio
 ```
 
 ### Data flow
@@ -93,7 +93,7 @@ The core method. Opens a variable lazily and yields a `VariableInfo`. Must be a 
 
 **`extract_variable(file_path, variable_name, timestamp, window, **kwargs) → ExtractedVariable`**
 
-Materializes data to numpy. The default implementation calls `open_variable()` then `var_info.compute()`. Override when the format has a more efficient materialization path (e.g. GeoTIFF uses rasterio windowed reads instead of going through dask).
+Materializes data to numpy. The default implementation calls `open_variable()` then `var_info.compute()`. Every built-in plugin inherits it, so what a sample shows in the wizard is what ingestion stores. Override it only when the format has a more efficient way to materialize, and give the same values.
 
 **`get_metadata_for_variable(file_path, variable_name, *, timestamp, **kwargs) → dict`**
 
@@ -219,9 +219,10 @@ After the time and the level, any other dimension longer than one (ensemble memb
   placed 180 degrees off. A regional 0..360 grid that straddles 180 is refused.
 - Detects CRS from the dataset's `crs` attribute or `spatial_ref` variable (not hardcoded to EPSG:4326 like GRIB). A
   grid in a projected CRS is stored in it; its axes must be in metres. A CRS that cannot be read is refused.
-- Handles `_FillValue` replacement: both from `encoding["_FillValue"]` and `attrs["_FillValue"]`.
-
-**Overrides `extract_variable`** to apply fill-value replacement after materialization. The lazy DataArray doesn't have fill values replaced — this only happens when you call `extract_variable()` or manually compute and apply the fill value yourself.
+- Missing cells are NaN in the lazy DataArray already: xarray applies `_FillValue`, `missing_value`, `scale_factor` and
+  `add_offset`. A fill value is of the values as packed, so it is never compared with the values read: a decoded 0.0
+  is a value where the packed fill is 0. The plugin sees to the two cases xarray leaves: a missing value written as
+  text (`"-9999"`), and whole numbers in a unit of time (hours of sunshine).
 
 **Usage:**
 
@@ -234,21 +235,22 @@ with plugin.open_variable("era5.nc", "temperature", timestamp=timestamps[0]) as 
     mean = float(var.data.mean())
 ```
 
-**Inherits from base:** `get_metadata_for_variable`.
+**Inherits from base:** `extract_variable`, `get_metadata_for_variable`.
 
 **Dependencies:** `xarray`, `numpy`, `pandas`.
 
 
 ### GeoTIFF (`GeoTIFFFormatPlugin`)
 
-Handles GeoTIFF files using rasterio and rioxarray.
+Handles GeoTIFF files using rasterio.
 
 **Variable identity:** Variables are bands, named `"band_1"`, `"band_2"`, etc. The band index is parsed from the name.
 
 **Format-specific behavior:**
 - Timestamps come from filename parsing (GeoTIFF has no standard time metadata). Supports patterns: ISO datetime, `YYYYMMDD_HHMM`, `YYYYMMDDHHMMSS`, `YYYYMMDD`, `YYYY-MM-DD`.
-- `open_variable()` uses rioxarray for dask-backed lazy access.
-- `extract_variable()` overrides the base to use rasterio windowed reads — more efficient than materializing a dask graph for single-band extraction, since rasterio reads exactly the bytes needed from disk.
+- `open_variable()` hands out a dask array whose blocks are rasterio windowed reads. Only the cells of the window are read.
+- Cells holding the nodata value are NaN, and the scale and offset a band declares are applied to the others.
+- A 0..360 grid is recentred, as for GRIB.
 - A file stored south up (a positive row step in its geotransform) is read north up. One that is rotated or stored east
   to west is refused with `UnsupportedGridError`.
 - `get_metadata_for_variable()` overrides the base to read directly from the rasterio file header — avoids opening an xarray dataset entirely.
@@ -265,13 +267,13 @@ with plugin.open_variable("dem.tif", "band_1") as var:
     min_elev = float(var.data.min())
     max_elev = float(var.data.max())
 
-# Materialize a tile (uses rasterio windowed read, not dask)
+# Materialize a tile
 tile = plugin.extract_variable("dem.tif", "band_1", window=(1024, 1024, 256, 256))
 ```
 
-**Inherits from base:** nothing — overrides both `extract_variable` and `get_metadata_for_variable`.
+**Inherits from base:** `extract_variable`. It overrides `get_metadata_for_variable`.
 
-**Dependencies:** `rasterio`, `xarray` (with rasterio engine), `numpy`.
+**Dependencies:** `rasterio`, `dask`, `xarray`, `numpy`.
 
 
 ## Developing a new plugin
@@ -404,7 +406,7 @@ def open_variable(self, file_path, variable_name, *, timestamp=None, window=None
 
 ### Step 6: Optionally override `extract_variable` and `get_metadata_for_variable`
 
-Override `extract_variable` if your format has a more efficient materialization path than dask (like GeoTIFF's rasterio windowed reads). Override `get_metadata_for_variable` if you can read bounds/size from a file header without opening the full dataset (like GeoTIFF's rasterio header).
+Override `extract_variable` only if your format has a more efficient way to materialize than dask. Override `get_metadata_for_variable` if you can read bounds/size from a file header without opening the full dataset (like GeoTIFF's rasterio header).
 
 If the defaults work well enough for your format, don't override — less code to maintain.
 
@@ -443,6 +445,7 @@ format needs a new choice there, and the migration that goes with it.
 - [ ] `open_variable` selects exactly the time asked for, and refuses what is still several grids
 - [ ] `open_variable` is a `@contextmanager` with `try/finally` for cleanup
 - [ ] `open_variable` keeps everything lazy until `yield`
+- [ ] Missing cells are NaN in `VariableInfo.data`, and any scale and offset the file declares are applied
 - [ ] `VariableInfo.needs_flip` set correctly for south-to-north data
 - [ ] `VariableInfo.data` has rows before columns, and its columns run west to east
 - [ ] Windows turned round with `stored_window` for south-to-north data
@@ -491,7 +494,14 @@ x_off, y_off, w, h = stored_window(window, full_width, full_height, south_up=nee
 var = var.isel({x_dim: slice(x_off, x_off + w), y_dim: slice(y_off, y_off + h)})
 ```
 
-Slicing is applied lazily via `xr.DataArray.isel()` — it adjusts the dask task graph without reading data. For GeoTIFF, the `extract_variable` override uses rasterio's `Window` object for byte-level efficiency.
+Slicing is applied lazily via `xr.DataArray.isel()` — it adjusts the dask task graph without reading data. The GeoTIFF handler works out the file's rows and columns first, and reads only those.
+
+### One grid an Item
+
+All the variables of an Item are cut and placed by one grid: that of the first Variable, in the collection's order,
+whose grid can be read. Ingestion compares every other Variable's `get_metadata_for_variable` with it, and both
+components of a vector with each other. One on another grid (other cells, another CRS, or more than 0.1 of a cell away)
+is not stored; the file fails with a message naming it. Put it in a collection of its own.
 
 ### Longitude normalization
 

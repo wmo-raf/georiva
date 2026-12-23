@@ -64,6 +64,24 @@ def stored_window(
     return x_off, height - y_off - h if south_up else y_off, w, h
 
 
+def same_grid(one: dict, other: dict) -> bool:
+    """Whether two answers of ``get_metadata_for_variable`` describe the same cells: as many, in the same CRS,
+    and in the same place to within the rounding of a file's coordinates."""
+    if any(one.get(key) != other.get(key) for key in ("width", "height", "crs")):
+        return False
+    west, south, east, north = one["bounds"]
+    cell = ((east - west) / one["width"], (north - south) / one["height"])
+    apart = np.abs(np.subtract(one["bounds"], other["bounds"]))
+    return bool((apart <= SPACING_TOLERANCE_CELLS * np.array([*cell, *cell])).all())
+
+
+def described(grid: dict) -> str:
+    """A grid as an error message says it."""
+    west, south, east, north = grid["bounds"]
+    cells = f"{grid['width']} × {grid['height']} cells"
+    return f"{cells} over {west:g}..{east:g} by {south:g}..{north:g} in {grid.get('crs')}"
+
+
 def cell_sizes(rows: np.ndarray, columns: np.ndarray) -> tuple[float, float]:
     """``(x_res, y_res)`` of a grid with evenly spaced cell centres ``rows`` and ``columns``.
 

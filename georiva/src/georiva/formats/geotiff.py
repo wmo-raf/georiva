@@ -8,9 +8,10 @@ Two jobs:
 Design:
 - Variables are exposed as "band_1", "band_2", ..., "band_N".
 - Band index is derived from the variable name.
-- open_variable() uses rioxarray for dask-backed lazy access.
-- extract_variable() overrides the base to use rasterio windowed reading
-  (more efficient for GeoTIFF than materializing a dask graph).
+- open_variable() reads with rasterio, a block of cells at a time as dask asks for them.
+  extract_variable() is the base's, which reads through it.
+- Values are what the band declares them to be: its nodata value is NaN, and its scale and
+  offset are applied.
 - Timestamps are parsed from the filename.
 """
 
@@ -24,6 +25,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+import dask.array as da
 import numpy as np
 import rasterio
 import xarray as xr
@@ -33,7 +35,7 @@ from georiva.core.storage.filename import parse_filename, split_valid_time
 from georiva.geoprocessing.placement import crs_name, is_geographic
 from georiva.utils.path import PathLike
 
-from .base import BaseFormatPlugin, ExtractedVariable, UnsupportedGridError, VariableInfo
+from .base import BaseFormatPlugin, NotInFileError, UnsupportedGridError, VariableInfo
 from .grid import REPROJECT_ADVICE, SPACING_TOLERANCE_CELLS, recentred, require_degrees, stored_window
 
 logger = logging.getLogger(__name__)
@@ -154,135 +156,49 @@ class GeoTIFFFormatPlugin(BaseFormatPlugin):
         **kwargs,
     ) -> Generator[VariableInfo, None, None]:
         """
-        Open a GeoTIFF band lazily via rioxarray.
+        Open a GeoTIFF band lazily.
 
-        The returned DataArray is dask-backed — no pixel data is read until
-        you call .compute() or access .values.
-        """
-        file_path = Path(file_path)
-        band = self._parse_band_index(variable_name)
-
-        # Open lazily with rioxarray
-        ds = xr.open_dataset(file_path, engine="rasterio", chunks={})
-        try:
-            # rioxarray puts bands in a "band" dimension
-            var_names = list(ds.data_vars)
-            if not var_names:
-                raise ValueError(f"No data variables found in {file_path}")
-
-            var = ds[var_names[0]]
-
-            # Select band
-            if "band" in var.dims:
-                if band < 1 or band > var.sizes["band"]:
-                    raise ValueError(f"Band {band} not found (file has {var.sizes['band']} bands)")
-                var = var.sel(band=band)
-
-            # Spatial info from rasterio (more reliable than xarray coords for GeoTIFF)
-            with rasterio.open(file_path) as src:
-                layout = self._layout(src)
-                unit = ""
-                long_name = ""
-                src_units = list(getattr(src, "units", []) or [])
-                src_descs = list(getattr(src, "descriptions", []) or [])
-                if band - 1 < len(src_units):
-                    unit = src_units[band - 1] or ""
-                if band - 1 < len(src_descs):
-                    long_name = src_descs[band - 1] or ""
-
-            # Window slicing (lazy)
-            y_dim, x_dim = self._spatial_dims(var)
-            bounds, columns, rows = layout.cut(window)
-            var = var.isel({x_dim: columns, y_dim: rows})
-
-            valid_time = timestamp
-            if valid_time is None:
-                ts = self.get_timestamps(file_path)
-                valid_time = ts[0] if ts else datetime.now(UTC)
-
-            yield VariableInfo(
-                data=var,
-                bounds=bounds,
-                crs=layout.crs,
-                width=var.sizes[x_dim],
-                height=var.sizes[y_dim],
-                resolution=layout.resolution,
-                timestamp=valid_time,
-                variable_name=variable_name,
-                units=unit,
-                needs_flip=layout.south_up,
-                metadata={
-                    "source_file": str(file_path),
-                    "long_name": long_name,
-                    "band_index": band,
-                    "full_width": layout.width,
-                    "full_height": layout.height,
-                },
-            )
-        finally:
-            ds.close()
-
-    def extract_variable(
-        self,
-        file_path: PathLike,
-        variable_name: str,
-        timestamp: datetime | None = None,
-        window: tuple[int, int, int, int] | None = None,
-        **kwargs,
-    ) -> ExtractedVariable:
-        """
-        Override: use rasterio windowed reading for efficient materialization.
-
-        Rasterio's windowed read is more efficient than dask for single-band
-        GeoTIFF extraction since it reads exactly the bytes needed.
+        The returned DataArray is dask-backed: no pixel data is read until
+        you call .compute() or access .values, and then a block at a time.
         """
         file_path = Path(file_path)
         band = self._parse_band_index(variable_name)
 
         with rasterio.open(file_path) as src:
-            if band < 1 or band > src.count:
-                raise ValueError(f"Band {band} not found (file has {src.count} bands)")
-
+            self._require_band(src, band)
             layout = self._layout(src)
-            bounds, columns, rows = layout.cut(window)
-            data = self._read_columns(src, band, columns, rows)
+            unit, long_name = src.units[band - 1] or "", src.descriptions[band - 1] or ""
+            driver, dtype = src.driver, str(src.dtypes[band - 1])
 
-            # Replace nodata with NaN
-            if src.nodata is not None:
-                data = data.astype(float, copy=False)
-                data = np.where(data == src.nodata, np.nan, data)
+        bounds, columns, rows = layout.cut(window)
+        data = xr.DataArray(self._lazy_cells(file_path, band, columns, rows), dims=("y", "x"))
 
-            if layout.south_up:
-                data = np.flipud(data)
+        valid_time = timestamp
+        if valid_time is None:
+            ts = self.get_timestamps(file_path)
+            valid_time = ts[0] if ts else datetime.now(UTC)
 
-            valid_time = timestamp
-            if valid_time is None:
-                ts = self.get_timestamps(file_path)
-                valid_time = ts[0] if ts else datetime.now(UTC)
-
-            descriptions = list(getattr(src, "descriptions", []) or [])
-            units = list(getattr(src, "units", []) or [])
-
-            return ExtractedVariable(
-                data=data,
-                bounds=bounds,
-                crs=layout.crs,
-                width=int(data.shape[1]),
-                height=int(data.shape[0]),
-                resolution=layout.resolution,
-                timestamp=valid_time,
-                variable_name=variable_name,
-                units=units[band - 1] if band - 1 < len(units) else "",
-                metadata={
-                    "source_file": str(file_path),
-                    "long_name": descriptions[band - 1] if band - 1 < len(descriptions) else "",
-                    "band_index": band,
-                    "driver": src.driver,
-                    "dtype": str(src.dtypes[band - 1]),
-                    "full_width": layout.width,
-                    "full_height": layout.height,
-                },
-            )
+        yield VariableInfo(
+            data=data,
+            bounds=bounds,
+            crs=layout.crs,
+            width=data.sizes["x"],
+            height=data.sizes["y"],
+            resolution=layout.resolution,
+            timestamp=valid_time,
+            variable_name=variable_name,
+            units=unit,
+            needs_flip=layout.south_up,
+            metadata={
+                "source_file": str(file_path),
+                "long_name": long_name,
+                "band_index": band,
+                "driver": driver,
+                "dtype": dtype,
+                "full_width": layout.width,
+                "full_height": layout.height,
+            },
+        )
 
     def get_metadata_for_variable(
         self,
@@ -297,9 +213,7 @@ class GeoTIFFFormatPlugin(BaseFormatPlugin):
         band = self._parse_band_index(variable_name)
 
         with rasterio.open(file_path) as src:
-            if band < 1 or band > src.count:
-                raise ValueError(f"Band {band} not found (file has {src.count} bands)")
-
+            self._require_band(src, band)
             layout = self._layout(src)
             return {
                 "width": layout.width,
@@ -322,22 +236,48 @@ class GeoTIFFFormatPlugin(BaseFormatPlugin):
                 pass
         return 1
 
+    @staticmethod
+    def _require_band(src, band: int) -> None:
+        if not 1 <= band <= src.count:
+            raise NotInFileError(f"Band {band} not found (file has {src.count} bands)")
+
     # ------------------------------------------------------------------
     # Internal: spatial helpers
     # ------------------------------------------------------------------
 
-    _Y_NAMES = {"latitude", "lat", "y"}
-    _X_NAMES = {"longitude", "lon", "x"}
+    #: Cells a side of the blocks a band is read in.
+    _BLOCK = 2048
 
-    def _spatial_dims(self, var) -> tuple[str | None, str | None]:
-        y_dim = x_dim = None
-        for d in var.dims:
-            dl = d.lower()
-            if dl in self._Y_NAMES:
-                y_dim = d
-            elif dl in self._X_NAMES:
-                x_dim = d
-        return y_dim, x_dim
+    @classmethod
+    def _lazy_cells(cls, file_path: Path, band: int, columns: np.ndarray, rows: slice) -> da.Array:
+        """The values of ``band`` in ``rows`` and ``columns``, as the file orders its rows. Each block
+        opens the file for itself, so that threads may read them side by side."""
+        shape = (rows.stop - rows.start, len(columns))
+
+        def read(block_info=None):
+            (top, bottom), (left, right) = block_info[None]["array-location"]
+            with rasterio.open(file_path) as src:
+                return cls._cells(src, band, columns[left:right], slice(rows.start + top, rows.start + bottom))
+
+        return da.map_blocks(
+            read,
+            chunks=da.core.normalize_chunks((cls._BLOCK, cls._BLOCK), shape),
+            dtype=np.float64,
+            meta=np.empty((0, 0), dtype=np.float64),
+        )
+
+    @classmethod
+    def _cells(cls, src, band: int, columns: np.ndarray, rows: slice) -> np.ndarray:
+        """The values of ``band``: NaN where the file holds its nodata value, which is of the cells as
+        stored, and the rest by the scale and offset the band declares."""
+        stored = cls._read_columns(src, band, columns, rows)
+        cells = stored.astype(np.float64)
+        nodata, scale, offset = src.nodatavals[band - 1], src.scales[band - 1], src.offsets[band - 1]
+        if scale != 1.0 or offset != 0.0:
+            cells = cells * scale + offset
+        if nodata is not None:
+            cells[stored == nodata] = np.nan
+        return cells
 
     @staticmethod
     def _read_columns(src, band: int, columns: np.ndarray, rows: slice) -> np.ndarray:
