@@ -9,6 +9,7 @@ client. The read-path tests at the end break a read instead, to show that a
 failed read is not a harvest.
 """
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from unittest import mock
 
@@ -16,6 +17,7 @@ from django.test import TestCase
 from django.urls import reverse
 
 from georiva.core.models import Asset, Collection, Item
+from georiva.core.tasks import recalculate_extents
 from georiva.harvest.upstream import UpstreamAsset, UpstreamStatistics
 from georiva.organisations.testing import dial_org
 from georiva.sources.models import FetchRun
@@ -64,6 +66,47 @@ class MirrorRemovesWhatIsGoneUpstreamTests(HarvestFeedMixin, TestCase):
         self.assertFalse(Item.objects.exists())
         self.assertFalse(Asset.objects.exists())
         self.assertEqual(result.removed, 3)
+
+    def _harvest_and_recalculate(self):
+        with mock.patch(
+            "georiva.core.tasks.recalculate_extents.delay",
+            side_effect=lambda pks: recalculate_extents.apply(args=[pks]).get(),
+        ) as delay:
+            with self.captureOnCommitCallbacks(execute=True):
+                self.harvest()
+        return delay
+
+    def test_the_collections_extent_shrinks_with_its_items(self):
+        self.upstream.drop_item(day(2))
+        self.upstream.drop_item(day(3))
+
+        delay = self._harvest_and_recalculate()
+
+        self.assertEqual(delay.call_count, 1)
+        collection = Collection.objects.get()
+        self.assertEqual((collection.time_start, collection.time_end), (day(1), day(1)))
+
+    def test_the_items_area_takes_over_from_the_upstreams_once_an_item_goes(self):
+        """The Upstream describes all it holds; the collection, what is here (ADR 0042 §6)."""
+        Collection.objects.update(bounds=[-180.0, -90.0, 180.0, 90.0])
+        self.upstream.drop_item(day(3))
+
+        self._harvest_and_recalculate()
+
+        self.assertEqual(Collection.objects.get().bounds, [33.0, -5.0, 42.0, 5.0])
+
+    def test_an_emptied_collection_has_the_upstreams_area_again_at_the_next_harvest(self):
+        described = [20.0, -9.0, 50.0, 9.0]
+        self.upstream.collections = [replace(self.upstream.collections[0], bbox=described)]
+        self.upstream.items.clear()
+
+        self._harvest_and_recalculate()
+        emptied = Collection.objects.get()
+        self.assertEqual((emptied.time_start, emptied.time_end, emptied.bounds), (None, None, None))
+
+        self.harvest()
+        again = Collection.objects.get()
+        self.assertEqual((again.time_start, again.time_end, again.bounds), (None, None, described))
 
     def test_an_item_the_harvest_did_not_create_stays_when_its_remote_asset_goes(self):
         Item.objects.filter(time=day(2)).update(harvested_by=None)

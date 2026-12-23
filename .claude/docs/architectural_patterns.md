@@ -167,7 +167,12 @@ and the `analysis/zonal_stats/service.py` functions.
   heartbeat alone does not. A pending file is overdue, a finished one is pruned, and lists are ordered by it
 
 A Collection's recorded extent is widened only through `Collection.widen_extent()`: one conditional `UPDATE` with
-`LEAST`/`GREATEST`, because every writer holds an instance another may have overtaken. Nothing narrows it.
+`LEAST`/`GREATEST`, because every writer holds an instance another may have overtaken. Whatever adds an Item calls it
+after the Item is written. It narrows only through `Collection.recalculate_extent()`, from the Items that remain: any ORM
+delete of Items asks for one per transaction (`core/extent_recalculation.py`, task `recalculate_extents`; by hand, the
+command of that name). A writer locks the row `FOR KEY SHARE`, which writers share, and a recalculation `FOR UPDATE`
+before it reads the Items: without that, one could narrow the row after a writer found it wide enough and before that
+writer's Item was committed.
 
 The same locking + sweep pattern, for derived artefacts, is `core/build_discipline/` — `BuildDisciplinedModel`
 (`pending → building → ready → stale → failed`, `LOCK_TIMEOUT`, claim at dispatch, `sweep_builds`; ADR 0027).

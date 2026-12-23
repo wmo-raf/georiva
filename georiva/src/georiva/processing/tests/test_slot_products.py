@@ -106,9 +106,12 @@ class SlotRunTests(SlotProductTestCase):
         self.product.save()
 
         with mock.patch.object(run, "run_graph", side_effect=AssertionError("computed again")):
-            products.publish(self.product)
+            with mock.patch("georiva.core.tasks.recalculate_extents.delay") as delay:
+                with self.captureOnCommitCallbacks(execute=True):
+                    products.publish(self.product)
             self.run_product()
 
+        delay.assert_called_once_with([self.product.output_collection_id])
         self.assertEqual(
             list(Item.objects.filter(collection=self.product.output_collection).values_list("pk", flat=True)), [kept]
         )

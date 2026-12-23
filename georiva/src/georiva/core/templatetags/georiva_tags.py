@@ -3,6 +3,7 @@ from urllib.parse import urlencode
 
 from django import template
 from django.conf import settings
+from django.db.models import F, Max
 
 from georiva import __version__
 from georiva.core.models import Catalog, Collection, Item
@@ -96,25 +97,23 @@ def get_item(dictionary, key):
 
 @register.simple_tag(takes_context=True)
 def get_latest_collections(context, limit=6):
-    """Latest active collections ordered by most recently updated item."""
+    """Latest active collections ordered by most recently updated item, those holding none last."""
     return (
         org_collections(context)
         .select_related("catalog")
         .prefetch_related("catalog__topics")
-        .order_by("-time_end", "-modified")[:limit]
+        .order_by(F("time_end").desc(nulls_last=True), "-modified")[:limit]
     )
 
 
 @register.simple_tag(takes_context=True)
 def get_latest_catalogs(context, limit=6):
-    """Active catalogs ordered by most recently updated item across their collections."""
-    from django.db.models import Max
-
+    """Active catalogs ordered by most recently updated item across their collections, empty ones last."""
     return (
         org_catalogs(context)
         .prefetch_related("topics")
         .annotate(latest_updated=Max("collections__time_end"))
-        .order_by("-latest_updated", "name")[:limit]
+        .order_by(F("latest_updated").desc(nulls_last=True), "name")[:limit]
     )
 
 

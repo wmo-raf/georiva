@@ -97,6 +97,39 @@ def delete_asset_objects(self, hrefs: list[str], deleted_at: str) -> dict:
     return summary
 
 
+@app.task(
+    name="georiva.core.tasks.recalculate_extents",
+    base=ReadSideTask,
+    bind=True,
+    acks_late=True,
+    max_retries=5,
+    # Nothing waits on it: until it runs the extent is as wide as it was. Idempotent, and it may
+    # wait for the writers of its collection, so not in the request or worker that deleted the Items.
+    queue="georiva-default",
+)
+def recalculate_extents(self, collection_ids: list[int]) -> int:
+    """Set each collection's extent to that of the Items it still holds (``core/extent_recalculation.py``)."""
+    from django.db import OperationalError
+
+    from georiva.core.models import Collection
+
+    changed, held = 0, []
+    for collection in Collection.objects.filter(pk__in=collection_ids):
+        try:
+            changed += collection.recalculate_extent()
+        except OperationalError as exc:  # its writers held the row too long, or the database is away
+            logger.warning("Could not recalculate the extent of %s yet: %s", collection.slug, exc)
+            held.append((collection.pk, exc))
+    if held:
+        if self.request.retries >= self.max_retries:
+            logger.error(
+                "recalculate_extents: gave up on collection(s) %s; run the recalculate_extents command",
+                [pk for pk, _ in held],
+            )
+        raise self.retry(args=([pk for pk, _ in held],), exc=held[0][1], countdown=30 * 2**self.request.retries)
+    return changed
+
+
 @app.on_after_finalize.connect
 def setup_periodic_tasks(sender, **kwargs):
     register_periodic_tasks(

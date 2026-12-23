@@ -490,6 +490,8 @@ def _run_unit(
                 for name, value in item_grid.items():
                     setattr(item, name, value)
                 item.save(update_fields=list(item_grid))
+            # Every COG widened it already; a GeoJSON document has nothing else to do it.
+            item.collection.widen_extent(item.time, item.time, item.bounds)
             _write_links(item, resolved, product, ihash)
             event = run.mark_completed(produced_item=item, input_hash=ihash)
             _record_published(out_item, item, event)

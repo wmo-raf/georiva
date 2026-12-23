@@ -53,6 +53,8 @@ through to its result. Take a database backup first, and try one collection befo
 - A global grid moves by up to half a cell, to its true place. A Full Zarr collection that is global and not clipped
   keeps its old grid: rebuild its store (see [Recompute](#3-recompute-what-was-made-from-it)).
 - Deleting an item in the admin now brings back every file that filled it, not only the last one.
+- A collection's dates and area shrink when its items are deleted, moments later: by hand, by forecast retention, or because a
+  harvest or a product withdrew them. An emptied collection has none.
 
 **Plugins.** A format plugin of your own that reads windows must count rows from the north; see
 [Format plugins](format-plugins.md).
@@ -264,16 +266,19 @@ Do this after the files are in again.
 - **A Full Zarr timeseries store.** Set the collection's time series setting to Direct, confirm the deletion, and set it to Full
   Zarr again. The store is filled anew from the items, one run at a time.
 
-- **A collection's dates and area** could move back when two files were ingested at once. This widens every collection to its items.
-  It never narrows one (*not run on real data*):
+- **A collection's dates and area** could move back when two files were ingested at once, and before this release they never
+  shrank when items were deleted, by hand or by forecast retention. From
+  now on a collection is corrected when an item is next deleted from it, so an active forecast soon corrects itself. This command sets every collection to the items it holds, wider or narrower (*not run on real data*). Do it last, after
+  the items are deleted and ingested again. It is safe while files are being ingested, and to run again:
 
-  ```python
-  from django.db.models import Max, Min
-  for c in Collection.objects.annotate(first=Min("items__time"), last=Max("items__time")).filter(first__isnull=False):
-      c.widen_extent(c.first, c.last)
-      for box in c.items.exclude(bounds=None).order_by().values_list("bounds", flat=True).distinct():
-          c.widen_extent(c.first, c.last, box)
+  ```bash
+  docker compose exec georiva georiva recalculate_extents --dry-run
+  docker compose exec georiva georiva recalculate_extents
   ```
+
+  Add `--org kenya` for one organisation. A collection without items ends without dates or area, and catalogs then show the whole
+  world for it, as for a new one. A harvested collection gets the area its upstream states again at its next harvest. Where no item
+  records an area, the collection keeps the one it has.
 
 ## What cannot be repaired
 
@@ -283,7 +288,8 @@ Do this after the files are in again.
 
 ## Known limits after the upgrade
 
-- A collection's dates and area never shrink, even after its items are deleted.
+- When an item stays but moves to a smaller area (ingested again from a corrected file, or re-synced by a harvest), its collection
+  keeps the wider area until an item is next deleted from it, or `recalculate_extents` is run.
 - A Full Zarr store keeps its grid when files arrive at another resolution (#1081).
 - A file of a multi-file item that is on another grid than the others is placed correctly itself, but the item describes the last file's grid.
 - A harvested item whose upstream does not state a CRS (the STAC projection extension) is shown as EPSG:4326 until its file is

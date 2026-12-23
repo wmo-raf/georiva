@@ -276,6 +276,15 @@ class PerRunOutputTests(ThresholdProductTestCase):
             self.assertFalse(geometry.is_empty)
             self.assertTrue(all(not p.interiors for p in geometry.geoms))
 
+    def test_the_collections_extent_holds_items_of_areas_alone(self):
+        """No COG is written, so nothing but the engine can say where and when they are (#1074)."""
+        collection = self.product.output_collection
+        collection.refresh_from_db()
+        first, last = self.outputs()
+        self.assertEqual((collection.time_start, collection.time_end), (first.time, last.time))
+        self.assertIsNotNone(collection.bounds)
+        self.assertEqual(collection.bounds, first.bounds)
+
     def test_the_day_total_is_what_fell_that_day(self):
         _, document = self.document(self.outputs()[0])
         # Four steps of up to 40 mm: 160 mm at the centre, more or less as the cells fall.
