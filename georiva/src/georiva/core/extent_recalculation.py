@@ -33,7 +33,7 @@ class _Pending:
         recalculate_extents.delay(sorted(self.collection_ids))
 
 
-def on_item_deleted(sender, instance, using, **kwargs):
+def request_recalculation(sender, instance, using, **kwargs):
     connection = connections[using]
     pending = getattr(connection, _BUFFER_ATTR, None)
     # A rollback drops the flush and leaves the buffer: one whose flush is no longer pending is stale.
