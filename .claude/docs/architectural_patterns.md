@@ -267,6 +267,8 @@ Topic (thematic tag) ──M2M──→ Catalog ──1:N──→ Collection �
 ```
 
 - **Catalog** (`core/models/catalog.py`): Top container, maps to STAC Catalog. Owns file_format, boundary, clip_mode.
+  Ask `core/boundaries.py`'s `boundary_to_clip_to(catalog)` what to cut its data to, never `catalog.boundary`: it raises
+  `BoundaryLost` where the boundary was deleted (ADR 0038).
 - **Collection** (`core/models/collection.py`): Dataset within catalog. Owns temporal config (time_resolution, forecast
   settings), `boundary_stats_timing` (when area statistics are computed: Off for a new one, ADR 0065) and
   `boundary_stats_levels`. It carries no link to what feeds it: a feed (`DataFeed`, `PushFeed`,

@@ -9,7 +9,8 @@ strength:
 - **DataFeed** — the Loader enumerates every ``FileRequest`` up front and
   persists one ``FetchedFile`` per request, so the run's expected set is
   declared before any of it arrives. This closer can be exact, and cannot close
-  early.
+  early. It is asked when a file arrives and when a fetch ends
+  (``close_runs_fetched_by``): the last file of a plan may never arrive.
 - **Manual upload** — an ``UploadSession`` completing proves *that batch*
   finished, not that the run did. An operator uploading 20 of 68 steps today and
   48 tomorrow completes twice and means "run complete" neither time.
@@ -26,6 +27,7 @@ from datetime import timedelta
 
 import pytz
 from django.conf import settings
+from django.db.models import Q
 from django.utils import timezone as dj_timezone
 
 from georiva.events.context import new_chain
@@ -58,33 +60,82 @@ def _collection_prefix(collection) -> str:
 # ---------------------------------------------------------------------------
 
 
-def declared_expected_paths(collection, reference_time) -> set[str]:
-    """Every key the Loader said this run would produce for this collection.
+def _declared_files(collection, reference_time):
+    """Every plan row, of every fetch, for this run of this collection.
 
-    ``FetchRun`` carries no collection FK — it is created per
-    ``(feed execution, collection)`` but records only the feed — so the
-    collection is recovered from the key instead. That is sound rather than
-    incidental: ``Loader._get_storage_path`` builds every key as
+    The collection is recovered from the key: ``FetchRun.collection`` is null on
+    runs that predate it. That is sound rather than incidental:
+    ``Loader._get_storage_path`` builds every key as
     ``{org}/{catalog}/{collection}/{filename}`` from the collection's own
     catalog chain, and stamps the reference time into the filename via the
     ``GR--`` convention. Both segments are therefore the Loader's own output,
     not anything a source plugin or remote server chose.
-
-    FAILED files are excluded: they will never arrive, so waiting for them would
-    hold the run open forever. STORED and SKIPPED both mean the bytes are in the
-    bucket — skipped only means they were already there.
     """
     from georiva.sources.models import FetchedFile
 
-    prefix = _collection_prefix(collection)
-    fragment = f"GR--{_reftime_stamp(reference_time)}--"
-    return set(
-        FetchedFile.objects.filter(
-            file_path__startswith=prefix,
-            file_path__contains=fragment,
-            status__in=[FetchedFile.Status.STORED, FetchedFile.Status.SKIPPED],
-        ).values_list("file_path", flat=True)
+    return FetchedFile.objects.filter(
+        file_path__startswith=_collection_prefix(collection),
+        file_path__contains=f"GR--{_reftime_stamp(reference_time)}--",
     )
+
+
+def _being_fetched() -> Q:
+    """Plan rows a fetch has still to settle. Only a running fetch settles any: a
+    row left waiting or fetching under one that has ended brings nothing."""
+    from georiva.sources.models import FetchedFile, FetchRun
+
+    return Q(
+        status__in=[FetchedFile.Status.PENDING, FetchedFile.Status.FETCHING],
+        fetch_run__status=FetchRun.Status.RUNNING,
+    )
+
+
+def declared_expected_paths(collection, reference_time) -> set[str]:
+    """Every key the Loader said this run would produce for this collection and
+    that can still arrive, or has.
+
+    The Loader writes its whole plan before it fetches anything (#474), so the
+    files it has not reached yet are declared too. STORED and SKIPPED both mean
+    the bytes are in the bucket — skipped only means they were already there.
+    FAILED and NOT_PUBLISHED files are excluded: this fetch will not bring them,
+    so waiting for them would hold the run open forever.
+    """
+    from georiva.sources.models import FetchedFile
+
+    in_the_bucket = Q(status__in=[FetchedFile.Status.STORED, FetchedFile.Status.SKIPPED])
+    return set(
+        _declared_files(collection, reference_time)
+        .filter(in_the_bucket | _being_fetched())
+        .values_list("file_path", flat=True)
+    )
+
+
+def has_files_to_come(collection, reference_time) -> bool:
+    """Whether a running fetch has still to bring a file of this run.
+
+    A file an earlier fetch already brought counts again while a later one
+    fetches it anew, so a run published again closes once more and not once per
+    file. A file is ingested as soon as it is stored, which may be before the
+    Loader has marked its row: one that completed since its fetch began has come.
+    """
+    from georiva.ingestion.models import FileIngestion
+    from georiva.sources.models import FetchedFile
+
+    fetching = {}
+    rows = _declared_files(collection, reference_time).filter(_being_fetched())
+    for path, status, started_at in rows.values_list("file_path", "status", "started_at"):
+        if status == FetchedFile.Status.PENDING or started_at is None:
+            return True
+        fetching[path] = max(started_at, fetching.get(path, started_at))
+    if not fetching:
+        return False
+
+    completed = dict(
+        FileIngestion.objects.filter(
+            collections=collection, file_path__in=fetching, status=FileIngestion.Status.COMPLETED
+        ).values_list("file_path", "completed_at")
+    )
+    return any(completed.get(path) is None or completed[path] < began for path, began in fetching.items())
 
 
 def arrived_paths(collection, reference_time) -> set[str]:
@@ -103,7 +154,8 @@ def arrived_paths(collection, reference_time) -> set[str]:
 
 
 def close_if_declared_set_complete(run) -> bool:
-    """Close ``run`` iff every declared key has arrived. No declaration, no close.
+    """Close ``run`` iff every declared key has arrived and no fetch is bringing more.
+    No declaration, no close.
 
     Compares key *sets*, not counts: a re-ingest of one file and a missing other
     file produce the same count, and only the set notices.
@@ -123,8 +175,46 @@ def close_if_declared_set_complete(run) -> bool:
 
     if not expected.issubset(arrived_paths(run.collection, run.reference_time)):
         return False
+    if has_files_to_come(run.collection, run.reference_time):
+        return False
 
     return run.close(RunIngestion.Closer.DECLARED_SET)
+
+
+def close_runs_fetched_by(fetch_run) -> int:
+    """Ask again about each open model run ``fetch_run`` planned files of; return how many closed.
+
+    For a fetch that has just ended, however it did: when the last file of its plan failed,
+    was not published yet or was never reached, no file arrives to ask. Call it once the
+    fetch's end is committed, or a file completing at the same moment and this could each
+    miss the other.
+    """
+    from georiva.core.storage.filename import parse_path
+    from georiva.ingestion.models import RunIngestion
+
+    planned = set()
+    for path in fetch_run.fetched_files.values_list("file_path", flat=True):
+        parsed = parse_path(path)
+        if parsed["collection"] and parsed["reference_time"]:
+            planned.add((parsed["collection"], parsed["reference_time"]))
+    if not planned:
+        return 0
+
+    candidates = RunIngestion.objects.filter(
+        status=RunIngestion.Status.OPEN,
+        collection__catalog_id=fetch_run.data_feed.catalog_id,
+        reference_time__in={reference_time for _, reference_time in planned},
+    ).select_related("collection__catalog__organisation")
+
+    closed = 0
+    for run in candidates:
+        if (run.collection.slug, run.reference_time) not in planned:
+            continue
+        # A chain of the run's own: what ended the fetch may be a sweep that spans organisations.
+        with new_chain(organisation_id=run.collection.catalog.organisation_id, actor="system:run_closer"):
+            if close_if_declared_set_complete(run):
+                closed += 1
+    return closed
 
 
 # ---------------------------------------------------------------------------
@@ -286,12 +376,16 @@ def has_files_in_flight(collection) -> bool:
     none yet — and a key with no collection segment fans out to *every* active
     collection of its catalog. Scoping to the catalog prefix is the only test
     that sees those; it errs toward holding a run open, which is the safe side.
+
+    A failed file with tries left counts: the Sweep takes it up again. One with
+    none left never lands, so it does not.
     """
     from georiva.ingestion.models import FileIngestion
 
+    unfinished = Q(status__in=[FileIngestion.Status.PENDING, FileIngestion.Status.PROCESSING])
+    to_retry = Q(status=FileIngestion.Status.FAILED, retry_count__lt=FileIngestion.MAX_RETRIES)
     return FileIngestion.objects.filter(
-        file_path__startswith=f"{collection.catalog.storage_prefix}/",
-        status__in=[FileIngestion.Status.PENDING, FileIngestion.Status.PROCESSING],
+        unfinished | to_retry, file_path__startswith=f"{collection.catalog.storage_prefix}/"
     ).exists()
 
 
@@ -301,7 +395,8 @@ def close_quiet_runs(minutes: int | None = None) -> int:
     The universal safety net: it runs for every route, so a DataFeed run whose
     declared set can never complete — a file the source stopped publishing — is
     eventually closed too, just on weaker evidence and with ``closed_by``
-    recording which.
+    recording which. A fetch slower than the window is not quiet: a run waits
+    for the files a running fetch has still to bring.
     """
     from georiva.ingestion.models import RunIngestion
 
@@ -315,7 +410,7 @@ def close_quiet_runs(minutes: int | None = None) -> int:
 
     closed = 0
     for run in candidates:
-        if has_files_in_flight(run.collection):
+        if has_files_in_flight(run.collection) or has_files_to_come(run.collection, run.reference_time):
             continue
         # One chain per run: this task spans organisations, a chain does not.
         with new_chain(organisation_id=run.collection.catalog.organisation_id):

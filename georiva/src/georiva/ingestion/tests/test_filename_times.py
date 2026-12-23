@@ -160,15 +160,15 @@ class TheFeedsFormatTests(PushFixture):
         self.assertEqual(self.stored(), {(run, at(2025, 1, day)): day for day in (15, 16, 17)})
 
     def test_a_format_the_plugin_would_not_guess(self):
+        self.make_feed("YYYYMMDD")
         for fmt, name in (("DDMMYYYY", "20122025.tif"), ("DDMMYY", "201225.tif"), ("YYMMDD", "251220.tif")):
             with self.subTest(fmt):
-                self.make_feed(fmt)
+                PushFeed.objects.update(valid_time_format=fmt)
                 self.send(name, 7)
                 self.assertEqual(self.stored(), {(None, at(2025, 12, 20)): 7})
                 self.assertEqual(self.row().status, FileIngestion.Status.COMPLETED)
             Asset.objects.all().delete()
             FileIngestion.objects.all().delete()
-            self.feed.delete()
 
     def test_a_file_the_format_cannot_read_is_refused_by_ingestion_too(self):
         """The upload page starts an ingestion without waiting for the consumer's check."""

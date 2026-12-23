@@ -6,6 +6,7 @@ import pytz
 from django.db import transaction
 from django.db.models import Prefetch
 
+from georiva.core.boundaries import BoundaryLost, boundary_to_clip_to
 from georiva.core.models import Catalog, Collection, ProductPublished, Variable
 from georiva.core.storage import BucketType, storage
 from georiva.core.storage.filename import parse_path
@@ -62,7 +63,8 @@ class IngestionService:
           - If collection slug present in path → process that one collection
           - If absent → process ALL active collections under the catalog
     4.  Look up the format plugin (GRIB, NetCDF, GeoTIFF etc)
-    5.  Initialize the boundary clipper if the catalog has a spatial boundary
+    5.  Initialize the boundary clipper if the catalog has a spatial boundary. One whose
+        boundary was deleted fails here: its data is never stored whole instead
     6.  Build an IngestionContext (shared processing objects, instantiated once)
     7.  Download the source file once to a local temp directory
     8.  Ask when the file holds each active Variable of each collection. The collection's
@@ -193,16 +195,6 @@ class IngestionService:
                 result.add_error(f"No format plugin for: {catalog.file_format}")
                 return result
 
-            # ── Boundary clipper ──────────────────────────────────────────────
-            clipper = BoundaryClipper(
-                boundary=catalog.boundary if catalog.clip_mode != "none" else None,
-                apply_mask=(catalog.clip_mode == "mask"),
-            )
-            if clipper.is_active:
-                result.clipped = True
-                result.clip_boundary = str(catalog.boundary)
-                self.logger.info("Clipping enabled: %s", catalog.boundary)
-
             # ── FileIngestion reference ────────────────────────────────────────
             ingestion_log = FileIngestion.objects.filter(bucket=origin_bucket, file_path=file_path).first()
 
@@ -210,6 +202,18 @@ class IngestionService:
             # before creating any Items remains collection-trackable.
             if ingestion_log:
                 ingestion_log.collections.set(collections)
+
+            # ── Boundary clipper ──────────────────────────────────────────────
+            try:
+                boundary = boundary_to_clip_to(catalog)
+            except BoundaryLost as e:
+                result.add_error(str(e))
+                return result
+            clipper = BoundaryClipper(boundary=boundary, apply_mask=(catalog.clip_mode == "mask"))
+            if clipper.is_active:
+                result.clipped = True
+                result.clip_boundary = str(catalog.boundary)
+                self.logger.info("Clipping enabled: %s", catalog.boundary)
 
             # ── Valid time stated by the name ─────────────────────────────────
             try:

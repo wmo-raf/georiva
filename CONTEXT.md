@@ -265,7 +265,8 @@ the first `FileIngestion` reaching `completed` for that key, from inside `mark_c
 `completed`, and a bulk `update()` that emits no `post_save`), or on a partly ingested one, which is not counted as
 arrived. Status: `open → closed`, and **back to `open`** on any
 later file for the same key, bumping `revision`. Closed by whichever signal its arrival route has, recorded in
-`closed_by`: `declared_set` (a pull feed: every key the Loader declared has arrived; a push feed: `files_per_run`
+`closed_by`: `declared_set` (a pull feed: every key the Loader planned and can still bring has arrived, asked when a file
+arrives and when a **FetchRun** ends; a push feed: `files_per_run`
 accepted deliveries from its machine **Senders** for the reference time have ingested; a person's upload never counts —
 ADR 0034), `upload_session` (every feeding `UploadSession` is closed and all its accepted deliveries have ingested),
 `quiet_period` (the safety net for whatever does not add up, and sweeps), `manual` (an operator closed it from the run's
@@ -830,6 +831,12 @@ a missed guard. Boundaries are the clearest case for the exemption: a regional c
 countries, and the model is a third party's, so per-org curation (if ever needed) would be a mapping table, not an
 FK on someone else's model.
 _Avoid_: system data, common data
+
+**Lost boundary** (`Catalog.lost_boundary`):
+The boundary a Catalog was clipped to, once it has been deleted: its country, level and own code. Files such a Catalog
+would clip fail until a load brings a boundary with the same codes, which links it again, or someone chooses another or
+"No clipping". Not a Catalog that never chose a boundary, whose data is stored whole. See ADR 0038.
+_Avoid_: missing boundary, orphaned catalog
 
 **Global tier**:
 The ownerless rows of a model that *is* org-owned — a nullable organisation FK where null means "the instance's,

@@ -11,6 +11,7 @@ from wagtail.admin.menu import Menu, MenuItem, SubmenuMenuItem
 from wagtail.models import Site
 from wagtail.snippets.models import register_snippet
 
+from .boundaries import after_boundary_settings, before_boundary_settings, keeping_catalogs_clipped
 from .menus import (
     MAPS_MENU_HOOK,
     apps_menu,
@@ -255,11 +256,16 @@ def urlconf_boundary_loader_superuser_only():
     return [
         path(
             "load-boundary/",
-            superuser_only(on_instance_boundary_settings(load_boundary)),
+            superuser_only(on_instance_boundary_settings(keeping_catalogs_clipped(load_boundary))),
             name="adminboundarymanager_load_boundary",
         ),
         path("preview-boundary/", superuser_only(preview_boundary), name="adminboundarymanager_preview_boundary"),
     ]
+
+
+# Taking a country out of the boundary settings deletes its boundaries: say which catalogs lost theirs.
+hooks.register("before_edit_setting", before_boundary_settings)
+hooks.register("after_edit_setting", after_boundary_settings)
 
 
 def boundary_settings_url(site=None):
