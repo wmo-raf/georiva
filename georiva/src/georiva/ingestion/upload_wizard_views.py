@@ -25,6 +25,8 @@ from georiva.ingestion.derived_variables import (
     derived_slug,
     derived_sources,
     is_direction,
+    primary_source_name,
+    read_derived,
     validate_derived,
 )
 from georiva.ingestion.unit_range import same_unit
@@ -1025,12 +1027,39 @@ def _free_slug(collection, slug: str) -> str:
     return candidate
 
 
+def _what_it_reads(variable):
+    """What a stored Variable reads: its file variable's name, or the two a derived one is computed
+    from and how. Empty when it names no source."""
+    if primary := primary_source_name(variable):
+        return primary
+    derived = read_derived(variable) or {}
+    return tuple(derived.values()) if derived.get("u_source") else ""
+
+
+def _get_or_create_variable(collection, slug, fields):
+    """The collection's Variable under ``slug``, created when there is none. One there that reads
+    something else is another variable whose name makes the same slug (``T.2m`` and ``T2m``): this
+    one is then the collection's Variable that reads the same, or a new one under a free slug."""
+    from georiva.core.models import Variable
+
+    variable, created = Variable.objects.get_or_create(collection=collection, slug=slug, defaults=fields)
+    held = "" if created else _what_it_reads(variable)
+    wanted = _what_it_reads(Variable(transform_type=fields["transform_type"], sources=fields["sources"]))
+    if not held or held == wanted:
+        return variable
+    for other in Variable.objects.filter(collection=collection).order_by("pk"):
+        if _what_it_reads(other) == wanted:
+            return other
+    return Variable.objects.create(collection=collection, slug=_free_slug(collection, slug), **fields)
+
+
 def provision_variables(collections, assignments, scanned_variables, *, fresh_slugs=False) -> list:
     """Create the Variables a Collection Setup assigns, each in ``collections[collection_idx]``:
     a file variable read as it is, or wind speed or direction from two of them. Returns them.
 
     By default a Variable whose slug its collection already has is left as it is: provisioning
-    again must not clobber a hand-tuned one (styling, transform, ranges). With ``fresh_slugs``
+    again must not clobber a hand-tuned one (styling, transform, ranges). One that reads another
+    file variable is not that Variable, and this one gets a slug of its own. With ``fresh_slugs``
     every assignment is a new Variable, under the first slug its collection does not have.
     Called inside the caller's transaction."""
     from georiva.core.models import Variable
@@ -1077,7 +1106,7 @@ def provision_variables(collections, assignments, scanned_variables, *, fresh_sl
         if fresh_slugs:
             variable = Variable.objects.create(collection=collection, slug=_free_slug(collection, slug), **fields)
         else:
-            variable, _created = Variable.objects.get_or_create(collection=collection, slug=slug, defaults=fields)
+            variable = _get_or_create_variable(collection, slug, fields)
         variables.append(variable)
     return variables
 

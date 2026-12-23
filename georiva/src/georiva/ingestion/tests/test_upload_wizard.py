@@ -9,8 +9,9 @@ from django.urls import reverse
 
 from georiva.core.models import Catalog, Collection, Unit, Variable
 from georiva.core.time_statistic import Declared
+from georiva.ingestion.derived_variables import primary_source_name
 from georiva.ingestion.models import PushFeed
-from georiva.ingestion.upload_wizard_views import SAMPLE_MAX_BYTES, _thinned
+from georiva.ingestion.upload_wizard_views import SAMPLE_MAX_BYTES, _thinned, provision_variables
 from georiva.organisations.testing import dial_org, join_org, make_organisation, org_host
 
 User = get_user_model()
@@ -979,6 +980,25 @@ class ProvisionTests(TestCase):
         self.assertEqual(var.slug, "2t")
         self.assertEqual(var.collection, collection)
         self.assertEqual(var.name, "2m temperature")
+
+    def _provision_two_of_one_slug(self, *names):
+        session = _full_session()
+        session["assignments"] = [_assignment(variable_name=name) for name in names]
+        _seed_session(self.client, session)
+        self.client.post(PROVISION_URL)
+        return {primary_source_name(v): v.slug for v in Variable.objects.all()}
+
+    def test_provision_keeps_two_file_variables_whose_names_make_one_slug_apart(self):
+        self.assertEqual(self._provision_two_of_one_slug("T.2m", "T2m"), {"T.2m": "t2m", "T2m": "t2m-2"})
+
+    def test_provisioning_the_two_again_in_either_order_adds_nothing(self):
+        collection = _make_collection(_make_catalog(), slug="c")
+        assignments = [_assignment(variable_name="T.2m"), _assignment(variable_name="T2m")]
+        first = provision_variables({0: collection}, assignments, [])
+        again = provision_variables({0: collection}, assignments[::-1], [])
+
+        self.assertEqual([v.pk for v in again], [v.pk for v in first[::-1]])
+        self.assertEqual(collection.variables.count(), 2)
 
     def test_provision_records_the_incoming_unit_beside_the_output_unit(self):
         celsius = Unit.objects.get_or_create(symbol="degC", defaults={"name": "Celsius"})[0]
