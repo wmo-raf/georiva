@@ -361,6 +361,25 @@ class RecordedBeforeDeletedTests(PipelineFixture):
         self.assertFalse(self.kept())
         self.assertEqual(self.row().status, "completed")
 
+    def test_a_run_that_never_heard_of_the_file_hears_from_the_sweep_once(self):
+        """The worker is killed between recording the ingestion and recording its arrival in the run."""
+        with patch.object(FileIngestion, "_record_run_arrival"):
+            self.interrupted()
+        self.assertFalse(RunIngestion.objects.exists())
+        self.later(completed_at=timezone.now() - timedelta(hours=1))
+        Catalog.objects.update(archive_source_files=True)
+
+        with patch.object(type(storage), "archive_raw", side_effect=OSError("archive is full")):
+            self.sweep()
+            run = RunIngestion.objects.get()
+            self.assertEqual((run.status, run.file_count), ("open", 1))
+            self.assertEqual(run.last_file_at, self.row().completed_at)
+            run.close(RunIngestion.Closer.MANUAL)
+            self.sweep()  # its source is still there to settle, and its run knows of it
+
+        run.refresh_from_db()
+        self.assertEqual((run.status, run.revision), ("closed", 0))
+
     def test_the_sweep_leaves_a_source_its_worker_may_still_be_archiving(self):
         self.interrupted()
 

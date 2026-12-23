@@ -161,6 +161,9 @@ class Catalog(Indexed, TimeStampedModel):
     def save(self, *args, **kwargs):
         # Choosing a boundary, or not to clip, settles the loss of the one before.
         if self.lost_boundary and (self.boundary_id is not None or self.clip_mode == self.ClipMode.NONE):
+            from georiva.core.boundaries import revive_files_of
+
+            revive_files_of(self)
             self.lost_boundary = None
             if kwargs.get("update_fields") is not None:
                 kwargs["update_fields"] = {*kwargs["update_fields"], "lost_boundary"}

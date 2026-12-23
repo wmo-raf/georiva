@@ -57,7 +57,8 @@ def _process(file_path, timestamps, *, fail=False):
     if fail:
         handler.process_timestamp.side_effect = RuntimeError("cannot read band")
     else:
-        handler.process_timestamp.side_effect = lambda **kw: (MagicMock(pk=1), [MagicMock(pk=1)], None, [])
+        asset = MagicMock(pk=1, variable_id=1)
+        handler.process_timestamp.side_effect = lambda **kw: (MagicMock(pk=1), [asset], None, [])
     with (
         patch("georiva.ingestion.service.storage"),
         patch("georiva.ingestion.service.format_registry") as registry,

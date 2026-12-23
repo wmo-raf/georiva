@@ -203,6 +203,10 @@ class IngestionService:
             # before creating any Items remains collection-trackable.
             if ingestion_log:
                 ingestion_log.collections.set(collections)
+                # Its Items are of the run its name states, whoever registered it without saying so.
+                if reference_time and ingestion_log.reference_time is None:
+                    FileIngestion.objects.filter(pk=ingestion_log.pk).update(reference_time=reference_time)
+                    ingestion_log.reference_time = reference_time
 
             # ── Boundary clipper ──────────────────────────────────────────────
             try:
@@ -213,8 +217,8 @@ class IngestionService:
             clipper = BoundaryClipper(boundary=boundary, apply_mask=(catalog.clip_mode == "mask"))
             if clipper.is_active:
                 result.clipped = True
-                result.clip_boundary = str(catalog.boundary)
-                self.logger.info("Clipping enabled: %s", catalog.boundary)
+                result.clip_boundary = str(boundary)
+                self.logger.info("Clipping enabled: %s", boundary)
 
             # ── Valid time stated by the name ─────────────────────────────────
             try:
@@ -250,7 +254,8 @@ class IngestionService:
                 sfm = self._source_file_manager
                 nothing_to_write = 0
                 found_any = False
-                timestamps, n_vars = [], 0
+                n_vars = 0
+                all_timestamps = set()  # of every collection: what the file's own valid times are
                 # Only a file fetched again is compared with what was ingested; a sent one never is.
                 digest = sha256() if origin_bucket == BucketType.SOURCES else None
                 with sfm.download_to_temp(origin, file_path, digest=digest) as local_path:
@@ -288,6 +293,7 @@ class IngestionService:
                         if not found:
                             continue
                         timestamps, found_any = found, True
+                        all_timestamps.update(timestamps)
                         self._note_missing_steps(collection, held, timestamps, reference_time, result)
 
                         self.logger.info(
@@ -339,6 +345,7 @@ class IngestionService:
 
                                 result.items_created.append(str(item.pk))
                                 result.assets_created.extend([str(a.pk) for a in assets])
+                                result.variables_written.update(a.variable_id for a in assets)
                                 published_times.append(ts)
                                 published_items.append(item)
 
@@ -356,6 +363,9 @@ class IngestionService:
 
                 if ingestion_log:
                     FileIngestion.objects.filter(pk=ingestion_log.pk).update(not_held="\n".join(result.not_held))
+                    # Before the file is recorded as completed, which is when it is first asked about.
+                    # Read again: one deleted while it was written cannot be named, and must not fail the file.
+                    ingestion_log.variables_written.set(Variable.objects.filter(pk__in=result.variables_written))
 
                 if result.cancelled:
                     return result
@@ -367,13 +377,12 @@ class IngestionService:
                 # lead 0 alone — wrote nothing and failed nothing.
                 result.success = not result.incomplete and bool(result.items_created or nothing_to_write)
 
-                # Populate summary fields from the last collection processed
-                if timestamps:
+                # The variables are counted in the last collection processed, the times over all.
+                if all_timestamps:
                     result.variables_discovered = n_vars
-                    result.timestep_count = len(timestamps)
-                    sorted_ts = sorted(timestamps)
-                    result.valid_time_start = sorted_ts[0]
-                    result.valid_time_end = sorted_ts[-1]
+                    result.timestep_count = len(all_timestamps)
+                    result.valid_time_start = ensure_utc(min(all_timestamps))
+                    result.valid_time_end = ensure_utc(max(all_timestamps))
 
             finally:
                 if hasattr(plugin, "clear_cache"):

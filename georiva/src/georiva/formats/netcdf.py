@@ -48,6 +48,7 @@ from .base import (
     VariableInfo,
     naive_utc,
     require_one_grid,
+    several_grids,
     stamp,
 )
 from .field_name import FieldName
@@ -109,7 +110,7 @@ class NetCDFFormatPlugin(BaseFormatPlugin):
                     declared = from_cell_methods(var.attrs.get("cell_methods"))
                     left = self._undecided_dims(ds, var)
                     levels = self._levels(var, left)
-                    problem = self._several_grids(var_name, var, left) if left and not levels else ""
+                    problem = several_grids(var, var_name, left) if left and not levels else ""
                     for name in levels or [var_name]:
                         results.append(
                             {
@@ -509,11 +510,6 @@ class NetCDFFormatPlugin(BaseFormatPlugin):
         if coord.dtype.kind not in "iuf" or coord.attrs.get("standard_name") == "realization":
             return []
         return [str(FieldName(str(var.name), (left[0], float(value)))) for value in coord.values]
-
-    @staticmethod
-    def _several_grids(name: str, var: xr.DataArray, left: list[str]) -> str:
-        said = " and ".join(f"{var.sizes[dim]} along “{dim}”" for dim in left)
-        return f"'{name}' holds several grids at one time ({said}); one a time can be stored."
 
     # ------------------------------------------------------------------
     # Internal: spatial helpers

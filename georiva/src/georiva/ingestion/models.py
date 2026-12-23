@@ -23,6 +23,7 @@ Max retries exceeded:
 
 import logging
 import os
+from bisect import bisect_left, bisect_right
 from datetime import timedelta
 from functools import partial
 
@@ -212,6 +213,16 @@ class FileIngestion(models.Model):
         related_name="file_ingestions",
     )
 
+    variables_written = models.ManyToManyField(
+        "georivacore.Variable",
+        blank=True,
+        related_name="+",
+        help_text=(
+            "The Variables its last ingestion wrote. With its run and its valid times, they name the data that is "
+            "its own, whichever other files filled the same Items."
+        ),
+    )
+
     # =========================================================================
     # Metadata
     # =========================================================================
@@ -248,6 +259,10 @@ class FileIngestion(models.Model):
     CANCELLED = "Cancelled by operator"
     RETRIES_EXHAUSTED = "Gave up after {max} attempts without finishing"
     LOCK_TIMEOUT = timedelta(minutes=30)
+    #: How long a fetched file that failed for good is left before its source is asked for it again.
+    REFETCH_WAIT = timedelta(days=1)
+    #: A feed that ticks once a day does so a little early as often as late.
+    REFETCH_SLACK = timedelta(hours=1)
     # A pending row older than this has lost its dispatched task (#401).
     PENDING_TIMEOUT = timedelta(minutes=45)
 
@@ -460,7 +475,7 @@ class FileIngestion(models.Model):
         return bool(updated)
 
     @classmethod
-    def _record_run_arrival(cls, bucket: str, file_path: str, completed_at, *, whole: bool = True):
+    def _record_run_arrival(cls, bucket: str, file_path: str, completed_at, *, whole: bool = True, only=None):
         """Open (or reopen) the ``RunIngestion`` this file belongs to (ADR 0026).
 
         Runs after the row is COMPLETED so ``RunIngestion.file_count``, which
@@ -474,7 +489,7 @@ class FileIngestion(models.Model):
         Only forecast collections have run boundaries, and the collections M2M is
         written during ingestion — before this point, and only once resolution
         succeeded. A file that failed resolution has no collections and opens
-        nothing. Never allowed to fail the ingestion it is bookkeeping for.
+        nothing. ``only`` narrows it to some of them. Never allowed to fail the ingestion it is bookkeeping for.
         """
         try:
             log = (
@@ -492,7 +507,7 @@ class FileIngestion(models.Model):
             )
 
             for collection in log.collections.all():
-                if not collection.is_forecast:
+                if not collection.is_forecast or (only is not None and collection.pk not in only):
                     continue
                 run, _reopened = RunIngestion.record_file(collection, log.reference_time, completed_at)
                 if run is None or not whole:
@@ -508,6 +523,25 @@ class FileIngestion(models.Model):
                     close_if_upload_batches_complete(run)
         except Exception:
             logger.exception("RunIngestion bookkeeping failed for %s:%s", bucket, file_path)
+
+    def record_missed_arrival(self) -> None:
+        """Record this completed file's arrival in its model run, unless the run has heard of it.
+
+        For a worker killed right after recording the file as completed, and before this. A run
+        whose last file completed no earlier has counted this one too. Safe to repeat: a run
+        that knows of the file is left closed.
+        """
+        if self.reference_time is None:
+            return
+        heard = RunIngestion.objects.filter(
+            collection=models.OuterRef("pk"),
+            reference_time=self.reference_time,
+            last_file_at__gte=self.completed_at,
+        )
+        missed = set(self.collections.filter(~models.Exists(heard), is_forecast=True).values_list("pk", flat=True))
+        if missed:
+            logger.warning("Its model run never heard of %s:%s, telling it", self.bucket, self.file_path)
+            self._record_run_arrival(self.bucket, self.file_path, self.completed_at, only=missed)
 
     @classmethod
     def mark_failed(
@@ -752,6 +786,32 @@ class FileIngestion(models.Model):
         ).exists()
 
     @classmethod
+    def given_up(cls, bucket: str, file_path: str) -> "FileIngestion | None":
+        """The record of a file that broke, or was refused, with no attempts left: what is stored under
+        its key is of no use. One an operator cancelled is not that; nothing says it is broken."""
+        log = cls.objects.filter(
+            bucket=bucket, file_path=file_path, status=cls.Status.FAILED, retry_count__gte=cls.MAX_RETRIES
+        ).first()
+        return None if log is None or log.was_cancelled else log
+
+    def may_be_fetched_again(self) -> bool:
+        """Whether to ask the source again for this file that was given up.
+
+        It may have been cut short on the way, or its provider may have corrected it since. Asked a
+        day after it failed, and then after as long as it has been failing, so after 1, 2, 4, 8
+        days and so on: one that never gets better costs a handful of downloads, not one a tick.
+        """
+        endings = FileIngestionFinished.objects.filter(file_ingestion=self).order_by("-occurred_at")
+        last = first = None
+        for outcome, occurred_at in endings.values_list("outcome", "occurred_at").iterator():
+            if outcome == FileIngestionFinished.Outcome.COMPLETED:
+                break
+            last, first = last or occurred_at, occurred_at
+        last = last or self.updated_at
+        wait = max(self.REFETCH_WAIT, last - (first or last))
+        return dj_timezone.now() - last >= wait - self.REFETCH_SLACK
+
+    @classmethod
     def reset_stale_locks(cls, sweep=None) -> int:
         """
         Reset locks whose worker has not been heard from for LOCK_TIMEOUT.
@@ -858,9 +918,9 @@ class FileIngestion(models.Model):
         Its attempts are used up in the same UPDATE. What it did write before is counted, so
         one with live data is partial — whether all of it was written, nobody recorded.
         """
-        from georiva.core.models import Asset, Item
+        from georiva.core.models import Asset
 
-        items = Item.objects.filter(source_file=f"{self.bucket}:{self.file_path}")
+        items = self.live_items()
         written = items.count()
         error = f"Its source file is no longer in {self.bucket}, and no ingestion of it was recorded as finished."
         row = {
@@ -895,6 +955,12 @@ class FileIngestion(models.Model):
             status=cls.Status.FAILED,
             retry_count__gte=cls.MAX_RETRIES,
         ).order_by("created_at")
+
+    @classmethod
+    def give_attempts_back(cls, prefix: str, error: str) -> int:
+        """Let the Sweep try again the files under ``prefix`` it had given up for ``error``, now settled; how many."""
+        given_up = cls.get_permanently_failed().order_by().filter(file_path__startswith=prefix, error=error[:2000])
+        return given_up.update(retry_count=0)
 
     @classmethod
     def prune_old_records(cls, max_age_days: int = 30) -> dict:
@@ -942,31 +1008,59 @@ class FileIngestion(models.Model):
                 logger.warning("Could not look for %s/%s, keeping its record", bucket, file_path, exc_info=True)
         return candidates.filter(pk__in=gone)
 
+    def live_items(self):
+        """The Items that hold data of this file: an asset of a Variable it wrote, in its run
+        and within its valid times.
+
+        ``Item.source_file`` cannot say it: files that fill one Item together each overwrite
+        it, so it names the last of them. Nor does it matter which file wrote an asset last:
+        a sibling's newer write of the same field at the same time is data that is there.
+
+        A file ingested before its Variables were recorded, or never to the end, is judged by
+        less: the Items that name it, or any in its collections, run and valid times.
+        """
+        from georiva.core.models import Asset, Item
+
+        variables = list(self.variables_written.all())
+        whole = self.valid_time_start is not None and self.valid_time_end is not None
+        within = Q(reference_time=self.reference_time) if self.reference_time else Q(reference_time__isnull=True)
+        within &= Q(time__gte=self.valid_time_start, time__lte=self.valid_time_end) if whole else Q()
+        if variables and whole:
+            written = Asset.objects.filter(item=models.OuterRef("pk"), variable__in=[v.pk for v in variables])
+            return Item.objects.filter(
+                within, models.Exists(written), collection__in={v.collection_id for v in variables}
+            )
+        named = Q(source_file=f"{self.bucket}:{self.file_path}")
+        if whole:
+            named |= within & Q(collection__in=[collection.pk for collection in self.collections.all()])
+        return Item.objects.filter(named)
+
     @property
     def has_live_data(self) -> bool:
-        """
-        True if Item records exist that were produced from this file.
-        A completed log with no live items means data was lost — re-ingest.
-        """
-        from georiva.core.models import Item
-
-        source_file = f"{self.bucket}:{self.file_path}"
-        return Item.objects.filter(source_file=source_file).exists()
+        """Whether any of the data this file gave is in the catalog."""
+        return self.live_items().exists()
 
     @property
     def lost_its_data(self) -> bool:
+        """Whether a completed file's data has gone, so that it is to be ingested again.
+
+        The one answer, asked of a file the Sweep finds stored, of one notified and of one fetched
+        again. Not lost: a file that wrote nothing because there was nothing to write (a
+        running total's step 0), and data forecast retention removed, which ingested again
+        would only be handed to the next prune (#499). A file that lost some of its data and not
+        all is not found here: whoever deletes part of it says so (``force_reingest``, ADR 0053).
+
+        Ingesting it again always ends it: that writes data where this looks for it, or nothing.
         """
-        True when a completed file's Items are gone and forecast retention did not remove
-        them — data lost, to be ingested again. Items retention pruned are not lost:
-        ingesting them again only hands them to the next prune (#499).
-        """
-        if self.status != self.Status.COMPLETED or self.has_live_data:
+        if self.status != self.Status.COMPLETED or not self.items_created or self.has_live_data:
             return False
         from django.utils import timezone
 
         from georiva.core import retention
 
-        collections = list(self.collections.all())
+        # A collection it was offered to and gave nothing has no say in what retention removed.
+        wrote = [variable.collection for variable in self.variables_written.select_related("collection")]
+        collections = set(wrote) or set(self.collections.all())
         now = timezone.now()
         return not collections or not all(
             retention.retires(
@@ -974,6 +1068,34 @@ class FileIngestion(models.Model):
             )
             for collection in collections
         )
+
+    @classmethod
+    def that_filled(cls, collection, moments) -> set[int]:
+        """The pks of the completed files whose data covers any of ``moments``, the
+        ``(reference_time, time)`` pairs of ``collection``'s Items.
+
+        A file whose valid times only reach around a moment is counted as well: nothing records each
+        of its steps, and whoever asks wants none left out.
+        """
+        times = {}
+        for reference_time, time in moments:
+            times.setdefault(reference_time, []).append(time)
+        found = set()
+        for reference_time, of_run in times.items():
+            of_run.sort()
+            run = {"reference_time": reference_time} if reference_time else {"reference_time__isnull": True}
+            files = cls.objects.filter(
+                **run,
+                collections=collection,
+                status=cls.Status.COMPLETED,
+                items_created__gt=0,
+                valid_time_start__lte=of_run[-1],
+                valid_time_end__gte=of_run[0],
+            )
+            for pk, start, end in files.values_list("pk", "valid_time_start", "valid_time_end"):
+                if bisect_left(of_run, start) < bisect_right(of_run, end):
+                    found.add(pk)
+        return found
 
     @classmethod
     def reset_for_reingest(cls, bucket: str, file_path: str, *, only_if: Q | None = None) -> bool:

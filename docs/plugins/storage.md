@@ -229,6 +229,10 @@ the same content. A different ETag proves nothing (a multipart upload's depends 
 in `FileIngestion.read_digest` decides. A file ingested before digests were recorded, whose ETag differs, is ingested
 once more. To ingest an unchanged file again, after changing its collection's settings, use **Reingest**.
 
+A completed file is also ingested again when its data is gone: none of the assets it wrote is left in its run and valid
+times, and forecast retention did not remove them (`FileIngestion.lost_its_data`). Another file having filled the same
+items does not matter, and a file that rightly wrote nothing (a running total's step 0) has lost nothing.
+
 ### Queues
 
 Four Celery queues, each with a worker of its own, split by what waits on the task: `georiva-ingestion` (fetch and
@@ -297,7 +301,8 @@ FileIngestion.get_permanently_failed()      # no retries left
    the same admission check a notification gets), and so is a pending file whose task was lost:
    one that has waited 45 minutes since it was last queued, or was just taken back from a worker that died. A pending file whose raw file is gone is failed.
    A file written again since its last ingestion ended is taken up as [above](#a-file-that-comes-again).
-3. **Settle sources** — archive and delete the raw file of a completed ingestion that could not do it itself.
+3. **Settle sources** — archive and delete the raw file of a completed ingestion that could not do it itself, and
+   tell its model run of the file if the worker stopped before it did.
 4. **Retry failed files**, partly ingested ones among them, that still have retries left.
 
 The ingestion app's periodic tasks are registered at worker startup by `setup_periodic_tasks` in

@@ -84,6 +84,9 @@ in every organisation, while its settings still said "Precise geometry mask".
   undone if that fails. The match is by code (`KE` and `KEN` are one country), never by name, and two rows with one code
   are no match. A catalog whose region is not in the new file stays without it, and a later load that has it links it.
   The admin is told which catalogs were linked and which lost their boundary. Their maps' outlines are warmed again.
+- **Settling the loss revives its files.** A file that ran out of attempts for want of the boundary gets all of them back
+  when the catalog is linked again, or its Clipping settings say what to clip to. The Sweep ingests it. One that failed
+  for another reason is left.
 - **The way out is explicit**: load the boundary again, choose another, or choose "No clipping". The Clipping settings do
   not save a blank boundary under another clip mode for such a catalog.
 

@@ -31,7 +31,7 @@ channel layer for a problem SSE solves with a plain async Django view.
 - `FileIngestion`'s transitions are bulk `update()`s, which send no `post_save`. Each publishes for itself through
   `live_updates.publish_file_status`, after commit. A new transition must call it, or go through `_record_finished`.
 - Every event carries `org`, progress events included; one without it reaches nobody. File events carry what a card
-  needs (`bucket`, `file_path`, `catalog`, `created_at`, `error`, `cancelled`). `job.state_changed` carries `error` and `file_ingestion_id`,
+  needs (`bucket`, `file_path`, `catalog`, `created_at`, `updated_at`, `error`, `cancelled`, `partial`). `job.state_changed` carries `error` and `file_ingestion_id`,
   which is set only once the job holds the file, so a second job skipped on the lock is not followed. The feed's
   Upload page reads the same stream: add fields, never rename or remove them.
 - Cancel posts to `ingestion/jobs/<id>/cancel/` in the admin, not task_ferry's `/api/jobs/<id>/cancel/`, which finds

@@ -267,6 +267,8 @@ def _catalog_boundary(catalog):
     the catalog clips to one that was deleted, a preview included."""
     from georiva.core.boundaries import boundary_to_clip_to
 
+    # Read past ``boundary_to_clip_to`` on purpose: it answers None where nothing is clipped, and a
+    # catalog that is not clipped may still have a boundary, which is the area a product is computed over.
     return catalog.boundary if catalog.clip_mode == "none" else boundary_to_clip_to(catalog)
 
 

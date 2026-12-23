@@ -23,8 +23,10 @@ import logging
 from dataclasses import dataclass, field
 from functools import partial, wraps
 
+from django.conf import settings
 from django.db import transaction
 from django.shortcuts import redirect
+from django.utils import translation
 from django.utils.translation import gettext as _
 from django.utils.translation import ngettext
 
@@ -58,6 +60,21 @@ def boundary_to_clip_to(catalog):
     if catalog.boundary is None and catalog.lost_boundary:
         raise BoundaryLost(catalog)
     return catalog.boundary
+
+
+def revive_files_of(catalog) -> None:
+    """Give the files that ran out of attempts only because ``catalog`` had lost its boundary all of them back.
+
+    Called as the loss is settled, with ``catalog`` still saying what it lost. The Sweep takes
+    them up. They are known by their error, which a worker writes in the instance's language.
+    """
+    from georiva.ingestion.models import FileIngestion
+
+    with translation.override(settings.LANGUAGE_CODE):
+        error = str(BoundaryLost(catalog))
+    revived = FileIngestion.give_attempts_back(f"{catalog.storage_prefix}/", error)
+    if revived:
+        logger.info("%s has a boundary to clip to again: %d file(s) will be tried again", catalog, revived)
 
 
 # -- which boundary a row is ---------------------------------------------------------
@@ -172,6 +189,7 @@ def relink_catalogs() -> Relinked:
         if len(rows) != 1:
             outcome.unmatched.append(catalog)
             continue
+        revive_files_of(catalog)
         Catalog.objects.filter(pk=catalog.pk).update(boundary=rows[0], lost_boundary=None)
         outcome.linked.append(catalog)
     if outcome.linked:
@@ -293,12 +311,14 @@ def after_boundary_settings(request, setting):
 
     Someone who is not the instance admin is told of their own organisation's only.
     """
+    from georiva.organisations.ownership import scope_rows
+
     already = getattr(request, "_catalogs_without_boundary", None)
     if already is None or not _is_boundary_settings(setting):
         return
     lost = catalogs_without_theirs().exclude(pk__in=already)
     if not request.user.is_superuser:
-        lost = lost.filter(organisation=request.active_org)
+        lost = scope_rows(request, lost)
     _tell(request, [], list(lost))
 
 

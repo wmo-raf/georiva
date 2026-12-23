@@ -40,7 +40,7 @@ def quarantine(
     The event belongs to the key's organisation, or to nobody when there is none.
     """
     # The move comes first: a file that stayed behind would be revived by the Sweep.
-    storage.move_between(storage.incoming, storage.quarantine, key, **({"version": version} if version else {}))
+    storage.move_between(storage.incoming, storage.quarantine, key, version=version)
     logger.warning("Quarantined %s: %s", key, reason)
 
     filename = Path(key).name

@@ -80,28 +80,39 @@ def take_up_rewritten(unprocessed_file: UnprocessedFile) -> bool:
     return True
 
 
+def made_ready(unprocessed_file: UnprocessedFile, *, only_overdue: bool = False) -> bool:
+    """Leave a file of a ``find_unprocessed()`` result pending, for the caller to dispatch; False when it is not to be.
+
+    An untracked file is admitted and registered, one to ingest again is reset, one written
+    again is taken up. A pending file is ready as it is; with ``only_overdue``, only once its
+    dispatched task must have been lost.
+    """
+    from georiva.ingestion.models import FileIngestion
+
+    where = (unprocessed_file.bucket, unprocessed_file.file_path)
+    if unprocessed_file.reason == "rewritten":
+        return take_up_rewritten(unprocessed_file)
+    if unprocessed_file.reason == "untracked":
+        if not admit_untracked(unprocessed_file):
+            return False
+        FileIngestion.register(*where, reference_time=unprocessed_file.reference_time)
+        return True
+    if unprocessed_file.reason == "reingest":
+        FileIngestion.reset_for_reingest(*where)
+        return True
+    return not only_overdue or FileIngestion.is_stale_pending(*where)
+
+
 def ingest_unprocessed(found: list[UnprocessedFile]) -> int:
-    """Queue Ingestion for a find_unprocessed() result: register untracked
-    files, reset reingest candidates and rewrites, and dispatch one processing task per
-    file (pending files just get their lost dispatch re-sent)."""
+    """Queue Ingestion for each file of a find_unprocessed() result; how many. A pending one
+    just has its lost dispatch sent again."""
     from georiva.ingestion import tasks
     from georiva.ingestion.models import FileIngestion
 
     queued = 0
     for unprocessed_file in found:
-        if unprocessed_file.reason == "rewritten":
-            if not take_up_rewritten(unprocessed_file):
-                continue
-        elif unprocessed_file.reason == "untracked":
-            if not admit_untracked(unprocessed_file):
-                continue
-            FileIngestion.register(
-                bucket=unprocessed_file.bucket,
-                file_path=unprocessed_file.file_path,
-                reference_time=unprocessed_file.reference_time,
-            )
-        elif unprocessed_file.reason == "reingest":
-            FileIngestion.reset_for_reingest(unprocessed_file.bucket, unprocessed_file.file_path)
+        if not made_ready(unprocessed_file):
+            continue
         tasks.process_incoming_file.delay(
             file_path=unprocessed_file.file_path,
             origin_bucket=unprocessed_file.bucket,
@@ -131,17 +142,25 @@ def reingest_records(records) -> int:
     return count
 
 
-def settle_kept_sources() -> int:
+def settle_kept_sources(*, sweep: str) -> int:
     """Archive and delete the source of each completed file still waiting for it; how many are done.
 
     Left by a worker that stopped right after recording its ingestion, or by an archive
-    bucket that refused the copy: then the source stays, and is tried again next time.
+    bucket that refused the copy: then the source stays, and is tried again next time. That
+    worker may not have told the file's model run of it either, so that is done first.
     """
+    from georiva.events.context import use_context
+    from georiva.ingestion.chains import context_for_revival
     from georiva.ingestion.models import FileIngestion
     from georiva.ingestion.service import IngestionService
 
     service = IngestionService()
-    return sum(service.settle_source(log) for log in FileIngestion.get_unsettled())
+    settled = 0
+    for log in FileIngestion.get_unsettled():
+        with use_context(context_for_revival(log.bucket, log.file_path, sweep)):
+            log.record_missed_arrival()
+        settled += service.settle_source(log)
+    return settled
 
 
 def fail_sourceless(found: list[UnprocessedFile], *, sweep: str) -> int:
@@ -170,6 +189,21 @@ def fail_sourceless(found: list[UnprocessedFile], *, sweep: str) -> int:
     return failed
 
 
+def _with_records(bucket_type: str, paths: list[str], at_once: int = 500):
+    """``(path, its record or None)`` for each of ``paths``, read ``at_once`` at a time: a bucket may hold thousands.
+
+    Each batch is read as the scan reaches it, so a record is judged close to when it was read.
+    """
+    from georiva.ingestion.models import FileIngestion
+
+    for start in range(0, len(paths), at_once):
+        batch = paths[start : start + at_once]
+        records = FileIngestion.objects.filter(bucket=bucket_type, file_path__in=batch)
+        by_path = {record.file_path: record for record in records.prefetch_related("variables_written")}
+        for path in batch:
+            yield path, by_path.get(path)
+
+
 def find_unprocessed(prefix: str | None = None) -> list[UnprocessedFile]:
     """Scan the incoming and sources buckets (optionally under a path
     prefix) and classify files needing Ingestion. Read-only: registers
@@ -180,6 +214,7 @@ def find_unprocessed(prefix: str | None = None) -> list[UnprocessedFile]:
     found = []
     for bucket_type in [BucketType.INCOMING, BucketType.SOURCES]:
         bucket = storage.bucket(bucket_type)
+        listed = {}
         for f in bucket.list_files(recursive=True):
             path = f["path"]
             filename = Path(path).name
@@ -189,12 +224,11 @@ def find_unprocessed(prefix: str | None = None) -> list[UnprocessedFile]:
             if prefix and not path.startswith(prefix):
                 continue
             try:
-                meta = validate_path(path)
+                listed[path] = validate_path(path)
             except ValueError:
                 continue
 
-            record = FileIngestion.objects.filter(bucket=bucket_type, file_path=path).first()
-
+        for path, record in _with_records(bucket_type, list(listed)):
             if record is None:
                 reason = "untracked"
             elif record.force_reingest or record.lost_its_data:
@@ -213,7 +247,7 @@ def find_unprocessed(prefix: str | None = None) -> list[UnprocessedFile]:
                     bucket=bucket_type,
                     file_path=path,
                     reason=reason,
-                    reference_time=meta.get("reference_time"),
+                    reference_time=listed[path].get("reference_time"),
                 )
             )
     return found

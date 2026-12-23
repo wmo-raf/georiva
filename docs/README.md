@@ -57,6 +57,9 @@ reading order. If you're new, start at the top and work down.
     Beside it, **[Opening a restricted file in QGIS](restricted-files-qgis-validation.md)** — the check a person does
     in real QGIS that an API key opens a restricted file, as a header and in the address.
 
+    After an upgrade to the release holding #1074, **[After the ingestion corrections](upgrade-ingestion-corrections.md)**:
+    what behaves differently, which stored data may be wrong, how to find it and how to repair it.
+
 ## Contributing
 
 14. **[Contributing Guide](contributing.md)** — dev environment, running the stack and tests, branching model, and code

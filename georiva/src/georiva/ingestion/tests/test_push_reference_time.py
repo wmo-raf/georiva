@@ -90,7 +90,8 @@ class ForecastPushFixture(TestCase):
             bucket=BucketType.INCOMING,
         )
         self.handler = MagicMock()
-        self.handler.process_timestamp.side_effect = lambda **kw: (MagicMock(pk=1), [MagicMock(pk=1)], None, [])
+        asset = MagicMock(pk=1, variable_id=1)
+        self.handler.process_timestamp.side_effect = lambda **kw: (MagicMock(pk=1), [asset], None, [])
         sfm = MagicMock()
         sfm.download_to_temp.return_value.__enter__.return_value = local
         with (
