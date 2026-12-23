@@ -9,8 +9,13 @@ Lifecycle:
     pending → processing (locked) → completed
                                   → failed → processing (retry) → ...
 
+Only a file ingested whole is completed. One of which a timestep, a variable or a collection
+was lost is failed like any other — its source kept, retried up to MAX_RETRIES — and told
+apart by the items it did write (``is_partial``).
+
 Crash recovery:
     processing (stale lock) → reclaimed by sweep/retry → processing → ...
+    A lock is stale once its worker has not beaten for LOCK_TIMEOUT, however long it has run.
 
 Max retries exceeded:
     failed (retry_count >= max_retries) → manual intervention required
@@ -124,6 +129,11 @@ class FileIngestion(models.Model):
         default="",
         help_text="Worker ID that holds the lock",
     )
+    heartbeat_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="When the worker holding the lock last said it was still at it.",
+    )
     retry_count = models.IntegerField(default=0)
 
     # =========================================================================
@@ -142,6 +152,13 @@ class FileIngestion(models.Model):
         help_text=(
             "Which write of the key the last completed ingestion read (Bucket.version_of). "
             "A file still stored under the key as another write is one it never read."
+        ),
+    )
+    source_unsettled = models.BooleanField(
+        default=False,
+        help_text=(
+            "Completed, but its source file is not yet archived (where the catalog asks for it) and deleted. "
+            "The Sweep finishes that."
         ),
     )
 
@@ -219,12 +236,29 @@ class FileIngestion(models.Model):
 
     @property
     def is_stale(self) -> bool:
-        """A lock is stale if processing exceeds LOCK_TIMEOUT."""
+        """A lock is stale once its worker has not been heard from for LOCK_TIMEOUT."""
         if self.status != self.Status.PROCESSING:
             return False
-        if not self.locked_at:
-            return True
-        return dj_timezone.now() - self.locked_at > self.LOCK_TIMEOUT
+        heard = max((m for m in (self.locked_at, self.heartbeat_at) if m), default=None)
+        return heard is None or dj_timezone.now() - heard > self.LOCK_TIMEOUT
+
+    @classmethod
+    def _stale_locks(cls) -> Q:
+        """The rows ``is_stale`` holds for, as a filter. One with no lock time is left out."""
+        cutoff = dj_timezone.now() - cls.LOCK_TIMEOUT
+        quiet = Q(heartbeat_at__isnull=True) | Q(heartbeat_at__lt=cutoff)
+        return Q(status=cls.Status.PROCESSING, locked_at__lt=cutoff) & quiet
+
+    @property
+    def is_partial(self) -> bool:
+        """Whether it is failed with some of its data in the catalog: the rest was lost, by this
+        attempt or an earlier one. A file an operator cancelled is that, whatever it had written."""
+        return self.status == self.Status.FAILED and self.items_created > 0 and not self.was_cancelled
+
+    @property
+    def status_label(self) -> str:
+        """Its status in words, telling a partly ingested file from one that gave nothing."""
+        return gettext("Partly ingested") if self.is_partial else self.get_status_display()
 
     @property
     def can_retry(self) -> bool:
@@ -278,7 +312,6 @@ class FileIngestion(models.Model):
             worker_id = f"worker-{os.getpid()}"
 
         now = dj_timezone.now()
-        stale_cutoff = now - cls.LOCK_TIMEOUT
 
         # Case 1 & 2: pending or retryable failed
         updated = cls.objects.filter(
@@ -290,6 +323,7 @@ class FileIngestion(models.Model):
             status=cls.Status.PROCESSING,
             locked_at=now,
             locked_by=worker_id,
+            heartbeat_at=None,
             retry_count=models.F("retry_count") + 1,
         )
 
@@ -299,20 +333,33 @@ class FileIngestion(models.Model):
 
         # Case 3: stale lock — worker probably crashed
         updated = cls.objects.filter(
+            cls._stale_locks(),
             bucket=bucket,
             file_path=file_path,
-            status=cls.Status.PROCESSING,
-            locked_at__lt=stale_cutoff,
             retry_count__lt=cls.MAX_RETRIES,
         ).update(
             locked_at=now,
             locked_by=worker_id,
+            heartbeat_at=None,
             retry_count=models.F("retry_count") + 1,
         )
 
         if updated:
             publish_file_status(bucket, file_path)
         return updated > 0
+
+    @classmethod
+    def beat(cls, bucket: str, file_path: str, worker_id: str) -> bool:
+        """Say ``worker_id`` is still at the file. False when the file is no longer its own."""
+        return bool(
+            cls.objects.filter(cls._held_by(worker_id), bucket=bucket, file_path=file_path).update(
+                heartbeat_at=dj_timezone.now()
+            )
+        )
+
+    @classmethod
+    def _held_by(cls, worker_id: str) -> Q:
+        return Q(status=cls.Status.PROCESSING, locked_by=worker_id)
 
     # =========================================================================
     # State transitions
@@ -331,8 +378,14 @@ class FileIngestion(models.Model):
         valid_time_end=None,
         timestep_count: int = None,
         read_version: str = "",
-    ):
-        """Mark a file as successfully processed.
+        locked_by: str = None,
+        source_unsettled: bool = False,
+    ) -> bool:
+        """Mark a file as successfully processed: all of it. Returns whether it was marked.
+
+        With ``locked_by``, only while that worker holds the file's lock: one that lost it
+        must not write over the ending another worker recorded. ``source_unsettled`` says
+        its source file is still to be archived and deleted (``record_settled``).
 
         The sole writer of COMPLETED, which is why the model-run hook hangs here
         rather than off a ``post_save`` receiver: this is a bulk ``update()`` and
@@ -341,10 +394,8 @@ class FileIngestion(models.Model):
         completed_at = dj_timezone.now()
         with ensure_context(actor="system:ingestion", organisation_id=organisation_id_for_key(file_path)):
             with transaction.atomic():
-                updated = cls.objects.filter(
-                    bucket=bucket,
-                    file_path=file_path,
-                ).update(
+                held = cls._held_by(locked_by) if locked_by else Q()
+                updated = cls.objects.filter(held, bucket=bucket, file_path=file_path).update(
                     status=cls.Status.COMPLETED,
                     completed_at=completed_at,
                     archive_path=archive_path,
@@ -356,17 +407,25 @@ class FileIngestion(models.Model):
                     valid_time_end=valid_time_end,
                     timestep_count=timestep_count,
                     read_version=read_version or "",
+                    source_unsettled=source_unsettled,
                 )
                 if updated:
                     cls._record_finished(bucket, file_path, FileIngestionFinished.Outcome.COMPLETED)
-            cls._record_run_arrival(bucket, file_path, completed_at)
+            if updated:
+                cls._record_run_arrival(bucket, file_path, completed_at)
+        return bool(updated)
 
     @classmethod
-    def _record_run_arrival(cls, bucket: str, file_path: str, completed_at):
+    def _record_run_arrival(cls, bucket: str, file_path: str, completed_at, *, whole: bool = True):
         """Open (or reopen) the ``RunIngestion`` this file belongs to (ADR 0026).
 
         Runs after the row is COMPLETED so ``RunIngestion.file_count``, which
         counts completed files, already includes this one.
+
+        A file only partly ingested (``whole=False``) has put data into the run, so the
+        run exists and is open; but the file has not arrived, so it is not counted and no
+        closer is asked about its evidence. Should it never be ingested whole, the run
+        closes on quiet, the weakest claim there is.
 
         Only forecast collections have run boundaries, and the collections M2M is
         written during ingestion — before this point, and only once resolution
@@ -392,7 +451,7 @@ class FileIngestion(models.Model):
                 if not collection.is_forecast:
                     continue
                 run, _reopened = RunIngestion.record_file(collection, log.reference_time, completed_at)
-                if run is None:
+                if run is None or not whole:
                     continue
                 # The evidence-based closers are checked on arrival, not on a
                 # timer: the last file to arrive is when their conditions become
@@ -407,19 +466,66 @@ class FileIngestion(models.Model):
             logger.exception("RunIngestion bookkeeping failed for %s:%s", bucket, file_path)
 
     @classmethod
-    def mark_failed(cls, bucket: str, file_path: str, error: str, *, outcome=None, unattributed=False, **fields):
+    def mark_failed(
+        cls,
+        bucket: str,
+        file_path: str,
+        error: str,
+        *,
+        outcome=None,
+        unattributed=False,
+        locked_by=None,
+        only_if=None,
+        **fields,
+    ) -> bool:
         """Mark a file as failed. Releases the lock for future retry.
 
         ``outcome`` is the event's ending: ``failed`` by default, ``refused`` for a
         file turned away rather than one that broke. ``unattributed`` records the
         event under no organisation at all — for a key whose organisation or
         catalog cannot be trusted to exist, so it is nobody's to show. ``fields``
-        are written in the same UPDATE.
+        are written in the same UPDATE. With ``locked_by``, only while that worker holds the
+        file's lock; with ``only_if``, a ``Q``, only while its row meets it. Returns whether
+        it was marked.
         """
+        held = (only_if or Q()) & (cls._held_by(locked_by) if locked_by else Q())
         with ensure_context(actor="system:ingestion", organisation_id=organisation_id_for_key(file_path)):
             if unattributed:
                 update_context(organisation_id=None)
-            cls._fail(Q(), bucket, file_path, error, outcome=outcome, **fields)
+            return cls._fail(held, bucket, file_path, error, outcome=outcome, **fields)
+
+    @classmethod
+    def mark_partial(
+        cls,
+        bucket: str,
+        file_path: str,
+        error: str,
+        *,
+        items_created: int,
+        assets_created: int,
+        read_version: str = "",
+        **fields,
+    ) -> bool:
+        """Fail a file of which some was written and some was lost; ``error`` says what.
+
+        An ordinary failure for the Sweep: the source is kept and ingested again whole while
+        attempts remain. What sets it apart is what it wrote, which its row counts, its event
+        names (``partial``) and its model run is opened by. Returns whether it was marked.
+        """
+        marked = cls.mark_failed(
+            bucket,
+            file_path,
+            error,
+            outcome=FileIngestionFinished.Outcome.PARTIAL,
+            items_created=items_created,
+            assets_created=assets_created,
+            read_version=read_version or "",
+            **fields,
+        )
+        if marked:
+            with ensure_context(actor="system:ingestion", organisation_id=organisation_id_for_key(file_path)):
+                cls._record_run_arrival(bucket, file_path, dj_timezone.now(), whole=False)
+        return marked
 
     @classmethod
     def _fail(cls, condition, bucket: str, file_path: str, error: str, *, outcome=None, **fields) -> bool:
@@ -433,6 +539,7 @@ class FileIngestion(models.Model):
                 status=cls.Status.FAILED,
                 locked_at=None,
                 locked_by="",
+                heartbeat_at=None,
                 error=error[:2000],
                 **fields,
             )
@@ -441,7 +548,7 @@ class FileIngestion(models.Model):
         return bool(updated)
 
     @classmethod
-    def mark_refused(cls, bucket: str, file_path: str, error: str, *, read_version: str = ""):
+    def mark_refused(cls, bucket: str, file_path: str, error: str, *, read_version: str = "", locked_by=None) -> bool:
         """Refuse a file the pipeline read and turned away (ADR 0056).
 
         Recorded as ``refused`` with its retries used up, in the same UPDATE, so the
@@ -451,10 +558,11 @@ class FileIngestion(models.Model):
         operator's Retry (``reset_for_reingest``). A run time an earlier write gave
         the row is cleared: this write has none.
         """
-        cls.mark_failed(
+        return cls.mark_failed(
             bucket,
             file_path,
             error,
+            locked_by=locked_by,
             outcome=FileIngestionFinished.Outcome.REFUSED,
             retry_count=cls.MAX_RETRIES,
             read_version=read_version or "",
@@ -486,7 +594,7 @@ class FileIngestion(models.Model):
     @classmethod
     def fail_if_held_by(cls, bucket: str, file_path: str, locked_by: str, error: str) -> bool:
         """Fail a file still locked by ``locked_by`` — the job crashed holding it."""
-        held = Q(status=cls.Status.PROCESSING, locked_by=locked_by)
+        held = cls._held_by(locked_by)
         with ensure_context(actor="system:ingestion", organisation_id=organisation_id_for_key(file_path)):
             return cls._fail(held, bucket, file_path, error)
 
@@ -499,7 +607,7 @@ class FileIngestion(models.Model):
         queued for it takes it up again; an operator's Retry or a new write does
         (``reset_for_reingest``). A file another job holds, or one that has ended, is left.
         """
-        cancelled = Q(status=cls.Status.PROCESSING, locked_by=worker_id)
+        cancelled = cls._held_by(worker_id)
         if waiting:
             cancelled |= Q(status=cls.Status.PENDING)
         with ensure_context(actor="system:ingestion", organisation_id=organisation_id_for_key(file_path)):
@@ -529,6 +637,44 @@ class FileIngestion(models.Model):
         )
 
     # =========================================================================
+    # The source file of a completed ingestion
+    # =========================================================================
+
+    def _while_unsettled(self):
+        """This row, only as long as the ingestion it was read from is still the one waiting."""
+        return type(self).objects.filter(
+            pk=self.pk, status=self.Status.COMPLETED, completed_at=self.completed_at, source_unsettled=True
+        )
+
+    def awaits_settling(self) -> bool:
+        return self._while_unsettled().exists()
+
+    def record_archived(self, archive_path: str) -> None:
+        self._while_unsettled().update(archive_path=archive_path)
+        self.archive_path = archive_path
+
+    def record_settled(self) -> None:
+        """Its source is archived where asked and gone: nothing is left to do or to say."""
+        if self._while_unsettled().update(source_unsettled=False, error="") and self.error:
+            publish_file_status(self.bucket, self.file_path)
+
+    def record_unsettled(self, reason: str) -> None:
+        """Its source is kept for ``reason``. ``updated_at`` moves, so the Sweep tries others first."""
+        if self._while_unsettled().update(error=reason[:2000], updated_at=dj_timezone.now()):
+            publish_file_status(self.bucket, self.file_path)
+
+    @classmethod
+    def get_unsettled(cls, limit: int = 50):
+        """Completed files whose source is still to be archived and deleted, once whoever
+        ingested them has had LOCK_TIMEOUT to do it."""
+        return cls.objects.filter(
+            status=cls.Status.COMPLETED,
+            source_unsettled=True,
+            force_reingest=False,
+            completed_at__lt=dj_timezone.now() - cls.LOCK_TIMEOUT,
+        ).order_by("updated_at")[:limit]
+
+    # =========================================================================
     # Queries
     # =========================================================================
 
@@ -549,23 +695,21 @@ class FileIngestion(models.Model):
     @classmethod
     def reset_stale_locks(cls, sweep=None) -> int:
         """
-        Reset locks that have exceeded LOCK_TIMEOUT.
+        Reset locks whose worker has not been heard from for LOCK_TIMEOUT.
 
         A file whose retries are spent is failed instead: ``acquire`` will not lock it
         again, so putting it back to pending would leave it there for good.
 
         Returns the number of locks reset or failed.
         """
-        stale_cutoff = dj_timezone.now() - cls.LOCK_TIMEOUT
-
-        stale = cls.objects.filter(status=cls.Status.PROCESSING, locked_at__lt=stale_cutoff)
+        stale = cls.objects.filter(cls._stale_locks())
         retryable = stale.filter(retry_count__lt=cls.MAX_RETRIES)
         # Each reset file is a recorded intervention, inside the file's own chain.
         # Read before the update: afterwards nothing says which rows it touched.
         # The reset and its events commit together or not at all.
         with transaction.atomic():
             targets = list(retryable.values_list("pk", "bucket", "file_path"))
-            updated = retryable.update(status=cls.Status.PENDING, locked_at=None, locked_by="")
+            updated = retryable.update(status=cls.Status.PENDING, locked_at=None, locked_by="", heartbeat_at=None)
             for pk, bucket, file_path in targets:
                 if sweep:
                     record_sweep_intervention(sweep, "stale_lock_reclaimed", pk, bucket, file_path)
@@ -608,6 +752,7 @@ class FileIngestion(models.Model):
                     status=cls.Status.FAILED,
                     locked_at=None,
                     locked_by="",
+                    heartbeat_at=None,
                     error=cls.RETRIES_EXHAUSTED.format(max=cls.MAX_RETRIES),
                 )
                 if updated:
@@ -618,10 +763,36 @@ class FileIngestion(models.Model):
     @classmethod
     def is_stale_pending(cls, bucket, file_path) -> bool:
         """True when the file is pending and has sat past PENDING_TIMEOUT."""
+        return cls.get_stale_pending().filter(bucket=bucket, file_path=file_path).exists()
+
+    @classmethod
+    def get_stale_pending(cls):
+        """Files pending past PENDING_TIMEOUT, whose dispatched task was lost."""
         cutoff = dj_timezone.now() - cls.PENDING_TIMEOUT
-        return cls.objects.filter(
-            bucket=bucket, file_path=file_path, status=cls.Status.PENDING, updated_at__lt=cutoff
-        ).exists()
+        return cls.objects.filter(status=cls.Status.PENDING, updated_at__lt=cutoff)
+
+    def fail_without_source(self) -> bool:
+        """Fail this pending file whose source is gone: nothing can ever ingest it from here.
+
+        Its attempts are used up in the same UPDATE. What it did write before is counted, so
+        one with live data is partial — whether all of it was written, nobody recorded.
+        """
+        from georiva.core.models import Asset, Item
+
+        items = Item.objects.filter(source_file=f"{self.bucket}:{self.file_path}")
+        written = items.count()
+        error = f"Its source file is no longer in {self.bucket}, and no ingestion of it was recorded as finished."
+        row = {"bucket": self.bucket, "file_path": self.file_path, "retry_count": self.MAX_RETRIES}
+        waiting = Q(status=self.Status.PENDING)
+        if not written:
+            return self.mark_failed(**row, error=error, only_if=waiting)
+        return self.mark_partial(
+            **row,
+            error=f"{error} {written} item(s) from it are in the catalog; some may be missing.",
+            items_created=written,
+            assets_created=Asset.objects.filter(item__in=items).count(),
+            only_if=waiting,
+        )
 
     @classmethod
     def get_retryable(cls, limit: int = 50):
@@ -647,6 +818,7 @@ class FileIngestion(models.Model):
             status=cls.Status.COMPLETED,
             completed_at__lt=cutoff,
             archive_path="",  # archive already cleaned up
+            source_unsettled=False,  # its source, found with no record, would be ingested again
         ).delete()
 
         permanently_failed = cls.objects.filter(
@@ -709,6 +881,7 @@ class FileIngestion(models.Model):
             archive_path="",
             items_created=0,
             assets_created=0,
+            source_unsettled=False,
             force_reingest=False,
         )
         if updated:
@@ -1195,7 +1368,8 @@ class FileIngestionFinished(DomainEvent):
     """A file ingestion reached a terminal state (ADR 0030).
 
     The run row is overwritten by every retry and re-ingest; this is the record
-    of each ending. ``refused`` is a file turned away for a reason that is not a
+    of each ending. ``partial`` is a file of which some was written and some was
+    lost: a failure, and retried as one. ``refused`` is a file turned away for a reason that is not a
     processing failure — an unknown organisation, or a time that cannot be
     extracted.
     """
@@ -1204,6 +1378,7 @@ class FileIngestionFinished(DomainEvent):
 
     class Outcome(models.TextChoices):
         COMPLETED = "completed", "Completed"
+        PARTIAL = "partial", "Partly ingested"
         FAILED = "failed", "Failed"
         REFUSED = "refused", "Refused"
 
@@ -1224,7 +1399,7 @@ class FileIngestionFinished(DomainEvent):
 
     @property
     def outcome_class(self):
-        return {"completed": "ok", "failed": "failed", "refused": "refused"}[self.outcome]
+        return {"completed": "ok", "partial": "failed", "failed": "failed", "refused": "refused"}[self.outcome]
 
     def subject_url(self):
         if self.file_ingestion_id is None:

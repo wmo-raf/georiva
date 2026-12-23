@@ -158,8 +158,10 @@ and the `analysis/zonal_stats/service.py` functions.
 **Key methods**:
 
 - `acquire()`: Atomic lock via `filter().update()` — only one worker wins
-- `mark_completed()` / `mark_failed()`: State transitions
-- `is_stale` property: Detects crashed workers via `LOCK_TIMEOUT` (30 min)
+- `mark_completed()` / `mark_partial()` / `mark_failed()`: State transitions; given `locked_by`, they apply only while
+  that worker holds the lock and return whether they did
+- `beat()`: The worker's heartbeat, per timestep and variable; False once the lock is another's (`LockLost`)
+- `is_stale` property: Detects crashed workers: no heartbeat for `LOCK_TIMEOUT` (30 min), however long the run
 - `reset_stale_locks()`: Reclaims stale locks for retry
 
 The same locking + sweep pattern, for derived artefacts, is `core/build_discipline/` — `BuildDisciplinedModel`
@@ -222,12 +224,16 @@ bounded retries instead — e.g. `analysis/zonal_stats/tasks.py` (`compute_bound
 **Levels** (from outer to inner):
 
 1. File-level: Catches all exceptions, records in `IngestionResult.errors`
-2. Collection-level: Per-collection processing wrapped in try/catch
+2. Collection- and timestep-level: each failure is recorded with `IngestionResult.add_loss`, which sets `incomplete`
 3. Variable-level: Individual variable failures tracked in `failed_variables` list
 4. Asset-level: Per-asset save operations independently guarded
 
 **Convention**: Errors are captured and logged at each level without re-raising. Processing continues for remaining
-items. A file with partial variable failures keeps the source file for later re-processing rather than archiving it.
+items. `IngestionResult.success` means the whole file went in. A file of which anything was lost is recorded
+`failed` through `FileIngestion.mark_partial` (`is_partial`, event outcome `partial`): its source is kept, the Sweep
+retries it up to `MAX_RETRIES`, and it opens its model run without counting as arrived. The source is archived and
+deleted (`SourceFileManager.settle`) only after `completed` is recorded; until that is done the row is
+`source_unsettled`, and the Sweep finishes it.
 
 ## 10. Wagtail Hook Integration
 

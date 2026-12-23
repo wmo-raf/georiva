@@ -43,7 +43,8 @@ def process_incoming_file(
     The FileIngestionJobType handles:
       - Acquiring the FileIngestion distributed lock
       - Running IngestionService.process_file()
-      - Marking the FileIngestion completed or failed
+      - Marking the FileIngestion completed or failed (partly ingested is failed)
+      - Archiving and deleting the source, once completed is recorded
     """
     from django.contrib.contenttypes.models import ContentType
     from task_ferry.handler import JobHandler
@@ -86,7 +87,9 @@ def sweep_unprocessed(sync: bool = False):
     1. Reset stale locks (workers that crashed mid-processing), and fail files with no retries left
     2. Scan incoming/sources buckets for untracked files and for pending
        files whose dispatched task was lost (pending past PENDING_TIMEOUT)
-    3. Retry failed files that haven't exceeded max retries
+       and fail pending files whose source is gone
+    3. Archive and delete the sources of completed files whose worker could not
+    4. Retry failed files, partly ingested ones among them, that haven't exceeded max retries
     """
 
     logger.info("Starting sweep...")
@@ -124,9 +127,15 @@ def sweep_unprocessed(sync: bool = False):
             with caused_by(intervention):
                 raw_dispatch(file_path=file_path, origin_bucket=origin_bucket, reference_time=reference_time)
 
-    from georiva.ingestion.unprocessed import admit_untracked, find_unprocessed
+    from georiva.ingestion.unprocessed import (
+        admit_untracked,
+        fail_sourceless,
+        find_unprocessed,
+        settle_kept_sources,
+    )
 
-    for unprocessed in find_unprocessed():
+    found = find_unprocessed()
+    for unprocessed in found:
         reference_time_iso = unprocessed.reference_time.isoformat() if unprocessed.reference_time else None
 
         if unprocessed.reason == "reingest":
@@ -195,8 +204,20 @@ def sweep_unprocessed(sync: bool = False):
     if redispatched:
         logger.info("Re-dispatched %d stale pending files", redispatched)
 
+    sourceless = fail_sourceless(found, sweep="unprocessed")
+    if sourceless:
+        logger.warning("Failed %d pending files whose source is gone", sourceless)
+
     # -----------------------------------------------------------------
-    # Phase 3: Retry failed files
+    # Phase 3: Finish with the sources of completed files
+    # -----------------------------------------------------------------
+
+    settled = settle_kept_sources()
+    if settled:
+        logger.info("Archived or deleted %d sources left by completed ingestions", settled)
+
+    # -----------------------------------------------------------------
+    # Phase 4: Retry failed files
     # -----------------------------------------------------------------
 
     retryable = FileIngestion.get_retryable(limit=50)

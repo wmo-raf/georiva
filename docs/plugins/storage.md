@@ -179,8 +179,8 @@ itself, or the feed states where else its run time is found
    d. load the catalog's format plugin; download the file once
    e. for each collection × timestamp: get or create the Item; for each active Variable,
       extract → clip → write one COG → create or update the Asset; widen the Collection's extent
-   f. archive and delete the raw file (see below)
-7. The FileIngestion is marked completed or failed
+7. The FileIngestion is marked completed (all of the file is in) or failed
+8. Once completed, the raw file is archived and deleted (see below)
 ```
 
 ### Event delivery
@@ -197,8 +197,13 @@ and the derived products that read that collection are dispatched for each new I
 
 After a **full success**, the raw file is copied to `georiva-archive` if `Catalog.archive_source_files` is set, and
 then deleted from its origin bucket either way — by the version that was read, so a key written again during the run
-is kept and ingested next. After a **partial failure** (some variables failed) or a complete one, the file stays
-where it is so the sweep can retry it. Archived copies are themselves removed by the daily `cleanup_archives` task
+is kept and ingested next. This happens only once the row says `completed` (`source_unsettled` is true until it is
+done), so a worker killed in between leaves a file too many and the sweep finishes the job. If the archive refuses the
+copy, the raw file is **not** deleted: the row stays `completed`, its `error` says the source is kept, and the sweep
+tries again until the archive takes it.
+
+After a **partial failure** (a timestep, a variable or a whole collection was lost) or a complete one, the file stays
+where it is and the sweep retries it whole. Archived copies are themselves removed by the daily `cleanup_archives` task
 once their ingestion is older than its `max_age_days`.
 
 ### Queues
@@ -226,13 +231,18 @@ pending → processing → completed
 ```
 
 - **pending** — registered, waiting for a worker.
-- **processing** — a worker holds the lock; `locked_at` and `locked_by` are recorded.
-- **completed** — `archive_path`, `items_created` and `assets_created` are filled in.
+- **processing** — a worker holds the lock; `locked_at` and `locked_by` are recorded, and `heartbeat_at` moves with
+  every timestep and variable.
+- **completed** — everything in the file was ingested; `archive_path`, `items_created` and `assets_created` are filled in.
 - **failed** — `error` says why. A file is retried up to `MAX_RETRIES` (3) times. A file that is *refused* — one
   that can never ingest as sent, such as a forecast file stating no run — is failed with no retries left.
+  A file **partly ingested** is failed too, with `items_created` above 0 (`is_partial`): what was written stays and is
+  served, admin pages say "Partly ingested", and each retry writes the whole file again in place. It does not count as
+  arrived in its model run until an attempt gets all of it.
 
-`acquire()` takes the lock with one conditional `UPDATE`, so only one worker wins; it also reclaims a lock older than
-`LOCK_TIMEOUT` (30 minutes), which is what a crashed worker leaves behind.
+`acquire()` takes the lock with one conditional `UPDATE`, so only one worker wins; it also reclaims a lock whose
+worker has not been heard from for `LOCK_TIMEOUT` (30 minutes), which is what a crashed worker leaves behind. A worker
+that lost its lock stops at its next heartbeat and changes neither the row nor the raw file.
 
 ```python
 from georiva.ingestion.models import FileIngestion
@@ -244,7 +254,7 @@ FileIngestion.mark_failed(bucket, file_path, error="Connection timed out")
 
 FileIngestion.is_known(bucket, file_path)   # any status
 FileIngestion.is_done(bucket, file_path)    # completed only
-FileIngestion.reset_stale_locks()           # locks older than LOCK_TIMEOUT
+FileIngestion.reset_stale_locks()           # locks silent for LOCK_TIMEOUT
 FileIngestion.get_retryable(limit=50)       # failed, retries left
 FileIngestion.get_permanently_failed()      # no retries left
 ```
@@ -253,11 +263,12 @@ FileIngestion.get_permanently_failed()      # no retries left
 
 `sweep_unprocessed` runs every 5 minutes on `georiva-default` and catches whatever the consumer missed:
 
-1. **Reset stale locks** — files stuck in `processing` past `LOCK_TIMEOUT` go back to `pending`; those with no
+1. **Reset stale locks** — files in `processing` whose worker has been silent for `LOCK_TIMEOUT` go back to `pending`; those with no
    retries left are failed.
 2. **Scan `incoming` and `sources`** — a file with no `FileIngestion` is registered and queued (for `incoming`, after
-   the same admission check a notification gets), and so is a pending file whose task was lost.
-3. **Retry failed files** that still have retries left.
+   the same admission check a notification gets), and so is a pending file whose task was lost. A pending file whose raw file is gone is failed.
+3. **Settle sources** — archive and delete the raw file of a completed ingestion that could not do it itself.
+4. **Retry failed files**, partly ingested ones among them, that still have retries left.
 
 The ingestion app's periodic tasks are registered at worker startup by `setup_periodic_tasks` in
 `ingestion/tasks.py` as `django_celery_beat` records, not in `CELERY_BEAT_SCHEDULE`: `sweep_unprocessed` and

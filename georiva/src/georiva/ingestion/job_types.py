@@ -8,12 +8,14 @@ FileIngestionJob is the operator-visible layer on top.
 
 import logging
 
+from django.db import DatabaseError
 from task_ferry.exceptions import JobCancelled
 from task_ferry.models import JOB_CANCELLED
 from task_ferry.registry import JobType
 
 from .live_updates import publish_job_state
 from .models import FileIngestion, FileIngestionJob
+from .result import LockLost
 
 logger = logging.getLogger(__name__)
 
@@ -93,8 +95,13 @@ class FileIngestionJobType(JobType):
         except FileIngestion.DoesNotExist:
             pass
 
+        taken_over = False
         try:
             self._ingest(job, progress)
+        except LockLost:
+            # Its row and its source are another worker's now, and so is a write waiting on the key.
+            taken_over = True
+            raise
         except JobCancelled:
             FileIngestion.mark_cancelled(job.bucket, job.file_path, worker_id)
             raise
@@ -104,7 +111,33 @@ class FileIngestionJobType(JobType):
             FileIngestion.fail_if_held_by(job.bucket, job.file_path, worker_id, str(exc))
             raise
         finally:
-            _ingest_again_if_rewritten(job.bucket, job.file_path, locked_at=fi.locked_at if fi else None)
+            if not taken_over:
+                _ingest_again_if_rewritten(job.bucket, job.file_path, locked_at=fi.locked_at if fi else None)
+
+    def _beat(self, job: FileIngestionJob) -> None:
+        """Say this worker is still at the file, so a long ingestion is not taken for a crashed one."""
+        try:
+            held = FileIngestion.beat(job.bucket, job.file_path, self._worker_id(job))
+        except DatabaseError:
+            # One missed beat costs nothing: the lock outlives many of them.
+            logger.warning("FileIngestionJob %d: could not record a heartbeat", job.id, exc_info=True)
+            return
+        if not held:
+            self._lost(job)
+
+    @staticmethod
+    def _lost(job: FileIngestionJob):
+        raise LockLost(f"Stopped: another worker took over {job.bucket}/{job.file_path}")
+
+    def _settle_source(self, job: FileIngestionJob, service) -> None:
+        """Archive and delete the source, now its ingestion is recorded. The data is in whatever happens here."""
+        log = FileIngestion.objects.filter(bucket=job.bucket, file_path=job.file_path).first()
+        if log is None:
+            return
+        try:
+            service.settle_source(log)
+        except Exception:
+            logger.exception("Source of %s/%s left for the Sweep to settle", job.bucket, job.file_path)
 
     def _ingest(self, job: FileIngestionJob, progress) -> None:
         """Run the pipeline on a file this job holds the lock for, and record how it ended."""
@@ -122,6 +155,7 @@ class FileIngestionJobType(JobType):
             progress=pub_progress,
             # The row rather than the cached state, which a progress update can overwrite.
             is_cancelled=lambda: FileIngestionJob.objects.filter(pk=job.pk, state=JOB_CANCELLED).exists(),
+            beat=lambda: self._beat(job),
         )
 
         # From here the job's own progress is left alone: each update of it is also where a cancel
@@ -130,10 +164,11 @@ class FileIngestionJobType(JobType):
             raise JobCancelled
 
         if result and result.success:
-            FileIngestion.mark_completed(
+            recorded = FileIngestion.mark_completed(
                 bucket=job.bucket,
                 file_path=job.file_path,
-                archive_path=result.archive_path,
+                locked_by=self._worker_id(job),
+                source_unsettled=True,
                 items_created=len(result.items_created),
                 assets_created=len(result.assets_created),
                 variables_discovered=result.variables_discovered,
@@ -142,6 +177,11 @@ class FileIngestionJobType(JobType):
                 timestep_count=result.timestep_count,
                 read_version=result.read_version,
             )
+            if not recorded:
+                self._lost(job)
+            pub_progress.increment(by=10, state="archiving")
+            self._settle_source(job, service)
+            pub_progress.increment(by=5, state="done")
             job.items_created = len(result.items_created)
             job.assets_created = len(result.assets_created)
             job.save(update_fields=["items_created", "assets_created"])
@@ -155,16 +195,25 @@ class FileIngestionJobType(JobType):
             )
         else:
             error_msg = "; ".join(result.errors) if result else "No result returned"
+            row = {"bucket": job.bucket, "file_path": job.file_path, "locked_by": self._worker_id(job)}
             if result and result.refused:
-                FileIngestion.mark_refused(
-                    bucket=job.bucket, file_path=job.file_path, error=error_msg, read_version=result.read_version
+                recorded = FileIngestion.mark_refused(**row, error=error_msg, read_version=result.read_version)
+            elif result and result.partial:
+                job.items_created = len(result.items_created)
+                job.assets_created = len(result.assets_created)
+                job.save(update_fields=["items_created", "assets_created"])
+                error_msg = f"Partly ingested ({job.items_created} item(s) written): {error_msg}"
+                recorded = FileIngestion.mark_partial(
+                    **row,
+                    error=error_msg,
+                    items_created=job.items_created,
+                    assets_created=job.assets_created,
+                    read_version=result.read_version,
                 )
             else:
-                FileIngestion.mark_failed(
-                    bucket=job.bucket,
-                    file_path=job.file_path,
-                    error=error_msg,
-                )
+                recorded = FileIngestion.mark_failed(**row, error=error_msg)
+            if not recorded:
+                self._lost(job)
             raise RuntimeError(error_msg)
 
     def on_error(self, job: FileIngestionJob, exc: Exception) -> None:
