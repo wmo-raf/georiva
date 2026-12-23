@@ -263,7 +263,8 @@ the first `FileIngestion` reaching `completed` for that key, from inside `mark_c
 `completed`, and a bulk `update()` that emits no `post_save`), or on a partly ingested one, which is not counted as
 arrived. Status: `open → closed`, and **back to `open`** on any
 later file for the same key, bumping `revision`. Closed by whichever signal its arrival route has, recorded in
-`closed_by`: `declared_set` (a pull feed: every key the Loader declared has arrived; a push feed: `files_per_run`
+`closed_by`: `declared_set` (a pull feed: every key the Loader planned and can still bring has arrived, asked when a file
+arrives and when a **FetchRun** ends; a push feed: `files_per_run`
 accepted deliveries from its machine **Senders** for the reference time have ingested; a person's upload never counts —
 ADR 0034), `upload_session` (every feeding `UploadSession` is closed and all its accepted deliveries have ingested),
 `quiet_period` (the safety net for whatever does not add up, and sweeps), `manual` (an operator closed it from the run's
