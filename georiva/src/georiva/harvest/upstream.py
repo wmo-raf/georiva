@@ -723,9 +723,9 @@ def _stated_crs(fields: dict) -> str:
 
     from georiva.geoprocessing.placement import crs_name
 
-    code, wkt = fields.get("proj:code"), fields.get("proj:wkt2")
-    if code is None and isinstance(fields.get("proj:epsg"), int):
-        code = f"EPSG:{fields['proj:epsg']}"
+    code, number, wkt = fields.get("proj:code"), fields.get("proj:epsg"), fields.get("proj:wkt2")
+    if code is None and isinstance(number, int) and not isinstance(number, bool):
+        code = f"EPSG:{number}"
     # Only a code or a definition: GDAL would take other text for the name of a file or an address to open.
     for said, form in ((code, r"[A-Za-z]+:\w+"), (wkt, r"\s*[A-Za-z_]+\s*\[.*")):
         if isinstance(said, str) and re.fullmatch(form, said, re.DOTALL):

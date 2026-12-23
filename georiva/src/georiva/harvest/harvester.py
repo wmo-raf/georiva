@@ -742,19 +742,21 @@ class _Jurisdiction:
         lifted = _lifted(asset, item)
         lifted["extra_fields"] = rewritten(drop=_LIFTED_EXTRA, put=lifted["extra_fields"])
         count = self._rows().filter(pk=mine.pk).update(**lifted, modified=timezone.now())
-        if count and item.bbox:
-            self._replace_extent(mine, item)
+        if count:
+            self._replace_placement(mine, item)
         return count
 
-    def _replace_extent(self, mine: _Mine, item: UpstreamItem) -> None:
-        """Move the Item of a re-synced asset to where the Upstream now says it is, and widen the
-        collection to hold it (#1074). Only this feed's Item, and only while it records no raster
-        written here: one that does describes that raster."""
+    def _replace_placement(self, mine: _Mine, item: UpstreamItem) -> None:
+        """Give the Item of a re-synced asset the CRS and the area the Upstream now states, each if it
+        states one, and widen the collection to hold it (#1074). Only this feed's Item, and only while
+        it records no raster written here: one that does describes that raster."""
         from georiva.core.models import Item
 
         unread = Item.objects.filter(assets=mine.pk, harvested_by_id=self.feed.pk, width__isnull=True)
         if item.crs:
             unread.exclude(crs=item.crs).update(crs=item.crs)
+        if not item.bbox:
+            return
         moved = unread.filter(~Q(bounds=item.bbox) | Q(bounds__isnull=True)).update(
             bounds=item.bbox, geometry=item.geometry
         )
