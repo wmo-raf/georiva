@@ -180,6 +180,8 @@ MIDDLEWARE = [
     "georiva.organisations.middleware.OrganisationMiddleware",
     # After that: page-tree scoping needs the organisation it resolved.
     "georiva.organisations.pages.OrgPageTreeMiddleware",
+    # Likewise, for the admin routes that name an object by its model.
+    "georiva.organisations.scoping.OrgNamedObjectMiddleware",
     # After both: the event context carries the user and the organisation they resolved.
     "georiva.events.middleware.EventContextMiddleware",
     "wagtail.contrib.redirects.middleware.RedirectMiddleware",

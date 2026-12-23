@@ -55,8 +55,8 @@
         <p class="gr-settings-tab__intro">
             {% trans "These are never typed. Checking the catalog again shows what changed — new places, a moved store — and you confirm each one." %}
         </p>
-        <div class="gr-settings-tab__actions">
+        {% if may_change %}<div class="gr-settings-tab__actions">
             <a href="{{ recheck_url }}" class="button bicolor button--icon">{% icon name="resubmit" wrapped=1 %}{% trans "Check the catalog again" %}</a>
-        </div>
+        </div>{% endif %}
     </div>
 {% endblock %}

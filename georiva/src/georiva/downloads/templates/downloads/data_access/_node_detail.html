@@ -22,6 +22,16 @@
                 {% blocktrans with setting=effective.setting.label %}{{ setting }} — the default; nothing above this sets it{% endblocktrans %}
             {% endif %}
         </p>
+        {% if not_applied %}
+            <p class="help-block help-warning">
+                {% icon name="warning" %}
+                {% if not_applied.readable %}
+                    {% trans "Not yet applied in storage: files here can still be opened by anyone who has their direct address." %}
+                {% else %}
+                    {% trans "Not yet applied in storage: files here are still blocked at their direct address." %}
+                {% endif %}
+            </p>
+        {% endif %}
     </section>
 
     <section class="gr-access-detail__setting">

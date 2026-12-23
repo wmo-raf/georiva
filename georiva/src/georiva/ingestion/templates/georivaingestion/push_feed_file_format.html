@@ -19,10 +19,14 @@
             {% for field in form %}
                 {% formattedfield field %}
             {% endfor %}
-            <div class="gr-settings-tab__actions">
-                <button type="submit" class="button">{% trans "Save" %}</button>
-                <a href="{{ request.path }}" class="button button-secondary">{% trans "Cancel" %}</a>
-            </div>
+            {% if editable %}
+                <div class="gr-settings-tab__actions">
+                    <button type="submit" class="button">{% trans "Save" %}</button>
+                    <a href="{{ request.path }}" class="button button-secondary">{% trans "Cancel" %}</a>
+                </div>
+            {% else %}
+                <p class="gr-settings-tab__read-only">{% trans "You can read these settings but not change them." %}</p>
+            {% endif %}
         </form>
     </div>
 {% endblock %}

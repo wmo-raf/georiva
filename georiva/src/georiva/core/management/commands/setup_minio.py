@@ -143,7 +143,7 @@ class Command(BaseCommand):
 
             # 2. Set bucket policy
             if config.get("download_access_policy"):
-                self._set_download_access_policy(s3, bucket_name, dry_run)
+                self._set_download_access_policy(bucket_name, dry_run)
             elif config.get("public_read"):
                 self._set_public_read_policy(s3, bucket_name, dry_run)
             else:
@@ -223,7 +223,7 @@ class Command(BaseCommand):
         except Exception as e:
             self.stdout.write(self.style.ERROR(f"  ✗ Failed to set policy: {e}"))
 
-    def _set_download_access_policy(self, s3, bucket_name: str, dry_run: bool):
+    def _set_download_access_policy(self, bucket_name: str, dry_run: bool):
         """Anonymous read, denied under every restricted prefix (ADR 0057 §6).
 
         The same document a change of Download access puts, generated from the
@@ -238,7 +238,7 @@ class Command(BaseCommand):
             return
 
         try:
-            prefixes = apply_assets_policy(s3, bucket_name)
+            prefixes = apply_assets_policy(bucket_name)
         except PolicyTooLarge as e:
             self.stdout.write(self.style.ERROR(f"  ✗ Restricted-download policy not set, too large: {e}"))
             return

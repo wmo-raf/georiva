@@ -6,9 +6,9 @@ proves the split on a table built here: a core route and a plugin's, side by sid
 
 from django.http import HttpResponse
 from django.test import SimpleTestCase
-from django.urls import include, path
+from django.urls import include, path, re_path
 
-from .urlsweep import api_routes
+from .urlsweep import api_routes, route_of
 
 
 def view(request):
@@ -49,3 +49,17 @@ class ApiRoutesTests(SimpleTestCase):
             sorted(api_routes(table(plugin_patterns), plugin_patterns)),
             [("api/runs/<slug:collection>/", False), ("api/stac/", False), ("api/stac/", True)],
         )
+
+
+class RouteOfTests(SimpleTestCase):
+    """A route written as a regular expression is dialled at an address it answers."""
+
+    def test_a_route_is_the_address_it_answers(self):
+        for pattern, address in (
+            (path("pages/<int:pk>/", view), "pages/<int:pk>/"),
+            (re_path(r"^pages/", view), "pages/"),
+            (re_path(r"^(?P<slug>[-\w]+)/$", view), "<slug>/"),
+            (re_path(r"^(\d+)/compare/(live|\d+)\.\.\.(latest|\d+)/$", view), "<pk>/compare/live...latest/"),
+        ):
+            with self.subTest(address=address):
+                self.assertEqual(route_of(pattern.pattern), address)

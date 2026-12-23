@@ -136,13 +136,22 @@ class DerivedProductsMenuItem(MenuItem):
         return ModelPermissionPolicy(DerivedProduct).user_has_permission(request.user, "view")
 
 
+class AddDataMenuItem(MenuItem):
+    """Shown to whoever may set up some kind of feed."""
+
+    def is_shown(self, request):
+        from georiva.core.feed_permissions import may_add_any
+
+        return may_add_any(request.user)
+
+
 @hooks.register("register_admin_menu_item")
 def register_data_menu():
     return SubmenuMenuItem(
         _("Data"),
         Menu(
             items=[
-                MenuItem(_("Add Data"), reverse_lazy("add_data"), icon_name="plus", order=10),
+                AddDataMenuItem(_("Add Data"), reverse_lazy("add_data"), icon_name="plus", order=10),
                 catalog_viewset.get_menu_item(order=20),
                 MenuItem(_("Feeds"), reverse_lazy("feed_list"), icon_name="file-import", order=30),
                 DerivedProductsMenuItem(

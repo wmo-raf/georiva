@@ -413,7 +413,7 @@
                         <div class="gaqd-meta">
                             {% trans "Rejected assets were not indexed: their link is not https, names a host outside the asset host allowlist, or resolves to a private address." %}
                         </div>
-                        {% if feed.recheck_url %}
+                        {% if may_change and feed.recheck_url %}
                             <div class="gaqd-meta">
                                 {% trans "If the upstream has moved its files, re-check it and confirm where they now are:" %}
                                 <a href="{{ feed.recheck_url }}">{% trans "Re-check upstream" %}</a>
@@ -449,8 +449,8 @@
                 <thead>
                 <tr>
                     <th class="gaqd-select">
-                        <input type="checkbox" id="gaqd-select-all"
-                               aria-label="{% trans 'Select all retryable files' %}">
+                        {% if may_change %}<input type="checkbox" id="gaqd-select-all"
+                               aria-label="{% trans 'Select all retryable files' %}">{% endif %}
                     </th>
                     <th>{% trans "Status" %}</th>
                     <th>{% trans "File" %}</th>
@@ -465,7 +465,7 @@
                 {% for row in files %}
                     <tr>
                         <td class="gaqd-select">
-                            {% if row.retryable %}
+                            {% if may_change and row.retryable %}
                                 <input type="checkbox" name="file_ids"
                                        value="{{ row.file.pk }}"
                                        aria-label="{% trans 'Select file for retry' %}">
@@ -492,7 +492,7 @@
                             {% endif %}
                         </td>
                         <td>
-                            {% if row.retryable %}
+                            {% if may_change and row.retryable %}
                                 <button class="button button-small button-secondary"
                                         type="submit" name="retry_file_id"
                                         value="{{ row.file.pk }}">{% trans "Retry" %}</button>
@@ -502,11 +502,11 @@
                 {% endfor %}
                 </tbody>
             </table>
-            <div class="gaqd-bulk">
+            {% if may_change %}<div class="gaqd-bulk">
                 <button class="button" type="submit" name="action" value="retry_selected">
                     {% trans "Retry selected" %}
                 </button>
-            </div>
+            </div>{% endif %}
         </form>
     {% else %}
         <p class="gaqd-empty">{% trans "No file records for this run." %}</p>
@@ -521,6 +521,7 @@
                     <li>{% blocktrans with elapsed=liveness.elapsed_display %}Running for {{ elapsed }}{% endblocktrans %}</li>
                 </ul>
             </div>
+            {% if may_change %}
             <p class="gaqd-recover-hint">
                 {% trans "If you believe the worker is dead, recovering will mark this run as interrupted and queue a fresh harvest of the same window — but recovering a live run starts a duplicate racing it." %}
             </p>
@@ -528,6 +529,7 @@
                href="{% url 'data_feed_fetch_run_recover' feed_pk=feed.pk run_pk=run.pk %}">
                 {% trans "Recover stale run…" %}
             </a>
+            {% endif %}
         </div>
     {% elif run.status == "running" and liveness %}
         <div class="gaqd-recover">
@@ -558,6 +560,7 @@
                     {% endif %}
                 </ul>
             </div>
+            {% if may_change %}
             <p class="gaqd-recover-hint">
                 {% if liveness.verdict == "stuck" %}
                     {% trans "Recovering will mark this run as interrupted and queue a fresh fetch that picks up where it left off." %}
@@ -569,6 +572,7 @@
                href="{% url 'data_feed_fetch_run_recover' feed_pk=feed.pk run_pk=run.pk %}">
                 {% trans "Recover stale run…" %}
             </a>
+            {% endif %}
         </div>
     {% endif %}
 

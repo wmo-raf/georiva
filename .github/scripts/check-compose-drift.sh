@@ -14,9 +14,23 @@
 #   - deploy/ requires the site values the root file defaults for dev — the
 #     throwaway .env sets them, so both render the same
 #
-# Run from anywhere: .github/scripts/check-compose-drift.sh
+# It also holds `org.georiva.config-sha256` to the files it names: a service
+# that bind-mounts a file of this repo carries that file's hash in the label,
+# because compose recreates a container for a changed label and never for a
+# changed file.
+#
+# Run from anywhere:
+#   .github/scripts/check-compose-drift.sh
+#   .github/scripts/check-compose-drift.sh --write-hashes   after editing such a file
 
 set -euo pipefail
+
+write_hashes=false
+case "${1:-}" in
+    "") ;;
+    --write-hashes) write_hashes=true ;;
+    *) sed -n '/^# Run from/,/^$/s/^# \{0,1\}//p' "$0" >&2; exit 1 ;;
+esac
 
 repo="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$repo"
@@ -41,13 +55,61 @@ UID=1000
 GID=1000
 EOF
 
-# Nothing from the caller's shell may leak into the interpolation.
+# Nothing from the caller's shell may leak into the interpolation. The project
+# name is fixed because the root file takes it from the folder, a worktree's too.
 render() {
-    env -i PATH="$PATH" HOME="$HOME" docker compose -f "$1" --env-file "$work/env" config --format json
+    env -i PATH="$PATH" HOME="$HOME" COMPOSE_PROJECT_NAME=georiva docker compose -f "$1" --env-file "$work/env" config --format json
+}
+
+# A service, the hash its label holds ("none" without one) and the hash of the
+# repo files it bind-mounts, per line. Files git does not track are the
+# server's own (plugins.toml), not a release's.
+config_hashes() {
+    local service label sources source files
+    while IFS=$'\t' read -r service label sources; do
+        files=()
+        while read -r source; do
+            [[ -f "$source" ]] && git ls-files --error-unmatch "$source" >/dev/null 2>&1 && files+=("$source")
+        done < <(jq -r '.[]' <<<"$sources")
+        ((${#files[@]})) || continue
+        echo "$service $label $(cat "${files[@]}" | sha256sum | cut -d' ' -f1)"
+    done < <(jq -r '.services | to_entries[] | [
+        .key,
+        (.value.labels["org.georiva.config-sha256"] // "none"),
+        ([.value.volumes[]? | select(.type == "bind") | .source] | tojson)
+      ] | join("\t")' "$1")
+}
+
+check_config_hashes() {
+    local file="$1" service label hash stale=0
+    while read -r service label hash; do
+        [[ "$label" == "$hash" ]] && continue
+        if $write_hashes && [[ "$label" != none ]]; then
+            sed -i "s/org\.georiva\.config-sha256: $label\$/org.georiva.config-sha256: $hash/" "$file"
+            echo "$file: $service updated"
+            continue
+        fi
+        echo "$file: $service needs the label org.georiva.config-sha256: $hash (it has: $label)" >&2
+        stale=1
+    done < <(config_hashes "$2")
+    return "$stale"
 }
 
 render docker-compose.yml >"$work/root.json"
 render deploy/docker-compose.yml >"$work/deploy.json"
+
+hashes_ok=true
+check_config_hashes docker-compose.yml "$work/root.json" || hashes_ok=false
+check_config_hashes deploy/docker-compose.yml "$work/deploy.json" || hashes_ok=false
+if ! $hashes_ok; then
+    cat >&2 <<'EOF'
+
+A config file these services bind-mount has changed, and running servers would
+keep the old one. Record the change with: just deploy-config-hashes
+EOF
+    exit 1
+fi
+if $write_hashes; then exit 0; fi
 
 if jq -e '[.services[] | select(has("build"))] | length > 0' "$work/deploy.json" >/dev/null; then
     echo "deploy/docker-compose.yml must build nothing; these services have build:" >&2

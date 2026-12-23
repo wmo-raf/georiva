@@ -29,6 +29,7 @@ from django.utils.translation import gettext_lazy
 from wagtail.admin.views.generic.base import BaseListingView
 from wagtail.admin.widgets import HeaderButton
 
+from georiva.core import feed_permissions
 from georiva.core.models import Collection
 from georiva.harvest.models import HarvestFeed
 from georiva.ingestion.models import PushFeed
@@ -184,7 +185,7 @@ def _pull_rows(request, now, pk=None):
                 detail_url=reverse("data_feed_detail", kwargs={"pk": feed.pk}),
                 # Its Settings tab (ADR 0060).
                 edit_url=settings_url(feed),
-                delete_url=feed.delete_url,
+                delete_url=feed.delete_url if feed_permissions.may_delete(request.user, feed) else None,
                 cadence_label=_("every %(interval)s") % {"interval": _humanize_minutes(feed.cadence_minutes)},
                 last_activity_at=feed.last_run_at,
                 collection_count=feed.collection_count,
@@ -200,7 +201,7 @@ def _pull_rows(request, now, pk=None):
                     "products_url": reverse("feed_derived_products", args=[feed.pk]),
                     "recheck_url": (
                         reverse("harvest_recheck_upstream", kwargs={"pk": feed.pk})
-                        if issubclass(feed_class, HarvestFeed)
+                        if issubclass(feed_class, HarvestFeed) and feed_permissions.may_change(request.user, feed)
                         else None
                     ),
                     # last_run_message survives a later success: shown only while it is current.
@@ -248,7 +249,11 @@ def _push_rows(request, now, pk=None):
                 status=push_health(feed, now),
                 detail_url=reverse("push_feed_page", args=[feed.pk]),
                 edit_url=settings_url(feed),
-                delete_url=reverse("push_feed_delete", args=[feed.pk]),
+                delete_url=(
+                    reverse("push_feed_delete", args=[feed.pk])
+                    if feed_permissions.may_delete(request.user, feed)
+                    else None
+                ),
                 cadence_label=(
                     _("expected every %(interval)s")
                     % {"interval": _humanize_minutes(int(interval.total_seconds() // 60))}
@@ -260,6 +265,11 @@ def _push_rows(request, now, pk=None):
                 collection_count=feed.collection_count,
                 collections_url=reverse("push_feed_collections", args=[feed.pk]),
                 extras={
+                    "upload_url": (
+                        reverse("push_feed_upload", args=[feed.pk])
+                        if feed_permissions.may_change(request.user, feed)
+                        else None
+                    ),
                     "recent_rejections": feed.recent_rejections,
                     "accepted_files": feed.accepted_files,
                     "accepted_bytes": feed.accepted_bytes or 0,
@@ -366,12 +376,13 @@ class FeedIndexView(CardListingMixin, BaseListingView):
         attach_history(rows, timezone.now())
 
     def get_add_url(self):
-        return reverse("add_data")
+        return reverse("add_data") if feed_permissions.may_add_any(self.request.user) else None
 
     @cached_property
     def header_buttons(self):
+        add = [HeaderButton(label=_("Add feed"), url=reverse("add_data"), icon_name="plus")]
         return [
-            HeaderButton(label=_("Add feed"), url=reverse("add_data"), icon_name="plus"),
+            *(add if feed_permissions.may_add_any(self.request.user) else []),
             # Its only way in: the page has no menu item.
             HeaderButton(
                 label=_("Ingestion activity"),

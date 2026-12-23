@@ -272,7 +272,8 @@ The assets bucket uses `custom_domain` and `querystring_auth=False`, so an asset
 other bucket is reached server-side, on the internal endpoint.
 
 The bucket's policy is anonymous read **except under Restricted prefixes**. It is generated from the database, not
-set once: a Catalog, Collection or Variable whose Download access is Restricted has its prefix denied, and such an
+set once: a Catalog, Collection or Variable whose Download access is Restricted has its prefix denied, as has a
+Collection that is not public, or is inactive itself or through its Catalog, and such an
 asset's href is the Download gate, which logs the download and redirects to a short-lived signed URL
 ([ADR 0057](../adr/0057-downloads-can-be-restricted-to-grantees-without-hiding-the-data.md)). Titiler still draws a
 Restricted prefix, because it reads with the service's own keys.

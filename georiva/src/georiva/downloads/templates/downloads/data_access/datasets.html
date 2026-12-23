@@ -6,7 +6,8 @@
     <link rel="stylesheet" href="{% static 'core/css/badges.css' %}">
     <link rel="stylesheet" href="{% static 'core/css/tree.css' %}">
     <style>
-        .gr-access-readonly { margin-top: 1rem; }
+        .gr-access-readonly,
+        .gr-access-not-applied { margin-top: 1rem; }
         .gr-access-layout {
             display: grid;
             grid-template-columns: minmax(18rem, 2fr) minmax(18rem, 3fr);
@@ -160,6 +161,24 @@
 {% endblock %}
 
 {% block tab_content %}
+    {% if not_applied %}
+        <div class="help-block help-warning gr-access-not-applied" role="status">
+            {% icon name="warning" %}
+            <p><strong>{% trans "Not yet applied in storage" %}</strong></p>
+            {% if not_applied.readable %}
+                <p>{% trans "Files here can still be opened by anyone who has their direct address:" %}
+                    {% for prefix in not_applied.readable %}<code>{{ prefix }}</code>{% if not forloop.last %}, {% endif %}{% endfor %}</p>
+            {% endif %}
+            {% if not_applied.blocked %}
+                <p>{% trans "Files here are still blocked at their direct address:" %}
+                    {% for prefix in not_applied.blocked %}<code>{{ prefix }}</code>{% if not forloop.last %}, {% endif %}{% endfor %}</p>
+            {% endif %}
+            <p>{% trans "A change usually takes a few seconds to apply. GeoRiva tries again every five minutes until it succeeds." %}</p>
+            {% if not_applied.error and can_change %}
+                <p>{% blocktrans with error=not_applied.error %}The last attempt failed: {{ error }}{% endblocktrans %}</p>
+            {% endif %}
+        </div>
+    {% endif %}
     <div class="gr-access-layout">
         <section class="gr-access-panel" aria-labelledby="gr-access-tree-title">
             <div class="gr-access-panel__header">

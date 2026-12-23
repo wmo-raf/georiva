@@ -10,7 +10,9 @@ from django.urls import reverse, reverse_lazy
 from django.utils.translation import gettext as _
 from django.utils.translation import ngettext
 from wagtail.admin.forms import WagtailAdminModelForm
+from wagtail.permission_policies import ModelPermissionPolicy
 
+from georiva.core import feed_permissions
 from georiva.organisations.access import get_org_object_or_404
 from georiva.sources.models import DataFeed
 from georiva.sources.registry import data_feed_viewset_registry
@@ -144,6 +146,8 @@ def data_feed_detail(request, pk):
     from georiva.sources.models import FetchRun
 
     feed = get_org_object_or_404(request, DataFeed, pk=pk)
+    if request.method == "POST":
+        feed_permissions.require(feed_permissions.may_change(request.user, feed))
     real_feed = feed.get_real_instance()
     run_words = _run_words(real_feed)
 
@@ -178,6 +182,7 @@ def data_feed_detail(request, pk):
         "real_feed": real_feed,
         "run_words": run_words,
         "check_results": check_results,
+        "may_change": feed_permissions.may_change(request.user, feed),
         "views": views,
     }
     if views.calendar:
@@ -221,6 +226,8 @@ def _collection_cards(request, feed, real_feed):
     from georiva.core.views.feed_settings import collection_url
     from georiva.ingestion.derived_variables import primary_source_name
 
+    may_change = feed_permissions.may_change(request.user, feed)
+    may_delete_collections = feed_permissions.may_delete_collections(request.user)
     links = [link.get_real_instance() for link in feed.collection_links.select_related("collection").all()]
     link_by_key = {link.definition_key: link for link in links if link.definition_key}
     # What a harvest maps each Variable from: shown under the card's Variables.
@@ -245,14 +252,14 @@ def _collection_cards(request, feed, real_feed):
             # Everything about it, the link's source settings first (ADR 0061 §2).
             {"label": _("Settings"), "url": collection_url(feed, collection)},
         ]
-        if definition is not None and len(definition.variables) > 1:
+        if may_change and definition is not None and len(definition.variables) > 1:
             actions.append(
                 {
                     "label": _("Choose variables"),
                     "url": reverse("definition_collection_vars_edit", kwargs={"feed_pk": feed.pk, "link_pk": link.pk}),
                 }
             )
-        if definition is not None:
+        if may_delete_collections and definition is not None:
             actions.append(
                 {
                     "label": _("Remove"),
@@ -298,7 +305,9 @@ def _collection_cards(request, feed, real_feed):
                         ),
                         "primary": True,
                     }
-                ],
+                ]
+                if may_change
+                else [],
             }
         )
     # A collection no definition declares: a harvest's, or one whose plugin dropped its definition.
@@ -328,6 +337,7 @@ def data_feed_edit(request, pk):
         form_cls, step = _global_config_form_class(real_cls, include_base=True, exclude=("catalog",)), FEED
 
     form = form_cls(request.POST or None, instance=real_feed)
+    editable = feed_permissions.editable_or_read_only(request, feed, form)
     if request.method == "POST" and form.is_valid():
         form.save()
         messages.success(request, _("Feed details updated."))
@@ -348,7 +358,7 @@ def data_feed_edit(request, pk):
     return render(
         request,
         "georivasources/data_feed_edit.html",
-        {**settings_context(request, feed, step), "form": form, "fixed": fixed},
+        {**settings_context(request, feed, step), "form": form, "fixed": fixed, "editable": editable},
     )
 
 
@@ -361,7 +371,6 @@ def data_feed_delete(request, pk):
     deletes on an explicit POST.
     """
     from wagtail.admin.auth import permission_denied
-    from wagtail.permissions import ModelPermissionPolicy
 
     from georiva.core.views.feed_page import shell_context
     from georiva.processing import products
@@ -370,8 +379,7 @@ def data_feed_delete(request, pk):
 
     # Same gate the per-subclass viewset DeleteView enforced: delete permission
     # on the concrete feed model (base DataFeed for rows whose plugin is gone).
-    real_cls = feed.get_real_instance_class() or DataFeed
-    if not ModelPermissionPolicy(real_cls).user_has_permission(request.user, "delete"):
+    if not feed_permissions.may_delete(request.user, feed):
         return permission_denied(request)
 
     catalog = feed.catalog
@@ -417,6 +425,7 @@ def definition_collection_add(request, feed_pk, definition_key):
     from georiva.sources.setup_service import SourceSetupService
 
     feed = get_org_object_or_404(request, DataFeed, pk=feed_pk)
+    feed_permissions.require(feed_permissions.may_change(request.user, feed))
 
     real_feed = feed.get_real_instance()
     real_cls = type(real_feed)
@@ -545,6 +554,7 @@ def definition_collection_remove_confirm(request, feed_pk, link_pk):
     from georiva.sources.models import DataFeedCollectionLink
 
     feed = get_org_object_or_404(request, DataFeed, pk=feed_pk)
+    feed_permissions.require(feed_permissions.may_delete_collections(request.user))
     base_link = get_org_object_or_404(request, DataFeedCollectionLink, pk=link_pk, data_feed=feed)
     link = base_link.get_real_instance()
     collection = link.collection
@@ -584,6 +594,7 @@ def definition_collection_vars_edit(request, feed_pk, link_pk):
     from georiva.sources.setup_service import SourceSetupService
 
     feed = get_org_object_or_404(request, DataFeed, pk=feed_pk)
+    feed_permissions.require(feed_permissions.may_change(request.user, feed))
     base_link = get_org_object_or_404(request, DataFeedCollectionLink, pk=link_pk, data_feed=feed)
     link = base_link.get_real_instance()
     collection = link.collection
@@ -597,6 +608,8 @@ def definition_collection_vars_edit(request, feed_pk, link_pk):
         return redirect(back)
 
     existing_slugs = set(collection.variables.values_list("slug", flat=True))
+    # Without it, what the collection has stays ticked: its variables can be added to, not removed.
+    may_remove = feed_permissions.may_delete_collections(request.user)
     trail = [
         {"url": collection_url(feed, collection), "label": collection.name},
         {"url": None, "label": _("Choose variables")},
@@ -605,7 +618,11 @@ def definition_collection_vars_edit(request, feed_pk, link_pk):
     if request.method == "POST":
         selected_keys = set(request.POST.getlist("variables"))
         adding = [v for v in definition.variables if v.key in selected_keys and slugify(v.key) not in existing_slugs]
-        removing = [v for v in definition.variables if v.key not in selected_keys and slugify(v.key) in existing_slugs]
+        removing = [
+            v
+            for v in definition.variables
+            if may_remove and v.key not in selected_keys and slugify(v.key) in existing_slugs
+        ]
 
         if removing and request.POST.get("confirmed") != "1":
             doomed = collection.variables.filter(slug__in=[slugify(v.key) for v in removing]).annotate(
@@ -657,6 +674,7 @@ def definition_collection_vars_edit(request, feed_pk, link_pk):
             "definition": definition,
             "collection": collection,
             "variable_groups": variable_groups,
+            "may_remove": may_remove,
             "var_total": len(definition.variables),
             "cancel_url": back,
         },
@@ -668,6 +686,13 @@ def data_feed_add_select(request):
     for cls in get_all_child_models(DataFeed):
         model_name = cls._meta.model_name
         has_wizard = bool(cls.get_collection_definitions())
+        if has_wizard or cls.setup_url_name:
+            offered = feed_permissions.may_add(request.user, cls)
+        else:
+            # Its viewset's own form, and that form's own check.
+            offered = ModelPermissionPolicy(cls).user_has_permission(request.user, "add")
+        if not offered:
+            continue
 
         if cls.setup_url_name:
             has_wizard = True
@@ -716,6 +741,8 @@ def _get_model_or_redirect(request, model_name):
     if not model_cls:
         messages.error(request, _("Unknown source type: %s") % model_name)
         return None, redirect("setup_wizard_select")
+    # Every step of the wizard, and its save, comes through here.
+    feed_permissions.require(feed_permissions.may_add(request.user, model_cls))
     return model_cls, None
 
 
@@ -780,7 +807,11 @@ def _global_config_form_class(model_cls, include_base=False, exclude=()):
 
 def setup_wizard_select(request):
     """Step 0: pick source type."""
-    capable = [cls for cls in get_all_child_models(DataFeed) if cls.get_collection_definitions()]
+    capable = [
+        cls
+        for cls in get_all_child_models(DataFeed)
+        if cls.get_collection_definitions() and feed_permissions.may_add(request.user, cls)
+    ]
     source_types = [{"model_name": cls.__name__, "verbose_name": cls._meta.verbose_name} for cls in capable]
     breadcrumbs = [
         {"url": reverse_lazy("wagtailadmin_home"), "label": _("Home")},
@@ -1247,6 +1278,8 @@ def data_feed_ingestions(request, feed_pk):
     from georiva.ingestion.models import FileIngestion
 
     feed = get_org_object_or_404(request, DataFeed, pk=feed_pk)
+    if request.method == "POST":
+        feed_permissions.require(feed_permissions.may_change(request.user, feed))
 
     # Synchronous, ephemeral dry run (PRD #217): scan MinIO under the feed's
     # catalog prefix; results render on this POST response, nothing persists.
@@ -1321,6 +1354,7 @@ def data_feed_ingestions(request, feed_pk):
         "current_collection": raw_collection or "",
         "no_collection_value": NO_COLLECTION,
         "check_results": check_results,
+        "may_change": feed_permissions.may_change(request.user, feed),
     }
     return render(request, "georivasources/data_feed_ingestions.html", context)
 
@@ -1343,6 +1377,8 @@ def data_feed_fetch_run_detail(request, feed_pk, run_pk):
     from georiva.sources.models import FetchedFile, FetchRun
 
     feed = get_org_object_or_404(request, DataFeed, pk=feed_pk)
+    if request.method == "POST":
+        feed_permissions.require(feed_permissions.may_change(request.user, feed))
     real_feed = feed.get_real_instance()
     run_words = _run_words(real_feed)
     run = with_live_counters(get_org_object_or_404(request, FetchRun, pk=run_pk, data_feed=feed))
@@ -1399,6 +1435,7 @@ def data_feed_fetch_run_detail(request, feed_pk, run_pk):
         "duration": run_duration_seconds(run),
         "files": files,
         "runs_url": runs_url,
+        "may_change": feed_permissions.may_change(request.user, feed),
         "liveness": liveness,
         "progress": run_progress_display(run),
         "progress_url": reverse("data_feed_fetch_run_progress", kwargs={"feed_pk": feed.pk, "run_pk": run.pk}),
@@ -1491,6 +1528,7 @@ def data_feed_fetch_run_recover(request, feed_pk, run_pk):
     from georiva.sources.models import FetchRun
 
     feed = get_org_object_or_404(request, DataFeed, pk=feed_pk)
+    feed_permissions.require(feed_permissions.may_change(request.user, feed))
     real_feed = feed.get_real_instance()
     run_words = _run_words(real_feed)
     run = get_org_object_or_404(request, FetchRun, pk=run_pk, data_feed=feed)

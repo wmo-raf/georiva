@@ -20,13 +20,13 @@
 {% endblock %}
 
 {% block settings_body %}
-    <p class="gr-settings-actions">
+    {% if may_change %}<p class="gr-settings-actions">
         <a href="{{ add_sample_url }}" class="button button-small bicolor button--icon">{% icon name="plus" wrapped=1 %}{% trans "Add from a sample file" %}</a>
-    </p>
+    </p>{% endif %}
     {% trans "This feed fills no collection yet." as no_collections %}
     {% include "core/object_page/_collection_cards.html" with empty_text=no_collections %}
 
-    <section class="gr-panel" id="derived">
+    {% if may_change %}<section class="gr-panel" id="derived">
         <div class="gr-panel__head">
             <h3 class="gr-panel__title">{% trans "Derived variables" %}</h3>
         </div>
@@ -47,7 +47,7 @@
                 </div>
             </form>
         </div>
-    </section>
+    </section>{% endif %}
 
     {{ units|json_script:"unit-options" }}
     {{ source_options|json_script:"source-options" }}
@@ -56,6 +56,7 @@
 
 {% block extra_js %}
 {{ block.super }}
+{% if may_change %}
 {% include "georivaingestion/_variable_cards_js.html" %}
 <script>
 document.addEventListener('DOMContentLoaded', function () {
@@ -96,4 +97,5 @@ document.addEventListener('DOMContentLoaded', function () {
     });
 });
 </script>
+{% endif %}
 {% endblock %}

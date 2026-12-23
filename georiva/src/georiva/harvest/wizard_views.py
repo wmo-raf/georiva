@@ -47,6 +47,8 @@ from django.views.decorators.http import require_POST
 
 # The Push Feed Wizard's Sample File needs the same two things of a scanned
 # variable — a Unit for its unit string, and bounds rounded outward — and has them.
+from georiva.core import feed_permissions
+from georiva.core.feed_permissions import adds_a_feed
 from georiva.core.selection import chooses, described, field_key, selection_of
 from georiva.core.time_statistic import INSTANT, PRECEDING_INTERVAL, RUN_START, SINCE_RESET, Declared
 from georiva.core.unit_utils import Conversion, ConversionRefused, proposes_water
@@ -151,6 +153,13 @@ def _too_slow(why) -> str:
 # ── Step 1: the catalog's address ───────────────────────────────────────────
 
 
+def _harvest_feed():
+    from georiva.harvest.models import HarvestFeed
+
+    return HarvestFeed
+
+
+@adds_a_feed(_harvest_feed)
 def harvest_wizard_step1(request):
     require_active_org(request)
     session = _session(request)
@@ -200,6 +209,7 @@ def _survey_address(address: str):
 # ── Step 2: pick a collection ───────────────────────────────────────────────
 
 
+@adds_a_feed(_harvest_feed)
 def harvest_wizard_step2(request):
     require_active_org(request)
     session = _session(request)
@@ -264,6 +274,7 @@ def _choose(session: dict, collection_id: str, title: str, survey: dict) -> None
 # ── Step 3: what the survey found ───────────────────────────────────────────
 
 
+@adds_a_feed(_harvest_feed)
 def harvest_wizard_step3(request):
     require_active_org(request)
     session = _session(request)
@@ -354,6 +365,7 @@ def _collect(request, session: dict):
 # ── Step 4: choose images, confirm where their files are ────────────────────
 
 
+@adds_a_feed(_harvest_feed)
 def harvest_wizard_step4(request):
     require_active_org(request)
     session = _session(request)
@@ -930,6 +942,7 @@ def _store_fields(session: dict, offered: list[dict], posted) -> dict:
     return {"rows": rows, "details": details, "pairs": pairs}
 
 
+@adds_a_feed(_harvest_feed)
 @require_POST
 def harvest_wizard_step4_read(request):
     """Read one map of each field ticked on step 4 that has none yet, as the
@@ -1438,6 +1451,7 @@ def _planned_vectors(session: dict) -> list[PlannedVariable]:
 # ── Step 5: schedule and save ───────────────────────────────────────────────
 
 
+@adds_a_feed(_harvest_feed)
 def harvest_wizard_step5(request):
     from georiva.core.models import Catalog
 
@@ -1730,6 +1744,7 @@ def harvest_recheck_upstream(request, pk):
     from .models import HarvestFeed
 
     feed = get_object_or_404(scoped_queryset(request, HarvestFeed.objects.all()), pk=pk)
+    feed_permissions.require(feed_permissions.may_change(request.user, feed))
     here = reverse("harvest_recheck_upstream", kwargs={"pk": feed.pk})
     checks = request.session.get(_RECHECK_KEY, {})
     opened = checks.get(str(feed.pk), {})

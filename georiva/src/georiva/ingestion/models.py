@@ -27,7 +27,6 @@ from django.db import models, transaction
 from django.db.models import Max, Q
 from django.utils import timezone as dj_timezone
 from django.utils.translation import gettext_lazy as _
-from wagtail.snippets.models import register_snippet
 
 from georiva.events.context import ensure_context, update_context, use_context
 from georiva.events.models import DomainEvent
@@ -75,14 +74,14 @@ def organisation_id_for_key(file_path: str):
     return Organisation.objects.filter(slug=slug).values_list("pk", flat=True).first()
 
 
-@register_snippet
 class FileIngestion(models.Model):
     """Per-file record of processing a single file from MinIO into STAC items and assets."""
 
     # Written before its collections are known, so there is no FK chain to an
     # organisation to follow. Its owner is the first segment of ``file_path`` —
     # the org slug, by the storage grammar — and the one listing that shows these
-    # (the ingestion SSE snapshot) filters on that prefix directly.
+    # (the ingestion SSE snapshot) filters on that prefix directly. That is why it
+    # is not a snippet: it is read on the ingestion pages, never on generic ones.
     ORGANISATION_LOOKUP = NOT_ORM_SCOPABLE
 
     class Status(models.TextChoices):
@@ -2001,7 +2000,6 @@ class PushSenderRevoked(_PushSenderEvent):
 from task_ferry.models import Job  # noqa: E402
 
 
-@register_snippet
 class FileIngestionJob(Job):
     # Same storage-key ownership as the FileIngestion it tracks.
     ORGANISATION_LOOKUP = NOT_ORM_SCOPABLE

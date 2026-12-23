@@ -183,6 +183,10 @@ georiva/src/georiva/          # Main Django application
 ├── organisations/            # Multi-tenancy (ADR 0011–0018)
 │   ├── ownership.py          # scope_rows / belongs_to_active_org — the tenancy choke point
 │   ├── access.py             # may_see_private, require_active_org
+│   ├── scoping.py            # OrgScopedViewSetMixin and the viewset seams; the guard on routes naming any model
+│   ├── bulk_actions.py       # Wagtail's one bulk-action route, pages and snippets alike, on this org's rows only
+│   ├── claimed_routes.py     # as_wagtail_serves_it: wraps a view that takes over one of Wagtail's admin routes
+│   ├── pages_api.py          # The admin's pages API, inside the org's tree
 │   └── pages.py              # Closes Wagtail's own pk-taking page views (ADR 0016)
 ├── stac/                     # STAC API (views, serializers, URLs)
 ├── edr/                      # EDR API — metadata plane only (data queries not yet implemented)
@@ -199,6 +203,8 @@ georiva/src/georiva/          # Main Django application
 │                             #   `is_restricted`, `may_download`, `asset_public_url`, `download_gate_path`); views.py is
 │                             #   the Download gate; models.py the DownloadLog. Never decide access from a `download_access` field — it is one
 │                             #   object's own setting, and the answer is inherited; reading it to show that setting is fine
+│                             #   bucket_policy.py generates and puts the storage policy that makes it real; applied_policy.py
+│                             #   says where storage does not follow the settings yet
 │                             #   display.py is the display address of Shapes (a GeoJSON a page draws itself, ADR 0067):
 │                             #   visibility only, no Download access, no log; build it with `display_path`
 ├── pages/                    # Wagtail CMS pages (home, datasets)
@@ -330,6 +336,9 @@ Defined in `api/urls.py`:
   only when `collection_settings.may_change(user)`; likewise `catalog_settings`, `variable_settings`). A new field on
   one of these models is not editable until it is put on a tab. Download access is set only through
   `DatasetTree.propose` — on the Download access page, or a feed's Download access step
+- **Feed permissions**: a feed view that changes something asks `core/feed_permissions.py` (`may_add`, `may_change`,
+  `may_delete`, `may_delete_collections`), and so does the link or button leading to it; `register_admin_urls` checks
+  admin access only. `core/tests/test_feed_permissions.py` posts to every feed route as a member holding no permission
 - **Feeds in the admin**: everything a feed's wizard set up is changed from the feed's Settings (ADR 0061), whose steps
   follow the wizard — a new wizard question gets a place on its step, and a Catalog, Collection or Variable reached
   from a feed is linked with `feed_settings.collection_url(feed, obj)` (likewise `catalog_url`, `variable_url`), not
@@ -365,7 +374,8 @@ Defined in `api/urls.py`:
   written only by the instance admin (ADR 0011). Scope through the dispatcher — `organisations/ownership.py`'s
   `scope_rows` for a queryset, `belongs_to_active_org` for an object in hand — never by reading declarations
   yourself. Wagtail pages are org-owned through the Site → root-page link; the dispatcher scopes them, and
-  Wagtail's own pk-taking page views are closed by `organisations/pages.py` (ADR 0016)
+  Wagtail's own pk-taking page views are closed by `organisations/pages.py` (ADR 0016). Register a snippet only with a
+  viewset that mixes in `OrgScopedViewSetMixin`: a bare `register_snippet` on a model an organisation owns is a 404
 - **Storage paths**: Org-first, time-partitioned: `{org}/{catalog}/{collection}/{variable}/{year}/{month}/{day}/`
   — the first segment of every key on every bucket is the owning organisation's slug. One exception, on the
   `publications` bucket only: `PublicationSink.instance_wide(root)` roots a publication at `{root}/` for a foreign

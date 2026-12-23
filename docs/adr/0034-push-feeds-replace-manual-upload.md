@@ -45,7 +45,8 @@ Manual Upload already covers the human half of "files are sent to us": `ManualUp
      keeps the access key. Rotate and Revoke are on the feed's page, and deleting the feed revokes its senders.
    - **People** upload on the feed's page. GeoRiva writes the object and records the delivery itself.
    - Managing machine senders needs `manage_push_senders`. The feed itself uses the same organisation-scoped model
-     permissions as pull feeds.
+     permissions as pull feeds (`core/feed_permissions.py`): `add` to set one up, `change` to change it, upload to it
+     and retry its deliveries, `delete` to delete it. Every member holds the first two through Data Managers.
 5. **Machine senders upload over the S3 API only,** through an nginx route to MinIO, behind whatever TLS fronts the
    admin site. No FTP or SFTP. The feed page shows an `rclone` config built from `MINIO_PUBLIC_ENDPOINT`, and warns
    while that address is plain HTTP.

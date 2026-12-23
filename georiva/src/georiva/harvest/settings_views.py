@@ -11,6 +11,7 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils.translation import gettext as _
 
+from georiva.core import feed_permissions
 from georiva.core.models import Variable
 from georiva.organisations.access import scoped_queryset
 
@@ -33,6 +34,7 @@ def harvest_settings_upstream(request, pk):
         {
             **settings_context(request, feed, UPSTREAM),
             "harvest": feed,
+            "may_change": feed_permissions.may_change(request.user, feed),
             "recheck_url": reverse("harvest_recheck_upstream", kwargs={"pk": feed.pk}),
         },
     )
@@ -70,6 +72,7 @@ def harvest_settings_variables(request, pk):
         {
             **settings_context(request, feed, VARIABLES),
             "harvest": feed,
+            "may_change": feed_permissions.may_change(request.user, feed),
             "rows": rows,
             "unread": unread,
             "add_url": reverse("harvest_add_variables", kwargs={"pk": feed.pk}),
@@ -84,6 +87,8 @@ def variable_mapping_tab(request, feed, variable, frame):
     from .settings_forms import VariableMappingForm
 
     form = VariableMappingForm(request.POST or None, feed=feed, variable=variable)
+    # The feed's to change, not the Collection's.
+    editable = feed_permissions.editable_or_read_only(request, feed, form)
     if request.method == "POST" and form.is_valid():
         row = form.save()
         if row is None:
@@ -96,7 +101,7 @@ def variable_mapping_tab(request, feed, variable, frame):
         request,
         "georivaharvest/settings_variable_mapping.html",
         "mapping",
-        {"form": form, "editable": True, "cancel_url": frame.cancel_url(), "harvest": feed},
+        {"form": form, "editable": editable, "cancel_url": frame.cancel_url(), "harvest": feed},
     )
 
 
@@ -123,6 +128,7 @@ def harvest_add_variables(request, pk):
     from .wizard_views import _wait_for
 
     feed = _harvest(request, pk)
+    feed_permissions.require(feed_permissions.may_change(request.user, feed))
     here = reverse("harvest_add_variables", kwargs={"pk": feed.pk})
     checks = request.session.get(_ADD_KEY, {})
     opened = checks.get(str(feed.pk), {})
@@ -186,6 +192,7 @@ def harvest_add_variables_read(request, pk):
     from .wizard_views import _wait_for, read_fields_answer
 
     feed = _harvest(request, pk)
+    feed_permissions.require(feed_permissions.may_change(request.user, feed))
     opened = request.session.get(_ADD_KEY, {}).get(str(feed.pk), {})
     token = request.GET.get("check")
     if request.method != "POST" or token not in opened:

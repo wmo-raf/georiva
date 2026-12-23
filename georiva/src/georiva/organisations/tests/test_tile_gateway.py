@@ -51,6 +51,26 @@ ALLOW = 204
 DENY = 403
 
 
+#: Martin's triple, naming the public collection of the paths below.
+MARTIN_TRIPLE = "org=kenya&catalog=forecast&collection=rainfall"
+
+#: Paths whose segments are not the same once normalised.
+REWRITTEN_PATHS = (
+    "/titiler/kenya/forecast/rainfall/x/../../other/rain/point/37,0",
+    "/titiler/kenya/forecast/rainfall/x/%2e%2e/%2E%2E/other/rain/point/37,0",
+    "/titiler/kenya/forecast/rainfall/x/.%2e/%2e./other/rain/point/37,0",
+    "/titiler/kenya/forecast/rainfall/x%2F..%2f..%2Fother/rain/point/37,0",
+    "/titiler/kenya/forecast/rainfall/x%5C..%5cother/rain/point/37,0",
+    "/titiler/kenya/forecast/rainfall/x\\..\\other/rain/point/37,0",
+    "/titiler/kenya/forecast/rainfall/./rain/point/37,0",
+    "/titiler/kenya/forecast/rainfall/rain/x/..",
+    "/titiler/kenya/forecast/rainfall/rain/x#/y",
+    "/titiler/kenya/forecast/rainfall/x/../../../../uganda/forecast/other/rain/point/37,0",
+    "/martin/boundary_stats/../../titiler/kenya/forecast/other/rain/point/37,0",
+    "/martin/boundary_stats/%2e%2e/catalog",
+)
+
+
 def titiler_uri(collection_slug, org="kenya", catalog="forecast", variable=None):
     """A Titiler tile URL of the shape ``core.machine_plane`` builds."""
     variable = variable or collection_slug
@@ -154,6 +174,24 @@ class ScopeOfTests(TestCase):
         trying to be two things at once."""
         scope = scope_of("/titiler/kenya/forecast/priv%61te/v/preview.webp")
         self.assertEqual(scope.collection, "priv%61te")
+
+    def test_an_address_the_proxy_would_rewrite_scopes_to_nothing(self):
+        """The address judged is the address the tile server is asked for."""
+        for path in REWRITTEN_PATHS:
+            with self.subTest(path=path):
+                self.assertIsNone(scope_of(f"{path}?{MARTIN_TRIPLE}"))
+
+    def test_encoding_that_moves_no_segment_is_still_an_address(self):
+        root = "/titiler/kenya/forecast/rainfall/rain"
+        for uri in (
+            f"{root}/point/37%2C0?time=2026-03-01T12%3A00%3A00Z",
+            f"{root}/point/37,0?time=2026-03-01T12:00:00%2B00:00",
+            f"{root}/preview.webp?style=a%2Fb&note=/../x",
+            f"{root}/tiles/WebMercatorQuad/6/38/32@2x.png",
+            f"{root}/tiles/WebMercatorQuad/6/38/32/10/20.json",
+        ):
+            with self.subTest(uri=uri):
+                self.assertEqual(tuple(scope_of(uri)), ("kenya", "forecast", "rainfall"))
 
 
 class WmtsScopeOfTests(TestCase):
@@ -337,6 +375,10 @@ class TitilerTilesTests(TileGatewayTestCase):
 
     def test_a_uri_the_grammar_does_not_recognise_is_refused(self):
         self.assertEqual(self.ask("/titiler/openapi.json"), DENY)
+
+    def test_an_address_with_dot_segments_is_refused(self):
+        uri = f"/titiler/kenya/forecast/{PUBLIC_SLUG}/x/../../{PRIVATE_SLUG}/{PRIVATE_SLUG}/point/37,0"
+        self.assertEqual(self.ask(uri), DENY)
 
     def test_a_missing_original_uri_is_refused(self):
         self.assertEqual(self.client.get(reverse("tile_auth")).status_code, DENY)

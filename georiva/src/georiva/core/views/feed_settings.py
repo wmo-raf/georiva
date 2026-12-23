@@ -21,6 +21,7 @@ from django.shortcuts import redirect, render
 from django.urls import path, reverse
 from django.utils.translation import gettext as _
 
+from georiva.core import feed_permissions
 from georiva.core.models import Catalog, Collection, Variable
 from georiva.organisations.access import get_org_object_or_404, is_org_admin
 
@@ -469,7 +470,8 @@ def _collection_variables(request, feed, collection, frame):
     ]
     actions = []
     real = _real(feed)
-    if url_kind(feed) == PUSH:
+    may_change = feed_permissions.may_change(request.user, feed)
+    if may_change and url_kind(feed) == PUSH:
         actions.append({"label": _("Add from a sample file"), "url": reverse("push_feed_add_sample", args=[feed.pk])})
         actions.append(
             {
@@ -477,7 +479,7 @@ def _collection_variables(request, feed, collection, frame):
                 "url": reverse("push_feed_settings_collections", args=[feed.pk]) + "#derived",
             }
         )
-    else:
+    elif may_change:
         link = real.collection_links.filter(collection=collection).first()
         definition = _definition_of(real, link)
         if link is not None and definition is not None and len(definition.variables) > 1:

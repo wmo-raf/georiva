@@ -118,7 +118,7 @@
                     {% endfor %}
                 </tbody>
             </table>
-            {% if shortfall.feed %}
+            {% if shortfall.feed and may_run %}
                 <div class="gr-panel__band gr-panel__head">
                     <p class="gr-run__hint">{% trans "A change to a variable takes effect at the next harvest." %}</p>
                     <div class="gr-panel__actions">
@@ -135,7 +135,7 @@
         </section>
     {% endif %}
 
-    {% if run.is_open %}
+    {% if run.is_open and may_run %}
         <form method="post" class="gr-run__actions">
             {% csrf_token %}
             <input type="hidden" name="action" value="close">

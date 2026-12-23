@@ -30,10 +30,10 @@ class DataMenuTests(TestCase):
         children = sorted(data_item.menu.menu_items_for_request(request), key=lambda i: i.order)
         return [str(i.label) for i in children]
 
-    def _member_with(self, *codenames):
+    def _member_with(self, *codenames, username="member"):
         from django.contrib.auth.models import Permission
 
-        user = User.objects.create_user("member", "m@x.com", "pw")
+        user = User.objects.create_user(username, f"{username}@x.com", "pw")
         user.user_permissions.add(*Permission.objects.filter(codename__in=codenames))
         return user
 
@@ -76,7 +76,13 @@ class DataMenuTests(TestCase):
         labels = self._data_labels(self._request(user))
         self.assertNotIn("Catalogs", labels)
         # Every member opens Download access, read-only unless an org admin (ADR 0057 §9).
-        self.assertEqual(labels, ["Add Data", "Feeds", "Download access"])
+        self.assertEqual(labels, ["Feeds", "Download access"])
+
+    def test_a_member_who_may_set_up_a_feed_sees_add_data(self):
+        for codename in ("add_datafeed", "add_pushfeed"):
+            with self.subTest(codename):
+                user = self._member_with("access_admin", codename, username=codename)
+                self.assertIn("Add Data", self._data_labels(self._request(user)))
 
     def test_no_data_surface_is_a_top_level_item(self):
         from wagtail.admin.menu import admin_menu

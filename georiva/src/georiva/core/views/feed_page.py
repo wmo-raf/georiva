@@ -20,6 +20,7 @@ from django.utils import timezone
 from django.utils.translation import gettext as _
 from django.utils.translation import gettext_lazy
 
+from georiva.core import feed_permissions
 from georiva.harvest.models import HarvestFeed
 from georiva.ingestion.models import PushFeed
 from georiva.sources.health import Health
@@ -100,15 +101,17 @@ def _pull_tabs(feed, real_feed):
     return tabs
 
 
-def _push_tabs(feed):
-    return [
+def _push_tabs(feed, may_change):
+    tabs = [
         Tab(DELIVERIES, _("Deliveries"), reverse("push_feed_page", args=[feed.pk])),
-        Tab(UPLOAD, _("Upload"), reverse("push_feed_upload", args=[feed.pk])),
         Tab(SENDERS, _("Senders"), reverse("push_feed_senders", args=[feed.pk])),
         Tab(COLLECTIONS, _("Collections"), reverse("push_feed_collections", args=[feed.pk])),
         Tab(PRODUCTS, _("Derived products"), reverse("push_feed_derived_products", args=[feed.pk])),
         Tab(SETTINGS, _("Settings"), settings_url(feed)),
     ]
+    if may_change:
+        tabs.insert(1, Tab(UPLOAD, _("Upload"), reverse("push_feed_upload", args=[feed.pk])))
+    return tabs
 
 
 def _pull_reason(row, real_feed, now):
@@ -236,8 +239,9 @@ def feed_page(request, feed, active):
     row = rows[0]
     attach_history([row], now)
 
+    may_change = feed_permissions.may_change(request.user, feed)
     if row.kind == PUSH:
-        tabs = _push_tabs(feed)
+        tabs = _push_tabs(feed, may_change)
         reason, tone = _push_reason(row, now)
         facts = _push_facts(feed)
         primary = None
@@ -247,13 +251,15 @@ def feed_page(request, feed, active):
         tabs = _pull_tabs(feed, real_feed)
         reason, tone = _pull_reason(row, real_feed, now)
         facts = _pull_facts(real_feed)
-        primary = {
-            "label": _("Run now"),
-            "url": tabs[0].url,
-            "icon": "resubmit",
-            "post": True,
-            "fields": [("action", "fetch_now")],
-        }
+        primary = None
+        if may_change:
+            primary = {
+                "label": _("Run now"),
+                "url": tabs[0].url,
+                "icon": "resubmit",
+                "post": True,
+                "fields": [("action", "fetch_now")],
+            }
         rhythm = _rhythm(row, _last_run(feed, real_feed), now)
     if row.catalog is not None:
         facts.insert(0, Fact(_("Catalog"), row.catalog.name, url=row.catalog_url or ""))

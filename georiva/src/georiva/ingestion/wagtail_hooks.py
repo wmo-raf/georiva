@@ -133,10 +133,12 @@ def register_upload_wizard_urls():
 
 
 @hooks.register("register_permissions")
-def register_push_sender_permission():
+def register_push_feed_permissions():
+    """Who sets push feeds up, changes and runs them, and deletes them (``core/feed_permissions.py``);
+    and who manages their machine senders (ADR 0034 §4)."""
     from django.contrib.auth.models import Permission
 
     return Permission.objects.filter(
         content_type__app_label="georivaingestion",
-        codename="manage_push_senders",
+        codename__in=["add_pushfeed", "change_pushfeed", "delete_pushfeed", "manage_push_senders"],
     )

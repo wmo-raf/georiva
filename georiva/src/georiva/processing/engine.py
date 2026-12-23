@@ -455,6 +455,12 @@ def _run_unit(
             time.monotonic() - t_tx,
         )
 
+        # A gated output is denied in storage before its first file is written. Here, not in
+        # the transaction below, which would hold the policy's lock while writing.
+        from georiva.downloads.applied_policy import ensure_denied
+
+        ensure_denied(oa.variable for oa in out_assets)
+
         logger.info("[unit %s] %s step 5/6 — writing %d asset(s) + registering item…", pos, tag, len(out_assets))
         with transaction.atomic():
             item = _register_item(out_item, product, ihash)

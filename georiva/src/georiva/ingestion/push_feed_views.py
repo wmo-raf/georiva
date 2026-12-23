@@ -13,6 +13,7 @@ from django.urls import reverse
 from django.utils.translation import gettext as _
 from django.utils.translation import gettext_lazy
 
+from georiva.core import feed_permissions
 from georiva.ingestion.derived_variables import (
     degree_unit,
     derived_slug,
@@ -32,6 +33,7 @@ def push_feed_delete(request, pk):
     from georiva.ingestion.push_feed_tabs import get_feed, tab_context
 
     feed = get_feed(request, pk)
+    feed_permissions.require(feed_permissions.may_delete(request.user, feed))
 
     if request.method == "POST":
         name = feed.name
@@ -254,6 +256,7 @@ def push_feed_edit(request, pk):
 
     feed = get_feed(request, pk)
     form = PushFeedEditForm(request.POST or None, instance=feed)
+    editable = feed_permissions.editable_or_read_only(request, feed, form)
     if request.method == "POST" and form.is_valid():
         form.save()
         messages.success(request, _("Push feed '%s' updated.") % feed.name)
@@ -261,7 +264,7 @@ def push_feed_edit(request, pk):
     return render(
         request,
         "georivaingestion/push_feed_edit.html",
-        {**settings_context(request, feed, FEED), "form": form},
+        {**settings_context(request, feed, FEED), "form": form, "editable": editable},
     )
 
 
@@ -273,6 +276,7 @@ def push_feed_file_format(request, pk):
 
     feed = get_feed(request, pk)
     form = PushFeedFileFormatForm(request.POST or None, instance=feed)
+    editable = feed_permissions.editable_or_read_only(request, feed, form)
     if request.method == "POST" and form.is_valid():
         form.save()
         messages.success(request, _("File format of '%s' updated.") % feed.name)
@@ -280,7 +284,7 @@ def push_feed_file_format(request, pk):
     return render(
         request,
         "georivaingestion/push_feed_file_format.html",
-        {**settings_context(request, feed, FILE_FORMAT), "form": form},
+        {**settings_context(request, feed, FILE_FORMAT), "form": form, "editable": editable},
     )
 
 
@@ -290,6 +294,7 @@ def push_feed_add_derived(request, pk):
     from georiva.ingestion.push_feed_tabs import get_feed
 
     feed = get_feed(request, pk)
+    feed_permissions.require(feed_permissions.may_change(request.user, feed))
     back = reverse("push_feed_settings_collections", args=[feed.pk])
     if request.method != "POST":
         return redirect(back)
@@ -424,6 +429,7 @@ def delivery_retry(request, pk, delivery_pk):
         pk=delivery_pk,
         push_feed_id=pk,
     )
+    feed_permissions.require(feed_permissions.may_change(request.user, delivery.push_feed))
     # Back to the chip and page the Retry was pressed on; only a query string, never another address.
     next_query = request.POST.get("next", "")
     query = QueryDict(next_query[1:]).urlencode() if next_query.startswith("?") else ""
