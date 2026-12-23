@@ -31,6 +31,7 @@ from django.utils.translation import gettext_lazy as _
 from georiva.events.context import ensure_context, update_context, use_context
 from georiva.events.models import DomainEvent
 from georiva.events.recording import record
+from georiva.ingestion.live_updates import publish_file_status
 from georiva.organisations.lookups import NOT_ORM_SCOPABLE
 
 logger = logging.getLogger(__name__)
@@ -289,6 +290,7 @@ class FileIngestion(models.Model):
         )
 
         if updated:
+            publish_file_status(bucket, file_path)
             return True
 
         # Case 3: stale lock — worker probably crashed
@@ -304,6 +306,8 @@ class FileIngestion(models.Model):
             retry_count=models.F("retry_count") + 1,
         )
 
+        if updated:
+            publish_file_status(bucket, file_path)
         return updated > 0
 
     # =========================================================================
@@ -480,8 +484,34 @@ class FileIngestion(models.Model):
         return bool(updated)
 
     @classmethod
+    def mark_cancelled(cls, bucket: str, file_path: str, worker_id: str, *, waiting: bool = False) -> bool:
+        """End a file whose job an operator cancelled: one held by ``worker_id`` or, with ``waiting``, one
+        no job has taken yet.
+
+        Its retries are used up in the same UPDATE, so neither the Sweep nor another job
+        queued for it takes it up again; an operator's Retry or a new write does
+        (``reset_for_reingest``). A file another job holds, or one that has ended, is left.
+        """
+        cancelled = Q(status=cls.Status.PROCESSING, locked_by=worker_id)
+        if waiting:
+            cancelled |= Q(status=cls.Status.PENDING)
+        with ensure_context(actor="system:ingestion", organisation_id=organisation_id_for_key(file_path)):
+            with transaction.atomic():
+                updated = cls.objects.filter(cancelled, bucket=bucket, file_path=file_path).update(
+                    status=cls.Status.FAILED,
+                    locked_at=None,
+                    locked_by="",
+                    retry_count=cls.MAX_RETRIES,
+                    error="Cancelled by operator",
+                )
+                if updated:
+                    cls._record_finished(bucket, file_path, FileIngestionFinished.Outcome.FAILED)
+        return bool(updated)
+
+    @classmethod
     def _record_finished(cls, bucket: str, file_path: str, outcome: str):
-        """Write ``FileIngestionFinished`` from the row as the winning UPDATE left it."""
+        """Write ``FileIngestionFinished`` from the row as the winning UPDATE left it, and publish its status."""
+        publish_file_status(bucket, file_path)
         log = cls.objects.filter(bucket=bucket, file_path=file_path).first()
         if log is None:
             return None
@@ -537,10 +567,12 @@ class FileIngestion(models.Model):
         # Read before the update: afterwards nothing says which rows it touched.
         # The reset and its events commit together or not at all.
         with transaction.atomic():
-            targets = list(retryable.values_list("pk", "bucket", "file_path")) if sweep else []
+            targets = list(retryable.values_list("pk", "bucket", "file_path"))
             updated = retryable.update(status=cls.Status.PENDING, locked_at=None, locked_by="")
             for pk, bucket, file_path in targets:
-                record_sweep_intervention(sweep, "stale_lock_reclaimed", pk, bucket, file_path)
+                if sweep:
+                    record_sweep_intervention(sweep, "stale_lock_reclaimed", pk, bucket, file_path)
+                publish_file_status(bucket, file_path)
             failed = cls._give_up(stale.filter(retry_count__gte=cls.MAX_RETRIES), sweep)
         return updated + failed
 
@@ -682,6 +714,8 @@ class FileIngestion(models.Model):
             assets_created=0,
             force_reingest=False,
         )
+        if updated:
+            publish_file_status(bucket, file_path)
         return updated > 0
 
 

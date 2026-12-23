@@ -8,6 +8,7 @@ from unittest import mock
 
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group, Permission
+from django.contrib.contenttypes.models import ContentType
 from django.db import transaction
 from django.test import TestCase
 from django.urls import get_resolver, reverse
@@ -16,7 +17,7 @@ from django.utils import timezone
 from georiva.core.models import Catalog, Collection, Unit, Variable
 from georiva.core.testing import sign_in_member
 from georiva.harvest.models import HarvestFeed
-from georiva.ingestion.models import Delivery, FileIngestion, PushFeed, PushSender, RunIngestion
+from georiva.ingestion.models import Delivery, FileIngestion, FileIngestionJob, PushFeed, PushSender, RunIngestion
 from georiva.organisations.testing import dial_org, join_org, make_organisation
 from georiva.organisations.tests.urlsweep import flatten_url_patterns
 from georiva.sources.collection_definitions import CollectionDefinition, CollectionVariable, SourceKey
@@ -107,6 +108,11 @@ class FeedsBase(TestCase):
         self.delivery.mark_rejected("not written by a sender of this feed")
         self.model_run = RunIngestion.objects.create(collection=self.surface, reference_time=timezone.now())
         self.file = FileIngestion.objects.create(bucket="incoming", file_path="test-org/wrf/a.nc")
+        self.job = FileIngestionJob.objects.create(
+            content_type=ContentType.objects.get_for_model(FileIngestionJob),
+            bucket="incoming",
+            file_path="test-org/wrf/a.nc",
+        )
 
     def catalog(self, slug):
         return Catalog.objects.create(
@@ -158,6 +164,7 @@ class EveryFeedRouteTests(FeedsBase):
             "delivery_pk": self.delivery.pk,
             "run_ingestion_id": self.model_run.pk,
             "file_ingestion_id": self.file.pk,
+            "job_id": self.job.pk,
             "collection_pk": self.rain.pk,
             "variable_pk": self.precip.pk,
             "tab": "describe",

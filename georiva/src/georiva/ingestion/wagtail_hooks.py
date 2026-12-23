@@ -21,7 +21,7 @@ register_snippet(RunIngestionViewSet)
 
 @hooks.register("register_admin_urls")
 def register_ingestion_urls():
-    from .activity_views import ingestion_activity_feed
+    from .activity_views import ingestion_activity_feed, ingestion_job_cancel
     from .run_views import file_ingestion_detail, file_ingestion_history, run_ingestion_detail, run_ingestion_history
     from .sse_views import ingestion_events_sse
 
@@ -39,6 +39,7 @@ def register_ingestion_urls():
             name="file_ingestion_detail",
         ),
         path("ingestion/activity/", ingestion_activity_feed, name="ingestion_activity_feed"),
+        path("ingestion/jobs/<int:job_id>/cancel/", ingestion_job_cancel, name="ingestion_job_cancel"),
         path("api/ingestion/events/", ingestion_events_sse, name="ingestion_events_sse"),
     ]
 

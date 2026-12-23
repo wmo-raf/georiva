@@ -69,7 +69,7 @@ class ActivityFeedCancelWiringTests(TestCase):
 
     def test_page_contains_cancel_jobs_url_prefix(self):
         response = self.client.get(ACTIVITY_URL)
-        self.assertContains(response, "/api/jobs/")
+        self.assertContains(response, "/admin/ingestion/jobs/0/cancel/")
 
     def test_page_contains_csrf_token_for_cancel_post(self):
         # The template inlines the CSRF token via {{ csrf_token }} into a JS

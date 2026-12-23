@@ -8,8 +8,11 @@ FileIngestionJob is the operator-visible layer on top.
 
 import logging
 
+from task_ferry.exceptions import JobCancelled
+from task_ferry.models import JOB_CANCELLED
 from task_ferry.registry import JobType
 
+from .live_updates import publish_job_state
 from .models import FileIngestion, FileIngestionJob
 
 logger = logging.getLogger(__name__)
@@ -62,8 +65,13 @@ class FileIngestionJobType(JobType):
             "bucket": values["bucket"],
         }
 
+    @staticmethod
+    def _worker_id(job: FileIngestionJob) -> str:
+        """What the file's lock says when ``job`` holds it."""
+        return f"task-ferry-job-{job.id}"
+
     def run(self, job: FileIngestionJob, progress) -> None:
-        worker_id = f"task-ferry-job-{job.id}"
+        worker_id = self._worker_id(job)
 
         progress.increment(5, state="Acquiring processing lock…")
 
@@ -87,6 +95,9 @@ class FileIngestionJobType(JobType):
 
         try:
             self._ingest(job, progress)
+        except JobCancelled:
+            FileIngestion.mark_cancelled(job.bucket, job.file_path, worker_id)
+            raise
         except Exception as exc:
             # Released here rather than in on_error, which runs after the check below:
             # a write waiting on this lock must find it free.
@@ -103,15 +114,20 @@ class FileIngestionJobType(JobType):
 
         from georiva.ingestion.progress import PublishingProgress
 
-        pub_progress = PublishingProgress(total=100, job_id=job.pk)
+        pub_progress = PublishingProgress(total=100, job_id=job.pk, file_path=job.file_path)
         service = IngestionService()
         result = service.process_file(
             file_path=job.file_path,
             origin_bucket=job.bucket,
             progress=pub_progress,
+            # The row rather than the cached state, which a progress update can overwrite.
+            is_cancelled=lambda: FileIngestionJob.objects.filter(pk=job.pk, state=JOB_CANCELLED).exists(),
         )
 
-        progress.increment(75, state="Pipeline complete")
+        # From here the job's own progress is left alone: each update of it is also where a cancel
+        # is noticed, and a file whose data is written is completed, not cancelled.
+        if result and result.cancelled:
+            raise JobCancelled
 
         if result and result.success:
             FileIngestion.mark_completed(
@@ -129,9 +145,6 @@ class FileIngestionJobType(JobType):
             job.items_created = len(result.items_created)
             job.assets_created = len(result.assets_created)
             job.save(update_fields=["items_created", "assets_created"])
-            progress.increment(
-                10, state=(f"Done — {len(result.items_created)} items, {len(result.assets_created)} assets created")
-            )
             logger.info(
                 "FileIngestionJob %d: completed %s/%s — %d items, %d assets",
                 job.id,
@@ -165,17 +178,17 @@ class FileIngestionJobType(JobType):
         FileIngestion.fail_if_held_by(
             bucket=job.bucket,
             file_path=job.file_path,
-            locked_by=f"task-ferry-job-{job.id}",
+            locked_by=self._worker_id(job),
             error=str(exc),
         )
 
     def on_cancelled(self, job: FileIngestionJob) -> None:
-        if job.file_ingestion_id:
-            FileIngestion.mark_failed(
-                bucket=job.bucket,
-                file_path=job.file_path,
-                error="Cancelled by operator",
-            )
+        # A job stopped while it ran has released its file already, and a newer write may be waiting on the key.
+        queued = job.file_ingestion_id is None
+        FileIngestion.mark_cancelled(job.bucket, job.file_path, self._worker_id(job), waiting=queued)
+        if queued:
+            # The cancel came through the base Job, whose save publishes nothing.
+            publish_job_state(job)
 
     def before_delete(self, job: FileIngestionJob) -> None:
         if job.file_ingestion_id:

@@ -151,11 +151,13 @@
 
 {% block extra_js %}
     {{ block.super }}
+    {{ cancellable_catalogs|json_script:"iaf-cancellable-catalogs" }}
     <script>
         document.addEventListener('DOMContentLoaded', function () {
 
-            const SSE_URL = '/admin/api/ingestion/events/';
-            const CANCEL_URL_TPL = '/api/jobs/__ID__/cancel/';
+            const SSE_URL = '{% url "ingestion_events_sse" %}';
+            const CANCEL_URL_TPL = '{% url "ingestion_job_cancel" job_id=0 %}';
+            const CANCELLABLE_CATALOGS = JSON.parse(document.getElementById('iaf-cancellable-catalogs').textContent);
             const CSRF_TOKEN = '{{ csrf_token }}';
             const feedEl = document.getElementById('activity-feed');
             const emptyEl = document.getElementById('feed-empty');
@@ -184,7 +186,8 @@
             }
 
             function csrfHeaders() {
-                return {'X-CSRFToken': CSRF_TOKEN, 'Content-Type': 'application/json'};
+                // Asked for as a script, a refusal is a 403 rather than a redirect that looks like success.
+                return {'X-CSRFToken': CSRF_TOKEN, 'X-Requested-With': 'XMLHttpRequest'};
             }
 
             // ── Cancel button ──────────────────────────────────────────────────────
@@ -193,16 +196,29 @@
                 const btn = document.createElement('button');
                 btn.type = 'button';
                 btn.className = 'button button-small no iaf-cancel-btn';
-                btn.textContent = '{% trans "Cancel" %}';
+                btn.textContent = '{% trans "Cancel" as cancel %}{{ cancel|escapejs }}';
                 btn.dataset.cancelBtn = jobId;
                 btn.addEventListener('click', function (e) {
                     e.stopPropagation();
                     btn.disabled = true;
-                    fetch(CANCEL_URL_TPL.replace('__ID__', jobId), {
+                    fetch(CANCEL_URL_TPL.replace('/0/', '/' + jobId + '/'), {
                         method: 'POST',
                         headers: csrfHeaders(),
-                    }).catch(function () {
+                    }).then(function (response) {
+                        if (response.ok) {
+                            // It stops at its next step, and the stream says when.
+                            btn.textContent = '{% trans "Cancelling…" as cancelling %}{{ cancelling|escapejs }}';
+                            return;
+                        }
+                        return response.json().catch(function () { return {}; }).then(function (data) {
+                            throw new Error(data.error || '');
+                        });
+                    }).catch(function (err) {
+                        // The job ended, by the stream's word, while the answer was on its way.
+                        if (!btn.isConnected) return;
                         btn.disabled = false;
+                        const refused = '{% trans "Could not cancel this ingestion." as refused %}{{ refused|escapejs }}';
+                        showSummary(card, err instanceof TypeError ? refused : (err.message || refused), true);
                     });
                 });
                 const header = card.querySelector('.iaf-card-header');
@@ -231,64 +247,99 @@
 
             // ── Card builder ───────────────────────────────────────────────────────
 
-            function buildCard(fi) {
-                const card = document.createElement('div');
-                card.className = 'iaf-card';
-                card.dataset.fiId = fi.id;
+            function element(tag, className, text) {
+                const el = document.createElement(tag);
+                el.className = className;
+                if (text) el.textContent = text;
+                return el;
+            }
 
-                const isTerminal = TERMINAL_FI_STATUSES.includes(fi.status);
-                if (isTerminal) card.classList.add('iaf-card--collapsed');
+            function mark(el, name) {
+                el.dataset[name] = '';
+                return el;
+            }
+
+            // Names come from whoever sent the file, so they are set as text, never as HTML.
+            function buildCard(fi) {
+                const card = element('div', 'iaf-card');
+                card.dataset.fiId = fi.id;
+                card.dataset.filePath = fi.file_path || '';
+
+                const header = element('div', 'iaf-card-header');
+                header.append(
+                    element('span', 'iaf-chevron', '▾'),
+                    element('span', 'iaf-trigger', fi.bucket),
+                    mark(element('span', ''), 'statusPill'),
+                    element('span', 'iaf-time', fmtTime(fi.created_at)),
+                );
 
                 const summaryParts = [];
                 if (fi.variables_discovered != null) summaryParts.push(fi.variables_discovered + ' vars');
                 if (fi.timestep_count != null) summaryParts.push(fi.timestep_count + ' steps');
 
-                card.innerHTML =
-                    '<div class="iaf-card-header">' +
-                    '<span class="iaf-chevron">▾</span>' +
-                    '<span class="iaf-trigger">' + (fi.bucket || '') + '</span>' +
-                    '<span class="' + pillClass(fi.status) + '" data-status-pill>' +
-                    fi.status +
-                    '</span>' +
-                    '<span class="iaf-time">' + fmtTime(fi.created_at) + '</span>' +
-                    '</div>' +
-                    '<div class="iaf-card-body">' +
-                    '<div class="iaf-filepath">' + (fi.file_path || '') + '</div>' +
-                    (summaryParts.length ? '<div class="iaf-summary">' + summaryParts.join(' · ') + '</div>' : '') +
-                    '<ul class="iaf-log-steps" data-log-steps></ul>' +
-                    '<div class="iaf-log-summary" data-log-summary></div>' +
-                    '</div>';
+                const body = element('div', 'iaf-card-body');
+                body.append(element('div', 'iaf-filepath', fi.file_path));
+                if (summaryParts.length) body.append(element('div', 'iaf-summary', summaryParts.join(' · ')));
+                body.append(
+                    mark(element('ul', 'iaf-log-steps'), 'logSteps'),
+                    mark(element('div', 'iaf-log-summary'), 'logSummary'),
+                );
 
+                card.append(header, body);
                 wireHeaderToggle(card);
-
-                if (fi.job_id && !TERMINAL_JOB_STATES.includes(fi.job_state)) {
-                    attachJobLog(card, fi.job_id);
-                    addCancelButton(card, fi.job_id);
-                }
+                showStatus(card, fi);
+                if (isTerminal(card)) collapseCard(card);
+                if (fi.job_id && !TERMINAL_JOB_STATES.includes(fi.job_state)) followJob(card, fi.job_id);
 
                 return card;
             }
 
-            // ── Inline job progress log ────────────────────────────────────────────
+            // ── A card's status, and the job it follows ────────────────────────────
 
-            function attachJobLog(card, jobId) {
+            function isTerminal(card) {
+                return TERMINAL_FI_STATUSES.includes(card.dataset.status);
+            }
+
+            function showStatus(card, fi) {
+                card.dataset.status = fi.status;
+                const pill = card.querySelector('[data-status-pill]');
+                pill.textContent = fi.status;
+                pill.className = pillClass(fi.status);
+                if (fi.status === 'failed' && fi.error) showSummary(card, fi.error, true);
+            }
+
+            function showSummary(card, text, isError) {
+                const sumEl = card.querySelector('[data-log-summary]');
+                sumEl.textContent = text;
+                sumEl.className = 'iaf-log-summary ' +
+                    (isError ? 'iaf-log-summary--error' : 'iaf-log-summary--success');
+            }
+
+            // A file that starts again leaves its last attempt's log behind.
+            function clearLog(card) {
+                card.querySelector('[data-log-steps]').replaceChildren();
+                const sumEl = card.querySelector('[data-log-summary]');
+                sumEl.textContent = '';
+                sumEl.className = 'iaf-log-summary';
+                card.classList.remove('iaf-card--collapsed');
+            }
+
+            function followJob(card, jobId) {
+                if (card.dataset.jobId === String(jobId)) return;
+                removeCancelButton(card);
                 card.dataset.jobId = jobId;
+                // Its key is {org}/{catalog}/…
+                if (CANCELLABLE_CATALOGS.includes(card.dataset.filePath.split('/')[1])) addCancelButton(card, jobId);
             }
 
             function appendStep(card, state, percentage) {
-                const list = card.querySelector('[data-log-steps]');
-                if (!list) return;
                 const li = document.createElement('li');
                 li.textContent = (percentage != null) ? '[' + Math.round(percentage) + '%] ' + state : state;
-                list.appendChild(li);
+                card.querySelector('[data-log-steps]').appendChild(li);
             }
 
             function finishJobOnCard(card, summaryText, isError) {
-                const sumEl = card.querySelector('[data-log-summary]');
-                if (!sumEl) return;
-                sumEl.textContent = summaryText;
-                sumEl.className = 'iaf-log-summary ' +
-                    (isError ? 'iaf-log-summary--error' : 'iaf-log-summary--success');
+                showSummary(card, summaryText, isError);
                 removeCancelButton(card);
                 delete card.dataset.jobId;
             }
@@ -305,13 +356,11 @@
 
             // ── Snapshot render ────────────────────────────────────────────────────
 
+            // Sent on every connection, so a reconnection replaces what was there.
             function renderSnapshot(items) {
-                emptyEl.style.display = 'none';
-                if (!items.length) {
-                    emptyEl.textContent = '{% trans "No file ingestions yet." %}';
-                    emptyEl.style.display = '';
-                    return;
-                }
+                feedEl.querySelectorAll('.iaf-card').forEach(function (card) { card.remove(); });
+                emptyEl.textContent = '{% trans "No file ingestions yet." as no_files %}{{ no_files|escapejs }}';
+                emptyEl.style.display = items.length ? 'none' : '';
                 items.forEach(function (fi) {
                     feedEl.appendChild(buildCard(fi));
                 });
@@ -319,16 +368,23 @@
 
             // ── SSE event handlers ─────────────────────────────────────────────────
 
+            function addNewCard(fi) {
+                emptyEl.style.display = 'none';
+                feedEl.insertBefore(buildCard(fi), feedEl.firstChild);
+            }
+
             function onFiStatusChanged(data) {
                 const card = cardByFi(data.id);
-                if (!card) return;
-                const pill = card.querySelector('[data-status-pill]');
-                if (pill) {
-                    pill.textContent = data.status;
-                    pill.className = pillClass(data.status);
+                if (!card) {
+                    // A file older than the snapshot reaches back, taken up again.
+                    addNewCard(data);
+                    return;
                 }
-                if (TERMINAL_FI_STATUSES.includes(data.status)) {
-                    setTimeout(function () { collapseCard(card); }, COLLAPSE_DELAY_MS);
+                if (isTerminal(card) && !TERMINAL_FI_STATUSES.includes(data.status)) clearLog(card);
+                showStatus(card, data);
+                if (isTerminal(card)) {
+                    // Unless it has started again by then.
+                    setTimeout(function () { if (isTerminal(card)) collapseCard(card); }, COLLAPSE_DELAY_MS);
                 }
             }
 
@@ -339,12 +395,20 @@
             }
 
             function onJobStateChanged(data) {
+                if (!TERMINAL_JOB_STATES.includes(data.state)) {
+                    // Named only once the job holds the file; a second job for it, skipped, is not followed.
+                    const taken = data.file_ingestion_id && cardByFi(data.file_ingestion_id);
+                    if (taken) followJob(taken, data.id);
+                    return;
+                }
                 const card = cardByJob(data.id);
                 if (!card) return;
                 if (data.state === 'finished') {
-                    finishJobOnCard(card, '{% trans "Items and assets created successfully." %}', false);
-                } else if (data.state === 'failed' || data.state === 'cancelled') {
-                    finishJobOnCard(card, data.error || '{% trans "Cancelled by operator." %}', true);
+                    finishJobOnCard(card, '{% trans "Items and assets created successfully." as done %}{{ done|escapejs }}', false);
+                } else if (data.state === 'cancelled') {
+                    finishJobOnCard(card, '{% trans "Cancelled by operator." as cancelled %}{{ cancelled|escapejs }}', true);
+                } else {
+                    finishJobOnCard(card, data.error || '{% trans "Ingestion failed." as failed %}{{ failed|escapejs }}', true);
                 }
             }
 
@@ -358,9 +422,7 @@
 
             es.addEventListener('file_ingestion.created', function (ev) {
                 const fi = JSON.parse(ev.data);
-                if (cardByFi(fi.id)) return;
-                emptyEl.style.display = 'none';
-                feedEl.insertBefore(buildCard(fi), feedEl.firstChild);
+                if (!cardByFi(fi.id)) addNewCard(fi);
             });
 
             es.addEventListener('file_ingestion.status_changed', function (ev) {
