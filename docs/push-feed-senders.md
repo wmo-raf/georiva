@@ -92,6 +92,9 @@ controls:
 - **A date only a model calendar has.** A NetCDF file in a `360_day` calendar has a 30 February: convert it to the
   standard calendar.
 
+Send the corrected file under the same name: it is ingested in place of the failed one, however often that one was
+tried.
+
 A file need not hold every variable of the feed, at every step: what it does not hold is listed on the file's page, and
 the rest is stored.
 

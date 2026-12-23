@@ -93,6 +93,16 @@ Manual Upload already covers the human half of "files are sent to us": `ManualUp
   `minio` client's `MinioAdmin`, which must be confirmed first.
 - The FTP/SFTP flags considered for silo are not adopted.
 
+## Amendment — what is sent over a file that failed (issue #1074)
+
+- **A delivery to a key whose last ingestion failed is ingested**, with all its attempts, whether that one was refused,
+  partly ingested, out of retries or had no file. Only a refused one used to be; the others kept the corrected file in
+  `incoming`, accepted and never read. The Sweep does the same when the notification was lost.
+- **A write by the feed's sender is the sender's**, though a person prepared an upload of the same name and never sent
+  it. That person's delivery waits on, and is rejected as never arrived.
+- **A refused write is moved, and no other.** The consumer names the version its notification reported, so a corrected
+  file landing during the move stays in `incoming`.
+
 ## Alternatives considered
 
 - **A plugin, and an FTP server, per sender.** The data already arrives in a format GeoRiva reads; the gap was

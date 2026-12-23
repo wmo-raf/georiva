@@ -297,3 +297,14 @@ run that means:
   evidence-based closer is asked when it lands.
 - **A run short of it for good closes on quiet**, recorded as `quiet_period`. The quiet period waits
   while it has tries left, as for any failed file (the amendment above); a later attempt reopens the run.
+
+## Amendment — a file fetched again counts once, and only a changed one reopens its run (issue #1074)
+
+A file fetched again after it was ingested used to be left in `sources`, never read. It is now ingested if its content
+changed, and otherwise deleted. For the run:
+
+- **An unchanged file does nothing to its run.** Its ingestion stays completed, so it has arrived, and a run whose files
+  are all unchanged is neither reopened nor closed again.
+- **A changed file is pending again before the fetch counts it as stored.** The Loader compares it, rather than leaving
+  that to the Bucket notification: otherwise the end of the fetch would find every file completed, close the run on its
+  old content, and each notification would reopen it. A republished run closes once, when its last changed file is in.

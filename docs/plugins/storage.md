@@ -47,8 +47,9 @@ senders, or by GeoRiva on behalf of a person uploading; anything else is moved t
 
 `georiva-incoming` is versioned (#773). After a full ingestion the source file is deleted by the version that was read,
 so a sender's later delivery under the same key (even with identical bytes) is a separate version and stays
-untouched. Other deletes there, such as quarantine moves and `.keep` removals, leave a noncurrent version and a delete
-marker behind. A lifecycle rule expires noncurrent versions a day after they stop being current, and removes delete
+untouched. A move to quarantine likewise copies and deletes the one version that was refused, so a corrected file
+landing meanwhile stays and is ingested. Other deletes there, such as `.keep` removals, leave a noncurrent version and
+a delete marker behind. A lifecycle rule expires noncurrent versions a day after they stop being current, and removes delete
 markers once nothing is left behind them; current files never expire. `setup_minio` applies both, and the entrypoint
 runs it on every start, so an existing deployment picks them up on its next restart. If versioning cannot be turned
 on, or does not read back as `Enabled`, or the lifecycle rule cannot be set, `setup_minio` exits non-zero and the
@@ -212,6 +213,22 @@ After a **partial failure** (a timestep, a variable or a whole collection was lo
 where it is and the sweep retries it whole. Archived copies are themselves removed by the daily `cleanup_archives` task
 once their ingestion is older than its `max_age_days`.
 
+### A file that comes again
+
+A key written again after its file was ingested, or failed, is handled by `ingestion/rewrites.py`, whether the Loader,
+the notification, the sweep or the end of a running ingestion notices it:
+
+- **After a failure** (partly ingested, out of retries, refused, or failed because its raw file was missing), any new
+  write is ingested, with all its attempts, even if its bytes are the same.
+- **In `incoming`, after a full success**, a new delivery is ingested whatever it holds: somebody sent it.
+- **In `sources`, after a full success**, it is ingested only if its content changed. Otherwise the copy is deleted.
+  A source that plans its latest run at every tick therefore costs downloads, not ingestions, and leaves nothing behind.
+
+"Changed" is read from the content, since every write has a version of its own. The same ETag as the one ingested is
+the same content. A different ETag proves nothing (a multipart upload's depends on its part size), so then the SHA-256
+in `FileIngestion.read_digest` decides. A file ingested before digests were recorded, whose ETag differs, is ingested
+once more. To ingest an unchanged file again, after changing its collection's settings, use **Reingest**.
+
 ### Queues
 
 Four Celery queues, each with a worker of its own, split by what waits on the task: `georiva-ingestion` (fetch and
@@ -275,6 +292,7 @@ FileIngestion.get_permanently_failed()      # no retries left
    retries left are failed.
 2. **Scan `incoming` and `sources`** — a file with no `FileIngestion` is registered and queued (for `incoming`, after
    the same admission check a notification gets), and so is a pending file whose task was lost. A pending file whose raw file is gone is failed.
+   A file written again since its last ingestion ended is taken up as [above](#a-file-that-comes-again).
 3. **Settle sources** — archive and delete the raw file of a completed ingestion that could not do it itself.
 4. **Retry failed files**, partly ingested ones among them, that still have retries left.
 

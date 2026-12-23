@@ -224,7 +224,7 @@ rather than Celery retry:
 
 | Task | Queue | Role |
 |---|---|---|
-| `sweep_unprocessed` | `georiva-default` | Reset stale locks, re-scan `incoming`/`sources` for files with no completed ingestion, archive and delete sources a completed ingestion left, retry failures (partly ingested files included) |
+| `sweep_unprocessed` | `georiva-default` | Reset stale locks, re-scan `incoming`/`sources` for files with no completed ingestion or written again since it, archive and delete sources a completed ingestion left, retry failures (partly ingested files included) |
 | `sweep_stale_fetch_runs` | `georiva-default` | Interrupt fetch runs whose heartbeat stopped, and dispatch each run whose retry is due |
 | `sweep_derivations` | `georiva-default` | Re-dispatch derivations whose inputs changed or became ready |
 | `close_quiet_run_ingestions` | `georiva-default` | Close a model run nothing has arrived for |
