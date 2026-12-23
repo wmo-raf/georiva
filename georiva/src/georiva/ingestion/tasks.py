@@ -132,6 +132,7 @@ def sweep_unprocessed(sync: bool = False):
         fail_sourceless,
         find_unprocessed,
         settle_kept_sources,
+        take_up_rewritten,
     )
 
     found = find_unprocessed()
@@ -152,11 +153,10 @@ def sweep_unprocessed(sync: bool = False):
                 why="reingest_required",
             )
         elif unprocessed.reason == "rewritten":
-            # Written again after it was ingested, with its notification lost (#549).
-            if not admit_untracked(unprocessed):
+            # Written again after it was ingested or failed, with its notification lost (#549).
+            if not take_up_rewritten(unprocessed):
                 continue
             logger.info("Found a write never ingested: %s/%s", unprocessed.bucket, unprocessed.file_path)
-            FileIngestion.reset_for_reingest(unprocessed.bucket, unprocessed.file_path)
             dispatch(
                 file_path=unprocessed.file_path,
                 origin_bucket=unprocessed.bucket,

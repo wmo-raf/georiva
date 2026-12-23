@@ -96,10 +96,11 @@ class SweepLostRewriteTests(TestCase):
         task.run.assert_not_called()
         self.assertFalse(Delivery.objects.filter(found_by_sweep=True).exists())
 
-    def test_a_file_in_sources_is_unchanged(self):
+    def test_the_file_a_partial_ingest_kept_in_sources_is_not_ingested_again(self):
+        # A file fetched again since is another matter: see test_sent_again.
         self._completed(bucket=BucketType.SOURCES, read_version="v1")
 
-        task = self._sweep("v2", bucket=BucketType.SOURCES)
+        task = self._sweep("v1", bucket=BucketType.SOURCES)
 
         task.run.assert_not_called()
         self.assertEqual(FileIngestion.objects.get(file_path=KEY).status, FileIngestion.Status.COMPLETED)

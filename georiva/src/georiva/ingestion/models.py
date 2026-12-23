@@ -150,8 +150,17 @@ class FileIngestion(models.Model):
         blank=True,
         default="",
         help_text=(
-            "Which write of the key the last completed ingestion read (Bucket.version_of). "
-            "A file still stored under the key as another write is one it never read."
+            "Which write of the key the last ingestion read (Bucket.version_of), or 'none' when it found nothing "
+            "there. A file still stored under the key as another write is one it never read."
+        ),
+    )
+    read_digest = models.CharField(
+        max_length=64,
+        blank=True,
+        default="",
+        help_text=(
+            "SHA-256 of the file the last completed ingestion read from sources: what tells a file fetched again "
+            "unchanged from a corrected one."
         ),
     )
     source_unsettled = models.BooleanField(
@@ -210,6 +219,9 @@ class FileIngestion(models.Model):
     # =========================================================================
 
     MAX_RETRIES = 3
+
+    #: ``read_version`` of an attempt that found nothing stored under its key: any write is one it never read.
+    NO_WRITE = "none"
 
     #: The error of a file an operator cancelled, which is how it is told from one that broke.
     CANCELLED = "Cancelled by operator"
@@ -387,6 +399,7 @@ class FileIngestion(models.Model):
         valid_time_end=None,
         timestep_count: int = None,
         read_version: str = "",
+        read_digest: str = "",
         locked_by: str = None,
         source_unsettled: bool = False,
     ) -> bool:
@@ -416,6 +429,7 @@ class FileIngestion(models.Model):
                     valid_time_end=valid_time_end,
                     timestep_count=timestep_count,
                     read_version=read_version or "",
+                    read_digest=read_digest or "",
                     source_unsettled=source_unsettled,
                 )
                 if updated:
@@ -667,6 +681,21 @@ class FileIngestion(models.Model):
         if self._while_unsettled().update(source_unsettled=False, error="") and self.error:
             publish_file_status(self.bucket, self.file_path)
 
+    def record_unchanged_copy(self, version: str) -> bool:
+        """The write ``version`` of this completed file holds what it was ingested from; whether to delete it.
+
+        Not when its archive is still waiting for a copy: this write is then the one to
+        archive. ``updated_at`` moves, so a file its source keeps offering is remembered
+        for as long as it does (``prune_old_records``). Nor when a Reingest was asked for
+        meanwhile, which needs the file.
+        """
+        if self._while_unsettled().update(read_version=version, updated_at=dj_timezone.now()):
+            return False
+        as_it_was = type(self).objects.filter(
+            pk=self.pk, status=self.Status.COMPLETED, completed_at=self.completed_at, force_reingest=False
+        )
+        return bool(as_it_was.update(updated_at=dj_timezone.now()))
+
     def record_unsettled(self, reason: str) -> None:
         """Its source is kept for ``reason``. ``updated_at`` moves, so the Sweep tries others first."""
         if self._while_unsettled().update(error=reason[:2000], updated_at=dj_timezone.now()):
@@ -791,7 +820,12 @@ class FileIngestion(models.Model):
         items = Item.objects.filter(source_file=f"{self.bucket}:{self.file_path}")
         written = items.count()
         error = f"Its source file is no longer in {self.bucket}, and no ingestion of it was recorded as finished."
-        row = {"bucket": self.bucket, "file_path": self.file_path, "retry_count": self.MAX_RETRIES}
+        row = {
+            "bucket": self.bucket,
+            "file_path": self.file_path,
+            "retry_count": self.MAX_RETRIES,
+            "read_version": self.NO_WRITE,
+        }
         waiting = Q(status=self.Status.PENDING)
         if not written:
             return self.mark_failed(**row, error=error, only_if=waiting)
@@ -821,25 +855,49 @@ class FileIngestion(models.Model):
 
     @classmethod
     def prune_old_records(cls, max_age_days: int = 30) -> dict:
+        """Delete the records of files long done with.
+
+        One whose file is still stored stays: found with no record, the file would be
+        ingested as if new. So does one whose source offered it again since the cutoff.
+        """
         cutoff = dj_timezone.now() - timedelta(days=max_age_days)
 
-        completed = cls.objects.filter(
-            status=cls.Status.COMPLETED,
-            completed_at__lt=cutoff,
-            archive_path="",  # archive already cleaned up
-            source_unsettled=False,  # its source, found with no record, would be ingested again
+        completed = cls._without_a_file(
+            cls.objects.filter(
+                status=cls.Status.COMPLETED,
+                completed_at__lt=cutoff,
+                updated_at__lt=cutoff,
+                archive_path="",  # archive already cleaned up
+                source_unsettled=False,
+            )
         ).delete()
 
-        permanently_failed = cls.objects.filter(
-            status=cls.Status.FAILED,
-            retry_count__gte=cls.MAX_RETRIES,
-            updated_at__lt=cutoff,
+        permanently_failed = cls._without_a_file(
+            cls.objects.filter(
+                status=cls.Status.FAILED,
+                retry_count__gte=cls.MAX_RETRIES,
+                updated_at__lt=cutoff,
+            )
         ).delete()
 
         return {
             "completed_pruned": completed[0],
             "failed_pruned": permanently_failed[0],
         }
+
+    @classmethod
+    def _without_a_file(cls, candidates):
+        """Those of ``candidates`` whose file storage says is gone; one it cannot be asked about is left out."""
+        from georiva.core.storage import storage
+
+        gone = []
+        for pk, bucket, file_path in candidates.values_list("pk", "bucket", "file_path"):
+            try:
+                if not storage.bucket(bucket).exists(file_path):
+                    gone.append(pk)
+            except Exception:
+                logger.warning("Could not look for %s/%s, keeping its record", bucket, file_path, exc_info=True)
+        return candidates.filter(pk__in=gone)
 
     @property
     def has_live_data(self) -> bool:
@@ -875,8 +933,13 @@ class FileIngestion(models.Model):
         )
 
     @classmethod
-    def reset_for_reingest(cls, bucket: str, file_path: str) -> bool:
+    def reset_for_reingest(cls, bucket: str, file_path: str, *, only_if: Q | None = None) -> bool:
+        """Put a file that has ended back to pending, with all its attempts, to be ingested anew.
+
+        With ``only_if``, only while its row meets it. Returns whether it was put back.
+        """
         updated = cls.objects.filter(
+            only_if or Q(),
             bucket=bucket,
             file_path=file_path,
             status__in=[cls.Status.COMPLETED, cls.Status.FAILED],
@@ -892,6 +955,8 @@ class FileIngestion(models.Model):
             assets_created=0,
             source_unsettled=False,
             force_reingest=False,
+            read_version="",
+            read_digest="",
         )
         if updated:
             publish_file_status(bucket, file_path)
@@ -1995,6 +2060,22 @@ class Delivery(models.Model):
         """True when a delivery to ``file_path`` was accepted after ``moment``: a write made since then."""
         return cls.objects.filter(file_path=file_path, status=cls.Status.ACCEPTED, accepted_at__gt=moment).exists()
 
+    @classmethod
+    def is_being_uploaded(cls, file_path: str) -> bool:
+        """Whether a person's browser stored ``file_path`` just now and is still to say it has finished.
+
+        For as long as a pending file waits for its own dispatch; after that nobody will say.
+        """
+        from django.utils import timezone
+
+        latest = cls.objects.filter(file_path=file_path).order_by("-id").first()
+        return (
+            latest is not None
+            and latest.awaits_completion
+            and latest.status == cls.Status.ACCEPTED
+            and latest.accepted_at > timezone.now() - FileIngestion.PENDING_TIMEOUT
+        )
+
     def mark_accepted(self, file_path="", bytes=0, *, at=None, check_session=True):
         """Accept the delivery, ``at`` the moment its file came when that is not now. A caller still
         adding to the batch passes ``check_session=False`` and checks once at the end, so the
@@ -2058,7 +2139,8 @@ class Delivery(models.Model):
         self.status = self.Status.REJECTED
         self.reason = reason
         self.bytes = bytes or self.bytes
-        self.save(update_fields=["status", "reason", "bytes"])
+        self.awaits_completion = False
+        self.save(update_fields=["status", "reason", "bytes", "awaits_completion"])
         if self.session_id:
             self.session.close_if_settled()
 

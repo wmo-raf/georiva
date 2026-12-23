@@ -21,27 +21,37 @@ logger = logging.getLogger(__name__)
 
 
 def _ingest_again_if_rewritten(bucket: str, file_path: str, *, locked_at) -> None:
-    """Queue ``file_path`` again when a sender wrote its key while it was being ingested (#548).
+    """Queue ``file_path`` again when its key was written while it was being ingested (#548).
 
     The write's notification found the key locked and started nothing, though its delivery
     was accepted. Whatever this run's outcome, that newer write is still in ``incoming``
     (the cleanup deletes only the write it read), so it is ingested next, in its own chain.
     A write landing before the run read the file was ingested and deleted with it, so an
     empty key queues nothing. A repeated notification for the write being read records no
-    delivery, so starts nothing either.
+    delivery, so starts nothing either. A file fetched again meanwhile has no delivery: it is
+    known by its write, and ingested if it changed (``take_up_fetched_again``).
     """
     from georiva.core.storage import BucketType, storage
     from georiva.events.context import use_context
     from georiva.ingestion.chains import context_for_arrival
     from georiva.ingestion.models import Delivery
+    from georiva.ingestion.rewrites import TakenUp, take_up_fetched_again
     from georiva.ingestion.tasks import process_incoming_file
 
-    if bucket != BucketType.INCOMING or locked_at is None:
-        return
-    if not Delivery.accepted_since(file_path, locked_at) or not storage.incoming.exists(file_path):
-        return
-    if not FileIngestion.reset_for_reingest(bucket, file_path):
-        return
+    if bucket == BucketType.SOURCES:
+        try:
+            if take_up_fetched_again(file_path) != TakenUp.TO_INGEST:
+                return
+        except Exception:
+            logger.exception("Could not look for a newer write of %s; the Sweep will", file_path)
+            return
+    else:
+        if bucket != BucketType.INCOMING or locked_at is None:
+            return
+        if not Delivery.accepted_since(file_path, locked_at) or not storage.incoming.exists(file_path):
+            return
+        if not FileIngestion.reset_for_reingest(bucket, file_path):
+            return
 
     logger.info("Written again while it was ingested, ingesting the newer write: %s", file_path)
     log = FileIngestion.objects.get(bucket=bucket, file_path=file_path)
@@ -176,6 +186,7 @@ class FileIngestionJobType(JobType):
                 valid_time_end=result.valid_time_end,
                 timestep_count=result.timestep_count,
                 read_version=result.read_version,
+                read_digest=result.read_digest,
             )
             if not recorded:
                 self._lost(job)
@@ -211,7 +222,9 @@ class FileIngestionJobType(JobType):
                     read_version=result.read_version,
                 )
             else:
-                recorded = FileIngestion.mark_failed(**row, error=error_msg)
+                # One that failed before it looked keeps what an earlier attempt read.
+                read = {"read_version": result.read_version} if result and result.read_version else {}
+                recorded = FileIngestion.mark_failed(**row, error=error_msg, **read)
             if not recorded:
                 self._lost(job)
             raise RuntimeError(error_msg)

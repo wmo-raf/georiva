@@ -2,7 +2,7 @@ import json
 import logging
 import time
 from datetime import timedelta
-from functools import lru_cache
+from functools import lru_cache, partial
 from pathlib import Path
 from urllib.parse import unquote_plus
 
@@ -11,13 +11,14 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
-from georiva.core.storage import BucketType, get_bucket_config
+from georiva.core.storage import BucketType, get_bucket_config, storage
 from georiva.core.storage.filename import validate_path
 from georiva.core.storage.path_resolution import resolve_org_catalog
 from georiva.events.context import use_context
 from georiva.ingestion import sender_version
 from georiva.ingestion.chains import context_for_arrival
 from georiva.ingestion.models import FileIngestion, FileIngestionFinished
+from georiva.ingestion.rewrites import TakenUp, take_up_fetched_again, unread_write
 from georiva.ingestion.tasks import process_incoming_file
 
 logger = logging.getLogger(__name__)
@@ -70,31 +71,28 @@ def _write_id_of(ev: dict) -> str:
     return obj.get("sequencer") or obj.get("eTag") or ""
 
 
-def _delivered_since_ingested(log) -> bool:
-    """True when a delivery to ``log``'s key was accepted after its ingestion finished.
+def _delivered_since_it_ended(log, ev: dict) -> bool:
+    """True when a delivery to ``log``'s key was accepted after its last attempt ended.
 
     A completed ingestion deletes its file from ``incoming``, so such a delivery is a
-    later write the ingestion never read: a sender resending a corrected run.
+    later write the ingestion never read: a sender resending a corrected run. A failed or
+    refused file stays there, and the delivery is what was sent over it. Only a write the
+    Sweep came across first is one an attempt has read already, though its delivery is
+    recorded only now; a notification naming its write says so.
     """
     from georiva.ingestion.models import Delivery
 
-    if log.bucket != BucketType.INCOMING or log.completed_at is None:
+    completed = log.status == FileIngestion.Status.COMPLETED
+    ended_at = log.completed_at if completed else log.last_ended_at()
+    if ended_at is None:
+        if completed:
+            return False
+        ended_at = log.created_at
+    if not Delivery.accepted_since(log.file_path, ended_at):
         return False
-    return Delivery.accepted_since(log.file_path, log.completed_at)
-
-
-def _delivered_since_refused(log) -> bool:
-    """True when a delivery to ``log``'s key was accepted after its last attempt was refused (ADR 0056).
-
-    A refused file has its retries used up, so the Sweep leaves it; a sender's new
-    write to the key is a corrected file, and is ingested.
-    """
-    from georiva.ingestion.models import Delivery
-
-    if log.bucket != BucketType.INCOMING:
-        return False
-    refused_at = log.refused_at()
-    return refused_at is not None and Delivery.accepted_since(log.file_path, refused_at)
+    if storage.incoming.version_in_event(ev.get("s3", {}).get("object", {})) is None:
+        return True
+    return unread_write(log, storage.incoming) is not None
 
 
 def _waiting_person_delivery(key: str):
@@ -119,19 +117,6 @@ def _waiting_person_delivery(key: str):
     return delivery if in_flight else None
 
 
-def _awaits_completion(key: str) -> bool:
-    """True when a person's browser is sending ``key`` straight to storage and will start its ingestion.
-
-    Such an upload is told apart by the delivery recorded for it before the first byte moved,
-    since its write carries GeoRiva's own credentials like any other. Starting the ingestion
-    from here as well would race the browser's, and the page would follow the run that lost.
-    """
-    from georiva.ingestion.models import Delivery
-
-    latest = Delivery.objects.filter(file_path=key, sent_by__isnull=False).order_by("-id").first()
-    return latest is not None and latest.awaits_completion
-
-
 def _no_feed_reason(org_slug: str, catalog_slug: str):
     """Why ``org/catalog`` is not a push feed's area, or ``(feed, None)`` when it is."""
     from georiva.ingestion.models import PushFeed
@@ -147,63 +132,65 @@ def _no_feed_reason(org_slug: str, catalog_slug: str):
     return None, f"Catalog '{org_slug}/{catalog_slug}' has no push feed."
 
 
-def _admit_incoming(ev: dict, key: str) -> bool:
-    """Decide whether a file written into ``incoming`` may be ingested (ADR 0034).
+def _admit_incoming(ev: dict, key: str):
+    """Decide whether a file written into ``incoming`` may be ingested (ADR 0034): its Delivery, or None.
 
-    Admitted: a file GeoRiva wrote itself on a person's behalf, and a machine sender's
-    write to its own feed — which is recorded as an accepted Delivery here, starting the
-    chain, so ``context_for_arrival`` adopts it by key. Everything else is moved to
-    quarantine, with a rejected Delivery when the key names a push feed.
+    Admitted: a machine sender's write to its own feed — which is recorded as an accepted
+    Delivery here, starting the chain, so ``context_for_arrival`` adopts it by key — and a
+    file GeoRiva wrote itself on a person's behalf. Everything else is moved to
+    quarantine, with a rejected Delivery when the key names a push feed. A write by the
+    feed's sender is the sender's, though a person prepared an upload of the same name.
     """
     from georiva.ingestion.models import Delivery
     from georiva.ingestion.quarantine import NOT_A_SENDER, quarantine
 
-    size = ev.get("s3", {}).get("object", {}).get("size") or 0
+    written = ev.get("s3", {}).get("object", {})
+    size = written.get("size") or 0
+    # The write this notification reports, and not one that landed since, is the one refused.
+    refuse = partial(quarantine, key, size=size, version=storage.incoming.version_in_event(written))
 
     try:
         meta = validate_path(key)
     except ValueError as e:
-        quarantine(key, f"Path check failed: {e}", size=size)
-        return False
+        refuse(f"Path check failed: {e}")
+        return None
 
     feed, reason = _no_feed_reason(meta["org"], meta["catalog"])
     if feed is None:
-        quarantine(key, reason, size=size)
-        return False
+        refuse(reason)
+        return None
 
-    waiting = _waiting_person_delivery(key)
-    sender = None
-    if waiting is None:
-        sender = feed.senders.filter(access_key=_principal_of(ev)).first()
-        if sender is None:
-            quarantine(key, NOT_A_SENDER, feed=feed, size=size)
-            return False
+    sender = feed.senders.filter(access_key=_principal_of(ev)).first()
+    waiting = _waiting_person_delivery(key) if sender is None else None
+    if sender is None and waiting is None:
+        refuse(NOT_A_SENDER, feed=feed)
+        return None
 
     version = sender_version.of_event(ev) if sender is not None else ""
     time_error = _required_time_error(feed.catalog, key)
     if time_error:
-        quarantine(key, time_error, feed=feed, sender=sender, sender_version=version, size=size)
-        return False
+        refuse(time_error, feed=feed, sender=sender, sender_version=version)
+        return None
 
     if waiting is not None:
         if waiting.status == Delivery.Status.RECEIVED:
             waiting.mark_accepted(file_path=key, bytes=size)
-        return True
+        return waiting
 
     # MinIO can notify more than once for one write; the repeat is the same delivery, not
     # a second one. A notification that names no write is a repeat while one is in flight.
     write_id = _write_id_of(ev)
     if write_id:
-        if Delivery.objects.filter(file_path=key, write_id=write_id).exists():
-            return True
+        if repeated := Delivery.objects.filter(file_path=key, write_id=write_id).first():
+            return repeated
     else:
         in_flight = FileIngestion.objects.filter(
             bucket=BucketType.INCOMING,
             file_path=key,
             status__in=[FileIngestion.Status.PENDING, FileIngestion.Status.PROCESSING],
         ).exists()
-        if in_flight and Delivery.objects.filter(file_path=key, push_sender=sender).exists():
-            return True
+        if in_flight and (repeated := Delivery.objects.filter(file_path=key, push_sender=sender).first()):
+            return repeated
 
     with transaction.atomic():
         delivery = Delivery.receive(
@@ -215,7 +202,7 @@ def _admit_incoming(ev: dict, key: str) -> bool:
             write_id=write_id,
         )
         delivery.mark_accepted(file_path=key, bytes=size)
-    return True
+    return delivery
 
 
 def admit_found_in_incoming(key: str) -> bool:
@@ -226,8 +213,8 @@ def admit_found_in_incoming(key: str) -> bool:
     write there, and becomes an accepted Delivery found by sweep. Anything else is
     quarantined. A file a delivery already covers is not recorded again, and one still
     waiting for it (a person's upload, or a Retry) is accepted; under a key
-    whose ingestion completed, only a delivery received since that run started covers
-    it, since the run read the write any earlier one was for (#549).
+    whose ingestion completed, or failed, only a delivery received since that run started,
+    or ended, covers it, since the run read the write any earlier one was for (#549).
     """
     from georiva.ingestion.models import Delivery
     from georiva.ingestion.quarantine import quarantine
@@ -249,13 +236,16 @@ def admit_found_in_incoming(key: str) -> bool:
         return False
 
     covering = Delivery.objects.filter(file_path=key, status__in=[Delivery.Status.RECEIVED, Delivery.Status.ACCEPTED])
-    completed = FileIngestion.objects.filter(
-        bucket=BucketType.INCOMING, file_path=key, status=FileIngestion.Status.COMPLETED
-    ).first()
-    if completed is not None:
+    log = FileIngestion.objects.filter(bucket=BucketType.INCOMING, file_path=key).first()
+    since = None
+    if log is not None and log.status == FileIngestion.Status.COMPLETED:
         # From when the run took the lock: a write delivered while it ran is one the run
         # queues itself once it ends (#548), not one the Sweep found.
-        covering = covering.filter(received_at__gt=completed.locked_at or completed.completed_at)
+        since = log.locked_at or log.completed_at
+    elif log is not None and log.status == FileIngestion.Status.FAILED:
+        since = log.last_ended_at()  # its lock is released, and says nothing any more
+    if since is not None:
+        covering = covering.filter(received_at__gt=since)
     delivery = covering.order_by("-id").first() or _waiting_person_delivery(key)
     if delivery is not None:
         if delivery.status == Delivery.Status.RECEIVED:
@@ -290,10 +280,12 @@ def _handle_event(ev: dict):
     if not origin_bucket:
         return
 
+    delivery = None
     if origin_bucket == BucketType.INCOMING:
         # Nothing reaches a catalog from incoming except through its push feed and a known
         # sender; a refused file leaves the bucket here, so the Sweep never revives it.
-        if not _admit_incoming(ev, key):
+        delivery = _admit_incoming(ev, key)
+        if delivery is None:
             return
 
     try:
@@ -343,8 +335,10 @@ def _handle_event(ev: dict):
             FileIngestion.mark_failed(origin_bucket, key, time_error, outcome=FileIngestionFinished.Outcome.REFUSED)
             return
 
-        # Registered above, so the Sweep still revives it if the browser never reports back.
-        if origin_bucket == BucketType.INCOMING and _awaits_completion(key):
+        # A person's browser is sending this very write straight to storage, and will start its
+        # ingestion: from here as well it would race the browser's, and the page would follow the
+        # run that lost. Registered above, so the Sweep still revives it if the browser never reports back.
+        if delivery is not None and delivery.awaits_completion:
             logger.debug("Awaiting the uploader's completion: %s/%s", origin_bucket, key)
             return
 
@@ -352,19 +346,23 @@ def _handle_event(ev: dict):
             if log.status == FileIngestion.Status.PROCESSING:
                 logger.debug("Already processing: %s/%s", origin_bucket, key)
                 return
-            if log.status == FileIngestion.Status.COMPLETED:
-                if log.lost_its_data:
-                    logger.warning("Completed but no live data, re-ingesting: %s", key)
-                elif _delivered_since_ingested(log):
-                    # Live, or pruned by forecast retention (#499): only a new write is ingested.
-                    logger.info("Written again since it was ingested, re-ingesting: %s", key)
-                else:
+            if log.lost_its_data:
+                logger.warning("Completed but no live data, re-ingesting: %s", key)
+                FileIngestion.reset_for_reingest(origin_bucket, key)
+            elif origin_bucket == BucketType.SOURCES:
+                # Fetched again: ingested if it changed, else its copy is deleted. A file still
+                # waiting, or failed with attempts left, needs no more than its dispatch.
+                taken_up = take_up_fetched_again(key)
+                log.refresh_from_db()
+                if taken_up != TakenUp.TO_INGEST and log.status != FileIngestion.Status.FAILED:
                     return
-                FileIngestion.reset_for_reingest(origin_bucket, key)
-            elif _delivered_since_refused(log):
-                # A refusal is the Sweep's to leave alone, not a sender's resend (ADR 0056).
-                logger.info("Sent again since it was refused, ingesting the new write: %s", key)
-                FileIngestion.reset_for_reingest(origin_bucket, key)
+            elif log.status != FileIngestion.Status.PENDING:
+                if _delivered_since_it_ended(log, ev):
+                    # Live, pruned by forecast retention (#499), failed or refused: a new write is ingested.
+                    logger.info("Sent again since its last ingestion ended, ingesting the new write: %s", key)
+                    FileIngestion.reset_for_reingest(origin_bucket, key)
+                elif log.status == FileIngestion.Status.COMPLETED:
+                    return
 
         process_incoming_file.delay(
             file_path=key,

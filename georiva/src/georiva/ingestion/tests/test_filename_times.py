@@ -75,11 +75,12 @@ class GeoTIFFCatalogFixture(TestCase):
         for key in bucket.list_keys("test-org"):
             bucket.delete(key)
 
-    def notify(self, key, bucket=BucketType.INCOMING, principal="AKSENDER"):
+    def notify(self, key, bucket=BucketType.INCOMING, principal="AKSENDER", sequencer=None, version_id=None):
         """The bucket's notification of a write, as the consumer hears it."""
+        write = {name: value for name, value in (("sequencer", sequencer), ("versionId", version_id)) if value}
         _handle_event(
             {
-                "s3": {"bucket": {"name": get_bucket_config()[bucket]["name"]}, "object": {"key": key}},
+                "s3": {"bucket": {"name": get_bucket_config()[bucket]["name"]}, "object": {"key": key, **write}},
                 "userIdentity": {"principalId": principal},
             }
         )
