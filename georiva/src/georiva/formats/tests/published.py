@@ -10,6 +10,8 @@ import rasterio
 from adminboundarymanager.models import AdminBoundary
 from django.contrib.gis.geos import MultiPolygon, Polygon
 from django.test import TestCase, override_settings
+from rasterio.crs import CRS
+from rasterio.warp import transform
 
 from georiva.core.models import Catalog, Collection, Unit, Variable
 from georiva.ingestion.asset_writer import AssetWriter
@@ -25,6 +27,15 @@ TIME = datetime(2026, 1, 1, tzinfo=UTC)
 def place(lats, lons) -> np.ndarray:
     """A field of (lat, lon) whose value is each cell's own place."""
     return (1000 * np.asarray(lats)[:, None] + np.asarray(lons)[None, :]).astype("float32")
+
+
+def place_in(crs, ys, xs) -> np.ndarray:
+    """``place`` over a grid in ``crs``: each cell's own latitude and longitude, wherever its CRS puts it."""
+    if CRS.from_user_input(crs).is_geographic:
+        return place(ys, xs)
+    x, y = np.meshgrid(xs, ys)
+    lons, lats = transform(crs, "EPSG:4326", x.ravel(), y.ravel())
+    return (1000 * np.asarray(lats) + np.asarray(lons)).reshape(x.shape).astype("float32")
 
 
 class FolderBucket:
@@ -90,16 +101,24 @@ class PublishedFixture(TestCase):
         self.assertEqual(failed, [])
         return item, bucket.root / assets[0].href
 
-    def assert_published(self, path: Path, bounds, *, boundary=None):
-        """The COG covers ``bounds``, north up, and each of its cells holds its own place."""
+    def assert_published(self, path: Path, bounds, *, boundary=None, extent=None, crs="EPSG:4326"):
+        """The COG covers ``bounds`` in ``crs``, north up, and each of its cells holds its own place.
+        The Item records ``extent``, in longitude and latitude: ``bounds`` when not given.
+
+        Returns the Item, the COG's path and its values."""
         item, cog = self.ingest(path, boundary)
         with rasterio.open(cog) as src:
-            data, transform = src.read(1), src.transform
+            data, placed = src.read(1), src.transform
             np.testing.assert_allclose(tuple(src.bounds), bounds, atol=1e-6)
-        self.assertLess(transform.e, 0, "the COG is north up")
+            self.assertEqual(src.crs, CRS.from_user_input(crs))
+        self.assertLess(placed.e, 0, "the COG is north up")
         rows, cols = data.shape
-        lats = transform.f + (np.arange(rows) + 0.5) * transform.e
-        lons = transform.c + (np.arange(cols) + 0.5) * transform.a
-        np.testing.assert_allclose(data, place(lats, lons), atol=0.02)
-        np.testing.assert_allclose(item.bounds, bounds, atol=1e-6)
+        ys = placed.f + (np.arange(rows) + 0.5) * placed.e
+        xs = placed.c + (np.arange(cols) + 0.5) * placed.a
+        # A clipped COG has no value outside its boundary; the cells inside it are the ones to place.
+        held = np.isfinite(data)
+        self.assertTrue(held.any(), "the COG holds values")
+        np.testing.assert_allclose(data[held], place_in(crs, ys, xs)[held], atol=0.02)
+        np.testing.assert_allclose(item.bounds, bounds if extent is None else extent, atol=1e-6)
         self.assertEqual((item.width, item.height), (cols, rows))
+        return item, cog, data
