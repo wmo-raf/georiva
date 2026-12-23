@@ -37,7 +37,8 @@ The first `migrate` of a fresh install creates a central organisation on the bas
 
 **Catalog** represents a data provider or product family. It defines how data is ingested: the file format, the
 boundary and clip mode (`none`, `bbox`, `mask`, or `display`, which crops only the map), and whether to archive source
-files. Think of it as "where does this data come from?" A catalog is fed by one **feed** — a pull feed (a source
+files. Loading boundaries again in the admin keeps a catalog clipped to the one with the same codes; if that boundary is
+gone, its files fail, naming it, until another is chosen (`lost_boundary`). Think of it as "where does this data come from?" A catalog is fed by one **feed** — a pull feed (a source
 plugin's `DataFeed`, which carries the loader), a push feed (files sent to GeoRiva), or a harvest feed (an upstream
 catalog indexed in place); the feed, not the catalog, says how data arrives. A catalog's slug is unique within its
 organisation, a collection's within its catalog, and a variable's within its collection.

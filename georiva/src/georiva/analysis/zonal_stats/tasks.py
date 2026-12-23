@@ -269,7 +269,12 @@ def _missing_a_level(assets, levels, *, since=None, until=None, newer_than_asset
     """
     The assets of ``assets`` missing a ``BoundaryZonalStats`` row at any of
     ``levels`` — a run that died between levels leaves the earlier ones
-    written. ``since`` and ``until`` bound the rows' ``time`` (an item's), which
+    written — or computed before boundaries were last loaded at one, which leaves
+    a country without rows beside others that have theirs (#1074).
+
+    Both are one question, whether the asset has a row for the boundary loaded
+    last at the level: a run writes a row for every boundary loaded, all or none,
+    and a load only ever adds rows with higher ids. ``since`` and ``until`` bound the rows' ``time`` (an item's), which
     keeps the hypertable scan to the chunks that can hold them.
 
     With ``newer_than_asset``, a row counts only if it was written since its
@@ -283,9 +288,12 @@ def _missing_a_level(assets, levels, *, since=None, until=None, newer_than_asset
     ``modified`` of the asset it was computed from (``persist_stats``), so a
     run overtaken by a re-sync leaves rows that are older than the asset.
     """
-    from django.db.models import Exists, OuterRef, Q
+    from adminboundarymanager.models import AdminBoundary
+    from django.db.models import Exists, Max, OuterRef, Q
 
     from .models import BoundaryZonalStats
+
+    last_loaded = AdminBoundary.objects.filter(level__in=levels).values("level").annotate(last=Max("pk"))
 
     # A row's time is its item's (persist_stats): matching it lets the unique
     # index, which leads with time, answer each probe in one chunk.
@@ -299,9 +307,9 @@ def _missing_a_level(assets, levels, *, since=None, until=None, newer_than_asset
     if newer_than_asset:
         rows = rows.filter(modified__gte=OuterRef("modified"))
 
-    missing = Q()
-    for level in levels:
-        missing |= Q(pk__in=assets.exclude(Exists(rows.filter(boundary__level=level))).values("pk"))
+    missing = Q(pk__in=[])
+    for boundary in last_loaded.order_by("level").values_list("last", flat=True):
+        missing |= Q(pk__in=assets.exclude(Exists(rows.filter(boundary=boundary))).values("pk"))
     return assets.filter(missing)
 
 
@@ -385,7 +393,8 @@ def sweep_missing_boundary_stats() -> None:
 
     The absence of ``BoundaryZonalStats`` rows for a COG asset is the signal:
     any asset in the recency window, past the grace period, with no row at one
-    of its collection's configured levels is re-dispatched, where the collection
+    of its collection's configured levels, or none for the boundaries last loaded
+    there (``_missing_a_level``), is re-dispatched, where the collection
     computes them as data arrives (ADR 0065) and has since the asset was written
     (``_owed``, which a variable's own switch is part of).  Every boundary gets
     a row (all-None when nothing intersects), so a finished run never looks
@@ -403,16 +412,15 @@ def sweep_missing_boundary_stats() -> None:
     Only the last ``MISSING_STATS_WINDOW`` of items is looked at. A harvested
     asset older than that is recovered by its feed's next harvest
     (``enqueue_lost_boundary_stats``, #716), under a claim of its own, so
-    neither recovery holds the other back.
+    neither recovery holds the other back. What a boundary load deletes is
+    computed again by ``restore_boundary_stats``, whatever its age.
 
     Runs every 5 minutes via django-celery-beat.
     """
     from django.conf import settings
     from django.utils import timezone
 
-    from georiva.core.models import Asset, Collection
-
-    from .service import retained_items_q
+    from georiva.core.models import Collection
 
     backlog = bookkeeping_backlog()
     if backlog is not None and backlog > settings.GEORIVA_ZONAL_STATS_SWEEP_MAX_BACKLOG:
@@ -439,25 +447,7 @@ def sweep_missing_boundary_stats() -> None:
         if not levels:
             continue
 
-        # COGs only, which leaves Store assets out: theirs are computed only when
-        # someone views them (ADR 0065 §12).
-        assets = Asset.objects.filter(
-            item__collection=collection,
-            format=Asset.Format.COG,
-            item__time__gte=since,
-            created__lte=settled,
-        )
-
-        assets = _missing_a_level(_owed(collection, assets), levels, since=since)
-
-        latest_ref = (
-            collection.items.order_by("-reference_time").values_list("reference_time", flat=True).first()
-            if collection.is_forecast
-            else None
-        )
-        kept = retained_items_q(collection, now, latest_ref)
-        if kept is not None:
-            assets = assets.filter(kept)
+        assets = _recoverable(collection, levels, now, since=since).filter(created__lte=settled)
 
         room = MISSING_STATS_BATCH - dispatched
         for asset_id in assets.order_by("-item__time", "pk").values_list("pk", flat=True)[:room]:
@@ -471,6 +461,106 @@ def sweep_missing_boundary_stats() -> None:
 
     if dispatched:
         logger.info("sweep_missing_boundary_stats: re-dispatched %d run(s)", dispatched)
+
+
+def _recoverable(collection, levels, now, *, since=None):
+    """The COGs of ``collection`` that are owed statistics (:func:`_owed`), are kept by its
+    forecast retention, and miss a row at one of ``levels``; of items from ``since`` on, if given."""
+    from georiva.core.models import Asset
+
+    from .service import retained_items_q
+
+    # COGs only, which leaves Store assets out: theirs are computed only when
+    # someone views them (ADR 0065 §12).
+    assets = Asset.objects.filter(item__collection=collection, format=Asset.Format.COG)
+    if since is not None:
+        assets = assets.filter(item__time__gte=since)
+    assets = _missing_a_level(_owed(collection, assets), levels, since=since)
+
+    latest_ref = (
+        collection.items.order_by("-reference_time").values_list("reference_time", flat=True).first()
+        if collection.is_forecast
+        else None
+    )
+    kept = retained_items_q(collection, now, latest_ref)
+    return assets if kept is None else assets.filter(kept)
+
+
+#: How long ``restore_boundary_stats`` waits between batches, and for a deep queue to drain.
+RESTORE_PAUSE = timedelta(minutes=5)
+
+
+def enqueue_restore(levels: list[int]) -> None:
+    """
+    Once this commits, start computing again the statistics a boundary load
+    deleted at ``levels``: replacing a country's boundaries takes their rows with
+    them. An enqueue that fails is logged: the load must not fail over
+    bookkeeping, and the ``compute_boundary_stats`` command does the same.
+    """
+    from django.db import transaction
+
+    if not levels:
+        return
+
+    def dispatch():
+        try:
+            restore_boundary_stats.delay(levels)
+        except Exception as exc:
+            logger.warning("enqueue_restore: levels %s could not be enqueued: %s", levels, exc)
+
+    transaction.on_commit(dispatch)
+
+
+@app.task(
+    name="georiva.analysis.zonal_stats.tasks.restore_boundary_stats",
+    base=EntryTask,
+    queue="georiva-default",
+)
+def restore_boundary_stats(levels: list[int], before: int | None = None) -> None:
+    """
+    Dispatch, newest first, every COG owed statistics at ``levels`` that has
+    none for the boundaries loaded there now, however old (#1074): the sweep
+    looks at the last ``MISSING_STATS_WINDOW`` only. Who is owed them is the
+    sweep's rule, so a collection that computes on view is left to its viewers
+    and nothing older than a switch to *on arrival* is backfilled.
+
+    One batch of ``MISSING_STATS_BATCH`` a pass, then the task queues itself
+    again from the asset it reached (``before``), so an archive does not flood
+    ``georiva-bookkeeping``; while more than ``GEORIVA_ZONAL_STATS_SWEEP_MAX_BACKLOG``
+    messages wait there it only waits. It goes through the archive once: an
+    asset that cannot be computed is not tried for ever.
+    """
+    from django.conf import settings
+    from django.utils import timezone
+
+    from georiva.core.models import Collection
+
+    backlog = bookkeeping_backlog()
+    if backlog is not None and backlog > settings.GEORIVA_ZONAL_STATS_SWEEP_MAX_BACKLOG:
+        restore_boundary_stats.apply_async((levels, before), countdown=RESTORE_PAUSE.total_seconds())
+        return
+
+    found = []
+    for collection in Collection.objects.filter(
+        is_active=True, boundary_stats_timing=Collection.BoundaryStatsTiming.ON_ARRIVAL
+    ):
+        replaced = [level for level in loaded_levels(collection) if level in levels]
+        if not replaced:
+            continue
+        assets = _recoverable(collection, replaced, timezone.now())
+        if before is not None:
+            assets = assets.filter(pk__lt=before)
+        found += assets.order_by("-pk").values_list("pk", flat=True)[:MISSING_STATS_BATCH]
+
+    batch = sorted(found, reverse=True)[:MISSING_STATS_BATCH]
+    for asset_id in batch:
+        # The sweep's claim: one it has just dispatched is in the queue already.
+        if _claim_redispatch(asset_id):
+            compute_boundary_zonal_stats.delay(asset_id)
+    if batch:
+        logger.info("restore_boundary_stats: %d asset(s) at level(s) %s", len(batch), levels)
+    if len(batch) == MISSING_STATS_BATCH:
+        restore_boundary_stats.apply_async((levels, batch[-1]), countdown=RESTORE_PAUSE.total_seconds())
 
 
 def redispatch_claim_key(asset_id: int | str) -> str:

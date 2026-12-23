@@ -9,11 +9,12 @@ from django import forms
 from django.urls import reverse
 from django.utils.translation import gettext_lazy as _
 
+from georiva.core.boundaries import described
 from georiva.core.models import Catalog
 from georiva.organisations.access import get_org_object_or_404
 
 from .catalog_tree import index_url
-from .settings_tabs import SettingsArea, SettingsTab
+from .settings_tabs import OwnFieldsForm, SettingsArea, SettingsTab
 
 
 def assets_stay_upstream(catalog) -> bool:
@@ -52,12 +53,27 @@ class _LocalFilesTab(SettingsTab):
         return not assets_stay_upstream(catalog)
 
 
+class ClippingForm(OwnFieldsForm):
+    def clean(self):
+        cleaned = super().clean()
+        lost = self.instance.lost_boundary
+        if lost and not cleaned.get("boundary") and cleaned.get("clip_mode") != Catalog.ClipMode.NONE:
+            # Saved blank, it would store whole grids under a clip mode that says otherwise.
+            self.add_error(
+                "boundary",
+                _("%(boundary)s is no longer loaded. Choose a boundary, or 'No clipping'.")
+                % {"boundary": described(lost)},
+            )
+        return cleaned
+
+
 class ClippingTab(_LocalFilesTab):
     slug = "clipping"
     label = _("Clipping")
     fields = ("boundary", "clip_mode")
     intro = _("Whether arriving data is cut to a boundary, and how. A change applies to data that arrives after it.")
     template_name = "core/settings/catalog_clipping.html"
+    form_class = ClippingForm
     widgets = {"clip_mode": forms.RadioSelect}
     labels = {"boundary": _("Boundary"), "clip_mode": _("Clip mode")}
     help_texts = {
@@ -65,6 +81,10 @@ class ClippingTab(_LocalFilesTab):
         # Each choice is explained beside the field, in the tab's template.
         "clip_mode": "",
     }
+
+    def get_context(self, request, form):
+        lost = self.object.lost_boundary
+        return {"lost_boundary": described(lost) if lost else ""}
 
 
 class SourceFilesTab(_LocalFilesTab):
