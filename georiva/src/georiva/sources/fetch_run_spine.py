@@ -31,6 +31,16 @@ logger = logging.getLogger(__name__)
 CANCELLED_BY_OPERATOR = "cancelled by operator"
 
 
+def not_attempted(reason: str) -> str:
+    """The error of a planned row a run that ended for ``reason`` never reached."""
+    return f"not attempted: the run stopped ({reason})"
+
+
+def cut_off(reason: str) -> str:
+    """The error of the row a run was fetching when it ended for ``reason``."""
+    return f"interrupted: the run stopped while fetching ({reason})"
+
+
 class RunStopped(Exception):
     """Raised by a loop when the source cannot serve it: the run ends early,
     FAILED, for `reason` (#478)."""
@@ -112,6 +122,7 @@ def run_tracked(
     data_feed,
     collection,
     resumed_from=None,
+    loader_job=None,
     settle: Callable | None = None,
     exclusive: bool = False,
     logger: logging.Logger = logger,
@@ -131,7 +142,8 @@ def run_tracked(
     held and settles whatever rows it planned. `result.counters()` and
     `result.retry_after` are read after it.
 
-    `resumed_from` is the run this one retries. With no `data_feed` there is
+    `resumed_from` is the run this one retries, and `loader_job` the job it runs in,
+    which the sweep asks about a run whose worker died. With no `data_feed` there is
     nothing to track: the loop runs with `fetch_run=None` and only `result`
     says how it went.
 
@@ -155,7 +167,9 @@ def run_tracked(
         with transaction.atomic():
             if exclusive:
                 _claim(data_feed)
-            fetch_run = FetchRun.begin(data_feed=data_feed, collection=collection, resumed_from=resumed_from)
+            fetch_run = FetchRun.begin(
+                data_feed=data_feed, collection=collection, resumed_from=resumed_from, loader_job=loader_job
+            )
         began_at = fetch_run.started_at
 
     if fetch_run:

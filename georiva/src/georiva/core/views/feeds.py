@@ -74,6 +74,7 @@ HEALTH_KEYS = {
     Health.RUNNING: "running",
     Health.OK: "ok",
     Health.NEW: "new",
+    Health.NO_RESULT: "new",
     Health.INACTIVE: "inactive",
     PushHealth.REJECTIONS: "rejections",
     PushHealth.OVERDUE: "overdue",
@@ -82,7 +83,7 @@ HEALTH_KEYS = {
 }
 
 #: A chip's label where the states sharing its key read differently on their cards: a pull
-#: feed that has never run and a push feed with no deliveries yet are both New.
+#: feed that has never run, or never to an end, and a push feed with no deliveries yet are all New.
 CHIP_LABELS = {"new": gettext_lazy("New")}
 
 

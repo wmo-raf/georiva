@@ -19,7 +19,14 @@ from task_ferry.exceptions import JobCancelled
 
 from georiva.core.storage import BucketType, storage
 from georiva.sources.fetch.base import FailureScope, FetchResult, FileRequest, NotPublished
-from georiva.sources.fetch_run_spine import RunResult, RunStopped, record_not_attempted, run_tracked
+from georiva.sources.fetch_run_spine import (
+    RunResult,
+    RunStopped,
+    cut_off,
+    not_attempted,
+    record_not_attempted,
+    run_tracked,
+)
 
 
 @dataclass
@@ -206,6 +213,7 @@ class Loader:
         data_feed=None,
         on_file_fetched: Callable | None = None,  # Callback after each file
         is_cancelled: Callable[[], bool] | None = None,  # Asked between files; once true, the run is cancelled
+        loader_job=None,  # LoaderJob this run runs in, if any
         resumed_from=None,  # FetchRun this run retries; its failed requests are the plan
         clock: Callable[[], float] = time.monotonic,  # Seam for the run time limit
         sleep: Callable[[float], None] = time.sleep,  # Seam for pacing and rate-limit waits
@@ -217,6 +225,7 @@ class Loader:
         self.is_cancelled = is_cancelled
         self.data_feed = data_feed
         self.resumed_from = resumed_from
+        self.loader_job = loader_job
         self.clock = clock
         self.sleep = sleep
 
@@ -365,6 +374,7 @@ class Loader:
             data_feed=self.data_feed,
             collection=self.collection,
             resumed_from=self.resumed_from,
+            loader_job=self.loader_job,
             settle=lambda fetch_run, stop_reason: self._settle_plan(fetch_run, plan_walk, stop_reason),
             logger=self.logger,
         )
@@ -667,13 +677,13 @@ class Loader:
             reason = stop_reason or "the run ended"
             if walk.in_flight:
                 walk.in_flight.mark_failed(
-                    error=f"interrupted: the run stopped while fetching ({reason})",
+                    error=cut_off(reason),
                     scope=FailureScope.TRANSIENT,
                 )
                 result.files_failed += 1
             result.files_failed += fetch_run.fetched_files.filter(status=FetchedFile.Status.PENDING).update(
                 status=FetchedFile.Status.FAILED,
-                error=f"not attempted: the run stopped ({reason})",
+                error=not_attempted(reason),
                 failure_scope=FailureScope.NOT_ATTEMPTED,
                 completed_at=timezone.now(),
             )

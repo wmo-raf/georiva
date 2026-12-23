@@ -141,6 +141,7 @@ class LoaderJobType(JobType):
                 on_file_fetched=on_file_fetched,
                 is_cancelled=lambda: self._is_cancelled(job),
                 resumed_from=job.resume_of_run,
+                loader_job=job,
             )
             result = loader.run()
 

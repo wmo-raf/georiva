@@ -1531,6 +1531,7 @@ def data_feed_fetch_run_recover(request, feed_pk, run_pk):
     from georiva.core.views.feed_page import RUNS, shell_context
     from georiva.sources.acquisition_recovery import (
         RETRY_ALREADY_UNDER_WAY,
+        RETRY_CANCELLED,
         RETRY_CAP_REACHED,
         RETRY_QUEUED,
         recover_run,
@@ -1569,6 +1570,11 @@ def data_feed_fetch_run_recover(request, feed_pk, run_pk):
             messages.warning(
                 request,
                 _("Run marked as interrupted — retry not queued: recovery is already under way."),
+            )
+        elif outcome == RETRY_CANCELLED:
+            messages.warning(
+                request,
+                _("Run ended — no retry queued: its fetch was cancelled."),
             )
         elif outcome == RETRY_CAP_REACHED:
             messages.warning(
