@@ -4,6 +4,7 @@ The cancel is the admin's own button, posted while the harvest works. The only o
 the Upstream. What matters most: a listing read in part never withdraws an Item.
 """
 
+from dataclasses import replace
 from unittest import mock
 
 from django.contrib.auth import get_user_model
@@ -122,6 +123,20 @@ class CancelAHarvestTests(HarvestFeedMixin, TestCase):
 
         self.assertTrue(Asset.objects.filter(href=moved).exists())
         told.assert_called_once()
+
+    def test_the_collection_is_still_recalculated_for_an_item_that_moved_before_the_cancel(self):
+        self.harvest()
+        self.upstream.items = [
+            replace(item, bbox=[35.0, -4.0, 40.0, 4.0], updated=day(1, month=4)) for item in self.upstream.items
+        ]
+
+        with (
+            mock.patch("georiva.core.tasks.recalculate_extents.delay") as delay,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            self.assertCancelled(self.cancelled_while("resync", owner=harvester._Jurisdiction))
+
+        delay.assert_called_once_with([Collection.objects.get().pk])
 
     def test_an_upstream_that_fails_after_the_cancel_is_still_a_cancel(self):
         def failing(*args):
