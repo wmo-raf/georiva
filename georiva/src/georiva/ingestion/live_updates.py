@@ -27,6 +27,7 @@ def file_ingestion_event(event_type: str, log) -> dict:
         "file_path": log.file_path,
         "catalog": catalog_slug_from_key(log.file_path),
         "created_at": log.created_at.isoformat() if log.created_at else None,
+        "updated_at": log.updated_at.isoformat() if log.updated_at else None,
         "error": log.error or "",
         "cancelled": log.was_cancelled,
         "partial": log.is_partial,

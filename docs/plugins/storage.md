@@ -265,6 +265,9 @@ pending → processing → completed
   served, admin pages say "Partly ingested", and each retry writes the whole file again in place. It does not count as
   arrived in its model run until an attempt gets all of it.
 
+Every change of a row moves its `updated_at`, except a heartbeat: the worker is still at the file, but nothing about
+the file changed. The sweep, the weekly prune and the "newest activity first" lists go by it.
+
 `acquire()` takes the lock with one conditional `UPDATE`, so only one worker wins; it also reclaims a lock whose
 worker has not been heard from for `LOCK_TIMEOUT` (30 minutes), which is what a crashed worker leaves behind. A worker
 that lost its lock stops at its next heartbeat and changes neither the row nor the raw file.
@@ -291,7 +294,8 @@ FileIngestion.get_permanently_failed()      # no retries left
 1. **Reset stale locks** — files in `processing` whose worker has been silent for `LOCK_TIMEOUT` go back to `pending`; those with no
    retries left are failed.
 2. **Scan `incoming` and `sources`** — a file with no `FileIngestion` is registered and queued (for `incoming`, after
-   the same admission check a notification gets), and so is a pending file whose task was lost. A pending file whose raw file is gone is failed.
+   the same admission check a notification gets), and so is a pending file whose task was lost:
+   one that has waited 45 minutes since it was last queued, or was just taken back from a worker that died. A pending file whose raw file is gone is failed.
    A file written again since its last ingestion ended is taken up as [above](#a-file-that-comes-again).
 3. **Settle sources** — archive and delete the raw file of a completed ingestion that could not do it itself.
 4. **Retry failed files**, partly ingested ones among them, that still have retries left.

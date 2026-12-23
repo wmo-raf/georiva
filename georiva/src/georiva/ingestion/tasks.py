@@ -196,6 +196,7 @@ def sweep_unprocessed(sync: bool = False):
                 reference_time=reference_time_iso,
                 why="stale_pending_redispatched",
             )
+            FileIngestion.record_dispatched(unprocessed.bucket, unprocessed.file_path)
             redispatched += 1
         # Recent 'pending' records still await their dispatched task — left alone.
 
