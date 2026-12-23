@@ -232,7 +232,7 @@ class AssetsWrittenBeforeGridsWereRecordedTests(TwoFilesOnTwoGridsTests):
                 Asset.objects.filter(pk=asset.pk).update(**found)
                 grids.settle(item)
 
-        self.assertFalse(other_size.exists())
+        self.assertFalse(other_size.all().exists())
         self.assert_placed(a=COARSE_BOUNDS, b=FINE_BOUNDS)
         self.assert_item_covers_both()
 
