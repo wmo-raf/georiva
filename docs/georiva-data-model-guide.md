@@ -307,8 +307,10 @@ If yes → one Collection. If no → consider multiple Collections.
 
 **2. Do all parameters share the same spatial grid?**
 
-Same resolution, same extent, same CRS → same Collection. Different grids → separate Collections: of one file's
-variables in a Collection, those on another grid than the first are not stored, and the file fails naming them.
+Same resolution, same extent, same CRS → same Collection. Different grids → prefer separate Collections. Variables on
+different grids do work in one Collection: each Asset records its own grid, and the Item covers them all, but says a
+size and a resolution only where its Assets share them. A derived product cannot combine them, a Timeseries store
+holds one of the grids, and a wind computed from u and v needs both on one.
 
 **3. Do all parameters share the same temporal resolution?**
 

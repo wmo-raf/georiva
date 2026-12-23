@@ -496,12 +496,12 @@ var = var.isel({x_dim: slice(x_off, x_off + w), y_dim: slice(y_off, y_off + h)})
 
 Slicing is applied lazily via `xr.DataArray.isel()` — it adjusts the dask task graph without reading data. The GeoTIFF handler works out the file's rows and columns first, and reads only those.
 
-### One grid an Item
+### Each variable's own grid
 
-All the variables of an Item are cut and placed by one grid: that of the first Variable, in the collection's order,
-whose grid can be read. Ingestion compares every other Variable's `get_metadata_for_variable` with it, and both
-components of a vector with each other. One on another grid (other cells, another CRS, or more than 0.1 of a cell away)
-is not stored; the file fails with a message naming it. Put it in a collection of its own.
+A file's variables may be on different grids, and so may the files that fill one Item. Ingestion asks
+`get_metadata_for_variable` of every Variable, and cuts and places each by its own answer. Only the two components of a
+vector must share one: with other cells, another CRS, or more than 0.1 of a cell between them, the Variable is not stored,
+and the file fails with a message naming it.
 
 ### Longitude normalization
 
@@ -522,10 +522,11 @@ GeoTIFF handler does.
 
 ### Where the raster is, and what the catalog says of it
 
-A plugin hands out the grid's true edges in its own CRS, and the COG is written with them. Ingestion works out the
-extent an Item records in `bounds` — longitude and latitude, cut to -180..180 and -90..90 — with
-`geoprocessing.placement.wgs84_extent`, and keeps the raster's own edges in `raster_bounds` where they differ. Read
-`Item.grid_bounds` (with `crs`, `width` and `height`) for where the cells are, never `bounds`. `Collection.crs` is
+A plugin hands out the grid's true edges in its own CRS, and the COG is written with them. Its Asset records them
+(`raster_bounds`, `crs`, `width`, `height`): read `Asset.grid` for where the cells are, and `Asset.extent` for the area in
+longitude and latitude, cut to -180..180 and -90..90 (`geoprocessing.placement.wgs84_extent`). The Item sums up its Assets:
+its `bounds` cover them all, and its `crs`, `width`, `height` and `grid_bounds` describe their grid only where they share one
+(`core/grids.py`). `Collection.crs` is
 the CRS of the collection's extent, not of its rasters: ask `core/raster_crs.py`, which reads the Items. Derived products do not
 read a projected grid; they refuse it.
 

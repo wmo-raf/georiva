@@ -122,6 +122,9 @@ is dropped. (D) stays what it is: boundary statistics.
 10. **Values are stored raw.** float32, NaN for nodata, zstd-compressed, in the source unit; converted to the served
     unit when read, like every other value (ADR 0046).
 
+    *Since #1074:* a store holds one grid. A run or period with a field on another, by shape, place or CRS, is not
+    written; the store's record says which and why, and Direct reads go on answering for it.
+
 11. **Store updates go on `georiva-bookkeeping`** (ADR 0037), dispatched with `delay`. A backed-up queue only delays
     the store, which stitched reads make harmless. The store record uses build discipline (ADR 0027) for its claim,
     lock and sweep.

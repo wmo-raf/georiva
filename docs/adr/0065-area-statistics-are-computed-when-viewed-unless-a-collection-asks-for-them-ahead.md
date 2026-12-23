@@ -146,7 +146,8 @@ the same arrangement for timeseries. (C) remains as the `compute_boundary_stats`
     - The Area statistics tab says how many areas of each level loaded are too small, ticked or not, so that a level can
       be judged before it is chosen. It stops nothing. It counts them on the grid of the Collection's newest Item, each
       time the tab is opened (0.2 s for Kenya's three levels). A harvested Item, virtual ones included, does not record
-      its grid, so there it counts the statistics computed, and says nothing of a level that has none yet.
+      its grid, so there it counts the statistics computed, and says nothing of a level that has none yet. Where that
+      Item's Assets are on several grids, it counts on the coarsest (#1074).
     - Rows computed before this stay blank until they are computed again: the command's `--overwrite` does it for COGs.
       A virtual forecast's are computed again only when its Asset changes; its later times are right from the start.
 

@@ -14,6 +14,11 @@ Published, raw data included; a Derivation reads its inputs from Published too. 
 A Published `Collection` carries a `visibility` (`public | private | internal`) — see **Visibility tier**.
 _Avoid_: Processed tier, Analysis-ready (as a tier name — those are MinIO buckets, not tiers); Staging (removed)
 
+**Grid**:
+Where a raster's cells are: its outer edges in its own CRS, and how many cells it has each way. It is the `Asset`'s. An
+`Item`'s bounds cover all its Assets, and it says a grid only where they share one (`core/grids.py`).
+_Avoid_: the Item's grid (where its Assets may differ), extent (the area in longitude and latitude)
+
 **Orphan object**:
 An object in the assets bucket that no live `Asset.href` names. Published asset objects follow their rows out once
 the delete commits (ADR 0032), so orphans come only from what that misses: a deletion chunk that ran out of retries, a key

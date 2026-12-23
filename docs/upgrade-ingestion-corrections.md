@@ -44,7 +44,7 @@ through to its result. Take a database backup first, and try one collection befo
 | The error speaks of | What to do |
 |---|---|
 | several levels, or two accumulation windows (`t`, `tp`) | The variable names a field the file holds more than once. Add it again from a sample file, and deactivate the old one. |
-| a grid that is not that of another variable | Move the variable to a collection of its own. |
+| u and v on two grids, for a wind computed from both | Have them sent on one grid. |
 | a projection or grid type that cannot be placed (Lambert GRIB, reduced Gaussian, a rotated GeoTIFF, projected NetCDF not in metres) | Have the file reprojected to a regular grid before it is sent. |
 | a boundary that is no longer loaded | Load the boundary again, or choose another in the catalog's Clipping settings. The files that failed for it are then tried again by themselves. |
 | no valid time in the name (GeoTIFF) | Name the file in the feed's format, or give the date on the Upload tab. A GeoTIFF feed set to "From file content" must choose a format. |
@@ -54,7 +54,10 @@ through to its result. Take a database backup first, and try one collection befo
 - GeoTIFF bands that declare a scale or an offset are stored as real values. A variable whose unit, range or style was
   set for the packed numbers must be changed.
 - A global grid moves by up to half a cell, to its true place. A Full Zarr collection that is global and not clipped
-  keeps its old grid: rebuild its store (see [Recompute](#3-recompute-what-was-made-from-it)).
+  keeps its old grid, and takes no new run or period until you rebuild its store (see [Recompute](#3-recompute-what-was-made-from-it)).
+  Its time series stay right meanwhile: they are read from the files.
+- Variables of one file, and files that fill one item, may be on different grids. Each is stored, drawn and described on its own. The
+  item covers them all, and says a size, a resolution and a CRS only where they share it. STAC then gives the `proj:` fields on the asset.
 - Deleting an item in the admin now brings back every file that filled it, not only the last one.
 - A collection's dates and area shrink when its items are deleted, moments later: by hand, by forecast retention, or because a
   harvest or a product withdrew them. An emptied collection has none. Its area also shrinks when an item stays and moves to a
@@ -68,7 +71,7 @@ through to its result. Take a database backup first, and try one collection befo
 
 ## Find what is wrong
 
-Open a shell and paste a snippet. None of these changes anything.
+Open a shell and paste a snippet. None of these changes anything, except the one that says it writes.
 
 ```bash
 docker compose exec georiva georiva shell
@@ -123,7 +126,25 @@ show(ours.filter(variable__in=directions))
 **An item that says another size than its file.**
 
 ```python
-show(ours.exclude(Q(item__width=F("width")) & Q(item__height=F("height"))))
+other_size = ours.filter(raster_bounds=None, item__harvested_by=None).exclude(
+    Q(item__width=F("width")) & Q(item__height=F("height"))
+)
+show(other_size)
+```
+
+Files on several grids filled these items, and the item describes the last one. The files themselves are right. This reads
+where each is from the file, and corrects its item. It writes to the database, and is safe to run again:
+
+```python
+from django.db import transaction
+from georiva.core import grids
+for asset in list(other_size):
+    with storage.assets.open_raster(asset.href) as cog:
+        found = grids.recorded(cog.bounds, cog.crs.to_string(), cog.width, cog.height)
+    with transaction.atomic():
+        item = Item.objects.select_for_update().get(pk=asset.item_id)
+        Asset.objects.filter(pk=asset.pk).update(**found)
+        grids.settle(item)
 ```
 
 **GeoTIFF push feeds that stored hours or steps at midnight.** Each day, or each run, has one item at 00:00 holding whichever
@@ -194,7 +215,7 @@ Nothing in the stored data shows these. Ask which of your sources match, and che
 | Global grids whose edges pass 180 degrees or the poles, not clipped | Cells up to half a cell off |
 | GRIB on a projected grid (Lambert, polar) | An item near 0 E, 0 N at meaningless coordinates |
 | Harvested copies of projected, 0 to 360 or pole-centred files | The wrong place |
-| Variables of one collection on two grids; winds computed from staggered u and v | All but the first variable misplaced |
+| Variables of one file on two grids; winds computed from staggered u and v | All but the first variable misplaced |
 | NetCDF of forecast runs by steps | Items at the run times instead of the valid times |
 | A variable naming only `t` over several levels, or `tp` over two windows | Another level, or another window, than meant |
 | Packed NetCDF whose fill value is also a real value (0 is common) | Holes where that value was |
@@ -303,8 +324,10 @@ Do this after the files are in again.
 - What a file wrote at which times is recorded from the upgrade on. A file ingested before it is judged by its first and
   last valid time, so when its data is gone and another file of the same collection and run has data in between, it is
   not ingested again by itself. Use **Reingest** for such a file; its times are recorded then.
-- A Full Zarr store keeps its grid when files arrive at another resolution (#1081).
-- A file of a multi-file item that is on another grid than the others is placed correctly itself, but the item describes the last file's grid.
+- A Full Zarr store keeps its grid when files arrive on another (#1081). It takes no run or period holding such a file, its page says why,
+  and those are read from the files. Rebuild it if every variable changed grid; if one variable is on a grid of its own, leave it out of the store.
+- An asset from before the upgrade does not say its grid: its item speaks for it, unless their sizes differ. Two files of the same size
+  over different places, filling one item, are therefore not found by the query above. Send them again.
 - Harvested items outside their feed's window are not listed by a harvest, so those from before the upgrade still say EPSG:4326.
   Widen the window, harvest once, and set it back: items of files outside a window are kept. So do items whose file was copied here before the
   upgrade, if it is in another CRS: a harvest leaves an item holding a copy alone. Delete those items and harvest again (*not tried*).

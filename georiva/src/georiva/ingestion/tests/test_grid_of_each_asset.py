@@ -8,10 +8,12 @@ from unittest.mock import patch
 
 import numpy as np
 import rasterio
-from django.db import connection
+from django.db import connection, transaction
+from django.db.models import F, Q
 from django.test.utils import CaptureQueriesContext
 from rasterio.transform import from_origin
 
+from georiva.core import grids
 from georiva.core.grids import several_grids
 from georiva.core.models import Asset, Catalog, Item, Variable
 from georiva.core.raster_crs import crs_of_collections, labels_of_collection
@@ -209,6 +211,28 @@ class AssetsWrittenBeforeGridsWereRecordedTests(TwoFilesOnTwoGridsTests):
         self.assertTrue(several_grids(a.item))
 
         self.assertTrue(super().send_grids(key=AGAIN, a=COARSE))
+        self.assert_placed(a=COARSE_BOUNDS, b=FINE_BOUNDS)
+        self.assert_item_covers_both()
+
+    def test_the_repair_the_upgrade_guide_gives(self):
+        """docs/upgrade-ingestion-corrections.md, "An item that says another size than its file"."""
+        self.assertTrue(self.send_grids(key=FIRST, a=COARSE, b=FINE))
+        Asset.objects.update(raster_bounds=None, crs=None)
+        Item.objects.update(bounds=FINE_BOUNDS, width=4, height=5, resolution_x=1.0, resolution_y=1.0)
+        other_size = Asset.objects.filter(raster_bounds=None, item__harvested_by=None).exclude(
+            Q(item__width=F("width")) & Q(item__height=F("height"))
+        )
+        self.assertEqual([asset.variable.slug for asset in other_size], ["a"])
+
+        for asset in list(other_size):
+            with storage.assets.open_raster(asset.href) as cog:
+                found = grids.recorded(cog.bounds, cog.crs.to_string(), cog.width, cog.height)
+            with transaction.atomic():
+                item = Item.objects.select_for_update().get(pk=asset.item_id)
+                Asset.objects.filter(pk=asset.pk).update(**found)
+                grids.settle(item)
+
+        self.assertFalse(other_size.exists())
         self.assert_placed(a=COARSE_BOUNDS, b=FINE_BOUNDS)
         self.assert_item_covers_both()
 
