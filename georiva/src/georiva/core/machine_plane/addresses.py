@@ -31,7 +31,7 @@ tile server reads another.
 import hashlib
 import json
 from collections import namedtuple
-from urllib.parse import parse_qs, urlencode
+from urllib.parse import parse_qs, unquote, urlencode
 
 from georiva.core.models import OutOfRange
 
@@ -128,6 +128,21 @@ def _wmts_scope(org, query):
     return MachineScope(org, parts[0], parts[1])
 
 
+def _is_rewritten_by_the_proxy(path):
+    """Whether ``path`` has other segments once nginx has normalised it for proxying.
+
+    True of one with a dot segment, an encoded separator, a backslash or a ``#``.
+    The address judged here is the one the tile server reads, so such a path is
+    not an address. ``$rewritten_tile_address`` in
+    ``deploy/nginx/nginx.conf`` refuses the same paths; change them together.
+    Any other encoding (``/point/37%2C0``) moves no segment and is fine.
+    """
+    if "#" in path:
+        return True
+    segments = [unquote(segment) for segment in path.split("/")]
+    return any(segment in (".", "..") or "/" in segment or "\\" in segment for segment in segments)
+
+
 def scope_of(uri):
     """The collection a machine-plane ``uri`` addresses, or ``None``.
 
@@ -140,10 +155,15 @@ def scope_of(uri):
     triple, the WMTS ``LAYER`` — decode instead, because the service behind the
     proxy decodes them identically before reading.
 
+    A path the proxy would rewrite on its way to the tile server scopes to
+    nothing: what is judged here must be what is read there.
+
     Recognising is all this does. Whether the collection exists, and who may see
     it, is :mod:`georiva.core.machine_plane.auth_view`'s question.
     """
     path, _, query = (uri or "").partition("?")
+    if _is_rewritten_by_the_proxy(path):
+        return None
     segments = [segment for segment in path.split("/") if segment]
     if not segments:
         return None

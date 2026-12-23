@@ -78,7 +78,7 @@ def is_gated(variable, parts=None) -> bool:
     when:
 
     - its collection is denied whole (:func:`collection_is_denied`): effectively
-      Restricted, or not ``public``. Even an Open variable under it (a teaser)
+      Restricted, not ``public``, or inactive. Even an Open variable under it (a teaser)
       links through the gate, which then lets anyone who can see it through;
     - it is effectively Restricted itself;
     - it is a vector and either of its u and v is effectively Restricted: its
@@ -103,9 +103,15 @@ def collection_is_denied(collection) -> bool:
     and the holders of a grant that lets them see it, still take its Open files
     there.
 
-    It reads ``visibility`` itself, not through ``visible_to``: the bucket has no
+    When it is inactive too, or its catalog is: it is served to nobody, so neither
+    are its files. The gate finds no such collection then, for members as well,
+    until it is active again.
+
+    It reads these fields itself, not through ``visible_to``: the bucket has no
     request to ask about, only whether a file may be anyone's.
     """
+    if not collection.is_active or not collection.catalog.is_active:
+        return True
     if collection.visibility != Collection.Visibility.PUBLIC:
         return True
     return effective_download_access(collection).is_restricted

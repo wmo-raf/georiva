@@ -146,12 +146,19 @@ docker compose exec -T georiva-db sh -c 'pg_dump -U "$POSTGRES_USER" -Fc "$POSTG
 3. warns about settings the new `.env.sample` lists that your `.env` does not —
    copy over any you need from `../.env.sample`;
 4. validates the compose file against your `.env`, then pulls the images;
-5. restarts the stack (`docker compose up -d`), running any migrations;
+5. restarts the stack (`docker compose up -d`), running any migrations. The web
+   proxy and Martin are recreated when the release changes `nginx/nginx.conf` or
+   `martin/config.yaml`, and left running when it does not;
 6. removes GeoRiva images older than the version it replaced.
 
 If step 4 fails — a new required setting, or images CI has not finished
 publishing — nothing has restarted, and the checkout and `GEORIVA_TAG` are put
 back as they were.
+
+If step 5 fails with `dependency failed to start: container georiva-georiva-1 is
+unhealthy`, the migrations took longer than the app's health check allows. Follow
+them with `docker compose logs -f georiva`; once the app is up, run the same
+`./deploy.sh` command again to start what was waiting for it.
 
 Do not `git pull` or check out a version by hand first. Step 2 fetches the
 version itself, and the checkout sits on a detached HEAD at the version it runs,
@@ -162,7 +169,16 @@ An upgrade runs with the `deploy.sh` you already have: the script reads itself
 in full before step 2 replaces it. A change a release makes to `deploy.sh`
 takes effect from the next run — a new subcommand is there as soon as the
 upgrade finishes, a change to how upgrades work applies to the upgrade after
-this one.
+this one. A change to `docker-compose.yml` applies at once, whichever `deploy.sh`
+runs.
+
+**Recreating the proxy and Martin by hand.** To make both start again with the
+`nginx/nginx.conf` and `martin/config.yaml` now in the checkout, whatever the
+release:
+
+```bash
+docker compose up -d --force-recreate --no-deps georiva-web-proxy georiva-martin
+```
 
 ## Upgrading the database image
 
@@ -195,7 +211,9 @@ The same command, with the version you came from:
 ./deploy.sh v0.5.0
 ```
 
-The previous version's images are kept, so this needs no download.
+The previous version's images are kept, so this needs no download. The proxy
+and Martin go back to the older release's config files too. After a rollback
+to v0.5.0 or older, [recreate them by hand](#upgrade) as well.
 
 **Migrations do not roll back.** Code is rolled back, the database is not: if
 the newer release migrated the database, the older code may not run against
@@ -302,3 +320,11 @@ ones already on the server; for `main` it moves to whatever `main` is now.
 - `docker-compose.yml` here is the image-only copy of the root one. CI's
   `compose-drift` job fails when they diverge; see
   `.github/scripts/check-compose-drift.sh` for the differences it allows.
+- After editing `nginx/nginx.conf` or `martin/config.yaml`, run
+  `just deploy-config-hashes` and commit the compose files with it. Compose does
+  not notice a changed bind-mounted file, so each of the two services carries
+  its file's hash in a label, and that is what recreates it. The same CI job
+  fails when a hash is stale, or when a service mounts another file of the
+  release without one.
+- `just deploy-test` runs `deploy.sh` against throwaway releases: upgrade,
+  rollback, re-run.

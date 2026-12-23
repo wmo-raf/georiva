@@ -1,10 +1,9 @@
 """Machine-generated data-plane models are excluded from Wagtail's reference
 index (``wagtail_reference_index_ignore = True``).
 
-These models are registered as snippets for their admin list views, but that
-registration otherwise enrols them in the reference index — so every save (of
-which the pipelines do thousands) would synchronously run Wagtail's
-``update_reference_index_task`` in-process. They are machine data, not editorial
+Wagtail indexes every model with a relation to follow unless it opts out — so
+every save (of which the pipelines do thousands) would synchronously run
+Wagtail's ``update_reference_index_task`` in-process. They are machine data, not editorial
 content whose "usage" or delete-protection matters, so they opt out.
 """
 

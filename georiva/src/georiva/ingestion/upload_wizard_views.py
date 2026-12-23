@@ -16,6 +16,7 @@ from django.urls import reverse
 from django.utils.text import slugify
 from django.utils.translation import gettext as _
 
+from georiva.core.feed_permissions import adds_a_feed
 from georiva.core.time_statistic import INSTANT
 from georiva.core.unit_utils import Conversion, ConversionRefused, proposes_water
 from georiva.formats.registry import format_registry
@@ -30,6 +31,13 @@ from georiva.ingestion.unit_range import same_unit
 from georiva.organisations.access import scoped_queryset
 
 logger = logging.getLogger(__name__)
+
+
+def _push_feed():
+    from georiva.ingestion.models import PushFeed
+
+    return PushFeed
+
 
 _WIZARD_SESSION_KEY = "georiva_upload_wizard"
 
@@ -155,6 +163,7 @@ def _save_session(request, data):
 # =============================================================================
 
 
+@adds_a_feed(_push_feed)
 def upload_wizard_step1(request):
     from georiva.core.models import Catalog
     from georiva.core.provisioning import catalog_slug_taken
@@ -236,6 +245,7 @@ def upload_wizard_step1(request):
 # =============================================================================
 
 
+@adds_a_feed(_push_feed)
 def upload_wizard_step2(request):
     session = _session(request)
     if not session.get("catalog_mode"):
@@ -485,6 +495,7 @@ def scan_sample(uploaded, *, file_format: str = "") -> dict:
             os.unlink(tmp_path)
 
 
+@adds_a_feed(_push_feed)
 def upload_wizard_upload_sample(request):
     if request.method != "POST":
         return JsonResponse({"error": "Method not allowed"}, status=405)
@@ -496,6 +507,7 @@ def upload_wizard_upload_sample(request):
 # =============================================================================
 
 
+@adds_a_feed(_push_feed)
 def upload_wizard_step3(request):
     from georiva.ingestion.models import PushFeed
 
@@ -785,6 +797,7 @@ def check_collection_setup(collections, assignments, scanned_variables, *, catal
     return errors
 
 
+@adds_a_feed(_push_feed)
 def upload_wizard_step4(request):
     from georiva.core.models import Unit
 
@@ -862,6 +875,7 @@ def upload_wizard_step4(request):
 # =============================================================================
 
 
+@adds_a_feed(_push_feed)
 def upload_wizard_step5(request):
 
     session = _session(request)
@@ -1035,6 +1049,7 @@ def _standard_name(variable_name, scanned, source_unit) -> str:
     return standard_name_for(variable_name, declared=(scanned or {}).get("standard_name") or "", unit=unit)
 
 
+@adds_a_feed(_push_feed)
 def upload_wizard_provision(request):
     from georiva.core.models import Catalog
     from georiva.ingestion.models import PushFeed

@@ -6,6 +6,9 @@ from django.conf import settings
 from django.db import connection, models, transaction
 from django.utils import timezone
 
+from georiva.events.models import DomainEvent, OutcomeClass
+from georiva.organisations.lookups import NOT_ORM_SCOPABLE
+
 #: How long one row stands for a caller's requests for a file, from the first.
 LOG_WINDOW = timedelta(hours=1)
 
@@ -483,3 +486,74 @@ class DownloadGrant(models.Model):
 
     def __str__(self):
         return f"{self.grantee_name} may download {self.node}"
+
+
+class AssetsPolicyState(models.Model):
+    """What the assets bucket policy denied when it was last put, and since when it cannot be (ADR 0057 §6).
+
+    One row for the instance. Written only while holding the policy's lock
+    (``bucket_policy.apply_assets_policy``); read through
+    ``georiva.downloads.applied_policy``, which says what is not applied yet.
+    """
+
+    #: Holds every organisation's prefixes, so no scoped surface may show it: ``applied_policy`` narrows it.
+    ORGANISATION_LOOKUP = NOT_ORM_SCOPABLE
+    THE_ROW = 1
+
+    applied_prefixes = models.JSONField(default=list)
+    #: Empty until a put has succeeded; ``applied_prefixes`` says nothing before that.
+    applied_at = models.DateTimeField(null=True, blank=True)
+    failing_since = models.DateTimeField(null=True, blank=True, help_text="Empty when the last attempt succeeded.")
+    error = models.TextField(blank=True, default="")
+
+    @classmethod
+    def current(cls) -> "AssetsPolicyState":
+        """The row, or an unsaved one where putting the policy was never tried."""
+        return cls.objects.filter(pk=cls.THE_ROW).first() or cls(pk=cls.THE_ROW)
+
+    @classmethod
+    def record_applied(cls, prefixes: list[str]) -> None:
+        cls.objects.update_or_create(
+            pk=cls.THE_ROW,
+            defaults={
+                "applied_prefixes": prefixes,
+                "applied_at": timezone.now(),
+                "failing_since": None,
+                "error": "",
+            },
+        )
+
+    @classmethod
+    def record_failure(cls, error: Exception) -> None:
+        """Note a failed attempt; a run of them keeps the time of its first."""
+        state = cls.current()
+        state.failing_since = state.failing_since or timezone.now()
+        state.error = str(error)
+        state.save()
+
+
+class AssetsPolicyNotApplied(DomainEvent):
+    """Storage could not be given the policy that blocks restricted files (ADR 0057 §6).
+
+    Recorded once per organisation and spell of failures, for each organisation
+    with a restriction not applied yet; with none, once for the instance.
+    """
+
+    label = "Download access not applied in storage"
+
+    prefixes = models.JSONField(help_text="The storage prefixes to be denied and not denied yet.")
+    error = models.TextField()
+
+    @property
+    def outcome_class(self):
+        return OutcomeClass.FAILED
+
+    def subject_url(self):
+        from django.urls import reverse
+
+        return reverse("data_access")
+
+    def summary(self):
+        if not self.prefixes:
+            return f"The storage access policy could not be applied: {self.error}"
+        return f"Files under {', '.join(self.prefixes)} can still be opened by direct address: {self.error}"

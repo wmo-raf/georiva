@@ -141,6 +141,17 @@ never to everybody, unless the model says otherwise in as many words by declarin
 a global tier (below), which is a decision somebody wrote down rather than an
 inference from a `None`.
 
+**Wagtail routes that serve any model are closed at the route.** A few admin
+routes take their model from the address and resolve its rows themselves, so no
+viewset's scoping reaches them. Bulk actions run through a dispatcher that scopes
+every action class (`organisations/bulk_actions.py`). A site setting, which is
+addressed by its Site's pk, opens only for the host organisation's Site, and an
+editing session only for its objects; `OrgNamedObjectMiddleware` in
+`organisations/scoping.py` refuses the rest. It also refuses the generated pages
+of any snippet registered without `OrgScopedViewSetMixin`, unless the model is
+shared reference data. A record that names its organisation only in a storage key
+(`FileIngestion`) is not a snippet at all.
+
 **Superusers skip the membership gate, not the host.** The instance admin may
 enter any organisation's admin without a membership row (#257). They do not get
 a cross-tenant view: on Kenya's host they read and write Kenya's rows, so

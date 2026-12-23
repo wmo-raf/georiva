@@ -527,8 +527,8 @@ draws on a map and still appears in STAC, but its href is the **Download gate**
 (`/api/downloads/{catalog}/{collection}/{item}/{asset}/`), which checks the caller holds a live **Download grant**
 (`DownloadGrant`, to a person or an access group), records the request in the `DownloadLog` (one row
 per caller and file an hour), and redirects to a short-lived
-presigned URL. The assets bucket's anonymous-read policy is generated from the database and excludes restricted
-prefixes, and Titiler reads those COGs with the service's own keys, so restricting a download does not stop the layer
+presigned URL. The assets bucket's anonymous-read policy is generated from the database and excludes the prefixes of
+what is restricted, not public or inactive, and Titiler reads those COGs with the service's own keys, so restricting a download does not stop the layer
 drawing. `downloads/access.py` is the one resolver; nothing else reads the `download_access` fields.
 
 ---

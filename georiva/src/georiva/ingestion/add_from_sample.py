@@ -21,6 +21,7 @@ from django.urls import reverse
 from django.utils.text import slugify
 from django.utils.translation import gettext as _
 
+from georiva.core import feed_permissions
 from georiva.ingestion.push_feed_tabs import get_feed
 
 SESSION_KEY = "georiva_push_add_sample"
@@ -73,6 +74,7 @@ def push_feed_add_sample(request, pk):
     )
 
     feed = get_feed(request, pk)
+    feed_permissions.require(feed_permissions.may_change(request.user, feed))
     state = _state(request, feed)
 
     if request.method == "POST":
@@ -121,6 +123,7 @@ def push_feed_add_sample_scan(request, pk):
     from georiva.ingestion.upload_wizard_views import scan_sample
 
     feed = get_feed(request, pk)
+    feed_permissions.require(feed_permissions.may_change(request.user, feed))
     if request.method != "POST":
         return JsonResponse({"error": "Method not allowed"}, status=405)
 
@@ -206,6 +209,7 @@ def push_feed_add_sample_collections(request, pk):
     )
 
     feed = get_feed(request, pk)
+    feed_permissions.require(feed_permissions.may_change(request.user, feed))
     state = _state(request, feed)
     if not state.get("selected_variable_names"):
         return redirect("push_feed_add_sample", pk=feed.pk)

@@ -23,6 +23,7 @@ from django.http import JsonResponse
 from django.shortcuts import render
 from django.utils.translation import gettext as _
 
+from georiva.core import feed_permissions
 from georiva.core.storage.filename import build_filename, parse_filename
 from georiva.organisations.access import get_org_object_or_404
 
@@ -150,6 +151,7 @@ def push_feed_upload(request, pk):
     from georiva.ingestion.upload_wizard_views import _CATALOG_FORMAT_ACCEPT
 
     config = get_feed(request, pk)
+    feed_permissions.require(feed_permissions.may_change(request.user, config))
     variables = config.variables().select_related("collection").order_by("collection__name", "name")
     file_format = config.catalog.file_format
     is_geotiff = file_format == "geotiff"
@@ -188,6 +190,7 @@ def push_feed_extract_times(request, pk):
         return JsonResponse({"error": "Method not allowed"}, status=405)
 
     config = get_org_object_or_404(request, PushFeed, pk=pk)
+    feed_permissions.require(feed_permissions.may_change(request.user, config))
     filename = request.POST.get("filename", "").strip()
     if not filename:
         return JsonResponse({"error": str(_("No filename provided."))}, status=400)
@@ -226,6 +229,7 @@ def push_feed_submit(request, pk):
         return JsonResponse({"error": "Method not allowed"}, status=405)
 
     config = get_org_object_or_404(request, PushFeed.objects.select_related("catalog__organisation"), pk=pk)
+    feed_permissions.require(feed_permissions.may_change(request.user, config))
 
     uploaded_files = request.FILES.getlist("files")
     variable_ids = request.POST.getlist("variable_ids")
@@ -334,6 +338,7 @@ def push_feed_prepare(request, pk):
         return JsonResponse({"error": "Method not allowed"}, status=405)
 
     config = get_org_object_or_404(request, PushFeed.objects.select_related("catalog__organisation"), pk=pk)
+    feed_permissions.require(feed_permissions.may_change(request.user, config))
 
     # Nothing to sign for on a local backend: the page posts the files to push_feed_submit.
     if not storage.incoming.is_s3:
@@ -412,6 +417,7 @@ def push_feed_complete(request, pk):
         return JsonResponse({"error": "Method not allowed"}, status=405)
 
     config = get_org_object_or_404(request, PushFeed, pk=pk)
+    feed_permissions.require(feed_permissions.may_change(request.user, config))
 
     try:
         delivery_id = int(request.POST.get("delivery_id", ""))

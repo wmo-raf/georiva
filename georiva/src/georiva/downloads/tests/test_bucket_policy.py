@@ -438,3 +438,61 @@ class APolicyOverTheCeilingIsRefusedTests(AChangeOfDownloadAccessRewritesThePoli
         rewrite_assets_bucket_policy.apply()
 
         self.assertEqual(self.policies_put(), [])
+
+
+class AnInactiveCollectionIsDeniedTests(BucketPolicyTestCase):
+    """Withdrawing a collection withdraws its files: inactive, itself or through its catalog, it is served to nobody."""
+
+    def switch(self, node, active):
+        from georiva.downloads.tasks import rewrite_assets_bucket_policy
+
+        node.is_active = active
+        with (
+            patch.object(rewrite_assets_bucket_policy, "delay", side_effect=rewrite_assets_bucket_policy.apply),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            node.save()
+        put = self.policies_put()
+        return self.denied(put[-1]) if put else None
+
+    def test_making_a_collection_inactive_denies_its_prefix(self):
+        self.assertEqual(self.switch(self.rain, False), {"kenya/forecast/rain/", "uganda/forecast/rain/"})
+
+    def test_making_it_active_again_removes_the_prefix(self):
+        self.switch(self.rain, False)
+
+        self.assertEqual(self.switch(self.rain, True), {"uganda/forecast/rain/"})
+
+    def test_an_inactive_catalog_is_denied_whole_in_one_prefix(self):
+        # One, however many collections it holds: the policy has a size limit.
+        self.assertEqual(self.switch(self.catalog, False), {"kenya/forecast/", "uganda/forecast/rain/"})
+
+    def test_making_a_catalog_active_again_leaves_denied_what_was(self):
+        Collection.objects.filter(pk=self.rain.pk).update(visibility=Collection.Visibility.PRIVATE)
+        Variable.objects.filter(pk=self.t2m.pk).update(download_access=RESTRICTED)
+        self.switch(self.catalog, False)
+
+        self.assertEqual(
+            self.switch(self.catalog, True),
+            {"kenya/forecast/rain/", "kenya/forecast/temp/t2m/", "uganda/forecast/rain/"},
+        )
+
+    def test_an_inactive_catalog_with_no_collections_takes_no_room(self):
+        self.assertIsNone(self.switch(build_catalog(self.kenya, "empty"), False))
+
+    def test_making_a_private_collection_inactive_moves_nothing_so_rewrites_nothing(self):
+        Collection.objects.filter(pk=self.rain.pk).update(visibility=Collection.Visibility.PRIVATE)
+        self.rain.refresh_from_db()
+
+        self.assertIsNone(self.switch(self.rain, False))
+
+    def test_making_a_collection_inactive_past_the_ceiling_is_refused_on_active(self):
+        from georiva.downloads.bucket_policy import policy_document
+
+        self.rain.is_active = False
+        with override_settings(GEORIVA_ASSETS_POLICY_MAX_BYTES=len(policy_document(["uganda/forecast/rain/"]))):
+            with self.assertRaises(ValidationError) as refused:
+                self.rain.full_clean()
+
+        self.assertIn("is_active", refused.exception.error_dict)
+        self.assertIn("inactive", str(refused.exception))

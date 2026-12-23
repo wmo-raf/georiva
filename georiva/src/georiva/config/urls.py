@@ -9,9 +9,16 @@ from wagtail.documents import urls as wagtaildocs_urls
 from georiva.api import urls as georiva_urls
 from georiva.core.machine_plane.auth_view import TileAuthView
 from georiva.core.web_apps import first_segments, web_app_urlpatterns
+from georiva.organisations.bulk_actions import bulk_action_urlpatterns
+from georiva.organisations.claimed_routes import as_wagtail_serves_it
 from georiva.organisations.hopper import org_hopper_script
-from georiva.organisations.pages import OrgScopedPageSearchView
+from georiva.organisations.pages import (
+    OrgScopedPageSearchView,
+    OrgScopedPageTypeUseView,
+    OrgScopedWorkflowUsageView,
+)
 from georiva.organisations.reports import report_urlpatterns
+from georiva.organisations.site_settings import OrgScopedSettingEditView
 
 from .views import health, page_not_found, permission_denied
 
@@ -48,10 +55,40 @@ core_urlpatterns = [
         require_admin_access(OrgScopedPageSearchView.as_view(results_only=True)),
         name="georiva_org_scoped_page_search_results",
     ),
+    # The pages of one type, which the page types usage report links to.
+    path(
+        f"{ADMIN_PREFIX}pages/usage/<slug:content_type_app_name>/<slug:content_type_model_name>/",
+        as_wagtail_serves_it(OrgScopedPageTypeUseView.as_view()),
+        name="georiva_org_scoped_page_type_use",
+    ),
+    path(
+        f"{ADMIN_PREFIX}pages/usage/<slug:content_type_app_name>/<slug:content_type_model_name>/results/",
+        as_wagtail_serves_it(OrgScopedPageTypeUseView.as_view(results_only=True)),
+        name="georiva_org_scoped_page_type_use_results",
+    ),
+    # The pages a workflow applies to, likewise.
+    path(
+        f"{ADMIN_PREFIX}workflows/usage/<int:pk>/",
+        as_wagtail_serves_it(OrgScopedWorkflowUsageView.as_view()),
+        name="georiva_org_scoped_workflow_usage",
+    ),
+    path(
+        f"{ADMIN_PREFIX}workflows/usage/<int:pk>/results/",
+        as_wagtail_serves_it(OrgScopedWorkflowUsageView.as_view(results_only=True)),
+        name="georiva_org_scoped_workflow_usage_results",
+    ),
+    # A site setting's page, for the host organisation's site and without a switch between sites.
+    path(
+        f"{ADMIN_PREFIX}settings/<slug:app_name>/<slug:model_name>/<int:pk>/",
+        as_wagtail_serves_it(OrgScopedSettingEditView.as_view()),
+        name="georiva_org_scoped_setting_edit",
+    ),
     # Wagtail's six admin reports, scoped to the host organisation (#297). Same
     # technique as page search above; the menu already hides them, but the URL is
     # what has to refuse.
     *report_urlpatterns(ADMIN_PREFIX),
+    # Bulk actions on the host organisation's rows only, for pages and snippets.
+    *bulk_action_urlpatterns(ADMIN_PREFIX),
     # The org-hopper's per-request half (#270). Routed here rather than through
     # `register_admin_urls` because that hook wraps its URLs in
     # `require_admin_access`, whose login redirect the login page's own copy of

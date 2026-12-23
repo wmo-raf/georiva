@@ -400,15 +400,18 @@ services:
       # (max_size / inactive on the proxy_cache_path lines).
       - ${GEORIVA_TILE_CACHE_VOLUME:-./docker/tile_cache}:/var/cache/nginx
       - ./nginx/nginx.conf:/etc/nginx/nginx.conf
+    # The hash of nginx.conf. Compose recreates a container when a label
+    # changes, not when a bind-mounted file does, so this is what makes a deploy
+    # or a rollback apply that release's file. After editing it:
+    # `just deploy-config-hashes`. CI checks it.
+    labels:
+      org.georiva.config-sha256: 2474d4cc57a39abb53f92fe5b39695615ce6a0fa24ead79570d3655e0e002e73
     # The only port this stack publishes. TLS terminates in front of it — see
     # "TLS" in README.md.
     ports:
       - ${GEORIVA_WEB_PROXY_PORT:-80}:80
-    depends_on:
-      - georiva
-      - georiva-titiler-app
-      - georiva-stac-browser
-      - georiva-martin
+    # No depends_on: nginx looks each upstream up per request, so it needs none
+    # to start, and uploads and tiles do not wait for a slow migration.
 
   georiva-martin:
     image: ghcr.io/maplibre/martin:1.5.0
@@ -418,6 +421,9 @@ services:
       - DATABASE_URL=postgres://${GEORIVA_DB_USER}:${GEORIVA_DB_PASSWORD}@georiva-pgbouncer:5432/${GEORIVA_DB_NAME}
     volumes:
       - ./martin/config.yaml:/config/config.yaml
+    # The hash of config.yaml, as on georiva-web-proxy.
+    labels:
+      org.georiva.config-sha256: c23e3c32e8c4b3c347734dc5181e4d504935f926f0cbce834e6dc0392e98becd
     # The image's own check asks for /health, which `route_prefix` in
     # martin/config.yaml moves under /martin.
     healthcheck:

@@ -1,7 +1,7 @@
 """The shipped ``deploy/nginx/nginx.conf``, running, with its upstreams stubbed.
 
 A gateway rule is only tested honestly by running the file that ships, under the
-nginx that ships. Each suite says what Django and Titiler answer, as two small
+nginx that ships. Each suite says what Django and Titiler answer, as small
 nginx configs; everything else is the real thing.
 """
 
@@ -25,6 +25,7 @@ COMPOSE_FILE = REPO_ROOT / "docker-compose.yml"
 #: needs no rewriting to find them.
 DJANGO_HOST = "georiva"
 TITILER_HOST = "georiva-titiler-app"
+MARTIN_HOST = "georiva-martin"
 
 
 def _run(*argv):
@@ -52,10 +53,10 @@ def _proxy_image():
 
 
 @contextmanager
-def running_gateway(root, django_stub, titiler_stub):
-    """The gateway's base URL, with the two nginx configs given as its upstreams.
+def running_gateway(root, django_stub, titiler_stub, martin_stub=None):
+    """The gateway's base URL, with the nginx configs given as its upstreams.
 
-    Skips, not fails, where Docker is unavailable.
+    Martin is started only for a suite that gives its stub. Skips, not fails, where Docker is unavailable.
     """
     if _run("docker", "info").returncode != 0:
         pytest.skip("Docker unavailable — the gateway can only be run, not parsed")
@@ -73,6 +74,9 @@ def running_gateway(root, django_stub, titiler_stub):
     tag = f"georiva-gateway-{os.getpid()}-{port}"
     network = f"{tag}-net"
     containers = [f"{tag}-django", f"{tag}-titiler", f"{tag}-proxy"]
+    if martin_stub is not None:
+        (root / "martin.conf").write_text(martin_stub)
+        containers.append(f"{tag}-martin")
 
     def start(name, conf, *options):
         mount = f"{conf}:/etc/nginx/nginx.conf:ro"
@@ -85,6 +89,8 @@ def running_gateway(root, django_stub, titiler_stub):
         _run("docker", "network", "create", network)
         start(containers[0], root / "django.conf", "--network-alias", DJANGO_HOST)
         start(containers[1], root / "titiler.conf", "--network-alias", TITILER_HOST)
+        if martin_stub is not None:
+            start(containers[3], root / "martin.conf", "--network-alias", MARTIN_HOST)
         start(containers[2], NGINX_CONF, "-p", f"127.0.0.1:{port}:80")
 
         base_url = f"http://127.0.0.1:{port}"

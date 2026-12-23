@@ -47,6 +47,7 @@ from georiva.organisations.ownership import scope_rows
 
 from . import granting
 from .access import effective_download_access
+from .applied_policy import not_applied
 from .datasets import (
     CATALOG,
     COLLECTION,
@@ -133,6 +134,7 @@ def datasets(request):
     require_org_member(request)
     context = tab_context(request, "datasets", _("Datasets"))
     context["access_groups"] = scope_rows(request, AccessGroup.objects.all())
+    context["not_applied"] = not_applied(context["organisation"])
     context["data_access_config"] = {
         "initialNode": _initial_node(request),
         "nodesUrl": reverse("data_access_nodes"),
@@ -267,6 +269,7 @@ def _detail(request, kind, pk):
             "own": node.download_access or INHERIT,
             "choices": [(choice, SETTING_LABELS[choice]) for choice in choices_for(node)],
             "effective": effective,
+            "not_applied": not_applied(require_active_org(request)).around(node),
             "source_is_self": source is node,
             "source": source,
             "source_kind_label": KIND_LABELS[kind_of(source)] if source is not None else "",

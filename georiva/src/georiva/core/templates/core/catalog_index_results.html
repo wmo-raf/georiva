@@ -109,9 +109,9 @@
                     There are no Catalogs to display. A catalog arrives with its first feed: add data to make one.
                 {% endblocktrans %}
             </p>
-            <a href="{{ add_data_url }}" class="button bicolor button--icon">
+            {% if add_data_url %}<a href="{{ add_data_url }}" class="button bicolor button--icon">
                 <span class="icon-wrapper">{% icon name="plus" %}</span>{% trans "Add data" %}
-            </a>
+            </a>{% endif %}
         </div>
     {% endif %}
 </div>

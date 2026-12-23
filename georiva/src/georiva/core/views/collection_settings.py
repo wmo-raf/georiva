@@ -43,7 +43,8 @@ class PublishingTab(SettingsTab):
     labels = {"is_active": _("Active"), "visibility": _("Visibility")}
     help_texts = {
         "is_active": _(
-            "An inactive collection is served to nobody, whatever its visibility. "
+            "An inactive collection is served to nobody, whatever its visibility, and its files cannot be downloaded, "
+            "not even from a link already given out. "
             "Its data is kept and its feed keeps filling it."
         ),
         # Each choice is explained beside the field, in the tab's template.

@@ -29,7 +29,7 @@
 {% endblock %}
 
 {% block tab_content %}
-    {% if real_feed.fetches_files %}
+    {% if real_feed.fetches_files and may_change %}
         <div class="gruns-tools">
             <form method="post">
                 {% csrf_token %}

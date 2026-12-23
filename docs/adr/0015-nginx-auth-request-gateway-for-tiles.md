@@ -52,6 +52,14 @@ gate can have. A URI it does not recognise scopes to nothing and is denied, whic
 covers Titiler's `/docs` and Martin's source listing as a side effect and is the
 right answer for both.
 
+**The address judged is the address proxied.** Django reads the request line as
+it was sent, and nginx hands Titiler the path normalised, so an address is served
+only when its segments are the same in both forms. A path with a dot segment, an
+encoded separator, a backslash or a `#` is refused at both ends: by nginx on both
+gated locations, ahead of the gate and its cache, and by `scope_of`, which scopes
+it to nothing. Encoding within a segment (`/point/37%2C0`) and any query value are
+served.
+
 **The decision is the planes' own vocabulary, not a second opinion.**
 `Collection.objects.public()` is asked first and settles the overwhelming
 majority of tiles in one indexed query without reading a membership row; only a
@@ -128,10 +136,10 @@ Django by a gate that has just approved it.
   already being drawn may keep drawing for under a minute. Stated rather than
   designed away, because the alternative is a database round trip per tile.
 - Nginx now knows two things it did not: that a tile URL has an org, a catalog
-  and a collection in it, and where. Only the *cache key* depends on that — a
-  wrong guess there costs a poorer hit rate, never a wrong decision, because the
-  decision reads the unparsed URI in Django. The `default` branch is what keeps
-  that true.
+  and a collection in it, and where. Only the *cache key* depends on that, and
+  the decision itself reads the unparsed URI in Django. One key stands for one
+  collection: the `default` branch and the rule above, that the address judged is
+  the address proxied, keep that true.
 - `tile-config` is still public-only, and now sits behind a gate that has
   already decided. A private variable renders from the palette cache Django
   warms for every active variable regardless of tier, so the common path works;

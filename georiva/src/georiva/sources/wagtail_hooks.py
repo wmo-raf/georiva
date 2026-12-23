@@ -142,3 +142,14 @@ def get_data_feed_viewsets():
 def register_viewset():
     data_feed_viewsets = get_data_feed_viewsets()
     return admin_viewsets + data_feed_viewsets
+
+
+@hooks.register("register_permissions")
+def register_data_feed_permissions():
+    """``add`` and ``change`` of every kind of pull feed at once (``core/feed_permissions.py``). Each
+    kind's own permissions come with its viewset."""
+    from django.contrib.auth.models import Permission
+
+    return Permission.objects.filter(
+        content_type__app_label="georivasources", codename__in=["add_datafeed", "change_datafeed"]
+    )

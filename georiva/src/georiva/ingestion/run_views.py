@@ -4,7 +4,9 @@ from django.contrib import messages
 from django.shortcuts import redirect, render
 from django.urls import reverse
 from django.utils.translation import gettext as _
+from wagtail.permission_policies import ModelPermissionPolicy
 
+from georiva.core import feed_permissions
 from georiva.core.models import ProductPublished
 from georiva.events.history import build_history, history_page
 from georiva.events.models import SweepIntervened
@@ -26,6 +28,16 @@ def _run(request, run_ingestion_id):
     )
 
 
+def _may_run(user, run) -> bool:
+    """Whether ``user`` may run the feed the model run came through; with no feed left, change runs."""
+    from georiva.core.views.feed_settings import feed_of_catalog
+
+    feed = feed_of_catalog(run.collection.catalog_id)
+    if feed is None:
+        return ModelPermissionPolicy(RunIngestion).user_has_permission(user, "change")
+    return feed_permissions.may_change(user, feed)
+
+
 def _run_history_sources(run):
     return [
         (RunIngestionClosed, {"run": run}),
@@ -42,6 +54,9 @@ def _run_breadcrumbs(run, *, leaf_url=None):
 
 def run_ingestion_detail(request, run_ingestion_id):
     run = _run(request, run_ingestion_id)
+    may_run = _may_run(request.user, run)
+    if request.method == "POST":
+        feed_permissions.require(may_run)
     if request.method == "POST" and request.POST.get("action") == "close":
         # An operator's call: the closer is recorded as manual, and the event names the
         # user, because the request's middleware context carries them.
@@ -62,6 +77,7 @@ def run_ingestion_detail(request, run_ingestion_id):
         "georivaingestion/run_ingestion_detail.html",
         {
             "run": run,
+            "may_run": may_run,
             "shortfall": explain(run),
             "history": history,
             "breadcrumbs_items": _run_breadcrumbs(run),

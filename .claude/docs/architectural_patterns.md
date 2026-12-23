@@ -74,7 +74,7 @@ Access via import: `from georiva.core.storage import storage`
   notifications that trigger ingestion. There is no staging bucket: every feed ingests straight to published
   (ADR 0066 §8).
 - `ARCHIVE` (`georiva-archive`) preserves raw inputs; `ASSETS` (`georiva-assets`) serves processed COGs and is
-  public-read except under Restricted prefixes (ADR 0057); `ZARR` (`georiva-zarr`) holds Timeseries stores
+  public-read except under Restricted, non-public and inactive prefixes (ADR 0057); `ZARR` (`georiva-zarr`) holds Timeseries stores
   (ADR 0058); `PUBLICATIONS` holds what publisher plugins write through `PublicationSink` (ADR 0027);
   `QUARANTINE` holds refused push deliveries (ADR 0034); `PREVIEWS` (`georiva-previews`) a derived product's
   previews, expiring after a day (ADR 0066 §25, `processing/previews.py`).
@@ -236,8 +236,8 @@ Multiple apps register Wagtail admin customizations via `wagtail_hooks.py` files
 | App             | File                                    | Hooks used                                                                                              |
 |-----------------|-----------------------------------------|---------------------------------------------------------------------------------------------------------|
 | core            | `core/wagtail_hooks.py`                 | `register_admin_urls`, `register_admin_menu_item`, `register_admin_viewset`, `construct_main_menu`, `register_icons`, `construct_homepage_panels`, `construct_homepage_summary_items`, `construct_settings_menu`, `register_settings_menu_item`, `insert_global_admin_css`, `register_log_actions`, `before_bulk_action`, and core's own Maps & styling menu hook |
-| organisations   | `organisations/wagtail_hooks.py`        | `register_admin_urls`, `register_admin_viewset`, `register_settings_menu_item`, `construct_homepage_panels`, `construct_explorer_page_queryset`, `construct_page_chooser_queryset`, `insert_global_admin_css`, `insert_global_admin_js` |
-| sources         | `sources/wagtail_hooks.py`              | `register_admin_urls`, `register_admin_viewset`                                                         |
+| organisations   | `organisations/wagtail_hooks.py`        | `register_admin_urls`, `register_admin_viewset`, `register_settings_menu_item`, `construct_homepage_panels`, `construct_explorer_page_queryset`, `construct_page_chooser_queryset`, `construct_admin_api`, `insert_global_admin_css`, `insert_global_admin_js` |
+| sources         | `sources/wagtail_hooks.py`              | `register_admin_urls`, `register_admin_viewset`, `register_permissions`                                 |
 | ingestion       | `ingestion/wagtail_hooks.py`            | `register_admin_urls`, `register_permissions`                                                           |
 | events          | `events/wagtail_hooks.py`               | `register_admin_urls`, `insert_global_admin_css`, core's Instance settings-group hook                   |
 | accounts        | `accounts/wagtail_hooks.py`             | `register_admin_urls`, `register_account_menu_item`                                                     |

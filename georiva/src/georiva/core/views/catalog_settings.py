@@ -37,7 +37,10 @@ class DescribeTab(SettingsTab):
     labels = {"provider_url": _("Provider URL"), "license": _("Licence"), "is_active": _("Active")}
     help_texts = {
         "provider": _("The institution that produces the data."),
-        "is_active": _("An inactive catalog is listed nowhere and none of its collections are served."),
+        "is_active": _(
+            "An inactive catalog is listed nowhere and none of its collections are served. Their files cannot be "
+            "downloaded, not even from a link already given out."
+        ),
     }
 
 

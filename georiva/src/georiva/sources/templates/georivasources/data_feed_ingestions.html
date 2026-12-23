@@ -162,6 +162,7 @@
 {% endblock %}
 
 {% block tab_content %}
+    {% if may_change %}
     <div class="ging-actions">
         <form method="post" action="{% url 'data_feed_ingestions' feed_pk=feed.pk %}">
             {% csrf_token %}
@@ -174,6 +175,7 @@
             <button class="button" type="submit">{% trans "Ingest now" %}</button>
         </form>
     </div>
+    {% endif %}
 
     {% if check_results is not None %}
         <div class="ging-check">
@@ -221,8 +223,8 @@
                 <thead>
                     <tr>
                         <th class="ging-select">
-                            <input type="checkbox" id="ging-select-all"
-                                   aria-label="{% trans 'Select all failed records' %}">
+                            {% if may_change %}<input type="checkbox" id="ging-select-all"
+                                   aria-label="{% trans 'Select all failed records' %}">{% endif %}
                         </th>
                         <th>{% trans "Status" %}</th>
                         <th>{% trans "File" %}</th>
@@ -239,7 +241,7 @@
                     {% for record in records %}
                         <tr>
                             <td class="ging-select">
-                                {% if record.status == "failed" %}
+                                {% if may_change and record.status == "failed" %}
                                     <input type="checkbox" name="record_ids"
                                            value="{{ record.pk }}"
                                            aria-label="{% trans 'Select record for reingestion' %}">
@@ -268,7 +270,7 @@
                                 {% endif %}
                             </td>
                             <td>
-                                {% if record.status == "failed" %}
+                                {% if may_change and record.status == "failed" %}
                                     <button class="button button-small button-secondary"
                                             type="submit" name="reingest_id"
                                             value="{{ record.pk }}">{% trans "Reingest" %}</button>
@@ -278,11 +280,11 @@
                     {% endfor %}
                 </tbody>
             </table>
-            <div class="ging-bulk">
+            {% if may_change %}<div class="ging-bulk">
                 <button class="button" type="submit" name="action" value="reingest_selected">
                     {% trans "Reingest selected" %}
                 </button>
-            </div>
+            </div>{% endif %}
         </form>
 
         {% if page.paginator.num_pages > 1 %}

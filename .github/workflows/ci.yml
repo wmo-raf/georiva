@@ -312,12 +312,26 @@ jobs:
 
     # deploy/docker-compose.yml is the image-only copy of the root file that
     # servers run. Both are rendered by compose and diffed, less the
-    # differences deploy/ is meant to have; the script lists those.
+    # differences deploy/ is meant to have; the script lists those. It also
+    # checks the hashes that make a deploy apply a changed nginx.conf.
     steps:
       - uses: actions/checkout@v7
 
       - name: Check deploy/docker-compose.yml against docker-compose.yml
         run: .github/scripts/check-compose-drift.sh
+
+  deploy-test:
+    name: Deploy script tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    # Moves a stand-in server up, back and sideways between releases with the
+    # real deploy.sh, and asks its proxy and Martin which config they run.
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Run deploy.sh against throwaway releases
+        run: .github/scripts/test-deploy.sh
 
   publish:
     name: Publish ${{ matrix.image.name }}
@@ -326,7 +340,7 @@ jobs:
 
     # Only a push to main or a release tag, and only once every check is green:
     # an image that failed its tests is never published. PRs never reach this.
-    needs: [django, titiler, stac-browser-tests, lint, compose-drift]
+    needs: [django, titiler, stac-browser-tests, lint, compose-drift, deploy-test]
     if: github.event_name == 'push'
 
     # The one job that may write packages. GITHUB_TOKEN is minted per job and

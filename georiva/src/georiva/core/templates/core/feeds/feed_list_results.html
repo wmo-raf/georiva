@@ -46,7 +46,7 @@
 
 {% block card_actions %}
     {% if row.kind == "push" %}
-        <a class="button button-small button-secondary" href="{% url 'push_feed_upload' row.feed.pk %}">{% trans "Upload" %}</a>
+        {% if row.extras.upload_url %}<a class="button button-small button-secondary" href="{{ row.extras.upload_url }}">{% trans "Upload" %}</a>{% endif %}
     {% else %}
         <a class="button button-small button-secondary" href="{{ row.detail_url }}">{% trans "Runs" %}</a>
     {% endif %}

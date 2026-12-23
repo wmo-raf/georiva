@@ -23,11 +23,18 @@ administrative boundaries): instance-global on purpose. A model that has
 declared nothing is refused, not passed through.
 """
 
+from django.apps import apps
+from django.conf import settings
+from django.contrib.admin.utils import unquote
 from django.core.exceptions import ImproperlyConfigured
 from django.db.models import QuerySet
+from django.http import Http404
+from wagtail.contrib.settings.models import BaseSiteSetting
+from wagtail.contrib.settings.registry import registry as settings_registry
+from wagtail.snippets.models import get_snippet_models
 
 from .access import scope_form_fields
-from .ownership import is_scopable, require_active_org_object, scope_rows
+from .ownership import is_scopable, is_shared_reference, require_active_org_object, scope_rows
 
 #: Suffix of every attribute on a viewset naming a view class.
 VIEW_CLASS_SUFFIX = "_view_class"
@@ -245,3 +252,79 @@ class OrgScopedChooserViewSetMixin(OrgScopedViewSetMixinBase):
         "chosen_multiple_view_class": OrgScopedChosenMultipleMixin,
         "create_view_class": OrgScopedWriteViewMixin,
     }
+
+
+class OrgNamedObjectMiddleware:
+    """Refuses an admin URL that names another organisation's object by its model.
+
+    Wagtail has routes that serve any model from one view, taking its app label,
+    model name and pk from the path. No viewset owns them, so the mixins above
+    cannot be mixed in:
+
+    * an editing session's ping, whose pk is the object's own;
+    * a site setting, whose pk is its Site's, which has to be the host
+      organisation's.
+
+    A snippet's pages do have a viewset, which is refused if it is not one of ours.
+
+    Must run after :class:`~.middleware.OrganisationMiddleware`.
+    """
+
+    MODEL_URL_KWARGS = ("app_label", "model_name", "object_id")
+    SETTING_URL_KWARGS = ("app_name", "model_name", "pk")
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        return self.get_response(request)
+
+    def process_view(self, request, view_func, view_args, view_kwargs):
+        if getattr(request, "active_org", None) is None or not request.path.startswith(
+            settings.GEORIVA_ADMIN_PATH_PREFIX
+        ):
+            return
+        self._refuse_unscoped_snippet(request)
+        self._refuse_foreign_object(request, view_kwargs)
+        self._refuse_foreign_site(request, view_kwargs)
+
+    @staticmethod
+    def _refuse_unscoped_snippet(request):
+        """404 for the pages of an organisation's snippet that nothing scopes.
+
+        Its pages come from a viewset that mixes in :class:`OrgScopedViewSetMixin`,
+        which a bare ``register_snippet``, a plugin's say, does not give it.
+        """
+        namespaces = set(request.resolver_match.namespaces)
+        if not namespaces:
+            return
+        for model in get_snippet_models():
+            viewset = model.snippet_viewset
+            if not namespaces & {viewset.url_namespace, viewset.get_chooser_admin_url_namespace()}:
+                continue
+            if not isinstance(viewset, OrgScopedViewSetMixin) and not is_shared_reference(model):
+                raise Http404(f"{model._meta.label} is registered without OrgScopedViewSetMixin.")
+
+    def _refuse_foreign_object(self, request, view_kwargs):
+        if not all(name in view_kwargs for name in self.MODEL_URL_KWARGS):
+            return
+        app_label, model_name, object_id = (view_kwargs[name] for name in self.MODEL_URL_KWARGS)
+        try:
+            model = apps.get_model(app_label, model_name)
+        except LookupError as e:
+            raise Http404 from e
+        if not is_scopable(model):
+            raise Http404("No organisation can be shown to own this object.")
+        named = model._default_manager.filter(pk=unquote(object_id))
+        if not scope_rows(request, named).exists():
+            raise Http404("No such object in this organisation.")
+
+    def _refuse_foreign_site(self, request, view_kwargs):
+        if not all(name in view_kwargs for name in self.SETTING_URL_KWARGS):
+            return
+        app_name, model_name, site_pk = (view_kwargs[name] for name in self.SETTING_URL_KWARGS)
+        model = settings_registry.get_by_natural_key(app_name, model_name)
+        if model is None or not issubclass(model, BaseSiteSetting):
+            return
+        if site_pk != request.active_org.site_id:
+            raise Http404("Not this organisation's site.")

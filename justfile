@@ -173,6 +173,14 @@ titiler-test *args:
 stac-browser-test:
     docker run --rm -v "{{ justfile_directory() }}/deploy/stac-browser":/t:ro -w /t node:22 node --test
 
+# Run deploy.sh against throwaway releases and containers (CI runs this too)
+deploy-test:
+    .github/scripts/test-deploy.sh
+
+# Record a changed nginx.conf or martin/config.yaml in the compose files, so deploys apply it
+deploy-config-hashes:
+    .github/scripts/check-compose-drift.sh --write-hashes
+
 # ======================
 # Core dependencies (uv, on the host, not in Docker)
 # ======================

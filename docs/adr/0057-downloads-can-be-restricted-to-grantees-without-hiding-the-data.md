@@ -102,6 +102,32 @@ humanitarian agency under an agreement. GeoRiva had no way to say this:
    visibility that would push the policy past its ceiling is refused on the Visibility field. Deleting a catalog, collection or variable rewrites the policy once its transaction commits, so a deleted prefix frees its place and never denies a `public` collection made later under the same slug.
    `downloads.access.collection_is_denied` is the rule._
 
+   _An inactive collection is denied as well, and so is every collection of an inactive catalog, whatever their
+   visibility and Download access: withdrawing a collection by unticking Active withdraws its files. The gate answers 404
+   for them, to members too, as every other plane does; making the collection or catalog active again restores what
+   its visibility and Download access say. An inactive catalog takes one prefix (`{org}/{catalog}/`) however many
+   collections it holds, to spare the policy's size limit. Making a catalog active again can therefore grow the
+   policy; a change either way that would push it past its ceiling is refused on the Active field. This
+   decision covers collections and catalogs: an inactive *variable* in an active collection is not denied._
+
+   _The policy is one document for the whole instance, so its writers (a change's rewrite, container start) take
+   turns: each holds one database lock from reading the settings until its put has ended, so the newest settings are the
+   ones in place._
+
+   _The policy follows the settings even when storage or the queue is down as a change commits: a periodic task on
+   `georiva-default` puts it again every five minutes, whether or not anything changed, which also restores a policy
+   altered in storage itself. What was last applied, and since when it has been failing, is one row
+   (`AssetsPolicyState`); until a first put has succeeded, what is denied is read from the policy storage holds, and
+   nothing counts as denied when that cannot be read. When a rewrite runs out of retries, or the periodic task fails, each organisation with a
+   restriction not applied yet gets one `AssetsPolicyNotApplied` event per spell on its Failures page; with none, the event is the
+   instance's. Until the policy in storage says what the settings say, the Download access page names the prefixes
+   that are "Not yet applied in storage", in both directions._
+
+   _A derived product's unit puts the policy itself before writing its first file, when the policy in storage does
+   not cover the output, and writes nothing if it cannot: its output collection is made `private` as the product goes
+   live, and is denied from its first file on. A feed's collection is set up before its first fetch, so a feed relies on
+   the rewrite its setup queued and on the periodic task._
+
 7. **When someone is refused.**
    - The download button is always shown, with a lock. (STAC Browser shows a note instead: point 5.)
    - A browser that is not signed in is sent to `/account/` sign-in and back to the download.
@@ -148,7 +174,7 @@ humanitarian agency under an agreement. GeoRiva had no way to say this:
   restricted variables may need to restrict whole collections instead. Measured on MinIO (silo
   RELEASE.2026-09-16): the largest policy accepted is 20,480 bytes (20 KiB, the same as AWS S3); one byte more is
   refused with `PolicyTooLarge`. Written compactly, each prefix costs its own length plus about 20 bytes, so the
-  policy holds about 230 restricted or non-public collections with typical slugs, or about 170 variables with long ones,
+  policy holds about 230 restricted, non-public or inactive collections with typical slugs, or about 170 variables with long ones,
   across all organisations together. A change that would push it past that is refused, and never half-applied.
 - **Revoking access takes effect on the next download.** The download gate is not cached, unlike the Tile
   gateway's 60 s, though a presigned URL already handed out stays valid until it expires.

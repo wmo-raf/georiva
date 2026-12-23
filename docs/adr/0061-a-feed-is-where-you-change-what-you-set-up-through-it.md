@@ -71,7 +71,10 @@ collections the feed does not fill. They are on neither the tab, nor the step, n
 
 A Catalog, Collection or Variable tab under a feed is the same `SettingsTab` its own settings page uses
 (`SettingsArea.serve_tab` with a frame), so the two cannot drift: the same fields, cleaning, log entry and permission.
-A user who may not change Collections sees a Collection's tabs read-only. Download access is a step for organisation
+A user who may not change Collections sees a Collection's tabs read-only. The feed's own steps, a harvest Variable's
+Mapping tab included, ask for `change` on the feed and are read-only without it; adding Collections and Variables
+through the feed asks for the same, and removing them, with their data, for `delete` on Collection
+(`core/feed_permissions.py`). Download access is a step for organisation
 admins only, and sets access through the same `DatasetTree.propose` the Download access page uses, with the same
 confirmation before anything becomes Restricted.
 

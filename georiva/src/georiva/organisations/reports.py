@@ -31,9 +31,6 @@ hook can only append, so replacing a view means claiming its URL.
 from django.contrib.auth import get_user_model
 from django.contrib.contenttypes.models import ContentType
 from django.urls import path
-from django.views.decorators.cache import never_cache
-from wagtail.admin.auth import require_admin_access
-from wagtail.admin.urls import display_custom_404
 from wagtail.admin.views.reports.aging_pages import AgingPagesView
 from wagtail.admin.views.reports.audit_logging import LogEntriesView, SiteHistoryReportFilterSet
 from wagtail.admin.views.reports.locked_pages import LockedPagesReportFilterSet, LockedPagesView
@@ -52,6 +49,7 @@ from wagtail.log_actions import registry as log_action_registry
 from wagtail.models import TaskState, Workflow, WorkflowState
 
 from .access import require_active_org
+from .claimed_routes import as_wagtail_serves_it
 from .models import OrganisationMembership
 from .ownership import scope_rows
 from .pages import org_root_page
@@ -216,21 +214,12 @@ _VARIANTS = [("", "", {}), ("_results", "results/", {"results_only": True})]
 ORG_SCOPED_REPORTS = {f"{name}{suffix}": view for _, name, view in _REPORT_ROUTES for suffix, _, _ in _VARIANTS}
 
 
-def _as_wagtail_serves_it(view):
-    """``view`` wrapped as Wagtail wraps every admin URL: admin access, a Wagtail 404, never cached.
-
-    Claiming a route means standing in for the decorators Wagtail applies to its
-    own admin patterns (``wagtail.admin.urls``), or the report would lose them.
-    """
-    return never_cache(display_custom_404(require_admin_access(view)))
-
-
 def report_urlpatterns(admin_prefix):
     """The claims — each report and its results-only twin — under ``admin_prefix``."""
     return [
         path(
             f"{admin_prefix}reports/{route}{path_suffix}",
-            _as_wagtail_serves_it(view.as_view(**kwargs)),
+            as_wagtail_serves_it(view.as_view(**kwargs)),
             name=f"georiva_org_scoped_report_{name}{name_suffix}",
         )
         for route, name, view in _REPORT_ROUTES

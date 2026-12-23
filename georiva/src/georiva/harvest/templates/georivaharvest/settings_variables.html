@@ -7,9 +7,9 @@
 {% endcomment %}
 
 {% block settings_body %}
-    <p class="gr-settings-actions">
+    {% if may_change %}<p class="gr-settings-actions">
         <a href="{{ add_url }}" class="button button-small bicolor button--icon">{% icon name="plus" wrapped=1 %}{% trans "Add from the catalog" %}</a>
-    </p>
+    </p>{% endif %}
 
     {% if rows %}
         <table class="listing">
