@@ -89,6 +89,19 @@ class SenderServiceTests(TestCase):
         self.assertEqual(self.admin.users[sender.access_key], new)
         self.assertEqual(PushSenderRotated.objects.count(), 1)
 
+    def test_rotating_a_sender_whose_user_is_gone_lets_it_send_again(self):
+        """After a rebuilt storage volume, neither the user nor the feed's policy is there (#1075)."""
+        sender, _ = machine_senders.add_sender(self.feed, "ops", admin=self.admin)
+        policy = self.admin.policies[machine_senders.policy_name(self.feed)]
+        for lost in (self.admin.users, self.admin.policies, self.admin.attached):
+            lost.clear()
+
+        secret = machine_senders.rotate_sender(sender, admin=self.admin)
+
+        self.assertEqual(self.admin.users[sender.access_key], secret)
+        attached = self.admin.attached.get(sender.access_key)
+        self.assertEqual(self.admin.policies.get(attached), policy)
+
     def test_revoke_removes_user_and_row(self):
         sender, _ = machine_senders.add_sender(self.feed, "ops", admin=self.admin)
         machine_senders.revoke_sender(sender, admin=self.admin)
