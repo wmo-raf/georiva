@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 import numpy as np
 import xarray as xr
+from django.contrib.contenttypes.models import ContentType
 from django.db import OperationalError
 from django.test import TestCase
 from django.urls import reverse
@@ -25,7 +26,7 @@ from georiva.ingestion import run_closers
 from georiva.ingestion.asset_writer import AssetWriter
 from georiva.ingestion.handlers.item_handler import ItemHandler
 from georiva.ingestion.job_types import FileIngestionJobType
-from georiva.ingestion.models import FileIngestion, FileIngestionFinished, RunIngestion
+from georiva.ingestion.models import FileIngestion, FileIngestionFinished, FileIngestionJob, RunIngestion
 from georiva.ingestion.result import IngestionResult
 from georiva.ingestion.service import IngestionService
 from georiva.ingestion.tasks import cleanup_archives, process_incoming_file, prune_ingestion_logs, sweep_unprocessed
@@ -92,9 +93,17 @@ class PipelineFixture(TestCase):
 
     def ingest(self, key=None):
         """One attempt, as the worker makes it; whether the job said it finished."""
+        job = FileIngestionJob.objects.create(
+            content_type=ContentType.objects.get_for_model(FileIngestionJob, for_concrete_model=False),
+            file_path=key or self.key,
+            bucket=self.BUCKET,
+        )
+        # Rolled-back tests reuse job ids, and a job's state is cached by id: another test's
+        # cancelled job would cancel this one.
+        job.clear_cache()
         with patch("georiva.ingestion.live_updates.publish_update"):
             try:
-                process_incoming_file.run(file_path=key or self.key, origin_bucket=self.BUCKET)
+                process_incoming_file.run(file_path=job.file_path, origin_bucket=self.BUCKET, job_id=job.pk)
             except Exception:
                 return False
         return True
