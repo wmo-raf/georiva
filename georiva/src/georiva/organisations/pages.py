@@ -227,6 +227,17 @@ class OrgScopedPageSearchView(SearchView):
         return super().annotate_queryset(scope_pages(self.request, pages))
 
 
+def page_type_or_404(app_name, model_name):
+    """The page type a path names, or a 404 when it names nothing or something that is no page."""
+    try:
+        model = apps.get_model(app_name, model_name)
+    except LookupError as e:
+        raise Http404 from e
+    if not issubclass(model, Page):
+        raise Http404("Not a page type.")
+    return model
+
+
 class OrgScopedPageTypeUseView(ContentTypeUseView):
     """The pages of one type, narrowed to this organisation's tree.
 
@@ -235,12 +246,7 @@ class OrgScopedPageTypeUseView(ContentTypeUseView):
     """
 
     def get(self, request, *, content_type_app_name, content_type_model_name):
-        try:
-            model = apps.get_model(content_type_app_name, content_type_model_name)
-        except LookupError as e:
-            raise Http404 from e
-        if not issubclass(model, Page):
-            raise Http404("Not a page type.")
+        page_type_or_404(content_type_app_name, content_type_model_name)
         return super().get(
             request,
             content_type_app_name=content_type_app_name,
@@ -287,6 +293,7 @@ class OrgPageTreeMiddleware:
             match = resolve(request.path_info)
         except Resolver404:
             return
+        _refuse_a_type_that_is_no_page(match)
         ids = _named_page_ids(request, match)
         if not ids:
             return
@@ -298,6 +305,17 @@ class OrgPageTreeMiddleware:
             if not page_is_in_org_tree(root, path, depth, root_node_allowed=root_node_allowed):
                 raise Http404(f"Page {pk} is not in this organisation's tree.")
         # Ids that matched no page are left to the view, which 404s them itself.
+
+
+def _refuse_a_type_that_is_no_page(match):
+    """Refuses a page route whose path names a model that is not a page type.
+
+    Wagtail's preview of a page being added builds whatever model the path names, and
+    fails with a server error on one that has no place in the tree.
+    """
+    if PAGE_ROUTES_NAMESPACE not in match.namespaces or "content_type_model_name" not in match.kwargs:
+        return
+    page_type_or_404(match.kwargs["content_type_app_name"], match.kwargs["content_type_model_name"])
 
 
 def _named_page_ids(request, match):

@@ -290,6 +290,15 @@ class PageTreeScopingTests(TestCase):
             with self.subTest(args=args):
                 self.assertEqual(self.client.get(reverse("wagtailadmin_pages:type_use", args=args)).status_code, 404)
 
+    def test_previewing_a_new_page_of_something_that_is_no_page_type_is_not_found(self):
+        """Wagtail builds whatever model the path names, and fails on one that is no page."""
+        url = reverse("wagtailadmin_pages:preview_on_add", args=["georivacore", "item", self.kenya_page.pk])
+        self.assertEqual(self.client.get(url).status_code, 404)
+
+    def test_previewing_a_new_page_still_works(self):
+        url = reverse("wagtailadmin_pages:preview_on_add", args=["datasets", "datasetsindexpage", self.kenya_page.pk])
+        self.assertEqual(self.client.get(url).status_code, 200)
+
     def test_the_pages_using_a_workflow_are_this_organisations(self):
         from wagtail.models import Workflow, WorkflowPage
 

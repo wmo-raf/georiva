@@ -1,5 +1,6 @@
 """A person's upload sent straight to storage on a presigned URL (ADR 0034)."""
 
+import uuid
 from datetime import timedelta
 from unittest.mock import MagicMock, PropertyMock, patch
 
@@ -10,12 +11,13 @@ from django.utils import timezone
 from georiva.core.models import Catalog
 from georiva.core.storage import BucketType
 from georiva.events.models import SweepIntervened
-from georiva.ingestion.abandoned import ABANDONED_REASON, reject_abandoned
+from georiva.ingestion.abandoned import ABANDONED_REASON, ingest_unreported, reject_abandoned
 from georiva.ingestion.consumer import WAITING_WINDOW, _handle_event
 from georiva.ingestion.models import (
     Delivery,
     DeliveryRejected,
     FileIngestion,
+    FileIngestionFinished,
     FileIngestionJob,
     PushFeed,
     UploadSession,
@@ -691,3 +693,78 @@ class AbandonedDeliveryTests(TestCase):
 
         first.refresh_from_db()
         self.assertEqual(first.reason, ABANDONED_REASON)
+
+    def _accepted_unreported(self, name="a.nc", *, accepted=WAITING_WINDOW + timedelta(minutes=1)):
+        """The notification accepted the upload; the browser never reported it complete."""
+        delivery = self._delivery(name, accepted + timedelta(minutes=5))
+        delivery.mark_accepted(at=timezone.now() - accepted)
+        self.incoming.written_at.return_value = delivery.accepted_at
+        return delivery
+
+    def _ended(self, log, ago):
+        """``log``'s last attempt ended ``ago``."""
+        FileIngestionFinished.objects.create(
+            file_ingestion=log,
+            outcome=FileIngestionFinished.Outcome.FAILED,
+            bucket=log.bucket,
+            file_path=log.file_path,
+            occurred_at=timezone.now() - ago,
+            correlation_id=uuid.uuid4(),
+        )
+
+    def test_an_accepted_upload_nobody_reported_is_ingested_when_its_key_had_failed_for_good(self):
+        delivery = self._accepted_unreported()
+        log = self._failed_for_good(delivery)
+        self._ended(log, timedelta(days=2))
+
+        self.assertEqual(ingest_unreported(), 1)
+
+        self.task.delay.assert_called_once()
+        self.assertEqual(self.task.delay.call_args.kwargs["file_path"], delivery.file_path)
+        log.refresh_from_db()
+        self.assertEqual((log.status, log.retry_count), (FileIngestion.Status.PENDING, 0))
+        delivery.refresh_from_db()
+        self.assertFalse(delivery.awaits_completion)
+        self.assertEqual(Delivery.objects.count(), 1)
+        self.assertEqual(ingest_unreported(), 0)
+
+    def test_an_accepted_upload_whose_own_ingestion_failed_is_not_ingested_again(self):
+        """The failure is the new file's: it was read, or cancelled, after it was accepted."""
+        delivery = self._accepted_unreported()
+        self._ended(self._failed_for_good(delivery), timedelta(hours=1))
+
+        self.assertEqual(ingest_unreported(), 0)
+
+        self.task.delay.assert_not_called()
+        delivery.refresh_from_db()
+        self.assertFalse(delivery.awaits_completion)
+
+    def test_an_accepted_upload_the_browser_may_still_report_is_left(self):
+        delivery = self._accepted_unreported(accepted=timedelta(hours=1))
+        self._ended(self._failed_for_good(delivery), timedelta(days=2))
+
+        self.assertEqual(ingest_unreported(), 0)
+
+        delivery.refresh_from_db()
+        self.assertTrue(delivery.awaits_completion)
+
+    def test_an_accepted_upload_storage_cannot_be_asked_about_is_asked_again(self):
+        delivery = self._accepted_unreported()
+        self._ended(self._failed_for_good(delivery), timedelta(days=2))
+        self.incoming.written_at.side_effect = ConnectionError("storage is down")
+
+        self.assertEqual(ingest_unreported(), 0)
+
+        self.incoming.written_at.side_effect = None
+        self.assertEqual(ingest_unreported(), 1)
+
+    def test_an_accepted_upload_waits_for_a_later_one_of_its_key(self):
+        delivery = self._accepted_unreported()
+        self._ended(self._failed_for_good(delivery), timedelta(days=2))
+        self._delivery("a.nc", timedelta(minutes=5))
+
+        self.assertEqual(ingest_unreported(), 0)
+
+        self.task.delay.assert_not_called()
+        delivery.refresh_from_db()
+        self.assertTrue(delivery.awaits_completion)

@@ -462,10 +462,18 @@ class FileIngestion(models.Model):
         """When its last attempt was refused, or None when it was not (ADR 0056)."""
         if self.status != self.Status.FAILED:
             return None
-        last = FileIngestionFinished.objects.filter(file_ingestion=self).order_by("-occurred_at").first()
+        last = self._last_finished()
         if last is None or last.outcome != FileIngestionFinished.Outcome.REFUSED:
             return None
         return last.occurred_at
+
+    def last_ended_at(self):
+        """When its last attempt ended, however it did, or None when none is recorded."""
+        last = self._last_finished()
+        return last.occurred_at if last is not None else None
+
+    def _last_finished(self):
+        return FileIngestionFinished.objects.filter(file_ingestion=self).order_by("-occurred_at").first()
 
     @classmethod
     def fail_if_held_by(cls, bucket: str, file_path: str, locked_by: str, error: str) -> bool:
