@@ -27,6 +27,7 @@ from bisect import bisect_left, bisect_right
 from datetime import timedelta
 from functools import partial
 
+from django.contrib.postgres.fields import ArrayField
 from django.core.exceptions import ValidationError
 from django.core.validators import MinValueValidator
 from django.db import models, transaction
@@ -211,16 +212,6 @@ class FileIngestion(models.Model):
         "georivacore.Collection",
         blank=True,
         related_name="file_ingestions",
-    )
-
-    variables_written = models.ManyToManyField(
-        "georivacore.Variable",
-        blank=True,
-        related_name="+",
-        help_text=(
-            "The Variables its last ingestion wrote. With its run and its valid times, they name the data that is "
-            "its own, whichever other files filled the same Items."
-        ),
     )
 
     # =========================================================================
@@ -1008,31 +999,72 @@ class FileIngestion(models.Model):
                 logger.warning("Could not look for %s/%s, keeping its record", bucket, file_path, exc_info=True)
         return candidates.filter(pk__in=gone)
 
+    def record_written(self, times: dict, *, whole: bool) -> None:
+        """Record what an ingestion of the file wrote: ``{Variable pk: the valid times}``.
+
+        One of the whole file is the last word on what the file holds. One that lost some of
+        it, or was stopped, adds to what is recorded: what an earlier one wrote is still there.
+        """
+        from georiva.core.models import Variable
+
+        with transaction.atomic():
+            # Held, so that two workers never record at once; a record deleted meanwhile has nothing to say.
+            if not FileIngestion.objects.select_for_update().filter(pk=self.pk).exists():
+                return
+            replaced = self.written.all() if whole else self.written.filter(variable__in=times)
+            if not whole:
+                earlier = dict(replaced.filter(times__isnull=False).values_list("variable_id", "times"))
+                times = {pk: {*wrote, *earlier.get(pk, ())} for pk, wrote in times.items()}
+            replaced.delete()
+            # One deleted while it was written cannot be named, and must not fail the file.
+            still_there = Variable.objects.filter(pk__in=times).values_list("pk", flat=True)
+            WrittenVariable.objects.bulk_create(
+                WrittenVariable(
+                    ingestion=self,
+                    variable_id=pk,
+                    times=sorted(times[pk]),
+                    first_time=min(times[pk]),
+                    last_time=max(times[pk]),
+                )
+                for pk in still_there
+            )
+
     def live_items(self):
-        """The Items that hold data of this file: an asset of a Variable it wrote, in its run
-        and within its valid times.
+        """The Items that hold data of this file: an asset of a Variable it wrote, in its run,
+        at a time it wrote that Variable at (``WrittenVariable``).
 
         ``Item.source_file`` cannot say it: files that fill one Item together each overwrite
         it, so it names the last of them. Nor does it matter which file wrote an asset last:
         a sibling's newer write of the same field at the same time is data that is there.
 
-        A file ingested before its Variables were recorded, or never to the end, is judged by
-        less: the Items that name it, or any in its collections, run and valid times.
+        A file with nothing recorded, ingested before that was or never to the end, is judged by
+        less: the Items that name it, or any in its collections, run and valid times. One not
+        completed may have written more than is recorded, so the Items that name it count too.
         """
-        from georiva.core.models import Asset, Item
+        from georiva.core.models import Item
 
-        variables = list(self.variables_written.all())
-        whole = self.valid_time_start is not None and self.valid_time_end is not None
-        within = Q(reference_time=self.reference_time) if self.reference_time else Q(reference_time__isnull=True)
-        within &= Q(time__gte=self.valid_time_start, time__lte=self.valid_time_end) if whole else Q()
-        if variables and whole:
-            written = Asset.objects.filter(item=models.OuterRef("pk"), variable__in=[v.pk for v in variables])
-            return Item.objects.filter(
-                within, models.Exists(written), collection__in={v.collection_id for v in variables}
-            )
+        of_run = Q(reference_time=self.reference_time) if self.reference_time else Q(reference_time__isnull=True)
         named = Q(source_file=f"{self.bucket}:{self.file_path}")
-        if whole:
-            named |= within & Q(collection__in=[collection.pk for collection in self.collections.all()])
+        written = list(self.written.all())
+        if written:
+            held = WrittenVariable.objects.filter(
+                WrittenVariable.holds(models.OuterRef("time")),
+                ingestion=self,
+                variable__assets__item=models.OuterRef("pk"),
+            )
+            recorded = of_run & Q(
+                models.Exists(held),
+                collection__in={wrote.variable.collection_id for wrote in written},
+                time__gte=min(wrote.first_time for wrote in written),
+                time__lte=max(wrote.last_time for wrote in written),
+            )
+            return Item.objects.filter(recorded if self.status == self.Status.COMPLETED else recorded | named)
+        if self.valid_time_start is not None and self.valid_time_end is not None:
+            named |= of_run & Q(
+                time__gte=self.valid_time_start,
+                time__lte=self.valid_time_end,
+                collection__in=[collection.pk for collection in self.collections.all()],
+            )
         return Item.objects.filter(named)
 
     @property
@@ -1058,25 +1090,28 @@ class FileIngestion(models.Model):
 
         from georiva.core import retention
 
-        # A collection it was offered to and gave nothing has no say in what retention removed.
-        wrote = [variable.collection for variable in self.variables_written.select_related("collection")]
-        collections = set(wrote) or set(self.collections.all())
+        # Each collection by the last time it was given. One it was offered to and gave nothing has no
+        # say in what retention removed.
+        last_times = {}
+        for wrote in self.written.select_related("variable__collection"):
+            collection = wrote.variable.collection
+            last_times[collection] = max(wrote.last_time, last_times.get(collection, wrote.last_time))
+        last_times = last_times or dict.fromkeys(self.collections.all(), self.valid_time_end)
         now = timezone.now()
-        return not collections or not all(
-            retention.retires(
-                collection, valid_time_end=self.valid_time_end, reference_time=self.reference_time, now=now
-            )
-            for collection in collections
+        return not last_times or not all(
+            retention.retires(collection, valid_time_end=last_time, reference_time=self.reference_time, now=now)
+            for collection, last_time in last_times.items()
         )
 
     @classmethod
     def that_filled(cls, collection, moments) -> set[int]:
-        """The pks of the completed files whose data covers any of ``moments``, the
+        """The pks of the completed files that wrote data at any of ``moments``, the
         ``(reference_time, time)`` pairs of ``collection``'s Items.
 
-        A file whose valid times only reach around a moment is counted as well: nothing records each
-        of its steps, and whoever asks wants none left out.
+        A file ingested before its times were recorded is counted when its valid times only reach
+        around a moment: whoever asks wants none left out.
         """
+        recorded = WrittenVariable.objects.filter(ingestion=models.OuterRef("pk"), times__isnull=False)
         times = {}
         for reference_time, time in moments:
             times.setdefault(reference_time, []).append(time)
@@ -1084,7 +1119,9 @@ class FileIngestion(models.Model):
         for reference_time, of_run in times.items():
             of_run.sort()
             run = {"reference_time": reference_time} if reference_time else {"reference_time__isnull": True}
+            wrote_then = recorded.filter(variable__collection=collection, times__overlap=of_run)
             files = cls.objects.filter(
+                ~models.Exists(recorded) | models.Exists(wrote_then),
                 **run,
                 collections=collection,
                 status=cls.Status.COMPLETED,
@@ -1131,6 +1168,54 @@ class FileIngestion(models.Model):
 # ---------------------------------------------------------------------------
 # Model-run tracking
 # ---------------------------------------------------------------------------
+
+
+class WrittenVariableManager(models.Manager):
+    """Leaves ``times`` in the database: a file may hold thousands, and only a query reads them."""
+
+    def get_queryset(self):
+        return super().get_queryset().defer("times").select_related("variable")
+
+
+class WrittenVariable(models.Model):
+    """The valid times at which a file wrote one Variable, by which its data is known from another file's.
+
+    A row per Variable, its times in an array: a file of 40 Variables at 1,000 times is 40 rows
+    of some 7 kB rather than 40,000 rows.
+    """
+
+    ORGANISATION_LOOKUP = "variable__collection__catalog__organisation"
+
+    # Machine data, written on every ingestion (see core/tests/test_reference_index_exclusion.py).
+    wagtail_reference_index_ignore = True
+
+    ingestion = models.ForeignKey(FileIngestion, on_delete=models.CASCADE, related_name="written", db_index=False)
+    variable = models.ForeignKey("georivacore.Variable", on_delete=models.CASCADE, related_name="+")
+    times = ArrayField(
+        models.DateTimeField(),
+        null=True,
+        help_text=(
+            "Every valid time it was written at, in order. Null for a file ingested before they were recorded: "
+            "any time from the first to the last may be one."
+        ),
+    )
+    first_time = models.DateTimeField()
+    last_time = models.DateTimeField()
+
+    objects = WrittenVariableManager()
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["ingestion", "variable"], name="unique_variable_written_per_file"),
+        ]
+
+    def __str__(self):
+        return f"{self.variable} by file {self.ingestion_id}"
+
+    @staticmethod
+    def holds(time) -> Q:
+        """Whether a row may have been written at ``time``, an expression."""
+        return Q(times__contains=[time]) | Q(times__isnull=True, first_time__lte=time, last_time__gte=time)
 
 
 class RunIngestion(models.Model):

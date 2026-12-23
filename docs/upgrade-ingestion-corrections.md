@@ -300,6 +300,9 @@ Do this after the files are in again.
 - A collection is corrected in the background after its items are deleted or moved. If long writes hold it, the correction waits 10 seconds
   and is tried 5 times more, over about 15 minutes; then it gives up. The collection keeps its too wide dates and area, and the
   `default` worker logs an error, "recalculate_extents: gave up on collection(s) …". `recalculate_extents` repairs it.
+- What a file wrote at which times is recorded from the upgrade on. A file ingested before it is judged by its first and
+  last valid time, so when its data is gone and another file of the same collection and run has data in between, it is
+  not ingested again by itself. Use **Reingest** for such a file; its times are recorded then.
 - A Full Zarr store keeps its grid when files arrive at another resolution (#1081).
 - A file of a multi-file item that is on another grid than the others is placed correctly itself, but the item describes the last file's grid.
 - Harvested items outside their feed's window are not listed by a harvest, so those from before the upgrade still say EPSG:4326.

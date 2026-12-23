@@ -112,11 +112,24 @@ class SweepRetentionTests(RetentionFixture, TestCase):
         record = FileIngestion.objects.get(file_path=path)
         unit, _ = Unit.objects.get_or_create(name="Kelvin", defaults={"symbol": "K"})
         variable = Variable.objects.create(collection=self.collection, slug="t", name="t", source_unit=unit, unit=unit)
-        record.variables_written.add(variable)
+        record.record_written({variable.pk: {record.valid_time_end}}, whole=True)
         kept = Collection.objects.create(
             catalog=self.collection.catalog, name="Analysis", slug="analysis", is_forecast=False
         )
         record.collections.add(kept)
+
+        prune_forecast_items()
+
+        self.assertEqual(_scan([path]), {})
+
+    def test_pruned_data_is_not_lost_when_the_file_s_later_times_were_never_written(self):
+        """Its valid times are all it holds; retention removed all it wrote."""
+        path = self._ingested("past.grib2", self.now - timedelta(days=60))
+        record = FileIngestion.objects.get(file_path=path)
+        unit, _ = Unit.objects.get_or_create(name="Kelvin", defaults={"symbol": "K"})
+        variable = Variable.objects.create(collection=self.collection, slug="t", name="t", source_unit=unit, unit=unit)
+        record.record_written({variable.pk: {record.valid_time_end}}, whole=True)
+        FileIngestion.objects.filter(pk=record.pk).update(valid_time_end=self.now + timedelta(days=1))
 
         prune_forecast_items()
 

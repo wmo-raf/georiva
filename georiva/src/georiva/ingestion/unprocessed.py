@@ -199,7 +199,7 @@ def _with_records(bucket_type: str, paths: list[str], at_once: int = 500):
     for start in range(0, len(paths), at_once):
         batch = paths[start : start + at_once]
         records = FileIngestion.objects.filter(bucket=bucket_type, file_path__in=batch)
-        by_path = {record.file_path: record for record in records.prefetch_related("variables_written")}
+        by_path = {record.file_path: record for record in records.prefetch_related("written")}
         for path in batch:
             yield path, by_path.get(path)
 

@@ -345,7 +345,7 @@ class IngestionService:
 
                                 result.items_created.append(str(item.pk))
                                 result.assets_created.extend([str(a.pk) for a in assets])
-                                result.variables_written.update(a.variable_id for a in assets)
+                                result.note_written(assets, ensure_utc(ts))
                                 published_times.append(ts)
                                 published_items.append(item)
 
@@ -364,8 +364,8 @@ class IngestionService:
                 if ingestion_log:
                     FileIngestion.objects.filter(pk=ingestion_log.pk).update(not_held="\n".join(result.not_held))
                     # Before the file is recorded as completed, which is when it is first asked about.
-                    # Read again: one deleted while it was written cannot be named, and must not fail the file.
-                    ingestion_log.variables_written.set(Variable.objects.filter(pk__in=result.variables_written))
+                    whole = found_any and not result.incomplete and not result.cancelled
+                    ingestion_log.record_written(result.written, whole=whole)
 
                 if result.cancelled:
                     return result
