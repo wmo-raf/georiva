@@ -25,6 +25,13 @@ class IngestionEventsTestCase(TestCase):
         while self.pubsub.get_message(ignore_subscribe_messages=True):
             pass
 
+    def _events(self):
+        """Every event published so far."""
+        events = []
+        while event := self._next_event(timeout=0.3):
+            events.append(event)
+        return events
+
     def _next_event(self, timeout=2.0):
         msg = self.pubsub.get_message(ignore_subscribe_messages=True, timeout=timeout)
         if msg is None:
@@ -165,3 +172,120 @@ class PublishingProgressEventTests(IngestionEventsTestCase):
 
         event = self._next_event(timeout=0.5)
         self.assertIsNone(event)
+
+    def test_a_progress_event_reaches_the_organisation_whose_file_it_is(self):
+        from georiva.ingestion.progress import PublishingProgress
+        from georiva.ingestion.sse_views import _INGESTION_EVENT_TYPES, should_forward
+
+        progress = PublishingProgress(total=100, job_id=42, file_path="kenya/cat/col/file.nc")
+        progress.increment(by=10, state="file opened")
+
+        event = self._next_event()
+        self.assertTrue(should_forward(event, _INGESTION_EVENT_TYPES, "kenya"))
+        self.assertFalse(should_forward(event, _INGESTION_EVENT_TYPES, "uganda"))
+
+
+# =============================================================================
+# Every transition of a file is published, though each is a bulk UPDATE (#1075)
+# =============================================================================
+
+
+class FileTransitionEventTests(IngestionEventsTestCase):
+    PATH = "test-org/cat/col/file.nc"
+
+    def setUp(self):
+        super().setUp()
+        from georiva.ingestion.models import FileIngestion
+
+        self.fi, _ = FileIngestion.register(bucket="incoming", file_path=self.PATH)
+        self._drain()
+
+    def _published(self, transition, *args, **kwargs):
+        with self.captureOnCommitCallbacks(execute=True):
+            transition(*args, **kwargs)
+        return [e for e in self._events() if e["type"] == "file_ingestion.status_changed"]
+
+    def test_locking_a_file_publishes_processing_with_what_a_card_needs(self):
+        [event] = self._published(self.fi.acquire, "incoming", self.PATH, "w")
+
+        self.assertEqual((event["id"], event["org"], event["status"]), (self.fi.pk, "test-org", "processing"))
+        self.assertEqual((event["bucket"], event["file_path"]), ("incoming", self.PATH))
+        self.assertIsNotNone(event["created_at"])
+
+    def test_a_lock_not_taken_publishes_nothing(self):
+        self.fi.acquire("incoming", self.PATH, "w")
+        self.assertEqual(self._published(self.fi.acquire, "incoming", self.PATH, "other"), [])
+
+    def test_completing_publishes_completed(self):
+        [event] = self._published(self.fi.mark_completed, "incoming", self.PATH)
+        self.assertEqual(event["status"], "completed")
+
+    def test_failing_publishes_failed_with_its_error(self):
+        [event] = self._published(self.fi.mark_failed, "incoming", self.PATH, "grid not regular")
+        self.assertEqual((event["status"], event["error"]), ("failed", "grid not regular"))
+
+    def test_a_crash_publishes_failed(self):
+        self.fi.acquire("incoming", self.PATH, "w")
+        [event] = self._published(self.fi.fail_if_held_by, "incoming", self.PATH, "w", "boom")
+        self.assertEqual((event["status"], event["error"]), ("failed", "boom"))
+
+    def test_a_reset_publishes_pending(self):
+        self.fi.mark_failed("incoming", self.PATH, "x")
+        [event] = self._published(self.fi.reset_for_reingest, "incoming", self.PATH)
+        self.assertEqual((event["status"], event["error"]), ("pending", ""))
+
+    def test_a_stale_lock_reset_publishes_pending(self):
+        from django.utils import timezone
+
+        self.fi.acquire("incoming", self.PATH, "w")
+        type(self.fi).objects.update(locked_at=timezone.now() - self.fi.LOCK_TIMEOUT * 2)
+        [event] = self._published(self.fi.reset_stale_locks)
+        self.assertEqual(event["status"], "pending")
+
+    def test_giving_up_publishes_failed(self):
+        type(self.fi).objects.update(retry_count=self.fi.MAX_RETRIES)
+        [event] = self._published(self.fi.fail_exhausted_pending)
+        self.assertEqual(event["status"], "failed")
+
+
+class JobEventDetailTests(IngestionEventsTestCase):
+    """What the page needs to follow a job it did not load with, and to say why one ended (#1075)."""
+
+    def setUp(self):
+        super().setUp()
+        from django.contrib.contenttypes.models import ContentType
+
+        from georiva.ingestion.models import FileIngestion, FileIngestionJob
+
+        self.fi, _ = FileIngestion.register(bucket="incoming", file_path="test-org/cat/col/file.nc")
+        self.job = FileIngestionJob.objects.create(
+            content_type=ContentType.objects.get_for_model(FileIngestionJob, for_concrete_model=False),
+            file_path=self.fi.file_path,
+            bucket="incoming",
+        )
+        self._drain()
+
+    def _job_events(self):
+        return [e for e in self._events() if e["type"] == "job.state_changed"]
+
+    def test_a_failed_job_carries_its_error(self):
+        self.job.mark_failed("could not read the file")
+
+        [event] = self._job_events()
+        self.assertEqual((event["state"], event["error"]), ("failed", "could not read the file"))
+
+    def test_a_cancelled_job_is_said_to_be_cancelled(self):
+        self.job.mark_cancelled()
+
+        [event] = self._job_events()
+        self.assertEqual((event["state"], event["error"]), ("cancelled", ""))
+
+    def test_a_job_that_takes_the_file_names_it(self):
+        """A second job for the same file, skipped because it is locked, never does."""
+        self.job.mark_started()
+        self.job.file_ingestion = self.fi
+        self.job.save(update_fields=["file_ingestion"])
+
+        started, took = self._job_events()
+        self.assertIsNone(started["file_ingestion_id"])
+        self.assertEqual((took["state"], took["file_ingestion_id"]), ("started", self.fi.pk))
