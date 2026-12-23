@@ -251,13 +251,17 @@ when no Items are created. Summary fields populated on completion: `variables_di
 `valid_time_start` (datetime), `valid_time_end` (datetime), `timestep_count` (int), `reference_time` (datetime).
 Items produced by a FileIngestion are found via `Item.source_file` (indexed, value: `"{bucket}:{file_path}"`) —
 correct for all formats, including GRIB/NetCDF multi-item files.
+`completed` means the whole file was ingested. A file of which a step, a variable or a collection was lost is **partly
+ingested**: `failed` with items to its name, its source kept, retried by the Sweep like any failure, and not yet
+arrived in its model run (ADR 0026).
 _Avoid_: IngestionLog
 
 **RunIngestion**:
 The per-run record of one model run arriving into one collection — one row per `(collection, reference_time)`, forecast
 collections only (ADR 0026). Where `FileIngestion` is one *file* arriving, this is one *model run* arriving. Opens on
 the first `FileIngestion` reaching `completed` for that key, from inside `mark_completed` (the sole writer of
-`completed`, and a bulk `update()` that emits no `post_save`). Status: `open → closed`, and **back to `open`** on any
+`completed`, and a bulk `update()` that emits no `post_save`), or on a partly ingested one, which is not counted as
+arrived. Status: `open → closed`, and **back to `open`** on any
 later file for the same key, bumping `revision`. Closed by whichever signal its arrival route has, recorded in
 `closed_by`: `declared_set` (a pull feed: every key the Loader planned and can still bring has arrived, asked when a file
 arrives and when a **FetchRun** ends; a push feed: `files_per_run`

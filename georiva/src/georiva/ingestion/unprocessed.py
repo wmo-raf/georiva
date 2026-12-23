@@ -12,7 +12,7 @@ prefix. Classifies every conforming file in the incoming/sources buckets:
   or refused (ADR 0056), whose notification was lost (#549)
 
 In-flight (processing) and failed records are not the scan's business —
-failures are the Sweep's bounded-retry phase. A refused record is, once its
+failures, partly ingested files among them, are the Sweep's bounded-retry phase. A refused record is, once its
 key holds a write the refusal never read.
 """
 
@@ -107,12 +107,51 @@ def reingest_records(records) -> int:
     return count
 
 
+def settle_kept_sources() -> int:
+    """Archive and delete the source of each completed file still waiting for it; how many are done.
+
+    Left by a worker that stopped right after recording its ingestion, or by an archive
+    bucket that refused the copy: then the source stays, and is tried again next time.
+    """
+    from georiva.ingestion.models import FileIngestion
+    from georiva.ingestion.service import IngestionService
+
+    service = IngestionService()
+    return sum(service.settle_source(log) for log in FileIngestion.get_unsettled())
+
+
+def fail_sourceless(found: list[UnprocessedFile], *, sweep: str) -> int:
+    """Fail files long pending whose source is in no bucket; how many. ``found`` is the scan just made.
+
+    The scan lists what is stored, so it never comes across them, and left pending they
+    would hold every run of their catalog open (``run_closers.has_files_in_flight``).
+    """
+    import logging
+
+    from georiva.events.context import use_context
+    from georiva.ingestion.chains import context_for_revival
+    from georiva.ingestion.models import FileIngestion
+
+    stored = {(f.bucket, f.file_path) for f in found}
+    failed = 0
+    for log in FileIngestion.get_stale_pending():
+        if (log.bucket, log.file_path) in stored:
+            continue
+        try:
+            if not storage.bucket(log.bucket).exists(log.file_path):
+                with use_context(context_for_revival(log.bucket, log.file_path, sweep)):
+                    failed += log.fail_without_source()
+        except Exception:
+            logging.getLogger(__name__).exception("Could not look for %s/%s", log.bucket, log.file_path)
+    return failed
+
+
 def _rewritten_since_ingested(bucket, record) -> bool:
     """True when ``incoming`` holds a write of a completed or refused key that its ingestion never read (#549).
 
     A completed ingestion deletes the write it read, so another one stored there is a
-    sender's later write whose notification was lost. A partial ingest keeps the write it
-    read on purpose, and an ingestion that recorded no write cannot tell the two apart:
+    sender's later write whose notification was lost. A source not settled yet is the
+    write it read, and an ingestion that recorded no write cannot tell the two apart:
     neither is one. A refused file stays in place, so the same comparison finds a corrected
     file sent over it (ADR 0056). ``sources`` is not a sender's bucket and keeps its own rules.
     """

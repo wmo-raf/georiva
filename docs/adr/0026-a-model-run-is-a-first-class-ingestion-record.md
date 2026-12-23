@@ -5,10 +5,11 @@
 > **Amended by [ADR 0034](0034-push-feeds-replace-manual-upload.md)** — a push feed closes a run as `declared_set`
 > once its `files_per_run` deliveries have ingested.
 
-> **Also amended**, in sections of their own below: by [ADR 0030](0030-domain-events-beside-run-rows.md) (domain events), and by the public runs route
-> (issue #592, headed "ADR 0036" below), and on when the upload closer is asked (#1075) and what
-> a pull feed's declared set holds (#1074), in the last sections. [ADR 0044](0044-an-upstream-store-is-harvested-step-by-step-and-titiler-reads-the-store.md) §6 adds a closer: a store harvest closes a run once every mapped
-> Variable holds every step.
+> **Also amended**, in sections of their own below: by [ADR 0030](0030-domain-events-beside-run-rows.md) (domain
+> events), by the public runs route (issue #592, headed "ADR 0036" below), on when the upload closer is asked (#1075),
+> on what a pull feed's declared set holds (#1074) and on partly ingested files (#1074).
+> [ADR 0044](0044-an-upstream-store-is-harvested-step-by-step-and-titiler-reads-the-store.md) §6
+> adds a closer: a store harvest closes a run once every mapped Variable holds every step.
 
 ## Status
 
@@ -283,3 +284,16 @@ being fetched had a declared set of one and closed as `declared_set`. Each later
 Unchanged: a file the fetch failed to bring is not waited for, so its retry (ADR 0031 §7) reopens the run, once. A file
 that was fetched and whose *ingestion* fails for good stays in the declared set, and its run closes as `quiet_period`:
 the run is short of a file it was promised.
+
+## Amendment — a partly ingested file opens its run and has not arrived (issue #1074)
+
+A file of which some was written and some was lost used to be `completed`, so it counted as arrived and a run could
+close on evidence without the missing variable or step. It is now `failed` until an attempt ingests all of it. For the
+run that means:
+
+- **It opens (or reopens) the run**, since its data is served: a run with items and no row would be missing from
+  `/api/runs/`. This is the one opener besides `mark_completed`; both go through `FileIngestion._record_run_arrival`.
+- **It is not counted**: not in `file_count`, nor by any closer that asks which files arrived (`arrived_paths`). No
+  evidence-based closer is asked when it lands.
+- **A run short of it for good closes on quiet**, recorded as `quiet_period`. The quiet period waits
+  while it has tries left, as for any failed file (the amendment above); a later attempt reopens the run.

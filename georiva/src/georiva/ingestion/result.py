@@ -5,6 +5,14 @@ from datetime import datetime
 logger = logging.getLogger(__name__)
 
 
+class LockLost(Exception):
+    """The file is no longer this worker's: another took its lock over, or its row was ended.
+
+    Whoever holds the file now records how it ends; this worker stops and touches neither
+    the row nor the source file.
+    """
+
+
 # =============================================================================
 # Result Container
 # =============================================================================
@@ -16,8 +24,9 @@ class IngestionResult:
     Captures the outcome of processing a single incoming file.
 
     Tracks what was created, what failed, and metadata about the
-    clipping and archiving steps. Used for logging, monitoring,
-    and deciding whether to delete the source file after processing.
+    clipping step. ``success`` means the *whole* file was ingested; a file
+    of which something was lost is ``incomplete``, and ``partial`` when some
+    of it was written. Only a success lets the source file go.
     """
 
     origin_file: str
@@ -36,9 +45,6 @@ class IngestionResult:
     original_size: tuple = None
     clipped_size: tuple = None
 
-    # Archive path — populated if catalog.archive_source_files is True
-    archive_path: str = ""
-
     # Processing summary — populated after the ingestion loop completes
     variables_discovered: int | None = None
     valid_time_start: datetime | None = None
@@ -52,12 +58,26 @@ class IngestionResult:
     # settings cannot succeed (ADR 0056). Recorded as ``refused``, never retried by the Sweep.
     refused: bool = False
 
+    # Something the file should have given is missing: a timestep, a variable of one, or a
+    # whole collection. Set where the loss is recorded (``add_loss``), never read off the words of an error.
+    incomplete: bool = False
+
     # Stopped by an operator between timesteps: what was written stays, the file is kept.
     cancelled: bool = False
 
     def add_error(self, msg: str):
         self.errors.append(msg)
         logger.error(msg)
+
+    def add_loss(self, msg: str):
+        """Record an error that lost part of the file, so its ingestion is incomplete."""
+        self.incomplete = True
+        self.add_error(msg)
+
+    @property
+    def partial(self) -> bool:
+        """Some of the file was written and some was lost."""
+        return not self.success and bool(self.items_created)
 
     @property
     def size_reduction_percent(self) -> float | None:
