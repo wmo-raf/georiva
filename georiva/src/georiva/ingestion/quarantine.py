@@ -20,15 +20,27 @@ logger = logging.getLogger(__name__)
 NOT_A_SENDER = "not written by a sender of this feed"
 
 
-def quarantine(key: str, reason: str, *, feed=None, sender=None, sender_version: str = "", size: int = 0) -> None:
+def quarantine(
+    key: str,
+    reason: str,
+    *,
+    feed=None,
+    sender=None,
+    sender_version: str = "",
+    size: int = 0,
+    version: str | None = None,
+) -> None:
     """Move ``key`` out of ``incoming`` and record why.
+
+    ``version`` is the write refused (``Bucket.version_of``), by default the one stored
+    now. Another landing under the key is not moved with it: it has its own notification.
 
     With a push feed known, the delivery is recorded as rejected: a delivery still
     waiting on this key (a Retry's) is the one rejected, otherwise a new one is made.
     The event belongs to the key's organisation, or to nobody when there is none.
     """
     # The move comes first: a file that stayed behind would be revived by the Sweep.
-    storage.move_between(storage.incoming, storage.quarantine, key)
+    storage.move_between(storage.incoming, storage.quarantine, key, **({"version": version} if version else {}))
     logger.warning("Quarantined %s: %s", key, reason)
 
     filename = Path(key).name
