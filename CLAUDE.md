@@ -59,6 +59,8 @@ georiva/src/georiva/          # Main Django application
 │   ├── build_discipline/     # Shared build discipline (ADR 0027/0054/0055): states, dispatch, heartbeat, sweep
 │   ├── publishing/           # `PublicationSink` (sink.py) and completion markers — how a plugin writes objects (ADR 0027)
 │   ├── style_catalogue/      # Bundled style-template catalogues (earthkit-plots, Magics; ADR 0050)
+│   ├── boundaries.py         # What a catalog's data is cut to (`boundary_to_clip_to`), and catalogs kept clipped when
+│   │                         #   boundaries are loaded again or deleted (`Catalog.lost_boundary`, ADR 0038)
 │   ├── web_apps.py           # Plugin page routes: `WebApp`, mounts, app links (ADR 0039/0063)
 │   ├── views/                # Wagtail admin surface. A Catalog, Collection or Variable is created by a wizard
 │   │                         #   and changed one Settings tab at a time; none has an add or edit form (ADR 0059).
@@ -110,6 +112,7 @@ georiva/src/georiva/          # Main Django application
 │   └── clipper.py            # Boundary clipping (clip_mode none/bbox/mask; `display` crops only the map, ADR 0038)
 ├── formats/                  # Format handler plugins (GRIB, NetCDF, GeoTIFF)
 │   ├── base.py               # BaseFormatPlugin ABC
+│   ├── field_name.py         # A field named with what tells it apart: `t (isobaricInhPa=850)`, `tp (run_start)`
 │   └── registry.py           # FormatRegistry (decorator-based registration)
 ├── sources/                  # Data source plugin framework
 │   ├── source.py             # DataSource protocol + BaseDataSource ABC

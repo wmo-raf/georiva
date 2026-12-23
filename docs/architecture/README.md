@@ -661,7 +661,8 @@ These are the building blocks that all higher-level analysis modules can rely on
 > the one cell it lies in, with a `count` of 0 —
 > (`geoprocessing.zonal`) and skipping an asset whose rows are up to date, writing `mean/min/max/sum/std/count` per (Item × Variable × AdminBoundary) into the
 > `BoundaryZonalStats` TimescaleDB hypertable. Levels come from `Collection.boundary_stats_levels` and
-> the `adminboundarymanager` package; a `compute_boundary_stats` command backfills history. These
+> the `adminboundarymanager` package; a `compute_boundary_stats` command backfills history, and
+> `restore_boundary_stats` computes again what a boundary load deleted. These
 > stats are served to the frontend as **vector tiles via Martin** (a generated PostgreSQL function,
 > `create_martin_function`, exposed at `/martin/boundary_stats/{z}/{x}/{y}`). That function requires
 > `org`, `catalog`, `collection` and `variable` query params — Martin sees no Host, so the

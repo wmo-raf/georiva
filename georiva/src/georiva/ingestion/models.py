@@ -162,6 +162,15 @@ class FileIngestion(models.Model):
         ),
     )
 
+    not_held = models.TextField(
+        blank=True,
+        default="",
+        help_text=(
+            "What the last ingestion found the file not to hold of the variables its collections ask for, "
+            "one line each. Not a failure."
+        ),
+    )
+
     # =========================================================================
     # Collections M2M — populated after _resolve_collections() succeeds,
     # before per-collection processing begins. Authoritative record of which

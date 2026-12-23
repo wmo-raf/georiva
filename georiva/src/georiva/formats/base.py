@@ -35,7 +35,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 
 import numpy as np
 import xarray as xr
@@ -51,6 +51,26 @@ class UnsupportedGridError(ValueError):
     Raised instead of guessing, so a grid the platform would misplace fails its
     ingestion with the reason rather than publishing in the wrong place.
     """
+
+
+class NotInFileError(ValueError):
+    """The file does not hold the variable asked for, or not at the time asked for."""
+
+
+class AmbiguousVariableError(ValueError):
+    """Several of the file's fields answer to one variable at one time: levels, ensemble
+    members, model runs, two accumulations ending together. Raised, naming them, instead of
+    taking the first."""
+
+
+def naive_utc(time: datetime) -> datetime:
+    """A time as files state theirs: UTC, with no tzinfo."""
+    return time.astimezone(UTC).replace(tzinfo=None) if time.tzinfo is not None else time
+
+
+def stamp(time: datetime) -> str:
+    """A time as an error message says it."""
+    return f"{time:%Y-%m-%d %H:%M} UTC"
 
 
 @dataclass
@@ -75,13 +95,27 @@ class VariableInfo:
     metadata: dict = field(default_factory=dict)
 
     def compute(self) -> np.ndarray:
-        """Materialize to numpy with correct image orientation."""
+        """Materialize to one 2D grid, north up.
+
+        A dimension of one (a time, a level) is dropped; a longer one is refused by name, since its
+        first grid would be served as if it were the whole (#1074)."""
+        require_one_grid(self.data, self.variable_name)
         data = self.data.values
-        # A time or level of one is dropped; a window of one row or column is still a grid (#1074).
-        data = data.squeeze(axis=tuple(axis for axis, size in enumerate(data.shape[:-2]) if size == 1))
+        # A window of one row or column is still a grid.
+        data = data.squeeze(axis=tuple(range(data.ndim - 2)))
         if self.needs_flip:
             data = np.flipud(data)
         return data
+
+
+def require_one_grid(data: xr.DataArray, name: str) -> None:
+    """Refuse data with a dimension longer than one besides its rows and columns, the last two."""
+    left = [dim for dim in data.dims[:-2] if data.sizes[dim] > 1]
+    if left:
+        said = " and ".join(f"{data.sizes[dim]} along “{dim}”" for dim in left)
+        raise AmbiguousVariableError(
+            f"'{name}' holds several grids at one time ({said}), and the variable does not say which one it reads."
+        )
 
 
 @dataclass
@@ -129,7 +163,8 @@ class BaseFormatPlugin(ABC):
 
         Returns:
             List of dicts with at least: name, long_name, units, dimensions, shape.
-            Format-specific fields (e.g. band_index, key) may also be present.
+            Format-specific fields (e.g. band_index, key) may also be present. ``problem``
+            says why a variable listed cannot be read, where it cannot.
         """
         ...
 
@@ -137,6 +172,9 @@ class BaseFormatPlugin(ABC):
     def get_timestamps(self, file_path: PathLike, variable_name: str, **kwargs) -> list[datetime]:
         """
         Get available timestamps for a specific variable.
+
+        None is the answer for a variable the file does not hold: ingestion takes that as no
+        failure (#1074). A file that cannot be read, or a variable whose times cannot, raises.
 
         Args:
             file_path: Path to the source file.
@@ -147,6 +185,12 @@ class BaseFormatPlugin(ABC):
             Sorted list of datetime objects.
         """
         ...
+
+    def holds(self, file_path: PathLike, variable_name: str, **kwargs) -> bool:
+        """Whether the file holds the variable. False only when that is sure: what a file does not
+        hold is not a failure to ingest it. A format whose ``get_timestamps`` is of the file, not of
+        the variable, must answer it."""
+        return True
 
     def forecast_evidence(self, file_path: PathLike) -> str:
         """Why the file looks like a forecast — fields ahead of a model run —
@@ -209,7 +253,8 @@ class BaseFormatPlugin(ABC):
         Args:
             file_path: Path to the source file.
             variable_name: Variable to open.
-            timestamp: Specific timestamp to select (nearest match).
+            timestamp: The time to select, one of ``get_timestamps``'s. A variable with no field
+                at exactly that time raises NotInFileError: never the nearest one instead.
             window: Spatial subset as (x_offset, y_offset, width, height), its
                 rows counted from the north and its columns from the west
                 whichever way the file stores them. The rows of a file stored

@@ -67,14 +67,18 @@ def _asset_output_path(item, variable, fmt: str) -> str:
 def catalog_clipper(collection):
     """The catalog's BoundaryClipper, or None when it doesn't clip. Derived
     outputs follow the same clip configuration ingested ones do, so a clipped
-    catalog shows one coherent footprint across both."""
+    catalog shows one coherent footprint across both. Raises ``BoundaryLost``
+    where the boundary it clips to was deleted."""
+    from georiva.core.boundaries import boundary_to_clip_to
+
     catalog = collection.catalog
-    if catalog.boundary_id is None or catalog.clip_mode == "none":
+    boundary = boundary_to_clip_to(catalog)
+    if boundary is None:
         return None
     from georiva.ingestion.clipper import BoundaryClipper
 
     return BoundaryClipper(
-        boundary=catalog.boundary,
+        boundary=boundary,
         apply_mask=(catalog.clip_mode == "mask"),
     )
 

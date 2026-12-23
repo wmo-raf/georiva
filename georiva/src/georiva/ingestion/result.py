@@ -62,6 +62,10 @@ class IngestionResult:
     # whole collection. Set where the loss is recorded (``add_loss``), never read off the words of an error.
     incomplete: bool = False
 
+    # What the file does not hold of what its collections ask for: a variable, or one at some
+    # steps. Not a loss (#1074), and told to the operator all the same.
+    not_held: list = field(default_factory=list)
+
     # Stopped by an operator between timesteps: what was written stays, the file is kept.
     cancelled: bool = False
 
@@ -73,6 +77,11 @@ class IngestionResult:
         """Record an error that lost part of the file, so its ingestion is incomplete."""
         self.incomplete = True
         self.add_error(msg)
+
+    def add_not_held(self, msg: str):
+        """Note something asked of the file that it does not hold, which loses nothing."""
+        self.not_held.append(msg)
+        logger.info("Not in the file: %s", msg)
 
     @property
     def partial(self) -> bool:

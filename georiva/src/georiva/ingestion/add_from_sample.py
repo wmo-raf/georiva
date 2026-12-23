@@ -82,7 +82,7 @@ def push_feed_add_sample(request, pk):
             picked = json.loads(request.POST.get("selected_variables_json") or "[]")
         except ValueError:
             picked = None
-        offered = {v["name"] for v in state.get("variables", [])}
+        offered = {v["name"] for v in state.get("variables", []) if not v.get("problem")}
         if not state.get("variables"):
             messages.error(request, _("Please upload a sample file first."))
         elif not isinstance(picked, list) or not picked:
@@ -303,7 +303,9 @@ def push_feed_add_sample_collections(request, pk):
             _("Collections"),
             setup={
                 "selected_variables": picked,
-                "source_options": [{"name": v["name"], "symbol": v.get("units", "")} for v in scanned],
+                "source_options": [
+                    {"name": v["name"], "symbol": v.get("units", "")} for v in scanned if not v.get("problem")
+                ],
                 "existing": [{"id": c.pk, "name": c.name, "slug": c.slug} for c in feed.collections().order_by("name")],
                 "collection_base": f"{feed.catalog.name} Collection",
                 "units": list(Unit.objects.order_by("name").values("id", "name", "symbol")),

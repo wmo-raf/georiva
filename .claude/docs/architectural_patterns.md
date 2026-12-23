@@ -235,6 +235,10 @@ retries it up to `MAX_RETRIES`, and it opens its model run without counting as a
 deleted (`SourceFileManager.settle`) only after `completed` is recorded; until that is done the row is
 `source_unsettled`, and the Sweep finishes it.
 
+What the file does not hold (a variable, or one at some steps) is not a failure: `IngestionResult.add_not_held` notes
+it, `FileIngestion.not_held` keeps it for the file's page, and the file completes. So a format plugin raises for what
+it cannot read and answers "no times" only for what is not there. A file holding none of what is asked of it fails.
+
 ## 10. Wagtail Hook Integration
 
 Multiple apps register Wagtail admin customizations via `wagtail_hooks.py` files:
@@ -263,6 +267,8 @@ Topic (thematic tag) ──M2M──→ Catalog ──1:N──→ Collection �
 ```
 
 - **Catalog** (`core/models/catalog.py`): Top container, maps to STAC Catalog. Owns file_format, boundary, clip_mode.
+  Ask `core/boundaries.py`'s `boundary_to_clip_to(catalog)` what to cut its data to, never `catalog.boundary`: it raises
+  `BoundaryLost` where the boundary was deleted (ADR 0038).
 - **Collection** (`core/models/collection.py`): Dataset within catalog. Owns temporal config (time_resolution, forecast
   settings), `boundary_stats_timing` (when area statistics are computed: Off for a new one, ADR 0065) and
   `boundary_stats_levels`. It carries no link to what feeds it: a feed (`DataFeed`, `PushFeed`,

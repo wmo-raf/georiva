@@ -1,5 +1,15 @@
 {% extends "core/settings/tab.html" %}
-{% load i18n %}
+{% load i18n wagtailadmin_tags %}
+
+{% block tab_fields %}
+    {% if lost_boundary %}
+        <div class="help-block help-warning">
+            {% icon name="warning" %}
+            {% blocktrans with boundary=lost_boundary %}This catalog was clipped to {{ boundary }}, which is no longer loaded. Files that would be clipped fail until that boundary is loaded again, or another boundary or "No clipping" is chosen here. Then reingest the files that failed.{% endblocktrans %}
+        </div>
+    {% endif %}
+    {{ block.super }}
+{% endblock %}
 
 {% block tab_explain %}
     <dl class="gr-settings-tab__explain">

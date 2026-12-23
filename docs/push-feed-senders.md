@@ -84,6 +84,17 @@ controls:
 
 Fix the cause and send the file again; a refused file is never picked up later by itself.
 
+A file that is accepted can still fail when it is ingested, which its own page says, with the reason. Two a sender
+controls:
+
+- **More than one field for a variable at one time.** Several ensemble members, or several model runs that reach the same
+  time, in one file: send one member (or a statistic of them), and one run a file.
+- **A date only a model calendar has.** A NetCDF file in a `360_day` calendar has a 30 February: convert it to the
+  standard calendar.
+
+A file need not hold every variable of the feed, at every step: what it does not hold is listed on the file's page, and
+the rest is stored.
+
 ## Scenario 1: the HPC can reach GeoRiva
 
 The model's run script converts its output and sends it as soon as each file is ready. A cron job on the same machine

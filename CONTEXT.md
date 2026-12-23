@@ -253,7 +253,9 @@ Items produced by a FileIngestion are found via `Item.source_file` (indexed, val
 correct for all formats, including GRIB/NetCDF multi-item files.
 `completed` means the whole file was ingested. A file of which a step, a variable or a collection was lost is **partly
 ingested**: `failed` with items to its name, its source kept, retried by the Sweep like any failure, and not yet
-arrived in its model run (ADR 0026).
+arrived in its model run (ADR 0026). What the file simply does not hold (one file per variable, no step 0 of an
+average) is no loss: the file completes, and `not_held` lists it for the operator. A file holding nothing asked of it
+fails.
 _Avoid_: IngestionLog
 
 **RunIngestion**:
@@ -829,6 +831,12 @@ a missed guard. Boundaries are the clearest case for the exemption: a regional c
 countries, and the model is a third party's, so per-org curation (if ever needed) would be a mapping table, not an
 FK on someone else's model.
 _Avoid_: system data, common data
+
+**Lost boundary** (`Catalog.lost_boundary`):
+The boundary a Catalog was clipped to, once it has been deleted: its country, level and own code. Files such a Catalog
+would clip fail until a load brings a boundary with the same codes, which links it again, or someone chooses another or
+"No clipping". Not a Catalog that never chose a boundary, whose data is stored whole. See ADR 0038.
+_Avoid_: missing boundary, orphaned catalog
 
 **Global tier**:
 The ownerless rows of a model that *is* org-owned — a nullable organisation FK where null means "the instance's,

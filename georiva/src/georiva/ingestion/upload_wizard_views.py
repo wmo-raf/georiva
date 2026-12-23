@@ -19,6 +19,7 @@ from django.utils.translation import gettext as _
 from georiva.core.feed_permissions import adds_a_feed
 from georiva.core.time_statistic import INSTANT
 from georiva.core.unit_utils import Conversion, ConversionRefused, proposes_water
+from georiva.formats.field_name import FieldName
 from georiva.formats.registry import format_registry
 from georiva.ingestion.derived_variables import (
     degree_unit,
@@ -27,6 +28,7 @@ from georiva.ingestion.derived_variables import (
     is_direction,
     primary_source_name,
     read_derived,
+    source_block,
     validate_derived,
 )
 from georiva.ingestion.unit_range import same_unit
@@ -445,6 +447,12 @@ def _forecast_evidence(plugin, file_path: str, filename: str) -> dict:
     return {"reasons": reasons, "run_in_filename": run is not None}
 
 
+def _long_name(name: str, long_name: str) -> str:
+    """A variable's long name, with what tells it from others of the same: "Temperature (isobaricInhPa=850)"."""
+    base = FieldName.parse(name).base
+    return f"{long_name or base}{name.removeprefix(base)}"
+
+
 def scan_sample(uploaded, *, file_format: str = "") -> dict:
     """Read an uploaded sample file: each variable it holds, with its scanned value range, its
     matched unit and what it declares of its time statistic, and why it looks like a forecast.
@@ -486,16 +494,20 @@ def scan_sample(uploaded, *, file_format: str = "") -> dict:
 
         variables = []
         for v in raw_variables:
+            name = v.get("name", "")
+            problem = v.get("problem") or ""
             entry = {
-                "name": v.get("name", ""),
-                "long_name": v.get("long_name", ""),
+                "name": name,
+                "long_name": _long_name(name, v.get("long_name", "")),
+                # Why it cannot be read, where it cannot: shown, and not offered.
+                "problem": problem,
                 "units": v.get("units", ""),
                 # What it measures, where the file says: its Variable's, when created (ADR 0066 §19).
                 "standard_name": v.get("standard_name") or "",
                 # What the file declares of the field's time statistic: its Variable's, when created (ADR 0051).
                 **_declared_fields(v),
             }
-            entry.update(_scan_value_range(plugin, tmp_path, v))
+            entry.update({"value_min": None, "value_max": None} if problem else _scan_value_range(plugin, tmp_path, v))
             entry.update(_resolve_unit(entry["units"]))
             variables.append(entry)
 
@@ -567,6 +579,12 @@ def upload_wizard_step3(request):
                 selected_names = json.loads(selected_json_str)
             except (json.JSONDecodeError, ValueError):
                 errors.append(_("Invalid selection data — please try again."))
+
+        unreadable = [v for v in variables if v.get("problem") and v.get("name") in selected_names]
+        errors.extend(
+            _("Variable '%(var)s' cannot be read: %(why)s") % {"var": v["name"], "why": v["problem"]}
+            for v in unreadable
+        )
 
         if not errors and not selected_names:
             errors.append(_("Please select at least one variable."))
@@ -864,7 +882,7 @@ def upload_wizard_step4(request):
                 "session": session,
                 "selected_variables_json": json.dumps(selected_variables),
                 "source_options_json": json.dumps(
-                    [{"name": v["name"], "symbol": v.get("units", "")} for v in all_variables]
+                    [{"name": v["name"], "symbol": v.get("units", "")} for v in all_variables if not v.get("problem")]
                 ),
                 "degree_unit_id": degree_unit().pk,
                 "collection_base_name": collection_base_name,
@@ -1063,7 +1081,6 @@ def provision_variables(collections, assignments, scanned_variables, *, fresh_sl
     every assignment is a new Variable, under the first slug its collection does not have.
     Called inside the caller's transaction."""
     from georiva.core.models import Variable
-    from georiva.core.provisioning import passthrough_sources
 
     scanned = {v.get("name"): v for v in scanned_variables}
     variables = []
@@ -1077,7 +1094,7 @@ def provision_variables(collections, assignments, scanned_variables, *, fresh_sl
             sources = derived_sources(derived["u_source"], derived["v_source"])
         else:
             transform = Variable.TransformType.PASSTHROUGH
-            sources = passthrough_sources(variable_name)
+            sources = [source_block("primary", variable_name)]
 
         # The range was typed in the output unit; it is stored in the
         # unit the files carry (ADR 0046 §3).
@@ -1117,7 +1134,8 @@ def _standard_name(variable_name, scanned, source_unit) -> str:
     from georiva.harvest.standard_names import standard_name_for
 
     unit = source_unit.symbol if source_unit is not None else ""
-    return standard_name_for(variable_name, declared=(scanned or {}).get("standard_name") or "", unit=unit)
+    declared = (scanned or {}).get("standard_name") or ""
+    return standard_name_for(FieldName.parse(variable_name).base, declared=declared, unit=unit)
 
 
 @adds_a_feed(_push_feed)
