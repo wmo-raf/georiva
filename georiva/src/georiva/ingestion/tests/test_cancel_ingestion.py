@@ -193,7 +193,7 @@ class ServiceStopsTests(CancelBase):
             item = Item.objects.create(collection=self.collection, time=timestamp)
             return item, [], {}, []
 
-        plugin = MagicMock()
+        plugin = MagicMock(time_from_filename=False)
         plugin.get_timestamps.return_value = times
         service = IngestionService()
         service._source_file_manager = MagicMock()
