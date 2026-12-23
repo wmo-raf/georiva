@@ -38,6 +38,16 @@ class HarvestIndexesMappedAssetsTests(HarvestFeedMixin, TestCase):
         self.assertEqual((item.time, item.reference_time, item.bounds), (day(1), None, [33.0, -5.0, 42.0, 5.0]))
         self.assertEqual(item.collection.catalog, self.feed.catalog)
 
+    def test_an_item_records_the_crs_the_upstream_states(self):
+        self.map_variable("rainfall")
+        self.upstream.add_item(day(1), {"rainfall": rain_href(1)}, crs="EPSG:32737")
+        self.upstream.add_item(day(2), {"rainfall": rain_href(2)})
+
+        self.harvest()
+
+        recorded = dict(Item.objects.values_list("time", "crs"))
+        self.assertEqual(recorded, {day(1): "EPSG:32737", day(2): "EPSG:4326"})
+
     def test_the_collection_is_created_in_the_feeds_catalog_and_described_by_the_upstream(self):
         self.harvest()
 

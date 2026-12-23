@@ -26,6 +26,8 @@ class AbstractCollection(models.Model):
         null=True,
         blank=True,
     )
+    # Of ``bounds``, so longitude and latitude whatever the rasters are in: theirs is each Item's to say
+    # (``core.raster_crs``).
     crs = models.CharField(max_length=50, default="EPSG:4326")
 
     class Meta:

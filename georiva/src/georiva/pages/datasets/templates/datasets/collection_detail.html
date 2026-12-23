@@ -100,10 +100,10 @@
                             <td class="gr-mono">{{ collection.item_count }}</td>
                         </tr>
                     {% endif %}
-                    {% if collection.crs %}
+                    {% if crs_labels %}
                         <tr>
                             <th scope="row"><i class="bi bi-globe"></i> CRS</th>
-                            <td class="gr-mono">{{ collection.crs }}</td>
+                            <td class="gr-mono">{% if crs_labels|length > 1 %}{% trans "Differs between items:" %} {% endif %}{{ crs_labels|join:", " }}</td>
                         </tr>
                     {% endif %}
                     {% if collection.spatial_extent %}
