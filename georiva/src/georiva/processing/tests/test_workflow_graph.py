@@ -6,12 +6,13 @@ are loaded and averaged over ``t``. Every value is read through ``georiva.core.v
 
 import tempfile
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 from django.test import SimpleTestCase
 
 from georiva.core import values
-from georiva.core.models import Catalog, Collection, Variable
+from georiva.core.models import Asset, Catalog, Collection, Variable
 from georiva.organisations.testing import make_organisation
 from georiva.processing.workflows import load, run
 from georiva.processing.workflows.processes import Group, ProcessRegistry, process
@@ -22,6 +23,7 @@ from .workflow_data import (
     MEAN_DEGC,
     RANGE,
     WIDTH,
+    LiveMeanTemperature,
     PublishedDailyTemperature,
     publish_daily,
     reduce_over_t,
@@ -66,6 +68,54 @@ class LoadCollectionTests(PublishedDailyTemperature):
         np.testing.assert_allclose(cube["y"].values, [1.5, 0.5, -0.5, -1.5])
 
 
+#: The snippet docs/upgrade-ingestion-corrections.md has pasted to find the products reading files on two grids.
+GUIDE = """\
+from django.db.models import Count, Max, Min
+from georiva.processing.models import DerivedProduct
+from georiva.processing.products import inputs
+
+grids_of = {}
+rows = ours.filter(item__harvested_by=None).values(
+    "variable", "raster_bounds", "item__raster_bounds", "item__bounds", "width", "height"
+).annotate(files=Count("pk"), first=Min("item__time"), last=Max("item__time")).order_by("variable", "first")
+for row in rows:
+    edges = row["raster_bounds"] or row["item__raster_bounds"] or row["item__bounds"] or []
+    grid = (row["width"], row["height"], *[round(edge, 3) for edge in edges])
+    grids_of.setdefault(row["variable"], {}).setdefault(grid, []).append((row["first"], row["last"], row["files"]))
+
+for product in DerivedProduct.objects.select_related("organisation"):
+    for read in inputs(product):
+        found = grids_of.get(read.variable.pk, {}) if read.variable else {}
+        if len(found) > 1:
+            print(f"{product.organisation.slug}/{product.slug} reads {read.variable.slug} of {read.collection.slug}:")
+            for grid, spans in found.items():
+                files = sum(span[2] for span in spans)
+                print("  ", files, "files", min(s[0] for s in spans), "to", max(s[1] for s in spans), "on", grid)
+"""
+
+
+class ProductsReadingTwoGridsTests(LiveMeanTemperature):
+    def test_the_guide_finds_them(self):
+        shell = {"ours": Asset.objects.filter(format=Asset.Format.COG)}
+        with mock.patch("builtins.print") as printed:
+            exec(GUIDE, shell)
+            printed.assert_not_called()
+            asset = Asset.objects.get(item__time=DAYS[2], item__collection=self.collection)
+            Asset.objects.filter(pk=asset.pk).update(raster_bounds=[29.5, -2.0, 34.5, 2.0])
+            exec(GUIDE, shell)
+
+        said = [" ".join(str(word) for word in call.args) for call in printed.call_args_list]
+        self.assertEqual(said[0], "kenya/t2m-mean reads t2m of daily:")
+        self.assertEqual(len(said), 3)
+        self.assertIn("1 files 2026-01-03", said[2])
+
+    def test_the_guide_gives_that_snippet(self):
+        guide = Path(__file__).resolve().parents[5] / "docs" / "upgrade-ingestion-corrections.md"
+        if not guide.exists():
+            self.skipTest("only the code is mounted here, not the docs")
+        self.assertIn(f"```python\n{GUIDE}```", guide.read_text())
+
+
 class LoadOnSeveralGridsTests(PublishedDailyTemperature):
     """Every step of a load is read on the first one's grid, whatever its Item says (#1074)."""
 
@@ -89,7 +139,15 @@ class LoadOnSeveralGridsTests(PublishedDailyTemperature):
     def test_a_step_of_as_many_cells_in_another_place_is_refused_by_name(self):
         self.put_on(DAYS[1], [40.0, -2.0, 45.0, 2.0])
 
-        with values.session() as s, self.assertRaisesRegex(ValueError, "on one grid at .* and on another at .*40.5"):
+        with values.session() as s:
+            with self.assertRaisesRegex(ValueError, "on one grid at .* and on another at .*40.5") as refused:
+                self.load(s)
+        self.assertNotIn("upgrade", str(refused.exception))
+
+    def test_of_grids_less_than_a_cell_apart_the_likely_cause_is_named(self):
+        self.put_on(DAYS[1], [29.5, -2.0, 34.5, 2.0])
+
+        with values.session() as s, self.assertRaisesRegex(ValueError, "before and after the upgrade .*older files"):
             self.load(s)
 
     def test_one_that_does_not_record_its_grid_is_refused_as_it_is_read(self):
