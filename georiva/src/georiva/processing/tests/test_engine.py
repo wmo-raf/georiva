@@ -132,7 +132,7 @@ class RegisterAssetMaterializationTests(LiveMeanTemperature):
         writer.write_cog.assert_called_once()
         self.assertEqual({a.format for a in assets}, {Asset.Format.COG})
         # The grid the array was written with — run_unit stamps it on the item.
-        self.assertEqual(grid, ([0, 0, 1, 1], 2, 3))
+        self.assertEqual((grid["bounds"], grid["width"], grid["height"]), ([0, 0, 1, 1], 2, 3))
 
 
 class AssetOutputPathTests(LiveMeanTemperature):
@@ -208,3 +208,14 @@ class GlobalGridBoundsTests(LiveMeanTemperature):
         self.assertEqual((west, south, north), (-180.0, -90.0, 90.0))
         self.assertAlmostEqual(east, 175.0)
         self.assertEqual((item.width, item.height), (36, 19))
+
+    def test_the_outputs_cells_are_where_the_result_had_them(self):
+        """Only the Item's bounds are cut: the COG keeps each cell's centre (#1074)."""
+        with patch("georiva.processing.workflows.run.run_graph", return_value=self.global_result()):
+            self.run_unit()
+
+        self.product.refresh_from_db()
+        item = Item.objects.get(collection=self.product.output_collection)
+        with item.assets.get().location.open_raster() as cog:
+            self.assertEqual(tuple(cog.bounds), (-185.0, -95.0, 175.0, 95.0))
+        self.assertEqual(item.grid_bounds, [-185.0, -95.0, 175.0, 95.0])

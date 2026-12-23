@@ -25,6 +25,8 @@ from datetime import datetime
 
 import numpy as np
 
+from georiva.geoprocessing.placement import is_geographic
+
 from .processes import Field, Group, Kind, UnitRule, process
 
 #: The cube's dimensions, in openEO's names.
@@ -158,7 +160,8 @@ def _grid(item) -> tuple[np.ndarray, np.ndarray] | None:
     """
     if not item.bounds or not item.width or not item.height:
         return None
-    west, south, east, north = item.bounds
+    _require_degrees(item.crs)
+    west, south, east, north = item.grid_bounds
     dx = (east - west) / item.width
     dy = (north - south) / item.height
     x = west + dx * (np.arange(item.width) + 0.5)
@@ -166,8 +169,18 @@ def _grid(item) -> tuple[np.ndarray, np.ndarray] | None:
     return y, x
 
 
+def _require_degrees(crs) -> None:
+    """Refuse a grid in a projected CRS: every step of a product takes ``x`` and ``y`` for longitude and latitude."""
+    if not is_geographic(crs):
+        raise ValueError(
+            f"Its grid is in the projected CRS {crs[:60]}. A product reads grids in longitude and latitude only: "
+            "ingest the data reprojected onto a regular latitude-longitude grid to use it here"
+        )
+
+
 def _field_grid(field) -> tuple[np.ndarray, np.ndarray]:
     """Cell-centre ``(y, x)`` coordinates of a field read through ``core.values`` (north-up)."""
+    _require_degrees(field.crs)
     t = field.transform
     x = t.c + t.a * (np.arange(field.width) + 0.5)
     y = t.f + t.e * (np.arange(field.height) + 0.5)

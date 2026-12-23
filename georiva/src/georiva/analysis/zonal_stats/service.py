@@ -443,14 +443,14 @@ def _grid_of(collection) -> Band | None:
 
     item = (
         collection.items.filter(width__gt=0, height__gt=0, bounds__isnull=False)
-        .only("width", "height", "bounds", "crs")
+        .only("width", "height", "bounds", "raster_bounds", "crs")
         .order_by("-time")
         .first()
     )
     if item is None:
         return None
     zeros = np.broadcast_to(np.float32(0), (item.height, item.width))  # one cell in memory, however fine the grid
-    return Band(data=zeros, transform=from_bounds(*item.bounds, item.width, item.height), crs=item.crs)
+    return Band(data=zeros, transform=from_bounds(*item.grid_bounds, item.width, item.height), crs=item.crs)
 
 
 def _small_on_grid(grid: Band, level: int) -> int:

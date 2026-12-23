@@ -9,6 +9,7 @@ import numpy as np
 from fastapi import Depends, FastAPI, HTTPException, Path, Query, Request, Response
 from fastapi.responses import JSONResponse
 from rasterio.errors import RasterioIOError
+from rio_tiler.constants import WGS84_CRS
 from rio_tiler.models import ImageData
 from starlette.middleware.cors import CORSMiddleware
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
@@ -152,6 +153,21 @@ app.include_router(wmts_rest_router, prefix=TILE_ROUTE_PREFIX)
 # ---------------------------------------------------------------------------
 
 
+def _whole_extent(src: ResilientReader, max_size: int) -> ImageData:
+    """The raster's whole extent as a picture its reader lays over longitude and latitude.
+
+    A raster in a projected CRS is drawn on a grid of longitude and latitude
+    over the extent its Item records (#1074): its own rows and columns follow
+    neither, so a map placing them by that extent would misplace them.
+    """
+    if src.crs.is_geographic:
+        return src.preview(max_size=max_size)
+    west, south, east, north = src.get_geographic_bounds(WGS84_CRS)
+    if west >= east:  # on both sides of the antimeridian
+        west, east = -180.0, 180.0
+    return src.part((west, south, east, north), bounds_crs=WGS84_CRS, dst_crs=WGS84_CRS, max_size=max_size)
+
+
 @app.get(TILE_ROUTE_PREFIX + "/encoded-preview.png")
 def encoded_preview(
     src_path: str = Depends(SemanticPathParams),
@@ -176,7 +192,7 @@ def encoded_preview(
     safe for exactly that reason: a range change arrives as a different URL.
     """
     with ResilientReader(src_path) as src:
-        img = src.preview(max_size=max_size)
+        img = _whole_extent(src, max_size)
 
     # A catalog that crops its maps to a boundary (ADR 0038) crops the texture
     # the same way: masked pixels render with alpha 0, which is how a layer
@@ -237,7 +253,7 @@ def vector_preview(
         configs.append(resolve_tile_config(org_slug, catalog_slug, collection_slug, variable))
         src_path = resolve_source(org_slug, catalog_slug, collection_slug, variable, time_dt, reftime_dt)
         with ResilientReader(src_path) as src:
-            images.append(src.preview(max_size=max_size))
+            images.append(_whole_extent(src, max_size))
     u_img, v_img = images
 
     if u_img.array.shape != v_img.array.shape or tuple(u_img.bounds) != tuple(v_img.bounds) or u_img.crs != v_img.crs:

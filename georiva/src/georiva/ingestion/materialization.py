@@ -2,7 +2,7 @@
 AssetMaterializer — the shared "array in, served assets out" step.
 
 Both pipelines that publish raster assets end at the same materialization
-sequence: normalize bounds → apply the catalog boundary mask → write COG →
+sequence: apply the catalog boundary mask → write COG →
 upsert Asset rows → expand the owning Collection's extent.
 Ingestion (``handlers/asset_handler.py``) and the derivation engine
 (``processing/engine.py``) both call this class, so derived items can no
@@ -31,9 +31,10 @@ from wagtail import hooks
 from georiva.core.models import Asset, Item
 from georiva.core.storage import storage
 from georiva.core.storage.asset_deletion import drop_unrecorded
+from georiva.geoprocessing.placement import turned, wgs84_extent
 from georiva.ingestion.asset_writer import FROM_DTYPE, AssetWriter
 from georiva.ingestion.constants import GEORIVA_AFTER_SAVE_ASSET
-from georiva.ingestion.utils import compute_stats, normalize_bounds
+from georiva.ingestion.utils import compute_stats
 
 if TYPE_CHECKING:
     from georiva.core.models import Variable
@@ -55,7 +56,8 @@ class WrittenCog:
     href: str
     width: int
     height: int
-    bounds: list
+    #: Where it is, in longitude and latitude within -180..180: what its Collection's extent grows by.
+    extent: list
     stats: dict
     #: How many bands it holds; the first is the one its Variable maps.
     bands: int = 1
@@ -91,6 +93,7 @@ class AssetMaterializer:
         data: np.ndarray,
         bounds: list | tuple,
         clipper: "BoundaryClipper",
+        crs: str = "EPSG:4326",
     ) -> tuple[np.ndarray, list | tuple]:
         """
         Crop a full-grid array to the clipper's pixel-snapped window.
@@ -104,7 +107,7 @@ class AssetMaterializer:
             return data, bounds
         height, width = data.shape[-2:]
         try:
-            window = clipper.compute_window(tuple(bounds), width, height)
+            window = clipper.compute_window(tuple(bounds), width, height, crs)
         except ValueError as e:
             logger.warning("Clip window computation failed: %s — keeping full grid", e)
             return data, bounds
@@ -174,16 +177,22 @@ class AssetMaterializer:
         geometry mask over an array with no nodata gives it one: NaN, or for
         integers a value of the dtype's own (``mask_fill``) (#725).
 
+        ``bounds`` are the array's own edges in ``crs`` and the COG is written
+        with them: a grid reaching half a cell past a pole, or in metres, keeps
+        its cells where they are (#1074). Only one lying wholly past 180 is
+        moved a whole turn west, where readers look for it.
+
         The overviews average the cells under them, except a direction's
         (``Variable.holds_direction``), which take one of them (#1074).
         """
-        bounds = normalize_bounds(bounds)
+        bounds = turned(bounds, crs)
+        extent = wgs84_extent(bounds, crs)
 
         keep = nodata is not FROM_DTYPE
         if clipper is not None and clipper.is_active:
             if keep and nodata is None and clipper.apply_mask:
                 nodata = mask_fill(data.dtype)
-            data = clipper.apply_geometry_mask(data, bounds, nodata=nodata if keep else np.nan)
+            data = clipper.apply_geometry_mask(data, bounds, nodata=nodata if keep else np.nan, crs=crs)
 
         if stats is None:
             stats = compute_stats(_first_band_values(data, nodata if keep else None))
@@ -195,7 +204,7 @@ class AssetMaterializer:
             stored, receipt = self.writer.write_cog(
                 data,
                 path,
-                tuple(bounds),
+                bounds,
                 crs,
                 nodata=nodata,
                 overview_resampling="nearest" if variable.holds_direction else "average",
@@ -207,7 +216,7 @@ class AssetMaterializer:
             href=stored,
             width=width,
             height=height,
-            bounds=list(bounds),
+            extent=extent,
             stats=stats,
             bands=bands,
             nodata=nodata if keep else None,
@@ -275,7 +284,7 @@ class AssetMaterializer:
             raise ItemGone(f"Item {item.pk} is gone; {variable.slug} not recorded")
         self._after_save_asset(data_asset)
 
-        self.extent_handler.expand(item.collection, timestamp, written.bounds)
+        self.extent_handler.expand(item.collection, timestamp, written.extent)
         return [data_asset]
 
     def cog_path(self, item: Item, variable: "Variable", timestamp: datetime) -> str:

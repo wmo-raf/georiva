@@ -13,7 +13,9 @@ Design:
 - open_variable() is the primary interface: context manager, lazy DataArray.
 - extract_variable() and get_metadata_for_variable() are inherited from BaseFormatPlugin.
 - A 0..360 longitude axis is laid out west to east from -180, columns and all;
-  a regional grid straddling 180 is refused with UnsupportedGridError.
+  a regional grid straddling 180 is refused with UnsupportedGridError, as is
+  every grid that is not a regular latitude-longitude one (projected, rotated,
+  reduced Gaussian).
 """
 
 from __future__ import annotations
@@ -34,8 +36,15 @@ from django.utils.translation import gettext as _
 from georiva.core.time_statistic import from_grib_step_type
 from georiva.utils.path import PathLike
 
-from .base import BaseFormatPlugin, VariableInfo
-from .grid import recentre_longitudes, stored_window
+from .base import BaseFormatPlugin, UnsupportedGridError, VariableInfo
+from .grid import (
+    REPROJECT_ADVICE,
+    bounds_of,
+    cell_sizes,
+    recentre_longitudes,
+    require_even_spacing,
+    stored_window,
+)
 from .reference_time import SourceKind, one_run_time
 
 logger = logging.getLogger(__name__)
@@ -226,34 +235,31 @@ class GRIBFormatPlugin(BaseFormatPlugin):
 
             # Lay 0..360 longitudes out west to east on the whole grid, before
             # any window is cut from it (#616).
-            lon_axis = self._longitude_axis(var)
-            if lon_axis is not None:
-                var = recentre_longitudes(self._as_scanned(var, lon_axis), lon_axis)
+            y_dim, x_dim = "latitude", "longitude"
+            var = self._regular_grid(var)
+            var = recentre_longitudes(self._as_scanned(var, x_dim), x_dim)
 
-            # Orientation check
-            y_dim, x_dim = self._spatial_dims(var)
-            needs_flip = False
-            if y_dim and y_dim in var.coords:
-                y_vals = var.coords[y_dim].values
-                if len(y_vals) > 1 and y_vals[0] < y_vals[-1]:
-                    needs_flip = True
+            lats = var.coords[y_dim].values
+            needs_flip = bool(lats[0] < lats[-1])
+            # Of the whole grid: a window may hold one row, or one column.
+            resolution = cell_sizes(lats, var.coords[x_dim].values)
 
-            full_height = var.sizes.get(y_dim, var.shape[-2])
-            full_width = var.sizes.get(x_dim, var.shape[-1])
+            full_height = var.sizes[y_dim]
+            full_width = var.sizes[x_dim]
 
             # Window slicing (lazy — just adjusts dask graph)
-            if window and y_dim and x_dim:
+            if window:
                 x_off, y_off, w, h = stored_window(window, full_width, full_height, south_up=needs_flip)
                 var = var.isel({x_dim: slice(x_off, x_off + w), y_dim: slice(y_off, y_off + h)})
 
-            bounds, resolution = self._spatial_info(var)
+            bounds = bounds_of(var.coords[y_dim].values, var.coords[x_dim].values, resolution)
 
             yield VariableInfo(
                 data=var,
                 bounds=bounds,
                 crs="EPSG:4326",
-                width=var.sizes.get(x_dim, var.shape[-1]),
-                height=var.sizes.get(y_dim, var.shape[-2]),
+                width=var.sizes[x_dim],
+                height=var.sizes[y_dim],
                 resolution=resolution,
                 timestamp=valid_time,
                 variable_name=variable_name,
@@ -390,31 +396,24 @@ class GRIBFormatPlugin(BaseFormatPlugin):
     # Internal: spatial helpers
     # ------------------------------------------------------------------
 
-    _Y_NAMES = {"latitude", "lat", "y"}
-    _X_NAMES = {"longitude", "lon", "x"}
-
-    def _spatial_dims(self, var) -> tuple[str | None, str | None]:
-        y_dim = x_dim = None
-        for d in var.dims:
-            dl = d.lower()
-            if dl in self._Y_NAMES:
-                y_dim = d
-            elif dl in self._X_NAMES:
-                x_dim = d
-        return y_dim, x_dim
-
-    # Grid types whose x axis is a 1D longitude in degrees. Projected types
-    # (lambert, polar_stereographic, ...) carry 2D lat/lon and are left alone.
+    # The grid types cfgrib gives a 1D latitude and a 1D longitude, both in degrees. Any other
+    # (lambert, polar_stereographic, rotated_ll, reduced_gg...) has its cells elsewhere.
     _LAT_LON_GRID_TYPES = {"regular_ll", "regular_gg"}
 
-    def _longitude_axis(self, var) -> str | None:
-        """The 1D longitude dimension coordinate of a regular lat-lon grid, if it has one."""
-        if var.attrs.get("GRIB_gridType") not in self._LAT_LON_GRID_TYPES:
-            return None
-        _, x_dim = self._spatial_dims(var)
-        if x_dim is None or x_dim not in var.coords or var.coords[x_dim].ndim != 1:
-            return None
-        return x_dim
+    def _regular_grid(self, var):
+        """*var* as rows of latitude by columns of longitude, or refused with UnsupportedGridError."""
+        grid_type = var.attrs.get("GRIB_gridType")
+        if grid_type not in self._LAT_LON_GRID_TYPES:
+            raise UnsupportedGridError(
+                f"The GRIB message is on a '{grid_type}' grid, not a regular latitude-longitude one, so its "
+                f"cells cannot be placed. {REPROJECT_ADVICE}"
+            )
+        # cfgrib makes the axis of a grid one row high, or one column wide, a scalar.
+        for name in ("latitude", "longitude"):
+            if name not in var.dims:
+                var = var.expand_dims(name)
+            require_even_spacing(var.coords[name].values, name)
+        return var.transpose(..., "latitude", "longitude")
 
     def _as_scanned(self, var, lon_axis: str):
         """*var* with each value at the coordinates its message gives it.
@@ -436,35 +435,6 @@ class GRIBFormatPlugin(BaseFormatPlugin):
         if from_east:
             data = data[..., ::-1]
         return var.copy(data=data)
-
-    def _spatial_info(self, var) -> tuple[tuple[float, ...], tuple[float, float]]:
-        """Returns (bounds, resolution). Bounds = (west, south, east, north)."""
-        y_dim, x_dim = self._spatial_dims(var)
-
-        if y_dim is None or x_dim is None:
-            for c in var.coords:
-                cl = c.lower()
-                if cl in self._Y_NAMES and y_dim is None:
-                    y_dim = c
-                elif cl in self._X_NAMES and x_dim is None:
-                    x_dim = c
-
-        if y_dim is None or x_dim is None:
-            return (0.0, 0.0, 1.0, 1.0), (1.0, 1.0)
-
-        lats = var.coords[y_dim].values
-        lons = var.coords[x_dim].values
-
-        lat_res = abs(float(lats[1] - lats[0])) if len(lats) > 1 else 1.0
-        lon_res = abs(float(lons[1] - lons[0])) if len(lons) > 1 else 1.0
-
-        bounds = (
-            float(np.nanmin(lons) - lon_res / 2),
-            float(np.nanmin(lats) - lat_res / 2),
-            float(np.nanmax(lons) + lon_res / 2),
-            float(np.nanmax(lats) + lat_res / 2),
-        )
-        return bounds, (lon_res, lat_res)
 
 
 def _standard_name(said) -> str:

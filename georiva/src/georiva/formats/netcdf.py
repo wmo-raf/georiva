@@ -28,14 +28,23 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 from django.utils.translation import gettext as _
-from rasterio.crs import CRS
 from rasterio.errors import CRSError
 
 from georiva.core.time_statistic import from_cell_methods
+from georiva.geoprocessing.placement import crs_name, is_geographic
 from georiva.utils.path import PathLike
 
 from .base import BaseFormatPlugin, ExtractedVariable, UnsupportedGridError, VariableInfo
-from .grid import REPROJECT_ADVICE, recentre_longitudes, require_even_spacing, stored_window, west_to_east
+from .grid import (
+    REPROJECT_ADVICE,
+    bounds_of,
+    cell_sizes,
+    recentre_longitudes,
+    require_degrees,
+    require_even_spacing,
+    stored_window,
+    west_to_east,
+)
 from .reference_time import SourceKind, one_run_time, parse_stamp
 
 logger = logging.getLogger(__name__)
@@ -256,13 +265,15 @@ class NetCDFFormatPlugin(BaseFormatPlugin):
 
             full_height = var.sizes[y_dim]
             full_width = var.sizes[x_dim]
+            # Of the whole grid: a window may hold one row, or one column.
+            resolution = cell_sizes(lats, var.coords[lon_name].values)
 
             # Window slicing (lazy — just adjusts dask graph)
             if window:
                 x_off, y_off, w, h = stored_window(window, full_width, full_height, south_up=needs_flip)
                 var = var.isel({x_dim: slice(x_off, x_off + w), y_dim: slice(y_off, y_off + h)})
 
-            bounds, resolution = self._spatial_info(var, lat_name, lon_name)
+            bounds = bounds_of(var.coords[lat_name].values, var.coords[lon_name].values, resolution)
 
             yield VariableInfo(
                 data=var,
@@ -378,22 +389,6 @@ class NetCDFFormatPlugin(BaseFormatPlugin):
     _Y_NAMES = {"latitude", "lat", "y"}
     _X_NAMES = {"longitude", "lon", "x"}
 
-    def _spatial_info(self, var, lat_name: str, lon_name: str) -> tuple[tuple[float, ...], tuple[float, float]]:
-        """Returns (bounds, resolution) of a grid _regular_grid has accepted."""
-        lats = np.asarray(var.coords[lat_name].values, dtype=np.float64)
-        lons = np.asarray(var.coords[lon_name].values, dtype=np.float64)
-
-        lat_res = self._compute_resolution(lats)
-        lon_res = self._compute_resolution(lons)
-
-        bounds = (
-            float(lons.min() - lon_res / 2),
-            float(lats.min() - lat_res / 2),
-            float(lons.max() + lon_res / 2),
-            float(lats.max() + lat_res / 2),
-        )
-        return bounds, (lon_res, lat_res)
-
     _LAT_UNITS = {"degrees_north", "degree_north", "degrees_n", "degree_n", "degreesn", "degreen"}
     _LON_UNITS = {"degrees_east", "degree_east", "degrees_e", "degree_e", "degreese", "degreee"}
 
@@ -442,24 +437,23 @@ class NetCDFFormatPlugin(BaseFormatPlugin):
                 f"'{lat_name}' and '{lon_name}' both run along '{var.coords[lat_name].dims[0]}': the file "
                 f"holds a list of points, not a grid. {REPROJECT_ADVICE}"
             )
-        if not self._is_geographic(crs):
+        if not is_geographic(crs):
+            self._require_metres(var, (lat_name, lon_name), crs)
             return west_to_east(var, lon_name)
-        if np.abs(lats).max() > 90 or lons.min() < -180 or lons.max() > 360:
-            raise UnsupportedGridError(
-                f"The grid's '{lat_name}'/'{lon_name}' axes are not in degrees (they span "
-                f"{lats.min():g}..{lats.max():g} and {lons.min():g}..{lons.max():g}) and the file "
-                "declares no projected CRS, so its cells cannot be placed. Declare the CRS "
-                "(a 'crs' attribute or a 'spatial_ref' variable) or reproject the file onto a "
-                "regular latitude-longitude grid before ingesting it."
-            )
+        require_degrees(lats, lons, lat_name, lon_name, "a 'crs' attribute or a 'spatial_ref' variable")
         return recentre_longitudes(var, lon_name)
 
     @staticmethod
-    def _is_geographic(crs: str) -> bool:
-        try:
-            return CRS.from_user_input(crs).is_geographic
-        except CRSError:
-            return crs == "EPSG:4326"
+    def _require_metres(var, names: tuple[str, str], crs: str) -> None:
+        """Refuse axes in a unit other than their projected CRS's: kilometres, or a geostationary view's radians."""
+        for name in names:
+            unit = str(var.coords[name].attrs.get("units", "")).strip()
+            if unit.lower() not in {"", "1", "m", "meter", "meters", "metre", "metres"}:
+                raise UnsupportedGridError(
+                    f"The grid's '{name}' axis is in '{unit}', not in the metres of its CRS ({crs[:60]}), so its "
+                    f"cells cannot be placed. Write the axis in metres, or reproject the file onto a regular "
+                    "latitude-longitude grid before ingesting it."
+                )
 
     @staticmethod
     def _require_regular_grid(lats: np.ndarray, lat_name: str, lons: np.ndarray, lon_name: str) -> None:
@@ -472,19 +466,19 @@ class NetCDFFormatPlugin(BaseFormatPlugin):
         require_even_spacing(lons, lon_name)
 
     @staticmethod
-    def _compute_resolution(coords: np.ndarray) -> float:
-        """Spacing of a 1D axis already checked by require_even_spacing."""
-        if coords.size > 1:
-            return float(np.median(np.abs(np.diff(coords))))
-        return 1.0
-
-    @staticmethod
     def _detect_crs(ds: xr.Dataset) -> str:
+        declared = None
         if "crs" in ds.attrs:
-            return ds.attrs["crs"]
-        if "spatial_ref" in ds.data_vars:
-            return ds["spatial_ref"].attrs.get("crs_wkt", "EPSG:4326")
-        return "EPSG:4326"
+            declared = ds.attrs["crs"]
+        elif "spatial_ref" in ds.data_vars:
+            declared = ds["spatial_ref"].attrs.get("crs_wkt")
+        try:
+            return crs_name(declared)
+        except CRSError:
+            raise UnsupportedGridError(
+                f"The file declares the CRS '{declared}', which names none that can be read, so its cells cannot "
+                "be placed. Declare it as an EPSG code (EPSG:32737) or as WKT."
+            ) from None
 
     # ------------------------------------------------------------------
     # Internal: data helpers

@@ -14,9 +14,9 @@ from georiva.processing.lineage import item_lineage
 def map_bounds(bounds) -> list[float] | None:
     """``bounds`` within longitude and latitude, for the map to be placed by: an Item recorded with a global
     grid's cell edges lies half a cell past the poles, and MapLibre refuses a latitude beyond 90."""
-    from georiva.ingestion.utils import normalize_bounds
+    from georiva.geoprocessing.placement import wgs84_extent
 
-    return [float(b) for b in normalize_bounds(bounds)] if bounds else None
+    return wgs84_extent(bounds) if bounds else None
 
 
 def item_preview(request, item_id):

@@ -63,10 +63,10 @@ class GRIBLongitudeTests(SimpleTestCase):
     def test_global_0_to_360_grid_is_recentred_on_greenwich(self):
         extracted = self._extract(self._grib(0, 359))
 
-        self.assertEqual(extracted.bounds, (-179.5, -2.5, 180.5, 2.5))
-        # Columns run west to east from -179 (stored as 181) to 180.
-        self.assertEqual(extracted.data[0, 0], 181.0)
-        self.assertEqual(extracted.data[0, -1], 180.0)
+        self.assertEqual(extracted.bounds, (-180.5, -2.5, 179.5, 2.5))
+        # Columns run west to east from -180 (stored as 180) to 179.
+        self.assertEqual(extracted.data[0, :2].tolist(), [180.0, 181.0])
+        self.assertEqual(extracted.data[0, -1], 179.0)
 
     def test_regional_grid_east_of_180_keeps_its_columns_and_shifts_west(self):
         extracted = self._extract(self._grib(190, 250))
@@ -88,7 +88,7 @@ class GRIBLongitudeTests(SimpleTestCase):
         finally:
             self.plugin.clear_cache()
 
-        self.assertEqual((west, first_column), (-179.5, 181.0))
+        self.assertEqual((west, first_column), (-180.5, 180.0))
 
     def test_regional_grid_starting_at_180_shifts_west_whole(self):
         extracted = self._extract(self._grib(180, 250))
@@ -102,8 +102,8 @@ class GRIBLongitudeTests(SimpleTestCase):
         extracted = self._extract(self._grib(0, 360))
 
         self.assertEqual(extracted.width, 360)
-        self.assertEqual(extracted.bounds, (-179.5, -2.5, 180.5, 2.5))
-        self.assertEqual(extracted.data[0, 0], 181.0)
+        self.assertEqual(extracted.bounds, (-180.5, -2.5, 179.5, 2.5))
+        self.assertEqual(extracted.data[0, 0], 180.0)
 
     def test_grid_crossing_greenwich_stored_from_340_is_unchanged(self):
         extracted = self._extract(self._grib(340, 55))
