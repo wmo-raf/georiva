@@ -120,6 +120,27 @@ class VariableExtractor:
             **kwargs,
         )
 
+    def valid_times(self, variable: "Variable", file_path: Path, named_time: datetime | None = None) -> list[datetime]:
+        """The times the file holds the Variable at: every field it is read or computed from.
+
+        None when the file does not hold it. ``named_time`` is the one time of a file whose name
+        states it, which every variable in it then has. Raises when the file holds the Variable and its
+        times, or which of several fields it is, cannot be told.
+        """
+        held: set[datetime] | None = None
+        for block in variable.sources:
+            name, kwargs = block.value["source_name"], self._build_plugin_kwargs(block.value)
+            if not self.plugin.holds(file_path, name, **kwargs):
+                return []
+            if named_time is not None:
+                times = [named_time]
+            else:
+                times = self.plugin.get_timestamps(file_path, name, **kwargs)
+                if not times and self.plugin.time_from_filename:
+                    raise ValueError(f"No timestamps found in the name of {Path(file_path).name}")
+            held = set(times) if held is None else held & set(times)
+        return sorted(held or ())
+
     # =========================================================================
     # Source Helpers
     # =========================================================================
@@ -145,9 +166,8 @@ class VariableExtractor:
         """
         Build format-specific kwargs from a source StructValue.
 
-        For GRIB sources, passes a VariableKey built from vertical_dimension
-        and vertical_value if present — enables deterministic message selection
-        when multiple levels exist in the same GRIB file.
+        For a source at a level, passes a VariableKey built from its vertical_dimension
+        and vertical_value: which of the levels a GRIB or NetCDF file holds it is.
 
         Returns:
             Dict of kwargs passed to plugin methods via **kwargs.
@@ -193,14 +213,21 @@ class VariableExtractor:
         return np.asarray(extracted.data, dtype=np.float32)
 
     def _read_source(self, source, file_path: Path, timestamp: datetime, window: tuple = None):
-        """The format plugin's ExtractedVariable for one source StructValue: its values and what the file says."""
-        return self.plugin.extract_variable(
+        """The format plugin's ExtractedVariable for one source StructValue: its values and what the file says.
+
+        One 2D grid: what a plugin gives of more is refused, whichever plugin it is, or its first
+        grid would be served for the rest (#1074)."""
+        extracted = self.plugin.extract_variable(
             file_path=file_path,
             variable_name=source["source_name"],
             timestamp=timestamp,
             window=window,
             **self._build_plugin_kwargs(source),
         )
+        shape = np.shape(extracted.data)
+        if len(shape) != 2:
+            raise ValueError(f"'{source['source_name']}' was read as an array of {shape}, not as one grid")
+        return extracted
 
     # =========================================================================
     # Transform Implementations

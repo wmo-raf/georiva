@@ -133,11 +133,15 @@ class GeoTIFFFormatPlugin(BaseFormatPlugin):
 
         return results
 
-    def get_timestamps(self, file_path: PathLike, variable_name: str = "") -> list[datetime]:
+    def get_timestamps(self, file_path: PathLike, variable_name: str = "", **kwargs) -> list[datetime]:
         """Extract timestamps from the filename. Same for all bands."""
         file_path = Path(file_path)
         dt = self._parse_timestamp_from_filename(file_path.name)
         return [dt] if dt else []
+
+    def holds(self, file_path: PathLike, variable_name: str, **kwargs) -> bool:
+        with rasterio.open(file_path) as src:
+            return 1 <= self._parse_band_index(variable_name) <= src.count
 
     @contextmanager
     def open_variable(

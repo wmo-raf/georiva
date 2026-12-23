@@ -199,15 +199,16 @@ class APartlyIngestedFileTests(PipelineFixture):
         self.assertIn("no space left on the assets bucket", row.error)
         self.assertEqual(set(self.cells()), {("t", lead) for lead in LEADS})
 
-    def test_a_collection_the_file_gave_nothing_to_fails_the_file(self):
+    def test_a_collection_the_file_does_not_hold_is_told_and_is_not_a_loss(self):
         self.key = "test-org/wrf/GR--20260101T0000--wrf.nc"  # for every collection of the catalog
         self.store()
         self.make_collection("waves", {"swh": "not_in_the_file"})
 
-        self.assertFalse(self.ingest())
+        self.assertTrue(self.ingest())
 
-        self.assertTrue(self.kept())
-        self.assertEqual(self.row().status, "failed")
+        self.assertFalse(self.kept())
+        self.assertEqual((self.row().status, self.row().error), ("completed", ""))
+        self.assertEqual(self.row().not_held, "waves/swh (not_in_the_file)")
         self.assert_whole()
 
     def test_the_sweep_completes_it_and_redoing_what_succeeded_changes_nothing(self):

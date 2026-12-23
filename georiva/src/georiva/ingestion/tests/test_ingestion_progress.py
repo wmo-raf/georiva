@@ -6,7 +6,7 @@ import pytz
 from django.test import TestCase
 from task_ferry.progress import Progress
 
-from georiva.core.models import Catalog, Collection
+from georiva.core.models import Catalog, Collection, Unit, Variable
 from georiva.ingestion.handlers.ingestion_handler import IngestionHandler
 from georiva.ingestion.progress import PublishingProgress
 from georiva.ingestion.service import IngestionService
@@ -43,11 +43,20 @@ class ProcessFileProgressTests(TestCase):
             is_active=True,
             clip_mode="none",
         )
-        Collection.objects.create(
+        collection = Collection.objects.create(
             catalog=catalog,
             name="Rainfall",
             slug="rainfall",
             is_active=True,
+        )
+        unit, _ = Unit.objects.get_or_create(name="Millimetre", defaults={"symbol": "mm"})
+        Variable.objects.create(
+            collection=collection,
+            name="Rain",
+            slug="rain",
+            source_unit=unit,
+            unit=unit,
+            sources=[("primary", {"source_name": "band_1"})],
         )
 
     def _run(self):
@@ -67,7 +76,6 @@ class ProcessFileProgressTests(TestCase):
             patch("georiva.ingestion.service.format_registry") as mock_registry,
             patch("georiva.ingestion.service.storage") as mock_storage,
             patch("georiva.ingestion.service.IngestionHandler") as mock_handler_cls,
-            patch.object(IngestionService, "_get_first_variable_name", return_value="temperature"),
         ):
             mock_registry.get.return_value = mock_plugin
             mock_storage.assets = MagicMock()

@@ -31,7 +31,6 @@ from georiva.ingestion.models import (
     PushSender,
     RunIngestion,
 )
-from georiva.ingestion.service import IngestionService
 from georiva.organisations.testing import make_organisation
 
 ATTRIBUTE_RUN = datetime(2026, 11, 3, 18, tzinfo=UTC)
@@ -64,6 +63,7 @@ class ForecastPushFixture(TestCase):
             value_min=0,
             value_max=1,
             is_active=True,
+            sources=[("primary", {"source_name": "t2_mean"})],
         )
         self.feed = PushFeed.objects.create(
             catalog=self.catalog, name="KMD WRF", valid_time_format="CONTENT", is_forecast=True
@@ -96,7 +96,6 @@ class ForecastPushFixture(TestCase):
         with (
             patch("georiva.ingestion.service.storage") as storage,
             patch("georiva.ingestion.service.IngestionHandler", return_value=self.handler) as handler_class,
-            patch.object(IngestionService, "_get_first_variable_name", return_value="t2_mean"),
             patch("georiva.ingestion.service.SourceFileManager", return_value=sfm),
         ):
             storage.bucket.return_value.version_of.return_value = version
