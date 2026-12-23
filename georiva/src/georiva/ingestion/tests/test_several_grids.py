@@ -68,6 +68,13 @@ class NetCDFOfSeveralGridsTests(FileFixture):
         self.assert_only_stored("a")
         self.assert_lost("b: its grid", "'a'")
 
+    def test_the_item_takes_the_same_variables_grid_whatever_order_the_rows_are_in(self):
+        self.make_collection("surface", {"b": "b", "a": "a"})  # b's row comes first
+
+        self.assertFalse(self.send_grids(a=(LATS, LONS), b=(LATS + 20, LONS)))
+
+        self.assert_only_stored("a")
+
     def test_a_grid_of_other_cells(self):
         self.make_collection("surface", {"a": "a", "b": "b"})
 
@@ -108,6 +115,7 @@ class NetCDFOfSeveralGridsTests(FileFixture):
 class AGribFileOfSeveralGridsTests(FileFixture):
     def test_a_message_on_another_grid(self):
         self.make_collection("surface", {"t": "2t", "d": "2d"})
+        Variable.objects.filter(slug="t").update(sort_order=0)
         elsewhere = {"longitudeOfFirstGridPointInDegrees": 20.0, "longitudeOfLastGridPointInDegrees": 22.0}
 
         self.assertFalse(self.send_fields(t2(6), {**t2(6, 9), "shortName": "2d", **elsewhere}))

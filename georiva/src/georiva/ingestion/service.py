@@ -458,7 +458,7 @@ class IngestionService:
                     "unit",
                 )
                 .prefetch_related("styles")
-                .order_by("sort_order"),
+                .order_by(*Variable.display_order()),
             )
         )
 
