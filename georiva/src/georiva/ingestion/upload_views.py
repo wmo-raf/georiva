@@ -25,6 +25,7 @@ from django.utils.translation import gettext as _
 
 from georiva.core import feed_permissions
 from georiva.core.storage.filename import build_filename, parse_filename, with_valid_time
+from georiva.formats.registry import format_registry
 from georiva.ingestion.time_extraction import extract_times
 from georiva.organisations.access import get_org_object_or_404
 
@@ -74,6 +75,12 @@ def _resolve_times(config, filename: str, operator_time):
     return reference_time, valid_time
 
 
+def _named_for_its_time(catalog) -> bool:
+    """Whether the catalog's files hold no time of their own, so that each file's name must state it."""
+    plugin = format_registry.get(catalog.file_format)
+    return plugin is not None and plugin.time_from_filename
+
+
 def _build_incoming_path(config, variable, filename: str, reference_time, valid_time) -> str:
     """
     Construct the MinIO incoming-bucket path.
@@ -91,12 +98,14 @@ def _build_incoming_path(config, variable, filename: str, reference_time, valid_
     """
     catalog_prefix = config.catalog.storage_prefix
     original_name = parse_filename(filename)["original_name"]
-    is_geotiff = config.catalog.file_format == "geotiff"
-    if is_geotiff and extract_times(original_name, config.valid_time_format).get("valid_time") != valid_time:
+    if (
+        _named_for_its_time(config.catalog)
+        and extract_times(original_name, config.valid_time_format).get("valid_time") != valid_time
+    ):
         original_name = with_valid_time(original_name, valid_time)
     final_name = build_filename(original_name, reference_time)
 
-    if is_geotiff:
+    if config.catalog.file_format == "geotiff":
         var_slug = variable.slug
         coll_slug = variable.collection.slug
         return f"{catalog_prefix}/{coll_slug}/{var_slug}/{valid_time:%Y}/{valid_time:%m}/{valid_time:%d}/{final_name}"
@@ -124,7 +133,7 @@ def _batch_error(config, filenames, variable_ids, times) -> str | None:
         reference_time, valid_time = _resolve_times(config, name, operator_time)
         if config.is_forecast and reference_time is None:
             return str(_("Model run time is required for forecast uploads."))
-        if is_geotiff and valid_time is None:
+        if _named_for_its_time(config.catalog) and valid_time is None:
             return str(
                 _(
                     "Could not determine the observation date. Use a filename matching "
@@ -185,7 +194,7 @@ def push_feed_upload(request, pk):
             "affected_collections": affected_collections,
             "accept_extensions": _CATALOG_FORMAT_ACCEPT.get(file_format, ""),
             "time_label": _("Model run time") if config.is_forecast else _("Observation date"),
-            "time_required": config.is_forecast or is_geotiff,
+            "time_required": config.is_forecast or _named_for_its_time(config.catalog),
         },
     )
 

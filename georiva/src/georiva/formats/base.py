@@ -112,10 +112,13 @@ def require_one_grid(data: xr.DataArray, name: str) -> None:
     """Refuse data with a dimension longer than one besides its rows and columns, the last two."""
     left = [dim for dim in data.dims[:-2] if data.sizes[dim] > 1]
     if left:
-        said = " and ".join(f"{data.sizes[dim]} along “{dim}”" for dim in left)
-        raise AmbiguousVariableError(
-            f"'{name}' holds several grids at one time ({said}), and the variable does not say which one it reads."
-        )
+        raise AmbiguousVariableError(several_grids(data, name, left))
+
+
+def several_grids(data: xr.DataArray, name: str, left: list) -> str:
+    """Why *name* cannot be read: at one time it holds a grid for each step along the dimensions *left*."""
+    said = " and ".join(f"{data.sizes[dim]} along “{dim}”" for dim in left)
+    return f"'{name}' holds several grids at one time ({said}), and the variable does not say which one it reads."
 
 
 @dataclass
@@ -173,8 +176,8 @@ class BaseFormatPlugin(ABC):
         """
         Get available timestamps for a specific variable.
 
-        None is the answer for a variable the file does not hold: ingestion takes that as no
-        failure (#1074). A file that cannot be read, or a variable whose times cannot, raises.
+        An empty list is the answer for a variable the file does not hold: ingestion takes that as
+        no failure (#1074). A file that cannot be read, or a variable whose times cannot, raises.
 
         Args:
             file_path: Path to the source file.

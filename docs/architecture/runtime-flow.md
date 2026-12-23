@@ -119,13 +119,16 @@ Loader.run()
        │    ├─ one PENDING FetchedFile per request  ← the whole plan, before any fetch
        │    ├─ triage each request:
        │    │    ├─ already in this collection's sources path? → FetchedFile.mark_skipped()
+       │    │    │    (unless its ingestion failed for good and it is time to ask for it again)
        │    │    ├─ exists under a sibling collection?        → bucket.copy(), no download
        │    │    └─ otherwise                                 → queue for fetch
        │    └─ for each queued request:  _fetch_and_store()
        │         ├─ fetch_strategy.fetch(request, temp_path)
        │         ├─ _validate_file()                ← generic: exists, ≥1000 bytes
        │         ├─ data_source.post_process_fetched_file()   ← plugin hook
-       │         └─ bucket.save(storage_path)       ← THE HANDOFF
+       │         ├─ bucket.save(storage_path)       ← THE HANDOFF
+       │         └─ _take_up_again(storage_path)    ← ingested, or failed, before: an unchanged
+       │                                              copy is deleted, any other set to be ingested
        │       (raises RunStopped on a SOURCE failure, or after a run of
        │        consecutive TRANSIENT ones — the circuit breaker)
        └─ settle: mark the run and its unfetched rows, disconnect, remove temp,
@@ -187,8 +190,12 @@ process_incoming_file(file_path, origin_bucket)     queue: georiva-ingestion
        ├─ IngestionService.process_file()
        │    extract → clip → write COG
        │    → create STAC Item + Assets
-       └─ mark FileIngestion completed or failed
+       ├─ mark FileIngestion completed or failed     (partly ingested is failed)
+       └─ once completed is committed: archive the source where the catalog asks, then delete it
 ```
+
+The source is settled last on purpose. A worker killed in between leaves a file too many, which the sweep archives and
+deletes, never a row waiting for a file that is gone. A failed file keeps its source.
 
 The job runs synchronously inside the worker that received the task — it is not
 re-enqueued — so the task_ferry state machine and Redis progress work without

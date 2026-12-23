@@ -80,28 +80,39 @@ def take_up_rewritten(unprocessed_file: UnprocessedFile) -> bool:
     return True
 
 
+def made_ready(unprocessed_file: UnprocessedFile, *, only_overdue: bool = False) -> bool:
+    """Leave a file of a ``find_unprocessed()`` result pending, for the caller to dispatch; False when it is not to be.
+
+    An untracked file is admitted and registered, one to ingest again is reset, one written
+    again is taken up. A pending file is ready as it is; with ``only_overdue``, only once its
+    dispatched task must have been lost.
+    """
+    from georiva.ingestion.models import FileIngestion
+
+    where = (unprocessed_file.bucket, unprocessed_file.file_path)
+    if unprocessed_file.reason == "rewritten":
+        return take_up_rewritten(unprocessed_file)
+    if unprocessed_file.reason == "untracked":
+        if not admit_untracked(unprocessed_file):
+            return False
+        FileIngestion.register(*where, reference_time=unprocessed_file.reference_time)
+        return True
+    if unprocessed_file.reason == "reingest":
+        FileIngestion.reset_for_reingest(*where)
+        return True
+    return not only_overdue or FileIngestion.is_stale_pending(*where)
+
+
 def ingest_unprocessed(found: list[UnprocessedFile]) -> int:
-    """Queue Ingestion for a find_unprocessed() result: register untracked
-    files, reset reingest candidates and rewrites, and dispatch one processing task per
-    file (pending files just get their lost dispatch re-sent)."""
+    """Queue Ingestion for each file of a find_unprocessed() result; how many. A pending one
+    just has its lost dispatch sent again."""
     from georiva.ingestion import tasks
     from georiva.ingestion.models import FileIngestion
 
     queued = 0
     for unprocessed_file in found:
-        if unprocessed_file.reason == "rewritten":
-            if not take_up_rewritten(unprocessed_file):
-                continue
-        elif unprocessed_file.reason == "untracked":
-            if not admit_untracked(unprocessed_file):
-                continue
-            FileIngestion.register(
-                bucket=unprocessed_file.bucket,
-                file_path=unprocessed_file.file_path,
-                reference_time=unprocessed_file.reference_time,
-            )
-        elif unprocessed_file.reason == "reingest":
-            FileIngestion.reset_for_reingest(unprocessed_file.bucket, unprocessed_file.file_path)
+        if not made_ready(unprocessed_file):
+            continue
         tasks.process_incoming_file.delay(
             file_path=unprocessed_file.file_path,
             origin_bucket=unprocessed_file.bucket,

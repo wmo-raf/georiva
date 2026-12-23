@@ -133,10 +133,10 @@ class FileIngestionJobType(JobType):
             logger.warning("FileIngestionJob %d: could not record a heartbeat", job.id, exc_info=True)
             return
         if not held:
-            self._lost(job)
+            self._raise_lock_lost(job)
 
     @staticmethod
-    def _lost(job: FileIngestionJob):
+    def _raise_lock_lost(job: FileIngestionJob):
         raise LockLost(f"Stopped: another worker took over {job.bucket}/{job.file_path}")
 
     def _settle_source(self, job: FileIngestionJob, service) -> None:
@@ -189,7 +189,7 @@ class FileIngestionJobType(JobType):
                 read_digest=result.read_digest,
             )
             if not recorded:
-                self._lost(job)
+                self._raise_lock_lost(job)
             pub_progress.increment(by=10, state="archiving")
             self._settle_source(job, service)
             pub_progress.increment(by=5, state="done")
@@ -226,7 +226,7 @@ class FileIngestionJobType(JobType):
                 read = {"read_version": result.read_version} if result and result.read_version else {}
                 recorded = FileIngestion.mark_failed(**row, error=error_msg, **read)
             if not recorded:
-                self._lost(job)
+                self._raise_lock_lost(job)
             raise RuntimeError(error_msg)
 
     def on_error(self, job: FileIngestionJob, exc: Exception) -> None:

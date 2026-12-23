@@ -136,7 +136,7 @@ class VariableExtractor:
     def valid_times(self, variable: "Variable", file_path: Path, named_time: datetime | None = None) -> list[datetime]:
         """The times the file holds the Variable at: every field it is read or computed from.
 
-        None when the file does not hold it. ``named_time`` is the one time of a file whose name
+        An empty list when the file does not hold it. ``named_time`` is the one time of a file whose name
         states it, which every variable in it then has. Raises when the file holds the Variable and its
         times, or which of several fields it is, cannot be told.
         """

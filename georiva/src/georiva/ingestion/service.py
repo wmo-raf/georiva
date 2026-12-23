@@ -217,8 +217,8 @@ class IngestionService:
             clipper = BoundaryClipper(boundary=boundary, apply_mask=(catalog.clip_mode == "mask"))
             if clipper.is_active:
                 result.clipped = True
-                result.clip_boundary = str(catalog.boundary)
-                self.logger.info("Clipping enabled: %s", catalog.boundary)
+                result.clip_boundary = str(boundary)
+                self.logger.info("Clipping enabled: %s", boundary)
 
             # ── Valid time stated by the name ─────────────────────────────────
             try:
