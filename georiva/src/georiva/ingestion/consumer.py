@@ -46,34 +46,18 @@ def _resolve_origin(bucket_name: str):
 
 def _required_time_error(catalog, key: str) -> str | None:
     """
-    For formats with no native time dimension (time_from_filename), a file's
-    valid time must be parseable from its filename. Returns a descriptive
-    error string when extraction fails, None when the file is fine.
-
-    Only enforced when the catalog has a push feed to supply a
-    valid_time_format — catalogs fed by a DataFeed are unaffected.
+    For formats with no native time dimension (time_from_filename), a push feed's
+    file must state its valid time in its name. Returns a descriptive error string
+    when it does not, None when the file is fine.
     """
     from georiva.formats.registry import format_registry
-    from georiva.ingestion.models import PushFeed
-    from georiva.ingestion.time_extraction import extract_times
+    from georiva.ingestion.time_extraction import ValidTimeRefused, feed_valid_time
 
-    plugin = format_registry.get(catalog.file_format)
-    if plugin is None or not plugin.time_from_filename:
-        return None  # time is read from file content during ingestion
-
-    feed = PushFeed.objects.filter(catalog=catalog).first()
-    if feed is None:
-        return None
-
-    filename = Path(key).name
-    if extract_times(filename, feed.valid_time_format).get("valid_time"):
-        return None
-
-    return (
-        f"Could not extract a valid time from filename '{filename}'. "
-        f"Expected the filename stem to match: {feed.valid_time_format} "
-        f"(optionally with a GR--YYYYMMDDTHHMM-- reference time prefix)."
-    )
+    try:
+        feed_valid_time(catalog, format_registry.get(catalog.file_format), key)
+    except ValidTimeRefused as e:
+        return str(e)
+    return None
 
 
 def _principal_of(ev: dict) -> str:

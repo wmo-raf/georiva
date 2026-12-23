@@ -473,6 +473,30 @@ class Step3CombinedTests(TestCase):
         )
         self.assertEqual(response.status_code, 200)
 
+    def test_step3_from_file_content_is_refused_for_geotiff(self):
+        """A GeoTIFF has no time inside it (#1074, bug 4)."""
+        _seed_session(
+            self.client,
+            {
+                "catalog_mode": "create",
+                "new_catalog_name": "Imagery",
+                "new_catalog_slug": "imagery",
+                "new_catalog_format": "geotiff",
+                "feed_name": "Bands",
+            },
+        )
+        response = self.client.post(
+            STEP3_URL,
+            {
+                "sample_filename": "20250115.tif",
+                "variables_json": json.dumps([{"name": "band_1", "long_name": "", "units": ""}]),
+                "selected_variables_json": json.dumps(["band_1"]),
+                "valid_time_format": "CONTENT",
+            },
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn("valid_time_format", self.client.session[SESSION_KEY])
+
     def test_step3_show_filename_format_false_for_grib(self):
         response = self.client.get(STEP3_URL)
         self.assertFalse(response.context["show_filename_format"])
@@ -952,6 +976,19 @@ class Step5ReviewTests(TestCase):
 # =============================================================================
 # Provision
 # =============================================================================
+
+
+class StaleTimeFormatTests(TestCase):
+    def test_a_catalog_changed_to_geotiff_after_the_sample_is_not_provisioned(self):
+        """Its session still says "From file content", which a GeoTIFF has none of (#1074, bug 4)."""
+        dial_org(self.client)
+        self.client.force_login(User.objects.create_superuser("admin_stale", "s@t.com", "pw"))
+        _seed_session(self.client, {**_full_session(), "new_catalog_format": "geotiff"})
+
+        response = self.client.post(PROVISION_URL)
+
+        self.assertRedirects(response, STEP3_URL, fetch_redirect_response=False)
+        self.assertFalse(PushFeed.objects.exists())
 
 
 class ProvisionTests(TestCase):
