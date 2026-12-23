@@ -13,7 +13,7 @@ from django.test import TestCase
 from django.utils import timezone
 
 from georiva.core import retention
-from georiva.core.models import Catalog, Collection, Item
+from georiva.core.models import Catalog, Collection, Item, Unit, Variable
 from georiva.core.storage import BucketType
 from georiva.core.tasks import prune_forecast_items
 from georiva.ingestion.models import FileIngestion
@@ -47,6 +47,7 @@ class RetentionFixture:
             file_path=file_path,
             status=FileIngestion.Status.COMPLETED,
             completed_at=self.now,
+            items_created=1,
             reference_time=reference_time,
             valid_time_start=valid_time,
             valid_time_end=valid_time,
@@ -104,6 +105,22 @@ class SweepRetentionTests(RetentionFixture, TestCase):
         Item.objects.all().delete()
 
         self.assertEqual(_scan([path]), {path: "reingest"})
+
+    def test_a_collection_the_file_gave_nothing_does_not_make_pruned_data_lost(self):
+        """A file for the whole catalog names every collection; only those it wrote were its to lose."""
+        path = self._ingested("past.grib2", self.now - timedelta(days=60))
+        record = FileIngestion.objects.get(file_path=path)
+        unit, _ = Unit.objects.get_or_create(name="Kelvin", defaults={"symbol": "K"})
+        variable = Variable.objects.create(collection=self.collection, slug="t", name="t", source_unit=unit, unit=unit)
+        record.variables_written.add(variable)
+        kept = Collection.objects.create(
+            catalog=self.collection.catalog, name="Analysis", slug="analysis", is_forecast=False
+        )
+        record.collections.add(kept)
+
+        prune_forecast_items()
+
+        self.assertEqual(_scan([path]), {})
 
     def test_force_reingest_still_wins_over_retention(self):
         path = self._ingested("past.grib2", self.now - timedelta(days=60))

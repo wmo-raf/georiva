@@ -51,6 +51,9 @@ class IngestionResult:
     valid_time_end: datetime | None = None
     timestep_count: int | None = None
 
+    # The Variables something was written of (``FileIngestion.variables_written``).
+    variables_written: set = field(default_factory=set)
+
     # Which write of the file was read (Bucket.version_of), None when nothing was stored
     read_version: str | None = None
 

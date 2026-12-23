@@ -170,6 +170,21 @@ def fail_sourceless(found: list[UnprocessedFile], *, sweep: str) -> int:
     return failed
 
 
+def _with_records(bucket_type: str, paths: list[str], at_once: int = 500):
+    """``(path, its record or None)`` for each of ``paths``, read ``at_once`` at a time: a bucket may hold thousands.
+
+    Each batch is read as the scan reaches it, so a record is judged close to when it was read.
+    """
+    from georiva.ingestion.models import FileIngestion
+
+    for start in range(0, len(paths), at_once):
+        batch = paths[start : start + at_once]
+        records = FileIngestion.objects.filter(bucket=bucket_type, file_path__in=batch)
+        by_path = {record.file_path: record for record in records.prefetch_related("variables_written")}
+        for path in batch:
+            yield path, by_path.get(path)
+
+
 def find_unprocessed(prefix: str | None = None) -> list[UnprocessedFile]:
     """Scan the incoming and sources buckets (optionally under a path
     prefix) and classify files needing Ingestion. Read-only: registers
@@ -180,6 +195,7 @@ def find_unprocessed(prefix: str | None = None) -> list[UnprocessedFile]:
     found = []
     for bucket_type in [BucketType.INCOMING, BucketType.SOURCES]:
         bucket = storage.bucket(bucket_type)
+        listed = {}
         for f in bucket.list_files(recursive=True):
             path = f["path"]
             filename = Path(path).name
@@ -189,12 +205,11 @@ def find_unprocessed(prefix: str | None = None) -> list[UnprocessedFile]:
             if prefix and not path.startswith(prefix):
                 continue
             try:
-                meta = validate_path(path)
+                listed[path] = validate_path(path)
             except ValueError:
                 continue
 
-            record = FileIngestion.objects.filter(bucket=bucket_type, file_path=path).first()
-
+        for path, record in _with_records(bucket_type, list(listed)):
             if record is None:
                 reason = "untracked"
             elif record.force_reingest or record.lost_its_data:
@@ -213,7 +228,7 @@ def find_unprocessed(prefix: str | None = None) -> list[UnprocessedFile]:
                     bucket=bucket_type,
                     file_path=path,
                     reason=reason,
-                    reference_time=meta.get("reference_time"),
+                    reference_time=listed[path].get("reference_time"),
                 )
             )
     return found
