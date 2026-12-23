@@ -380,6 +380,17 @@ class Bucket:
     def modified_time(self, path: str):
         return self.storage.get_modified_time(path)
 
+    def written_at(self, path: str) -> datetime | None:
+        """When the write of ``path`` stored now was made, or None when nothing is stored.
+
+        Unlike ``modified_time``, a missing key is an answer and any other failure is
+        raised, so the two can be told apart. S3 answers to the whole second, rounded down.
+        """
+        if self.is_s3:
+            head = self._head(path)
+            return None if head is None else head["LastModified"]
+        return self.modified_time(path) if self.exists(path) else None
+
     # ---- Listing ------------------------------------------------------------
 
     def list_files(self, path: str = "", recursive: bool = False) -> list[dict]:

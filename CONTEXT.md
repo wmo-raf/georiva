@@ -237,7 +237,9 @@ _Avoid_: upload, drop, UploadedFile, arrival
 
 **UploadSession**:
 A person's batch of deliveries on a push feed's page. Owned by `push_feed` + `user`. Status:
-`active → completed / failed / cancelled`. Transitions to `completed` once all its deliveries reach a terminal state.
+`active → completed / failed / cancelled`. Settles once none of its deliveries is still `received`: `completed` when any
+was accepted, `failed` when none was. That their files arrived, not that they were ingested. Settling asks again whether
+the model runs its files fed are complete.
 _Avoid_: DataArrival, upload batch, upload job
 
 **FileIngestion**:

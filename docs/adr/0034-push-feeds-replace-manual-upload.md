@@ -67,7 +67,10 @@ Manual Upload already covers the human half of "files are sent to us": `ManualUp
    organisation does not exist. A delivery starts its own Correlation, as a fetch does. A person's `UploadSession`
    closes once none of its deliveries is still `received`: completed when any was accepted, failed when none was. An
    upload nothing arrived for within six hours is rejected as "Upload never arrived"; the six hours restart for the
-   files still queued each time the page starts sending one (#1075).
+   files still queued each time the page starts sending one. Before rejecting, storage is asked: a file written to the
+   key since the wait began is admitted and ingested, an older one is not taken for it, and when storage cannot answer
+   nothing is rejected. A Retry's file is looked for in the same way, but a Retry is never rejected as abandoned
+   (#1075).
 8. **A push feed closes a run as `declared_set`** once `files_per_run` accepted deliveries for one reference time have
    ingested. Anything that does not add up falls back to `quiet_period`; a person's batch still closes through
    `upload_session`.

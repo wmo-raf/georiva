@@ -118,8 +118,10 @@ def rotate_sender(sender, user=None, admin=None):
     """Replace the sender's secret; the old one stops working. Returns the new secret."""
     admin = admin or get_admin()
     secret = _new_secret()
-    # ``user_add`` on an existing user sets its secret.
+    # ``user_add`` on an existing user sets its secret. One gone from storage (a rebuilt volume)
+    # it creates, allowed nothing until it has the feed's policy, which may be gone too.
     admin.user_add(sender.access_key, secret)
+    _apply_policy(admin, sender.push_feed, sender.access_key)
     with transaction.atomic():
         _record(PushSenderRotated, sender, sender.push_feed, user)
     return secret

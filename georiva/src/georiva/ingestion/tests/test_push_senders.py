@@ -1,3 +1,4 @@
+import contextlib
 import io
 import uuid
 from unittest import mock
@@ -88,6 +89,19 @@ class SenderServiceTests(TestCase):
         self.assertNotEqual(old, new)
         self.assertEqual(self.admin.users[sender.access_key], new)
         self.assertEqual(PushSenderRotated.objects.count(), 1)
+
+    def test_rotating_a_sender_whose_user_is_gone_lets_it_send_again(self):
+        """After a rebuilt storage volume, neither the user nor the feed's policy is there (#1075)."""
+        sender, _ = machine_senders.add_sender(self.feed, "ops", admin=self.admin)
+        policy = self.admin.policies[machine_senders.policy_name(self.feed)]
+        for lost in (self.admin.users, self.admin.policies, self.admin.attached):
+            lost.clear()
+
+        secret = machine_senders.rotate_sender(sender, admin=self.admin)
+
+        self.assertEqual(self.admin.users[sender.access_key], secret)
+        attached = self.admin.attached.get(sender.access_key)
+        self.assertEqual(self.admin.policies.get(attached), policy)
 
     def test_revoke_removes_user_and_row(self):
         sender, _ = machine_senders.add_sender(self.feed, "ops", admin=self.admin)
@@ -320,6 +334,12 @@ class SenderAgainstSiloTests(TestCase):
             self.skipTest("silo is not reachable")
         return admin
 
+    @staticmethod
+    def _quietly(remove, name):
+        """Clean up after a test that stopped half way; one that passed has removed ``name`` itself."""
+        with contextlib.suppress(MinioAdminException):
+            remove(name)
+
     def test_a_sender_whose_user_is_already_gone_can_be_revoked(self):
         admin = self._admin()
         # Made without add_sender: a policy is named by the feed's id, which a
@@ -341,7 +361,15 @@ class SenderAgainstSiloTests(TestCase):
         feed = _feed(org=f"sp{suffix}", slug="wrf")
         parsed = urlparse(settings.AWS_S3_ENDPOINT_URL)
         purge_silo_prefix_on_cleanup(self, silo_root_client(), f"sp{suffix}")
+        # A real feed's policy is named push-feed-<id>, and this feed's id may be a real one's in
+        # the running app: under its own name the test would replace that policy, then remove it.
+        policy = f"test-sender-{suffix}"
+        patcher = mock.patch.object(machine_senders, "policy_name", return_value=policy)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(self._quietly, admin.policy_remove, policy)
         sender, secret = machine_senders.add_sender(feed, "ops", admin=admin)
+        self.addCleanup(self._quietly, admin.user_remove, sender.access_key)
         client = Minio(
             parsed.netloc,
             access_key=sender.access_key,

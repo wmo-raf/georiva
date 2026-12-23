@@ -7,6 +7,7 @@ from task_ferry.handler import JobHandler
 
 from georiva.core import feed_permissions
 from georiva.core.models import Catalog
+from georiva.core.storage.path_resolution import catalog_slug_from_key
 from georiva.ingestion.models import FileIngestionJob
 from georiva.ingestion.run_views import may_run_feed_of
 from georiva.organisations.access import get_via_scoped_parent_or_404, require_active_org, scoped_queryset
@@ -42,8 +43,7 @@ def ingestion_job_cancel(request, job_id):
     job = get_via_scoped_parent_or_404(
         FileIngestionJob.objects.filter(file_path__startswith=f"{organisation.slug}/"), pk=job_id
     )
-    catalog_slug = job.file_path.split("/")[1]
-    catalog = scoped_queryset(request, Catalog.objects.filter(slug=catalog_slug)).first()
+    catalog = scoped_queryset(request, Catalog.objects.filter(slug=catalog_slug_from_key(job.file_path))).first()
     feed_permissions.require(may_run_feed_of(request.user, catalog.pk if catalog else None))
     if request.method != "POST":
         return JsonResponse({"error": "Method not allowed"}, status=405)

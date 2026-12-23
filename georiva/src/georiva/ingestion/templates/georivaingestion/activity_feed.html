@@ -263,7 +263,7 @@
             function buildCard(fi) {
                 const card = element('div', 'iaf-card');
                 card.dataset.fiId = fi.id;
-                card.dataset.filePath = fi.file_path || '';
+                card.dataset.catalog = fi.catalog || '';
 
                 const header = element('div', 'iaf-card-header');
                 header.append(
@@ -328,8 +328,7 @@
                 if (card.dataset.jobId === String(jobId)) return;
                 removeCancelButton(card);
                 card.dataset.jobId = jobId;
-                // Its key is {org}/{catalog}/…
-                if (CANCELLABLE_CATALOGS.includes(card.dataset.filePath.split('/')[1])) addCancelButton(card, jobId);
+                if (CANCELLABLE_CATALOGS.includes(card.dataset.catalog)) addCancelButton(card, jobId);
             }
 
             function appendStep(card, state, percentage) {

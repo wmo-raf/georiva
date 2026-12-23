@@ -9,6 +9,7 @@ from django.utils import timezone
 
 from georiva.core.models import Catalog
 from georiva.core.storage import BucketType
+from georiva.events.models import SweepIntervened
 from georiva.ingestion.abandoned import ABANDONED_REASON, reject_abandoned
 from georiva.ingestion.consumer import WAITING_WINDOW, _handle_event
 from georiva.ingestion.models import (
@@ -40,6 +41,7 @@ def _bucket(is_s3=True, exists=True, size=123):
     bucket.get_upload_url.return_value = SIGNED_URL
     bucket.exists.return_value = exists
     bucket.size.return_value = size
+    bucket.written_at.return_value = None
     return bucket
 
 
@@ -444,6 +446,15 @@ class AbandonedDeliveryTests(TestCase):
         )
         self.feed = PushFeed.objects.create(catalog=catalog, name="WRF", valid_time_format="CONTENT")
         self.session = UploadSession.objects.create(push_feed=self.feed, user=self.user)
+        self.incoming = _bucket(exists=False)
+        for target, mock in (
+            ("georiva.core.storage.StorageManager.incoming", PropertyMock(return_value=self.incoming)),
+            ("georiva.ingestion.tasks.process_incoming_file", MagicMock()),
+        ):
+            patcher = patch(target, mock)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.task = mock
 
     def _delivery(self, name, age, **extra):
         delivery = Delivery.receive(
@@ -559,6 +570,106 @@ class AbandonedDeliveryTests(TestCase):
 
         delivery.refresh_from_db()
         self.assertEqual(delivery.status, Delivery.Status.ACCEPTED)
+
+    def _failed_for_good(self, delivery):
+        """The key's earlier file, from days ago, failed with its retries used up: the Sweep leaves the key alone."""
+        log, _ = FileIngestion.register(bucket=BucketType.INCOMING, file_path=delivery.file_path)
+        FileIngestion.objects.filter(pk=log.pk).update(
+            status=FileIngestion.Status.FAILED,
+            retry_count=FileIngestion.MAX_RETRIES,
+            created_at=timezone.now() - timedelta(days=2),
+        )
+        return log
+
+    def test_a_file_in_storage_that_nothing_has_read_is_accepted_and_ingested(self):
+        """Uploaded again after its key had failed for good, and the notification was lost (#1075)."""
+        delivery = self._delivery("a.nc", WAITING_WINDOW + timedelta(minutes=1))
+        log = self._failed_for_good(delivery)
+        self.incoming.written_at.return_value = timezone.now() - timedelta(hours=5)
+
+        self.assertEqual(reject_abandoned(), 0)
+
+        delivery.refresh_from_db()
+        self.assertEqual(delivery.status, Delivery.Status.ACCEPTED)
+        self.assertFalse(delivery.awaits_completion)
+        self.assertFalse(DeliveryRejected.objects.exists())
+        log.refresh_from_db()
+        self.assertEqual((log.status, log.retry_count), (FileIngestion.Status.PENDING, 0))
+        self.task.delay.assert_called_once()
+        self.assertEqual(self.task.delay.call_args.kwargs["file_path"], delivery.file_path)
+        intervention = SweepIntervened.objects.get()
+        self.assertEqual(intervention.correlation_id, delivery.correlation_id)
+        self.assertEqual(intervention.organisation_id, self.feed.catalog.organisation_id)
+
+    def test_a_retrys_file_nothing_has_read_is_ingested_and_can_be_retried_again(self):
+        delivery = self._delivery("a.nc", WAITING_WINDOW + timedelta(minutes=1), awaits_completion=False)
+        self._failed_for_good(delivery)
+        self.incoming.written_at.return_value = timezone.now() - timedelta(hours=5)
+
+        reject_abandoned()
+
+        delivery.refresh_from_db()
+        self.assertEqual(delivery.status, Delivery.Status.ACCEPTED)
+        self.task.delay.assert_called_once()
+
+    def test_an_older_file_under_the_key_is_not_taken_for_the_upload(self):
+        """The failed file is still there: a refused or broken file stays in ``incoming``."""
+        delivery = self._delivery("a.nc", WAITING_WINDOW + timedelta(minutes=1))
+        self._failed_for_good(delivery)
+        self.incoming.written_at.return_value = timezone.now() - timedelta(days=2)
+
+        self.assertEqual(reject_abandoned(), 1)
+
+        delivery.refresh_from_db()
+        self.assertEqual(delivery.reason, ABANDONED_REASON)
+        self.task.delay.assert_not_called()
+
+    def test_a_file_written_in_the_second_the_upload_was_signed_is_its_file(self):
+        """Storage tells the time to the whole second, rounded down."""
+        delivery = self._delivery("a.nc", WAITING_WINDOW + timedelta(minutes=1))
+        signed = (timezone.now() - timedelta(hours=7)).replace(microsecond=700_000)
+        Delivery.objects.filter(pk=delivery.pk).update(received_at=signed)
+        self.incoming.written_at.return_value = signed.replace(microsecond=0)
+
+        self.assertEqual(reject_abandoned(), 0)
+
+    def test_a_storage_error_rejects_nothing_and_is_asked_again(self):
+        first = self._delivery("a.nc", WAITING_WINDOW + timedelta(minutes=2))
+        second = self._delivery("b.nc", WAITING_WINDOW + timedelta(minutes=1))
+        self.incoming.written_at.side_effect = lambda key: (_ for _ in ()).throw(ConnectionError("storage is down"))
+
+        self.assertEqual(reject_abandoned(), 0)
+
+        for delivery in (first, second):
+            delivery.refresh_from_db()
+            self.assertEqual(delivery.status, Delivery.Status.RECEIVED)
+        self.assertFalse(DeliveryRejected.objects.exists())
+
+        self.incoming.written_at.side_effect = None
+        self.assertEqual(reject_abandoned(), 2)
+
+    def test_a_file_a_later_upload_may_have_brought_waits_for_that_one(self):
+        first = self._delivery("a.nc", WAITING_WINDOW + timedelta(minutes=1))
+        second = self._delivery("a.nc", timedelta(hours=2))
+        self.incoming.written_at.return_value = timezone.now() - timedelta(hours=1)
+
+        self.assertEqual(reject_abandoned(), 0)
+
+        for delivery in (first, second):
+            delivery.refresh_from_db()
+            self.assertEqual(delivery.status, Delivery.Status.RECEIVED)
+
+    def test_of_two_abandoned_uploads_of_one_key_the_later_one_brought_the_file(self):
+        first = self._delivery("a.nc", WAITING_WINDOW + timedelta(minutes=2))
+        second = self._delivery("a.nc", WAITING_WINDOW + timedelta(minutes=1))
+        self.incoming.written_at.return_value = timezone.now() - timedelta(hours=5)
+
+        self.assertEqual(reject_abandoned(), 1)
+
+        first.refresh_from_db()
+        second.refresh_from_db()
+        self.assertEqual((first.status, second.status), (Delivery.Status.REJECTED, Delivery.Status.ACCEPTED))
+        self.task.delay.assert_called_once()
 
     def test_an_ingestion_from_before_the_delivery_is_not_its_file(self):
         delivery = self._delivery("a.nc", WAITING_WINDOW + timedelta(minutes=1))

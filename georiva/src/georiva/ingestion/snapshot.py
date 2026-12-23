@@ -1,6 +1,8 @@
 from asgiref.sync import sync_to_async
 from django.db.models import Prefetch
 
+from georiva.core.storage.path_resolution import catalog_slug_from_key
+
 TERMINAL_STATUSES = frozenset(["completed", "failed"])
 
 
@@ -12,6 +14,7 @@ def _build_file_ingestion_dict(fi) -> dict:
         "status": fi.status,
         "bucket": fi.bucket,
         "file_path": fi.file_path,
+        "catalog": catalog_slug_from_key(fi.file_path),
         "created_at": fi.created_at.isoformat(),
         "completed_at": fi.completed_at.isoformat() if fi.completed_at else None,
         "job_id": latest_job.pk if latest_job else None,

@@ -5,7 +5,7 @@ import redis
 from django.conf import settings
 from django.db import transaction
 
-from georiva.core.storage.path_resolution import org_slug_from_key
+from georiva.core.storage.path_resolution import catalog_slug_from_key, org_slug_from_key
 
 logger = logging.getLogger(__name__)
 
@@ -25,6 +25,7 @@ def file_ingestion_event(event_type: str, log) -> dict:
         "status": log.status,
         "bucket": log.bucket,
         "file_path": log.file_path,
+        "catalog": catalog_slug_from_key(log.file_path),
         "created_at": log.created_at.isoformat() if log.created_at else None,
         "error": log.error or "",
     }

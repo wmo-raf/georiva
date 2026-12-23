@@ -166,7 +166,7 @@ def _check_collections(feed, collections) -> list[str]:
 
     catalog_collections = {c.pk: c for c in Collection.objects.filter(catalog=feed.catalog)}
     taken = {c.slug for c in catalog_collections.values()}
-    errors, new_slugs = [], set()
+    errors = []
     for coll in collections:
         if coll.get("existing_id") is not None:
             try:
@@ -181,15 +181,12 @@ def _check_collections(feed, collections) -> list[str]:
         name = (coll.get("name") or "").strip()
         coll["name"], coll["slug"] = name, slugify(name)
         if not coll["slug"]:
-            continue  # check_collection_setup says so
+            continue  # check_collection_setup says so, and when two new ones have one slug
         if coll["slug"] in taken:
             errors.append(
                 _("This feed already has a collection '%(slug)s'. Choose it instead, or name the new one differently.")
                 % {"slug": coll["slug"]}
             )
-        elif coll["slug"] in new_slugs:
-            errors.append(_("Two new collections would both be '%s'.") % coll["slug"])
-        new_slugs.add(coll["slug"])
     return errors
 
 

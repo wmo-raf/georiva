@@ -6,6 +6,7 @@ from unittest import skipUnless
 from unittest.mock import PropertyMock, patch
 
 import boto3
+from botocore.exceptions import ClientError
 from botocore.stub import Stubber
 from django.core.files.storage import FileSystemStorage
 from django.test import SimpleTestCase, tag
@@ -38,6 +39,11 @@ class LocalConditionalDeleteTests(SimpleTestCase):
 
         self.assertFalse(self.bucket.delete_if_version(KEY, version))
         self.assertEqual(self.bucket.read_bytes(KEY), b"the corrected run")
+
+    def test_says_when_a_file_was_written_and_none_when_there_is_none(self):
+        self.assertIsNone(self.bucket.written_at(KEY))
+        self.bucket.save(KEY, b"first run")
+        self.assertEqual(self.bucket.written_at(KEY), self.bucket.modified_time(KEY))
 
     def test_a_missing_key_has_no_version(self):
         self.assertIsNone(self.bucket.version_of(KEY))
@@ -120,6 +126,20 @@ class S3ConditionalDeleteTests(S3StubMixin, SimpleTestCase):
         )
 
         self.assertFalse(self.bucket.delete_if_version(KEY, version))
+
+    def test_says_when_a_file_was_written(self):
+        written = datetime(2026, 1, 1, 6, tzinfo=UTC)
+        self._head('"e1"', written)
+
+        self.assertEqual(self.bucket.written_at(KEY), written)
+
+    def test_a_missing_key_was_never_written_but_a_failure_to_ask_is_raised(self):
+        self.stub.add_client_error("head_object", service_error_code="404", http_status_code=404)
+        self.assertIsNone(self.bucket.written_at(KEY))
+
+        self.stub.add_client_error("head_object", service_error_code="503", http_status_code=503)
+        with self.assertRaises(ClientError):
+            self.bucket.written_at(KEY)
 
     def test_a_missing_key_has_no_version(self):
         self.stub.add_client_error("head_object", service_error_code="404", http_status_code=404)
