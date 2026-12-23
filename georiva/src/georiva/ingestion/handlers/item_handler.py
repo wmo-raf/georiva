@@ -10,7 +10,7 @@ from django.db import transaction
 from django.db.models import F
 
 from georiva.core.models import Collection, Item
-from georiva.ingestion.utils import ensure_utc, normalize_bounds
+from georiva.ingestion.utils import ensure_utc, grid_fields
 
 if TYPE_CHECKING:
     from georiva.ingestion.models import FileIngestion
@@ -43,27 +43,24 @@ class ItemHandler:
         """
         Return (item, created).
 
-        If the Item already exists its spatial fields are updated when they
-        differ from the incoming values — useful when re-ingesting a corrected
-        or higher-resolution file.
+        ``bounds`` are the raster's own, in ``crs``; the Item records the extent
+        they cover beside them. If the Item already exists its spatial fields are
+        updated when they differ from the incoming values — useful when
+        re-ingesting a corrected or higher-resolution file.
         """
         ts_utc = ensure_utc(timestamp)
         ref_utc = ensure_utc(reference_time) if reference_time else None
-        bounds = normalize_bounds(bounds)
+        spatial = {
+            **grid_fields(bounds, crs, width, height),
+            "resolution_x": abs((bounds[2] - bounds[0]) / width) if width else 0,
+            "resolution_y": abs((bounds[3] - bounds[1]) / height) if height else 0,
+        }
 
         item, created = Item.objects.get_or_create(
             collection=collection,
             time=ts_utc,
             reference_time=ref_utc,
-            defaults={
-                "source_file": source_file,
-                "bounds": list(bounds),
-                "width": width,
-                "height": height,
-                "resolution_x": (abs((bounds[2] - bounds[0]) / width) if width else 0),
-                "resolution_y": (abs((bounds[3] - bounds[1]) / height) if height else 0),
-                "crs": crs,
-            },
+            defaults={"source_file": source_file, **spatial},
         )
 
         if created:
@@ -75,15 +72,10 @@ class ItemHandler:
             logger.info("Item already exists for %s @ %s — updating assets", collection, ts_utc)
             update_fields = []
 
-            if item.source_file != source_file:
-                item.source_file = source_file
-                update_fields.append("source_file")
-
-            if list(item.bounds) != list(bounds):
-                item.bounds = list(bounds)
-                item.width = width
-                item.height = height
-                update_fields.extend(["bounds", "width", "height"])
+            for name, value in {"source_file": source_file, **spatial}.items():
+                if getattr(item, name) != value:
+                    setattr(item, name, value)
+                    update_fields.append(name)
 
             if update_fields:
                 item.save(update_fields=update_fields)

@@ -20,6 +20,7 @@ import logging
 import re
 from collections.abc import Generator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -28,12 +29,45 @@ import rasterio
 import xarray as xr
 from rasterio.windows import Window
 
+from georiva.geoprocessing.placement import crs_name, is_geographic
 from georiva.utils.path import PathLike
 
 from .base import BaseFormatPlugin, ExtractedVariable, UnsupportedGridError, VariableInfo
-from .grid import REPROJECT_ADVICE, SPACING_TOLERANCE_CELLS, stored_window
+from .grid import REPROJECT_ADVICE, SPACING_TOLERANCE_CELLS, recentred, require_degrees, stored_window
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class _Layout:
+    """How a file's grid is handed out: north up, and west to east within -180..180."""
+
+    bounds: tuple[float, float, float, float]  # of the whole grid
+    resolution: tuple[float, float]
+    crs: str
+    south_up: bool
+    #: The file's column that goes in each place, west to east.
+    columns: np.ndarray
+    height: int
+
+    @property
+    def width(self) -> int:
+        return len(self.columns)
+
+    def cut(self, window) -> tuple[tuple[float, float, float, float], np.ndarray, slice]:
+        """``(bounds, the file's columns, the file's rows)`` of ``window``, or of the whole grid."""
+        if not window:
+            return self.bounds, self.columns, slice(0, self.height)
+        x_off, row, w, h = stored_window(window, self.width, self.height, south_up=self.south_up)
+        y_off = self.height - row - h if self.south_up else row
+        (west, _, _, north), (x_res, y_res) = self.bounds, self.resolution
+        bounds = (
+            west + x_off * x_res,
+            north - (y_off + h) * y_res,
+            west + (x_off + w) * x_res,
+            north - y_off * y_res,
+        )
+        return bounds, self.columns[x_off : x_off + w], slice(row, row + h)
 
 
 class GeoTIFFFormatPlugin(BaseFormatPlugin):
@@ -141,9 +175,7 @@ class GeoTIFFFormatPlugin(BaseFormatPlugin):
 
             # Spatial info from rasterio (more reliable than xarray coords for GeoTIFF)
             with rasterio.open(file_path) as src:
-                bounds, resolution, crs, needs_flip = self._spatial_from_rasterio(src, window)
-                full_width = src.width
-                full_height = src.height
+                layout = self._layout(src)
                 unit = ""
                 long_name = ""
                 src_units = list(getattr(src, "units", []) or [])
@@ -155,9 +187,8 @@ class GeoTIFFFormatPlugin(BaseFormatPlugin):
 
             # Window slicing (lazy)
             y_dim, x_dim = self._spatial_dims(var)
-            if window and y_dim and x_dim:
-                x_off, y_off, w, h = stored_window(window, full_width, full_height, south_up=needs_flip)
-                var = var.isel({x_dim: slice(x_off, x_off + w), y_dim: slice(y_off, y_off + h)})
+            bounds, columns, rows = layout.cut(window)
+            var = var.isel({x_dim: columns, y_dim: rows})
 
             valid_time = timestamp
             if valid_time is None:
@@ -167,20 +198,20 @@ class GeoTIFFFormatPlugin(BaseFormatPlugin):
             yield VariableInfo(
                 data=var,
                 bounds=bounds,
-                crs=crs,
-                width=var.sizes.get(x_dim, var.shape[-1]),
-                height=var.sizes.get(y_dim, var.shape[-2]),
-                resolution=resolution,
+                crs=layout.crs,
+                width=var.sizes[x_dim],
+                height=var.sizes[y_dim],
+                resolution=layout.resolution,
                 timestamp=valid_time,
                 variable_name=variable_name,
                 units=unit,
-                needs_flip=needs_flip,
+                needs_flip=layout.south_up,
                 metadata={
                     "source_file": str(file_path),
                     "long_name": long_name,
                     "band_index": band,
-                    "full_width": full_width,
-                    "full_height": full_height,
+                    "full_width": layout.width,
+                    "full_height": layout.height,
                 },
             )
         finally:
@@ -207,21 +238,16 @@ class GeoTIFFFormatPlugin(BaseFormatPlugin):
             if band < 1 or band > src.count:
                 raise ValueError(f"Band {band} not found (file has {src.count} bands)")
 
-            bounds, resolution, crs, needs_flip = self._spatial_from_rasterio(src, window)
-
-            rio_window = None
-            if window:
-                x_off, y_off, w, h = stored_window(window, src.width, src.height, south_up=needs_flip)
-                rio_window = Window(col_off=x_off, row_off=y_off, width=w, height=h)
-
-            data = src.read(band, window=rio_window)
+            layout = self._layout(src)
+            bounds, columns, rows = layout.cut(window)
+            data = self._read_columns(src, band, columns, rows)
 
             # Replace nodata with NaN
             if src.nodata is not None:
                 data = data.astype(float, copy=False)
                 data = np.where(data == src.nodata, np.nan, data)
 
-            if needs_flip:
+            if layout.south_up:
                 data = np.flipud(data)
 
             valid_time = timestamp
@@ -235,10 +261,10 @@ class GeoTIFFFormatPlugin(BaseFormatPlugin):
             return ExtractedVariable(
                 data=data,
                 bounds=bounds,
-                crs=crs,
+                crs=layout.crs,
                 width=int(data.shape[1]),
                 height=int(data.shape[0]),
-                resolution=resolution,
+                resolution=layout.resolution,
                 timestamp=valid_time,
                 variable_name=variable_name,
                 units=units[band - 1] if band - 1 < len(units) else "",
@@ -248,8 +274,8 @@ class GeoTIFFFormatPlugin(BaseFormatPlugin):
                     "band_index": band,
                     "driver": src.driver,
                     "dtype": str(src.dtypes[band - 1]),
-                    "full_width": int(src.width),
-                    "full_height": int(src.height),
+                    "full_width": layout.width,
+                    "full_height": layout.height,
                 },
             )
 
@@ -269,12 +295,12 @@ class GeoTIFFFormatPlugin(BaseFormatPlugin):
             if band < 1 or band > src.count:
                 raise ValueError(f"Band {band} not found (file has {src.count} bands)")
 
-            bounds, _, crs, _ = self._spatial_from_rasterio(src, None)
+            layout = self._layout(src)
             return {
-                "width": int(src.width),
-                "height": int(src.height),
-                "bounds": bounds,
-                "crs": crs,
+                "width": layout.width,
+                "height": layout.height,
+                "bounds": layout.bounds,
+                "crs": layout.crs,
             }
 
     # ------------------------------------------------------------------
@@ -309,13 +335,34 @@ class GeoTIFFFormatPlugin(BaseFormatPlugin):
         return y_dim, x_dim
 
     @staticmethod
-    def _spatial_from_rasterio(
-        src, window: tuple[int, int, int, int] | None
-    ) -> tuple[tuple[float, float, float, float], tuple[float, float], str, bool]:
-        """
-        Extract bounds, resolution, CRS, and flip flag from a rasterio source.
+    def _read_columns(src, band: int, columns: np.ndarray, rows: slice) -> np.ndarray:
+        """The cells of ``band`` in ``rows`` and ``columns``: a read for each run of neighbours among the columns,
+        which are two for a window across Greenwich in a grid stored from it."""
+        height = rows.stop - rows.start
+        runs = np.split(columns, np.flatnonzero(np.diff(columns) != 1) + 1)
+        return np.hstack([src.read(band, window=Window(run[0], rows.start, len(run), height)) for run in runs])
 
-        ``window`` counts rows from the north, whichever way the file stores them.
+    @classmethod
+    def _layout(cls, src) -> _Layout:
+        """How ``src``'s grid is handed out: as it is placed, but one in degrees reaching past 180 recentred."""
+        bounds, resolution, crs, south_up = cls._spatial_from_rasterio(src)
+        columns = np.arange(src.width)
+        if is_geographic(crs):
+            (west, south, _, _), (x_res, y_res) = bounds, resolution
+            lons = west + (columns + 0.5) * x_res
+            lats = south + (np.arange(src.height) + 0.5) * y_res
+            require_degrees(lats, lons, "y", "x", "as gdal_edit.py -a_srs does")
+            columns, placed = recentred(lons, "x")
+            if placed[0] != lons[0]:
+                west = float(placed[0] - x_res / 2)
+                bounds = (west, south, west + len(columns) * x_res, bounds[3])
+        return _Layout(bounds, resolution, crs, south_up, columns, src.height)
+
+    @staticmethod
+    def _spatial_from_rasterio(src) -> tuple[tuple[float, float, float, float], tuple[float, float], str, bool]:
+        """
+        Extract bounds, resolution, CRS, and flip flag from a rasterio source:
+        its grid as the file places it.
 
         Returns: (bounds, resolution, crs, needs_flip), the bounds as (west,
         south, east, north) for a file stored south up too, whose own top and
@@ -333,15 +380,11 @@ class GeoTIFFFormatPlugin(BaseFormatPlugin):
             )
         needs_flip = transform.e > 0
 
-        if window:
-            x_off, y_off, w, h = stored_window(window, src.width, src.height, south_up=needs_flip)
-            left, bottom, right, top = src.window_bounds(Window(col_off=x_off, row_off=y_off, width=w, height=h))
-        else:
-            left, bottom, right, top = src.bounds
+        left, bottom, right, top = src.bounds
         bounds = (float(left), float(min(bottom, top)), float(right), float(max(bottom, top)))
 
         resolution = (float(abs(transform.a)), float(abs(transform.e)))
-        crs = str(src.crs) if src.crs else "EPSG:4326"
+        crs = crs_name(src.crs)
 
         return bounds, resolution, crs, needs_flip
 

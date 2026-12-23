@@ -497,8 +497,8 @@ class STACItemSerializer(serializers.Serializer, STACBaseURLMixin):
             return None
 
     def _build_transform(self, obj) -> list | None:
-        if obj.bounds and obj.resolution_x:
-            west, south, east, north = obj.bounds
+        if obj.grid_bounds and obj.resolution_x:
+            west, south, east, north = obj.grid_bounds
             return [obj.resolution_x, 0, west, 0, -abs(obj.resolution_y), north]
         return None
 

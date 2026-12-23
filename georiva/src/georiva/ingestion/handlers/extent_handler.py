@@ -6,7 +6,6 @@ import logging
 from datetime import datetime
 
 from georiva.core.models import Collection
-from georiva.ingestion.utils import normalize_bounds
 
 logger = logging.getLogger(__name__)
 
@@ -26,7 +25,8 @@ class CollectionExtentHandler:
         bounds: tuple | list,
     ) -> None:
         """
-        Expand *collection* extent to include *timestamp* and *bounds*.
+        Expand *collection* extent to include *timestamp* and *bounds*, an extent
+        in longitude and latitude within -180..180 (``wgs84_extent``).
 
         A no-op if the collection's current extent already covers both.
         Only the fields that actually changed are written to the database.
@@ -55,7 +55,7 @@ class CollectionExtentHandler:
                 max(current[3], bounds[3]),  # north
             ]
             if expanded != list(current):
-                collection.bounds = normalize_bounds(expanded)
+                collection.bounds = expanded
                 update_fields.append("bounds")
 
         if update_fields:

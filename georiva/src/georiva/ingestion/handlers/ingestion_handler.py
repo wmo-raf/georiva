@@ -20,7 +20,7 @@ from georiva.ingestion.handlers.asset_handler import AssetHandler
 from georiva.ingestion.handlers.context import IngestionContext
 from georiva.ingestion.handlers.item_handler import ItemHandler
 from georiva.ingestion.materialization import ItemGone
-from georiva.ingestion.utils import ensure_utc, normalize_bounds
+from georiva.ingestion.utils import ensure_utc
 
 if TYPE_CHECKING:
     pass
@@ -104,11 +104,12 @@ class IngestionHandler:
 
         clip_info = {"original_size": (src_width, src_height), "clipped_size": None}
         clip_window = None
+        crs = meta.get("crs") or collection.crs or "EPSG:4326"
 
         # ── Clip window ───────────────────────────────────────────────────────
         if clipper.is_active:
             try:
-                clip_window = clipper.compute_window(src_bounds, src_width, src_height)
+                clip_window = clipper.compute_window(src_bounds, src_width, src_height, crs)
                 if clip_window:
                     width = clip_window["width"]
                     height = clip_window["height"]
@@ -131,9 +132,7 @@ class IngestionHandler:
         else:
             width, height, bounds = src_width, src_height, src_bounds
 
-        crs = meta.get("crs", collection.crs or "EPSG:4326")
         ts_utc = ensure_utc(timestamp)
-        bounds = normalize_bounds(bounds)
 
         # ── Item ──────────────────────────────────────────────────────────────
         make_item = partial(

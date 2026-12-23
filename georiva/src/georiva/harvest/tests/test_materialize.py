@@ -24,13 +24,15 @@ from django.db import connection
 from django.test import TestCase, override_settings
 from django.urls import reverse
 from django_redis import get_redis_connection
+from rasterio.crs import CRS
 from rasterio.io import MemoryFile
 from rasterio.transform import Affine
+from rasterio.warp import transform_bounds
 from wagtail import hooks
 
 from georiva.core.models import Asset, Item
 from georiva.core.storage.asset_location import AssetLocation
-from georiva.formats.tests.published import FolderBucket, place
+from georiva.formats.tests.published import FolderBucket, place, place_in
 from georiva.harvest import tasks
 from georiva.harvest.materialize import (
     LEFT,
@@ -493,6 +495,69 @@ class ASouthUpUpstreamFileIsKeptTheRightWayUpTests(MaterializeMixin, TestCase):
         with rasterio.open(root / "assets" / asset.href) as src:
             self.assertEqual(src.transform[:6], (1, 0, 20, 0, -1, 10))
             numpy.testing.assert_array_equal(src.read(), bands[:, ::-1])
+
+
+class TheCopyIsPlacedAsTheUpstreamFileIsTests(MaterializeMixin, TestCase):
+    """A copy differs from the Remote file in nothing but the href: its CRS and the edges of its cells too
+    (#1074, bug 10). Only the Collection's extent is in longitude and latitude."""
+
+    def setUp(self):
+        super().setUp()
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        self.enterContext(override_settings(GEORIVA_TEMP_DIR=str(self.root)))
+        self.writer = AssetWriter(FolderBucket(self.root / "assets"))
+
+    def upstream_file(self, crs, transform, height, width):
+        """Cells holding their own place, wherever ``crs`` puts them."""
+        ys = transform.f + (numpy.arange(height) + 0.5) * transform.e
+        xs = transform.c + (numpy.arange(width) + 0.5) * transform.a
+        data = place_in(crs or "EPSG:4326", ys, xs)
+        with MemoryFile() as file:
+            with file.open(
+                driver="GTiff", width=width, height=height, count=1, dtype="float32", crs=crs, transform=transform
+            ) as out:
+                out.write(data, 1)
+            self.upstream.files[rain_href(3)] = file.read()
+        return data
+
+    def assert_copied(self, crs, transform, height, width, extent):
+        data = self.upstream_file(crs, transform, height, width)
+        self.harvest()
+        asset = self.asset_on(3)
+        collection = asset.item.collection
+        type(collection).objects.filter(pk=collection.pk).update(bounds=None)
+
+        self.assertEqual(self.materialize(asset.pk), MATERIALIZED)
+
+        asset.refresh_from_db()
+        with rasterio.open(self.root / "assets" / asset.href) as src:
+            self.assertEqual(src.crs, CRS.from_user_input(crs))
+            numpy.testing.assert_allclose(src.transform[:6], transform[:6], rtol=1e-12)
+            numpy.testing.assert_array_equal(src.read(1), data)
+        collection.refresh_from_db()
+        numpy.testing.assert_allclose(collection.bounds, extent, atol=1e-6)
+
+    def test_a_projected_file(self):
+        # The equal-area grid of an Africa-wide product, 50 km cells.
+        transform = Affine(50_000, 0, -2_000_000, 0, -50_000, 4_500_000)
+        extent = transform_bounds("EPSG:6933", "EPSG:4326", -2_000_000, -4_000_000, 5_000_000, 4_500_000)
+
+        self.assert_copied("EPSG:6933", transform, 170, 140, extent)
+
+    def test_a_file_on_0_to_360(self):
+        self.assert_copied("EPSG:4326", Affine(2.5, 0, 0, 0, -2.5, 90), 72, 144, [-180, -90, 180, 90])
+
+    def test_a_global_file_with_cells_centred_on_the_poles(self):
+        self.assert_copied("EPSG:4326", Affine(2.5, 0, -181.25, 0, -2.5, 91.25), 73, 144, [-180, -90, 178.75, 90])
+
+    def test_a_file_in_metres_that_says_no_crs_is_left_remote(self):
+        self.upstream_file(None, Affine(50_000, 0, 200_000, 0, -50_000, 4_500_000), 10, 10)
+        self.harvest()
+
+        self.assertEqual(self.materialize(self.asset_on(3).pk), UNREACHABLE)
+
+        self.assertTrue(self.asset_on(3).location.is_remote)
 
 
 class AMaterializedAssetKeepsItsUpstreamAsHistoryTests(MaterializeMixin, TestCase):

@@ -386,7 +386,8 @@ def materialize(asset_id: int, *, upstream=None, writer=None) -> str:
 @dataclass(frozen=True)
 class _Raster:
     """An upstream file as read: in its own dtype, north up — a grid for a
-    one-band file, else its bands first — and the nodata value it declares, or None."""
+    one-band file, else its bands first — placed by its own bounds in its own CRS,
+    and the nodata value it declares, or None."""
 
     data: numpy.ndarray
     nodata: float | None
@@ -400,11 +401,14 @@ def _read(path: Path) -> _Raster:
     import rasterio
 
     from georiva.formats.geotiff import GeoTIFFFormatPlugin
+    from georiva.geoprocessing.placement import wgs84_extent
 
     with rasterio.open(path) as src:
         data = src.read()
-        bounds, _, crs, needs_flip = GeoTIFFFormatPlugin._spatial_from_rasterio(src, None)
+        bounds, _, crs, needs_flip = GeoTIFFFormatPlugin._spatial_from_rasterio(src)
         nodata = src.nodata
+    # Refuses a file with no place on Earth here, before anything is written for it.
+    wgs84_extent(bounds, crs)
     if needs_flip:
         data = numpy.flip(data, axis=1)
     if len(data) == 1:
