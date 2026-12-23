@@ -19,7 +19,7 @@ from rasterio.transform import from_bounds
 from georiva.core.models import Asset, Catalog, Collection, Unit, Variable
 from georiva.core.storage import BucketType, get_bucket_config, storage
 from georiva.ingestion.consumer import _handle_event
-from georiva.ingestion.models import Delivery, FileIngestion, FileIngestionJob, PushFeed, PushSender
+from georiva.ingestion.models import Delivery, FileIngestion, PushFeed, PushSender
 from georiva.ingestion.tasks import process_incoming_file, sweep_unprocessed
 from georiva.ingestion.unprocessed import reingest_records
 from georiva.organisations.testing import dial_org, make_organisation
@@ -88,8 +88,6 @@ class GeoTIFFCatalogFixture(TestCase):
         """Run every ingestion queued so far, as the worker would."""
         while self.dispatched:
             kwargs = self.dispatched.pop(0)
-            for job in FileIngestionJob.objects.filter(pk=kwargs.get("job_id")):
-                job.clear_cache()  # rolled-back tests reuse job ids, and a job's state is cached by id
             try:
                 process_incoming_file.run(**kwargs)
             except Exception:  # noqa: S110 - a failed file is judged by its row

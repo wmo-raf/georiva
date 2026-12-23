@@ -98,9 +98,6 @@ class PipelineFixture(TestCase):
             file_path=key or self.key,
             bucket=self.BUCKET,
         )
-        # Rolled-back tests reuse job ids, and a job's state is cached by id: another test's
-        # cancelled job would cancel this one.
-        job.clear_cache()
         with patch("georiva.ingestion.live_updates.publish_update"):
             try:
                 process_incoming_file.run(file_path=job.file_path, origin_bucket=self.BUCKET, job_id=job.pk)
