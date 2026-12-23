@@ -395,6 +395,7 @@ class AdminUrlSweepTests(TestCase):
             "correlation_id": tree["attempt"].correlation_id,
             "event_id": tree["attempt"].pk,
             "file_ingestion_id": tree["file_ingestion"].pk,
+            "job_id": tree["file_ingestion_job"].pk,
             # As a generic view's URL spells them: the model's name, run together.
             "fileingestionjob": tree["file_ingestion_job"].pk,
             "fileingestion": tree["file_ingestion"].pk,

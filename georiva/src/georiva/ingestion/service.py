@@ -93,6 +93,7 @@ class IngestionService:
         origin_bucket: str = BucketType.INCOMING,
         reference_time: datetime = None,
         progress=None,
+        is_cancelled=None,
     ) -> IngestionResult:
         """
         Process a single incoming geospatial file end-to-end.
@@ -112,6 +113,9 @@ class IngestionService:
             file_path:       Path relative to the bucket root.
             origin_bucket:   Which bucket the file came from.
             reference_time:  Explicit reference time (overrides GR-- prefix).
+            is_cancelled:    Asked before each timestep; once true, processing stops
+                             there (``result.cancelled``). Items already written stay
+                             and are announced; the file is neither archived nor deleted.
 
         Returns:
             IngestionResult summarising what was created and any errors.
@@ -233,6 +237,8 @@ class IngestionService:
                         self.logger.info("Run time %s read from the file: %s", reference_time.isoformat(), file_path)
 
                     for collection in collections:
+                        if result.cancelled:
+                            break
                         first_variable_name = self._get_first_variable_name(collection)
                         if not first_variable_name:
                             result.add_error(f"No active variables for: {collection.slug}")
@@ -261,6 +267,9 @@ class IngestionService:
                         published_items = []
                         active = [v for v in collection.variables.all() if v.is_active]
                         for ts in timestamps:
+                            if is_cancelled is not None and is_cancelled():
+                                result.cancelled = True
+                                break
                             ts_slot = loop.create_child(represents=1, total=max(1, n_vars))
                             if not self._has_a_step(active, reference_time, ts):
                                 # A statistic's lead-0 step does not exist (ADR 0051): nothing to write, not a failure.
@@ -299,6 +308,9 @@ class IngestionService:
 
                         self._record_published(collection, f"{origin_bucket}:{file_path}", published_times)
                         self._announce_published(collection, published_items)
+
+                if result.cancelled:
+                    return result
 
                 # A file whose every step does not exist — a running total's
                 # lead 0 alone — wrote nothing and failed nothing.

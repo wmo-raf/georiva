@@ -52,6 +52,9 @@ class IngestionResult:
     # settings cannot succeed (ADR 0056). Recorded as ``refused``, never retried by the Sweep.
     refused: bool = False
 
+    # Stopped by an operator between timesteps: what was written stays, the file is kept.
+    cancelled: bool = False
+
     def add_error(self, msg: str):
         self.errors.append(msg)
         logger.error(msg)
