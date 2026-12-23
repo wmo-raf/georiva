@@ -85,6 +85,10 @@ CHECKING = "Checking upstream"
 LISTING = "Listing window"
 INDEXING = "Indexing items"
 REMOVING = "Removing gone"
+#: How often, in seconds, the loop over a window's items asks whether it was cancelled: most
+#: items are unchanged and cost no query, so asking at each would be most of a harvest's work.
+CANCEL_ASKED_EVERY = 2
+
 #: A store harvest's last stage: which of its runs the store holds whole.
 RECORDING = "Recording runs"
 
@@ -261,6 +265,8 @@ def _index_window(feed, collection, upstream, result: HarvestResult, *, recheck:
     progress.phase(INDEXING, total=len(items))
     counted()
     for item in items:
+        if result.cancel_asked(within=CANCEL_ASKED_EVERY):
+            break
         progress.advance()
         counted()
         at = (item.reference_time, item.datetime)
@@ -310,6 +316,13 @@ def _index_window(feed, collection, upstream, result: HarvestResult, *, recheck:
     _extend_collection(collection, created_items)
 
     counted()
+
+    # Cancelled: what was indexed stays, and nothing is withdrawn, for a listing read in
+    # part says nothing of what is gone. The tile server is told of what was re-synced, as below.
+    if result.cancel_asked():
+        for variable in variables.values():
+            publish_variable(variable)
+        result.stop_if_cancelled()
 
     # Last, and only here: the window was listed whole and indexed (ADR 0042 §6).
     progress.phase(REMOVING)

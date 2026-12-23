@@ -33,8 +33,9 @@ through to its result. Take a database backup first, and try one collection befo
   source offers it. Earlier it was never fetched again. A cancelled file stays cancelled.
 - A file fetched again unchanged is not ingested again. After changing a collection's settings, use **Reingest**.
 - A model run of a pull feed closes once, when the last file its fetch can bring is in. Earlier it could close on its first.
-- Cancelling a pull feed's fetch job stops it at the next file. What it stored is ingested, and it is not retried. Earlier the
-  fetch went on to its end.
+- A running fetch or harvest can be cancelled from its page, or from the feed's Runs tab, whatever started it. It stops at the
+  next file or item. What it stored is ingested, a harvest removes nothing, and it is not retried; the feed's schedule goes on.
+  Earlier only the person who pressed **Run now** could cancel, through the jobs API, and the fetch went on to its end.
 - When the archive refuses a file, the source is kept until the archive takes it. Watch the size of `sources` if the
   archive bucket is full.
 
