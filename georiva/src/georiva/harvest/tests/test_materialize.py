@@ -535,6 +535,7 @@ class TheCopyIsPlacedAsTheUpstreamFileIsTests(MaterializeMixin, TestCase):
             self.assertEqual(src.crs, CRS.from_user_input(crs))
             numpy.testing.assert_allclose(src.transform[:6], transform[:6], rtol=1e-12)
             numpy.testing.assert_array_equal(src.read(1), data)
+        self.assertEqual(asset.item.crs, crs)
         collection.refresh_from_db()
         numpy.testing.assert_allclose(collection.bounds, extent, atol=1e-6)
 

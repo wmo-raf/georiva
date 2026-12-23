@@ -348,7 +348,7 @@
             <tr>
                 <th scope="row">{% trans "CRS" %}</th>
                 <td class="w-font-mono">
-                    {% if collection.crs %}{{ collection.crs }}{% else %}<span class="ci-muted">{% trans "Not set" %}</span>{% endif %}
+                    {% if crs_labels|length > 1 %}{% trans "Differs between items:" %} {% endif %}{% if crs_labels %}{{ crs_labels|join:", " }}{% else %}<span class="ci-muted">{% trans "No items yet" %}</span>{% endif %}
                 </td>
             </tr>
             {% if catalog.boundary %}

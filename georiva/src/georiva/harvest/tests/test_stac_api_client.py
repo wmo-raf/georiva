@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 import requests
 import urllib3
 from django.test import SimpleTestCase
+from rasterio.crs import CRS
 
 from georiva.harvest.upstream import (
     CubeArray,
@@ -91,6 +92,28 @@ class ParseTests(SimpleTestCase):
 
     def test_an_item_with_no_usable_time_has_none(self):
         self.assertIsNone(parse_item({"id": "x", "properties": {"datetime": "yesterday"}}).datetime)
+
+    def test_its_crs_is_the_one_the_projection_extension_states(self):
+        wkt = CRS.from_proj4("+proj=lcc +lat_1=-10 +lat_2=20 +lon_0=20 +datum=WGS84").to_wkt()
+        for stated, crs in (
+            ({"proj:code": "EPSG:32737"}, "EPSG:32737"),
+            ({"proj:epsg": 32737}, "EPSG:32737"),
+            ({"proj:epsg": 4326}, "EPSG:4326"),
+            ({"proj:epsg": None, "proj:wkt2": wkt}, wkt),
+            ({"proj:code": "EPSG:0"}, ""),
+            ({"proj:epsg": None}, ""),
+            ({}, ""),
+        ):
+            with self.subTest(stated):
+                self.assertEqual(parse_item({"id": "x", "properties": stated}).crs, crs)
+
+    def test_its_crs_may_be_stated_on_its_assets_where_they_agree(self):
+        def crs(*codes):
+            assets = {str(n): {"href": f"{n}.tif", "proj:epsg": code} for n, code in enumerate(codes)}
+            return parse_item({"id": "x", "assets": {**assets, "thumbnail": {"href": "t.png"}}}).crs
+
+        self.assertEqual(crs(32737, 32737), "EPSG:32737")
+        self.assertEqual(crs(32737, 32736), "")
 
     def test_a_3d_bbox_loses_its_elevation(self):
         self.assertEqual(parse_item({"id": "x", "bbox": [33, -5, 0, 42, 5, 100]}).bbox, [33.0, -5.0, 42.0, 5.0])

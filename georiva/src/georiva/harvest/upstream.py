@@ -14,6 +14,7 @@ catalog of plain files whose collections are Upstream stores (ADR 0044 §1).
 from __future__ import annotations
 
 import logging
+import re
 import socket
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
@@ -328,6 +329,8 @@ class UpstreamItem:
     assets: dict[str, UpstreamAsset] = field(default_factory=dict)
     #: The run it is a step of. Only a forecast store's steps have one.
     reference_time: datetime | None = None
+    #: Of its files, as `Item.crs` records one; empty when the Upstream does not say.
+    crs: str = ""
 
 
 def in_window(when: datetime, window: Window) -> bool:
@@ -700,7 +703,37 @@ def parse_item(payload: dict, *, base_url: str = "") -> UpstreamItem:
         geometry=payload.get("geometry") if isinstance(payload.get("geometry"), dict) else None,
         updated=_parse_time(properties.get("updated")),
         assets=_parse_assets(assets, base_url=base_url),
+        crs=_stated_crs(properties) or _agreed_crs(assets),
     )
+
+
+def _agreed_crs(assets) -> str:
+    """The one CRS an item's assets state, where the item leaves it to them; none when they differ."""
+    if not isinstance(assets, dict):
+        return ""
+    stated = {_stated_crs(asset) for asset in assets.values() if isinstance(asset, dict)}
+    stated.discard("")
+    return stated.pop() if len(stated) == 1 else ""
+
+
+def _stated_crs(fields: dict) -> str:
+    """The CRS the projection extension states in ``fields``: `proj:code`, `proj:epsg` before its version 2,
+    or the definition of one without a code. Empty when there is none, or none that can be read."""
+    from rasterio.errors import CRSError
+
+    from georiva.geoprocessing.placement import crs_name
+
+    code, wkt = fields.get("proj:code"), fields.get("proj:wkt2")
+    if code is None and isinstance(fields.get("proj:epsg"), int):
+        code = f"EPSG:{fields['proj:epsg']}"
+    # Only a code or a definition: GDAL would take other text for the name of a file or an address to open.
+    for said, form in ((code, r"[A-Za-z]+:\w+"), (wkt, r"\s*[A-Za-z_]+\s*\[.*")):
+        if isinstance(said, str) and re.fullmatch(form, said, re.DOTALL):
+            try:
+                return crs_name(said)
+            except CRSError:
+                continue
+    return ""
 
 
 # ── Opening one file ────────────────────────────────────────────────────────
