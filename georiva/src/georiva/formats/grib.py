@@ -35,7 +35,7 @@ from georiva.core.time_statistic import from_grib_step_type
 from georiva.utils.path import PathLike
 
 from .base import BaseFormatPlugin, VariableInfo
-from .grid import recentre_longitudes
+from .grid import recentre_longitudes, stored_window
 from .reference_time import SourceKind, one_run_time
 
 logger = logging.getLogger(__name__)
@@ -228,7 +228,7 @@ class GRIBFormatPlugin(BaseFormatPlugin):
             # any window is cut from it (#616).
             lon_axis = self._longitude_axis(var)
             if lon_axis is not None:
-                var = recentre_longitudes(var, lon_axis)
+                var = recentre_longitudes(self._as_scanned(var, lon_axis), lon_axis)
 
             # Orientation check
             y_dim, x_dim = self._spatial_dims(var)
@@ -243,9 +243,7 @@ class GRIBFormatPlugin(BaseFormatPlugin):
 
             # Window slicing (lazy — just adjusts dask graph)
             if window and y_dim and x_dim:
-                x_off, y_off, w, h = window
-                w = min(w, full_width - x_off)
-                h = min(h, full_height - y_off)
+                x_off, y_off, w, h = stored_window(window, full_width, full_height, south_up=needs_flip)
                 var = var.isel({x_dim: slice(x_off, x_off + w), y_dim: slice(y_off, y_off + h)})
 
             bounds, resolution = self._spatial_info(var)
@@ -417,6 +415,27 @@ class GRIBFormatPlugin(BaseFormatPlugin):
         if x_dim is None or x_dim not in var.coords or var.coords[x_dim].ndim != 1:
             return None
         return x_dim
+
+    def _as_scanned(self, var, lon_axis: str):
+        """*var* with each value at the coordinates its message gives it.
+
+        cfgrib cuts a message's values into rows as they come and pairs them with
+        ecCodes' distinct longitudes, which always ascend. So values scanned down
+        each column in turn (``jPointsAreConsecutive``), or along each row from
+        the east (``iScansNegatively``), have to be put back in order.
+        """
+        lons = var.coords[lon_axis].values
+        by_column = bool(var.attrs.get("GRIB_jPointsAreConsecutive"))
+        from_east = bool(var.attrs.get("GRIB_iScansNegatively")) and lons.size > 1 and lons[0] < lons[-1]
+        if not (by_column or from_east):
+            return var
+        data = var.data
+        if by_column:
+            *lead, rows, cols = var.shape
+            data = data.reshape(*lead, cols, rows).swapaxes(-1, -2)
+        if from_east:
+            data = data[..., ::-1]
+        return var.copy(data=data)
 
     def _spatial_info(self, var) -> tuple[tuple[float, ...], tuple[float, float]]:
         """Returns (bounds, resolution). Bounds = (west, south, east, north)."""

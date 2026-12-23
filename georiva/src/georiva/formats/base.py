@@ -20,6 +20,12 @@ Plugin contract:
 4. open_variable()    — lazy access (context manager, primary interface)
 5. extract_variable() — materialize to numpy (calls open_variable)
 6. get_metadata_for_variable() — lightweight bounds/size scan
+
+Orientation: what a plugin hands out is north up and west to east, whatever
+order the file stores. A ``window`` counts its rows from the north and its
+columns from the west, on the grid ``get_metadata_for_variable`` describes, so
+a plugin reading a file stored south up turns the window round before it cuts
+(``grid.stored_window``). Bounds are always west < east, south < north.
 """
 
 from __future__ import annotations
@@ -56,7 +62,7 @@ class VariableInfo:
     so callers can inspect bounds, CRS, etc. without computing.
     """
 
-    data: xr.DataArray  # lazy (dask-backed)
+    data: xr.DataArray  # lazy (dask-backed); its last two dimensions are rows, then columns west to east
     bounds: tuple[float, float, float, float]  # west, south, east, north
     crs: str
     width: int
@@ -202,7 +208,10 @@ class BaseFormatPlugin(ABC):
             file_path: Path to the source file.
             variable_name: Variable to open.
             timestamp: Specific timestamp to select (nearest match).
-            window: Spatial subset as (x_offset, y_offset, width, height).
+            window: Spatial subset as (x_offset, y_offset, width, height), its
+                rows counted from the north and its columns from the west
+                whichever way the file stores them. The rows of a file stored
+                south up are found with ``grid.stored_window``.
             **kwargs: Format-specific options (e.g. key for GRIB).
         """
         ...

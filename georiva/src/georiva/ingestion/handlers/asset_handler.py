@@ -177,7 +177,9 @@ class AssetHandler:
         height: int,
     ) -> np.ndarray:
         """
-        Process large variable in 2048×2048 pixel blocks.
+        Process large variable in 2048×2048 pixel blocks, from the north-west
+        corner: a plugin counts a window's rows from the north, however the
+        file stores them.
 
         Keeps peak memory usage bounded regardless of input raster size —
         critical for global datasets (7200×3600) in memory-limited workers.
