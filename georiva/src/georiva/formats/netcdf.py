@@ -17,7 +17,9 @@ Design:
   (``_valid_times``): one time, an axis, or runs by steps. A read takes the one grid at
   exactly the time asked for; a level is chosen by its value, in the name
   (``t (level=850)``) or a VariableKey; any other dimension longer than one is refused.
-- CRS detection and fill-value handling.
+- xarray masks and scales the values as they are read. ``_open`` and ``_missing_as_nan`` see to the
+  missing values it leaves in place; nothing else compares a value read with a fill value, which
+  is of the values as packed (#1074).
 """
 
 from __future__ import annotations
@@ -41,7 +43,6 @@ from georiva.utils.path import PathLike
 from .base import (
     AmbiguousVariableError,
     BaseFormatPlugin,
-    ExtractedVariable,
     NotInFileError,
     UnsupportedGridError,
     VariableInfo,
@@ -269,6 +270,7 @@ class NetCDFFormatPlugin(BaseFormatPlugin):
             var = var.transpose(..., y_dim, x_dim)
             # The time and the level are chosen by now: what else is longer than one is not ours to choose.
             require_one_grid(var, variable_name)
+            var = self._missing_as_nan(var)
 
             lats = var.coords[lat_name].values
             needs_flip = bool(lats[0] < lats[-1])
@@ -308,50 +310,41 @@ class NetCDFFormatPlugin(BaseFormatPlugin):
         finally:
             ds.close()
 
-    def extract_variable(
-        self,
-        file_path: PathLike,
-        variable_name: str,
-        timestamp: datetime | None = None,
-        window: tuple[int, int, int, int] | None = None,
-        **kwargs,
-    ) -> ExtractedVariable:
-        """Override to apply fill-value replacement after materialization."""
-        with self.open_variable(
-            file_path,
-            variable_name,
-            timestamp=timestamp,
-            window=window,
-            **kwargs,
-        ) as var_info:
-            data = var_info.compute()
-
-            # NetCDF-specific: replace fill values with NaN
-            data = self._apply_fill_value(data, var_info.data)
-
-            height = int(data.shape[0]) if data.ndim > 1 else 1
-            width = int(data.shape[1]) if data.ndim > 1 else int(data.shape[0])
-
-            return ExtractedVariable(
-                data=data,
-                bounds=var_info.bounds,
-                crs=var_info.crs,
-                width=width,
-                height=height,
-                resolution=var_info.resolution,
-                timestamp=var_info.timestamp,
-                variable_name=var_info.variable_name,
-                units=var_info.units,
-                metadata=var_info.metadata,
-            )
-
     # ------------------------------------------------------------------
     # Internal: opening files
     # ------------------------------------------------------------------
 
     def _open(self, file_path: Path) -> xr.Dataset:
         """Open a NetCDF file with lazy loading."""
-        return xr.open_dataset(file_path, chunks={}, engine="netcdf4")
+        ds = xr.open_dataset(file_path, chunks={}, engine="netcdf4")
+        if not any(self._missing_said_in_text(var, var.encoding) for var in ds.variables.values()):
+            return ds
+        # xarray compares text with no number, and leaves the missing cells as values: said as numbers, they are masked.
+        ds.close()
+        ds = xr.open_dataset(file_path, chunks={}, engine="netcdf4", decode_cf=False)
+        for var in ds.variables.values():
+            for attribute in self._missing_said_in_text(var, var.attrs):
+                text = var.attrs.pop(attribute)
+                try:
+                    var.attrs[attribute] = var.dtype.type(float(text))
+                except (ValueError, OverflowError):
+                    self.logger.warning("%s: '%s' is no number, so no value is taken as missing", attribute, text)
+        return xr.decode_cf(ds)
+
+    @staticmethod
+    def _missing_said_in_text(var, said: dict) -> list[str]:
+        """The attributes of a variable of numbers that say its missing value in text."""
+        if var.dtype.kind not in "iuf":
+            return []
+        return [name for name in ("_FillValue", "missing_value") if isinstance(said.get(name), str)]
+
+    @staticmethod
+    def _missing_as_nan(var: xr.DataArray) -> xr.DataArray:
+        """*var* with NaN where xarray marked a missing cell as one of a duration. It does so for whole numbers
+        in a unit of time (hours of sunshine, days without rain), then hands them out as numbers."""
+        if var.dtype != np.int64 or not {"_FillValue", "missing_value"} & set(var.encoding):
+            return var
+        return var.where(var != np.iinfo(np.int64).min)
 
     # ------------------------------------------------------------------
     # Internal: time handling
@@ -619,19 +612,3 @@ class NetCDFFormatPlugin(BaseFormatPlugin):
                 f"The file declares the CRS '{declared}', which names none that can be read, so its cells cannot "
                 "be placed. Declare it as an EPSG code (EPSG:32737) or as WKT."
             ) from None
-
-    # ------------------------------------------------------------------
-    # Internal: data helpers
-    # ------------------------------------------------------------------
-
-    @staticmethod
-    def _apply_fill_value(data: np.ndarray, var) -> np.ndarray:
-        """Replace fill values with NaN."""
-        fill_value = None
-        if hasattr(var, "encoding") and "_FillValue" in var.encoding:
-            fill_value = var.encoding["_FillValue"]
-        if fill_value is None:
-            fill_value = var.attrs.get("_FillValue")
-        if fill_value is not None:
-            data = np.where(data == fill_value, np.nan, data)
-        return data
