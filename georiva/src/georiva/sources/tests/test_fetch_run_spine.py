@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from django.test import TestCase
 from django.utils import timezone
+from task_ferry.exceptions import JobCancelled
 
 from georiva.core.models import Catalog, Collection
 from georiva.organisations.testing import make_organisation
@@ -72,6 +73,19 @@ class RunTrackedTests(TestCase):
         self.assertIsNone(result.stop_reason)
         self.assertIsNone(result.source_unavailable)
         self.assertIsNotNone(result.finished_at)
+
+    def test_a_loop_whose_job_was_cancelled_cancels_the_run(self):
+        def walk(fetch_run):
+            raise JobCancelled
+
+        settled = []
+        result = self._run(walk, settle=lambda run, reason: settled.append((run.status, reason)))
+
+        run = FetchRun.objects.get()
+        self.assertEqual((run.status, run.retry_due_at, run.parked), (FetchRun.Status.CANCELLED, None, False))
+        self.assertEqual(settled, [(FetchRun.Status.RUNNING, "cancelled by operator")])
+        self.assertTrue(result.cancelled)
+        self.assertEqual((result.status, result.success, result.source_unavailable), ("cancelled", False, None))
 
     def test_a_clean_run_records_its_start_and_a_completed_finish(self):
         self._run(lambda fetch_run: None)

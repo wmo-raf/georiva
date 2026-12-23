@@ -15,6 +15,7 @@ from pathlib import Path
 
 from django.conf import settings
 from django.utils import timezone
+from task_ferry.exceptions import JobCancelled
 
 from georiva.core.storage import BucketType, storage
 from georiva.sources.fetch.base import FailureScope, FetchResult, FileRequest, NotPublished
@@ -79,6 +80,8 @@ class LoaderRunResult(RunResult):
 
     @property
     def status(self) -> str:
+        if self.cancelled:
+            return "cancelled"
         if self.stop_reason:
             return "failed"
         if self.files_queued > 0:
@@ -202,6 +205,7 @@ class Loader:
         *,
         data_feed=None,
         on_file_fetched: Callable | None = None,  # Callback after each file
+        is_cancelled: Callable[[], bool] | None = None,  # Asked between files; once true, the run is cancelled
         resumed_from=None,  # FetchRun this run retries; its failed requests are the plan
         clock: Callable[[], float] = time.monotonic,  # Seam for the run time limit
         sleep: Callable[[float], None] = time.sleep,  # Seam for pacing and rate-limit waits
@@ -210,6 +214,7 @@ class Loader:
         self.fetch_strategy = self.data_source.fetch_strategy()
         self.collection = collection
         self.on_file_fetched = on_file_fetched
+        self.is_cancelled = is_cancelled
         self.data_feed = data_feed
         self.resumed_from = resumed_from
         self.clock = clock
@@ -353,7 +358,7 @@ class Loader:
         """
         plan_walk = _PlanWalk(LoaderRunResult())
         result = run_tracked(
-            lambda fetch_run: self._walk_plan(
+            lambda fetch_run: self._walk_unless_cancelled(
                 fetch_run, plan_walk, dry_run=dry_run, max_files=max_files, skip_existing=skip_existing
             ),
             result=plan_walk.result,
@@ -366,11 +371,26 @@ class Loader:
         self.logger.info(result.summary())
         return result
 
+    def _walk_unless_cancelled(self, *args, **kwargs):
+        """Walk the plan; a run that was cancelled ends cancelled even if it went
+        wrong before it heard, since a failed one would be retried."""
+        try:
+            self._walk_plan(*args, **kwargs)
+        except Exception:
+            self._stop_if_cancelled()
+            raise
+
+    def _stop_if_cancelled(self):
+        """Raise JobCancelled once the job running this has been cancelled."""
+        if self.is_cancelled is not None and self.is_cancelled():
+            raise JobCancelled
+
     def _walk_plan(self, fetch_run, walk: _PlanWalk, *, dry_run: bool, max_files: int | None, skip_existing: bool):
         """The file loop: plan the run, persist the plan, then fetch each
         request the run does not already hold. Runs inside `fetch_run`, whose
         lifecycle is the spine's; raises RunStopped when the source cannot
-        serve it (#478)."""
+        serve it (#478), and JobCancelled once the job running it is cancelled,
+        asked between files whether or not anything is being fetched."""
         from georiva.sources.models import FetchedFile
 
         result = walk.result
@@ -438,6 +458,7 @@ class Loader:
         to_fetch = []
         considered = 0
         for request, ff in zip(requests, rows, strict=True):
+            self._stop_if_cancelled()
             considered += 1
             storage_path = self._get_storage_path(request)
 
@@ -471,7 +492,10 @@ class Loader:
                         self.logger.info(f"Copied (no re-download): {existing_path} → {dest_path}")
                     except Exception as e:
                         self.logger.warning(f"Copy failed, will re-download: {e}")
-                        # The re-download below walks this same row again.
+                        # The re-download below walks this same row again; until it
+                        # does, the row waits as the others do.
+                        if ff:
+                            FetchedFile.objects.filter(pk=ff.pk).update(status=FetchedFile.Status.PENDING)
                         to_fetch.append((request, ff))
                     walk.in_flight = None
                     continue
@@ -497,6 +521,7 @@ class Loader:
         progress.phase(FETCHING, total=result.files_requested)
         progress.advance(result.files_requested - len(to_fetch))
         counted()
+        self._stop_if_cancelled()
 
         # Fetch files
         for i, (request, ff) in enumerate(to_fetch, 1):
@@ -517,6 +542,7 @@ class Loader:
                 self._pace()
             fetch_result = self._fetch_patiently(request)
             result.fetch_results.append(fetch_result)
+            cancelled = False
 
             if fetch_result.success:
                 # Mark the row first: if that raises, settling fails it as
@@ -532,6 +558,10 @@ class Loader:
                 if self.on_file_fetched:
                     try:
                         self.on_file_fetched(request, fetch_result)
+                    except JobCancelled:
+                        # The callback reports the job's progress, which is where a cancel
+                        # is heard first. This file is in: it is counted, then the run stops.
+                        cancelled = True
                     except Exception as e:
                         self.logger.warning(f"on_file_fetched callback error: {e}")
                 consecutive_transient = 0
@@ -560,6 +590,9 @@ class Loader:
             walk.in_flight = None
             progress.advance(label=request.filename)
             counted()
+            if cancelled:
+                raise JobCancelled
+            self._stop_if_cancelled()
 
     def _not_published(self, request, fetch_result) -> NotPublished | None:
         """The source's word that a failed fetch is only not published yet, or None.
@@ -596,6 +629,7 @@ class Loader:
             )
             self.logger.warning(f"Rate limited on {request.filename}: waiting {wait:g}s before asking again")
             self.sleep(wait)
+            self._stop_if_cancelled()
             fetch_result = self._fetch_and_store(request)
         return fetch_result
 

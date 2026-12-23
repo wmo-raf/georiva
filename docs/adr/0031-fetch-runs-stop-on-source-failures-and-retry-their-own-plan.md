@@ -2,7 +2,7 @@
 
 ## Status
 
-accepted — see wmo-raf/georiva#473 (slices #477, #478, #479, #480); §9 added by #945, §10 by #947
+accepted — see wmo-raf/georiva#473 (slices #477, #478, #479, #480); §9 added by #945, §10 by #947, §11 by #1074
 
 ## Context
 
@@ -113,6 +113,19 @@ fetching the rows that failed, with no help from the source plugin.
     before the run's previous outcome, so a run that may mend a failure, or a
     feed's first run, shows as under way. Its card on the Feeds listing shows the
     stage, "Indexing items · 120 / 340", in place of when it next runs.
+
+11. **Cancelling the fetch job stops the fetch** (#1074). The Loader asks between
+    files whether its job was cancelled, whether or not anything is being fetched:
+    a file in progress is finished, then the run ends `cancelled`. What was stored
+    stays and is ingested; the rows never reached become `failed` /
+    `not_attempted`, "cancelled by operator", and can be fetched again one by one.
+    The job ends cancelled and starts none of its later collections. A cancelled
+    run is not retried, records no `FetchRunFinished`, and leaves its feed's
+    `last_run_status` as it was: a cancel says nothing about the source. A run that
+    was cancelled and then failed before it heard is cancelled too, or it would be
+    retried. Cancelling a retry before it has a run parks the run it would have
+    retried. A run ends so for any loop that raises task_ferry's `JobCancelled`;
+    a harvest and a scheduled tick run in no job, so nothing cancels them.
 
 ## Consequences
 

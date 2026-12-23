@@ -277,24 +277,28 @@ class DataFeed(PolymorphicModel, TimeStampedModel, ClusterableModel):
         """Update feed-level and collection-link scheduling stats after a run.
 
         The link's `last_run_at` is the run's start, so a slow failing run does
-        not push back its own next scheduled run (#480)."""
+        not push back its own next scheduled run (#480).
+
+        A cancelled run counts, and is not due again at once, but the feed's status stays
+        what its last run came to: a cancel says nothing about the source."""
         from django.utils import timezone
 
         now = timezone.now()
         self.collection_links.filter(collection=collection).update(last_run_at=started_at or now)
 
         self.last_run_at = now
-        self.last_run_status = result.status
-        # What went wrong; else what the run is waiting on upstream (ADR 0070).
-        lines = result.errors or getattr(result, "notes", [])
-        self.last_run_message = "; ".join(lines[:3])
+        if not result.cancelled:
+            self.last_run_status = result.status
+            # What went wrong; else what the run is waiting on upstream (ADR 0070).
+            lines = result.errors or getattr(result, "notes", [])
+            self.last_run_message = "; ".join(lines[:3])
         self.total_runs += 1
         # A loop that fetches no files (a harvest, ADR 0042) reports neither.
         counters = result.counters()
         self.total_files_fetched += counters.get("files_fetched", 0)
         self.total_bytes_transferred += counters.get("bytes_transferred", 0)
 
-        if result.success:
+        if result.success and not result.cancelled:
             self.last_success_at = self.last_run_at
 
         self.save(
@@ -912,8 +916,9 @@ class FetchRun(models.Model):
             return None
         return self.error_message.removeprefix(self.STOPPED_PREFIX) or None
 
-    def mark_cancelled(self):
-        return self._finish(self.Status.CANCELLED)
+    def mark_cancelled(self, **counters):
+        """Cancel the run; `counters` as for mark_completed, for a run that got part way."""
+        return self._finish(self.Status.CANCELLED, **counters)
 
     def mark_interrupted(self, error="", **fields):
         return self._finish(self.Status.INTERRUPTED, error_message=error, **fields)

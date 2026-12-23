@@ -190,6 +190,10 @@ def _init_worker(counter, *args, **kwargs):
     django_runner._init_worker(counter, *args, **kwargs)
     configure_test_settings()
     use_redis_database(worker_redis_url(settings.REDIS_URL, django_runner._worker_id))
+    # The Sweep imports the consumer only when it runs. First imported by a test that had
+    # `process_incoming_file` patched, it kept that mock, and nothing the worker's later
+    # tests notified was ever dispatched.
+    importlib.import_module("georiva.ingestion.consumer")
 
 
 def _suite_present(package):
