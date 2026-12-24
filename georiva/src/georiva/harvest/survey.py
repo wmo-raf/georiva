@@ -959,7 +959,11 @@ def _axes(array: CubeArray, cube: UpstreamCube, horizontal: dict[str, str]) -> t
 
     An extra axis — neither time nor the grid — is read at one of its values
     (#830): it is offered where the collection lists its values and the store
-    keeps one map per value, else refused by what it is."""
+    keeps one map per value, else refused by what it is.
+
+    An array that keeps several steps, or several values of an extra axis, in
+    one file (a shard) is refused: which of them a file holds is not known
+    from its key, which is all a harvest asks (#1077)."""
     axes, times, selectable = [], [], []
     for position, name in enumerate(array.dimensions):
         dimension = cube.dimensions.get(name)
@@ -968,12 +972,17 @@ def _axes(array: CubeArray, cube: UpstreamCube, horizontal: dict[str, str]) -> t
                 return [], "It is on a projected grid.", []
             axes.append(horizontal[name])
         elif (dimension is not None and dimension.kind == "temporal") or name.lower() in _STEP_NAMES:
+            if array.shards and array.shards[position] != 1:
+                return [], "It keeps several time steps in one file, which GeoRiva cannot read yet.", []
             times.append(position)
             axes.append("time")
         elif dimension is not None and dimension.values is not None and name not in _PARTS:
             if array.chunks is not None and len(array.chunks) == len(array.dimensions) and array.chunks[position] != 1:
                 said = name.replace("_", " ")
                 return [], f"It keeps every {said} of a map together, so one cannot be shown alone.", []
+            if array.shards and array.shards[position] != 1:
+                said = name.replace("_", " ")
+                return [], f"It keeps several {said} values in one file, which GeoRiva cannot read yet.", []
             axes.append(name)
             unit = dimension.unit if dimension.unit != "1" else ""
             selectable.append({"name": name, "values": list(dimension.values), "unit": unit})
@@ -1026,7 +1035,7 @@ def _as_the_store_says(cube: UpstreamCube, chunking: dict[str, StoreChunking], *
         if not said or not named:
             arrays[path] = array
             continue
-        arrays[path] = replace(array, dimensions=named, chunks=said.chunks)
+        arrays[path] = replace(array, dimensions=named, chunks=said.chunks, shards=said.shards)
         for name, size in zip(named, said.shape, strict=True):
             sizes.setdefault(name, size)
     dimensions = {name: replace(d, size=sizes.get(name, d.size)) for name, d in cube.dimensions.items()}

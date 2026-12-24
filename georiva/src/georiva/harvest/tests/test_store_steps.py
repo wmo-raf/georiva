@@ -85,12 +85,13 @@ class StoreFixture:
         lead[:] = [int(step.total_seconds()) for step in leads]
 
     @staticmethod
-    def forecast(store, name="temperature_2m", shape=SHAPE, names=RUN_STEP_GRID, chunks=None):
+    def forecast(store, name="temperature_2m", shape=SHAPE, names=RUN_STEP_GRID, chunks=None, shards=None):
         return zarr.create_array(
             store,
             name=name,
             shape=shape,
             chunks=chunks or (1, 1, *shape[2:]),
+            shards=shards,
             dtype="f8",
             dimension_names=names,
         )
@@ -510,6 +511,26 @@ class AStoreThatCannotBeListedTests(StoreFixture, SimpleTestCase):
         with self.assertRaisesRegex(UpstreamUnreachable, "one map per time step"):
             self.listed()
 
+    def test_a_store_that_keeps_several_steps_in_one_file_is_said_so(self):
+        # Asked by file, the wrong steps would read as held and the rest as gone (#1077).
+        def build(store):
+            self.coordinates(store)
+            self.forecast(store, shards=(1, 4, *GRID))[0] = 1.0
+
+        self.commit(build)
+
+        with self.assertRaisesRegex(UpstreamUnreachable, "one map per time step"):
+            self.listed()
+
+    def test_a_store_whose_files_each_hold_one_step_is_listed(self):
+        def build(store):
+            self.coordinates(store)
+            self.forecast(store, shards=(1, 1, *GRID))[1, 2:] = 1.0
+
+        self.commit(build)
+
+        self.assertEqual(self.steps(), [(1, 2), (1, 3)])
+
     def test_a_store_with_no_coordinate_for_its_runs_is_said_so(self):
         self.commit(lambda store: self.forecast(store))
 
@@ -666,7 +687,7 @@ P90 = StoreField("temperature_2m", ("run", "statistic", "step", "y", "x"), (("st
 class HeldStepsAtASelectionTests(StoreFixture, SimpleTestCase):
     """An array with an extra axis is asked about at the selected value of it only."""
 
-    def build(self, statistics=STATISTICS, chunks=None):
+    def build(self, statistics=STATISTICS, chunks=None, shards=None):
         def build(store):
             self.coordinates(store)
             statistic = zarr.create_array(
@@ -674,7 +695,7 @@ class HeldStepsAtASelectionTests(StoreFixture, SimpleTestCase):
             )
             statistic[:] = np.array(statistics)
             shape = (len(RUNS), len(statistics), len(LEADS), *GRID)
-            array = self.forecast(store, shape=shape, names=STATISTIC_GRID, chunks=chunks or (1, 1, 1, *GRID))
+            array = self.forecast(store, shape=shape, names=STATISTIC_GRID, chunks=chunks or (1, 1, 1, *GRID), shards=shards)
             array[0, :, :] = 1.0  # the first run whole, every statistic
             array[1, statistics.index("mean"), 0] = 1.0  # the second run: only its mean, at its first step
 
@@ -706,6 +727,15 @@ class HeldStepsAtASelectionTests(StoreFixture, SimpleTestCase):
 
     def test_a_store_that_no_longer_keeps_one_map_per_value_is_said_so(self):
         self.build(chunks=(1, 3, 1, *GRID))
+
+        with (
+            mock.patch.object(icechunk, "http_storage", return_value=self.storage),
+            self.assertRaisesRegex(UpstreamUnreachable, "statistic"),
+        ):
+            list_held_steps(STORE, [MEAN], EVERYTHING)
+
+    def test_a_store_that_keeps_several_values_in_one_file_is_said_so(self):
+        self.build(shards=(1, 3, 1, *GRID))
 
         with (
             mock.patch.object(icechunk, "http_storage", return_value=self.storage),

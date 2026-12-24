@@ -530,12 +530,15 @@ class OpenStore:
             for part, values in zip(axes, measured, strict=True)
             if isinstance(part, Selected)
         }
+        # Whether a step is held is asked by file, so one file must be one map: a
+        # shard, where the array keeps several chunks in a file (#1077).
+        spans = array.shards or array.chunks
         for part in at:
-            if array.chunks[axes.index(part)] != 1:
+            if spans[axes.index(part)] != 1:
                 raise StoreMisdescribed(f"This upstream store does not keep one map per “{part.name}” value.")
         when = _where(dict(zip(axes, measured, strict=True)), time, reftime)
         for part in when:
-            if array.chunks[axes.index(part)] != 1:
+            if spans[axes.index(part)] != 1:
                 raise StoreMisdescribed("This upstream store does not keep one map per time step.")
         at.update(when)
 

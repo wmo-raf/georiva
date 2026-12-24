@@ -498,6 +498,7 @@ class _OpenStore:
     def field(self, wanted: StoreSlice) -> _ArraySource:
         selected = dict(wanted.selection)
         array, axes, measured = self._measured(wanted.array, selected)
+        spans = stored_spans(array)
         # The Selection first: a value that is gone is a misdescribed store, whatever the step (#830).
         chosen = {}
         for name, value in selected.items():
@@ -505,12 +506,12 @@ class _OpenStore:
             index = index_of(measured[position], value)
             if index is None:
                 raise StoreUnreadable(f"The upstream store has no “{value}” among the values of “{name}”.")
-            if array.chunks[position] != 1:
+            if spans[position] != 1:
                 raise StoreUnreadable(f"This upstream store does not keep one map per “{name}” value.")
             chosen[name] = index
         at = _where(dict(zip(axes, measured, strict=True)), wanted.time, wanted.reference_time)
         for part in at:
-            if array.chunks[axes.index(part)] != 1:
+            if spans[axes.index(part)] != 1:
                 raise StoreUnreadable("This upstream store does not keep one map per time step.")
         at = {**chosen, **at}
         cell = tuple(at.get(part, 0) for part in axes)
@@ -694,6 +695,13 @@ def store_coordinate(store, path: str, name: str, known: dict) -> np.ndarray | N
         known[at] = _decoded(np.asarray(coordinate[:]), coordinate.attrs)
         return known[at]
     return None
+
+
+def stored_spans(array) -> tuple[int, ...]:
+    """How many steps of each dimension one file of `array` spans: one of its shards, for an array that keeps
+    several chunks in a file, else one of its chunks. Whether a step is held is asked of the store by file,
+    so a file of more than one step cannot say which of them it holds (#1077)."""
+    return array.shards or array.chunks
 
 
 def unpacked(raw: np.ndarray, attrs) -> np.ndarray:

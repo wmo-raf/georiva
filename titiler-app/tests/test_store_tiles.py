@@ -1628,9 +1628,10 @@ class TestWarmingDropsWhatNoAssetNames:
         assert config.STORES_CHANNEL == "georiva:stores-published"
 
 
-def _packed_store(tmp_path, base, arrays):
+def _packed_store(tmp_path, base, arrays, **layout):
     """A forecast store holding each of `arrays` — its stored numbers and its CF
-    attributes, by path — at the newest run's second step; its address."""
+    attributes, by path — at the newest run's second step; its address.
+    `layout` is how each is divided up, beyond one map a chunk."""
     folder = os.path.join(tmp_path, "packed", "v0.1.0.icechunk")
     repository = icechunk.Repository.create(icechunk.local_filesystem_storage(folder))
     session = repository.writable_session("main")
@@ -1652,6 +1653,7 @@ def _packed_store(tmp_path, base, arrays):
             dtype=numbers.dtype,
             dimension_names=["init_time", "lead_time", "latitude", "longitude"],
             attributes=attributes,
+            **layout,
         )
         array[1, 1] = numbers
     session.commit("build")
@@ -1750,3 +1752,26 @@ class TestAPackedStore:
 
         assert point(client, 0.5, 0.5).json()["values"] == [pytest.approx(5.0, abs=1e-5)]
         assert point(client, -179.5, 89.5).json()["values"] == [None]
+
+
+class TestAShardedStore:
+    """A store may keep several maps in one file, a shard (#1077)."""
+
+    def test_a_shard_of_several_steps_is_a_misdescribed_store_not_a_missing_step(
+        self, client, rendering, tmp_path, producer
+    ):
+        arrays = {"sharded": (stored_numbers(dtype="f4"), {})}
+        href = _packed_store(tmp_path, producer[1], arrays, shards=(1, 3, 5, 8))
+        publish(rendering, {FIELD: published(href, {}, array="sharded")})
+
+        response = point(client, 0.5, 0.5)
+
+        assert response.status_code == 502, response.text
+        assert "one map per time step" in response.json()["detail"]
+
+    def test_a_shard_of_one_step_is_drawn(self, client, rendering, tmp_path, producer):
+        arrays = {"sharded": (stored_numbers(dtype="f4"), {})}
+        href = _packed_store(tmp_path, producer[1], arrays, shards=(1, 1, 5, 8))
+        publish(rendering, {FIELD: published(href, {}, array="sharded")})
+
+        assert point(client, 0.5, 0.5).json()["values"] == [1500.0]

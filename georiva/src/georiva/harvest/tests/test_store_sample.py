@@ -313,6 +313,19 @@ class NewestClosedRunTests(StoreFixture, SimpleTestCase):
         self.assertAlmostEqual(sample.value_min, 283.15, places=3)
         self.assertAlmostEqual(sample.value_max, 293.15, places=3)
 
+    def test_a_field_that_keeps_several_steps_in_one_file_is_not_read_and_says_so(self):
+        def build(store):
+            zarr.create_array(
+                store, name="temperature_2m", shape=SHAPE, chunks=(1, 1, 4, 8), shards=(1, 4, 4, 8), dtype="f8"
+            )[:] = 5.0
+
+        self.commit(build)
+
+        sample = self.read()["temperature_2m"]
+
+        self.assertFalse(sample.readable)
+        self.assertIn("several time steps in one file", sample.problem)
+
     def test_a_field_whose_packing_is_no_number_is_not_read_and_says_so(self):
         def build(store):
             zarr.create_array(

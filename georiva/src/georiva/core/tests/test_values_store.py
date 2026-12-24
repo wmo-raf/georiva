@@ -355,6 +355,40 @@ class PackedStoreTests(ReadsALocalStore, SimpleTestCase):
         np.testing.assert_allclose(speed[0, :3], [np.nan, np.hypot(3, 10), 5.0], rtol=1e-6)
 
 
+class ShardedStoreTests(ReadsALocalStore, SimpleTestCase):
+    """A store may keep several maps in one file, a shard (#1077)."""
+
+    def write(self, shards):
+        def build(store):
+            array = zarr.create_array(
+                store,
+                name="sharded",
+                shape=(2, 3, 4, 8),
+                chunks=(1, 1, 4, 8),
+                shards=shards,
+                dtype="f4",
+                dimension_names=["init_time", "lead_time", "latitude", "longitude"],
+            )
+            array[1] = np.stack([np.flipud(expected(1, step)) for step in range(3)])
+
+        self.store.commit(build)
+
+    def test_a_shard_of_several_steps_is_a_misdescribed_store_not_a_step_not_held(self):
+        self.write(shards=(1, 3, 4, 8))
+
+        with values.session() as s:
+            for step in range(3):
+                with self.assertRaisesRegex(values.StoreUnreadable, "one map per time step") as raised:
+                    s.field(self.store.at("sharded", 1, step))
+                self.assertNotIsInstance(raised.exception, values.StepNotHeld)
+
+    def test_a_shard_of_one_step_is_read(self):
+        self.write(shards=(1, 1, 4, 8))
+
+        with values.session() as s:
+            np.testing.assert_array_equal(s.field(self.store.at("sharded", 1, 2)).data, expected(1, 2))
+
+
 class OnlyPinnedPlacesAreFollowedTests(ReadsALocalStore, SimpleTestCase):
     """A virtual store keeps a step's data in its producer's files, and its own
     configuration says where those are and how to reach them (ADR 0044 §11)."""

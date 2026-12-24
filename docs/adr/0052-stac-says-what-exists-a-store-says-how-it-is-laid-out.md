@@ -105,6 +105,14 @@ be opened.**
    Series-shaped fails the test for maps. A store per item, plain Zarr and credentialed access are not failures of
    it: each may stream, but reading it is not built, and is added per §4 when an Upstream worth harvesting needs it.
 
+   *Amended by wmo-raf/georiva#1077:* **a Map-shaped array that keeps several steps in one file is refused too.** A
+   sharded array keeps many chunks in one file. Its chunk can be one whole field, so it is Map-shaped and Streamable,
+   but whether a step is Held is asked by file (ADR 0044 §6), and a file of several steps answers for all of them at
+   once. The survey reads each array's shard beside its chunk, and does not offer an array whose shard spans more than
+   one step, or more than one value of an extra axis, saying "It keeps several time steps in one file, which GeoRiva
+   cannot read yet". Every reader refuses such an array as well, rather than answer for the wrong step. Reading a
+   shard's own index would lift this, when an Upstream worth harvesting needs it.
+
 6. **GeoRiva stays map-first.** A collection must be Streamable for maps to be harvested at all. A Series-shaped
    store is Streamable for a point time series and not for maps, so it is never drawn as a map, and a Published collection with no
    map is still deferred (ADR 0044 §5). The one form in which a Series-shaped store may come in later is as the

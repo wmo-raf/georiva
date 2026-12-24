@@ -34,6 +34,7 @@ from georiva.core.values.store import (
     refused_place,
     repository_storage,
     store_coordinate,
+    stored_spans,
     unpacked,
 )
 
@@ -89,6 +90,9 @@ class CubeArray:
     dimensions: tuple[str, ...] = ()
     #: How many steps of each dimension one chunk spans; `None` when the collection does not say.
     chunks: tuple[int, ...] | None = None
+    #: How many steps of each dimension one file of a sharded array spans, as the
+    #: store itself says: a collection has no word for it. Empty for any other.
+    shards: tuple[int, ...] = ()
     title: str = ""
     unit: str = ""
     #: What the publisher says of it beyond its name; empty when it says nothing.
@@ -183,6 +187,8 @@ class StoreChunking:
     shape: tuple[int, ...] = ()
     #: How many steps of each dimension one piece read spans: within a shard, its inner piece.
     chunks: tuple[int, ...] = ()
+    #: How many steps of each dimension one of its files (a shard) spans; empty where it is not sharded.
+    shards: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -866,21 +872,28 @@ def can_decode(codec: str) -> bool:
 def _chunking(node: dict) -> StoreChunking | None:
     """How a Zarr array is divided up, from its own metadata document; `None`
     when it does not say in a form we read. A sharded array is read a piece of
-    its shard at a time, so its inner piece is the one that counts."""
+    its shard at a time, so its inner piece is the one that counts for its
+    shape; its shard is said beside it, since a step is looked for by its file."""
     grid = node.get("chunk_grid")
     configuration = grid.get("configuration") if isinstance(grid, dict) else None
     chunks = configuration.get("chunk_shape") if isinstance(configuration, dict) else None
+    shards = None
     for codec in node.get("codecs") or []:
         if isinstance(codec, dict) and codec.get("name") == "sharding_indexed":
             inner = (codec.get("configuration") or {}).get("chunk_shape")
-            chunks = inner if isinstance(inner, list) else chunks
+            if isinstance(inner, list):
+                chunks, shards = inner, chunks
     shape, named = node.get("shape"), node.get("dimension_names")
     if not isinstance(chunks, list) or not isinstance(shape, list) or len(chunks) != len(shape):
         return None
     if not all(_whole(n) is not None for n in (*chunks, *shape)):
         return None
+    if shards is not None and (len(shards) != len(shape) or not all(_whole(n) is not None for n in shards)):
+        return None
     names = tuple(str(n) for n in named) if isinstance(named, list) and None not in named else ()
-    return StoreChunking(names if len(names) == len(shape) else (), tuple(shape), tuple(chunks))
+    return StoreChunking(
+        names if len(names) == len(shape) else (), tuple(shape), tuple(chunks), tuple(shards) if shards else ()
+    )
 
 
 def _array_said(node: dict) -> StoreArrayMetadata:
@@ -1197,6 +1210,8 @@ def _newest_whole(
     arriving is not whole beside an older one that has all its steps.
     """
     sizes = dict(zip(field.axes, array.shape, strict=True))
+    if any(span != 1 for part, span in zip(field.axes, stored_spans(array), strict=True) if part in _TIME_PARTS):
+        return None, "it keeps several time steps in one file, which GeoRiva cannot read yet", ()
 
     def cell(**at):
         return tuple({**chosen, **at}.get(part, 0) for part in field.axes)
@@ -1518,14 +1533,14 @@ def _field_steps(
     measured = {
         part: _coordinate(store, field.path, str(name), known)
         for part, name in zip(field.axes, names, strict=True)
-        if part in ("run", "step", "time")
+        if part in _TIME_PARTS
     }
     for part, values in measured.items():
         if len(values) != array.shape[field.axes.index(part)]:
             raise _StoreMisdescribed(f"“{field.path}” is not laid out as its collection says")
-        # A step is asked about by its chunk, which is its own only while a chunk
-        # is one step: a store laid out otherwise would read as holding nothing.
-        if array.chunks[field.axes.index(part)] != 1:
+        # A step is asked about by the file it is kept in, which is its own only while a
+        # file is one step: a store laid out otherwise would list the wrong steps (#1077).
+        if stored_spans(array)[field.axes.index(part)] != 1:
             raise _StoreMisdescribed(f"“{field.path}” no longer keeps one map per time step")
 
     chosen = _selected(store, field, array, known)
@@ -1571,15 +1586,17 @@ def _field_steps(
     return [step for (_index, *step), there in zip(asked, held, strict=True) if there]
 
 
+#: The parts of an array's axes that say when a field is of.
+_TIME_PARTS = frozenset({"run", "step", "time"})
 #: The parts of an array's axes that are not extra axes.
-_PLAIN_PARTS = frozenset({"run", "step", "time", "y", "x"})
+_PLAIN_PARTS = _TIME_PARTS | {"y", "x"}
 
 
 def _selected(store, field: StoreField, array, known: dict) -> dict[str, int]:
     """Where `field`'s Selection is along each extra axis: its value found among
     the store's own coordinate (#830). A value that is gone, an extra axis the
     field selects nothing of, or one the store keeps more than one value of in
-    a chunk, is a store not laid out as the harvest was told."""
+    a file, is a store not laid out as the harvest was told."""
     selected = dict(field.selection)
     chosen = {}
     for position, part in enumerate(field.axes):
@@ -1594,7 +1611,7 @@ def _selected(store, field: StoreField, array, known: dict) -> dict[str, int]:
         index = index_of(coordinate, value)
         if index is None:
             raise _StoreMisdescribed(f"“{field.path}” no longer has “{value}” among its “{part}”")
-        if array.chunks[position] != 1:
+        if stored_spans(array)[position] != 1:
             raise _StoreMisdescribed(f"“{field.path}” no longer keeps one map per “{part}”")
         chosen[part] = index
     if selected:
