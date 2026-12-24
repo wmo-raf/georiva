@@ -66,7 +66,7 @@ with a message saying what to set. At minimum:
 | Setting                                                     |                                                                               |
 |-------------------------------------------------------------|-------------------------------------------------------------------------------|
 | `SECRET_KEY`                                                | a long random string: `openssl rand -base64 48`                               |
-| `GEORIVA_DB_USER`, `GEORIVA_DB_PASSWORD`, `GEORIVA_DB_NAME` | database credentials (created on first start)                                 |
+| `GEORIVA_DB_USER`, `GEORIVA_DB_PASSWORD`, `GEORIVA_DB_NAME` | database credentials (created on first start); [not every character works](#the-database-password), `openssl rand -hex 24` does |
 | `MINIO_ROOT_USER`, `MINIO_ROOT_PASSWORD`                    | object-store credentials (password at least 8 characters)                     |
 | `GEORIVA_BASE_DOMAIN`                                       | e.g. `georiva.example.org`; organisations live at `<org>.georiva.example.org` |
 | `MINIO_PUBLIC_ENDPOINT`                                     | `s3.<base domain>` — where push-feed senders upload                           |
@@ -145,7 +145,8 @@ docker compose exec -T georiva-db sh -c 'pg_dump -U "$POSTGRES_USER" -Fc "$POSTG
 2. fetches and checks out that version;
 3. warns about settings the new `.env.sample` lists that your `.env` does not —
    copy over any you need from `../.env.sample`;
-4. validates the compose file against your `.env`, then pulls the images;
+4. validates the compose file and the [database login](#the-database-password)
+   against your `.env`, then pulls the images;
 5. installs the plugins in `plugins.toml` for that version, beside the ones in
    use. This is the step that needs GitHub and PyPI;
 6. restarts the stack (`docker compose up -d`), running any migrations. The web
@@ -346,6 +347,38 @@ ones already on the server; for `main` it moves to whatever `main` is now.
 - `docker-compose.yml` here is the image-only copy of the root one. CI's
   `compose-drift` job fails when they diverge; see
   `.github/scripts/check-compose-drift.sh` for the differences it allows.
+### The database password
+
+The login goes into connection strings and PgBouncer's files as you write it, where some
+characters mean something else. `deploy.sh` stops before changing anything if one that
+cannot work is used:
+
+| Setting                | Cannot contain                                                                    |
+|------------------------|-----------------------------------------------------------------------------------|
+| `GEORIVA_DB_PASSWORD`  | `/` `?` `#` `[` `]` `"`, or `%` followed by two of `0-9 a-f A-F`                  |
+| `GEORIVA_DB_USER`      | the same, `:` and spaces                                                          |
+| `GEORIVA_DB_NAME`      | anything but letters, digits, `_`, `.` and `-`                                    |
+
+With `@` in the user or the password everything works but Martin, which draws the maps of
+area statistics; `deploy.sh` warns. `openssl rand -hex 24` makes a password that always works.
+
+These three are used once, to create the database on the first start. Changing them in
+`.env` later does **not** change the database, and the app is then locked out. To change
+the password of a server that has data:
+
+```bash
+docker compose exec georiva-db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "\password"'   # asks for the new one, twice
+# put the same one in .env as GEORIVA_DB_PASSWORD, then at once:
+./deploy.sh "$(sed -n 's/^GEORIVA_TAG=//p' .env | tail -n 1)"
+```
+
+The site cannot connect to the database between the two. To change the user or the name, dump the
+database and restore it into a new one.
+
+If it was the **first install** that failed and there is no data to keep, stop the stack
+(`docker compose down`), correct `.env`, empty the database folder (`docker/db_data`, or
+your `GEORIVA_DB_VOLUME`) and run `deploy.sh` again.
+
 - After editing `nginx/nginx.conf` or `martin/config.yaml`, run
   `just deploy-config-hashes` and commit the compose files with it. Compose does
   not notice a changed bind-mounted file, so each of the two services carries
@@ -353,5 +386,5 @@ ones already on the server; for `main` it moves to whatever `main` is now.
   fails when a hash is stale, or when a service mounts another file of the
   release without one.
 - `just deploy-test` runs `deploy.sh` against throwaway releases: upgrade,
-  rollback, re-run, and deploys that fail. `just install-plugin-test` runs the
+  rollback, re-run, deploys that fail, and database logins that cannot work. `just install-plugin-test` runs the
   build-time `plugins/install_plugin.sh` against a local git repository.
