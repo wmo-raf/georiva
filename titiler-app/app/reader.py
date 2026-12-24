@@ -81,9 +81,20 @@ class ResilientReader(Reader):
     *file property* — does this object exist, how big is it — which is settled
     at open; a range read that fails afterwards fails this request and leaves
     nothing behind to poison the next one.
+
+    What it reads are values: a file packed as integers with a scale and an
+    offset is read with them applied, after its missing cells are masked, as
+    Django's own reader (``core.values``) reads it (#1077). A file declaring
+    neither is read in its own dtype, as it is.
     """
 
     def __attrs_post_init__(self):
+        self._open()
+        if any(scale != 1.0 for scale in self.dataset.scales) or any(self.dataset.offsets):
+            # rio-tiler's own: every read made through this reader takes it.
+            self.options = {"unscale": True, **self.options}
+
+    def _open(self):
         if isinstance(self.input, store.StoreSlice):
             # Not a file: the field is read from the store, and what is
             # tiled is that field held in memory. Nothing for GDAL to cache.
