@@ -115,6 +115,12 @@ name = "GeoRiva CDS Plugin"
 git  = "https://github.com/wmo-raf/georiva-source-cds.git"
 tag  = "1.2.0"
 
+# From a Git repository on another host: the tag, or a branch of that name
+[[plugins]]
+name = "My Plugin"
+git  = "https://gitlab.example/org/my-plugin.git"
+tag  = "1.0.0"
+
 # From any Git repository (latest default branch)
 [[plugins]]
 name = "My Plugin"
@@ -132,6 +138,8 @@ name    = "Old Plugin"
 git     = "https://github.com/org/old-plugin.git"
 enabled = false
 ```
+
+A `tag` the repository does not have fails the build. On GitHub it must be a tag, not a branch.
 
 Each entry is a `[[plugins]]` table, plural and doubled. A misspelt `[[plugin]]` or a single `[plugins]` does not
 fail the build: it prints a `WARNING` naming what it found and builds an image with no plugins.

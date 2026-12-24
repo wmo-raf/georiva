@@ -177,6 +177,10 @@ stac-browser-test:
 deploy-test:
     .github/scripts/test-deploy.sh
 
+# Run the build-time plugin installer against a local git repository (CI runs this too)
+install-plugin-test:
+    .github/scripts/test-install-plugin.sh
+
 # Record a changed nginx.conf or martin/config.yaml in the compose files, so deploys apply it
 deploy-config-hashes:
     .github/scripts/check-compose-drift.sh --write-hashes
