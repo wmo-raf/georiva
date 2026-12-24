@@ -45,6 +45,39 @@ class StandardNameForTests(SimpleTestCase):
         self.assertEqual(standard_name_for("tp", unit="m"), "precipitation_amount")
         self.assertEqual(standard_name_for("cprat", unit="kg m-2 s-1"), "convective_precipitation_flux")
 
+    def test_a_field_that_only_mentions_precipitation_is_no_amount(self):
+        names = (
+            "precipitation_type_surface",
+            "precipitation_probability",
+            "precip_quality_flag",
+            "rain_fraction",
+            "rainfall_percent_of_normal",
+            "rainfall_anomaly",
+            "precipitation-type",
+            "tp_prob_gt_10mm",
+            "convective_precipitation_flag",
+        )
+        for key in names:
+            with self.subTest(key):
+                self.assertEqual(standard_name_for(key), "")
+                self.assertEqual(standard_name_for(key, unit="mm"), "")
+
+    def test_precipitation_in_a_unit_of_something_else_is_no_amount(self):
+        for unit in ("%", "1", "dimensionless", "K", "days", "J kg-1 K-1", "m**2"):
+            with self.subTest(unit):
+                self.assertEqual(standard_name_for("precip", unit=unit), "")
+                self.assertEqual(standard_name_for("cp", unit=unit), "")
+
+    def test_a_real_amount_or_rate_keeps_its_name(self):
+        amounts = ("mm", "m", "inch", "kg m-2", "kg/m^2", "kg m**-2", "mm/3h", "", "-", "m of water equivalent")
+        rates = ("mm/h", "mm/hr", "mm/day", "mm d-1", "mm h**-1", "m s-1", "kg m-2 s-1", "kg/m**2/s")
+        keys = ("precipitation_surface", "precip", "total_precipitation_6hr", "rainfall_max", "precipitation_rate")
+        for unit in (*amounts, *rates):
+            for key in keys:
+                with self.subTest(key=key, unit=unit):
+                    kind = "flux" if unit in rates else "amount"
+                    self.assertEqual(standard_name_for(key, unit=unit), f"precipitation_{kind}")
+
     def test_what_the_array_declares_comes_first(self):
         self.assertEqual(
             standard_name_for("tp", declared="lwe_thickness_of_precipitation_amount"),
@@ -96,6 +129,7 @@ class FillStandardNamesTests(TestCase):
 
         organisation = make_organisation()
         kelvin, _ = Unit.objects.get_or_create(symbol="K", defaults={"name": "Kelvin"})
+        mm, _ = Unit.objects.get_or_create(symbol="mm", defaults={"name": "Millimetre"})
         catalog = Catalog.objects.create(organisation=organisation, name="Forecasts", slug="forecasts")
         self.collection = Collection.objects.create(catalog=catalog, name="GFS", slug="gfs")
         feed = HarvestFeed.objects.create(
@@ -135,8 +169,8 @@ class FillStandardNamesTests(TestCase):
             collection=other,
             slug="precip",
             name="Total precipitation",
-            source_unit=kelvin,
-            unit=kelvin,
+            source_unit=mm,
+            unit=mm,
             sources=[{"type": "primary", "value": {"source_name": "tp"}}],
         )
 

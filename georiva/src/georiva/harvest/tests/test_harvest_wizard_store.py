@@ -985,7 +985,7 @@ class WizardSetsTheTimeStatisticTests(StoreWizardMixin, TestCase):
         super().setUp()
         self.arrays = {
             "temperature_2m": (RUN_STEP_GRID, WHOLE_FIELD, {"title": "2 metre temperature", "unit": "°C"}),
-            "total_precipitation_run_total_surface": (RUN_STEP_GRID, WHOLE_FIELD, {"title": "Rain", "unit": "°C"}),
+            "total_precipitation_run_total_surface": (RUN_STEP_GRID, WHOLE_FIELD, {"title": "Rain", "unit": "mm"}),
         }
         self.upstream.field_declared = {
             "temperature_2m": Declared("instant"),
@@ -996,7 +996,8 @@ class WizardSetsTheTimeStatisticTests(StoreWizardMixin, TestCase):
     def choose_both(self):
         typed = {
             **{f"name_{index}": f"Field {index}" for index in (0, 1)},
-            **{f"unit_{index}": self.celsius.pk for index in (0, 1)},
+            "unit_0": self.celsius.pk,
+            "unit_1": self.mm.pk,
             **{f"low_{index}": "0" for index in (0, 1)},
             **{f"high_{index}": "100" for index in (0, 1)},
         }
@@ -1026,7 +1027,8 @@ class WizardSetsTheTimeStatisticTests(StoreWizardMixin, TestCase):
             1,
             fixed_1="on",
             **{f"name_{index}": f"Field {index}" for index in (0, 1)},
-            **{f"unit_{index}": self.celsius.pk for index in (0, 1)},
+            unit_0=self.celsius.pk,
+            unit_1=self.mm.pk,
             **{f"low_{index}": "0" for index in (0, 1)},
             **{f"high_{index}": "100" for index in (0, 1)},
         )
