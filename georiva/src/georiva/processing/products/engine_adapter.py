@@ -13,7 +13,7 @@ from ..units import OutputAsset, OutputItem, ResolvedInput
 from ..workflows import load, refs
 from ..workflows import run as workflow
 from . import create, events, run_modes, unit_list
-from .constants import BANDS, GEOJSON, PERIOD, SLOT_MATCHING, SLOT_PROCESSES, WINDOW
+from .constants import BANDS, GEOJSON, PERIOD, RUN, SLOT_MATCHING, SLOT_PROCESSES, WINDOW
 
 
 class ProductUnits:
@@ -74,6 +74,29 @@ class ProductUnits:
         return list(trigger.get("units") or [])
 
     # -- inputs
+
+    def look_ahead(self, units) -> None:
+        """Read at once what :meth:`resolve_inputs` is about to be asked for each of ``units``, inside
+        ``load.asking_once``: the steps of their periods, or of their runs."""
+        if not units:
+            return
+        parameters = create._parameters_known(self.product.graph, self.parameters_of(units[0]))
+        loads = workflow.load_nodes(self.product.graph, parameters)
+        spans = [self.parameters_of(unit)[PERIOD] for unit in units if unit.get(PERIOD)] if self.period_loads else []
+        spans = [[load._instant(end) for end in span] for span in spans]
+        runs = {unit[RUN] for unit in units if RUN in unit}
+        for node_id in self.period_loads | self.run_loads:
+            arguments = loads[node_id]
+            try:
+                collection = load.find_collection(self.product.organisation, arguments["id"])
+                variable = load.find_variable(collection, arguments.get("bands"))
+            except load.CollectionNotFound:
+                continue
+            if node_id in self.run_loads:
+                load.look_ahead(collection, variable, runs=runs)
+            elif spans:
+                span = [min(start for start, _ in spans), max(end for _, end in spans)]
+                load.look_ahead(collection, variable, span=span)
 
     def resolve_inputs(self, unit) -> dict[str, ResolvedInput]:
         resolved = {}
