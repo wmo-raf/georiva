@@ -40,13 +40,25 @@ class UtcDateTimeField(forms.DateTimeField):
             return super().to_python(value)
 
 
+class UtcEndField(UtcDateTimeField):
+    """Where a window ends: a day with no time is the whole of that day, as the wizard saves it (#1077)."""
+
+    def to_python(self, value):
+        read = super().to_python(value)
+        if read is not None and isinstance(value, str) and not {":", "T"} & set(value.upper()):
+            read = read.replace(hour=23, minute=59, second=59)
+        return read
+
+
 def windows_in_utc(form):
     """The windows say which items a feed takes, and an item's time is UTC."""
     for name in ("window_start", "window_end", "materialize_start", "materialize_end"):
         if field := form.fields.get(name):
-            form.fields[name] = UtcDateTimeField(
+            ends = name.endswith("_end")
+            said = _("In UTC. A day with no time is the whole of that day.") if ends else _("In UTC.")
+            form.fields[name] = (UtcEndField if ends else UtcDateTimeField)(
                 label=field.label,
-                help_text=format_lazy("{} {}", field.help_text, _("In UTC.")),
+                help_text=format_lazy("{} {}", field.help_text, said),
                 required=field.required,
                 widget=field.widget,
             )
