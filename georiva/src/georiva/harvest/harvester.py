@@ -31,6 +31,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, replace
 from datetime import UTC
+from functools import partial
 
 from django.db import transaction
 from django.db.models import Exists, OuterRef, Q
@@ -46,6 +47,7 @@ from georiva.core.grids import settle_items
 from georiva.core.machine_plane.remote_assets import publish_variable
 from georiva.core.selection import as_dict, split_field_key
 from georiva.core.storage.asset_location import remote_q, store_q
+from georiva.ingestion.domain_signals import items_published
 from georiva.sources.fetch_run_spine import RunResult, RunStopped, run_tracked
 
 from . import runs
@@ -158,9 +160,17 @@ def harvest(
     collection = feed.ensure_collection()
     result = HarvestResult()
 
+    published = _Published(collection)
+
     def walk(fetch_run):
-        with moves_asked_once():
-            _index_window(feed, collection, upstream, result, recheck=recheck)
+        try:
+            with moves_asked_once():
+                _index_window(feed, collection, upstream, result, published, recheck=recheck)
+        except Exception:
+            # The next harvest finds what this one wrote current, and would not announce it. One whose worker is
+            # stopping has no time to: the derivations sweep finds what the products are missing.
+            published.announce()
+            raise
 
     return run_tracked(
         walk,
@@ -173,7 +183,35 @@ def harvest(
     )
 
 
-def _index_window(feed, collection, upstream, result: HarvestResult, *, recheck: bool = False) -> None:
+class _Published:
+    """The Items whose assets one harvest created or re-synced, announced once (``items_published``): the
+    products reading the collection run on them (ADR 0066 §9)."""
+
+    def __init__(self, collection):
+        self.collection = collection
+        self._item_pks: set[int] = set()
+
+    def note(self, item_pk: int) -> None:
+        self._item_pks.add(item_pk)
+
+    def announce(self) -> None:
+        """Send what was noted and not announced yet, as the writes commit. Never the harvest's failure."""
+        from georiva.core.models import Item
+
+        noted, self._item_pks = self._item_pks, set()
+        if not noted:
+            return
+        try:
+            items = list(Item.objects.filter(pk__in=noted).order_by("time", "pk"))
+            announcing = partial(items_published.send, sender=None, collection=self.collection, items=items)
+            transaction.on_commit(announcing, robust=True)
+        except Exception:
+            logger.exception("What was harvested into %s could not be announced", self.collection.pk)
+
+
+def _index_window(
+    feed, collection, upstream, result: HarvestResult, published: _Published, *, recheck: bool = False
+) -> None:
     progress = result.progress
     progress.expect(CHECKING, LISTING, INDEXING, REMOVING, *([RECORDING] if feed.is_store else []))
     progress.phase(CHECKING)
@@ -310,6 +348,8 @@ def _index_window(feed, collection, upstream, result: HarvestResult, *, recheck:
                     continue
                 rewritten = jurisdiction.resync(mine, asset, item, key)
                 result.updated += rewritten
+                if rewritten:
+                    published.note(mine.item_pk)
                 if rewritten and backfill and variable.has_area_map:
                     enqueue_harvested_boundary_stats(mine.pk)
             elif not indexed.has_asset(at, variable) and not refused(key, asset, item):
@@ -325,6 +365,7 @@ def _index_window(feed, collection, upstream, result: HarvestResult, *, recheck:
                 created_pk = _create_asset(row, variable, asset, item, key, feed, reach.format)
                 if created_pk is not None:
                     result.indexed += 1
+                    published.note(row.pk)
                     if backfill and variable.has_area_map:
                         enqueue_harvested_boundary_stats(created_pk)
                 indexed.note_asset(at, variable)
@@ -334,6 +375,8 @@ def _index_window(feed, collection, upstream, result: HarvestResult, *, recheck:
                 collection.widen_extent(row.time, row.time, row.bounds)
 
     jurisdiction.correct_crs()
+    # Before any run is closed, which runs the products made per run.
+    published.announce()
 
     counted()
 

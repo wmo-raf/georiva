@@ -16,9 +16,10 @@ a module.
 
 Kwargs sent by both: ``run`` (the ``RunIngestion``).
 
-``items_published`` fires once per file and collection, after commit, when an
-ingestion wrote Items: the products reading that collection run on them (ADR
-0066 §8). Kwargs: ``collection`` and ``items``.
+``items_published`` fires after commit when Items were written into a collection:
+once per file and collection for an ingestion, once per harvest for the Items it
+indexed or re-synced, and once for each harvested asset made local. The products
+reading that collection run on them (ADR 0066 §9). Kwargs: ``collection`` and ``items``.
 """
 
 import django.dispatch
@@ -33,6 +34,6 @@ run_ingestion_closed = django.dispatch.Signal()
 #: from the earlier close is now provisional.
 run_ingestion_reopened = django.dispatch.Signal()
 
-#: One file published Items into one collection; sent after commit, never for a
-#: file that published none.
+#: A file or a harvest published Items into one collection; sent after commit, never for
+#: one that published none.
 items_published = django.dispatch.Signal()
