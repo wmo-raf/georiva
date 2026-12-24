@@ -57,6 +57,9 @@ class LoaderRunResult(RunResult):
     # When each file not published yet is due, None where the source did not say.
     not_published_due: list = field(default_factory=list)
 
+    # Set when the run ended at its time limit: what it left, as one line.
+    cut_note: str | None = None
+
     # Details
     fetch_results: list = field(default_factory=list)
     stored_paths: list[str] = field(default_factory=list)  # storage paths of successfully fetched files
@@ -66,18 +69,19 @@ class LoaderRunResult(RunResult):
 
     @property
     def notes(self) -> list[str]:
-        """What the run is waiting on upstream, as one line: the run's message when
+        """What the run left for a later one, a line each: the run's message when
         nothing went wrong. Each file's own due date is on its row."""
+        notes = [self.cut_note] if self.cut_note else []
         count = self.files_not_published
         if not count:
-            return []
+            return notes
         line = f"{count} file{'s' if count != 1 else ''} not published yet"
         due = sorted({d for d in self.not_published_due if d is not None})
         if len(due) == 1:
             line += f", due by {due[0].isoformat()}"
         elif due:
             line += f", due between {due[0].isoformat()} and {due[-1].isoformat()}"
-        return [line]
+        return [*notes, line]
 
     @property
     def success(self) -> bool:
@@ -171,7 +175,10 @@ def plan_from_earlier_run(earlier, collection):
     """The requests an earlier run failed, rebuilt from its stored plan, or None
     when the source must be asked again: the run is not for this collection, has
     no failed rows (plan generation failed, a short-circuited run), or has one
-    whose request was never stored (#480)."""
+    whose request was never stored (#480).
+
+    Those it never reached come first: behind the ones that failed, a run cut at its
+    time limit could spend every retry on the same files and never try the rest."""
     if earlier is None or collection is None or earlier.collection_id != collection.pk:
         return None
     from georiva.sources.models import FetchedFile
@@ -179,6 +186,7 @@ def plan_from_earlier_run(earlier, collection):
     failed = list(earlier.fetched_files.filter(status=FetchedFile.Status.FAILED))
     if not failed or any(not row.request_payload for row in failed):
         return None
+    failed.sort(key=lambda row: row.failure_scope != FailureScope.NOT_ATTEMPTED)
     try:
         return [FileRequest.from_dict(row.request_payload) for row in failed]
     except Exception:
@@ -523,7 +531,7 @@ class Loader:
         for i, (request, ff) in enumerate(to_fetch, 1):
             # Checked between files only: a file in progress has its own limit.
             # Reaching it is not a failure: a long backfill is fetched over several
-            # runs, each ending here and the next planning from what is held.
+            # runs, each ending here and leaving the rest to its retry.
             if self.clock() - run_started >= run_max_seconds:
                 self._cut_at_time_limit(fetch_run, result, to_fetch[i - 1 :], run_max_seconds)
                 break
@@ -630,18 +638,23 @@ class Loader:
         return fetch_result
 
     def _cut_at_time_limit(self, fetch_run, result, unreached, run_max_seconds):
-        """End the plan before `unreached`, as a max_files cut does: their rows go,
-        so requested = fetched + skipped + failed still holds and the run completes."""
+        """End the plan before `unreached`. Their rows are failed as not attempted, so the
+        run completes and its retry fetches them: a source that plans only what is latest
+        would never ask for them again (#1076)."""
         from georiva.sources.models import FetchedFile
 
-        self.logger.info(
-            f"Reached the run time limit ({_format_duration(run_max_seconds)}): {len(unreached)} left for the next run"
+        limit, count = _format_duration(run_max_seconds), len(unreached)
+        result.cut_note = (
+            f"Reached the run time limit ({limit}): {count} file{'s' if count != 1 else ''} left for the next run"
         )
-        result.files_requested -= len(unreached)
+        self.logger.info(result.cut_note)
         if fetch_run:
-            FetchedFile.objects.filter(pk__in=[ff.pk for _, ff in unreached if ff]).delete()
-            fetch_run.files_requested = result.files_requested
-            fetch_run.save(update_fields=["files_requested"])
+            result.files_failed += FetchedFile.objects.filter(pk__in=[ff.pk for _, ff in unreached]).update(
+                status=FetchedFile.Status.FAILED,
+                error=not_attempted(f"reached its time limit of {limit}"),
+                failure_scope=FailureScope.NOT_ATTEMPTED,
+                completed_at=timezone.now(),
+            )
 
     def _settle_plan(self, fetch_run, walk: _PlanWalk, stop_reason: str | None):
         """Let go of the source and leave no plan row unsettled, once the walk

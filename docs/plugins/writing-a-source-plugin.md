@@ -316,7 +316,8 @@ Five things the Loader does that shape what you yield:
   marks a failed `FetchResult` with a `FailureScope`: `FILE` (this file only —
   a 404) lets the run continue; `SOURCE` (the source cannot serve us now)
   stops it at once; `TRANSIENT`, the default, stops it after several in a row.
-  A stopped run retries its own plan later (ADR 0031).
+  A stopped run retries its own plan later (ADR 0031). So does one that
+  reached its time limit (2 hours by default): you need not plan around it.
 - **A retry rebuilds your requests from storage.** Each request is saved with
   `FileRequest.to_dict()` and brought back with `from_dict()`, so everything
   you put in `params` must be JSON-safe. A request that cannot be serialised

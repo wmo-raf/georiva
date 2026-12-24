@@ -176,7 +176,8 @@ or a Harvest's (ADR 0042). It carries a `collection` FK, which scopes its retry;
 predate it or whose collection was since deleted. A per-file re-fetch — the only thing that needs it — then recovers
 the collection from `FetchedFile.file_path`'s third segment; a run's own retry does no such recovery.
 Status: `running → completed / failed / cancelled / interrupted` (`interrupted`: crash recovery found the worker gone
-mid-run). `completed` means the run walked its whole plan, however many files failed; `failed` means it **stopped
+mid-run). `completed` means the run walked its whole plan, however many files failed, or as much of it as its time
+limit allowed; `failed` means it **stopped
 early** — on a `source` failure, on `GEORIVA_FETCH_CIRCUIT_BREAKER_THRESHOLD` consecutive `transient` ones, or on an
 exception — with `error_message` `Stopped: <reason>` (ADR 0031). `cancelled` means an operator
 cancelled it, or the job running it: it stopped at the next file, or a harvest's next item, what it had stored or indexed
@@ -202,7 +203,7 @@ mismatch, a download that fails validation). `transient`: ambiguous (a timeout, 
 5xx that outlasted the HTTP retries); also any failure nobody classified. `source`: the source as a whole cannot serve
 us (the host does not resolve, refuses the connection, answers 401/403/429 or a 503 with `Retry-After`), or our side
 cannot accept the file (a storage write or local disk error). `not attempted`: on `FetchedFile` rows only, the run
-stopped before reaching it. Set by the fetch strategy on a failed `FetchResult` (with `retry_after` when the source sent
+ended before reaching it. Set by the fetch strategy on a failed `FetchResult` (with `retry_after` when the source sent
 `Retry-After`), by the Loader for what fails after the download, and persisted as `FetchedFile.failure_scope`.
 _Avoid_: error type, failure kind, severity
 
@@ -222,7 +223,9 @@ after it finished by its depth, with a source's `retry_after` as a floor. One re
 way its feed retries: for a file feed, a system job for that run's collection; for a harvest, its own `run_harvest`
 task. The retry is a new run whose plan is the earlier run's `failed` rows, the same reference time and not whatever the
 source now calls latest; with no plan, or a row lacking its `request_payload`, it asks the source again. Capped at
-`GEORIVA_FETCH_RUN_MAX_RETRIES` (4), shared with crash recovery. A file feed's retry is independent of the regular
+`GEORIVA_FETCH_RUN_MAX_RETRIES` (4), shared with crash recovery; the count starts again at a run cut at
+`GEORIVA_FETCH_RUN_MAX_SECONDS` part way through its plan, whose unreached files (`not attempted`) its retry carries on
+with. A file feed's retry is independent of the regular
 schedule: neither holds back the other, and `skip_existing` settles any overlap. A harvest's retry repeats its whole
 window, so one that a later completed harvest of the feed has superseded is dropped: no retry is due, and it is not
 parked. So is the retry of a run whose collection was removed, or whose failed files were all re-fetched by hand. A

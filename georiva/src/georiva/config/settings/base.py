@@ -685,7 +685,7 @@ GEORIVA_FETCH_RUN_DEAD_AFTER_SECONDS = env.int("GEORIVA_FETCH_RUN_DEAD_AFTER_SEC
 # fail the same way. Any success or file-scoped failure resets the count (#478).
 GEORIVA_FETCH_CIRCUIT_BREAKER_THRESHOLD = env.int("GEORIVA_FETCH_CIRCUIT_BREAKER_THRESHOLD", 3)
 # Wall-clock budget for one fetch run; checked before each file starts (#479). A run
-# that reaches it completes with what it fetched; the next run carries on.
+# that reaches it completes with what it fetched; its retry carries on.
 GEORIVA_FETCH_RUN_MAX_SECONDS = env.int("GEORIVA_FETCH_RUN_MAX_SECONDS", 7200)
 # A source answering 429 (too many requests) is waited on and asked again for the
 # same file, up to this many times, before the run stops: its Retry-After when it

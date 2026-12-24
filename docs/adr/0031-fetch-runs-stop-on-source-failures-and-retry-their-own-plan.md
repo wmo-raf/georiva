@@ -3,7 +3,7 @@
 ## Status
 
 accepted — see wmo-raf/georiva#473 (slices #477, #478, #479, #480); §9 added by #945, §10 by #947, §11 by #1074;
-§1 and §7 amended by #1076
+§1, §6 and §7 amended by #1076
 
 ## Context
 
@@ -70,7 +70,17 @@ fetching the rows that failed, with no help from the source plugin.
 
 6. **Wall-clock limits bound a trickling source** (#479): 15 minutes per file
    (strategy configuration; exceeding it is `transient`), 2 hours per run (a
-   setting; exceeding it stops the run as above).
+   setting, asked between files). Reaching the run's limit is not a failure of the
+   source: the run ends `COMPLETED`, and the files it never reached are `failed` /
+   `not_attempted`, for its retry (7) to fetch (#1076). They are not left to the
+   next scheduled run, which for a source that plans only the latest model run
+   would never ask for them. A run cut part way does not use up a retry: the count
+   of (7) starts again from it, so a long backfill takes as many runs as it needs.
+   That ends, because each such run settled files and its retry's plan is shorter.
+   A cut run that settled nothing, or whose retry would have to ask the source
+   again and so start over, counts as any failed run does. A retry fetches the
+   files never reached before those that failed, so files that go on failing cannot
+   keep the others from being tried.
 
 7. **A stopped or partially failed run retries its own plan** (#480): a new
    `FetchRun`, linked to the one before it, fetches that run's persisted failed

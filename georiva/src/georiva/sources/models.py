@@ -890,7 +890,7 @@ class FetchRun(models.Model):
         # Whoever asked for it to stop is not given a retry, though it ended before it heard.
         if not self.needs_retry or self.cancel_asked():
             return
-        delay = retry_delay(self.resume_generation(), retry_after)
+        delay = retry_delay(self.retries_used(), retry_after)
         if delay is None:
             self.parked = True
         else:
@@ -924,7 +924,7 @@ class FetchRun(models.Model):
     @property
     def retry_number(self):
         """Which retry the next one would be: 1 for a first run's retry."""
-        return self.resume_generation() + 1
+        return self.retries_used() + 1
 
     @property
     def retried_as(self):
@@ -1001,6 +1001,33 @@ class FetchRun(models.Model):
             depth += 1
             run = run.resumed_from
         return depth
+
+    def retries_used(self):
+        """How many of its lineage's retries this run has used. The count starts again at
+        a run cut at its time limit part way through its plan: the next one carries it on,
+        and has not failed at anything (#1076)."""
+        used = 0
+        run = self
+        while run.resumed_from_id is not None and not run.cut_part_way():
+            used += 1
+            run = run.resumed_from
+        return used
+
+    def cut_part_way(self) -> bool:
+        """Whether this run ended at its time limit with files unreached, having settled
+        others, and left a plan its retry can fetch. That plan is then shorter than this
+        run's, which is what ends a chain of such runs: one that settled nothing, or whose
+        retry must ask the source again, could be cut the same way for ever."""
+        from georiva.sources.loader import plan_from_earlier_run
+
+        settled = self.files_fetched + self.files_skipped + self.files_not_published
+        if self.status != self.Status.COMPLETED or not settled:
+            return False
+        # Only the limit leaves a file unreached under a run that completed.
+        unreached = self.fetched_files.filter(
+            status=FetchedFile.Status.FAILED, failure_scope=FailureScope.NOT_ATTEMPTED
+        )
+        return unreached.exists() and plan_from_earlier_run(self, self.collection) is not None
 
     def derive_counters(self):
         """Aggregate fetched/skipped/failed/bytes from this run's FetchedFiles
