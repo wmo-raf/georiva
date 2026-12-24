@@ -461,7 +461,7 @@ GEORIVA_ADMIN_PATH_PREFIX = "/admin/"
 # renames one plugin's mount — `georiva_forecast_viewer=viewer` serves it at
 # `/app/viewer/` — because the address an organisation gives its users is theirs
 # to pick, not the plugin's.
-GEORIVA_WEB_APP_PATH_PREFIX = os.environ.get("GEORIVA_WEB_APP_PATH_PREFIX", "app/")  # blank is not the default here
+GEORIVA_WEB_APP_PATH_PREFIX = os.environ.get("GEORIVA_WEB_APP_PATH_PREFIX", "app/")  # not `env`: blank is no prefix
 GEORIVA_WEB_APP_MOUNTS = env.dict("GEORIVA_WEB_APP_MOUNTS", default={})
 
 # First setup binds Wagtail's default Site to an ordinary "central" organisation

@@ -1,5 +1,5 @@
 {% extends "georivaingestion/wizard_base.html" %}
-{% load i18n wagtailadmin_tags %}
+{% load i18n l10n wagtailadmin_tags %}
 {% block titletag %}{% trans "New Push Feed — Feed Settings" %}{% endblock %}
 {% block wizard_content %}
 <form method="post" action="">
@@ -20,7 +20,7 @@
     <div class="w-field__wrapper uwiz-field--lg">
         <label class="w-field__label" for="expected_interval_hours">{% trans "Expected interval (hours)" %}</label>
         <input type="number" min="0" step="any" name="expected_interval_hours" id="expected_interval_hours" class="w-field__input"
-               value="{{ session.expected_interval_hours|default_if_none:'' }}">
+               value="{{ session.expected_interval_hours|default_if_none:''|unlocalize }}">
         <p class="w-field__help-text">{% trans "How often a file is expected. Leave empty when there is no schedule." %}</p>
     </div>
     <div class="uwiz-actions">
