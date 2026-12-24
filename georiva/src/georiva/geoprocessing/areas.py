@@ -30,7 +30,9 @@ def contour(field, x, y, level: float, direction: str = ABOVE) -> MultiPolygon:
     """The area where ``field`` is at or above ``level`` (``above``), or at or below it (``below``).
 
     ``field`` is ``(len(y), len(x))``. A missing value (NaN) is outside; an area
-    reaching the grid's edge is closed along it, half a cell out.
+    reaching the grid's edge is closed along it, half a cell out. A cell equal to the
+    level is inside: the line is drawn a millionth of the field's spread short of it
+    (:func:`_just_under`), so it passes just outside that cell's centre.
     """
     if direction not in DIRECTIONS:
         raise ValueError(f"A direction is {' or '.join(DIRECTIONS)}, not {direction!r}")
@@ -39,11 +41,15 @@ def contour(field, x, y, level: float, direction: str = ABOVE) -> MultiPolygon:
         values, level = -values, -float(level)
     level = float(level)
     finite = np.isfinite(values)
-    if not finite.any() or not (values[finite] >= level).any():
+    if not finite.any():
+        return MultiPolygon()
+    lowest, highest = float(values[finite].min()), float(values[finite].max())
+    level = _just_under(level, highest - lowest)
+    if highest <= level:
         return MultiPolygon()
     # Outside: a value as far below the level as the highest is above it, so an edge
     # with the outside falls about half way to the next cell centre.
-    outside = level - (values[finite].max() - level) - 1.0
+    outside = level - (highest - level)
     padded = np.pad(np.where(finite, values, outside), 1, constant_values=outside)
 
     from skimage.measure import find_contours
@@ -60,6 +66,13 @@ def contour(field, x, y, level: float, direction: str = ABOVE) -> MultiPolygon:
             if polygon.area > 0:
                 rings.append(polygon)
     return _nest(rings)
+
+
+def _just_under(level: float, spread: float) -> float:
+    """``level`` lowered by a millionth of the field's ``spread``, and by no less than what a 32-bit value
+    of it may be rounded by (0.7 is stored as 0.69999999): a contour at the level itself leaves out the
+    cells equal to it."""
+    return level - (max(spread * 1e-6, abs(level) * 2.0**-23) or 1e-6)
 
 
 def _padded_axis(axis: np.ndarray) -> np.ndarray:

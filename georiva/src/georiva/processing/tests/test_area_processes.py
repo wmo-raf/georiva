@@ -171,6 +171,13 @@ class ContourAreasTests(SimpleTestCase):
         self.assertGreater(level_100["area_km2"], 0)
         self.assertGreaterEqual(level_100["max"], 100)
 
+    def test_a_level_that_is_the_highest_class_has_its_area(self):
+        classes = np.zeros((20, 20))
+        classes[5:10, 5:10] = 3
+        summary = areas.contour_areas(field(classes, units="1"), levels=[3]).summary()
+        self.assertFalse(summary["empty"])
+        self.assertEqual((summary["levels"][0]["polygons"], summary["levels"][0]["max"]), (1, 3.0))
+
     def test_nothing_above_any_level_is_empty(self):
         summary = areas.contour_areas(field(np.zeros((20, 20))), levels=[30, 50], direction="above").summary()
         self.assertTrue(summary["empty"])

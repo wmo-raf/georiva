@@ -63,6 +63,36 @@ class ContourTests(unittest.TestCase):
         self.assertEqual(len(shape.geoms), 1)
         self.assertEqual(len(shape.geoms[0].interiors), 1)
 
+    def test_cells_equal_to_the_level_are_in_the_area(self):
+        """Whole numbers (alert classes) whose highest is the level: an area at class 3, not nothing."""
+        classes = np.full((20, 20), 1.0, dtype="float32")
+        classes[5:10, 5:10] = 3.0
+        shape = areas.contour(classes, X, Y, 3, "above")
+        self.assertEqual(len(shape.geoms), 1)
+        # Five cells a side, drawn through the centres of the outer ones: four cells a side.
+        self.assertAlmostEqual(shape.area, (4 * STEP) ** 2, places=5)
+        self.assertEqual(areas.extremes_inside(classes, X, Y, shape), (3.0, 3.0))
+        below = areas.contour(-classes, X, Y, -3, "below")
+        self.assertAlmostEqual(below.symmetric_difference(shape).area, 0.0, places=9)
+
+    def test_cells_equal_to_the_level_beside_higher_ones_are_in_the_area(self):
+        classes = np.full((20, 20), 1.0, dtype="float32")
+        classes[5:10, 5:10] = 3.0
+        classes[5:10, 10:12] = 4.0
+        shape = areas.contour(classes, X, Y, 3, "above")
+        self.assertAlmostEqual(shape.bounds[0], X[5], places=5)
+        self.assertGreater(shape.bounds[2], X[11])
+
+    def test_a_field_all_at_the_level_is_all_in_the_area(self):
+        for value in (3.0, 0.0):
+            shape = areas.contour(np.full((20, 20), value, dtype="float32"), X, Y, value, "above")
+            self.assertAlmostEqual(shape.area, 1.0, delta=0.15)
+
+    def test_a_level_a_32_bit_value_rounds_below_is_still_reached(self):
+        # float32(0.7) is 0.699999988.
+        shape = areas.contour(np.full((20, 20), 0.7, dtype="float32"), X, Y, 0.7, "above")
+        self.assertAlmostEqual(shape.area, 1.0, delta=0.15)
+
 
 class CleanTests(unittest.TestCase):
     def test_two_close_blobs_merge(self):

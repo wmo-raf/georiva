@@ -110,7 +110,7 @@ def _numbers(levels) -> list[float]:
     accepts=Kind.RASTER,
     produces=Kind.VECTOR,
     units=UnitRule.SAME,
-    version="1",
+    version="2",
     fields={"levels": Field.LEVELS},
     choices={"direction": {"above": "Above (at or above the level)", "below": "Below (at or below the level)"}},
 )
