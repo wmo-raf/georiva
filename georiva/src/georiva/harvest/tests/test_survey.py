@@ -1269,6 +1269,62 @@ class FileLocationTests(SurveyMixin, SimpleTestCase):
                 self.assertEqual(self.upstream.probed, [])
                 self.assertFalse(found.harvestable)
 
+    #: Addresses refused for how they are spelled, on a host whose other files are fine (#1077).
+    MISSPELLED = (
+        "https://data.elsewhere.example/quick look.tif",
+        "https://user:secret@data.elsewhere.example/look.tif",
+        "https://data.elsewhere.example:99999/look.tif",
+        "https://data.elsewhere.example/" + "x" * 500 + ".tif",
+    )
+
+    def test_one_misspelled_address_is_refused_alone_whichever_file_is_listed_first(self):
+        good = "https://data.elsewhere.example/rain.tif"
+        for bad in self.MISSPELLED:
+            for order in (("look", "rain"), ("rain", "look")):
+                with self.subTest(bad=bad[:60], order=order):
+                    self.upstream.items, self.upstream.probed, self.upstream.hosts_resolved = [], [], []
+                    hrefs = {"look": bad, "rain": good}
+                    self.upstream.add_item(
+                        day(1), {key: UpstreamAsset(href=hrefs[key], media_type=COG) for key in order}
+                    )
+
+                    found = self.survey()
+
+                    self.assertTrue(found.harvestable)
+                    readable = {asset.key: asset.readable for asset in found.assets}
+                    self.assertEqual(readable, {"look": False, "rain": True})
+                    # The refused address is never opened, though its host is one that may be.
+                    self.assertEqual([href for href, _ in self.upstream.probed], [good])
+                    (location,) = found.proposed_locations
+                    self.assertEqual((location.host, location.problem), ("data.elsewhere.example", ""))
+                    self.assertEqual(self.upstream.hosts_resolved, ["data.elsewhere.example"])
+
+    def test_an_s3_address_naming_no_file_does_not_refuse_the_rest_of_its_bucket(self):
+        self.upstream.add_item(
+            day(1),
+            {
+                "look": UpstreamAsset(href=f"s3://{BUCKET}", media_type=COG),
+                "rain": UpstreamAsset(href=f"s3://{BUCKET}/1.tif", media_type=COG),
+            },
+        )
+
+        found = self.survey()
+
+        self.assertEqual([href for href, _ in self.upstream.probed], [f"https://{BUCKET_HOST}/1.tif"])
+        self.assertEqual([loc.host for loc in found.proposed_locations], [BUCKET_HOST])
+        self.assertEqual(self.upstream.regions_asked, [BUCKET])
+
+    def test_a_private_host_is_never_opened_however_many_of_its_files_are_listed(self):
+        self.upstream.addresses["data.internal.example"] = ["10.0.0.7"]
+        hrefs = {"a": "https://data.internal.example/a b.tif", "b": "https://data.internal.example/b.tif"}
+        self.upstream.add_item(day(1), {k: UpstreamAsset(href=href, media_type=COG) for k, href in hrefs.items()})
+
+        found = self.survey()
+
+        self.assertEqual((found.shape, found.proposed_locations), (Shape.NEEDS_ACCOUNT, []))
+        self.assertEqual(self.upstream.probed, [])
+        self.assertIn("private", {asset.key: asset.problem for asset in found.assets}["b"])
+
     def test_a_plain_http_host_is_not_proposed(self):
         self.add_days(lambda n: f"http://data.elsewhere.example/{n}.tif")
 

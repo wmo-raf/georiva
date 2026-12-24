@@ -732,18 +732,18 @@ def _survey_store(
     # Every store asset's declaration counts: the `s3://` twin often carries what the `https` one leaves out.
     declared = sorted({_as_prefix(place) for other in described.assets.values() for place in other.chunk_locations})
     places = _Places(upstream, catalog_url)
-    location, href = places.of(asset.href)
+    location, href, refusal = places.of(asset.href)
 
     def verdict(shape, reason, axes, *, readable=False, problem="", **store):
-        here = FileLocation(location.host, location.bucket, location.own, readable, location.problem or problem)
+        here = FileLocation(location.host, location.bucket, location.own, readable, refusal or problem)
         said = SurveyedStore(href=href, chunk_locations=declared, **store)
-        error = location.problem or (probe.detail if probe else "")
+        error = refusal or (probe.detail if probe else "")
         details = {"address": href, "error": error, "found": axes.summary()}
         details = {key: value for key, value in details.items() if value}
         return CollectionSurvey(shape, reason, sampled, locations=[here], store=said, axes=axes, details=details)
 
     # Judged as a harvest will judge it, and never opened anywhere that judgement refuses.
-    probe, why_not_read = None, location.problem
+    probe, why_not_read = None, refusal
     if not why_not_read:
         progress(OPENING_STORE)
         probe = upstream.describe_store(href)
@@ -1097,23 +1097,31 @@ def _samples(items, rasters):
 
 
 class _Places:
-    """The places a collection's files live, each worked out and judged once."""
+    """The places a collection's files live, each worked out once and its host
+    looked up once. An address is judged by itself: how one file's is spelled
+    says nothing of the others kept beside it (#1077)."""
 
     def __init__(self, upstream, catalog_url: str):
         self.upstream = upstream
         self.own_host = (urlsplit(catalog_url).hostname or "").lower()
         self._found: dict[str, FileLocation] = {}
+        self._allowlists: dict[str, AssetHostAllowlist] = {}
 
-    def of(self, href: str) -> tuple[FileLocation, str]:
-        """The place `href` is in, and `href` as a harvest would store it."""
+    def of(self, href: str) -> tuple[FileLocation, str, str]:
+        """The place `href` is in, `href` as a harvest would store it, and why
+        that may not be opened: empty when it may."""
         bucket = s3_bucket_of(href)
         name = f"s3://{bucket}" if bucket is not None else self._host(href)
         if name not in self._found:
             self._found[name] = self._locate(href, bucket)
+            # Judged as a harvest will judge it, before anything is opened there.
+            self._allowlists[name] = AssetHostAllowlist(
+                {self._found[name].host}, allow_http=False, resolve=self.upstream.resolve_host
+            )
         location = self._found[name]
         if location.bucket and location.host:
             href = PinnedBuckets({location.bucket: location.host}).locate(href)
-        return location, href
+        return location, href, location.problem or self._allowlists[name].refusal(href) or ""
 
     @staticmethod
     def _host(href: str) -> str:
@@ -1130,12 +1138,9 @@ class _Places:
                 return FileLocation(
                     host="", bucket=bucket, problem="the bucket's public address could not be worked out"
                 )
-            located = PinnedBuckets({bucket: host}).locate(href)
         else:
-            host, located = (urlsplit(href).hostname or "").lower(), href
-        # Judged as a harvest will judge it, before anything is opened there.
-        refusal = AssetHostAllowlist({host}, allow_http=False, resolve=self.upstream.resolve_host).refusal(located)
-        return FileLocation(host=host, bucket=bucket or "", own=host == self.own_host, problem=refusal or "")
+            host = (urlsplit(href).hostname or "").lower()
+        return FileLocation(host=host, bucket=bucket or "", own=host == self.own_host)
 
     def locations(self, assets: list[SurveyedAsset]) -> list[FileLocation]:
         """Every place found, each with whether a file there could be read."""
@@ -1157,10 +1162,12 @@ class _Located(SurveyedAsset):
     location: FileLocation | None = None
 
 
-def _survey_asset(key: str, asset: UpstreamAsset, location: FileLocation, href: str, upstream) -> _Located:
+def _survey_asset(
+    key: str, asset: UpstreamAsset, location: FileLocation, href: str, refusal: str, upstream
+) -> _Located:
     said = {"key": key, "title": asset.title, "unit": asset.unit, "nodata": asset.nodata, "location": location}
-    if location.problem:
-        return _Located(**said, problem=location.problem)
+    if refusal:
+        return _Located(**said, problem=refusal)
 
     stats = asset.statistics
     lifted = stats is not None and stats.minimum is not None and stats.maximum is not None
