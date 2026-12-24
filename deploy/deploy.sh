@@ -332,7 +332,7 @@ update_plugins() {
         [[ "$service" == georiva ]] || rest+=("$service")
     done <<<"$services"
     if ((${#rest[@]})); then
-        info "restarting ${rest[*]}"
+        info "restarting ${rest[*]}. The workers first finish what they are doing, for at most 5 minutes"
         docker compose restart "${rest[@]}"
     fi
     info "plugins updated; every service that loads them has restarted"
@@ -439,6 +439,7 @@ main() {
     info "starting $version"
     local before
     before="$(containers)"
+    [[ -z "$before" ]] || info "the workers first finish what they are doing, for at most 5 minutes"
     trap - "${signals[@]}"
     if ! docker compose up -d --remove-orphans; then
         report_failed_services

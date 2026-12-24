@@ -168,6 +168,11 @@ start_celery_worker() {
 # which is why this builds its own line instead of delegating above — and why
 # it takes no extra celery args.
 #
+# On a code change, watchfiles kills a worker that has not stopped --sigint-timeout seconds
+# after it was asked to. That is longer than the worker takes to hand its unfinished tasks
+# back to the queue (GEORIVA_CELERY_WORKER_STOP_SECONDS): killed first, they would wait 7
+# hours. When the container is stopped it is 5 seconds whatever this says.
+#
 # Args: queue, worker node name.
 start_celery_worker_dev() {
     local queue="$1" node_name="$2"
@@ -180,6 +185,7 @@ start_celery_worker_dev() {
 
     exec watchfiles \
         --filter python \
+        --sigint-timeout 30 \
         "celery -A georiva worker -Q ${queue} -n ${node_name} -l ${GEORIVA_CELERY_WORKER_LOG_LEVEL} ${concurrency_flag} ${max_memory_flag}" \
         /georiva/app/src/
 }

@@ -204,7 +204,11 @@ declaration, so the same test walks the package AST and fails if any dispatch si
 **Task patterns** (seen in `ingestion/tasks.py` and `core/tasks.py`):
 
 - `bind=True` for access to `self.request.id` (worker ID for locking)
-- `acks_late=True` — message acknowledged only after completion
+- `acks_late=True` — message acknowledged only after completion. A task whose process is killed then goes back to the
+  head of its queue, without limit: one that can exhaust the worker's memory and holds no lock sets
+  `reject_on_worker_lost=False`, and a fetch is acknowledged as it starts, as its sweep recovers it (ADR 0071)
+- A worker asked to stop gives its tasks `GEORIVA_CELERY_WORKER_STOP_SECONDS` (240), then hands them back to the queue
+  (`config/celery.py`); the compose files' `stop_grace_period` must stay longer (ADR 0071)
 - Late imports inside task body to avoid circular imports
 - `sync` parameter on sweep tasks for testability: `dispatch = task.delay if not sync else task.run`
 
