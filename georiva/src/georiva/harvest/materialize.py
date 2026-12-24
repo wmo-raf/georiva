@@ -31,6 +31,12 @@ narrowed to band 1 with nodata as NaN (#725). A file declaring no nodata is
 given none. Its statistics are band 1's, the band its Variable maps and every
 reader draws, without the nodata value.
 
+Two things are not copied as they are, for our files say neither (#1077). A
+file packed with a scale and an offset is saved as the values it stands for, as
+floats with NaN for nodata, so that no reader has a scale to apply. A cell the
+file's mask or alpha band hides is saved as nodata: the file's own value, or, in
+a file declaring none, NaN, its bands then floats.
+
 Nor is it clipped to the catalog's boundary, as an ingested file is: its Remote
 neighbours are served as the Upstream publishes them, and a Mixed collection
 shows one footprint across the boundary between the two (#726). A `display`
@@ -390,9 +396,10 @@ def materialize(asset_id: int, *, upstream=None, writer=None) -> str:
 
 @dataclass(frozen=True)
 class _Raster:
-    """An upstream file as read: in its own dtype, north up — a grid for a
-    one-band file, else its bands first — placed by its own bounds in its own CRS,
-    and the nodata value it declares, or None."""
+    """An upstream file as read: real values, in its own dtype unless they need
+    floats (`_real_values`), north up — a grid for a one-band file, else its bands
+    first — placed by its own bounds in its own CRS, and the nodata value it
+    holds, or None."""
 
     data: numpy.ndarray
     nodata: float | None
@@ -401,7 +408,7 @@ class _Raster:
 
 
 def _read(path: Path) -> _Raster:
-    """The file's every band as it holds them, north up."""
+    """The file's every band as the values it holds, north up."""
     import numpy
     import rasterio
 
@@ -409,9 +416,8 @@ def _read(path: Path) -> _Raster:
     from georiva.geoprocessing.placement import wgs84_extent
 
     with rasterio.open(path) as src:
-        data = src.read()
+        data, nodata = _real_values(src)
         bounds, _, crs, needs_flip = GeoTIFFFormatPlugin._spatial_from_rasterio(src)
-        nodata = src.nodata
     # Refuses a file with no place on Earth here, before anything is written for it.
     wgs84_extent(bounds, crs)
     if needs_flip:
@@ -419,6 +425,37 @@ def _read(path: Path) -> _Raster:
     if len(data) == 1:
         data = data[0]
     return _Raster(data=data, nodata=nodata, bounds=bounds, crs=crs)
+
+
+def _real_values(src) -> tuple[numpy.ndarray, float | None]:
+    """Every band of `src`, and the nodata value among them, or None: the cells
+    as stored, unless the file scales them, or hides some with a mask while
+    declaring no nodata. Those become floats wide enough to lose nothing, NaN
+    where there is no value."""
+    import numpy
+    from rasterio.enums import MaskFlags
+
+    data, nodata = src.read(), src.nodata
+    # A mask band's, or an alpha band's: a mask made only of the nodata value says nothing more than it.
+    masked = any(MaskFlags.per_dataset in flags for flags in src.mask_flag_enums)
+    hidden = src.read_masks() == 0 if masked else None
+    scaled = any(scale != 1.0 for scale in src.scales) or any(src.offsets)
+
+    if not scaled and (hidden is None or nodata is not None):
+        if hidden is not None:
+            data[hidden] = nodata
+        return data, nodata
+
+    values = data.astype(numpy.result_type(data.dtype, numpy.float32))
+    if scaled:
+        values *= numpy.reshape(src.scales, (-1, 1, 1))
+        values += numpy.reshape(src.offsets, (-1, 1, 1))
+    # Told by the cells as stored, which is what a nodata value is of.
+    if nodata is not None:
+        values[data == nodata] = numpy.nan
+    if hidden is not None:
+        values[hidden] = numpy.nan
+    return values, numpy.nan
 
 
 def _write(asset, feed, raster: _Raster, writer) -> bool:

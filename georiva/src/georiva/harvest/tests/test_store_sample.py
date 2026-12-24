@@ -14,6 +14,7 @@ from unittest import mock
 
 import icechunk
 import numpy as np
+import urllib3
 import zarr
 from django.test import SimpleTestCase
 
@@ -644,6 +645,72 @@ class ChunkRefusalTests(SimpleTestCase):
         said = upstream.chunk_refusal(self.FILE, resolve=lambda host: [PUBLIC_ADDRESS], fetch=fetch)
 
         self.assertIn("did not answer", said)
+
+
+class ChunkRefusalAddressTests(SimpleTestCase):
+    """Which of its host's addresses a web place's file is asked for at (#1077)."""
+
+    FILE = ChunkRefusalTests.FILE
+    IPV6 = "2606:4700::6810:84e5"
+
+    def refusal(self, addresses, *, unreachable=(), failure=None, status=206):
+        """What is said of the file, and the addresses it was asked for at."""
+        tried = []
+
+        def fetch(url, address, *, timeout, headers):
+            tried.append(address)
+            if address in unreachable:
+                raise failure or urllib3.exceptions.NewConnectionError(None, "Network is unreachable")
+            return mock.Mock(status=status, headers={"Location": "https://elsewhere.example/x"})
+
+        return upstream.chunk_refusal(self.FILE, resolve=lambda host: list(addresses), fetch=fetch), tried
+
+    def test_a_host_with_both_families_is_asked_on_ipv4_first(self):
+        said, tried = self.refusal([self.IPV6, PUBLIC_ADDRESS], unreachable=[self.IPV6])
+
+        self.assertIsNone(said)
+        self.assertEqual(tried, [PUBLIC_ADDRESS])
+
+    def test_an_address_that_cannot_be_connected_to_gives_way_to_the_next(self):
+        timed_out = urllib3.exceptions.ConnectTimeoutError(None, "timed out")
+        for failure in (None, timed_out):
+            with self.subTest(failure=failure):
+                said, tried = self.refusal([self.IPV6, PUBLIC_ADDRESS], unreachable=[PUBLIC_ADDRESS], failure=failure)
+
+                self.assertIsNone(said)
+                self.assertEqual(tried, [PUBLIC_ADDRESS, self.IPV6])
+
+    def test_a_host_none_of_whose_addresses_can_be_connected_to_did_not_answer(self):
+        both = [self.IPV6, PUBLIC_ADDRESS]
+        with self.assertLogs("georiva.harvest.upstream", level="WARNING"):
+            said, tried = self.refusal(both, unreachable=both)
+
+        self.assertIn("did not answer", said)
+        self.assertCountEqual(tried, both)
+
+    def test_one_private_address_among_public_ones_keeps_the_host_from_being_asked_at_all(self):
+        for private in ("10.0.0.7", "fd00::7", "::ffff:169.254.169.254"):
+            with self.subTest(private=private):
+                said, tried = self.refusal([PUBLIC_ADDRESS, private], unreachable=[PUBLIC_ADDRESS])
+
+                self.assertIn("private", said)
+                self.assertEqual(tried, [])
+
+    def test_an_answer_that_refuses_the_file_is_not_put_to_another_address(self):
+        for status, words in ((302, "sends readers on"), (404, "404")):
+            with self.subTest(status=status):
+                said, tried = self.refusal([self.IPV6, PUBLIC_ADDRESS], status=status)
+
+                self.assertIn(words, said)
+                self.assertEqual(tried, [PUBLIC_ADDRESS])
+
+    def test_a_certificate_that_is_not_the_hosts_is_not_put_to_another_address(self):
+        wrong = urllib3.exceptions.SSLError("certificate verify failed")
+        with self.assertLogs("georiva.harvest.upstream", level="WARNING"):
+            said, tried = self.refusal([self.IPV6, PUBLIC_ADDRESS], unreachable=[PUBLIC_ADDRESS], failure=wrong)
+
+        self.assertIn("did not answer", said)
+        self.assertEqual(tried, [PUBLIC_ADDRESS])
 
 
 class SampleStoreTests(SimpleTestCase):
