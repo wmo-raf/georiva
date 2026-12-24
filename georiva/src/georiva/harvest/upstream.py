@@ -1252,7 +1252,7 @@ def _sample(store, field: StoreField, ask: Callable[[str, tuple], str | None] | 
 #: Says why the file at an address in a web place may not be read, or `None` when it may (#828).
 ChunkCheck = Callable[[str], str | None]
 
-#: Seconds a web place's host has to answer for one file of it.
+#: Seconds each address of a web place's host has to answer for one file of it.
 CHUNK_TIMEOUT = 10
 
 #: How much of where a host sends its reader is repeated to an operator.
@@ -1266,8 +1266,9 @@ def chunk_refusal(
     be read; `None` when it may (#828).
 
     The host is judged as a COG's file host is (ADR 0042 §9) — `https`, a
-    public address — and one byte of the file is asked for at an address that
-    judgement saw, by a reader that follows no redirect. The store's own reader
+    public address — and one byte of the file is asked for at the addresses that
+    judgement saw, IPv4 first, by a reader that follows no redirect: the next
+    is tried only when one cannot be connected to. The store's own reader
     would follow one to any host, so a host that answers with one is refused,
     as is one that does not have the file."""
     from .asset_hosts import AssetHostAllowlist
@@ -1277,7 +1278,9 @@ def chunk_refusal(
     if addresses is None:
         return allowlist.refusal(url)
     try:
-        answer = (fetch or pinned_open)(url, addresses[0], timeout=timeout, headers={"Range": "bytes=0-0"})
+        answer = _open_at_any(
+            partial(fetch or pinned_open, url, timeout=timeout, headers={"Range": "bytes=0-0"}), addresses
+        )
     except Exception as exc:  # whatever the connection raises is an answer
         logger.warning("Web place file %s did not answer: %s", url, exc)
         return "it did not answer"
@@ -1782,6 +1785,20 @@ def pinned_open(url: str, address: str, *, timeout: float, headers: Mapping[str,
     )
 
 
+def _open_at_any(open_at: Callable, judged: list[str]):
+    """What `open_at` answers at the first of the `judged` addresses that can be
+    connected to, IPv4 first: a deployment without IPv6 must still reach a
+    dual-stack host, as a client that looks the host up itself would. Only a
+    failure to connect moves on to the next address; any other is the answer."""
+    last = None
+    for address in sorted(judged, key=lambda found: ":" in found):
+        try:
+            return open_at(address)
+        except (urllib3.exceptions.NewConnectionError, urllib3.exceptions.ConnectTimeoutError) as failed:
+            last = failed
+    raise UpstreamUnreachable(f"upstream file unreachable at any of its addresses: {last}") from last
+
+
 class StacApiClient:
     """An anonymous STAC API, or a catalog of plain files, read over HTTP.
 
@@ -1941,7 +1958,7 @@ class StacApiClient:
                 judged = addresses(url)
                 if not judged:
                     raise UpstreamUnreachable(f"upstream file is at an address not allowed: {url}")
-                response = self._open_any(url, judged)
+                response = _open_at_any(partial(self._open, url, timeout=self.timeout), judged)
                 location = response.headers.get("Location") if response.status in _REDIRECTS else None
                 if not location:
                     break
@@ -1974,19 +1991,6 @@ class StacApiClient:
         except UpstreamUnreachable:
             Path(dest).unlink(missing_ok=True)
             raise
-
-    def _open_any(self, url: str, judged: list[str]):
-        """Open `url` at the first of its judged addresses that answers,
-        IPv4 first: a deployment without IPv6 must still reach a dual-stack
-        host, as a client that looks the host up itself would. Only a failure
-        to connect moves on to the next address; any other is the answer."""
-        last = None
-        for address in sorted(judged, key=lambda found: ":" in found):
-            try:
-                return self._open(url, address, timeout=self.timeout)
-            except (urllib3.exceptions.NewConnectionError, urllib3.exceptions.ConnectTimeoutError) as failed:
-                last = failed
-        raise UpstreamUnreachable(f"upstream file unreachable at any of its addresses: {last}") from last
 
     def describe_root(self) -> UpstreamRoot:
         if self._root is None:
