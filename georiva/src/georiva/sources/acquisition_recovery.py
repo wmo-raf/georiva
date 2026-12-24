@@ -175,9 +175,12 @@ def _sweep_run(run, reason) -> None:
 
 def _record_cancelled_run(run) -> None:
     """Count the run in the feed's schedule, as its worker would have: not due again at once,
-    and nothing said of the source. A newer run's stamps stand."""
+    and nothing said of the source. A newer run's stamps stand, and a retry counts from
+    when its lineage began, as in `DataFeed._update_run_stats`."""
+    began = run.lineage_began_at()
+    link_before = Q(last_run_at__isnull=True) | Q(last_run_at__lt=began)
+    run.data_feed.collection_links.filter(link_before, collection=run.collection_id).update(last_run_at=began)
     before = Q(last_run_at__isnull=True) | Q(last_run_at__lt=run.started_at)
-    run.data_feed.collection_links.filter(before, collection=run.collection_id).update(last_run_at=run.started_at)
     type(run.data_feed)._base_manager.filter(before, pk=run.data_feed_id).update(last_run_at=run.started_at)
 
 

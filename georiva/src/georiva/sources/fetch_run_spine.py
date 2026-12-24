@@ -196,7 +196,7 @@ def run_tracked(
             fetch_run = FetchRun.begin(
                 data_feed=data_feed, collection=collection, resumed_from=resumed_from, loader_job=loader_job
             )
-        began_at = fetch_run.started_at
+        began_at = fetch_run.lineage_began_at()
 
     if fetch_run:
         result.progress = PhaseTracker(write=fetch_run.write_phases)
@@ -302,6 +302,6 @@ def record_not_attempted(
             resumed_from=resumed_from,
         )
         fetch_run.mark_failed(error=reason)
-        data_feed._update_run_stats(result, collection, started_at=fetch_run.started_at)
+        data_feed._update_run_stats(result, collection, started_at=fetch_run.lineage_began_at())
     logger.info(f"Not attempted: {reason}")
     return result

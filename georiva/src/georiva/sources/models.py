@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 from django.core.exceptions import ValidationError
 from django.core.validators import MinValueValidator
 from django.db import models
-from django.db.models import F
+from django.db.models import F, Q
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.functional import cached_property
@@ -277,15 +277,18 @@ class DataFeed(PolymorphicModel, TimeStampedModel, ClusterableModel):
     def _update_run_stats(self, result, collection, started_at=None):
         """Update feed-level and collection-link scheduling stats after a run.
 
-        The link's `last_run_at` is the run's start, so a slow failing run does
-        not push back its own next scheduled run (#480).
+        The link's `last_run_at` is the start of the scheduled run, so a slow failing run
+        does not push back its own next one (#480), nor does a retry: `started_at` is when
+        its lineage began (`FetchRun.lineage_began_at`), and a newer stamp stands (#1076).
 
         A cancelled run counts, and is not due again at once, but the feed's status stays
         what its last run came to: a cancel says nothing about the source."""
         from django.utils import timezone
 
         now = timezone.now()
-        self.collection_links.filter(collection=collection).update(last_run_at=started_at or now)
+        began = started_at or now
+        before = Q(last_run_at__isnull=True) | Q(last_run_at__lt=began)
+        self.collection_links.filter(before, collection=collection).update(last_run_at=began)
 
         stats = {"last_run_at": now}
         if not result.cancelled:
@@ -971,7 +974,6 @@ class FetchRun(models.Model):
     def cancel_asked(self) -> bool:
         """Whether this run was asked to stop, itself or through the job it runs in: read
         from the database, for whoever asks holds a row read long before."""
-        from django.db.models import Q
         from task_ferry.models import JOB_CANCELLED
 
         asked = Q(cancel_requested_at__isnull=False) | Q(loader_job__state=JOB_CANCELLED)
@@ -1001,6 +1003,14 @@ class FetchRun(models.Model):
             depth += 1
             run = run.resumed_from
         return depth
+
+    def lineage_began_at(self):
+        """When the run this one retries, or carries on, first began: its own start for a
+        run that retries nothing. What it counts as in its collection's schedule."""
+        run = self
+        while run.resumed_from_id is not None:
+            run = run.resumed_from
+        return run.started_at
 
     def retries_used(self):
         """How many of its lineage's retries this run has used. The count starts again at
@@ -1032,7 +1042,7 @@ class FetchRun(models.Model):
     def derive_counters(self):
         """Aggregate fetched/skipped/failed/bytes from this run's FetchedFiles
         without saving — the live truth while a run is still in flight."""
-        from django.db.models import Count, Q, Sum
+        from django.db.models import Count, Sum
 
         agg = self.fetched_files.aggregate(
             fetched=Count("id", filter=Q(status=FetchedFile.Status.STORED)),

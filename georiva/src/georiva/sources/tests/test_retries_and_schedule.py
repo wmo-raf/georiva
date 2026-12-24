@@ -13,10 +13,10 @@ from django.utils import timezone
 from georiva.sources.acquisition_tracking import failed_and_not_attempted
 from georiva.sources.fetch.base import FailureScope, FetchResult
 from georiva.sources.loader import Loader
-from georiva.sources.models import FetchedFile, FetchRun
+from georiva.sources.models import DataFeed, DataFeedCollectionLink, FetchedFile, FetchRun
 from georiva.sources.tests.test_cancel_fetch_job import NOT_FETCHED, STORED
 from georiva.sources.tests.test_fetch_duration_limits import FakeClock
-from georiva.sources.tests.test_recovery_not_stopped import RetriedOnceTestCase
+from georiva.sources.tests.test_recovery_not_stopped import RetriedOnceTestCase, come_due
 
 HOUR = 3600
 
@@ -142,3 +142,53 @@ class CutAtTheTimeLimitTests(RetriedOnceTestCase):
 
         self.assertEqual(FetchRun.objects.count(), 6)
         self.assertTrue(FetchRun.objects.latest("pk").parked)
+
+
+class RetriesLeaveTheScheduleAloneTests(RetriedOnceTestCase):
+    def setUp(self):
+        super().setUp()
+        DataFeed.objects.update(is_active=True)
+        self.six_hours_ago = timezone.now() - timedelta(hours=6)
+
+    def due(self):
+        return DataFeedCollectionLink.objects.get(collection=self.surface).is_due()
+
+    def started(self, run, at):
+        FetchRun.objects.filter(pk=run.pk).update(started_at=at)
+
+    def test_a_retry_does_not_put_off_the_next_scheduled_run(self):
+        run = self.failed_run(self.surface)
+        self.started(run, self.six_hours_ago)
+        DataFeedCollectionLink.objects.update(last_run_at=self.six_hours_ago)
+
+        self.sweep_and_work()
+
+        self.assertEqual(run.resumes.get().files_fetched, 4)
+        self.assertTrue(self.due())
+
+    def test_a_cancelled_retry_whose_worker_died_does_not_either(self):
+        run = self.failed_run(self.surface)
+        self.started(run, self.six_hours_ago)
+        DataFeedCollectionLink.objects.update(last_run_at=self.six_hours_ago)
+        retry = FetchRun.begin(data_feed=self.feed, collection=self.surface, resumed_from=run)
+        retry.request_cancel()
+        FetchRun.objects.filter(pk=retry.pk).update(heartbeat_at=timezone.now() - timedelta(hours=1))
+
+        self.sweep_and_work()
+
+        retry.refresh_from_db()
+        self.assertEqual(retry.status, FetchRun.Status.CANCELLED)
+        self.assertTrue(self.due())
+
+    def test_the_retry_of_a_run_whose_worker_died_counts_from_when_that_run_began(self):
+        """The dead run stamped nothing: without the retry's stamp it would be fetched again at once."""
+        an_hour_ago = timezone.now() - timedelta(hours=1)
+        run = FetchRun.begin(data_feed=self.feed, collection=self.surface)
+        run.mark_interrupted(error="worker stopped")
+        self.started(run, an_hour_ago)
+        come_due(run)
+
+        self.sweep_and_work()
+
+        self.assertEqual(DataFeedCollectionLink.objects.get().last_run_at, an_hour_ago)
+        self.assertFalse(self.due())

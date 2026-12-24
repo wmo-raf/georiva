@@ -87,8 +87,9 @@ fetching the rows that failed, with no help from the source plugin.
    requests, so the retry targets the same reference time rather than whatever
    is latest. Backoff is 5, 15, 45, then 120 minutes from when the run finished,
    with `Retry-After` as a floor; a lineage gets at most 4 retries, shared with
-   crash recovery, then is parked for an operator. `last_run_at` is stamped when
-   a run starts. A source with no plan to copy falls back to asking the source.
+   crash recovery, then is parked for an operator. A collection's
+   `last_run_at` is when its scheduled run started; a retry counts as part of that
+   run and does not move it, so the next scheduled run is not put off (#1076). A source with no plan to copy falls back to asking the source.
    A retry is always a run of its own, one that finds nothing to fetch included:
    that run is how the sweep knows it was made (#1076). A retry is dropped,
    and its run not parked, once there is nothing left for it to fetch: its
