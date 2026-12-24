@@ -68,8 +68,10 @@ unit not ready also retracts, which ends the forever-failing promotion.
   per forecast run never makes a day again from the steps retention left of it (#1078): the output stays as it was
   made, through a correction, a rebuild, a new process version or a published change to the product (which cannot make
   it anew), until it ages out of its own collection. Then it is
-  retracted like any other. A day retention has begun to delete is not made at all if it was not made before. Any
-  other product recomputes on what remains, or is retracted if it is no longer ready.
+  retracted like any other. A day retention has begun to delete is not made at all if it was not made before. The
+  step at a day's start is the day before's: with only that one gone the day is whole, and is made again, unless its
+  running total is undone from that step. Any other product recomputes on what remains, or is retracted if it is no
+  longer ready.
 - Each deleted input costs one indexed query to find what it fed, inside the delete. Bulk deletes pay it per row, as
   ADR 0032's receiver already does for assets.
 - A recomputed (not retracted) intermediate does not re-dispatch its own dependents here. They follow through the

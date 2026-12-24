@@ -300,3 +300,29 @@ class SaidInWordsTests(RunChainTestCase):
             products.validate(reader)
 
         self.assertIn(f"{fixed.name}, which is not", " ".join(refused.exception.messages))
+
+
+class MissingDayTests(RunChainTestCase):
+    """The first product's day 1 is never made: the run lacks that day's first step."""
+
+    def setUp(self):
+        super().setUp()
+        self.highest = self.make("highest", window_graph("ecmwf/aifs-tp", "tp", statistic="max"))
+        self.reader = self.make("reader", window_graph("ecmwf/highest", "tp", statistic="max"))
+        self.run_items[0].delete()
+        self.start(self.highest, self.reader)
+        self.close(self.run)
+
+    def test_it_holds_up_the_same_day_of_the_second_only(self):
+        self.assertEqual(self.made(self.highest), [(RUN_TIME, 2)])
+        self.assertEqual(self.made(self.reader), [(RUN_TIME, 2)])
+
+    def test_a_correction_to_the_next_day_still_reaches_the_second(self):
+        before = Item.objects.get(collection__derived_by=self.reader.engine_type).modified
+        self.run_items[-1].assets.get().save()
+
+        self.sweep()
+        self.sweep()
+
+        self.assertEqual(self.made(self.reader), [(RUN_TIME, 2)])
+        self.assertGreater(Item.objects.get(collection__derived_by=self.reader.engine_type).modified, before)

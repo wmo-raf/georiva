@@ -138,9 +138,11 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
      will then differ. Such a reader is held back (#1078): it runs nothing, by an arrival, a sweep or by hand, its
      outputs stand, and its page says why, until it is published with the same lookback or the other has its own back.
    - Readiness stays generic: the required inputs are present. Conditions on the data (a minimum count of years)
-     belong to the process. A `per_run` unit also needs its window whole: the step at its end, and the one at its
-     start or, for the run's first window, the run's first step (the first the run is expected to hold, else one no
-     further from the run's start than its steps are apart).
+     belong to the process. A `per_run` unit also needs its window whole: the step at its end, and its first
+     step. That of the run's first window is the run's own first (the first the run is expected to hold, else one no
+     further from the run's start than its steps are apart). That of a later one is told the same way, from the
+     window's start and with the other runs' steps there; the step at the window's start is the window before's, and
+     only a running total, undone from it, needs that one too.
    - A `per_arrival` product's arriving input is the `load_collection` whose temporal extent is the graph parameter
      `period`; a unit is `{product, period, …its variants' values}` and gives that load the period's instant.
      Ingestion publishing a period and the engine making one both queue the units it arrives for, and wake the
