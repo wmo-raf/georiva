@@ -11,7 +11,8 @@
 #
 # The compose file, nginx.conf and deploy.sh are this checkout's own, except in
 # v0.6.0, which is the real release. Every service but the proxy is a stub that
-# sleeps, so nothing is built and only the nginx image is needed. Safe beside a
+# sleeps, so nothing is built; Redis and PgBouncer are the real images where
+# they are what is tested. Safe beside a
 # running stack: the project name is this run's own, and `docker image ...`
 # (deploy.sh prunes) is answered from a file.
 
@@ -34,9 +35,11 @@ cleanup() {
         (cd "$server" && docker compose down --volumes --remove-orphans --timeout 1) >/dev/null 2>&1 || true
     fi
     docker rm --force "$COMPOSE_PROJECT_NAME-pooler" >/dev/null 2>&1 || true
+    xargs --no-run-if-empty docker volume rm <"$work/unnamed-volumes" >/dev/null 2>&1 || true
     rm -rf "$work"
 }
 trap cleanup EXIT
+: >"$work/unnamed-volumes"
 
 failures=0
 check() {
@@ -453,6 +456,80 @@ deploy v0.3.0
 check "$what" "v0.3.0 running" "$(runs)"
 mv "$work/override.yml" "$server/docker-compose.override.yml"
 login georiva test georiva
+deploy v0.3.0
+
+# --- queued work --------------------------------------------------------------------------
+
+# On the real Redis, for this part only: its image declares the volume /data is in.
+cp "$server/docker-compose.override.yml" "$work/override.yml"
+awk '/^  [a-z]/ { stub = $1 == "georiva-redis:" } !stub { print }
+    END { print "  georiva-redis: {healthcheck: {interval: 1s}}" }' \
+    "$work/override.yml" >"$server/docker-compose.override.yml"
+
+queue_task() { compose exec -T georiva-redis redis-cli rpush georiva-default "$1" >/dev/null; }
+queued() { compose exec -T georiva-redis redis-cli lrange georiva-default 0 -1 2>/dev/null | paste -sd' '; }
+empty_queue() { compose exec -T georiva-redis redis-cli flushall >/dev/null; }
+compose_quietly() { compose "$@" >"$work/compose.log" 2>&1 || { cat "$work/compose.log"; exit 1; }; }
+# v0.6.0 names no volume for Redis: `down --volumes` finds only the one its last container has.
+remember_volume() { docker inspect --format '{{range .Mounts}}{{.Name}}{{println}}{{end}}' "$(container georiva-redis)" | sed '/^$/d' >>"$work/unnamed-volumes"; }
+
+deploy v0.3.0
+empty_queue
+queue_task one
+compose_quietly down --timeout 10
+compose_quietly up -d
+check "queued work after docker compose down and up" "one" "$(queued)"
+queue_task two
+compose_quietly up -d --force-recreate --no-deps --wait georiva-redis
+check "queued work after Redis is recreated" "one two" "$(queued)"
+
+# The commands README.md gives, for this run's project instead of georiva.
+sed -n '/^\*\*Upgrading from v0.6.0 or older: the queue/,/^\.\/deploy\.sh/p' "$repo/deploy/README.md" |
+    sed -n '/^```bash$/,$p' | sed "1d; /^\.\/deploy\.sh/d; s/<new version>/v0.3.0/; s/=georiva /=$COMPOSE_PROJECT_NAME /; s/georiva_georiva-redis/${COMPOSE_PROJECT_NAME}_georiva-redis/g; s/^docker compose pull/true/" \
+    >"$work/carry-over"
+carry_over() { (cd "$server" && bash -euo pipefail "$work/carry-over") >"$work/carry-over.log" 2>&1 || { cat "$work/carry-over.log"; exit 1; }; }
+
+# From scratch: a server that has never run a release with the volume.
+from_v0_6_0() {
+    compose_quietly down --timeout 10
+    docker volume rm "${COMPOSE_PROJECT_NAME}_georiva-redis" >/dev/null 2>&1 || true
+    deploy v0.6.0
+    remember_volume
+}
+
+what="queued work, upgrading from v0.6.0"
+from_v0_6_0
+queue_task one
+deploy v0.3.0
+check "$what without carrying it over" "" "$(queued)"
+
+from_v0_6_0
+queue_task one
+carry_over
+deploy v0.3.0
+check "$what" "one" "$(queued)"
+
+what="queued work, rolling back to v0.6.0"
+queue_task two
+deploy v0.6.0
+check "$what" "one two" "$(queued)"
+compose_quietly down --timeout 10
+compose_quietly up -d
+remember_volume
+queue_task three
+carry_over
+deploy v0.3.0
+check "$what and upgrading again: what was queued last, not what the volume had" "three" "$(queued)"
+
+# The dev stack's has more databases, and one with 16 does not start on its data.
+redis_volume() {
+    GEORIVA_NETWORK_NAME=none docker compose --env-file "$server/.env" --env-file "$work/no-volumes" "$@" config --format json |
+        jq -r '.services["georiva-redis"].volumes[] | select(.target == "/data") | .source'
+}
+check "Redis's volume, and the dev stack's" "georiva-redis georiva-redis-dev" \
+    "$(redis_volume -f "$repo/docker-compose.yml") $(redis_volume -f "$repo/docker-compose.yml" -f "$repo/docker-compose.dev.yml")"
+
+mv "$work/override.yml" "$server/docker-compose.override.yml"
 deploy v0.3.0
 
 # --- the images a rollback needs -------------------------------------------------------

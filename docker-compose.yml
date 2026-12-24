@@ -156,6 +156,10 @@ services:
     # Pinned to a version: `alpine3.22` moves with every Redis patch. Bump by hand.
     image: redis:8.4.8-alpine3.22
     restart: unless-stopped
+    # The queued tasks and unread storage events. Redis writes them when it is
+    # stopped, and at its default save points while it runs.
+    volumes:
+      - georiva-redis:/data
     healthcheck:
       test: [ "CMD", "redis-cli", "ping" ]
       interval: 10s
@@ -467,6 +471,7 @@ services:
 
 volumes:
   georiva-plugins:
+  georiva-redis:
 
 networks:
   default:

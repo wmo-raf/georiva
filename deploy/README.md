@@ -213,6 +213,41 @@ your `.env` for the ones below; delete or correct any whose value you do not wan
 `DEBUG` and `AWS_STORAGE_BUCKET_NAME` are gone from `.env.sample`. They still do
 nothing, and can stay in your `.env`.
 
+**Upgrading from v0.6.0 or older: the queue.** Redis holds the tasks and storage
+events still waiting. Up to v0.6.0 its data was in a volume without a name; it is now
+in `georiva-redis`, which starts empty, so an upgrade leaves what is waiting behind.
+To take it along, run this from `deploy/` in place of a plain `./deploy.sh`. The site is
+down from the second command on:
+
+```bash
+GEORIVA_TAG=<new version> docker compose pull
+docker compose stop
+docker volume create --label com.docker.compose.project=georiva --label com.docker.compose.volume=georiva-redis georiva_georiva-redis
+docker run --rm --volumes-from "$(docker compose ps --all --quiet georiva-redis)" -v georiva_georiva-redis:/carried \
+    --entrypoint cp redis:8.4.8-alpine3.22 -a /data/. /carried/
+./deploy.sh <new version>
+```
+
+If `deploy.sh` stops before the restart, `docker compose up -d` brings the old version
+back with its queue; run all of it again for the next attempt.
+
+After a rollback to v0.6.0 the same applies to upgrading again: run all of it, or tasks
+from before the rollback can come back and run late. If the copy says `are the same file`,
+Redis is on the new volume already, and there is nothing to copy.
+
+You can also leave the queue behind. The sweeps, most of them every 5 minutes, find again
+the files that arrived, the fetch runs that stopped, and the area statistics missing from
+the last 7 days. What they do not find:
+
+- derived products that had not started: `docker compose exec georiva python manage.py run_product --all`
+  makes what is missing;
+- a model run someone asked to delete, or a harvest or retry someone asked for: ask again;
+- files of deleted items, which stay in storage:
+  `docker compose exec georiva python manage.py cleanup_asset_orphans --all` lists them, and
+  `--apply` deletes them. It does not look at collections that were deleted;
+- a collection's extent after items were deleted: `manage.py recalculate_extents`;
+- older area statistics, if boundaries had just been loaded again: `manage.py compute_boundary_stats --all`.
+
 Do not `git pull` or check out a version by hand first. Step 2 fetches the
 version itself, and the checkout sits on a detached HEAD at the version it runs,
 so there is no branch for `pull` to move — and moving the files without
@@ -406,6 +441,27 @@ That validates the new `.env` before anything restarts, then recreates the
 services whose settings changed. For a release tag the GeoRiva images are the
 ones already on the server; for `main` it moves to whatever `main` is now.
 
+## Queued work
+
+Redis holds the tasks and storage events still waiting, and the app's cache, in the volume
+`georiva_georiva-redis`. They survive an upgrade, a restart and `docker compose down`, but not
+`docker compose down --volumes`. There is no need to back it up.
+
+Redis writes its data to disk when it is stopped. While it runs it does so once an hour if
+anything changed, every 5 minutes after 100 changes and every minute after 10,000. If it is
+killed or the server loses power, tasks queued since the last write are lost, and ones
+finished since then can run again. What is found again by itself, and what is not, is
+listed under [Upgrade](#upgrade).
+
+To empty the queue, for example after restoring an older database dump, whose tasks would
+be about data that is no longer there:
+
+```bash
+docker compose down
+docker volume rm georiva_georiva-redis
+docker compose up -d
+```
+
 ## For maintainers
 
 - Images are published by the `publish` job in `.github/workflows/ci.yml`, once
@@ -426,5 +482,6 @@ ones already on the server; for `main` it moves to whatever `main` is now.
   fails when a hash is stale, or when a service mounts another file of the
   release without one.
 - `just deploy-test` runs `deploy.sh` against throwaway releases: upgrade,
-  rollback, re-run, deploys that fail, and database logins that cannot work. `just install-plugin-test` runs the
+  rollback, re-run, deploys that fail, database logins that cannot work, and queued work
+  kept across all of them. `just install-plugin-test` runs the
   build-time `plugins/install_plugin.sh` against a local git repository.
