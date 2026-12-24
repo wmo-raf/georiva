@@ -1572,6 +1572,7 @@ def data_feed_fetch_run_recover(request, feed_pk, run_pk):
         RETRY_ALREADY_UNDER_WAY,
         RETRY_CANCELLED,
         RETRY_CAP_REACHED,
+        RETRY_COLLECTION_REMOVED,
         RETRY_QUEUED,
         recover_run,
     )
@@ -1614,6 +1615,11 @@ def data_feed_fetch_run_recover(request, feed_pk, run_pk):
             messages.warning(
                 request,
                 _("Run ended — no retry queued: its fetch was cancelled."),
+            )
+        elif outcome == RETRY_COLLECTION_REMOVED:
+            messages.warning(
+                request,
+                _("Run marked as interrupted — retry not queued: its collection was removed."),
             )
         elif outcome == RETRY_CAP_REACHED:
             messages.warning(

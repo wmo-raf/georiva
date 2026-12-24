@@ -106,6 +106,46 @@ class FilesFetchedAgainByHandTests(TestCase):
         self.assertTrue(self.retry_due())
 
 
+class RemovedCollectionTests(RetriedOnceTestCase):
+    def setUp(self):
+        super().setUp()
+        self.pressure = self.link("pressure")
+
+    def test_the_retry_of_a_removed_collection_is_dropped_and_fetches_nothing(self):
+        run = self.failed_run(self.surface)
+        self.surface.delete()
+
+        self.assertEqual(self.sweep_and_work(), 0)
+
+        run.refresh_from_db()
+        self.assertEqual((run.retry_due_at, run.parked), (None, False))
+        self.assertEqual((self.fetched, LoaderJob.objects.count()), ([], 0))
+
+    def test_a_collection_removed_once_its_retry_is_queued_fetches_nothing_either(self):
+        run = self.failed_run(self.surface)
+        self.assertEqual(sweep_stale_fetch_runs()["resumed"], 1)
+        self.surface.delete()
+
+        job = self.run_job(LoaderJob.objects.get())
+
+        run.refresh_from_db()
+        self.assertEqual(job.state, "finished")
+        self.assertEqual((run.retry_due_at, run.parked), (None, False))
+        self.assertEqual((self.fetched, FetchRun.objects.count()), ([], 1))
+
+    def test_an_operator_recovering_a_run_of_a_removed_collection_is_told_why_nothing_was_queued(self):
+        run = FetchRun.begin(data_feed=self.feed, collection=self.surface)
+        self.surface.delete()
+        dial_org(self.client)
+        self.client.force_login(get_user_model().objects.create_superuser("admin_gone", "g@test.com", "pw"))
+
+        response = self.client.post(reverse("data_feed_fetch_run_recover", args=[self.feed.pk, run.pk]), follow=True)
+
+        self.assertContains(response, "its collection was removed")
+        self.assertFalse(LoaderJob.objects.exists())
+
+
+@patch("task_ferry.handler.get_executor")
 class OneRunCannotStopTheSweepTests(TestCase):
     def dead_run(self, slug, *, minutes):
         """A run of its own organisation's feed, whose worker went quiet `minutes` ago."""

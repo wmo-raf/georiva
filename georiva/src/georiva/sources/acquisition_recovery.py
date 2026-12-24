@@ -50,6 +50,7 @@ RETRY_CAP_REACHED = "cap_reached"
 RETRY_ALREADY_UNDER_WAY = "already_under_way"
 RETRY_ENQUEUE_FAILED = "enqueue_failed"
 RETRY_CANCELLED = "cancelled"
+RETRY_COLLECTION_REMOVED = "collection_removed"
 
 OPERATOR_SWEEP_REASON = "Interrupted — declared dead by an operator (targeted sweep)."
 
@@ -233,7 +234,8 @@ def dispatch_retry(run) -> str:
 
     Returns RETRY_QUEUED on success, or why it was skipped: the run already has
     a retry (a run, or a job not yet started), its retry was cancelled before it
-    had a run (the run is parked, as the job itself would do), or the enqueue failed. Whether a
+    had a run (the run is parked, as the job itself would do), its collection was removed
+    (its retry is dropped: there is nothing left to fetch), or the enqueue failed. Whether a
     newer run exists for the feed is deliberately not asked here — the schedule
     and a file feed's retry are independent (#480). A harvest's retry repeats
     the whole window, so its task drops one a later harvest has done (#683).
@@ -253,6 +255,11 @@ def dispatch_retry(run) -> str:
         logger.info("FetchRun %d: its retry was cancelled — parked", run.pk)
         run.park()
         return RETRY_CANCELLED
+
+    if run.collection_id is None:
+        logger.info("FetchRun %d: its collection was removed — its retry is dropped", run.pk)
+        run.drop_retry()
+        return RETRY_COLLECTION_REMOVED
 
     try:
         run.data_feed.get_real_instance().enqueue_retry(run)

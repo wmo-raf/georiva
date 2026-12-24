@@ -910,8 +910,8 @@ class FetchRun(models.Model):
         )
 
     def drop_retry(self):
-        """No retry is due any more: a later run has done its work. Not parked —
-        the run left no gap (#683)."""
+        """No retry is due any more: a later run has done its work, or the collection
+        it fetched was removed. Not parked — the run left no gap (#683)."""
         self.retry_due_at = None
         type(self).objects.filter(pk=self.pk).update(retry_due_at=None)
 

@@ -84,6 +84,12 @@ class LoaderJobType(JobType):
                 collections = [Collection.objects.get(pk=job.collection_id)]
             except Collection.DoesNotExist:
                 raise ValueError(f"Collection {job.collection_id} not found.") from None
+        elif job.resume_of_run is not None:
+            # Removed since the retry was queued. No collection means every collection to
+            # any other job, but a retry is only ever of its run's own.
+            job.resume_of_run.drop_retry()
+            progress.increment(95, state="The collection to retry was removed")
+            return
         else:
             collections = [link.collection for link in data_feed.collection_links.select_related("collection__catalog")]
 
