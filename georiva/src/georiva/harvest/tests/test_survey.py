@@ -857,7 +857,7 @@ class StoreSurveyTests(SurveyMixin, SimpleTestCase):
     def test_a_store_whose_maps_cross_the_180_line_is_refused_with_why(self):
         self.map_shaped()
         why = "its map crosses the 180° line"
-        self.upstream.misplaced = {"temperature_2m": why, "wind_u_10m": why}
+        self.upstream.why_misplaced = {"temperature_2m": why, "wind_u_10m": why}
 
         found = self.survey()
 
@@ -867,7 +867,7 @@ class StoreSurveyTests(SurveyMixin, SimpleTestCase):
 
     def test_only_the_arrays_on_such_a_grid_are_not_offered(self):
         self.map_shaped()
-        self.upstream.misplaced = {"wind_u_10m": "its map crosses the 180° line"}
+        self.upstream.why_misplaced = {"wind_u_10m": "its map crosses the 180° line"}
 
         found = self.survey()
 
@@ -1322,7 +1322,7 @@ class MisplacedFileTests(SurveyMixin, SimpleTestCase):
     WHY = "its map crosses the 180° line without going all the way round the globe"
 
     def misplace(self, href):
-        self.upstream.probes[href] = AssetProbe(readable=True, tiled=True, overviews=True, misplaced=self.WHY)
+        self.upstream.probes[href] = AssetProbe(readable=True, tiled=True, overviews=True, why_misplaced=self.WHY)
 
     def test_a_collection_of_such_files_is_refused_with_why(self):
         self.add_days(lambda n: "https://data.upstream.example/pacific.tif")

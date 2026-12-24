@@ -367,7 +367,7 @@ class PackedStoreTests(ReadsALocalStore, SimpleTestCase):
                 array = self.store.arrays[0].path
 
                 np.testing.assert_allclose(values.field(self.store.at(array, 0, 0)).bounds, (0, -20, 80, 20))
-                self.assertEqual(read_store_arrays(self.store.storage)[array].misplaced, "")
+                self.assertEqual(read_store_arrays(self.store.storage)[array].why_misplaced, "")
 
     def test_a_vector_is_computed_from_the_real_values_of_its_parts(self):
         self.write(stored_numbers(-32768, rest=30), {"scale_factor": 0.1, "_FillValue": -32768}, name="u")

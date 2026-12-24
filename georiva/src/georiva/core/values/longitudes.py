@@ -17,7 +17,7 @@ from affine import Affine
 from georiva.formats.base import UnsupportedGridError
 from georiva.formats.grid import recentred, require_degrees
 
-#: Why a grid across the 180° line is refused, for an operator, after what it is said of (:func:`misplaced`).
+#: Why a grid across the 180° line is refused, for an operator, after what it is said of (:func:`why_cells_misplaced`).
 CROSSES_180 = (
     "its map crosses the 180° line without going all the way round the globe, "
     "and GeoRiva cannot read the part past the line yet"
@@ -26,7 +26,7 @@ CROSSES_180 = (
 
 def from_180_west(src):
     """``src``, an open raster, with its columns from 180 west where it keeps them otherwise; itself
-    where it does not, or where its columns cannot be put so (:func:`misplaced`)."""
+    where it does not, or where its columns cannot be put so (:func:`why_cells_misplaced`)."""
     laid_out = laid_out_from_180_west(src.transform, src.crs, src.width, src.height)
     return _From180West(src, *laid_out) if laid_out else src
 
@@ -48,7 +48,7 @@ def laid_out_from_180_west(grid: Affine, crs, width: int, height: int) -> tuple[
     return columns, Affine(grid.a, 0.0, placed[0] - grid.a / 2, 0.0, grid.e, grid.f)
 
 
-def misplaced(latitudes: np.ndarray, longitudes: np.ndarray) -> str:
+def why_cells_misplaced(latitudes: np.ndarray, longitudes: np.ndarray) -> str:
     """Why places west of Greenwich, or past 180, would be missed on a grid of these cell centres,
     for an operator, after what it is said of; empty where every place on it is read."""
     try:
@@ -62,10 +62,10 @@ def misplaced(latitudes: np.ndarray, longitudes: np.ndarray) -> str:
     return ""
 
 
-def raster_misplaced(src) -> str:
-    """:func:`misplaced`, of an open raster; empty for one on a projected grid, or that does not say its CRS."""
+def why_raster_misplaced(src) -> str:
+    """:func:`why_cells_misplaced`, of an open raster; empty for one on a projected grid, or that says no CRS."""
     cells = _in_degrees(src.transform, src.crs, src.width, src.height) if src.crs is not None else None
-    return misplaced(*cells) if cells is not None else ""
+    return why_cells_misplaced(*cells) if cells is not None else ""
 
 
 def _in_degrees(grid: Affine, crs, width: int, height: int) -> tuple[np.ndarray, np.ndarray] | None:

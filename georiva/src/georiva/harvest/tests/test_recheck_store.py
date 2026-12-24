@@ -332,7 +332,7 @@ class ChangedVerdictTests(StoreRecheckMixin, TestCase):
         # An earlier check stopped it for this.
         HarvestFeed.objects.filter(pk=self.feed.pk).update(upstream_refusal="It crosses the 180° line.")
         self.publish_store(places=(GFS_BUCKET, MOVED_BUCKET))
-        self.upstream.misplaced = dict.fromkeys(self.arrays, CROSSES_180)
+        self.upstream.why_misplaced = dict.fromkeys(self.arrays, CROSSES_180)
 
         page = self.look()
 
@@ -347,7 +347,7 @@ class ChangedVerdictTests(StoreRecheckMixin, TestCase):
 
     def test_one_of_them_beside_maps_that_can_be_shown_stays_offered(self):
         self.publish_store(arrays={**self.arrays, "precipitation_surface": (RUN_STEP_GRID, WHOLE_FIELD)})
-        self.upstream.misplaced = {"temperature_2m": CROSSES_180, "wind_u_10m": "its map is not placed in degrees"}
+        self.upstream.why_misplaced = {"temperature_2m": CROSSES_180, "wind_u_10m": "its map is not placed in degrees"}
 
         page = self.look()
         self.answer({"offer_arrays": "1"})
@@ -359,7 +359,7 @@ class ChangedVerdictTests(StoreRecheckMixin, TestCase):
 
     def test_maps_that_cannot_be_placed_at_all_still_stop_it(self):
         self.publish_store()
-        self.upstream.misplaced = {"temperature_2m": "its map is not placed in degrees", "wind_u_10m": CROSSES_180}
+        self.upstream.why_misplaced = {"temperature_2m": "its map is not placed in degrees", "wind_u_10m": CROSSES_180}
 
         self.look()
 

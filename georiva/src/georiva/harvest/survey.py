@@ -650,8 +650,8 @@ def survey_collection(
         assets = list(pool.map(lambda found: _survey_asset(*found, upstream), located))
     locations = places.locations(assets)
     if not any(asset.readable for asset in assets):
-        if misplaced := next((asset.problem for asset in assets if asset.misplaced), ""):
-            reason = f"{_REASONS[Shape.UNPLACED_RASTERS]}: {misplaced}."
+        if why := next((asset.problem for asset in assets if asset.misplaced), ""):
+            reason = f"{_REASONS[Shape.UNPLACED_RASTERS]}: {why}."
             return CollectionSurvey(Shape.UNPLACED_RASTERS, reason, sampled, assets, locations)
         problem = next((asset.problem for asset in assets if asset.problem), "")
         reason = f"{_REASONS[Shape.NEEDS_ACCOUNT]} ({problem})" if problem else _REASONS[Shape.NEEDS_ACCOUNT]
@@ -782,7 +782,7 @@ def _survey_store(
             why_not_read = probe.problem or "it could not be opened"
     read = not why_not_read
     if read:
-        cube = _as_the_store_says(cube, probe.chunking, held=probe.codecs.keys(), misplaced=probe.misplaced)
+        cube = _as_the_store_says(cube, probe.chunking, held=probe.codecs.keys(), why_misplaced=probe.why_misplaced)
 
     shape, fields, shape_said = _store_shape(cube)
     if shape is StoreShape.UNKNOWN and not read:
@@ -1039,8 +1039,8 @@ def _axes(array: CubeArray, cube: UpstreamCube, horizontal: dict[str, str]) -> t
     if array.disputed:
         said = ", ".join(f"“{name}”" for name in array.disputed)
         return [], f"Its collection and the store disagree on what it is divided by ({said}).", []
-    if array.misplaced:
-        return [], _sentence(array.misplaced), []
+    if array.why_misplaced:
+        return [], _sentence(array.why_misplaced), []
     return axes, "", selectable
 
 
@@ -1063,11 +1063,11 @@ def _run_axis(array: CubeArray, cube: UpstreamCube, times: list[int]) -> int:
     return dated[0] if len(dated) == 1 else times[0]
 
 
-def _as_the_store_says(cube: UpstreamCube, chunking: dict[str, StoreChunking], *, held, misplaced) -> UpstreamCube:
+def _as_the_store_says(cube: UpstreamCube, chunking: dict[str, StoreChunking], *, held, why_misplaced) -> UpstreamCube:
     """`cube` with what the store itself says in place of what the collection
     published: which of its arrays the store holds (`held`), each one's
     chunking, each dimension's size, and why an array's maps would be
-    `misplaced` (ADR 0052 §1). What kind each dimension
+    `why_misplaced` (ADR 0052 §1). What kind each dimension
     is stays the collection's to say, and so do the names it is known by
     wherever the store names it otherwise; an array the store says nothing
     readable of keeps the collection's word."""
@@ -1075,7 +1075,7 @@ def _as_the_store_says(cube: UpstreamCube, chunking: dict[str, StoreChunking], *
     for path, array in cube.arrays.items():
         if path not in held:
             continue
-        array = replace(array, misplaced=misplaced.get(path, ""))
+        array = replace(array, why_misplaced=why_misplaced.get(path, ""))
         said = chunking.get(path)
         named = said.dimensions if said else ()
         unknown = not named or not set(named) <= cube.dimensions.keys()
@@ -1235,8 +1235,8 @@ def _survey_asset(
     probe = upstream.probe_asset(href, estimate_range=not lifted)
     if not probe.readable:
         return _Located(**said, href=href, problem=probe.problem or "the file could not be read")
-    if probe.misplaced:
-        return _Located(**said, href=href, problem=probe.misplaced, misplaced=True)
+    if probe.why_misplaced:
+        return _Located(**said, href=href, problem=probe.why_misplaced, misplaced=True)
 
     if lifted:
         low, high, source = stats.minimum, stats.maximum, "upstream"

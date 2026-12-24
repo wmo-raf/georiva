@@ -31,15 +31,15 @@ import urllib3
 
 from georiva.core.selection import Selection, field_key, index_of
 from georiva.core.time_statistic import Declared, from_store_array
-from georiva.core.values.longitudes import raster_misplaced
+from georiva.core.values.longitudes import why_raster_misplaced
 from georiva.core.values.store import (
     StoreUnreadable,
-    misplaced,
+    one_per_file,
     refused_place,
     repository_storage,
     store_coordinate,
-    stored_spans,
     unpacked,
+    why_array_misplaced,
 )
 
 logger = logging.getLogger(__name__)
@@ -105,7 +105,7 @@ class CubeArray:
     chunks: tuple[int, ...] | None = None
     #: Why its maps could not be placed, or places on them would be missed, as the store's own
     #: latitudes and longitudes show; empty when neither is so, or none was read.
-    misplaced: str = ""
+    why_misplaced: str = ""
     #: The dimensions only one of the store and the collection gives it. A harvest takes them
     #: from the collection, so an array with any could never be read (#1077).
     disputed: tuple[str, ...] = ()
@@ -189,7 +189,7 @@ class AssetProbe:
     value_min: float | None = None
     value_max: float | None = None
     #: Why places on its map would be missed, for an operator; empty when none would (#1077).
-    misplaced: str = ""
+    why_misplaced: str = ""
 
 
 class StoreFormat(StrEnum):
@@ -225,7 +225,7 @@ class StoreArrayMetadata:
     chunking: StoreChunking | None = None
     #: Why its maps could not be placed, or places on them would be missed, for an operator;
     #: empty when neither is so, or its latitudes and longitudes could not be read (#1077).
-    misplaced: str = ""
+    why_misplaced: str = ""
 
 
 @dataclass(frozen=True)
@@ -242,7 +242,7 @@ class StoreProbe:
     #: How each array is divided up, by its path, where its metadata says.
     chunking: dict[str, StoreChunking] = field(default_factory=dict)
     #: Why an array's maps could not be placed, or places on them would be missed, by its path, where that is so.
-    misplaced: dict[str, str] = field(default_factory=dict)
+    why_misplaced: dict[str, str] = field(default_factory=dict)
     store_format: StoreFormat = StoreFormat.ICECHUNK
     #: What its library said, word for word, where it did not open: for the
     #: verdict's technical details, never its headline.
@@ -932,7 +932,7 @@ def probe_raster(path: str, *, estimate_range: bool, timeout: float = PROBE_TIME
                 crs=src.crs.to_string() if src.crs else "",
                 value_min=low,
                 value_max=high,
-                misplaced=raster_misplaced(src),
+                why_misplaced=why_raster_misplaced(src),
             )
     except (RasterioError, OSError, ValueError) as exc:
         return AssetProbe(readable=False, problem=str(exc)[:300] or type(exc).__name__)
@@ -1083,7 +1083,8 @@ def read_store_arrays(
     arrays, known = asyncio.run(_array_metadata(store)), {}
     return {
         path: replace(
-            array, misplaced=misplaced(store, path, array.chunking.dimensions if array.chunking else (), known)
+            array,
+            why_misplaced=why_array_misplaced(store, path, array.chunking.dimensions if array.chunking else (), known),
         )
         for path, array in arrays.items()
     }
@@ -1218,7 +1219,7 @@ def probe_store(href: str, *, timeout: float = STORE_TIMEOUT) -> StoreProbe:
             readable=True,
             codecs={path: array.codecs for path, array in arrays.items()},
             chunking={path: array.chunking for path, array in arrays.items() if array.chunking is not None},
-            misplaced={path: array.misplaced for path, array in arrays.items() if array.misplaced},
+            why_misplaced={path: array.why_misplaced for path, array in arrays.items() if array.why_misplaced},
             store_format=kind,
         )
     except TimedOut:
@@ -1343,7 +1344,7 @@ def _newest_whole(
     arriving is not whole beside an older one that has all its steps.
     """
     sizes = dict(zip(field.axes, array.shape, strict=True))
-    if any(span != 1 for part, span in zip(field.axes, stored_spans(array), strict=True) if part in _TIME_PARTS):
+    if not all(one_per_file(array, at) for at, part in enumerate(field.axes) if part in _TIME_PARTS):
         return None, "it keeps several time steps in one file, which GeoRiva cannot read yet", ()
 
     def cell(**at):
@@ -1390,7 +1391,7 @@ def _sample(store, field: StoreField, ask: Callable[[str, tuple], str | None] | 
     where = tuple({**chosen, **at}.get(part, slice(None)) for part in field.axes)
     if ask is not None and (refused := ask(field.path, where)):
         return FieldSample(readable=False, problem=refused)
-    if refused := misplaced(store, field.path, array.metadata.dimension_names or (), {}):
+    if refused := why_array_misplaced(store, field.path, array.metadata.dimension_names or (), {}):
         return FieldSample(readable=False, problem=refused)
     raw = np.asarray(array[where])
     try:
@@ -1685,7 +1686,7 @@ def _field_steps(
             raise _StoreMisdescribed(f"“{field.path}” is not laid out as its collection says")
         # A step is asked about by the file it is kept in, which is its own only while a
         # file is one step: a store laid out otherwise would list the wrong steps (#1077).
-        if stored_spans(array)[field.axes.index(part)] != 1:
+        if not one_per_file(array, field.axes.index(part)):
             raise _StoreMisdescribed(f"“{field.path}” no longer keeps one map per time step")
 
     chosen = _selected(store, field, array, known)
@@ -1758,7 +1759,7 @@ def _selected(store, field: StoreField, array, known: dict) -> dict[str, int]:
         index = index_of(coordinate, value)
         if index is None:
             raise _StoreMisdescribed(f"“{field.path}” no longer has “{value}” among its “{part}”")
-        if stored_spans(array)[position] != 1:
+        if not one_per_file(array, position):
             raise _StoreMisdescribed(f"“{field.path}” no longer keeps one map per “{part}”")
         chosen[part] = index
     if selected:

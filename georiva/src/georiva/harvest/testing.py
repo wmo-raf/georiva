@@ -129,7 +129,7 @@ class FakeUpstream:
         #: How each store's arrays are divided up, as the store itself says, by its address and the array's path.
         self.store_chunking: dict[str, dict[str, StoreChunking]] = {}
         #: Why places on an array's map would be missed, by its path in the store.
-        self.misplaced: dict[str, str] = {}
+        self.why_misplaced: dict[str, str] = {}
         #: The Store format of each store, by its address: an Icechunk repository unless a test says otherwise.
         self.store_formats: dict[str, StoreFormat] = {}
         #: A message for a store that cannot be opened.
@@ -513,7 +513,7 @@ class FakeUpstream:
             codecs=dict(self.stores[href]),
             chunking=dict(self.store_chunking.get(href, {})),
             store_format=self.store_formats.get(href, StoreFormat.ICECHUNK),
-            misplaced=dict(self.misplaced),
+            why_misplaced=dict(self.why_misplaced),
         )
 
     def sample_store(
