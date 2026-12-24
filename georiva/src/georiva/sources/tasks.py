@@ -145,9 +145,14 @@ def _run_and_hand_on(tick):
     return result
 
 
+def schedule_name(data_feed_id) -> str:
+    """The name of a feed's PeriodicTask, whatever the feed's species."""
+    return f"georiva.sources.tasks.run_data_feed_loader:{data_feed_id}"
+
+
 def create_or_update_data_feed_periodic_task(data_feed):
     """Create/update one PeriodicTask per DataFeed (not per collection)."""
-    name = f"georiva.sources.tasks.run_data_feed_loader:{data_feed.pk}"
+    name = schedule_name(data_feed.pk)
     # The feed's own species decides which task its schedule fires.
     data_feed = data_feed.get_real_instance()
 
@@ -183,6 +188,11 @@ def update_collection_data_feed_periodic_task(sender, instance, **kwargs):
             create_or_update_data_feed_periodic_task(link.data_feed)
     elif isinstance(instance, DataFeed):
         create_or_update_data_feed_periodic_task(instance)
+
+
+def delete_data_feed_periodic_task(sender, instance, **kwargs):
+    """A deleted feed's schedule goes with it, or beat fires it for good (#1076)."""
+    PeriodicTask.objects.filter(name=schedule_name(instance.pk)).delete()
 
 
 def update_link_data_feed_periodic_task(sender, instance, **kwargs):

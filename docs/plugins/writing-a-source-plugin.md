@@ -114,7 +114,8 @@ Each selected entry provisions one `Collection`, one `Variable` per declared
 variable, and one `DataFeedCollectionLink`.
 
 Per-collection fields, besides `name`, `time_resolution` and `variables`:
-`description`, `default_interval_minutes` (pre-fills the link's interval),
+`description`, `default_interval_minutes` (the link's interval when the operator
+leaves it blank, in the wizard or adding the collection later),
 `groups`, and `is_forecast` — set it for a collection whose items belong to
 model runs, so each run is kept apart.
 
@@ -234,9 +235,38 @@ choose a naming scheme.
 
 **Fetch strategy is a separate concern.** `HTTPFetchStrategy` / `FTPFetchStrategy`
 know *how* to retrieve; your source knows *what*. Pass the strategy **class**
-(not an instance) — `Loader` instantiates it with no arguments. For
-queued APIs there is `FetchMode.ASYNC` with `check_status(job_id)`; look at
-`georiva-source-cds` rather than CHIRPS for that pattern.
+(not an instance) — `Loader` instantiates it with no arguments, so bind
+the configuration of one that needs some (below). For queued APIs there is
+`FetchMode.ASYNC` with `check_status(job_id)`; look at `georiva-source-cds` rather
+than CHIRPS for that pattern.
+
+`HTTPFetchStrategy` retries a passing server error itself, but hands a 429, or a
+503 with `Retry-After`, straight back: the Loader decides how long to wait. If
+your strategy calls the session directly, it sees those answers too, and should
+return them as failures rather than ask for something else. It asks for files
+uncompressed (`Accept-Encoding: identity`); a body sent compressed anyway is
+stored decoded, except a `.gz` file, which is stored as the `.gz` it is.
+
+`FTPFetchStrategy` speaks FTP, FTPS and SFTP:
+
+```python
+from functools import partial
+
+super().__init__(config, fetch_strategy=partial(FTPFetchStrategy, {
+    "protocol": "sftp",
+    "host": "sftp.example.org",
+    "username": config["username"],
+    "password": config["password"],   # or "private_key": the unencrypted key's text
+    "host_key": "ssh-ed25519 AAAAC3Nza...",
+}))
+```
+
+Over SFTP the server must show the `host_key` you give, or nothing is sent to it,
+so that a password never goes to someone else's machine. It takes a line of
+`ssh-keyscan <host>` or of a `known_hosts` file, or several. Leave it out and the
+connection is refused with an error that holds the key the server offered: check
+it with whoever runs the server, then set it. `"verify_host_key": False` trusts
+whoever answers. The strategy does not check an FTPS server's certificate.
 
 ### 5. Derived products — optional
 
@@ -256,8 +286,9 @@ collection definitions and the templates can never disagree about a name.
 
 `DataFeed.run_now()` → `Loader.run()`, and for each `FileRequest`:
 
-1. Skip if the file already exists in storage (it also checks sibling
-   collections, so a shared file isn't downloaded twice).
+1. Skip if the file already exists in storage. If a sibling collection holds a
+   file of that name, fetched by a request for the same content, it is copied
+   instead of downloaded (see below).
 2. Fetch to a temp path via the fetch strategy.
 3. Call your `post_process_fetched_file()`.
 4. Store it in the sources bucket.
@@ -265,13 +296,22 @@ collection definitions and the templates can never disagree about a name.
 
 You never write storage paths, STAC items, or Celery tasks.
 
-Four things the Loader does that shape what you yield:
+Five things the Loader does that shape what you yield:
 
 - **The plan is recorded before anything is fetched.** Every request becomes a
   pending `FetchedFile` row on the run, so a run shows what it meant to fetch
   as well as what it got.
 - **One request per storage path.** Two requests that would be stored under
   the same key are a slip in the source: the second is dropped with a warning.
+- **A file is shared between collections only when their requests ask for the
+  same content.** With `HTTPFetchStrategy` or `FTPFetchStrategy`, and no
+  `post_process_fetched_file()` of your own, that means the same `url` or
+  `remote_path`. Otherwise the whole requests must be equal. So put
+  everything that decides a file's content in the request: a selection of
+  variables or an area left out of it would let a collection get a sibling's
+  file. A strategy of your own that stores the file whole, and reads one param
+  only, can say so with `whole_file_param = "<that param>"`. A subclass that
+  overrides `fetch()` does not inherit it.
 - **A failure's scope decides whether the run goes on.** A fetch strategy
   marks a failed `FetchResult` with a `FailureScope`: `FILE` (this file only —
   a 404) lets the run continue; `SOURCE` (the source cannot serve us now)

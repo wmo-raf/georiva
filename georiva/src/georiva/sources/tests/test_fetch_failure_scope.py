@@ -182,9 +182,10 @@ class FTPFailureScopeTests(SimpleTestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
         self.strategy = FTPFetchStrategy({"host": "ftp.example.org"})
-        self.strategy._connection = MagicMock()
 
     def _fetch_raising(self, exc, local_path=None):
+        # A new one each time: a failure that may leave it out of step drops it.
+        self.strategy._connection = MagicMock()
         self.strategy._connection.retrbinary.side_effect = exc
         request = FileRequest(identifier="f", filename="f.grib", params={"remote_path": "/data/f.grib"})
         return self.strategy.fetch(request, local_path or self.tmp / "f.grib")

@@ -191,7 +191,11 @@ class CoreConfig(AppConfig):
 
         use_admin_defaults()
 
-        from georiva.sources.tasks import update_collection_data_feed_periodic_task, update_link_data_feed_periodic_task
+        from georiva.sources.tasks import (
+            delete_data_feed_periodic_task,
+            update_collection_data_feed_periodic_task,
+            update_link_data_feed_periodic_task,
+        )
 
         from . import checks  # noqa: F401  (registers the system checks)
         from .models import Asset, Collection, Item, Variable
@@ -206,13 +210,15 @@ class CoreConfig(AppConfig):
         post_delete.connect(reindex_catalog_for_collection, sender=Collection)
 
         # When a collection is linked/unlinked from a DataFeed:
-        # keep the incoming/.keep in sync and recalculate the PeriodicTask interval.
-        from georiva.sources.models import DataFeedCollectionLink
+        # keep the incoming/.keep in sync and recalculate the PeriodicTask interval
+        # (a saved link does the latter itself, in `DataFeedCollectionLink.save`).
+        from georiva.sources.models import DataFeed, DataFeedCollectionLink
 
         post_save.connect(data_feed_collection_link_saved, sender=DataFeedCollectionLink)
         post_delete.connect(data_feed_collection_link_deleted, sender=DataFeedCollectionLink)
-        post_save.connect(update_link_data_feed_periodic_task, sender=DataFeedCollectionLink)
         post_delete.connect(update_link_data_feed_periodic_task, sender=DataFeedCollectionLink)
+        # Sent for the base row whatever the feed's species and however it is deleted.
+        post_delete.connect(delete_data_feed_periodic_task, sender=DataFeed)
 
         from .models import Catalog
 

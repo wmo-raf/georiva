@@ -65,6 +65,7 @@
             font-weight: 600;
         }
     </style>
+    {% include "georivasources/_losing_products_css.html" %}
 {% endblock %}
 
 {% block settings_body %}
@@ -104,6 +105,8 @@
             {% trans "This cannot be undone." %}
         </p>
     </div>
+
+    {% include "georivasources/_losing_products.html" %}
 
     <form method="post">
         {% csrf_token %}
