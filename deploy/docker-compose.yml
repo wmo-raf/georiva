@@ -147,7 +147,7 @@ services:
       RESERVE_POOL_SIZE: 10
       SERVER_RESET_QUERY: "DISCARD ALL"
       IGNORE_STARTUP_PARAMETERS: "extra_float_digits"
-      QUERY_WAIT_TIMEOUT: 60000             # 60s
+      QUERY_WAIT_TIMEOUT: 60  # seconds, as is the next one
       SERVER_IDLE_TIMEOUT: 600
       # Transaction pooling means a client connect/disconnect per request or
       # task; logging each one drowns the log. Pooler errors still log.
