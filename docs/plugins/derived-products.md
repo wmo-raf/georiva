@@ -77,8 +77,12 @@ def days_above(data, threshold):
 A parameter with a default is optional: left empty in the form, or given `null` in a graph, it takes the default. Annotate
 one for which no value means something of its own with `None` (`limit: int | None = 5`): it is then given `None`.
 
+`labels`, `choices` and `help_texts` say a parameter in words, by its name: what it is called, what each of its choices
+is called, and what is said under its field where that is not enough to choose by.
+
 Bump `version` when what the process computes changes: it is part of every product's digest, so the outputs of the
-products using it are rebuilt. Look in `georiva/processing/workflows/` for core's library before adding one.
+products using it are rebuilt. A new parameter whose default computes what the process did before needs no bump. Look in
+`georiva/processing/workflows/` for core's library before adding one.
 
 ## Running, checking and changing a product
 

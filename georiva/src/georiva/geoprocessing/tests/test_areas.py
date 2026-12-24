@@ -167,6 +167,11 @@ class WholeCellsTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "above or below"):
             areas.whole_cells(self.classes(), X, Y, 3, "over")
 
+    def test_a_clean_up_with_every_size_at_0_keeps_exactly_the_cells(self):
+        field = self.classes((slice(5, 8), slice(5, 8)), (15, 15))
+        field[6, 6] = np.nan
+        self.assertCells(areas.clean(areas.whole_cells(field, X, Y, 3)), 9)
+
     def test_cleaned_single_cells_and_corners_keep_their_area(self):
         """What a product's clean-up does by default: gaps of two cells closed, half a cell simplified."""
         alone = areas.whole_cells(self.classes((5, 5)), X, Y, 3)

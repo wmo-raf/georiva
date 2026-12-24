@@ -119,8 +119,9 @@ def _numbers(levels) -> list[float]:
     help_texts={
         "outline": (
             "Smooth suits continuous data, such as rainfall or temperature. Choose whole cells for classes and "
-            "counts, such as alert classes. If a clean-up step follows, drop only parts smaller than one cell and "
-            "simplify within half a cell or less, or the smallest areas are lost."
+            "counts, such as alert classes. If a clean-up step follows, set its gaps, smallest part and simplifying "
+            "to 0 to keep exactly those cells: closing gaps adds cells that are not at the level, and the other two "
+            "lose the smallest areas."
         )
     },
 )

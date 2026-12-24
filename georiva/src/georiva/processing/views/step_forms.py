@@ -735,11 +735,12 @@ class StepsForm(forms.Form):
                 if value is not None:
                     graph = products.read_variable(graph, asked.node_id, organisation, value)
             else:
-                node_arguments = workflow.nodes(graph)[asked.node_id].setdefault("arguments", {})
+                node = workflow.nodes(graph)[asked.node_id]
+                written = asked.name in node.get("arguments", {})
                 if empty:
-                    node_arguments.pop(asked.name, None)
-                elif asked.name in node_arguments or asked.default is None or value != asked.default:
+                    node.get("arguments", {}).pop(asked.name, None)
+                elif written or asked.default is None or value != asked.default:
                     # A default the step does not write stays unwritten: writing it would be a change to the
                     # graph, and rebuild a product saved as it was (a process may gain a parameter).
-                    node_arguments[asked.name] = value
+                    node.setdefault("arguments", {})[asked.name] = value
         return graph, arguments, variants
