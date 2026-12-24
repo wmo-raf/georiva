@@ -121,7 +121,7 @@ Loader.run()
        │    ├─ triage each request:
        │    │    ├─ already in this collection's sources path? → FetchedFile.mark_skipped()
        │    │    │    (unless its ingestion failed for good and it is time to ask for it again)
-       │    │    ├─ exists under a sibling collection?        → bucket.copy(), no download
+       │    │    ├─ a sibling holds it, same content asked?   → bucket.copy(), no download
        │    │    └─ otherwise                                 → queue for fetch
        │    └─ for each queued request:  _fetch_and_store()
        │         ├─ fetch_strategy.fetch(request, temp_path)
@@ -277,8 +277,8 @@ What the Loader owns, and a plugin therefore does not:
 - **Storage paths** and the `GR--` reference-time filename prefix.
 - **Where files land** — the `_bucket` property: the sources bucket.
 - **Dedup** — `_already_exists` (same collection) and
-  `_find_existing_catalog_path` (sibling collections, satisfied with a
-  server-side `bucket.copy()`).
+  `_find_existing_catalog_path` (sibling collections that fetched the same
+  content, satisfied with a server-side `bucket.copy()`).
 - **Generic validation** — file exists and is ≥1000 bytes; an `expected_size`
   mismatch only warns. Format-specific validation belongs in
   the plugin's `post_process_fetched_file`.

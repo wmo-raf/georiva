@@ -544,7 +544,8 @@ its outcome, with the run's start time — so a slow failing run does not push b
 
 Collections run one after another, **one per task** (`continue_data_feed_tick` carries the tick on, ADR 0068),
 so extraction runs between them. Cross-collection file dedup in `Loader._find_existing_catalog_path()` finds a
-sibling's file only while that file is still waiting to be ingested.
+sibling's file only while that file is still waiting to be ingested, and only if it was fetched by a request for
+the same content ([download-dedup.md](download-dedup.md#32-tier-2--cross-collection-copy)).
 
 ---
 

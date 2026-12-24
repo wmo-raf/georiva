@@ -286,8 +286,9 @@ collection definitions and the templates can never disagree about a name.
 
 `DataFeed.run_now()` → `Loader.run()`, and for each `FileRequest`:
 
-1. Skip if the file already exists in storage (it also checks sibling
-   collections, so a shared file isn't downloaded twice).
+1. Skip if the file already exists in storage. If a sibling collection holds a
+   file of that name, fetched by a request for the same content, it is copied
+   instead of downloaded (see below).
 2. Fetch to a temp path via the fetch strategy.
 3. Call your `post_process_fetched_file()`.
 4. Store it in the sources bucket.
@@ -295,13 +296,22 @@ collection definitions and the templates can never disagree about a name.
 
 You never write storage paths, STAC items, or Celery tasks.
 
-Four things the Loader does that shape what you yield:
+Five things the Loader does that shape what you yield:
 
 - **The plan is recorded before anything is fetched.** Every request becomes a
   pending `FetchedFile` row on the run, so a run shows what it meant to fetch
   as well as what it got.
 - **One request per storage path.** Two requests that would be stored under
   the same key are a slip in the source: the second is dropped with a warning.
+- **A file is shared between collections only when their requests ask for the
+  same content.** With `HTTPFetchStrategy` or `FTPFetchStrategy`, and no
+  `post_process_fetched_file()` of your own, that means the same `url` or
+  `remote_path`. Otherwise the whole requests must be equal. So put
+  everything that decides a file's content in the request: a selection of
+  variables or an area left out of it would let a collection get a sibling's
+  file. A strategy of your own that stores the file whole, and reads one param
+  only, can say so with `whole_file_param = "<that param>"`. A subclass that
+  overrides `fetch()` does not inherit it.
 - **A failure's scope decides whether the run goes on.** A fetch strategy
   marks a failed `FetchResult` with a `FailureScope`: `FILE` (this file only —
   a 404) lets the run continue; `SOURCE` (the source cannot serve us now)
