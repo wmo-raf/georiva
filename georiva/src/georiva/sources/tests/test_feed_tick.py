@@ -147,6 +147,16 @@ class FeedTickYieldsTests(TestCase):
 
         self.enqueued.assert_not_called()
 
+    def test_a_feed_whose_catalog_was_deleted_runs_nothing_and_says_so(self):
+        # Deleted from the Catalogs index: the feed stays, and its schedule goes on firing.
+        self.feed.catalog.delete()
+
+        with self.assertLogs("georiva.sources.feed_tick", "WARNING") as logs:
+            self.assertIsNone(run_data_feed_loader(self.feed.pk))
+
+        self.assertIn("has no catalog", logs.output[0])
+        self.assertEqual(self._fetched(), [])
+
     def test_the_continuation_carries_which_collection_found_the_source_down(self):
         self._continue([self.second.pk, self.third.pk], "First")
 
