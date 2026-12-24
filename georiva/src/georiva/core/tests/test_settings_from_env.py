@@ -86,6 +86,11 @@ class SiteBasicsTests(SettingsFromEnvTests):
         self.assertEqual(self.setting("GEORIVA_ADMIN_LANGUAGE", LANGUAGE_CODE="fr_FR.UTF-8"), "fr")
         self.assertEqual(self.setting("GEORIVA_ADMIN_LANGUAGE", LANGUAGE_CODE="pt-BR"), "pt-br")
 
+    def test_a_language_the_admin_does_not_have_is_the_default_and_said(self):
+        """Django has Swahili, Wagtail's admin does not."""
+        self.assertEqual(self.setting("GEORIVA_ADMIN_LANGUAGE", LANGUAGE_CODE="sw"), "en")
+        self.assertIn("LANGUAGE_CODE is 'sw'", self.said)
+
 
 class BaseUrlTests(SettingsFromEnvTests):
     def test_it_is_the_base_domain_as_users_reach_it(self):

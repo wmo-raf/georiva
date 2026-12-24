@@ -15,9 +15,9 @@ So they apply where a person reads the admin and has not chosen their own under 
 import zoneinfo
 
 from django.conf import settings
-from django.conf.locale import LANG_INFO
 from django.utils import timezone, translation
 from django.utils.functional import lazy
+from django.utils.translation import get_language_info
 from django.utils.translation import gettext as _
 
 
@@ -56,7 +56,7 @@ def use_admin_defaults():
     fields["current_time_zone"].widget.attrs["data-w-locale-server-time-zone-param"] = server_zone
 
     def language_choices():
-        name = LANG_INFO[settings.GEORIVA_ADMIN_LANGUAGE]["name_local"]
+        name = get_language_info(settings.GEORIVA_ADMIN_LANGUAGE)["name_local"]
         server = ("", _("Use server language: %(language_name)s") % {"language_name": name})
         return [server, *account._get_language_choices()[1:]]
 

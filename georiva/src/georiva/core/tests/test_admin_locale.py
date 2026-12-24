@@ -1,6 +1,8 @@
 """``TIME_ZONE`` and ``LANGUAGE_CODE`` in ``.env`` are what the admin starts in, and change no data (#1085)."""
 
+import os
 from datetime import UTC, date, datetime
+from unittest import mock
 
 from django.contrib.auth import get_user_model
 from django.test import TestCase, override_settings
@@ -9,6 +11,7 @@ from django.utils import timezone, translation
 from wagtail.users.models import UserProfile
 
 from georiva.accounts.models import ApiKey
+from georiva.config.env import Env
 from georiva.core.models import Item
 from georiva.downloads.models import DownloadGrant
 from georiva.organisations.testing import dial_org, make_org_tree, make_organisation
@@ -40,6 +43,24 @@ class AdminLocaleTests(TestCase):
     def test_the_admin_is_in_the_operators_language_and_time_zone(self):
         self.assertContains(self.account(), 'lang="fr"')
         self.assertContains(self.key_time(), "01:30")
+
+    def test_a_signed_in_user_gets_the_language_the_operator_wrote(self):
+        """Wagtail shows English for any language its admin does not list, whether Django has it or not."""
+        for written, expected in {
+            "pt": "pt-pt",
+            "pt_PT.UTF-8": "pt-pt",
+            "pt_MZ": "pt-pt",
+            "pt_BR": "pt-br",
+            "id": "id-id",
+            "zh_CN": "zh-hans",
+            "de_DE@euro": "de",
+            "fr_SN": "fr",
+            "en-GB": "en",
+            "sw": "en",
+        }.items():
+            with self.subTest(written), mock.patch.dict(os.environ, LANGUAGE_CODE=written):
+                with override_settings(GEORIVA_ADMIN_LANGUAGE=Env().language("LANGUAGE_CODE", default="en")):
+                    self.assertContains(self.account(), f'<html lang="{expected}"')
 
     def test_so_is_the_sign_in_page(self):
         self.client.logout()

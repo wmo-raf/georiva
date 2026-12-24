@@ -12,7 +12,8 @@ import zoneinfo
 from urllib.parse import urlsplit
 
 import environ
-from django.conf.global_settings import LANGUAGES
+from django.conf.locale import LANG_INFO
+from wagtail.admin.localization import WAGTAILADMIN_PROVIDED_LANGUAGES
 
 
 def warn(message):
@@ -48,13 +49,19 @@ class Env(environ.Env):
         return name
 
     def language(self, var, default):
-        """A language Django has, from its code or a locale's name (``fr_FR.UTF-8``)."""
+        """A language Wagtail's admin has, from its code or a locale's name (``fr_FR.UTF-8``).
+
+        For any other, Wagtail shows a signed-in user English without a word (#1085).
+        """
         written = self.verbatim(var, default).strip()
-        code = written.split(".")[0].replace("_", "-").lower()
-        for candidate in (code, code.split("-")[0]):
-            if candidate == default or candidate in dict(LANGUAGES):
+        code = re.split("[.@]", written)[0].replace("_", "-").lower()
+        base = code.split("-")[0]
+        # Some are listed by country only: pt is pt-pt, id is id-id.
+        candidates = (code, *LANG_INFO.get(code, {}).get("fallback", ()), base, f"{base}-{base}")
+        for candidate in candidates:
+            if candidate in dict(WAGTAILADMIN_PROVIDED_LANGUAGES):
                 return candidate
-        warn(f"{var} is {written!r}, which is not a language code such as 'fr'; using {default!r}")
+        warn(f"{var} is {written!r}, which is not a language the admin has, such as 'fr'; using {default!r}")
         return default
 
     def addresses(self, var):
