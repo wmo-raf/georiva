@@ -159,6 +159,7 @@ class KilledRunTests(TestCase):
 
     def _file_being_fetched_again(self, hours_ago):
         run = _make_run(self.feed, status="completed")
+        FetchRun.objects.filter(pk=run.pk).update(finished_at=timezone.now() - timedelta(hours=5))
         fetched_file = FetchedFile.objects.create(fetch_run=run, file_path="c/a.tif")
         fetched_file.mark_fetching()
         FetchedFile.objects.filter(pk=fetched_file.pk).update(started_at=timezone.now() - timedelta(hours=hours_ago))
@@ -174,6 +175,11 @@ class KilledRunTests(TestCase):
         self.assertEqual(fetched_file.status, FetchedFile.Status.FAILED)
         self.assertEqual(fetched_file.error, INTERRUPTED_FILE_ERROR)
         self.assertEqual(run.files_failed, 1)
+
+    def test_a_request_its_run_left_queued_with_the_provider_is_left_alone(self, _executor):
+        self._file_being_fetched_again(hours_ago=6)
+
+        self.assertEqual(sweep_abandoned_file_retries(), 0)
 
     def test_a_file_still_being_fetched_again_is_left_alone(self, _executor):
         self._file_being_fetched_again(hours_ago=1)

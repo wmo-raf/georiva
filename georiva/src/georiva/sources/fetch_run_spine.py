@@ -5,6 +5,7 @@ A run begins, a loop does the work, and the run ends `completed` or — when the
 loop stopped or an exception escaped it — `failed` with its stop reason, due
 its retry, its feed and collection link stamped, its events recorded (ADR 0031).
 A loop that hears an operator's cancel ends it `cancelled` instead: no retry, no event.
+One whose worker is stopped under it ends `interrupted`, due its retry (ADR 0071).
 What the loop does is its own business: the Loader walks a plan of files; a
 harvest lists an upstream window and has no `FetchedFile` rows at all
 (ADR 0042 §4–5). Nothing here reads a plan row or a file count.
@@ -30,6 +31,8 @@ logger = logging.getLogger(__name__)
 
 #: The stop reason of a run that was cancelled, as its unreached rows give it.
 CANCELLED_BY_OPERATOR = "cancelled by operator"
+#: The same, of a run whose worker was told to stop.
+WORKER_STOPPED = "its worker was stopped"
 
 
 def not_attempted(reason: str) -> str:
@@ -163,6 +166,10 @@ def run_tracked(
     more to do after this run reads `result.cancelled`. A run that was asked to stop
     and went wrong before it heard is cancelled too, since a failed one is retried.
 
+    A worker told to stop raises `SystemExit` in the loop, wherever it is. That ends the
+    run INTERRUPTED and due its retry, as the sweep would have, and does propagate: the
+    process must exit. Should ending it fail, the run is left for the sweep.
+
     `settle(fetch_run, stop_reason)`, if given, runs once the loop has ended,
     however it ended and before the run is: where the loop lets go of what it
     held and settles whatever rows it planned. `result.counters()` and
@@ -202,6 +209,7 @@ def run_tracked(
         result.progress = PhaseTracker(write=fetch_run.write_phases)
         result.ask_cancel = fetch_run.cancel_asked
     heartbeat = RunHeartbeat(fetch_run.pk).start() if fetch_run else None
+    worker_stop = None
     try:
         _walk_unless_cancelled(walk, fetch_run, result)
 
@@ -220,36 +228,61 @@ def run_tracked(
         result.add_error(str(e))
         result.stop_reason = f"{type(e).__name__}: {e}"
 
-    finally:
-        if heartbeat:
-            heartbeat.stop()
-        result.finish()
-        if settle:
-            settle(fetch_run, result.stop_reason)
+    except BaseException as stop:
+        logger.warning(f"Run interrupted: {WORKER_STOPPED}")
+        worker_stop = stop
+        result.stop_reason = WORKER_STOPPED
 
-        ended = True
-        phases = result.progress.finish(FAILED if result.stop_reason else DONE)
-        if fetch_run:
-            counters = result.counters()
-            if phases:
-                counters["phases"] = phases
-            # A run whose loop finished completed, whatever failed inside it;
-            # one that stopped before the end failed (#478), unless it was told to.
-            if result.cancelled:
-                ended = fetch_run.mark_cancelled(**counters)
-            elif result.stop_reason:
-                ended = fetch_run.mark_failed(
-                    error=f"{FetchRun.STOPPED_PREFIX}{result.stop_reason}",
-                    retry_after=result.retry_after,
-                    **counters,
-                )
-            else:
-                ended = fetch_run.mark_completed(retry_after=result.retry_after, **counters)
-
+    if heartbeat:
+        heartbeat.stop()
+    try:
+        ended = _end(fetch_run, result, settle, interrupted=worker_stop is not None)
         if data_feed and ended:
             data_feed._update_run_stats(result, collection, started_at=began_at)
-
+    except Exception:
+        if worker_stop is None:
+            raise
+        logger.exception("The run could not be ended as its worker stopped — left for the recovery sweep")
+    if worker_stop is not None:
+        raise worker_stop
     return result
+
+
+def _end(fetch_run, result, settle, *, interrupted: bool) -> bool:
+    """Settle what the loop left and end the run by how it went; False if it had ended already."""
+    from georiva.sources.models import FetchRun
+
+    if interrupted:
+        if result.cancel_asked():
+            result.cancelled = True
+            result.stop_reason = CANCELLED_BY_OPERATOR
+        else:
+            result.add_error(FetchRun.INTERRUPTED_MESSAGE)
+    result.finish()
+    if settle:
+        settle(fetch_run, result.stop_reason)
+
+    phases = result.progress.finish(FAILED if result.stop_reason else DONE)
+    if fetch_run is None:
+        return True
+    counters = result.counters()
+    if phases:
+        counters["phases"] = phases
+    # A run whose loop finished completed, whatever failed inside it;
+    # one that stopped before the end failed (#478), unless it was told to.
+    if result.cancelled:
+        return fetch_run.mark_cancelled(**counters)
+    if interrupted:
+        return fetch_run.mark_interrupted(
+            error=f"{FetchRun.INTERRUPTED_MESSAGE}.", retry_after=result.retry_after, **counters
+        )
+    if result.stop_reason:
+        return fetch_run.mark_failed(
+            error=f"{FetchRun.STOPPED_PREFIX}{result.stop_reason}",
+            retry_after=result.retry_after,
+            **counters,
+        )
+    return fetch_run.mark_completed(retry_after=result.retry_after, **counters)
 
 
 def _walk_unless_cancelled(walk, fetch_run, result) -> None:

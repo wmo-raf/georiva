@@ -50,7 +50,7 @@ def _recorded(collection_pks: Iterable[int]) -> tuple[dict[int, list[str]], list
             if crs not in found[pk]:
                 found[pk].append(crs)
     for several in found.values():
-        several.sort(key=lambda crs: (epsg(crs) is None, epsg(crs) or 0, crs))
+        several.sort(key=in_order)
     return found, unsaid
 
 
@@ -65,6 +65,11 @@ def labels_of_collection(collection) -> list[str]:
         if Item.objects.filter(~Exists(says), collection=collection, crs="").exists():
             several = [*several, ""]
     return list(dict.fromkeys(label(crs) for crs in several))
+
+
+def in_order(crs: str) -> tuple:
+    """Sorts recorded CRSs as every page names them: codes first, by number."""
+    return epsg(crs) is None, epsg(crs) or 0, crs
 
 
 def epsg(crs: str) -> int | None:

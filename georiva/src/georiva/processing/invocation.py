@@ -257,7 +257,6 @@ def reclaim_stale_running(*, dispatch: bool = True, sweep=None) -> int:
     """
     from django.utils import timezone
 
-    from .constants import MAX_WORKERS_LOST
     from .models import DerivationRun
 
     cutoff = timezone.now() - DerivationRun.LOCK_TIMEOUT
@@ -274,7 +273,7 @@ def reclaim_stale_running(*, dispatch: bool = True, sweep=None) -> int:
                 run_rec.engine_type,
             )
             continue
-        if run_rec.workers_lost + 1 >= MAX_WORKERS_LOST:
+        if run_rec.lost_too_often:
             _fail_lost(run_rec, sweep)
             continue
         logger.warning(

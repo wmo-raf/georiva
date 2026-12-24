@@ -3,7 +3,7 @@
 ## Status
 
 accepted — see wmo-raf/georiva#473 (slices #477, #478, #479, #480); §9 added by #945, §10 by #947, §11 by #1074;
-§1, §6 and §7 amended by #1076
+§1, §6 and §7 amended by #1076; §9 amended by ADR 0071 (#1076)
 
 ## Context
 
@@ -92,6 +92,9 @@ fetching the rows that failed, with no help from the source plugin.
    run and does not move it, so the next scheduled run is not put off (#1076). A source with no plan to copy falls back to asking the source.
    Only the run asks it, never the job around it: a source that cannot be asked
    ends the retry `FAILED` like any run, and it has the rest of its retries (#1076).
+   A retry leaves out the files a later run of the collection has fetched since the
+   earlier one failed them: a source that plans from what it holds plans them again at its
+   next tick, and once ingested they are gone from storage, which can no longer say so (#1076).
    A retry is always a run of its own, one that finds nothing to fetch included:
    that run is how the sweep knows it was made (#1076). A retry is dropped,
    and its run not parked, once there is nothing left for it to fetch: its
@@ -119,7 +122,8 @@ fetching the rows that failed, with no help from the source plugin.
    dead, whose loop returns afterwards, stays interrupted and leaves its feed's
    last-run stats as the sweep left them; its retry reports what it came to.
    A dead run counts in its collection's schedule from when it began, and nothing
-   but its retry brings it back (ADR 0071).
+   but its retry brings it back (ADR 0071). A worker told to stop does not leave its run
+   to the sweep: it ends it `interrupted` itself, its retry due, on its way out (ADR 0071 §5).
 
 10. **A run says what it is doing** (#947). Its loop names its stages on the
     run's phase tracker, the one builds use (ADR 0055 §2–4): every stage up

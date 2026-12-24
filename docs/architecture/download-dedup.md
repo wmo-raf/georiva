@@ -105,7 +105,9 @@ cancelled, is not downloaded again (`FileIngestion.may_be_fetched_again`).
 
 A file already ingested is no longer in the bucket, so a source that plans it again has it downloaded again. What was
 downloaded is then compared with what was ingested: a changed file is ingested, an unchanged one is deleted
-(`ingestion/rewrites.py`; [A file that comes again](../plugins/storage.md#a-file-that-comes-again)). The Loader asks
+(`ingestion/rewrites.py`; [A file that comes again](../plugins/storage.md#a-file-that-comes-again)). The one
+exception is a run's retry: it leaves out what a later run of the collection has fetched since, by that run's
+`FetchedFile` rows (`FetchRun.retry_plan`). The Loader asks
 before it marks the file stored, so a model run published again is not closed on its old files as the fetch ends.
 
 ### 3.2 Tier 2 — Cross-Collection Copy

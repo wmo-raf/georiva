@@ -13,7 +13,7 @@ from django.utils import timezone
 from georiva.sources.acquisition_tracking import failed_and_not_attempted
 from georiva.sources.fetch.base import FailureScope, FetchResult
 from georiva.sources.loader import Loader
-from georiva.sources.models import DataFeed, DataFeedCollectionLink, FetchedFile, FetchRun
+from georiva.sources.models import DataFeed, DataFeedCollectionLink, FetchedFile, FetchRun, FetchRunStarted
 from georiva.sources.tests.test_cancel_fetch_job import NOT_FETCHED, STORED
 from georiva.sources.tests.test_fetch_duration_limits import FakeClock
 from georiva.sources.tests.test_recovery_not_stopped import RetriedOnceTestCase, come_due
@@ -71,7 +71,7 @@ class CutAtTheTimeLimitTests(RetriedOnceTestCase):
         self.assertEqual(failed_and_not_attempted(run), (0, 2))
         self.assertEqual(run.retry_due_at - run.finished_at, timedelta(minutes=5))
         self.feed.refresh_from_db()
-        self.assertEqual(self.feed.last_run_message, "Reached the run time limit (2h): 2 files left for the next run")
+        self.assertEqual(self.feed.last_run_message, "Reached the run time limit (2h): 2 files left for its retry")
 
     def test_a_retry_that_is_cut_leaves_the_rest_to_the_next(self):
         run = FetchRun.begin(data_feed=self.feed, collection=self.surface)
@@ -96,6 +96,9 @@ class CutAtTheTimeLimitTests(RetriedOnceTestCase):
 
         self.assertEqual(self.fetched, [f"surface{i}" for i in range(15)])
         self.assertEqual(FetchRun.objects.count(), 8)
+        # The Timeline counts them as the run page does.
+        told = FetchRunStarted.objects.order_by("occurred_at").values_list("retry_number", flat=True)
+        self.assertEqual(list(told), [0] + [1] * 7)
         self.assertFalse(FetchRun.objects.filter(parked=True).exists())
 
     def test_files_that_keep_failing_do_not_keep_the_others_from_being_tried(self):
@@ -192,6 +195,55 @@ class RetriesLeaveTheScheduleAloneTests(RetriedOnceTestCase):
 
         self.assertEqual(DataFeedCollectionLink.objects.get().last_run_at, an_hour_ago)
         self.assertFalse(self.due())
+
+
+class FetchedByALaterRunTests(RetriedOnceTestCase):
+    """A source that plans from what it holds plans, at its next tick, the files a stopped run
+    never reached. Once ingested they are gone from the sources bucket, which then says nothing."""
+
+    def setUp(self):
+        super().setUp()
+        self.during["surface1"] = lambda: FetchResult(request=None).fail("refused", FailureScope.SOURCE)
+        self.run_job()
+        self.stopped = FetchRun.objects.get()
+        self.fetched.clear()
+
+    def later_run(self, *names):
+        self.during = {
+            f"surface{i}": lambda: FetchResult(request=None).fail("HTTP 404", FailureScope.FILE)
+            for i in range(4)
+            if f"surface{i}" not in names
+        }
+        self.run_job()
+        FetchRun.objects.exclude(pk=self.stopped.pk).update(retry_due_at=None)
+        self.fetched.clear()
+        self.during = {}
+
+    def test_the_retry_leaves_out_what_a_later_run_fetched(self):
+        self.later_run("surface1", "surface2")
+        come_due(self.stopped)
+
+        self.sweep_and_work()
+
+        self.assertEqual(self.fetched, ["surface3"])
+
+    def test_with_nothing_left_the_retry_is_a_run_that_fetches_nothing(self):
+        self.later_run("surface1", "surface2", "surface3")
+        come_due(self.stopped)
+
+        self.sweep_and_work()
+
+        self.assertEqual(self.fetched, [])
+        self.assertEqual(self.stopped.resumes.get().status, FetchRun.Status.COMPLETED)
+
+    def test_what_was_fetched_before_it_failed_is_fetched_again(self):
+        self.later_run("surface1", "surface2", "surface3")
+        FetchedFile.objects.exclude(fetch_run=self.stopped).update(completed_at=timezone.now() - timedelta(hours=1))
+        come_due(self.stopped)
+
+        self.sweep_and_work()
+
+        self.assertEqual(sorted(self.fetched), ["surface1", "surface2", "surface3"])
 
 
 class SourceDownWhilePlanningTests(RetriedOnceTestCase):

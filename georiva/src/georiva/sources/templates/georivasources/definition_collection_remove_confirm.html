@@ -1,5 +1,5 @@
 {% extends "core/feeds/settings/base.html" %}
-{% load i18n wagtailadmin_tags %}
+{% load i18n static wagtailadmin_tags %}
 
 
 {% block extra_css %}
@@ -65,7 +65,7 @@
             font-weight: 600;
         }
     </style>
-    {% include "georivasources/_losing_products_css.html" %}
+    <link rel="stylesheet" href="{% static 'core/css/losing_products.css' %}">
 {% endblock %}
 
 {% block settings_body %}
@@ -106,7 +106,7 @@
         </p>
     </div>
 
-    {% include "georivasources/_losing_products.html" %}
+    {% include "core/losing_products/_losing_products.html" %}
 
     <form method="post">
         {% csrf_token %}

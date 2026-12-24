@@ -198,7 +198,7 @@ class SweepStaleFetchRunsTests(TestCase):
         for hours in (50, 40, 30, 20):
             run = _make_run(self.feed, hours_ago=hours, status="interrupted", resumed_from=run)
         last = _make_run(self.feed, hours_ago=7, resumed_from=run)
-        self.assertEqual(last.resume_generation(), max_retries())
+        self.assertEqual(last.retries_used(), max_retries())
 
         result = sweep_stale_fetch_runs()
 

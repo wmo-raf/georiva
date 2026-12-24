@@ -175,8 +175,8 @@ finish, retry, events) belongs to the run-tracking spine, not to the loop that r
 or a Harvest's (ADR 0042). It carries a `collection` FK, which scopes its retry; the FK is null on runs that
 predate it or whose collection was since deleted. A per-file re-fetch — the only thing that needs it — then recovers
 the collection from `FetchedFile.file_path`'s third segment; a run's own retry does no such recovery.
-Status: `running → completed / failed / cancelled / interrupted` (`interrupted`: crash recovery found the worker gone
-mid-run). `completed` means the run walked its whole plan, however many files failed, or as much of it as its time
+Status: `running → completed / failed / cancelled / interrupted` (`interrupted`: its worker was stopped mid-run, or
+crash recovery found it gone). `completed` means the run walked its whole plan, however many files failed, or as much of it as its time
 limit allowed; `failed` means it **stopped
 early** — on a `source` failure, on `GEORIVA_FETCH_CIRCUIT_BREAKER_THRESHOLD` consecutive `transient` ones, or on an
 exception — with `error_message` `Stopped: <reason>` (ADR 0031). `cancelled` means an operator
@@ -216,13 +216,13 @@ date the source says nothing, and the same 404 is a failure.
 _Avoid_: missing, unavailable, late (late is a failure)
 
 **Retry lineage**:
-The chain of `FetchRun`s that carry one run on, each linked to the one it retries by `resumed_from`; a run's depth is
-how many links it is from the first. Any run that ended with failures (`failed`, `completed` with a `failed` row, or
-`interrupted` by crash recovery; never a clean or `cancelled` one) is given `retry_due_at`: 5, 15, 45 and 120 minutes
-after it finished by its depth, with a source's `retry_after` as a floor. One recovery sweep dispatches each due run the
+The chain of `FetchRun`s that carry one run on, each linked to the one it retries by `resumed_from`. Any run that ended with failures (`failed`, `completed` with a `failed` row, or
+`interrupted` when its worker died or was stopped; never a clean or `cancelled` one) is given `retry_due_at`: 5, 15, 45 and 120 minutes
+after it finished by how many retries were used before it, with a source's `retry_after` as a floor. One recovery sweep dispatches each due run the
 way its feed retries: for a file feed, a system job for that run's collection; for a harvest, its own `run_harvest`
 task. The retry is a new run whose plan is the earlier run's `failed` rows, the same reference time and not whatever the
-source now calls latest; with no plan, or a row lacking its `request_payload`, it asks the source again. Capped at
+source now calls latest; with no plan, or a row lacking its `request_payload`, it asks the source again. A row whose
+file a later run of the collection has fetched since is left out. Capped at
 `GEORIVA_FETCH_RUN_MAX_RETRIES` (4), shared with crash recovery; the count starts again at a run cut at
 `GEORIVA_FETCH_RUN_MAX_SECONDS` part way through its plan, whose unreached files (`not attempted`) its retry carries on
 with. A file feed's retry is independent of the regular

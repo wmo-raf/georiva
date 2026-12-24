@@ -139,6 +139,11 @@ class DerivationRun(TimeStampedModel):
             return False
         return dj_timezone.now() - self.locked_at > self.LOCK_TIMEOUT
 
+    @property
+    def lost_too_often(self) -> bool:
+        """Whether a unit whose lock has gone stale has now lost its worker ``MAX_WORKERS_LOST`` times in a row."""
+        return self.workers_lost + 1 >= MAX_WORKERS_LOST
+
     @classmethod
     def acquire(
         cls, *, engine_type, digest, unit_key, unit_hash, worker_id="", origin=None, reason=RetryReason.INITIAL
@@ -299,7 +304,7 @@ class DerivationRun(TimeStampedModel):
         was not, or if another worker has taken it up meanwhile."""
         with transaction.atomic():
             run = cls.objects.select_for_update().filter(pk=pk).first()
-            if run is None or not run.is_stale or run.workers_lost + 1 < MAX_WORKERS_LOST:
+            if run is None or not run.is_stale or not run.lost_too_often:
                 return None
             run.mark_failed(
                 f"Its worker was lost {run.workers_lost + 1} times in a row while computing it, most likely "

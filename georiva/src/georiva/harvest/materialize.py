@@ -203,11 +203,16 @@ def materialize_in_lane(asset_id: int, lane: str | None, *, upstream=None, write
     """Materialize one asset, then pass its feed's `lane` on to the next asset
     due — whatever came of this one. The lane is renewed as the task starts,
     so its lease never ran out on the queue's account; a task whose lane is no
-    longer its feed's — or that was sent without one — passes nothing on."""
+    longer its feed's — or that was sent without one — passes nothing on. Nor
+    does one whose worker is told to stop: its message goes back to the queue
+    with the lane, and passes it on once run (ADR 0071)."""
     current = Lane.parse(lane) if lane else None
     passes_on = current is not None and current.renew()
     try:
         return materialize(asset_id, upstream=upstream, writer=writer)
+    except (SystemExit, KeyboardInterrupt):
+        passes_on = False
+        raise
     finally:
         if passes_on:
             try:

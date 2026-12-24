@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass
+
+from django.db import transaction
 
 from georiva.organisations.ownership import rows_of
 
@@ -129,12 +132,22 @@ class Losing:
     collections: list
 
 
-def losing_with(collections, organisation) -> tuple[list[Losing], list[Losing]]:
-    """``(losing outputs, losing inputs)``: the products of ``organisation`` writing any of ``collections``,
-    and those reading any, each with which. A product writing one and reading another is in both."""
+@dataclass
+class LosingProducts:
+    """The products a deletion takes something from, by what: its page names them (``_losing_products.html``)."""
+
+    outputs: list[Losing]
+    inputs: list[Losing]
+
+
+def losing_with(collections, organisation) -> LosingProducts:
+    """The products of ``organisation`` writing any of ``collections``, and those reading any, each with
+    which. A product writing one and reading another is in both."""
     from ..models import DerivedProduct
 
     collections = list(collections)
+    if not collections:
+        return LosingProducts([], [])
     outputs, inputs_lost = {}, {}
     by_origin = {}
     for collection in collections:
@@ -147,20 +160,21 @@ def losing_with(collections, organisation) -> tuple[list[Losing], list[Losing]]:
         read = [c for c in read if c.derived_by != product.engine_type]
         if read:
             inputs_lost[product.pk] = Losing(product, list(dict.fromkeys(read)))
-    return list(outputs.values()), list(inputs_lost.values())
+    return LosingProducts(list(outputs.values()), list(inputs_lost.values()))
 
 
-def pause_losing(losing: list[Losing]) -> list:
-    """Pause each live product of ``losing``: it would fail at every run without what it loses (ADR 0066 §12).
-    Returns those paused."""
+@contextmanager
+def pausing_those_losing(collections, organisation):
+    """Delete ``collections`` inside: the live products losing one are paused in the same transaction, for
+    they would fail at every run without it. They are kept, for the user to change and resume (ADR 0066 §14)."""
     from ..models import DerivedProduct
 
-    paused = []
-    for entry in losing:
-        product = entry.product
-        product.refresh_from_db(fields=["state"])
-        if product.state == DerivedProduct.State.LIVE:
-            product.state = DerivedProduct.State.PAUSED
-            product.save(update_fields=["state", "modified"])
-            paused.append(product)
-    return paused
+    losing = losing_with(collections, organisation)
+    with transaction.atomic():
+        for entry in [*losing.outputs, *losing.inputs]:
+            product = entry.product
+            product.refresh_from_db(fields=["state"])
+            if product.state == DerivedProduct.State.LIVE:
+                product.state = DerivedProduct.State.PAUSED
+                product.save(update_fields=["state", "modified"])
+        yield

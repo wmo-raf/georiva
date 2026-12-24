@@ -335,10 +335,11 @@ class Item(AbstractSpatialItem, HarvestProvenance, TimeStampedModel, Clusterable
     @property
     def crs_label(self) -> str:
         """``crs`` as a page shows it: the code, or the name in the WKT of one without a code. Of Assets in
-        several, each one's."""
+        several, each one's, in the order the collection's are named."""
         if self.crs:
             return raster_crs.label(self.crs)
-        several = dict.fromkeys(raster_crs.label(asset.crs) for asset in self.assets.all() if asset.crs)
+        recorded = sorted({asset.crs for asset in self.assets.all() if asset.crs}, key=raster_crs.in_order)
+        several = dict.fromkeys(map(raster_crs.label, recorded))
         return ", ".join(several) or raster_crs.label("")
 
     @property

@@ -70,7 +70,32 @@ class TopicViewSet(ModelViewSet):
         return SuperuserOnlyPermissionPolicy(self.model)
 
 
-class CatalogDeleteView(generic.DeleteView):
+class _DeletesCollectionsView(generic.DeleteView):
+    """Names the derived products that lose an output or an input with what is deleted, and pauses the
+    live ones as it is, as deleting it from its feed does (ADR 0066 §14)."""
+
+    template_name = "core/losing_products/confirm_delete.html"
+
+    def doomed(self):
+        """The collections that go, and the organisation they are of."""
+        raise NotImplementedError
+
+    def get_context_data(self, **kwargs):
+        from georiva.processing.products import losing_with
+
+        return super().get_context_data(losing=losing_with(*self.doomed()), **kwargs)
+
+    def delete_action(self):
+        from georiva.processing.products import pausing_those_losing
+
+        with pausing_those_losing(*self.doomed()):
+            super().delete_action()
+
+
+class CatalogDeleteView(_DeletesCollectionsView):
+    def doomed(self):
+        return self.object.collections.all(), self.object.organisation
+
     def get_success_url(self):
         # Asked and not deleted, the Catalog is still there to return to: the index opens at its row.
         # Deleted, there is no row left to name.
@@ -107,7 +132,10 @@ class CatalogChooserViewSet(OrgScopedChooserViewSetMixin, ChooserViewSet):
     edit_item_text = "Edit this catalog"
 
 
-class CollectionDeleteView(generic.DeleteView):
+class CollectionDeleteView(_DeletesCollectionsView):
+    def doomed(self):
+        return [self.object], self.object.catalog.organisation
+
     def get_success_url(self):
         # Deleted or not, the index opens at the Catalog the Collection is (or was) in.
         return index_url(self.object.catalog)
