@@ -170,7 +170,10 @@ def product_page(request, product, active) -> ProductPage:
         facts.append(Fact(_("Made from"), template_name(product)))
 
     reason, tone = "", "critical"
-    if products.has_draft(product):
+    held = products.held_back(product) if product.state == DerivedProduct.State.LIVE else ""
+    if held:
+        reason = _("It does not run, and what it made stands: %(why)s.") % {"why": held}
+    elif products.has_draft(product):
         reason = _("A draft is waiting: the live version runs as published until you publish or discard it.")
         tone = "note"
     elif products.changed_since_published(product):

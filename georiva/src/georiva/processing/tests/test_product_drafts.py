@@ -109,6 +109,76 @@ class DraftTests(DraftTestCase):
         self.assertEqual(reducer["process_id"], "max")
 
 
+class EditedWhilePublishedTests(DraftTestCase):
+    """A product changed and published at the same moment, each by a request that read it before the other
+    saved: neither undoes the other (#1078)."""
+
+    def setUp(self):
+        super().setUp()
+        self.make_live()
+        products.edit(self.product, graph=reduce_over_t("max", units="degC"))
+        self.maximum = products.edited(self.product).graph
+
+    def other(self):
+        """The product as another request read it."""
+        return DerivedProduct.objects.get(pk=self.product.pk)
+
+    def test_an_edit_saved_after_a_publish_it_did_not_see_is_a_draft_beside_the_new_live_version(self):
+        editor = self.other()
+        products.publish(self.product)
+
+        products.edit(editor, arguments={"range": LATER})
+
+        product = self.other()
+        self.assertEqual((product.graph, product.arguments), (self.maximum, {"range": RANGE}))
+        self.assertEqual(product.digest(), product.published_digest)
+        self.assertEqual((product.draft["graph"], product.draft["arguments"]), (self.maximum, {"range": LATER}))
+        self.assertEqual(editor.published_digest, product.published_digest)
+
+    def test_a_publish_makes_an_edit_it_did_not_see_live_too(self):
+        publisher = self.other()
+        products.edit(self.product, arguments={"range": LATER})
+
+        products.publish(publisher)
+
+        product = self.other()
+        self.assertEqual((product.graph, product.arguments), (self.maximum, {"range": LATER}))
+        self.assertEqual(product.digest(), product.published_digest)
+
+    def test_a_later_process_version_is_not_followed_over_a_publish_not_seen(self):
+        worker = self.other()
+        products.publish(self.product)
+        published = self.other().published_digest
+
+        with mock.patch("georiva.processing.products.drafts._only_versions_changed", side_effect=[True, False]):
+            self.assertFalse(products.adopt_process_versions(worker))
+
+        self.assertEqual(self.other().published_digest, published)
+
+    def test_the_wizard_does_not_write_over_a_draft_published_meanwhile(self):
+        draft = products.new_product(
+            organisation=self.organisation,
+            name="Other",
+            slug="other",
+            graph=reduce_over_t("mean"),
+            arguments={"range": RANGE},
+            output_variable="t2m",
+        )
+        wizard = DerivedProduct.objects.get(pk=draft.pk)
+        products.publish(draft)
+
+        with self.assertRaisesMessage(ValueError, "Other is published"):
+            products.new_product(
+                organisation=self.organisation,
+                name="Other",
+                slug="other",
+                graph=reduce_over_t("max"),
+                arguments={"range": RANGE},
+                output_variable="t2m",
+                into=wizard,
+            )
+
+
 class PublishPlanTests(DraftTestCase):
     def test_a_first_publish_runs_every_unit(self):
         plan = products.plan(self.product)

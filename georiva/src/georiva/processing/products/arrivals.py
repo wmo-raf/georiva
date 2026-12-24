@@ -148,7 +148,7 @@ def _run_units(product, chosen, *, dispatch, reason) -> int:
     if not chosen:
         return 0
     if not _runnable(product):
-        logger.warning("%s changed since it was published: its arrivals wait for it to be published", product)
+        logger.warning("%s does not run as it is: its arrivals wait for it to be published", product)
         return 0
     with signals.ensure_product_context(product):
         unit_list.run_units(product, only=chosen, dispatch=dispatch, reason=reason)
@@ -156,10 +156,11 @@ def _run_units(product, chosen, *, dispatch, reason) -> int:
 
 
 def _runnable(product) -> bool:
-    """Whether ``product`` runs as it was published: live, and nothing it calls changed since."""
+    """Whether ``product`` runs as it was published: live, nothing it calls changed since, and not held back
+    by a product it reads (``checks.held_back``)."""
     from ..models import DerivedProduct
 
-    if product.state != DerivedProduct.State.LIVE:
+    if product.state != DerivedProduct.State.LIVE or checks.held_back(product):
         return False
     if lifecycle.follow_process_versions(product):
         return True
@@ -190,8 +191,8 @@ def mark_linked_outputs_stale(items) -> list[tuple]:
     ``DerivationLink`` — and say whose units they are: ``[(product, [unit, …])]`` (ADR 0066 §13).
 
     Stale, each is made again on its unit's next run, as after a changed digest. A
-    product paused, or changed since it was published, is left as it is: it makes
-    nothing until it is published or resumed, and then makes these again.
+    product paused, held back, or changed since it was published, is left as it is: it
+    makes nothing until it is published, resumed or no longer held, and then makes these again.
     """
     from georiva.core.models import Item
 

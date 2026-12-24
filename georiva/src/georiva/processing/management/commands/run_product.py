@@ -60,15 +60,16 @@ class Command(BaseCommand):
         else:
             self.stdout.write(self.style.SUCCESS(f"Dispatched {len(results)} unit(s) to georiva-processing."))
 
-    @staticmethod
-    def _run(product, options) -> list:
+    def _run(self, product, options) -> list:
         # Work started from a shell has no request or task behind it, so it names itself.
         with use_context(new_context(actor="system:run_product", organisation_id=product.organisation_id)):
             if options["publish"]:
                 try:
-                    products.publish(product)
+                    planned = products.publish(product)
                 except ValidationError as e:
                     raise CommandError(f"{product.name} cannot be published: {'; '.join(e.messages)}") from e
+                for why in planned.held:
+                    self.stderr.write(self.style.WARNING(f"No longer runs: {why}"))
             try:
                 return products.run_units(
                     product, unit_labels=options["units"], rebuild=options["rebuild"], dispatch=not options["sync"]

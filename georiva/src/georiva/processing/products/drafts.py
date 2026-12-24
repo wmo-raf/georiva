@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import copy
 
+from django.db import transaction
+
 from ..workflows import run as workflow
 
 
@@ -27,24 +29,36 @@ def edited(product):
     return shown
 
 
+def lock(product) -> None:
+    """Read ``product`` again and hold its row until the transaction ends: what is changed next is changed on
+    what is stored now, not on what a request read before another one saved."""
+    product.refresh_from_db(from_queryset=type(product).objects.select_for_update(no_key=True))
+
+
 def edit(product, *, graph=None, arguments=None, variants=None) -> None:
     """Change ``product``'s workflow, its arguments or its variants (which arguments multiply its units).
 
     A product never published changes as it stands. A published one keeps
     running as it was published: the change goes into its draft, which a later
-    change adds to, and which goes away when edited back to the live version.
+    change adds to, and which goes away when edited back to the live version. An
+    edit made while the product is being published waits, then drafts beside the
+    version that made live: its live version is written by :func:`publish` only.
     """
-    current = edited(product)
-    graph = current.graph if graph is None else graph
-    arguments = current.arguments if arguments is None else arguments
-    variants = (current.variants or {}) if variants is None else variants
-    if not product.published_digest:
-        product.graph, product.arguments, product.variants, product.draft = graph, arguments, variants, None
-    elif (graph, arguments, variants) == (product.graph, product.arguments, product.variants or {}):
-        product.draft = None
-    else:
-        product.draft = {"graph": graph, "arguments": arguments, "variants": variants}
-    product.save(update_fields=["graph", "arguments", "variants", "draft", "modified"])
+    with transaction.atomic():
+        lock(product)
+        current = edited(product)
+        graph = current.graph if graph is None else graph
+        arguments = current.arguments if arguments is None else arguments
+        variants = (current.variants or {}) if variants is None else variants
+        if not product.published_digest:
+            product.graph, product.arguments, product.variants, product.draft = graph, arguments, variants, None
+            product.save(update_fields=["graph", "arguments", "variants", "draft", "modified"])
+            return
+        if (graph, arguments, variants) == (product.graph, product.arguments, product.variants or {}):
+            product.draft = None
+        else:
+            product.draft = {"graph": graph, "arguments": arguments, "variants": variants}
+        product.save(update_fields=["draft", "modified"])
 
 
 def discard_draft(product) -> None:

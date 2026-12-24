@@ -322,6 +322,8 @@ def run_units(product, *, unit_labels=None, only=None, rebuild=False, dispatch=T
         raise ValueError(f"{product.name} is a draft; publish it first")
     if product.state == DerivedProduct.State.PAUSED:
         raise ValueError(f"{product.name} is paused")
+    if held := checks.held_back(product):
+        raise ValueError(held)
     # A later version of a process it calls is followed: its outputs are stale, and made again.
     lifecycle.adopt_process_versions(product)
     if product.digest() != product.published_digest:
@@ -338,11 +340,12 @@ def run_units(product, *, unit_labels=None, only=None, rebuild=False, dispatch=T
 
 
 def product_units(engine_type: str):
-    """The engine's view of the live product ``engine_type`` names, or ``None``."""
+    """The engine's view of the live product ``engine_type`` names, or ``None``: none for one held back by
+    a product it reads (``checks.held_back``)."""
     from ..models import DerivedProduct
 
     product = DerivedProduct.for_origin(engine_type)
-    if product is None or product.state != DerivedProduct.State.LIVE:
+    if product is None or product.state != DerivedProduct.State.LIVE or checks.held_back(product):
         return None
     return engine_adapter.ProductUnits(product)
 

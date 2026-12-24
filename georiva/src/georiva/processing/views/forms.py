@@ -6,6 +6,7 @@ disagree on what is asked or how an answer is checked.
 
 from __future__ import annotations
 
+import copy
 from collections import Counter
 from datetime import UTC, datetime
 
@@ -14,7 +15,7 @@ from django.utils.translation import gettext_lazy as _
 
 from georiva.core.models import Catalog, Collection, Variable
 from georiva.organisations.ownership import rows_of
-from georiva.processing import products
+from georiva.processing import lineage, products
 from georiva.processing.products import run_modes
 
 
@@ -332,7 +333,8 @@ class OutputsForm(forms.Form):
     """What the product is called, and where its output collection is made (ADR 0066 §14).
 
     Once its output collection exists, where it is and its address name are fixed:
-    only the name is asked.
+    only the name is asked. While another product reads what it will make, a change
+    of either is refused, naming the reader (``lineage.address_problem``).
     """
 
     name = forms.CharField(label=_("Name"), max_length=255)
@@ -389,4 +391,9 @@ class OutputsForm(forms.Form):
                 )
                 % {"catalog": catalog.name, "slug": slug, "free": free},
             )
+        if self.product is not None and catalog is not None and slug:
+            changed = copy.copy(self.product)
+            changed.slug, changed.output_catalog = slug, catalog
+            if problem := lineage.address_problem(self.product, changed):
+                self.add_error(None, problem)
         return cleaned
