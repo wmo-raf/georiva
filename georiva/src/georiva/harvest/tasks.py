@@ -102,6 +102,9 @@ def survey_upstream_collection(self, token, upstream_url, collection_id):
     queue="georiva-ingestion",
     bind=True,
     acks_late=True,
+    # An asset that kills the worker would kill it again, from the head of the queue: it stays
+    # due, and the feed's next harvest sends it once the lane's lease has lapsed (ADR 0071).
+    reject_on_worker_lost=False,
     max_retries=0,
 )
 def materialize_harvested_asset(self, asset_id, lane=None):

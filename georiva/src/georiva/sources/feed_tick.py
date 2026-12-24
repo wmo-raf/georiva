@@ -41,8 +41,8 @@ class FeedTick:
         data_feed = _active_feed(data_feed_id)
         if data_feed is None:
             return None
-        link_ids = list(DataFeedCollectionLink.objects.filter(data_feed=data_feed).values_list("pk", flat=True))
-        return cls(data_feed, link_ids)
+        links = DataFeedCollectionLink.objects.filter(data_feed=data_feed).select_related("collection", "data_feed")
+        return cls(data_feed, [link.pk for link in sorted(links, key=_turn)])
 
     @classmethod
     def resume(cls, data_feed_id, link_ids, aborted_in=None) -> FeedTick | None:
@@ -94,6 +94,14 @@ class FeedTick:
             return loader.record_not_attempted(f"not attempted: {self.source_down}"), self.source_down
         result = loader.run()
         return result, SourceDown(collection.name) if result.source_unavailable else None
+
+
+def _turn(link):
+    """Where a collection comes in its feed's tick. The due ones go least recently run first: one
+    that kills its worker each time ends the tick there, and would otherwise keep those after it
+    from ever running (ADR 0071). Those not due come before them, passed over in the first task."""
+    last_run = link.last_run_at.timestamp() if link.last_run_at else 0
+    return link.get_real_instance().is_due(), last_run, link.pk
 
 
 def _active_feed(data_feed_id):

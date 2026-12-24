@@ -661,8 +661,22 @@ CELERY_CACHE_BACKEND = "default"
 # If worker crashes mid-task, the message returns to the queue.
 CELERY_TASK_ACKS_LATE = True
 
-# Reject tasks back to queue on worker lost (OOM kill, SIGKILL)
+# Reject tasks back to queue on worker lost (OOM kill, SIGKILL). There is no limit to
+# how often, and they go to the head of the queue: a task that can exhaust the worker's
+# memory, and holds no lock that ends its second run, turns this off (ADR 0071).
 CELERY_TASK_REJECT_ON_WORKER_LOST = True
+
+# "Run now" and a run's retry are fetches too, in a task of django-task-ferry's own.
+# Declared as sources.tasks.RECOVERED_BY_SWEEP declares the scheduled ones.
+CELERY_TASK_ANNOTATIONS = {
+    "task_ferry.tasks.run_async_job": {"acks_late": False, "reject_on_worker_lost": False},
+}
+
+# How long a worker asked to stop lets its running tasks finish, before it stops them and
+# hands their messages back to the queue (config/celery.py, ADR 0071). Shorter than
+# `stop_grace_period` in the compose files, after which Docker kills the worker and a
+# message it held is not delivered again until `visibility_timeout`, below.
+GEORIVA_CELERY_WORKER_STOP_SECONDS = env.int("GEORIVA_CELERY_WORKER_STOP_SECONDS", default=240)
 
 # Prefetch 1 task at a time per worker slot.
 # Prevents one worker from hoarding tasks while others are idle.

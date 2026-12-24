@@ -25,6 +25,10 @@ RUN_UNIT_HARD_TIME_LIMIT_SECONDS = 15 * 60  # 900s
 # the killed task's DB state and broker redelivery settle.
 LOCK_TIMEOUT_MARGIN_SECONDS = 5 * 60  # 300s
 
+# How many workers in a row a unit may be lost with before it is failed rather than sent out
+# again: one that exhausts the worker's memory does so every time (ADR 0071).
+MAX_WORKERS_LOST = 3
+
 # The DerivationRun stale-lock timeout. Strictly greater than the hard task limit
 # (so a live, time-limited task's lock is never stolen) plus the settle margin —
 # 20 min total, versus the old fixed 2h that left a dead unit unrecoverable for

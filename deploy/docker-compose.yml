@@ -119,6 +119,15 @@ x-backend-volumes: &backend-volumes
     - ${GEORIVA_BACKUP_VOLUME:-./docker/backup}:/georiva/backup
     - georiva-plugins:/georiva/site-plugins:ro
 
+# How a Celery worker stops (ADR 0071). Asked to, it lets its tasks finish for
+# GEORIVA_CELERY_WORKER_STOP_SECONDS (240, in Django's settings), then hands the unfinished ones
+# back to the queue. The grace period must be longer: a worker Docker kills hands
+# nothing back, and what it held waits 7 hours. `init` passes the signal on
+# while the container is still starting, when nothing there would hear it.
+x-celery-worker: &celery-worker
+  stop_grace_period: 5m
+  init: true
+
 services:
   georiva-db:
     # Pinned to a tag that never moves: `pg18` is re-pushed on every Timescale
@@ -238,7 +247,7 @@ services:
 
   georiva-celery-default-worker:
     image: *georiva-image
-    <<: *backend-volumes
+    <<: [ *backend-volumes, *celery-worker ]
     restart: unless-stopped
     command: celery-default-worker
     environment:
@@ -258,7 +267,7 @@ services:
 
   georiva-celery-ingestion-worker:
     image: *georiva-image
-    <<: *backend-volumes
+    <<: [ *backend-volumes, *celery-worker ]
     restart: unless-stopped
     command: celery-ingestion-worker
     environment:
@@ -273,7 +282,7 @@ services:
 
   georiva-celery-processing-worker:
     image: *georiva-image
-    <<: *backend-volumes
+    <<: [ *backend-volumes, *celery-worker ]
     restart: unless-stopped
     command: celery-processing-worker
     environment:
@@ -288,7 +297,7 @@ services:
 
   georiva-celery-bookkeeping-worker:
     image: *georiva-image
-    <<: *backend-volumes
+    <<: [ *backend-volumes, *celery-worker ]
     restart: unless-stopped
     command: celery-bookkeeping-worker
     environment:
@@ -308,7 +317,7 @@ services:
   # backfill on georiva-processing.
   georiva-celery-previews-worker:
     image: *georiva-image
-    <<: *backend-volumes
+    <<: [ *backend-volumes, *celery-worker ]
     restart: unless-stopped
     command: celery-previews-worker
     environment:
