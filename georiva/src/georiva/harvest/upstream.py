@@ -320,6 +320,8 @@ class HeldStep:
     #: length for it left out where it publishes one. `None` for an analysis
     #: store, which has no runs.
     run_steps: int | None = None
+    #: The furthest of those lead times; `None` where there are none.
+    run_reach: timedelta | None = None
     #: The lead times of its run each of `arrays` is published at: its own, for a
     #: group of the store may have lead times of its own (#1077). Which of them a Variable mapped from it is expected
     #: at is the Variable's to say — a statistic has no lead-0 step (ADR 0051).
@@ -1840,6 +1842,7 @@ def read_held_steps(
             reference_time=run,
             arrays=frozenset(paths),
             run_steps=len(frozenset().union(*expected[run].values())) if run is not None else None,
+            run_reach=max(frozenset().union(*expected[run].values()), default=None) if run is not None else None,
             array_steps={path: expected[run][path] for path in paths} if run is not None else {},
             declared={path: declared[path] for path in paths if path in declared},
         )

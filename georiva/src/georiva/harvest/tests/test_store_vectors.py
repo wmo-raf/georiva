@@ -187,6 +187,20 @@ class VectorOverAStatisticTests(VectorFeedMixin, StoreRunsMixin, TestCase):
         self.assertTrue(self.record().is_complete)
         self.assertEqual(self.steps(self.speed), [(self.run, 3), (self.run, 6)])
 
+    def test_it_has_no_row_at_a_first_step_either_of_its_parts_has_none_at(self):
+        # The store holds a map there all the same, of zeros: a sum over nothing.
+        self.hold_run(U)
+        self.hold_run(V)
+        self.harvest()
+        self.assertEqual(self.steps(self.speed), [(self.run, 0), (self.run, 3), (self.run, 6)])
+
+        self.declare(self.v)
+        self.harvest(recheck=True)
+
+        self.assertEqual(self.steps(self.v), [(self.run, 3), (self.run, 6)])
+        self.assertEqual(self.steps(self.speed), [(self.run, 3), (self.run, 6)])
+        self.assertTrue(self.record().is_complete)
+
     def test_a_run_missing_a_later_step_of_one_part_stays_open_naming_it(self):
         self.declare(self.u)
         self.declare(self.v)

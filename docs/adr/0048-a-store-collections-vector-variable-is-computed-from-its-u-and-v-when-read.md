@@ -70,7 +70,8 @@ every step where both are held, and its values are computed from the two when it
    an array the feed does not map is left out of the harvest, with a warning.
 
    _Amended (#1077): each part is expected by its own time statistic (ADR 0051), so a wind over two means is not
-   expected at a run's first step, whatever the vector itself is declared. The wizard gives a vector the time statistic
+   expected at a run's first step, whatever the vector itself is declared; and where the store holds one there all the
+   same, the wind gets no row at it, as the part gets none. The wizard gives a vector the time statistic
    its parts share; over parts that differ it is `instant`._
 
 ### Reading it

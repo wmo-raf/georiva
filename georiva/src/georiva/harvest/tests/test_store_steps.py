@@ -143,6 +143,7 @@ class HeldStepsOfAForecastTests(StoreFixture, SimpleTestCase):
                     reference_time=datetime(2026, 3, 1, 6, tzinfo=UTC),
                     arrays=frozenset({"temperature_2m"}),
                     run_steps=len(LEADS),
+                    run_reach=LEADS[-1],
                     array_steps={"temperature_2m": frozenset(LEADS)},
                 )
             ],
@@ -562,6 +563,20 @@ class AnArraysExpectedStepsTests(StoreFixture, SimpleTestCase):
             for path, leads in step.array_steps.items():
                 found[(RUNS.index(step.reference_time), path)] = leads
         return found
+
+    def test_a_step_says_how_far_its_run_reaches_over_every_array_asked_about(self):
+        """Not only over those held at it: another may be published for longer, and not be there yet (#1077)."""
+
+        def build(store):
+            self.coordinates(store)
+            self.coordinates(store, leads=LEADS[:2], group="pl/")
+            self.forecast(store)
+            self.forecast(store, "pl/temperature", shape=(3, 2, 4, 8))[0, 0] = 1.0
+
+        self.commit(build)
+
+        (step,) = self.held(TEMPERATURE, PRESSURE_LEVEL)
+        self.assertEqual((step.run_steps, step.run_reach), (len(LEADS), LEADS[-1]))
 
     @staticmethod
     def expected_forecast_length(store, hours):
