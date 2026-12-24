@@ -138,16 +138,6 @@ class AnItemASiblingFileCleanedUpTests(IngestionFixture):
         )
         self.assertEqual(len(assets), 3)
 
-    def test_the_collection_counts_the_items_it_holds(self):
-        # An earlier timestamp, already counted: a count clamped at zero would hide a drift.
-        Item.objects.create(collection=self.collection, time=datetime(2024, 4, 1, tzinfo=UTC), bounds=list(BOUNDS))
-        Collection.objects.filter(pk=self.collection.pk).update(item_count=1)
-
-        self._process()
-
-        self.collection.refresh_from_db()
-        self.assertEqual(self.collection.item_count, Item.objects.filter(collection=self.collection).count())
-
 
 class TheEmptyItemCleanupTests(ItemGoneFixture):
     def test_an_item_a_sibling_file_has_given_an_asset_is_kept(self):

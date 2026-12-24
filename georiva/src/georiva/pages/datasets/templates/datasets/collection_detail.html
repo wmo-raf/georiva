@@ -94,12 +94,14 @@
                             </td>
                         </tr>
                     {% endif %}
-                    {% if collection.item_count %}
-                        <tr>
-                            <th scope="row"><i class="bi bi-calendar3"></i> {% trans "Items" %}</th>
-                            <td class="gr-mono">{{ collection.item_count }}</td>
-                        </tr>
-                    {% endif %}
+                    {% with item_count=collection.items.count %}
+                        {% if item_count %}
+                            <tr>
+                                <th scope="row"><i class="bi bi-calendar3"></i> {% trans "Items" %}</th>
+                                <td class="gr-mono">{{ item_count }}</td>
+                            </tr>
+                        {% endif %}
+                    {% endwith %}
                     {% if crs_labels %}
                         <tr>
                             <th scope="row"><i class="bi bi-globe"></i> CRS</th>

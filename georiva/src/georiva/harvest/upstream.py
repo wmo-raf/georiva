@@ -16,11 +16,13 @@ from __future__ import annotations
 import logging
 import re
 import socket
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from functools import partial
+from itertools import chain
 from pathlib import Path
 from typing import Protocol
 from urllib.parse import quote, unquote, urljoin, urlsplit
@@ -143,6 +145,9 @@ class UpstreamCollection:
     assets: dict[str, UpstreamAsset] = field(default_factory=dict)
     #: The cube an Upstream store's collection describes; `None` when it describes none.
     cube: UpstreamCube | None = None
+    #: Other ids a feed may hold it by: in a catalog of plain files, the id it
+    #: has now depends on which others are linked beside it (#1077).
+    known_as: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -302,12 +307,13 @@ class HeldStep:
     reference_time: datetime | None = None
     #: The arrays that hold data at this step, by their full path in the store.
     arrays: frozenset[str] = frozenset()
-    #: How many steps the store expects of its run: the run's lead times, those
-    #: past the store's own expected forecast length for it left out where it
-    #: publishes one. `None` for an analysis store, which has no runs.
+    #: How many steps the store expects of its run: the lead times of every array
+    #: asked about, taken together, those past the store's own expected forecast
+    #: length for it left out where it publishes one. `None` for an analysis
+    #: store, which has no runs.
     run_steps: int | None = None
-    #: The lead times of its run each of `arrays` is published at: the run's
-    #: expected lead times. Which of them a Variable mapped from it is expected
+    #: The lead times of its run each of `arrays` is published at: its own, for a
+    #: group of the store may have lead times of its own (#1077). Which of them a Variable mapped from it is expected
     #: at is the Variable's to say — a statistic has no lead-0 step (ADR 0051).
     #: The steps themselves, not how many, so a step held past the expected
     #: length cannot stand in for a missing one (ADR 0044 §6). Empty for an
@@ -417,10 +423,11 @@ class UpstreamCatalogClient(Protocol):
     def describe_root(self) -> UpstreamRoot:
         """What the Upstream's root address says of it."""
 
-    def describe_collection(self, collection_id: str) -> UpstreamCollection | None:
+    def describe_collection(self, collection_id: str, store_href: str = "") -> UpstreamCollection | None:
         """The Upstream's own description of one collection; `None` when it says
         it has none. One that did not answer is raised, never `None`: the
-        survey judges on this, and a verdict can stop a feed (#1077)."""
+        survey judges on this, and a verdict can stop a feed (#1077). For a
+        feed, `store_href` is its store: see `collection_named`."""
 
     def bucket_region(self, bucket: str) -> str | None:
         """The region a public `s3://` bucket lives in; `None` when that cannot be found. Never raises."""
@@ -629,6 +636,46 @@ def _reference_system(value) -> str:
     return value.strip()[:100] if isinstance(value, str) else "defined"
 
 
+def collection_named(
+    collections: Iterable[UpstreamCollection], collection_id: str, store_href: str = ""
+) -> UpstreamCollection | None:
+    """The one of `collections` a feed holds as `collection_id`; `None` when there is none.
+
+    Folders of one name in a catalog of plain files share the id a feed may have
+    been given when only one of them was offered. The one meant is then the one
+    whose store is the feed's, `store_href`. Where none is, `UpstreamUnreachable`
+    is raised: the first would be a guess, and perhaps another model's data (#1077).
+    """
+    found = []
+    for collection in collections:
+        if collection.id == collection_id and not collection.known_as:
+            return collection
+        if collection_id == collection.id or collection_id in collection.known_as:
+            found.append(collection)
+    if len(found) < 2:
+        return found[0] if found else None
+    for collection in found:
+        if store_href and any(_is_kept_at(asset.href, store_href) for asset in collection.assets.values()):
+            return collection
+    ids = ", ".join(sorted(collection.id for collection in found))
+    raise UpstreamUnreachable(
+        f"upstream catalog has several collections called {collection_id!r} ({ids}), "
+        "and which of them this feed harvests could not be told"
+    )
+
+
+def _is_kept_at(href: str, store_href: str) -> bool:
+    """Whether `href` is the store at `store_href`, the `https` address a feed
+    keeps: an `s3://` href is, when that address is its bucket's own."""
+    from .asset_hosts import PinnedBuckets, s3_bucket_of
+
+    bucket = s3_bucket_of(href)
+    if bucket is None:
+        return href == store_href
+    host = urlsplit(store_href).hostname or ""
+    return host.startswith(f"{bucket.lower()}.s3.") and PinnedBuckets({bucket: host}).locate(href) == store_href
+
+
 def _parse_assets(assets, *, base_url: str = "") -> dict[str, UpstreamAsset]:
     if not isinstance(assets, dict):
         return {}
@@ -641,21 +688,53 @@ def parse_root(payload: dict, *, base_url: str = "") -> UpstreamRoot:
     of plain files only links to more files."""
     links = [link for link in payload.get("links") or [] if isinstance(link, dict) and link.get("href")]
     is_api = bool(payload.get("conformsTo")) or any(link.get("rel") in ("data", "search") for link in links)
-    children, child_hrefs = [], {}
+    titles, short_ids = {}, {}
     for link in links:
         if link.get("rel") != "child":
             continue
         href = urljoin(base_url, str(link["href"]))
         child_id = _child_id(urlsplit(href).path, is_api=is_api)
-        if child_id and child_id not in child_hrefs:
-            children.append(UpstreamCollection(id=child_id, title=str(link.get("title") or "")))
-            child_hrefs[child_id] = href
+        # An API's own id names one collection, however often it is linked.
+        if child_id and href not in titles and not (is_api and child_id in short_ids.values()):
+            titles[href] = str(link.get("title") or "")
+            short_ids[href] = child_id
+    names = {} if is_api else _names_told_apart(short_ids, base_url)
+    children, child_hrefs = [], {}
+    for href, title in titles.items():
+        child_id, known_as = names.get(href, (short_ids[href], frozenset()))
+        children.append(UpstreamCollection(id=child_id, title=title, known_as=known_as))
+        child_hrefs[child_id] = href
     return UpstreamRoot(
         is_api=is_api,
         children=children,
         child_hrefs=child_hrefs,
         own=parse_collection(payload, base_url=base_url) if payload.get("type") == "Collection" else None,
     )
+
+
+def _names_told_apart(short_ids: dict[str, str], base_url: str) -> dict[str, tuple[str, frozenset[str]]]:
+    """The id of each collection a catalog of plain files links to, by href, and
+    the other ids it may be held by. `short_ids` are their folders' names, and
+    one no other shares is the id. Those that share one are told apart by their
+    folder's path from the catalog, then their file's, then the whole address:
+    by what each is, never by the order they are linked in (#1077)."""
+    root = urlsplit(base_url).path.rpartition("/")[0] + "/"
+    forms = {}
+    for href, short in short_ids.items():
+        path = urlsplit(href).path
+        file = unquote(path.removeprefix(root))
+        folder, _, last = file.rstrip("/").rpartition("/")
+        if last.lower() not in ("collection.json", "catalog.json"):
+            folder = file.rstrip("/").removesuffix(".json")
+        forms[href] = [form for form in (short, folder, file, href) if form]
+    shared = Counter(short_ids.values())
+    held = Counter(form for listed in forms.values() for form in set(listed))
+    ids = {
+        href: listed[0] if shared[listed[0]] == 1 else next((form for form in listed if held[form] == 1), href)
+        for href, listed in forms.items()
+    }
+    taken = set(ids.values())
+    return {href: (ids[href], frozenset(set(listed) - taken)) for href, listed in forms.items()}
 
 
 def _child_id(path: str, *, is_api: bool) -> str | None:
@@ -1524,15 +1603,15 @@ def _run_lengths(store, path: str, runs, known: dict):
     return lengths
 
 
-def _expected_leads(leads, length) -> tuple[timedelta, ...]:
+def _expected_leads(leads, length) -> frozenset[timedelta]:
     """The lead times of `leads` a run reaching `length` ahead is expected to
-    have, in order; every one when `length` is unknown."""
+    have; every one when `length` is unknown."""
     import numpy as np
 
-    known = sorted(lead for lead in leads if not np.isnat(lead))
+    known = [lead for lead in leads if not np.isnat(lead)]
     if length is not None and not np.isnat(length):
         known = [lead for lead in known if lead <= length]
-    return tuple(_duration(lead) for lead in known)
+    return frozenset(_duration(lead) for lead in known)
 
 
 def _duration(value) -> timedelta:
@@ -1548,11 +1627,13 @@ def _field_steps(
     skip_runs: frozenset = frozenset(),
     declared=None,
     files=None,
-) -> list[tuple[datetime | None, datetime, tuple[timedelta, ...] | None]]:
-    """`(run, valid time, lead times its run expects)` of every step in
-    `window` that the store holds for one field, of no run in `skip_runs`. The
-    last is `None` for a store without runs. What the field declares of its
-    time statistic, where it does, goes into `declared`, by its path.
+    expected=None,
+) -> list[tuple[datetime | None, datetime]]:
+    """`(run, valid time)` of every step in `window` that the store holds for
+    one field, of no run in `skip_runs`. What the field declares of its time
+    statistic, where it does, goes into `declared`, by its path. Given
+    `expected`, the lead times each of those runs expects of the field go into
+    it, by run and then by its path, a run it holds no step of too.
 
     Given `files`, the cells a file of the field may be looked for in go into
     it, by its path, newest first: a Held step of each run in `window`, the
@@ -1595,7 +1676,7 @@ def _field_steps(
         if measured["time"].dtype.kind != "M":
             raise _StoreMisdescribed(f"“{field.path}” has time steps that are not dates")
         times = [(index, _moment(value)) for index, value in enumerate(measured["time"])]
-        asked = [(index, None, when, None) for index, when in times if when is not None and in_window(when, window)]
+        asked = [(index, None, when) for index, when in times if when is not None and in_window(when, window)]
         cells = [cell(time=index) for index, *_rest in asked]
         settled = []
     else:
@@ -1608,7 +1689,9 @@ def _field_steps(
             run = _moment(run_value)
             if run is None or not in_window(run, window) or (run in skip_runs and files is None):
                 continue
-            expected = _expected_leads(leads, None if lengths is None else lengths[run_index])
+            if expected is not None and run not in skip_runs:
+                length = None if lengths is None else lengths[run_index]
+                expected.setdefault(run, {})[field.key] = _expected_leads(leads, length)
             for step_index, lead in enumerate(leads):
                 when = None if np.isnat(lead) else _moment(run_value + lead)
                 if when is None:
@@ -1617,7 +1700,7 @@ def _field_steps(
                     # Not listed again; asked about only to find a file in it.
                     settled.append(cell(run=run_index, step=step_index))
                 else:
-                    asked.append((step_index, run, when, expected))
+                    asked.append((step_index, run, when))
                     cells.append(cell(run=run_index, step=step_index))
     held = _held(store, array, field.path, cells) if cells else []
     if files is not None:
@@ -1721,17 +1804,15 @@ def read_held_steps(
     repository = icechunk.Repository.open(storage)
     store = repository.readonly_session(branch).store
     found: dict[tuple[datetime | None, datetime], set[str]] = {}
-    expected: dict[datetime, tuple[timedelta, ...]] = {}
+    # Each array's own: arrays of two groups of a store may differ in their lead times (#1077).
+    expected: dict[datetime, dict[str, frozenset[timedelta]]] = {}
     declared: dict[str, Declared] = {}
     known: dict = {}
     files: dict[str, tuple[str, list[tuple]]] | None = {} if web else None
     for field_ in fields:
-        steps = _field_steps(store, field_, window, known, frozenset(skip_runs), declared, files)
-        for run, when, run_leads in steps:
+        steps = _field_steps(store, field_, window, known, frozenset(skip_runs), declared, files, expected)
+        for run, when in steps:
             found.setdefault((run, when), set()).add(field_.key)
-            if run is not None:
-                # The first array to say speaks for the run: arrays beside one another share its lead times.
-                expected.setdefault(run, run_leads)
     if files:
         _ask_about_web_places(follow_into(repository, {}).readonly_session(branch).store, web, check_chunk, files)
     return [
@@ -1739,8 +1820,8 @@ def read_held_steps(
             time=when,
             reference_time=run,
             arrays=frozenset(paths),
-            run_steps=len(expected[run]) if run is not None else None,
-            array_steps={path: frozenset(expected[run]) for path in paths} if run is not None else {},
+            run_steps=len(frozenset().union(*expected[run].values())) if run is not None else None,
+            array_steps={path: expected[run][path] for path in paths} if run is not None else {},
             declared={path: declared[path] for path in paths if path in declared},
         )
         for (run, when), paths in sorted(found.items(), key=lambda step: (step[0][0] or step[0][1], step[0][1]))
@@ -1933,7 +2014,17 @@ class StacApiClient:
         if self._is_plain_files():
             yield from self._linked_collections(self.describe_root())
             return
-        for page, page_url in self._pages(f"{self.url}/collections"):
+        pages = self._pages(f"{self.url}/collections")
+        try:
+            first = next(pages)
+        except UpstreamNotFound:
+            # Nothing is there to ask: the address may be a catalog of plain files
+            # that does not name one. Only its root can say (#1077).
+            if self.describe_root().is_api:
+                raise
+            yield from self._linked_collections(self.describe_root())
+            return
+        for page, page_url in chain([first], pages):
             for payload in _listing(page, "collections", page_url):
                 if isinstance(payload, dict):
                     yield parse_collection(payload, base_url=page_url)
@@ -1942,7 +2033,8 @@ class StacApiClient:
         """Whether the Upstream is a catalog of plain files, with no listing to
         ask. Known once its root has been read; before that, only an address
         that names a file is worth reading the root for — an API is asked for
-        its collections directly, with no request it was not sent before."""
+        its collections directly, with no request it was not sent before, and the
+        root is read only if it has no such listing."""
         if self._root is None and urlsplit(self.url).path.lower().endswith(".json"):
             self.describe_root()
         return self._root is not None and not self._root.is_api
@@ -1964,7 +2056,7 @@ class StacApiClient:
             return []
         pool = ThreadPoolExecutor(max_workers=self.LISTING_CONCURRENCY, thread_name_prefix="upstream-listing")
         try:
-            asked = [pool.submit(self._follow, root.child_hrefs.get(child.id), child.id) for child in root.children]
+            asked = [pool.submit(self._follow, root.child_hrefs.get(child.id), child) for child in root.children]
             done, _late = wait(asked, timeout=self.listing_timeout)
         finally:
             # Those still waiting are not waited for: their threads end with their own requests' timeouts.
@@ -1974,8 +2066,8 @@ class StacApiClient:
             for child, answer in zip(root.children, asked, strict=True)
         ]
 
-    def _follow(self, href: str | None, collection_id: str) -> UpstreamCollection | None:
-        """The collection document at `href`, when it is on the operator's own
+    def _follow(self, href: str | None, offered: UpstreamCollection) -> UpstreamCollection | None:
+        """The collection document at `href`, `offered` by its link, when it is on the operator's own
         host: a child link is the Upstream's content. `None` when the Upstream says
         there is none, or that it is another catalog. Raises `UpstreamUnreachable`
         when it does not answer, or answers with anything else (#1077)."""
@@ -1992,7 +2084,7 @@ class StacApiClient:
             raise UpstreamUnreachable(f"upstream catalog answered with no collection for {url}")
         described = parse_collection(page, base_url=url)
         # The id the root's link gave is the one the operator was offered and picks by.
-        return replace(described, id=collection_id)
+        return replace(described, id=offered.id, known_as=offered.known_as)
 
     def list_items(self, collection_id: str, window: Window) -> Iterator[UpstreamItem]:
         params = {"limit": self.page_size}
@@ -2089,14 +2181,21 @@ class StacApiClient:
             self._root = parse_root(page, base_url=url)
         return self._root
 
-    def describe_collection(self, collection_id: str) -> UpstreamCollection | None:
+    def describe_collection(self, collection_id: str, store_href: str = "") -> UpstreamCollection | None:
         root = self.describe_root()
         if root.own is not None and root.own.id == collection_id:
             return root.own
-        href = root.child_hrefs.get(collection_id)
-        if href is None and root.is_api:
-            href = f"{self.url}/collections/{quote(collection_id, safe='')}"
-        return self._follow(href, collection_id)
+        if root.is_api:
+            href = root.child_hrefs.get(collection_id) or f"{self.url}/collections/{quote(collection_id, safe='')}"
+            return self._follow(href, UpstreamCollection(id=collection_id))
+        named = [child for child in root.children if collection_id == child.id or collection_id in child.known_as]
+        # One that is gone still counts among those sharing an id: another is not taken for it.
+        described = [self._follow(root.child_hrefs[child.id], child) for child in named]
+        if len(named) < 2:
+            return described[0] if described else None
+        return collection_named(
+            [found or child for found, child in zip(described, named, strict=True)], collection_id, store_href
+        )
 
     def bucket_region(self, bucket: str) -> str | None:
         """Asked of S3 itself, which names a bucket's region on any answer. This

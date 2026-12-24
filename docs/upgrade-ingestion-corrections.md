@@ -342,7 +342,8 @@ Do this after the files are in again.
   left out and read from their files, so ingest the older files again first if you want them in it.
 
 - **A collection's dates and area** could move back when two files were ingested at once, and before this release they never
-  shrank when items were deleted, by hand or by forecast retention. From
+  shrank when items were deleted, by hand or by forecast retention. A harvest that died part-way left out the items it
+  had indexed (#1077), and a derived product that makes areas gave its collection none. From
   now on a collection is corrected when an item is next deleted from it, so an active forecast soon corrects itself. This command sets every collection to the items it holds, wider or narrower (*not run on real data*). Do it last, after
   the items are deleted and ingested again. It is safe while files are being ingested, and to run again:
 

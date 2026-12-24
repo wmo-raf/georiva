@@ -6,7 +6,8 @@ they measure and no product was suggested for them. A Variable is given the
 ``standard_name`` its array or file declares, where it declares one; otherwise the one
 a well-known short name says — ECMWF's ``tp`` or ``2t``, GFS's ``temperature_2m``,
 WeatherNext's ``10m_u_component_of_wind``, WRF's ``T2``. A name not known gets none: a
-wrong standard name suggests products that make no sense.
+wrong standard name suggests products that make no sense. So does an amount's for a field that only
+mentions precipitation: its type, its probability, a quality flag.
 
 :func:`standard_name_for` is asked when a Variable is created; :func:`fill_standard_names`
 fills those made before, from what was stored (its mapping's key, or its field's name in
@@ -59,6 +60,16 @@ _PRECIPITATION = re.compile(r"^(tp|apcp|prate|pr|precip|precipitation|rain|rainf
 #: The part of precipitation a model's convection scheme makes: ECMWF's ``cp``, GFS's ``acpcp``.
 _CONVECTIVE = re.compile(r"^(cp|acpcp|cprat|convective_precipitation|convective_rain)(_.*)?$")
 
+#: What a field that only mentions precipitation says of it, and so holds instead: its kind, how likely
+#: or how certain it is, or how it compares, none of them how much fell (#1077).
+_ABOUT_IT = frozenset(
+    (
+        "type ptype category class code flag flags mask quality status source index count "
+        "probability prob frequency freq fraction frac percent percentage pct ratio rank "
+        "error uncertainty stddev std spread anomaly anomalies departure"
+    ).split()
+)
+
 #: A unit per time: a rate, not an amount.
 _RATE = re.compile(r"(/\s*(s|sec|h|hr|hour|d|day)\b)|((s|h|d|day)\s*\*?\*?\s*-1)|(s\^-1)")
 
@@ -69,7 +80,34 @@ def _short(key: str) -> str:
     return key.rstrip("/").rsplit("/", 1)[-1].strip().lower().replace("-", "_").replace(" ", "_")
 
 
-def _precipitation(unit: str, kind: str = "precipitation") -> str:
+#: The dimensions an amount of precipitation is in; a rate's are these per time.
+_WATER = ("[length]", "[mass] / [length] ** 2")
+
+
+def _measures_water(unit: str) -> bool:
+    """Whether ``unit`` can be an amount or a rate of precipitation: a depth, a mass per area, or either
+    per time. True when none is stated, or none GeoRiva can read: then the name alone is gone by."""
+    from georiva.core.unit_utils import UNITLESS, ureg
+
+    unit = str(unit or "").strip()
+    if unit.lower() in ("", "-", "none"):
+        return True
+    if unit.lower() in UNITLESS:
+        return False
+    # "mm/3h" is per three hours, which pint reads as a third, times hours.
+    unit = re.sub(r"/\s*\d+\s*(?=[A-Za-z])", "/", unit)
+    try:
+        stated = ureg(unit)
+        return any(stated.check(kind) or stated.check(f"{kind} / [time]") for kind in _WATER)
+    except Exception:  # Whatever pint raises for text that is no unit, a syntax error's among them.
+        return True
+
+
+def _precipitation(short: str, unit: str, kind: str = "precipitation") -> str:
+    """The standard name of precipitation called ``short``, in ``unit``; empty for a field that holds
+    something about it rather than how much there is."""
+    if _ABOUT_IT & set(short.split("_")) or not _measures_water(unit):
+        return ""
     return f"{kind}_flux" if _RATE.search(str(unit or "").lower()) else f"{kind}_amount"
 
 
@@ -81,9 +119,9 @@ def guess(key: str, unit: str = "") -> str:
     if short in _BY_NAME:
         return _BY_NAME[short]
     if _CONVECTIVE.match(short):
-        return _precipitation(unit, "convective_precipitation")
+        return _precipitation(short, unit, "convective_precipitation")
     if _PRECIPITATION.match(short):
-        return _precipitation(unit)
+        return _precipitation(short, unit)
     return ""
 
 

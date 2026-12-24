@@ -60,7 +60,7 @@ class MirrorRemovesWhatIsGoneUpstreamTests(HarvestFeedMixin, TestCase):
         self.assertEqual(Asset.objects.count(), 2)
         run = FetchRun.objects.order_by("pk").last()
         self.assertEqual((result.removed, run.harvest_removed, run.status), (1, 1, FetchRun.Status.COMPLETED))
-        self.assertEqual(Collection.objects.get().item_count, 2)
+        self.assertEqual(Collection.objects.get().items.count(), 2)
 
     def test_an_upstream_that_honestly_answers_empty_empties_the_window(self):
         self.upstream.items.clear()
@@ -277,7 +277,7 @@ class MirrorResyncsWhatChangedUpstreamTests(HarvestFeedMixin, TestCase):
 
         with (
             mock.patch("georiva.core.tasks.recalculate_extents.delay") as delay,
-            mock.patch("georiva.harvest.harvester._extend_collection", side_effect=RunStopped("stopped")),
+            mock.patch("georiva.harvest.harvester._Jurisdiction.correct_crs", side_effect=RunStopped("stopped")),
             self.captureOnCommitCallbacks(execute=True),
         ):
             self.harvest()

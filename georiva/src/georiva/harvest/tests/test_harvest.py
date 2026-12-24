@@ -14,6 +14,7 @@ from django.test import TestCase
 from django.urls import reverse
 
 from georiva.core.models import Asset, Collection, Item
+from georiva.harvest import harvester
 from georiva.harvest.harvester import harvest
 from georiva.harvest.testing import FakeUpstream
 from georiva.harvest.upstream import StacApiClient, UpstreamAsset, UpstreamStatistics
@@ -100,8 +101,39 @@ class HarvestIndexesMappedAssetsTests(HarvestFeedMixin, TestCase):
         self.harvest()
 
         collection = Collection.objects.get()
-        self.assertEqual((collection.item_count, collection.time_start, collection.time_end), (2, day(1), day(3)))
+        self.assertEqual((collection.items.count(), collection.time_start, collection.time_end), (2, day(1), day(3)))
         self.assertEqual(collection.bounds, [30.0, -6.0, 42.0, 5.0])
+
+    def _die_creating_asset(self, number):
+        """Harvest, with the run ending as its ``number``-th asset is created."""
+        create, calls = harvester._create_asset, []
+
+        def dying(*args, **kwargs):
+            calls.append(args)
+            if len(calls) == number:
+                raise RuntimeError("the worker went away")
+            return create(*args, **kwargs)
+
+        with patch.object(harvester, "_create_asset", dying):
+            self.harvest()
+
+    def test_a_harvest_that_died_part_way_leaves_the_extent_of_what_it_indexed(self):
+        """What it indexed is committed item by item, and the retry does not write it again (#1077)."""
+        self.map_variable("rainfall")
+        for n, west in ((1, 20.0), (2, 33.0), (3, 33.0), (4, 33.0)):
+            self.upstream.add_item(day(n), {"rainfall": rain_href(n)}, bbox=[west, -5.0, 42.0, 5.0])
+
+        self._die_creating_asset(4)
+
+        collection = Collection.objects.get()
+        self.assertEqual((collection.time_start, collection.time_end), (day(1), day(3)))
+        self.assertEqual(collection.bounds, [20.0, -5.0, 42.0, 5.0])
+
+        self.harvest()
+
+        collection = Collection.objects.get()
+        self.assertEqual((collection.time_start, collection.time_end), (day(1), day(4)))
+        self.assertEqual(collection.bounds, [20.0, -5.0, 42.0, 5.0])
 
     def test_an_extent_widened_while_it_harvests_is_not_moved_back(self):
         """A harvest reads its collection when it starts, and another writer may write it meanwhile (#1074)."""
@@ -119,7 +151,7 @@ class HarvestIndexesMappedAssetsTests(HarvestFeedMixin, TestCase):
             self.harvest()
 
         collection = Collection.objects.get()
-        self.assertEqual((collection.item_count, collection.time_start, collection.time_end), (2, day(1), day(9)))
+        self.assertEqual((collection.items.count(), collection.time_start, collection.time_end), (2, day(1), day(9)))
         self.assertEqual(collection.bounds, [10.0, -5.0, 50.0, 5.0])
 
     def test_the_upstreams_extent_does_not_replace_one_given_while_it_was_asked(self):

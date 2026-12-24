@@ -32,6 +32,7 @@ from .upstream import (
     UpstreamTimedOut,
     UpstreamUnreachable,
     Window,
+    collection_named,
     in_window,
 )
 
@@ -473,11 +474,11 @@ class FakeUpstream:
             own=self.collections[0] if self.is_collection_document else None,
         )
 
-    def describe_collection(self, collection_id: str) -> UpstreamCollection | None:
+    def describe_collection(self, collection_id: str, store_href: str = "") -> UpstreamCollection | None:
         self._answer()
         if self.collections_unreachable:
             raise UpstreamUnreachable(self.collections_unreachable)
-        return next((c for c in self.collections if c.id == collection_id), None)
+        return collection_named(self.collections, collection_id, store_href)
 
     def bucket_region(self, bucket: str) -> str | None:
         self.regions_asked.append(bucket)

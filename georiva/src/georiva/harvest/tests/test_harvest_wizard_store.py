@@ -88,7 +88,7 @@ class StoreWizardMixin(WizardMixin):
         if store:
             data["allow_store"] = "on"
         data.update(typed)
-        return self.client.post(step(4), data)
+        return self.post_page(4, data)
 
     def choose_temperature(self, places=(0,), **changes):
         """Both halves of step 4: tick the field, then accept what was read of it."""
@@ -985,7 +985,7 @@ class WizardSetsTheTimeStatisticTests(StoreWizardMixin, TestCase):
         super().setUp()
         self.arrays = {
             "temperature_2m": (RUN_STEP_GRID, WHOLE_FIELD, {"title": "2 metre temperature", "unit": "°C"}),
-            "total_precipitation_run_total_surface": (RUN_STEP_GRID, WHOLE_FIELD, {"title": "Rain", "unit": "°C"}),
+            "total_precipitation_run_total_surface": (RUN_STEP_GRID, WHOLE_FIELD, {"title": "Rain", "unit": "mm"}),
         }
         self.upstream.field_declared = {
             "temperature_2m": Declared("instant"),
@@ -996,7 +996,8 @@ class WizardSetsTheTimeStatisticTests(StoreWizardMixin, TestCase):
     def choose_both(self):
         typed = {
             **{f"name_{index}": f"Field {index}" for index in (0, 1)},
-            **{f"unit_{index}": self.celsius.pk for index in (0, 1)},
+            "unit_0": self.celsius.pk,
+            "unit_1": self.mm.pk,
             **{f"low_{index}": "0" for index in (0, 1)},
             **{f"high_{index}": "100" for index in (0, 1)},
         }
@@ -1026,7 +1027,8 @@ class WizardSetsTheTimeStatisticTests(StoreWizardMixin, TestCase):
             1,
             fixed_1="on",
             **{f"name_{index}": f"Field {index}" for index in (0, 1)},
-            **{f"unit_{index}": self.celsius.pk for index in (0, 1)},
+            unit_0=self.celsius.pk,
+            unit_1=self.mm.pk,
             **{f"low_{index}": "0" for index in (0, 1)},
             **{f"high_{index}": "100" for index in (0, 1)},
         )
@@ -1153,7 +1155,7 @@ class WizardReadsAFieldAsItIsTickedTests(StoreWizardMixin, TestCase):
             data["allow_store"] = "on"
         data["want"] = [str(index) for index in (indexes if want is None else want)]
         data.update(typed)
-        return self.client.post(reverse("harvest_wizard_step4_read"), data)
+        return self.post_page(4, data, url=reverse("harvest_wizard_step4_read"))
 
     def test_ticking_a_field_reads_one_map_of_it_and_sends_its_card(self):
         answer = self.read(0).json()

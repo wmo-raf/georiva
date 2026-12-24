@@ -25,7 +25,11 @@
     {% if row.warning %}<p class="hwiz-warning">{{ row.warning }}</p>{% endif %}
     <div class="w-field__wrapper">
         <label class="w-field__label" for="name_{{ row.index }}">{% trans "Name" %}</label>
-        <input type="text" name="name_{{ row.index }}" id="name_{{ row.index }}" class="w-field__input" value="{{ row.name }}">
+        {% with index=row.index|stringformat:"s" %}
+            {% include "georivaharvest/includes/field_error.html" with field="name_"|add:index error=row.name_error only %}
+        {% endwith %}
+        <input type="text" name="name_{{ row.index }}" id="name_{{ row.index }}" class="w-field__input" value="{{ row.name }}"
+               maxlength="{{ row.name_most|unlocalize }}" {% if row.name_error %}aria-invalid="true" aria-describedby="name_{{ row.index }}-error"{% endif %}>
     </div>
     {% if row.path %}
         <div class="w-field__wrapper">
@@ -43,11 +47,16 @@
         <label class="w-field__label" for="high_{{ row.index }}">{% trans "Highest value" %}</label>
         <input type="number" step="any" name="high_{{ row.index }}" id="high_{{ row.index }}" class="w-field__input"
                value="{{ row.high|default_if_none:''|unlocalize }}">
-        {% for unit in units %}
-            {% if unit.pk == row.range_unit_id %}
-                <p class="w-field__help-text">{% blocktrans with symbol=unit.symbol %}Lowest and highest values in {{ symbol }}.{% endblocktrans %}</p>
-            {% endif %}
-        {% endfor %}
+        {% if row.range_unit_id %}
+            {% for unit in units %}
+                {% if unit.pk == row.range_unit_id %}
+                    <p class="w-field__help-text">{% blocktrans with symbol=unit.symbol %}Lowest and highest values in {{ symbol }}.{% endblocktrans %}</p>
+                {% endif %}
+            {% endfor %}
+        {% else %}
+            {# The provider names no unit: the numbers are its own, as read, whatever they are shown in (#1077). #}
+            <p class="w-field__help-text">{% trans "Lowest and highest values in the provider’s unit, the one you say its values are in above, not the one they are shown in." %}</p>
+        {% endif %}
     </div>
     {% if row.asks_window %}
         {# A total whose array does not say what it is over: asked, never guessed (#1037). #}

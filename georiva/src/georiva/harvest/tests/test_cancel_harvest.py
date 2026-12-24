@@ -74,7 +74,7 @@ class CancelAHarvestTests(HarvestFeedMixin, TestCase):
         self.cancelled_while("_create_asset", at=2)
 
         collection = Collection.objects.get()
-        self.assertEqual((collection.item_count, collection.time_start, collection.time_end), (2, day(1), day(2)))
+        self.assertEqual((collection.items.count(), collection.time_start, collection.time_end), (2, day(1), day(2)))
 
     def test_a_listing_read_in_part_withdraws_nothing(self):
         self.harvest()

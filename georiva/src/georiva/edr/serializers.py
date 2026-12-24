@@ -435,7 +435,7 @@ class EDRCollectionSerializer(serializers.Serializer, EDRBaseURLMixin):
             "catalog_name": catalog.name,
             "collection_slug": collection.slug,
             "time_resolution": collection.time_resolution or None,
-            "item_count": collection.item_count,
+            "item_count": collection.items.count(),
             "is_forecast": collection.is_forecast,
             "has_reference_time": has_reference_time,
             "crs": collection.crs,
@@ -469,8 +469,9 @@ class EDRCollectionSummarySerializer(serializers.Serializer, EDRBaseURLMixin):
     Omits temporal.values, runs, and parameter palette details to keep
     the list response fast — clients fetch the full detail when needed.
 
-    Expects the queryset to be annotated with has_reference_time by the view
-    (see EDRCollectionListView). Falls back to is_forecast if not annotated.
+    Expects the queryset to be annotated by the view (see EDRCollectionListView)
+    with has_reference_time, falling back to is_forecast if it is not, and with
+    item_count (``with_item_count``).
     """
 
     def to_representation(self, collection: Collection):

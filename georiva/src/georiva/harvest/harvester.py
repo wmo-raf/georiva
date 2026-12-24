@@ -33,7 +33,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC
 
 from django.db import transaction
-from django.db.models import Exists, F, OuterRef, Q
+from django.db.models import Exists, OuterRef, Q
 from django.utils import timezone
 
 from georiva.analysis.zonal_stats.tasks import (
@@ -58,6 +58,7 @@ from .upstream import (
     UpstreamItem,
     UpstreamUnreachable,
     Window,
+    collection_named,
     in_window,
 )
 
@@ -231,6 +232,7 @@ def _index_window(feed, collection, upstream, result: HarvestResult, *, recheck:
 
     if described is not None:
         _describe(collection, described, feed)
+        _keep_own_id(feed, described)
     _fill_horizon(collection, expected)
 
     # What the store declares of each array's time statistic is compared with
@@ -247,7 +249,6 @@ def _index_window(feed, collection, upstream, result: HarvestResult, *, recheck:
     items = [_with_vectors(_located(item, pins), vectors) for item in listed if reach.covers(item)]
     indexed = _Index(collection, reach)
     jurisdiction = _Jurisdiction(feed, collection, reach)
-    created_items = []
     # Boundary statistics follow each Remote COG this run creates or re-syncs,
     # enqueued as it commits (#639): only what the run writes, so only what is
     # in the window, never the Upstream's depth; an unchanged asset is not
@@ -326,10 +327,11 @@ def _index_window(feed, collection, upstream, result: HarvestResult, *, recheck:
                     if backfill and variable.has_area_map:
                         enqueue_harvested_boundary_stats(created_pk)
                 indexed.note_asset(at, variable)
-        if created:
-            created_items.append(row)
+            if created:
+                # With the item, not after the loop: a run that dies later leaves the item, and no
+                # other run writes it again (#1077).
+                collection.widen_extent(row.time, row.time, row.bounds)
 
-    _extend_collection(collection, created_items)
     jurisdiction.correct_crs()
 
     counted()
@@ -350,7 +352,7 @@ def _index_window(feed, collection, upstream, result: HarvestResult, *, recheck:
         fixed = feed.fixed_fields()
         for _steps, by_array in expected.values():
             by_array.update(_fixed_steps(by_array, fixed))
-            by_array.update(_vector_steps(by_array, vectors))
+            by_array.update(_vector_steps(by_array, vectors, variables))
         expected = {
             run: runs.Expected(
                 steps,
@@ -427,13 +429,26 @@ def _description(feed, upstream):
     is for. A catalog that does answer and has no such collection is believed.
     """
     try:
-        described = next((c for c in upstream.list_collections() if c.id == feed.upstream_collection_id), None)
+        described = collection_named(upstream.list_collections(), feed.upstream_collection_id, feed.store_href)
     except UpstreamUnreachable as unreachable:
         logger.warning("Harvest %s: the upstream collection could not be described — %s", feed.name, unreachable)
         return None, str(unreachable)
     if described is None:
         raise RunStopped(f"source unavailable — upstream has no collection {feed.upstream_collection_id!r}")
     return described, None
+
+
+def _keep_own_id(feed, described) -> None:
+    """Hold the feed's collection by the id it now has, where the one the feed
+    has came to be shared: the other could be all that is left of that id one
+    day, and would be taken for it (#1077). An id with no other is left alone,
+    whatever else the catalog calls the collection."""
+    longer = len(described.id) > len(feed.upstream_collection_id)
+    if not longer or len(described.id) > feed._meta.get_field("upstream_collection_id").max_length:
+        return
+    logger.info("Harvest %s: %r is now %r upstream", feed.name, feed.upstream_collection_id, described.id)
+    feed.upstream_collection_id = described.id
+    type(feed).objects.filter(pk=feed.pk).update(upstream_collection_id=described.id)
 
 
 def _keep_declared(feed, by_array, declared) -> None:
@@ -590,9 +605,14 @@ def _fixed_steps(by_array: dict, fixed: frozenset[str]) -> dict:
     return {path: frozenset({min(steps)}) for path, steps in by_array.items() if path in fixed and steps}
 
 
-def _vector_steps(by_array: dict, vectors: dict) -> dict:
-    """The steps of a run each vector is expected at: those both its arrays are."""
-    return {key: by_array[key.u] & by_array[key.v] for key in vectors if key.u in by_array and key.v in by_array}
+def _vector_steps(by_array: dict, vectors: dict, variables: dict) -> dict:
+    """The steps of a run each vector is expected at: those both its parts are,
+    each by its own time statistic, whatever the vector's is (ADR 0048 §6, #1077)."""
+    return {
+        key: variables[key.u].expected_leads(by_array[key.u]) & variables[key.v].expected_leads(by_array[key.v])
+        for key in vectors
+        if key.u in by_array and key.v in by_array
+    }
 
 
 @dataclass(frozen=True)
@@ -1022,21 +1042,3 @@ def _fill_horizon(collection, expected: dict) -> None:
         return
     collection.forecast_horizon_hours = round(max(leads).total_seconds() / 3600)
     collection.save(update_fields=["forecast_horizon_hours"])
-
-
-def _extend_collection(collection, created_items) -> None:
-    """Count the new items into the collection and widen its extent to hold them."""
-    from georiva.core.models import Collection
-
-    if not created_items:
-        return
-    # Updates, not a save: nothing else about the collection is this run's to write.
-    Collection.objects.filter(pk=collection.pk).update(item_count=F("item_count") + len(created_items))
-
-    times = [row.time for row in created_items]
-    boxes = [row.bounds for row in created_items if row.bounds]
-    bounds = None
-    if boxes:
-        wests, souths, easts, norths = zip(*boxes, strict=True)
-        bounds = [min(wests), min(souths), max(easts), max(norths)]
-    collection.widen_extent(min(times), max(times), bounds)

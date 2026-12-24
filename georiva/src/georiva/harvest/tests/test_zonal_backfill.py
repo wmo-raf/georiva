@@ -140,7 +140,7 @@ class AHarvestEnqueuesZonalStatisticsTests(DispatchRecorder, HarvestFeedMixin, T
     def test_a_harvest_that_stops_after_writing_still_enqueues_what_it_wrote(self):
         # A retry would find these assets current and write them no more,
         # so what this run committed is enqueued as it commits.
-        with mock.patch("georiva.harvest.harvester._extend_collection", side_effect=RuntimeError("boom")):
+        with mock.patch("georiva.harvest.harvester._Jurisdiction.correct_crs", side_effect=RuntimeError("boom")):
             dispatched = self.harvest_and_dispatch()
 
         self.assertEqual(dispatched, self.asset_pks_at(1, 2, 3))

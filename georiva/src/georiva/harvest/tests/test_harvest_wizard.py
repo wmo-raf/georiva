@@ -115,11 +115,21 @@ class WizardMixin:
     def pick_collection(self, collection_id="rainfall_chirps_monthly"):
         return self.client.post(step(2), {"collection_id": collection_id})
 
+    def open_page(self, n) -> dict:
+        """What the form of step `n`, opened now, says of itself when it is sent; nothing when the step has no form."""
+        page = self.client.get(step(n))
+        return dict(re.findall(r'<input type="hidden" name="(wizard_\w+)" value="([^"]*)">', page.content.decode()))
+
+    def post_page(self, n, data, url=None):
+        """Send step `n`'s form, as opened just now unless `data` says which page it was."""
+        shown = {} if "wizard_page" in data else self.open_page(n)
+        return self.client.post(url or step(n), {**shown, **data})
+
     def choose_images(self, **changes):
         data = {"use_0": "on", "name_0": "Rainfall", "unit_0": self.mm.pk, "low_0": "0", "high_0": "300"}
         data["allow_0"] = "on"
         data.update(changes)
-        return self.client.post(step(4), {name: value for name, value in data.items() if value is not None})
+        return self.post_page(4, {name: value for name, value in data.items() if value is not None})
 
     def save(self, **changes):
         data = {
@@ -133,7 +143,7 @@ class WizardMixin:
         }
         data.update(changes)
         with self.captureOnCommitCallbacks(execute=True):
-            return self.client.post(step(5), data)
+            return self.post_page(5, data)
 
     def reach_step(self, n):
         """Take every step before step `n`."""

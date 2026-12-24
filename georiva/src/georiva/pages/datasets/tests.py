@@ -10,7 +10,9 @@ from datetime import UTC, datetime, timedelta
 from adminboundarymanager.models import AdminBoundary
 from django.contrib.auth import get_user_model
 from django.contrib.gis.geos import MultiPolygon, Polygon
+from django.db import connection
 from django.test import TestCase, override_settings
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 
 from georiva.core.models import Asset, Catalog, Collection, Item, Variable
@@ -1480,7 +1482,6 @@ class CollectionMetadataSectionTests(ForecastRunsFixture):
             time_resolution=Collection.TimeResolution.HOURLY,
             time_start=self.R1,
             time_end=self.R3,
-            item_count=9,
             crs="EPSG:4326",
             bounds=[20.0, -12.0, 52.0, 23.0],
         )
@@ -1516,10 +1517,10 @@ class CollectionMetadataSectionTests(ForecastRunsFixture):
 
     def test_empty_fields_have_no_row(self):
         Collection.objects.filter(pk=self.collection.pk).update(
-            time_resolution="", time_start=None, time_end=None, item_count=0, crs="", bounds=None
+            time_resolution="", time_start=None, time_end=None, crs="", bounds=None
         )
-        # The page says the Items' CRS, not the collection's (#1074).
-        Item.objects.filter(collection=self.collection).update(crs="")
+        # The page counts the Items, and says their CRS rather than the collection's (#1074, #1077).
+        Item.objects.filter(collection=self.collection).delete()
         keys = [k for k, _ in self._table()]
 
         self.assertEqual(keys, ["File format", "Status", "EDR Collection"])
@@ -1901,3 +1902,25 @@ class CardCountTests(CardsFixture):
         self.assertIn(f"{self.collection.variables.count()} variables", text)
         Variable.objects.filter(collection=self.collection).exclude(slug="t2m").delete()
         self.assertIn("1 variable ", self._text(f"{self.index.url}{self.catalog.slug}/"))
+
+    def test_collection_cards_count_the_items_there_are(self):
+        url = f"{self.index.url}{self.catalog.slug}/"
+        self._collection("empty", is_forecast=False)
+        self.assertIn(" 9 items ", self._text(url))
+        self.assertNotIn(" 0 items ", self._text(url))
+
+        Item.objects.filter(collection=self.collection).exclude(pk=self.items[self.R1][0]).delete()
+        self.assertIn(" 1 item ", self._text(url))
+
+    def test_counting_the_items_of_more_collections_makes_no_more_queries(self):
+        url = f"{self.index.url}{self.catalog.slug}/"
+
+        def counting():
+            with CaptureQueriesContext(connection) as queries:
+                self.client.get(url)
+            return len([q for q in queries if "COUNT(" in q["sql"] and '"georivacore_item"' in q["sql"]])
+
+        self.assertEqual(counting(), 1)
+        for n in range(3):
+            self._collection(f"more-{n}", is_forecast=False)
+        self.assertEqual(counting(), 1)

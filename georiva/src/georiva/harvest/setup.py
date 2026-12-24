@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from django.core.exceptions import ValidationError
-from django.db import IntegrityError, models, transaction
+from django.db import DataError, IntegrityError, models, transaction
 from django.utils.text import slugify
 from django.utils.translation import gettext as _
 
@@ -112,7 +112,7 @@ def provision_harvest_feed(organisation, plan: FeedPlan):
             )
             # A Variable curated here before is the operator's, as it stands.
             _create_variables(feed, feed.ensure_collection(), plan.variables, slugs, take_existing=True)
-    except IntegrityError as clash:
+    except (IntegrityError, DataError) as clash:
         raise SetupRefused(_("This could not be saved: %(why)s") % {"why": clash}) from clash
     except ValidationError as refused:
         # A served unit the source unit cannot be shown in (ADR 0046 §4).
@@ -168,7 +168,7 @@ def add_harvest_variables(
                 feed.surveyed_assets = list(surveyed_assets)
                 changed.append("surveyed_assets")
             feed.save(update_fields=changed)
-    except IntegrityError as clash:
+    except (IntegrityError, DataError) as clash:
         raise SetupRefused(_("This could not be saved: %(why)s") % {"why": clash}) from clash
     except ValidationError as refused:
         raise SetupRefused(" ".join(refused.messages)) from refused
@@ -206,10 +206,12 @@ def _create_variables(
 
     from .models import VariableMapping
 
+    # A typed name was checked where it was typed; one made of a wind's paths was never shown to be.
+    longest = Variable._meta.get_field("name").max_length
     made = []
     for position, (slug, planned) in enumerate(zip(slugs, variables, strict=True), start=first_position):
         fields = {
-            "name": planned.name[:255] or planned.asset_key or slug,
+            "name": (planned.name or planned.asset_key or slug)[:longest],
             "unit_id": planned.unit_id,
             "source_unit_id": planned.source_unit_id or planned.unit_id,
             "water": planned.water,

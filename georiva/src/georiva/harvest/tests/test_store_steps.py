@@ -37,6 +37,8 @@ TEMPERATURE = StoreField("temperature_2m", FORECAST)
 WIND = StoreField("wind_u_10m", FORECAST)
 #: An average over the hours before each step: never held at a run's first step.
 CLOUD = StoreField("total_cloud_cover_atmosphere", FORECAST)
+#: An array of a group of the store, which may have coordinates of its own.
+PRESSURE_LEVEL = StoreField("pl/temperature", FORECAST)
 EVERYTHING = (None, None)
 RUN_TOTAL = Declared("sum", "run_start")
 
@@ -67,11 +69,12 @@ class StoreFixture:
         session.commit("build")
 
     @staticmethod
-    def coordinates(store, runs=RUNS, leads=LEADS):
-        """Allocated whole, ahead of any data, as a store's coordinates are."""
+    def coordinates(store, runs=RUNS, leads=LEADS, group=""):
+        """Allocated whole, ahead of any data, as a store's coordinates are. Those of
+        a `group`, such as `pl/`, are its own arrays'."""
         init = zarr.create_array(
             store,
-            name="init_time",
+            name=f"{group}init_time",
             shape=(len(runs),),
             dtype="i8",
             dimension_names=("init_time",),
@@ -80,7 +83,7 @@ class StoreFixture:
         init[:] = [seconds(run) for run in runs]
         lead = zarr.create_array(
             store,
-            name="lead_time",
+            name=f"{group}lead_time",
             shape=(len(leads),),
             dtype="i8",
             dimension_names=("lead_time",),
@@ -642,6 +645,38 @@ class AnArraysExpectedStepsTests(StoreFixture, SimpleTestCase):
             self.expected(),
             {(0, "temperature_2m"): frozenset(LEADS), (1, "temperature_2m"): frozenset(LEADS)},
         )
+
+    def groups(self, *, hold_root=True):
+        """A store whose `pl/` group has lead times of its own: every other one of the root's."""
+
+        def build(store):
+            self.coordinates(store)
+            self.coordinates(store, leads=LEADS[::2], group="pl/")
+            root = self.forecast(store)
+            if hold_root:
+                root[0] = 1.0
+            self.forecast(store, PRESSURE_LEVEL.path, shape=(len(RUNS), 2, *GRID))[0] = 1.0
+
+        self.commit(build)
+
+    def test_arrays_of_groups_with_their_own_lead_times_are_each_expected_at_their_own(self):
+        self.groups()
+
+        for order in ((TEMPERATURE, PRESSURE_LEVEL), (PRESSURE_LEVEL, TEMPERATURE)):
+            self.assertEqual(
+                self.expected(*order),
+                {
+                    (0, "temperature_2m"): frozenset(LEADS),
+                    (0, PRESSURE_LEVEL.path): frozenset({LEADS[0], LEADS[2]}),
+                },
+            )
+            self.assertEqual({step.run_steps for step in self.held(*order)}, {len(LEADS)})
+
+    def test_a_run_expects_the_steps_of_an_array_it_holds_nothing_of_yet(self):
+        self.groups(hold_root=False)
+
+        for order in ((TEMPERATURE, PRESSURE_LEVEL), (PRESSURE_LEVEL, TEMPERATURE)):
+            self.assertEqual([step.run_steps for step in self.held(*order)], [len(LEADS)] * 2)
 
 
 class AnArraysDeclaredTimeStatisticTests(StoreFixture, SimpleTestCase):

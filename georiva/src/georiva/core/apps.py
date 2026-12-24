@@ -87,20 +87,6 @@ def on_asset_delete(sender, instance, **kwargs):
     withdraw_asset(instance)
 
 
-def on_item_delete(sender, instance, **kwargs):
-    """Keep ``Collection.item_count`` honest: ingestion counts items in, so a
-    delete counts them out. By ``collection_id``, never the related object —
-    during a collection cascade the row may already be gone, and an update of a
-    missing row is a no-op. Clamped at zero, so a count that drifted before this
-    receiver existed cannot fail the delete; ``recount_items`` repairs those."""
-    from django.db.models import F
-    from django.db.models.functions import Greatest
-
-    from .models import Collection
-
-    Collection.objects.filter(pk=instance.collection_id).update(item_count=Greatest(F("item_count") - 1, 0))
-
-
 def _put_keep(bucket, path):
     try:
         bucket.save(path, b"")
@@ -236,15 +222,14 @@ class CoreConfig(AppConfig):
         post_delete.connect(on_style_delete, sender=VariableStyle)
 
         # A published asset's object follows its row out once the delete
-        # commits (ADR 0032); the collection's item count follows its items.
+        # commits (ADR 0032).
         from .storage.asset_deletion import on_asset_deleted
 
         post_delete.connect(on_asset_deleted, sender=Asset)
         post_save.connect(on_asset_save, sender=Asset)
         post_delete.connect(on_asset_delete, sender=Asset)
-        post_delete.connect(on_item_delete, sender=Item)
 
-        # Its extent follows them too, once per transaction and after it (#1074).
+        # A collection's extent follows its items, once per transaction and after it (#1074).
         from .extent_recalculation import request_recalculation
 
         post_delete.connect(request_recalculation, sender=Item)
