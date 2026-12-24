@@ -68,6 +68,11 @@ be opened.**
    and decodes nothing. The shape is then worked out from the chunking found there. Opening still never happens
    anywhere the allowlist refuses; the place is judged first, as now.
 
+   *Amended by wmo-raf/georiva#1077:* **a harvest goes by the store's layout as the survey did.** It does not take the
+   collection's chunking into account, and reads each array's axes in the order the array names them, whatever order
+   the collection lists them in. Which kind each axis is, and the values an extra axis may take, stay the collection's
+   to say.
+
 2. **The datacube extension is the fallback, and says so.** When a store cannot be opened (a place the survey does
    not read from, a store that needs an account), the survey falls back to the collection's `cube:variables`. If
    those name a chunking, the shape is read from them and the verdict names both the shape and why the store itself
@@ -106,6 +111,14 @@ be opened.**
 
    Series-shaped fails the test for maps. A store per item, plain Zarr and credentialed access are not failures of
    it: each may stream, but reading it is not built, and is added per §4 when an Upstream worth harvesting needs it.
+
+   *Amended by wmo-raf/georiva#1077:* **a Map-shaped array that keeps several steps in one file is refused too.** A
+   sharded array keeps many chunks in one file. Its chunk can be one whole field, so it is Map-shaped and Streamable,
+   but whether a step is Held is asked by file (ADR 0044 §6), and a file of several steps answers for all of them at
+   once. The survey reads each array's shard beside its chunk, and does not offer an array whose shard spans more than
+   one step, or more than one value of an extra axis, saying "It keeps several time steps in one file, which GeoRiva
+   cannot read yet". Every reader refuses such an array as well, rather than answer for the wrong step. Reading a
+   shard's own index would lift this, when an Upstream worth harvesting needs it.
 
 6. **GeoRiva stays map-first.** A collection must be Streamable for maps to be harvested at all. A Series-shaped
    store is Streamable for a point time series and not for maps, so it is never drawn as a map, and a Published collection with no
