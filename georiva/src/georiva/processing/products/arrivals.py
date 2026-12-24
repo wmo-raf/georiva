@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import logging
+from contextlib import contextmanager
 
+from django.utils import timezone
+
+from georiva.core import retention
 from georiva.geoprocessing import periods as calendar_periods
 
 from ..units import unit_hash
@@ -20,7 +24,7 @@ def on_published(collection, items, *, dispatch=True) -> int:
     live product run per arrival whose windows they are in, and wake the parked units of every other live
     product reading ``collection`` (one that waited for a normal, say). Returns the number of units queued."""
     from ..invocation import resurrect_not_ready_units
-    from ..models import DerivationRun, DerivedProduct
+    from ..models import DerivationRun
 
     queued = 0
     readers = []
@@ -28,22 +32,20 @@ def on_published(collection, items, *, dispatch=True) -> int:
     stale = {}
     for product, found in mark_linked_outputs_stale(items):
         stale[product.pk] = {unit_hash(unit) for unit in found}
-        queued += _run_units(product, found, dispatch=dispatch, reason=DerivationRun.RetryReason.INPUT_STALE)
-    for product in DerivedProduct.objects.filter(state=DerivedProduct.State.LIVE).select_related("organisation"):
-        try:
+        with _on_its_own(product, "make its outputs again"):
+            queued += _run_units(product, found, dispatch=dispatch, reason=DerivationRun.RetryReason.INPUT_STALE)
+    for product in _live():
+        with _on_its_own(product, "run for what arrived"):
             readings = [entry for entry in reading.inputs(product) if entry.collection == collection]
-        except Exception:  # one product that cannot be read never stops another's arrivals
-            logger.exception("Cannot tell what product %s reads", product.pk)
-            continue
-        if not readings:
-            continue
-        mode = run_modes.run_mode(product)
-        if mode.wakes_parked_units(product, readings):
-            readers.append(product)
-        made_again = stale.get(product.pk, set())
-        reached = mode.arrival_units(product, collection, items)
-        arriving = [unit for unit in reached if unit_hash(unit) not in made_again]
-        queued += _run_units(product, arriving, dispatch=dispatch, reason=DerivationRun.RetryReason.INPUT_ARRIVED)
+            if not readings:
+                continue
+            mode = run_modes.run_mode(product)
+            if mode.wakes_parked_units(product, readings):
+                readers.append(product)
+            made_again = stale.get(product.pk, set())
+            reached = mode.arrival_units(product, collection, items)
+            arriving = [unit for unit in reached if unit_hash(unit) not in made_again]
+            queued += _run_units(product, arriving, dispatch=dispatch, reason=DerivationRun.RetryReason.INPUT_ARRIVED)
     if readers:
         with signals.ensure_product_context(readers[0]):
             resurrect_not_ready_units(
@@ -52,6 +54,94 @@ def on_published(collection, items, *, dispatch=True) -> int:
                 reason=DerivationRun.RetryReason.INPUT_ARRIVED,
             )
     return queued
+
+
+def _live():
+    from ..models import DerivedProduct
+
+    return DerivedProduct.objects.filter(state=DerivedProduct.State.LIVE).select_related("organisation")
+
+
+@contextmanager
+def _on_its_own(product, doing: str):
+    """One product that cannot run, or that the broker refuses, never stops another's."""
+    try:
+        yield
+    except Exception:
+        logger.exception("Product %s could not %s", product.pk, doing)
+
+
+def queue_every_missed(*, dispatch=True) -> int:
+    """Queue the units of every live product that were never queued (#1078): the message of their arrival, or
+    of a run closing, was lost, or the broker refused it. Returns how many."""
+    from ..models import DerivationRun
+
+    queued = 0
+    for product in _live():
+        with _on_its_own(product, "be looked at for units it is missing"):
+            found = _never_queued(product)
+            queued += _run_units(product, found, dispatch=dispatch, reason=DerivationRun.RetryReason.MISSED)
+    if queued:
+        logger.info("Sweep: queued %d unit(s) no arrival had", queued)
+    return queued
+
+
+def catch_up(product, *, dispatch=True) -> int:
+    """Queue what ``product`` missed while it was paused: the units never made, those whose output was deleted,
+    and those whose inputs were corrected or deleted meanwhile. A failed one is tried again too, however often
+    it failed. Returns how many."""
+    from .. import invocation
+    from ..models import DerivationRun
+
+    if not _runnable(product):
+        return 0
+    with signals.ensure_product_context(product):
+        queued = invocation.sweep_stale_units(dispatch=dispatch, engine_type=product.engine_type)
+        missing = _never_queued(product) + _ended_without_output(product)
+        queued += _run_units(product, missing, dispatch=dispatch, reason=DerivationRun.RetryReason.MISSED)
+        queued += invocation.resurrect_not_ready_units(
+            dispatch=dispatch, origins=[product.engine_type], reason=DerivationRun.RetryReason.MISSED
+        )
+    logger.info("%s caught up: %d unit(s) queued", product, queued)
+    return queued
+
+
+def _never_queued(product) -> list[dict]:
+    """The units of ``product`` with no run, or with one that was never begun and does not wait on the queue."""
+    from ..models import DerivationRun
+
+    runs = DerivationRun.objects.filter(engine_type=product.engine_type)
+    never = runs.filter(status=DerivationRun.Status.PENDING).exclude(DerivationRun.waiting_q())
+    known = set(runs.exclude(pk__in=never.values("pk")).values_list("unit_hash", flat=True))
+    return [unit for unit in unit_list.units(product) if unit_hash(unit) not in known]
+
+
+def _ended_without_output(product) -> list[dict]:
+    """The units of ``product`` that failed, or whose output has been deleted since — not by retention, which
+    would delete it again."""
+    from ..models import DerivationRun
+
+    runs = DerivationRun.objects.filter(engine_type=product.engine_type).exclude(DerivationRun.waiting_q())
+    failed = set(runs.filter(status=DerivationRun.Status.FAILED).values_list("unit_hash", flat=True))
+    deleted = runs.filter(status__in=DerivationRun.ENDED_WITH_OUTPUT, produced_item__isnull=True)
+    deleted = set(deleted.values_list("unit_hash", flat=True))
+    if not failed and not deleted:
+        return []
+    written = {collection.slug: collection for collection in reading.output_collections(product)}
+    now = timezone.now()
+
+    def retired(unit) -> bool:
+        collection = written.get(unit_list.variant_collection(product, unit)[0])
+        if collection is None:
+            return False
+        time, reference_time = unit_list._output_key(product, unit)
+        return retention.releases(collection, time=time, reference_time=reference_time, now=now)
+
+    return [
+        unit
+        for unit in unit_list.units(product)
+        if (uhash := unit_hash(unit)) in failed or (uhash in deleted and not retired(unit))
+    ]
 
 
 def _run_units(product, chosen, *, dispatch, reason) -> int:
@@ -101,7 +191,7 @@ def mark_linked_outputs_stale(items) -> list[tuple]:
 
     Stale, each is made again on its unit's next run, as after a changed digest. A
     product paused, or changed since it was published, is left as it is: it makes
-    nothing until it is published or resumed.
+    nothing until it is published or resumed, and then makes these again.
     """
     from georiva.core.models import Item
 
@@ -115,7 +205,12 @@ def mark_linked_outputs_stale(items) -> list[tuple]:
     found = {}
     for engine_type in sorted(set(runs.values_list("engine_type", flat=True))):
         product = DerivedProduct.for_origin(engine_type)
-        if product is None or not _runnable(product):
+        if product is None:
+            continue
+        runnable = False
+        with _on_its_own(product, "say whether it runs as published"):
+            runnable = _runnable(product)
+        if not runnable:
             continue
         chosen = list(runs.filter(engine_type=engine_type).order_by("pk"))
         for made in Item.objects.filter(pk__in=[r.produced_item_id for r in chosen]):

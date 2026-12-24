@@ -7,8 +7,12 @@ finding the live product that owns it by its engine type (``products.product_uni
 - ``sweep_stale_units`` — recompute units whose inputs changed since they ran;
 - ``reclaim_stale_running`` — re-dispatch units a dead worker left RUNNING;
 - ``resurrect_not_ready_units`` — revive parked units whose inputs now resolve (ADR 0020);
+- ``retry_failed_units`` — run failed units again: when their inputs change, and a few times besides;
 - ``invalidate_downstream`` — walk ``DerivationLink`` forward from a changed input
   through its derived items (transitively) and re-dispatch each one.
+
+None of them queues a unit whose message still waits on the queue: it will be run on its inputs as they
+are then. Units with no run yet are found from their products (``products.queue_every_missed``).
 
 See docs/adr/0005-generic-derivation-engine.md.
 """
@@ -17,6 +21,10 @@ from __future__ import annotations
 
 import logging
 from contextlib import contextmanager, nullcontext
+
+from django.utils import timezone
+
+from .units import compute_input_hash, unit_hash
 
 logger = logging.getLogger(__name__)
 
@@ -81,9 +89,17 @@ def _dispatch_unit(
             _dispatch_unit(engine_type, unit, dispatch=dispatch, reason=reason)
         return
     if dispatch:
+        from .models import DerivationRun
         from .tasks import run_unit_task
 
-        run_unit_task.delay(engine_type=engine_type, unit=unit, reason=reason)
+        # Said first, or a worker could take it up before it is.
+        known = DerivationRun.objects.filter(engine_type=engine_type, unit_hash=unit_hash(unit))
+        known.update(queued_at=timezone.now())
+        try:
+            run_unit_task.delay(engine_type=engine_type, unit=unit, reason=reason)
+        except BaseException:
+            known.update(queued_at=None)
+            raise
     else:
         from .engine import run_unit
 
@@ -94,12 +110,20 @@ def _dispatch_unit(
 
 def current_input_hash(product, unit: dict) -> str:
     """The input_hash a unit would have *now*, from its inputs as last written."""
-    from .units import compute_input_hash
-
     return compute_input_hash(product.resolve_inputs(unit), product.version)
 
 
-def sweep_stale_units(*, dispatch: bool = True, sweep=None) -> int:
+def _runs(status, engine_type=None):
+    """The runs of ``status`` (one, or several) a sweep looks at — of one product, or of all — but those of
+    units waiting on the queue already."""
+    from .models import DerivationRun
+
+    statuses = [status] if isinstance(status, str) else list(status)
+    found = DerivationRun.objects.filter(status__in=statuses).exclude(DerivationRun.waiting_q())
+    return found if engine_type is None else found.filter(engine_type=engine_type)
+
+
+def sweep_stale_units(*, dispatch: bool = True, sweep=None, engine_type=None) -> int:
     """
     The write-side mirror of ``sweep_unprocessed``: find already-computed units
     whose inputs have since changed (``staleness.input_state``) and
@@ -107,13 +131,14 @@ def sweep_stale_units(*, dispatch: bool = True, sweep=None) -> int:
 
     Only a unit whose output is there: one deleted since went by retention, or by an admin,
     whose delete re-ran its unit (``input_deletion.recompute_deleted``). One made before #1078
-    is first told from its lineage to be current (``staleness.carry_over``).
+    is first told from its lineage to be current (``staleness.carry_over``). ``engine_type`` narrows it
+    to one product.
     """
     from .models import DerivationRun
     from .staleness import InputState, carry_over, input_state
 
     stale = 0
-    ended = DerivationRun.objects.filter(status__in=DerivationRun.ENDED_WITH_OUTPUT, produced_item__isnull=False)
+    ended = _runs(DerivationRun.ENDED_WITH_OUTPUT, engine_type).filter(produced_item__isnull=False)
     for run_rec in ended.select_related("produced_item__collection"):
         product = _product_for(run_rec.engine_type)
         if product is None:
@@ -142,45 +167,57 @@ def sweep_stale_units(*, dispatch: bool = True, sweep=None) -> int:
             # it). Walks transitively through internal intermediates.
             if run_rec.produced_item_id:
                 invalidate_downstream(run_rec.produced_item, dispatch=dispatch, sweep=sweep)
-    stale += _redispatch_failed_orphans(dispatch=dispatch, sweep=sweep)
     if stale:
         logger.info("Sweep: re-dispatched %d stale unit(s)", stale)
     return stale
 
 
-def _redispatch_failed_orphans(*, dispatch: bool, sweep) -> int:
-    """Re-run failed units still serving an item whose inputs no longer resolve (ADR 0041).
+def retry_failed_units(*, dispatch: bool = True, sweep=None, engine_type=None) -> int:
+    """Run failed units again: at once when their inputs, or their product's digest, are no longer those they
+    failed on, and otherwise while ``DerivationRun.retry_due`` says so — a fault of storage, the database or
+    the time limit passes; one of the workflow or the data does not, and stays failed. Returns the number
+    re-dispatched.
 
-    A unit RUNNING when its input was deleted refuses the delete's re-dispatch at
-    the lock, and its own attempt then fails on the vanished input — leaving the
-    item it produced earlier served, and a FAILED run the hash pass above never
-    looks at. Re-running it lets the engine retract the item. A failed unit whose
-    inputs still resolve is left to its own retries.
+    One whose inputs no longer resolve is run only if it still has an output, which the engine then retracts
+    (ADR 0041): it was running when its input was deleted, so the delete's own re-dispatch was refused.
     """
     from .models import DerivationRun
 
     count = 0
-    failed = DerivationRun.objects.filter(status=DerivationRun.Status.FAILED, produced_item__isnull=False)
-    for run_rec in failed:
+    for run_rec in _runs(DerivationRun.Status.FAILED, engine_type):
         product = _product_for(run_rec.engine_type)
         if product is None:
             continue
         try:
-            if product.readiness(run_rec.unit_key, product.resolve_inputs(run_rec.unit_key)):
-                continue
+            resolved = product.resolve_inputs(run_rec.unit_key)
+            ready = product.readiness(run_rec.unit_key, resolved)
         except Exception as e:  # a product that can't resolve is skipped, not fatal
             logger.warning("Sweep: cannot resolve %s: %s", run_rec, e)
+            continue
+        same = run_rec.failed_inputs == compute_input_hash(resolved, product.version)
+        changed = bool(run_rec.failed_inputs) and not same
+        if ready:
+            reason, why = DerivationRun.RetryReason.FAILED_RETRY, "failed_retried"
+            if changed:
+                reason, why = DerivationRun.RetryReason.INPUT_STALE, "inputs_changed"
+            due = changed or run_rec.retry_due
+        else:
+            reason, why = DerivationRun.RetryReason.INPUT_DELETED, "inputs_lost"
+            due = run_rec.produced_item_id is not None and (not same or run_rec.retry_due)
+        if not due:
             continue
         _dispatch_unit(
             run_rec.engine_type,
             run_rec.unit_key,
             dispatch=dispatch,
-            reason=DerivationRun.RetryReason.INPUT_DELETED,
+            reason=reason,
             run_rec=run_rec,
             sweep=sweep,
-            why="inputs_lost",
+            why=why,
         )
         count += 1
+    if count:
+        logger.info("Sweep: re-dispatched %d failed unit(s)", count)
     return count
 
 
@@ -206,7 +243,7 @@ def resurrect_not_ready_units(*, dispatch: bool = True, origins=None, reason=Non
 
     if reason is None:
         reason = DerivationRun.RetryReason.NOT_READY_SWEEP
-    qs = DerivationRun.objects.filter(status=DerivationRun.Status.NOT_READY)
+    qs = _runs(DerivationRun.Status.NOT_READY)
     if origins is not None:
         origins = list(origins)
         if not origins:
@@ -261,15 +298,10 @@ def reclaim_stale_running(*, dispatch: bool = True, sweep=None) -> int:
     kills its worker each time would go on doing so (ADR 0071). Returns the number
     re-dispatched.
     """
-    from django.utils import timezone
-
     from .models import DerivationRun
 
     cutoff = timezone.now() - DerivationRun.LOCK_TIMEOUT
-    stale_runs = DerivationRun.objects.filter(
-        status=DerivationRun.Status.RUNNING,
-        locked_at__lt=cutoff,
-    )
+    stale_runs = _runs(DerivationRun.Status.RUNNING).filter(locked_at__lt=cutoff)
     reclaimed = 0
     for run_rec in stale_runs:
         if _product_for(run_rec.engine_type) is None:
@@ -305,14 +337,20 @@ def reclaim_stale_running(*, dispatch: bool = True, sweep=None) -> int:
 
 
 def _fail_lost(run_rec, sweep) -> None:
-    """End a unit that loses its worker every time as failed, so the Failures page names it."""
+    """End a unit that loses its worker every time as failed, so the Failures page names it. It is run
+    again when its inputs change from what they are now."""
     from django.db import transaction
 
     from .constants import MAX_WORKERS_LOST
     from .models import DerivationRun
 
+    try:
+        input_hash = current_input_hash(_product_for(run_rec.engine_type), run_rec.unit_key)
+    except Exception as e:  # nothing to compare later: it is run again by an arrival, or by hand
+        logger.warning("Sweep: cannot resolve the inputs of %s: %s", run_rec, e)
+        input_hash = ""
     with transaction.atomic(), _intervening(run_rec, sweep, "worker_lost_too_often") if sweep else nullcontext():
-        failed = DerivationRun.fail_lost(run_rec.pk)
+        failed = DerivationRun.fail_lost(run_rec.pk, input_hash=input_hash)
         if failed is None:  # taken up or ended since the sweep read it: nothing was done, so nothing is recorded
             transaction.set_rollback(True)
             return
@@ -350,7 +388,7 @@ def invalidate_downstream(changed_item, *, dispatch: bool = True, sweep=None) ->
             if key in seen:
                 continue
             seen.add(key)
-            for run_rec in DerivationRun.objects.filter(produced_item=derived):
+            for run_rec in DerivationRun.objects.filter(produced_item=derived).exclude(DerivationRun.waiting_q()):
                 _dispatch_unit(
                     run_rec.engine_type,
                     run_rec.unit_key,

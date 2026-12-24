@@ -94,6 +94,7 @@ from django.db.models.fields.json import KeyTextTransform, KeyTransform
 from django.db.models.functions import Cast
 
 from georiva.core.storage.asset_location import remote_q
+from georiva.ingestion.domain_signals import items_published
 
 from .asset_hosts import AssetHostAllowlist
 from .extra_fields import rewritten
@@ -536,6 +537,8 @@ def _write(asset, feed, raster: _Raster, writer) -> str:
                 checksum="",
                 extra_fields={**local.extra_fields, UPSTREAM_HISTORY: _history(upstream)},
             )
+            # Its values are read from another file now: what was made from it is made again (ADR 0066 §13).
+            transaction.on_commit(partial(items_published.send, sender=None, collection=item.collection, items=[item]))
     if outcome != MATERIALIZED:
         drop_unrecorded(materializer.writer.bucket, written.href, written.receipt)
         return outcome
