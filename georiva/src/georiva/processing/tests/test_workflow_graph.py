@@ -57,6 +57,22 @@ class LoadCollectionTests(PublishedDailyTemperature):
             last = cube.isel(t=2).compute(scheduler="synchronous")
             np.testing.assert_allclose(last.values, 273.0, atol=1e-4)
 
+    def test_its_attributes_say_how_long_its_periods_are(self):
+        """What a total over a window tells a missing period by (#1078)."""
+        with values.session() as s:
+            self.assertNotIn("time_resolution", self.load(s).attrs)
+            Collection.objects.filter(pk=self.collection.pk).update(time_resolution="daily")
+            self.assertEqual(self.load(s).attrs["time_resolution"], "daily")
+
+    def test_a_forecast_runs_steps_have_no_stated_length(self):
+        """A run's steps may widen as it goes, whatever cadence its collection says."""
+        run_start = DAYS[0]
+        Collection.objects.filter(pk=self.collection.pk).update(time_resolution="hourly", is_forecast=True)
+        self.collection.items.update(reference_time=run_start)
+        with values.session() as s:
+            cube = self.load(s, reference_time=run_start.isoformat())
+        self.assertNotIn("time_resolution", cube.attrs)
+
     def test_it_is_never_left_to_infer_a_unit(self):
         with values.session() as s, self.assertRaisesMessage(ValueError, "no unit"):
             self.load(s, units=None)
@@ -281,6 +297,26 @@ class RunGraphTests(PublishedDailyTemperature):
         self.assertEqual(result.dims, ("y", "x"))
         self.assertEqual(result.attrs["units"], "degC")
         np.testing.assert_allclose(result.values, MEAN_DEGC, atol=1e-4)
+
+    def test_a_sum_over_t_leaves_out_missing_values_and_of_nothing_is_no_value(self):
+        for item in self.items:
+            data = np.full((HEIGHT, WIDTH), 275.0, dtype="float32")
+            data[0, 0] = np.nan  # no day holds a value here
+            if item.time == DAYS[1]:
+                data[0, 1] = np.nan
+            self.materializer.materialize_variable(
+                item=item,
+                variable=self.variable,
+                data=data,
+                bounds=[30.0, -2.0, 35.0, 2.0],
+                crs="EPSG:4326",
+                timestamp=item.time,
+            )
+        graph = reduce_over_t("sum", temporal_extent=RANGE, units="K")
+        with values.session() as s:
+            total = run.run_graph(graph, organisation=self.organisation, session=s).values
+        self.assertTrue(np.isnan(total[0, 0]))
+        np.testing.assert_allclose(total[0, 1:3], [550.0, 825.0], rtol=1e-6)
 
     def test_a_graph_calling_an_unknown_process_does_not_run(self):
         with values.session() as s, self.assertRaises(run.UnknownProcess):
