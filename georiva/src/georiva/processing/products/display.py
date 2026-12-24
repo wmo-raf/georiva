@@ -14,10 +14,15 @@ the same hint (``previews.draw``), so it looks as the output will once published
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 
 #: The share of a first field's values left out at each end of the range laid over it.
 TAIL_PERCENT = 2
+
+#: Two values this near each other, for their size, are one: what storing them in 32 bits may tell apart.
+SAME = 1e-6
 
 
 def hints(product) -> dict[str, dict]:
@@ -79,22 +84,27 @@ def stops(hint: dict, array=None) -> list[list] | None:
 
 
 def first_range(array) -> tuple[float, float] | None:
-    """A range for the values of ``array``, the first field written: its 2nd to 98th percentiles, to two
-    significant figures; ``None`` when it holds no value."""
+    """A range for the values of ``array``, the first field written: its 2nd to 98th percentiles, rounded
+    outwards to two significant figures of what lies between them (1004 to 1021, not 1000 to 1000); one
+    value everywhere, half of it either side. ``None`` when it holds no value."""
     values = np.asarray(array, dtype="float64")
     values = values[np.isfinite(values)]
     if not values.size:
         return None
     low, high = (float(v) for v in np.percentile(values, [TAIL_PERCENT, 100 - TAIL_PERCENT]))
-    low, high = _round(low), _round(high)
-    if not low < high:
-        spread = abs(low) or 1.0
-        low, high = low - spread / 2, high + spread / 2
-    return low, high
+    spread = high - low
+    if spread <= abs(low) * SAME:
+        about = float(f"{low:.2g}")
+        spread = abs(about) or 1.0
+        return about - spread / 2, about + spread / 2
+    digits = 1 - math.floor(math.log10(spread))
+    return _outwards(low, digits, math.floor), _outwards(high, digits, math.ceil)
 
 
-def _round(value: float) -> float:
-    return float(f"{value:.2g}") if value else 0.0
+def _outwards(value: float, digits: int, to) -> float:
+    """``value`` rounded ``to`` (down or up) to ``digits`` decimals, or tens, hundreds… for a negative; one
+    already so round but for a floating-point error stays."""
+    return round(to(round(value * 10.0**digits, 6)) / 10.0**digits, max(digits, 0))
 
 
 def seed(variable, hint: dict, array=None) -> None:

@@ -49,6 +49,7 @@ from georiva.organisations.ownership import rows_of, scope_rows
 from georiva.processing import products
 from georiva.processing.models import DerivedProduct
 from georiva.processing.products import run_modes
+from georiva.processing.workflows import load
 from georiva.processing.workflows import run as workflow
 from georiva.processing.workflows.templates import ProductTemplate, template_catalogue
 
@@ -540,7 +541,11 @@ def _free_name(organisation, name: str) -> str:
 
 
 class DraftRefused(ValueError):
-    """The answers so far make no product, in words."""
+    """The answers so far make no product, in words; ``step`` is where to answer again."""
+
+    def __init__(self, message, step=OUTPUTS):
+        super().__init__(message)
+        self.step = step
 
 
 def _draft(request, state):
@@ -548,6 +553,12 @@ def _draft(request, state):
     if not state.get("draft"):
         return None
     return scope_rows(request, DerivedProduct.objects.filter(pk=state["draft"], published_digest="")).first()
+
+
+def is_being_made(request, product) -> bool:
+    """Whether ``product`` is the draft this session's wizard saved, not yet published."""
+    draft = _draft(request, _state(request))
+    return draft is not None and draft.pk == product.pk
 
 
 def _save_draft(request, organisation, template):
@@ -576,6 +587,10 @@ def _save_draft(request, organisation, template):
             )
     except IntegrityError as e:
         raise DraftRefused(_("Another product is already called this.")) from e
+    except load.CollectionNotFound as e:
+        if any(entry.variable is None and entry.maker is None and not entry.arguments.get("id") for entry in inputs):
+            raise DraftRefused(_("A “Load dataset” step has no dataset yet: choose one."), step=STEPS) from e
+        raise DraftRefused(str(e), step=STEPS) from e
     except (ValidationError, ValueError) as e:
         raise DraftRefused(" ".join(getattr(e, "messages", [str(e)]))) from e
     _save_state(request, draft=product.pk)
@@ -621,7 +636,7 @@ def _preview(request, organisation, template, context):
         product = _save_draft(request, organisation, template)
     except DraftRefused as e:
         messages.error(request, str(e))
-        return redirect(_step_url(OUTPUTS))
+        return redirect(_step_url(e.step))
     answer = preview_context(request, product, _step_url(PREVIEW))
     if not isinstance(answer, dict):
         return answer
@@ -641,7 +656,7 @@ def _publish(request, organisation, template, state, context):
         product = _save_draft(request, organisation, template)
     except DraftRefused as e:
         messages.error(request, str(e))
-        return redirect(_step_url(OUTPUTS))
+        return redirect(_step_url(e.step))
     state = _state(request)
     planned = publishing.planned(product)
     if action == "draft":

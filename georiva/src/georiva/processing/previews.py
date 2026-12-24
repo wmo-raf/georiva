@@ -14,8 +14,9 @@ objects expire a day after they are written:
   the field they were drawn on.
 
 ``key`` is the cache key: the digest of the graph up to the step and of those of
-the product's arguments and variants it reads, the unit, the organisation and the
-width read at. Asking again for the same is answered from the bucket, without
+the product's arguments and variants it reads, the unit, the organisation, the width
+read at, and the boundary its areas are clipped to, with how: the catalog's the product
+writes to, as its published areas are. Asking again for the same is answered from the bucket, without
 computing anything — moving back to a step already previewed among them, even after
 a later step changed (:func:`states` says which steps have one).
 
@@ -168,8 +169,25 @@ def preview_key(product, unit: dict, step: str | None = None, *, width: int | No
         "unit": unit_hash(unit),
         "max_width": width or max_width(),
         "drawn_as": drawn_as(target, step),
+        "clipped_to": _clipped_to(written_to(target)),
     }
     return hashlib.sha256(workflow.canonical(payload).encode()).hexdigest()
+
+
+def written_to(product):
+    """The catalog ``product``'s output is in, or will be once it is published; ``None`` where it has none yet."""
+    from .products import create
+
+    if product.output_collection_id is not None:
+        return product.output_collection.catalog
+    return create.output_catalog(product)
+
+
+def _clipped_to(catalog) -> dict | None:
+    """Which boundary ``catalog`` has, or lost, and how it clips to it: another is another preview."""
+    if catalog is None:
+        return None
+    return {"boundary": catalog.boundary_id, "lost": catalog.lost_boundary, "clip_mode": catalog.clip_mode}
 
 
 def drawn_as(product, step: str | None = None) -> dict:
@@ -187,8 +205,15 @@ def find(product, unit: dict, step: str | None = None) -> Preview:
 
 def states(product, unit: dict, steps) -> dict[str, str]:
     """For each of ``steps`` (``None``: the output), whether its preview of ``unit`` is made,
-    being made, failed or missing: what may be moved to without computing anything."""
-    return {step: find(product, unit, step).state for step in steps}
+    being made, failed or missing: what may be moved to without computing anything. A step that cannot be
+    previewed — it, or one before it, calls a process no longer installed — has none: the others still have."""
+    found = {}
+    for step in steps:
+        try:
+            found[step] = find(product, unit, step).state
+        except (workflow.UnknownProcess, ValueError):
+            found[step] = MISSING
+    return found
 
 
 def read(preview: Preview) -> Preview:
@@ -220,6 +245,7 @@ def request(product, unit: dict, step: str | None = None) -> Preview:
     if found.state in (DONE, RUNNING):
         return found
     target = edited(product)
+    catalog = written_to(target)
     facts = {"state": RUNNING, "started_at": timezone.now().isoformat(), "step": step or ""}
     _write(found.facts_path, json.dumps(facts).encode())
     preview_task.delay(
@@ -229,6 +255,7 @@ def request(product, unit: dict, step: str | None = None) -> Preview:
         key=found.key,
         width=max_width(),
         display=drawn_as(target, step),
+        catalog_id=catalog.pk if catalog is not None else None,
     )
     return Preview(found.key, found.organisation_slug, RUNNING, facts)
 
@@ -242,13 +269,26 @@ def _parameters(product, unit) -> dict:
 # ---- making one ---------------------------------------------------------------------
 
 
-def make(*, organisation, graph: dict, parameters: dict, key: str, width: int, display: dict | None = None) -> dict:
+def make(
+    *,
+    organisation,
+    graph: dict,
+    parameters: dict,
+    key: str,
+    width: int,
+    display: dict | None = None,
+    catalog=None,
+) -> dict:
     """Compute ``graph`` and write its preview under ``key``: what the preview task does.
 
     Nothing the engine writes is written: no Item, no lineage, no run. ``display`` is how it is coloured,
-    by band (:func:`drawn_as`).
+    by band (:func:`drawn_as`); ``catalog`` the one the product writes to, whose boundary its areas are
+    clipped to as published ones are.
     """
     from georiva.core import values
+
+    from .products.engine_adapter import boundary_shape, clipped_as
+    from .workflows.areas import Areas
 
     preview = Preview(key, organisation.slug)
     try:
@@ -260,13 +300,22 @@ def make(*, organisation, graph: dict, parameters: dict, key: str, width: int, d
                 session=reading,
                 parameters=parameters,
                 max_width=width,
+                boundary=boundary_shape(catalog) if catalog is not None else None,
                 widths_read=widths_read,
             )
+        if isinstance(result, Areas) and catalog is not None:
+            result = clipped_as(catalog, result)
         facts, picture = draw(_own_period(result, parameters), display)
         areas = _areas_document(result)
         facts.update(_read_width(widths_read, width))
         if facts.get("min") is None:
             facts["empty_why"] = why_empty(organisation, graph, parameters)
+        # Kept before it is called done: storage refusing either is a failure to say, too.
+        _write(preview.image_path, picture)
+        if areas is not None:
+            _write(preview.areas_path, areas)
+            facts["has_areas"] = True
+        facts["state"] = DONE
     except Exception as e:  # a preview's failure is said on its page, not raised
         logger.info("Preview %s failed: %s", key, e)
         why = ""
@@ -275,12 +324,6 @@ def make(*, organisation, graph: dict, parameters: dict, key: str, width: int, d
         except Exception:  # noqa: BLE001 — the failure itself is what is said
             why = ""
         facts = {"state": FAILED, "error": str(e) or type(e).__name__, "empty_why": why}
-    else:
-        _write(preview.image_path, picture)
-        if areas is not None:
-            _write(preview.areas_path, areas)
-            facts["has_areas"] = True
-        facts["state"] = DONE
     facts["computed_at"] = timezone.now().isoformat()
     _write(preview.facts_path, json.dumps(facts).encode())
     return facts

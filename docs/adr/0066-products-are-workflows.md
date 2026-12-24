@@ -328,8 +328,12 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
     derivation units (ADR 0025's split by what waits on a task). It writes to a `previews` bucket whose
     objects (under `{org}/previews/`) expire after 24 hours, creates no Item and no lineage, is cached by the digest of the graph up to that
     step, the arguments and the unit, and may run at reduced resolution (512 px wide by default), which it says.
+    Areas it draws are clipped to the boundary of the catalog the product writes to, as the published ones are; that
+    boundary and the clip mode are part of what it is cached by.
 
-26. **Permissions** are Wagtail model permissions on products: view, add and change, publish and pause. Showing a
+26. **Permissions** are Wagtail model permissions on products: view, add and change, publish and pause. Previewing
+    costs compute, so it needs more than view: change, or add for the draft the user's own wizard is making. That
+    one rule covers asking for a preview, waiting for it and reading it. Showing a
     graph's JSON has its own permission. No user edits a file: built-in workflows are developers' files, and sharing
     products between instances is left for later.
 
