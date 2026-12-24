@@ -65,9 +65,10 @@ ADR-0031 (fetch runs stop on source failures and retry their own plan).
 There is **one `PeriodicTask` per `DataFeed`**, not per collection
 (`create_or_update_data_feed_periodic_task`, `sources/tasks.py`). It is created
 or updated on every `DataFeed.save()` and on every collection-link save/delete,
-and it fires at the **shortest** effective interval across the feed and all of
-its links, so no collection is starved. The task it fires is the feed species'
-`run_task_name`: `run_data_feed_loader` for a pull feed, `run_harvest` (on
+and deleted with the feed. A finishing run records its stats without `save()`: the
+feed it holds was loaded when it began, and must not set the schedule. The schedule
+fires at the **shortest** effective interval across the feed and all of its links,
+so no collection is starved. The task it fires is the feed species' `run_task_name`: `run_data_feed_loader` for a pull feed, `run_harvest` (on
 `georiva-default`) for a harvest feed.
 
 ```

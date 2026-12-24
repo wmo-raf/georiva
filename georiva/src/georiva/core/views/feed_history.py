@@ -24,6 +24,7 @@ from georiva.core.phases import current_phase
 from georiva.ingestion.models import Delivery, RunIngestion
 from georiva.sources.health import Health
 from georiva.sources.models import FetchRun
+from georiva.sources.tasks import schedule_name
 
 #: How many marks a strip holds at most.
 HISTORY_LENGTH = 20
@@ -128,7 +129,7 @@ def _schedules(rows):
     collections whose own interval has passed. So the feed next runs at the first
     wake-up at or after its soonest collection is due.
     """
-    names = {f"georiva.sources.tasks.run_data_feed_loader:{row.feed.pk}": row.feed.pk for row in rows}
+    names = {schedule_name(row.feed.pk): row.feed.pk for row in rows}
     if not names:
         return {}
     wakes = {}

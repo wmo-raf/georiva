@@ -114,7 +114,8 @@ Each selected entry provisions one `Collection`, one `Variable` per declared
 variable, and one `DataFeedCollectionLink`.
 
 Per-collection fields, besides `name`, `time_resolution` and `variables`:
-`description`, `default_interval_minutes` (pre-fills the link's interval),
+`description`, `default_interval_minutes` (the link's interval when the operator
+leaves it blank, in the wizard or adding the collection later),
 `groups`, and `is_forecast` — set it for a collection whose items belong to
 model runs, so each run is kept apart.
 

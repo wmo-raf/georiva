@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 from django.core.exceptions import ValidationError
 from django.core.validators import MinValueValidator
 from django.db import models
+from django.db.models import F
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.functional import cached_property
@@ -286,32 +287,29 @@ class DataFeed(PolymorphicModel, TimeStampedModel, ClusterableModel):
         now = timezone.now()
         self.collection_links.filter(collection=collection).update(last_run_at=started_at or now)
 
-        self.last_run_at = now
+        stats = {"last_run_at": now}
         if not result.cancelled:
-            self.last_run_status = result.status
+            stats["last_run_status"] = result.status
             # What went wrong; else what the run is waiting on upstream (ADR 0070).
             lines = result.errors or getattr(result, "notes", [])
-            self.last_run_message = "; ".join(lines[:3])
-        self.total_runs += 1
+            stats["last_run_message"] = "; ".join(lines[:3])
         # A loop that fetches no files (a harvest, ADR 0042) reports neither.
         counters = result.counters()
-        self.total_files_fetched += counters.get("files_fetched", 0)
-        self.total_bytes_transferred += counters.get("bytes_transferred", 0)
+        totals = {
+            "total_runs": F("total_runs") + 1,
+            "total_files_fetched": F("total_files_fetched") + counters.get("files_fetched", 0),
+            "total_bytes_transferred": F("total_bytes_transferred") + counters.get("bytes_transferred", 0),
+        }
 
         if result.success and not result.cancelled:
-            self.last_success_at = self.last_run_at
+            stats["last_success_at"] = now
 
-        self.save(
-            update_fields=[
-                "last_run_at",
-                "last_run_status",
-                "last_run_message",
-                "last_success_at",
-                "total_runs",
-                "total_files_fetched",
-                "total_bytes_transferred",
-            ]
-        )
+        # Not `save()`, which sets the feed's schedule from this instance: it was loaded when the
+        # run began, and the feed may have been changed or deleted since (#1076).
+        row = DataFeed.objects.non_polymorphic().filter(pk=self.pk)
+        row.update(**stats, **totals)
+        for field, value in (stats | (row.values(*totals).first() or {})).items():
+            setattr(self, field, value)
 
     def filled_collections(self):
         """The collections it fills: those it is linked to."""
@@ -495,6 +493,14 @@ class DataFeedCollectionLink(PolymorphicModel):
     class Meta:
         unique_together = ["data_feed", "collection"]
         ordering = ["id"]
+
+    def save(self, *args, **kwargs):
+        super().save(*args, **kwargs)
+
+        # Here and not on `post_save`, which a plugin's own kind of link sends under its own class.
+        from georiva.sources.tasks import update_link_data_feed_periodic_task
+
+        update_link_data_feed_periodic_task(sender=self.__class__, instance=self)
 
     @property
     def effective_interval(self) -> int:
