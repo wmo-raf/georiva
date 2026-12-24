@@ -88,6 +88,9 @@ for — the Variable's served unit unless the reader names another.**
    unit only. An Upstream that declares none is asked for both, the source unit worded as describing the Upstream's
    bytes. The value range a sample read estimates is in the source unit, like every other stored number.
 
+   *Amended (#1077):* where the Upstream declares no unit, the range shown is in the unit the operator says its values
+   are in, whether left as read or typed over, and the page says so. It was taken to be in the served unit.
+
 ### Reading values
 
 10. **One read module in core, by asset, wherever its bytes are.** A local COG (a windowed read from our bucket), a
