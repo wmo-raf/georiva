@@ -192,3 +192,50 @@ class RetriesLeaveTheScheduleAloneTests(RetriedOnceTestCase):
 
         self.assertEqual(DataFeedCollectionLink.objects.get().last_run_at, an_hour_ago)
         self.assertFalse(self.due())
+
+
+class SourceDownWhilePlanningTests(RetriedOnceTestCase):
+    """The source cannot be asked what it has: planning itself raises."""
+
+    def setUp(self):
+        super().setUp()
+        self.planning = self.no_route
+        self.planned = 0
+
+    def no_route(self):
+        self.planned += 1
+        raise OSError("no route to host")
+
+    def test_a_retry_that_has_to_ask_the_source_is_tried_as_often_as_any(self):
+        self.failed_run(self.surface)
+
+        for _ in range(10):
+            FetchRun.objects.filter(retry_due_at__isnull=False).update(retry_due_at=timezone.now())
+            self.sweep_and_work()
+
+        self.assertEqual(FetchRun.objects.count(), 5)
+        last = FetchRun.objects.latest("pk")
+        self.assertEqual((last.parked, last.retries_used()), (True, 4))
+        self.assertEqual(last.error_message, "Stopped: OSError: no route to host")
+
+    def test_run_now_records_a_failed_run_and_goes_on_to_the_other_collections(self):
+        self.link("pressure")
+
+        self.run_job()
+
+        self.assertEqual(
+            list(FetchRun.objects.order_by("pk").values_list("collection__slug", "status")),
+            [("surface", "failed"), ("pressure", "failed")],
+        )
+        self.assertFalse(FetchRun.objects.filter(retry_due_at=None).exists())
+
+
+class PlannedOnceTests(RetriedOnceTestCase):
+    def test_a_job_asks_the_source_for_its_plan_once_and_counts_it(self):
+        asked = []
+        self.planning = lambda: asked.append(True)
+
+        job = self.run_job()
+
+        self.assertEqual(len(asked), 1)
+        self.assertEqual((job.state, job.files_total, job.files_fetched), ("finished", 4, 4))

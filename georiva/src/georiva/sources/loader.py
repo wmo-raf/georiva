@@ -221,6 +221,7 @@ class Loader:
         collection,  # GeoRiva collection model
         *,
         data_feed=None,
+        on_planned: Callable[[int], None] | None = None,  # Told how many files the run means to fetch
         on_file_fetched: Callable | None = None,  # Callback after each file
         loader_job=None,  # LoaderJob this run runs in, if any
         resumed_from=None,  # FetchRun this run retries; its failed requests are the plan
@@ -230,6 +231,7 @@ class Loader:
         self.data_source = data_source
         self.fetch_strategy = self.data_source.fetch_strategy()
         self.collection = collection
+        self.on_planned = on_planned
         self.on_file_fetched = on_file_fetched
         self.data_feed = data_feed
         self.resumed_from = resumed_from
@@ -435,9 +437,12 @@ class Loader:
         if fetch_run:
             fetch_run.files_requested = len(requests)
             fetch_run.save(update_fields=["files_requested"])
+        if self.on_planned:
+            self.on_planned(len(requests))
 
         if not requests:
             self.logger.warning("No file requests generated")
+            result.stop_if_cancelled()
             progress.phase(FETCHING, total=0)
             return
 

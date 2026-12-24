@@ -90,6 +90,8 @@ fetching the rows that failed, with no help from the source plugin.
    crash recovery, then is parked for an operator. A collection's
    `last_run_at` is when its scheduled run started; a retry counts as part of that
    run and does not move it, so the next scheduled run is not put off (#1076). A source with no plan to copy falls back to asking the source.
+   Only the run asks it, never the job around it: a source that cannot be asked
+   ends the retry `FAILED` like any run, and it has the rest of its retries (#1076).
    A retry is always a run of its own, one that finds nothing to fetch included:
    that run is how the sweep knows it was made (#1076). A retry is dropped,
    and its run not parked, once there is nothing left for it to fetch: its
