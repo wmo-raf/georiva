@@ -130,6 +130,23 @@ class LinearTrendTests(SimpleTestCase):
         trend = linear_trend(cube([1, 2, np.nan, 4, 5], years))
         self.assertAlmostEqual(float(trend.values.ravel()[0]), 1.0, places=4)
 
+    def test_a_place_with_fewer_values_than_a_trend_needs_has_none(self):
+        years = pd.date_range("2001-01-01", periods=5, freq="YS")
+        values = np.full((5, 1, 4), np.nan)
+        values[2, 0, 0] = 20.0
+        values[:2, 0, 1] = [1, 2]
+        values[:3, 0, 2] = [1, 2, 3]
+        slopes = linear_trend(cube(values, years)).values[0]
+        np.testing.assert_array_equal(np.isnan(slopes), [True, True, False, True])
+        self.assertAlmostEqual(float(slopes[2]), 1.0, places=4)
+        # Two are enough when asked for, one never is: a point has no slope.
+        fewest = linear_trend(cube(values, years), min_count=1).values[0]
+        np.testing.assert_array_equal(np.isnan(fewest), [True, False, False, True])
+
+    def test_data_of_too_few_steps_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "3 or more .* holds 1"):
+            linear_trend(cube([20.0], ["2001-01-01"]))
+
     def test_the_result_is_one_field_in_a_difference_of_its_inputs_unit(self):
         years = pd.date_range("2001-01-01", periods=3, freq="YS")
         trend = linear_trend(cube(np.ones((3, 2, 2)), years, units="degC"))

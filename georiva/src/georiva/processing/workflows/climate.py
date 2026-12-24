@@ -378,22 +378,28 @@ def decimal_years(times) -> np.ndarray:
     units=UnitRule.DIFFERENCE,
     statistic=StatisticRule.INSTANT,
     display={"": {"diverging": DIVERGING}},
-    version="1",
+    labels={"min_count": "Fewest values for a trend"},
+    version="2",
 )
-def linear_trend(data):
+def linear_trend(data, min_count: int = 3):
     """The change of each place per year: the slope of a straight line fitted to its values over time.
 
     The line is fitted by least squares against each step's date, in years, missing
     values left out. A trend of the years' means is fitted to a cube aggregated to
-    years first; a trend of the months themselves, to a monthly cube. Its unit is a
-    difference of the input's, per year.
+    years first; a trend of the months themselves, to a monthly cube. A place with fewer
+    than ``min_count`` values, missing ones not counted, has no trend; it is two at the
+    least, as one value has no slope. Its unit is a difference of the input's, per year.
     """
     from georiva.core.unit_utils import difference_unit
 
+    fewest = max(int(min_count), 2)
+    if data.sizes["t"] < fewest:
+        raise ValueError(f"A trend is fitted to {fewest} or more time steps, and the data holds {data.sizes['t']}")
     dated = data.assign_coords(t=decimal_years(data.indexes["t"]))
     if dated.chunks is not None:
         dated = dated.chunk({"t": -1})
     slope = dated.polyfit(dim="t", deg=1, skipna=True).polyfit_coefficients.sel(degree=1, drop=True)
+    slope = slope.where(dated.notnull().sum("t") >= fewest)
     slope.attrs = {**data.attrs, "units": difference_unit(data.attrs.get("units", ""))}
     slope.name = data.name
     return slope
