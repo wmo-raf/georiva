@@ -84,6 +84,12 @@ class LoaderJobType(JobType):
                 collections = [Collection.objects.get(pk=job.collection_id)]
             except Collection.DoesNotExist:
                 raise ValueError(f"Collection {job.collection_id} not found.") from None
+        elif job.resume_of_run is not None:
+            # Removed since the retry was queued. No collection means every collection to
+            # any other job, but a retry is only ever of its run's own.
+            job.resume_of_run.drop_retry()
+            progress.increment(95, state="The collection to retry was removed")
+            return
         else:
             collections = [link.collection for link in data_feed.collection_links.select_related("collection__catalog")]
 
@@ -119,13 +125,9 @@ class LoaderJobType(JobType):
                 len(requests),
             )
 
-            if not requests:
-                progress.increment(per_col_budget, state=f"{prefix} — no files to fetch")
-                continue
-
             fetch_stage = progress.create_child(
                 represents=per_col_budget,
-                total=len(requests),
+                total=max(len(requests), 1),
             )
 
             def on_file_fetched(request, fetch_result, _stage=fetch_stage, _label=col_label):
@@ -142,7 +144,11 @@ class LoaderJobType(JobType):
                 resumed_from=job.resume_of_run,
                 loader_job=job,
             )
+            # With nothing to fetch too: the run it records is what says a retry was made,
+            # and without one the sweep would dispatch the retry again at every pass.
             result = loader.run()
+            if not requests:
+                fetch_stage.increment(state=f"{prefix} — no files to fetch")
 
             job.files_skipped += result.files_skipped
             job.files_failed += result.files_failed

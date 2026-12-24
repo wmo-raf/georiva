@@ -20,6 +20,9 @@ fetches the earlier run's failed requests (Loader plan_from_earlier_run). The
 lineage cap lives in retry_policy: a deterministic crash (a poison file that
 OOMs the worker every time) parks instead of looping forever.
 
+The sweep serves every feed of every organisation, so a run it cannot interrupt
+or retry is logged and passed over: the others are still swept.
+
 The broker visibility_timeout is raised above the staleness threshold (see
 settings.base) so acks-late redelivery never races this sweep; the dispatch
 guard below makes the sweep idempotent against any concurrent recovery anyway.
@@ -47,6 +50,7 @@ RETRY_CAP_REACHED = "cap_reached"
 RETRY_ALREADY_UNDER_WAY = "already_under_way"
 RETRY_ENQUEUE_FAILED = "enqueue_failed"
 RETRY_CANCELLED = "cancelled"
+RETRY_COLLECTION_REMOVED = "collection_removed"
 
 OPERATOR_SWEEP_REASON = "Interrupted — declared dead by an operator (targeted sweep)."
 
@@ -106,9 +110,13 @@ def sweep_stale_fetch_runs(
 
     swept = 0
     for run in stale_runs:
-        _sweep_run(run, reason or _why_dead(run, cutoff, hours))
-        if not resume:
-            FetchRun.objects.filter(pk=run.pk).update(retry_due_at=None)
+        try:
+            _sweep_run(run, reason or _why_dead(run, cutoff, hours))
+            if not resume:
+                FetchRun.objects.filter(pk=run.pk).update(retry_due_at=None)
+        except Exception:
+            logger.exception("FetchRun %d: could not be interrupted — left for the next sweep", run.pk)
+            continue
         swept += 1
 
     resumed = dispatch_due_retries() if resume and run_ids is None else 0
@@ -177,13 +185,13 @@ def _backfill_feed_stats(run) -> None:
     """A crashed run never reached _update_run_stats, so a first-ever run
     leaves the feed claiming "Never run". Record the attempt — unless a newer
     run has already reported fresher truth."""
-    feed = run.data_feed
-    if feed.last_run_at and feed.last_run_at >= run.started_at:
-        return
-    feed.last_run_at = run.started_at
-    feed.last_run_status = "failed"
-    feed.last_run_message = "Interrupted — worker stopped mid-run"
-    feed.save(update_fields=["last_run_at", "last_run_status", "last_run_message"])
+    # Not `feed.save()`, which sets the feed's schedule from the row this sweep loaded (#1076).
+    before = Q(last_run_at__isnull=True) | Q(last_run_at__lt=run.started_at)
+    type(run.data_feed)._base_manager.filter(before, pk=run.data_feed_id).update(
+        last_run_at=run.started_at,
+        last_run_status="failed",
+        last_run_message="Interrupted — worker stopped mid-run",
+    )
 
 
 def recover_run(run) -> str:
@@ -211,7 +219,13 @@ def dispatch_due_retries(now=None) -> int:
         .select_related("data_feed")
         .order_by("retry_due_at")
     )
-    return sum(dispatch_retry(run) == RETRY_QUEUED for run in due)
+    queued = 0
+    for run in due:
+        try:
+            queued += dispatch_retry(run) == RETRY_QUEUED
+        except Exception:
+            logger.exception("FetchRun %d: could not dispatch its retry", run.pk)
+    return queued
 
 
 def dispatch_retry(run) -> str:
@@ -220,7 +234,8 @@ def dispatch_retry(run) -> str:
 
     Returns RETRY_QUEUED on success, or why it was skipped: the run already has
     a retry (a run, or a job not yet started), its retry was cancelled before it
-    had a run (the run is parked, as the job itself would do), or the enqueue failed. Whether a
+    had a run (the run is parked, as the job itself would do), its collection was removed
+    (its retry is dropped: there is nothing left to fetch), or the enqueue failed. Whether a
     newer run exists for the feed is deliberately not asked here — the schedule
     and a file feed's retry are independent (#480). A harvest's retry repeats
     the whole window, so its task drops one a later harvest has done (#683).
@@ -240,6 +255,11 @@ def dispatch_retry(run) -> str:
         logger.info("FetchRun %d: its retry was cancelled — parked", run.pk)
         run.park()
         return RETRY_CANCELLED
+
+    if run.collection_id is None:
+        logger.info("FetchRun %d: its collection was removed — its retry is dropped", run.pk)
+        run.drop_retry()
+        return RETRY_COLLECTION_REMOVED
 
     try:
         run.data_feed.get_real_instance().enqueue_retry(run)

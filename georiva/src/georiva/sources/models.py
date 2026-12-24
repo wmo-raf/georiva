@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 from django.core.exceptions import ValidationError
 from django.core.validators import MinValueValidator
 from django.db import models
+from django.db.models import F
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.functional import cached_property
@@ -286,32 +287,29 @@ class DataFeed(PolymorphicModel, TimeStampedModel, ClusterableModel):
         now = timezone.now()
         self.collection_links.filter(collection=collection).update(last_run_at=started_at or now)
 
-        self.last_run_at = now
+        stats = {"last_run_at": now}
         if not result.cancelled:
-            self.last_run_status = result.status
+            stats["last_run_status"] = result.status
             # What went wrong; else what the run is waiting on upstream (ADR 0070).
             lines = result.errors or getattr(result, "notes", [])
-            self.last_run_message = "; ".join(lines[:3])
-        self.total_runs += 1
+            stats["last_run_message"] = "; ".join(lines[:3])
         # A loop that fetches no files (a harvest, ADR 0042) reports neither.
         counters = result.counters()
-        self.total_files_fetched += counters.get("files_fetched", 0)
-        self.total_bytes_transferred += counters.get("bytes_transferred", 0)
+        totals = {
+            "total_runs": F("total_runs") + 1,
+            "total_files_fetched": F("total_files_fetched") + counters.get("files_fetched", 0),
+            "total_bytes_transferred": F("total_bytes_transferred") + counters.get("bytes_transferred", 0),
+        }
 
         if result.success and not result.cancelled:
-            self.last_success_at = self.last_run_at
+            stats["last_success_at"] = now
 
-        self.save(
-            update_fields=[
-                "last_run_at",
-                "last_run_status",
-                "last_run_message",
-                "last_success_at",
-                "total_runs",
-                "total_files_fetched",
-                "total_bytes_transferred",
-            ]
-        )
+        # Not `save()`, which sets the feed's schedule from this instance: it was loaded when the
+        # run began, and the feed may have been changed or deleted since (#1076).
+        row = DataFeed.objects.non_polymorphic().filter(pk=self.pk)
+        row.update(**stats, **totals)
+        for field, value in (stats | (row.values(*totals).first() or {})).items():
+            setattr(self, field, value)
 
     def filled_collections(self):
         """The collections it fills: those it is linked to."""
@@ -495,6 +493,14 @@ class DataFeedCollectionLink(PolymorphicModel):
     class Meta:
         unique_together = ["data_feed", "collection"]
         ordering = ["id"]
+
+    def save(self, *args, **kwargs):
+        super().save(*args, **kwargs)
+
+        # Here and not on `post_save`, which a plugin's own kind of link sends under its own class.
+        from georiva.sources.tasks import update_link_data_feed_periodic_task
+
+        update_link_data_feed_periodic_task(sender=self.__class__, instance=self)
 
     @property
     def effective_interval(self) -> int:
@@ -745,10 +751,19 @@ class FetchRun(models.Model):
         active = current_context()
         return new_context(
             actor=active.actor if active else "celery",
-            organisation_id=self.data_feed.catalog.organisation_id,
+            organisation_id=self._owner()[0],
             correlation_id=self.correlation_id,
             caused_by=caused_by,
         )
+
+    def _owner(self):
+        """The organisation (its pk) and catalog slug this run's events are recorded under: its
+        feed's catalog's or, once that catalog was deleted, those its start was recorded under."""
+        catalog = self.data_feed.catalog
+        if catalog is not None:
+            return catalog.organisation_id, catalog.slug
+        started = FetchRunStarted.objects.filter(fetch_run=self).values_list("organisation_id", "catalog_slug")
+        return started.first() or (None, "")
 
     def _retried_run_end(self):
         """The event that ended the run this one retries, if it is a retry: its cause."""
@@ -849,7 +864,7 @@ class FetchRun(models.Model):
                 fetch_run=self,
                 data_feed=self.data_feed,
                 feed_name=self.data_feed.name,
-                catalog_slug=self.data_feed.catalog.slug,
+                catalog_slug=self._owner()[1],
                 outcome=outcome,
                 files_requested=self.files_requested,
                 files_fetched=self.files_fetched,
@@ -901,8 +916,8 @@ class FetchRun(models.Model):
         )
 
     def drop_retry(self):
-        """No retry is due any more: a later run has done its work. Not parked —
-        the run left no gap (#683)."""
+        """No retry is due any more: a later run has done its work, or the collection
+        it fetched was removed. Not parked — the run left no gap (#683)."""
         self.retry_due_at = None
         type(self).objects.filter(pk=self.pk).update(retry_due_at=None)
 
@@ -1010,21 +1025,18 @@ class FetchRun(models.Model):
     def recompute_counters(self):
         """Re-derive fetched/skipped/failed/bytes from this run's FetchedFiles —
         called after a per-file retry so the run reflects current truth."""
-        for field, value in self.derive_counters().items():
+        counters = self.derive_counters()
+        for field, value in counters.items():
             setattr(self, field, value)
-        # A parked run whose files were all re-fetched by hand has no gap left.
-        if self.parked and self.files_failed == 0 and self.fetched_files.exists():
+        fields = list(counters)
+        # A run whose files were all re-fetched by hand has no gap left, and nothing to retry.
+        # One still being re-fetched may fail again, so it counts as a gap until it settles.
+        unsettled = [FetchedFile.Status.FAILED, FetchedFile.Status.PENDING, FetchedFile.Status.FETCHING]
+        if self.fetched_files.exists() and not self.fetched_files.filter(status__in=unsettled).exists():
             self.parked = False
-        self.save(
-            update_fields=[
-                "files_fetched",
-                "files_skipped",
-                "files_failed",
-                "files_not_published",
-                "bytes_transferred",
-                "parked",
-            ]
-        )
+            self.retry_due_at = None
+            fields += ["parked", "retry_due_at"]
+        self.save(update_fields=fields)
 
 
 class FetchedFile(models.Model):

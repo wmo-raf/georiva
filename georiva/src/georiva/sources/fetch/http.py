@@ -10,6 +10,7 @@ For direct HTTP/HTTPS downloads from:
 import time
 from email.utils import parsedate_to_datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import requests
 from requests.adapters import HTTPAdapter
@@ -17,6 +18,21 @@ from urllib3.exceptions import NewConnectionError
 from urllib3.util.retry import Retry
 
 from .base import BaseFetchStrategy, FailureScope, FetchMode, FetchResult, FileRequest
+
+
+class _ServerErrorRetry(Retry):
+    """Asks again, after a short backoff, what a passing server error may mend.
+
+    How long to wait when the source says to wait is the Loader's to decide, within
+    its cap (ADR 0031): slept here, a `Retry-After` of hours would hold the ingestion
+    worker past every limit. So a 429, and a 503 that says when to come back, are
+    returned at once.
+    """
+
+    def is_retry(self, method, status_code, has_retry_after=False):
+        if status_code == 503 and has_retry_after:
+            return False
+        return super().is_retry(method, status_code, has_retry_after)
 
 
 class HTTPFetchStrategy(BaseFetchStrategy):
@@ -42,7 +58,7 @@ class HTTPFetchStrategy(BaseFetchStrategy):
         Config options:
             timeout: Request timeout in seconds (default: 120)
             connect_timeout: Connection timeout (default: 30)
-            max_retries: Number of retries (default: 3)
+            max_retries: Number of retries of a server error (default: 3)
             backoff_factor: Retry backoff multiplier (default: 1.0)
             chunk_size: Download chunk size in bytes (default: 8192)
             verify_ssl: Verify SSL certificates (default: True)
@@ -72,10 +88,11 @@ class HTTPFetchStrategy(BaseFetchStrategy):
         self._session = requests.Session()
 
         # Configure retries
-        retry_strategy = Retry(
+        retry_strategy = _ServerErrorRetry(
             total=self.max_retries,
             backoff_factor=self.backoff_factor,
-            status_forcelist=[429, 500, 502, 503, 504],
+            status_forcelist=[500, 502, 503, 504],
+            respect_retry_after_header=False,
             allowed_methods=["HEAD", "GET"],
             # Hand back the last response once retries run out, rather than a
             # RetryError: its status and Retry-After classify the failure.
@@ -95,6 +112,9 @@ class HTTPFetchStrategy(BaseFetchStrategy):
         self._session.headers.update(
             {
                 "User-Agent": self.user_agent,
+                # The file as it is: requests asks for gzip by default, and then
+                # Content-Length is not the size of what is stored.
+                "Accept-Encoding": "identity",
                 **self.custom_headers,
             }
         )
@@ -145,9 +165,18 @@ class HTTPFetchStrategy(BaseFetchStrategy):
                 result.rate_limited = response.status_code == 429
                 return result.fail(f"HTTP {response.status_code} ({response.reason}): {url}", scope)
 
-            # Get expected size
+            encoding = response.headers.get("content-encoding", "").strip().lower()
+            if encoding in ("gzip", "x-gzip") and urlsplit(url).path.lower().endswith((".gz", ".tgz")):
+                # The file is itself the gzip (Apache's `AddEncoding x-gzip .gz`):
+                # without the header, its bytes are left as sent.
+                response.raw.headers.pop("content-encoding", None)
+                encoding = ""
+
+            # Get expected size. An encoded body's length is not that of the decoded
+            # file; urllib3 still fails one that is cut short.
             content_length = response.headers.get("content-length")
-            expected_size = int(content_length) if content_length else None
+            encoded = encoding not in ("", "identity")
+            expected_size = int(content_length) if content_length and not encoded else None
 
             # Download with progress
             bytes_downloaded = 0

@@ -2,7 +2,8 @@
 
 ## Status
 
-accepted — see wmo-raf/georiva#473 (slices #477, #478, #479, #480); §9 added by #945, §10 by #947, §11 by #1074
+accepted — see wmo-raf/georiva#473 (slices #477, #478, #479, #480); §9 added by #945, §10 by #947, §11 by #1074;
+§1 and §7 amended by #1076
 
 ## Context
 
@@ -35,7 +36,12 @@ fetching the rows that failed, with no help from the source plugin.
    facts; a source-plugin override hook is deferred until a plugin needs one
    (ECMWF's step-0 404 after run detection said the run exists). Amended by
    ADR 0070: a source may say a `file` failure is a file not published yet,
-   which is not a failure.
+   which is not a failure. A strategy never sleeps a `Retry-After` itself
+   (#1076): the HTTP session's own retries are for a passing 5xx, and a 429, or a
+   503 with a hint, comes back at once for the Loader to wait on, within its cap,
+   or to stop the run. A transfer that ends in anything but a `file` failure drops
+   an FTP or SFTP connection, and the next file opens another: one broken transfer
+   must not fail the files after it and trip the breaker (3).
 
 2. **A run stops on the first `source` failure** (#478). Every remaining file
    would fail the same way, and continuing adds load to a source that is
@@ -73,6 +79,12 @@ fetching the rows that failed, with no help from the source plugin.
    with `Retry-After` as a floor; a lineage gets at most 4 retries, shared with
    crash recovery, then is parked for an operator. `last_run_at` is stamped when
    a run starts. A source with no plan to copy falls back to asking the source.
+   A retry is always a run of its own, one that finds nothing to fetch included:
+   that run is how the sweep knows it was made (#1076). A retry is dropped,
+   and its run not parked, once there is nothing left for it to fetch: its
+   collection was removed, or an operator re-fetched every failed file by hand.
+   The sweep that dispatches retries serves every feed, so a run it cannot
+   interrupt or retry is logged and passed over, never ending the pass.
 
 8. **Stopping a fetch is never how a run's completeness is protected.** Whether
    a model run is complete enough to close or publish stays downstream:

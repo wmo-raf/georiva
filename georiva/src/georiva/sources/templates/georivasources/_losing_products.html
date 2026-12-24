@@ -1,0 +1,27 @@
+{% load i18n %}
+{% comment %}
+    The derived products a deletion takes an output or an input from, kept but paused.
+    Expects `losing_outputs` and `losing_inputs` (`products.losing_with`).
+{% endcomment %}
+{% if losing_outputs or losing_inputs %}
+    <div class="gr-losing-products">
+        <p class="gr-losing-products__title">{% trans "Derived products that lose what they need" %}</p>
+        <p>{% trans "These products are kept, but paused if they are live: without these collections every run would fail. Change what they read or where they write, then resume them." %}</p>
+        {% if losing_outputs %}
+            <p>{% trans "They write to collections that are deleted:" %}</p>
+            <ul class="gr-losing-products__list gr-losing-products__outputs">
+                {% for entry in losing_outputs %}
+                    <li><strong>{{ entry.product.name }}</strong> — {% for collection in entry.collections %}{{ collection.name }}{% if not forloop.last %}, {% endif %}{% endfor %}</li>
+                {% endfor %}
+            </ul>
+        {% endif %}
+        {% if losing_inputs %}
+            <p>{% trans "They read collections that are deleted:" %}</p>
+            <ul class="gr-losing-products__list gr-losing-products__inputs">
+                {% for entry in losing_inputs %}
+                    <li><strong>{{ entry.product.name }}</strong> — {% for collection in entry.collections %}{{ collection.name }}{% if not forloop.last %}, {% endif %}{% endfor %}</li>
+                {% endfor %}
+            </ul>
+        {% endif %}
+    </div>
+{% endif %}
