@@ -225,13 +225,14 @@ source now calls latest; with no plan, or a row lacking its `request_payload`, i
 `GEORIVA_FETCH_RUN_MAX_RETRIES` (4), shared with crash recovery. A file feed's retry is independent of the regular
 schedule: neither holds back the other, and `skip_existing` settles any overlap. A harvest's retry repeats its whole
 window, so one that a later completed harvest of the feed has superseded is dropped: no retry is due, and it is not
-parked. Storage names predate the term: the link is the `resumed_from` field (reverse `resumes`) and a retry job carries
+parked. So is the retry of a run whose collection was removed, or whose failed files were all re-fetched by hand. A
+retry that finds nothing to fetch is still a run. Storage names predate the term: the link is the `resumed_from` field (reverse `resumes`) and a retry job carries
 `resume_of_run`. They mean retry; renaming them would be a migration for no behaviour.
 _Avoid_: auto-resume, resume
 
 **Parked run**:
 A run that ended with failures at the end of its **Retry lineage**: nothing retries it. Marked by `FetchRun.parked`; its
-`retry_due_at` is empty, as a clean run's is, and that of a harvest whose retry was dropped. Its feed shows the **Gaps**
+`retry_due_at` is empty, as a clean run's is, and that of a run whose retry was dropped. Its feed shows the **Gaps**
 health chip for 48 hours, or until its failed files are re-fetched by hand.
 _Avoid_: abandoned run, dead run
 

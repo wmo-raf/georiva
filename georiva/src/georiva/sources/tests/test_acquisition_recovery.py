@@ -31,8 +31,10 @@ def _make_feed(slug="test"):
 
 
 def _make_run(feed, *, hours_ago=None, status="running", resumed_from=None):
+    collection, _ = Collection.objects.get_or_create(catalog=feed.catalog, slug="fetched", defaults={"name": "Fetched"})
     run = FetchRun.objects.create(
         data_feed=feed,
+        collection=collection,
         status=status,
         resumed_from=resumed_from,
     )
