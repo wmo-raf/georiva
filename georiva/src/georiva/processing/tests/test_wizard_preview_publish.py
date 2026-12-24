@@ -9,8 +9,9 @@ from unittest import mock
 from django.core.exceptions import ValidationError
 from django.urls import reverse
 
-from georiva.processing import products
+from georiva.processing import previews, products
 from georiva.processing.models import DerivationRun, DerivedProduct
+from georiva.processing.tasks import preview_task
 from georiva.processing.views import publishing
 
 from .test_product_drafts_admin import previewing
@@ -105,3 +106,45 @@ class WizardPreviewTests(AdminTestCase):
         self.walk_to_publish()
         links = [a["href"] for a in self.soup(url("steps")).select(".gr-product-step__preview")]
         self.assertEqual(links, [f"{url('preview')}?step={step}" for step in ("load", "season", "reduce")])
+
+    def test_a_step_with_no_dataset_yet_is_said_on_steps_not_a_server_error(self):
+        self.walk_to_publish()
+        self.client.post(url("steps"), {"action": "remove:load"})
+        self.client.post(reverse("products_wizard_steps_add"), {"key": "load_collection", "lane": "", "at": "0"})
+
+        for step in ("preview", "publish"):
+            response = self.client.get(url(step), follow=True)
+
+            self.assertRedirects(response, url("steps"))
+            self.assertIn("no dataset yet", " ".join(str(m) for m in response.context["messages"]))
+
+
+class WhoMayPreviewTests(AdminTestCase):
+    """Who may add a product previews the one their wizard is making, and no other (ADR 0066 §26)."""
+
+    def setUp(self):
+        super().setUp()
+        previewing(self)
+        self.member("add_derivedproduct")
+
+    def test_who_may_add_but_not_change_sees_the_preview_they_ran(self):
+        self.walk_to_publish()
+        with mock.patch.object(preview_task, "delay"):
+            self.client.post(url("preview"))
+        waiting = self.soup(url("preview")).select_one("[data-preview-state]")
+        self.assertEqual(self.client.get(waiting["data-preview-state"]).json(), {"state": "running"})
+
+    def test_the_picture_of_the_preview_they_ran_is_theirs_to_see(self):
+        self.walk_to_publish()
+        self.client.post(url("preview"))
+        config = json.loads(self.soup(url("preview")).select_one("#gr-preview-config").string)
+        self.assertEqual(self.client.get(config["image"]).status_code, 200)
+
+    def test_the_draft_of_another_is_not(self):
+        theirs = self.product(slug="theirs", name="Theirs")
+        key = previews.request(theirs, products.units(theirs)[0]).key
+        self.walk_to_publish()
+
+        for name in ("state", "image", "areas"):
+            self.assertRefused(self.client.get(reverse(f"products_preview_{name}", args=[theirs.pk, key])))
+        self.assertRefused(self.client.get(reverse("products_preview", args=[theirs.pk])))
