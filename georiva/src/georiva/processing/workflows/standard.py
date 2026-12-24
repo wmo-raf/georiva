@@ -3,8 +3,8 @@
 Arithmetic (``subtract``, ``divide``) takes a field or a number on each side and
 says the unit of its result (ADR 0046 §7): a difference of two fields in one unit
 is in that unit's difference unit, a ratio of them has none. Two fields are
-combined only on the same grid and in the same unit for a difference; nothing is
-regridded or converted on the way.
+combined only on the same grid (to within the rounding of its coordinates) and in the
+same unit for a difference; nothing is regridded or converted on the way.
 
 A reducer (``mean``, ``sum``, ``min``, ``max``) is called inside
 ``reduce_dimension``'s callback and reduces the dimension that callback names.
@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from .load import on_grid_of
 from .processes import Field, Group, StatisticRule, UnitRule, process
 
 
@@ -68,17 +69,18 @@ def max_(data, ignore_nodata=True, dimension=None):
 
 
 def _fields(x, y):
-    """``x`` and ``y``, and their units, with two fields checked to lie on one grid."""
+    """``x`` and ``y``, and their units (``None``: a number), with two fields checked to lie on one grid and
+    given one set of coordinates."""
     import xarray as xr
 
     x_units = x.attrs.get("units", "") if isinstance(x, xr.DataArray) else None
     y_units = y.attrs.get("units", "") if isinstance(y, xr.DataArray) else None
     if x_units is not None and y_units is not None:
-        try:
-            xr.align(x, y, join="exact")
-        except ValueError as e:
-            raise ValueError("The two fields are not on one grid; match one to the other's grid first") from e
-    return x_units, y_units
+        y = on_grid_of(x, y)
+        for dim in set(x.dims) & set(y.dims):
+            if not x[dim].equals(y[dim]):
+                raise ValueError(f"The two fields do not hold the same steps along {dim}")
+    return x, y, x_units, y_units
 
 
 def _with_attrs(result, x, y, units):
@@ -102,7 +104,7 @@ def _with_attrs(result, x, y, units):
 def subtract(x, y):
     from georiva.core.unit_utils import difference_unit
 
-    x_units, y_units = _fields(x, y)
+    x, y, x_units, y_units = _fields(x, y)
     if x_units is not None and y_units is not None and x_units != y_units:
         raise ValueError(f"A field in {y_units} cannot be subtracted from one in {x_units}")
     result = x - y
@@ -121,7 +123,7 @@ def subtract(x, y):
 )
 def divide(x, y):
     """openEO's division, but for a division by zero: a raster holds no infinity, so it is no value (null)."""
-    x_units, y_units = _fields(x, y)
+    x, y, x_units, y_units = _fields(x, y)
     with np.errstate(divide="ignore", invalid="ignore"):
         result = x / y
     if hasattr(result, "where"):

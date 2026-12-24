@@ -192,6 +192,25 @@ def _described(grid) -> str:
     return f"{len(x)} × {len(y)} cells from {x[0]:g}, {y[0]:g} to {x[-1]:g}, {y[-1]:g}"
 
 
+def on_grid_of(field, other, *, names=("the first field", "the second")):
+    """``other``, on ``field``'s own ``y`` and ``x``, so the two combine cell by cell; refused when it is on
+    another grid, ``names`` saying which two in words.
+
+    The coordinates of a product's output are worked out again from the edges it was stored with, and can come
+    back a rounding away from those of the data it was made from. xarray matches coordinates bit for bit, and
+    drops the rows that differ.
+    """
+    if not all(axis in cube.coords for cube in (field, other) for axis in ("y", "x")):
+        return other
+    mine, theirs = ((np.atleast_1d(cube["y"].values), np.atleast_1d(cube["x"].values)) for cube in (field, other))
+    if not _same_cells(mine, theirs):
+        raise ValueError(
+            f"{names[0][:1].upper()}{names[0][1:]} and {names[1]} are not on one grid ({_described(mine)}, and "
+            f"{_described(theirs)}); match one to the other's grid first"
+        )
+    return other.assign_coords(y=field["y"], x=field["x"])
+
+
 def _require_degrees(crs) -> None:
     """Refuse a grid in a projected CRS: every step of a product takes ``x`` and ``y`` for longitude and latitude."""
     if not is_geographic(crs):

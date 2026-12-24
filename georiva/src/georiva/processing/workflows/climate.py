@@ -18,6 +18,7 @@ import numpy as np
 
 from georiva.geoprocessing import slots
 
+from .load import on_grid_of
 from .processes import Field, Group, Kind, StatisticRule, UnitRule, process
 
 #: A ramp diverging from zero, laid evenly about it (``products.display``): drier in browns, wetter in blues —
@@ -65,7 +66,7 @@ SLOT_RESOLUTION = "slot_resolution"
     palette=True,
     accepts=Kind.RASTER,
     units=UnitRule.DIFFERENCE,
-    version="1",
+    version="2",
     fields={"normal": Field.STEP},
     display={"": {"diverging": DRY_TO_WET}},
     labels={"relative": "Relative: a fraction of the normal"},
@@ -78,7 +79,7 @@ def slot_anomaly(data, normal, relative: bool = False):
     it, whatever year that normal is filed under, and only that normal is read. The
     anomaly is ``data - normal``, in the difference unit of the data's unit; with
     ``relative`` it is ``(data - normal) / normal``, without a unit, and has no value
-    where the normal is zero.
+    where the normal is zero. A normal on another grid than the data's is refused.
     """
     from georiva.core.unit_utils import difference_unit
     from georiva.geoprocessing.algebra import safe_divide
@@ -91,6 +92,7 @@ def slot_anomaly(data, normal, relative: bool = False):
     matched, missing = _matched_by_slot(normal, data)
     if missing:
         raise ValueError(f"The normal has no {missing[0]}")
+    matched = on_grid_of(data, matched, names=("the data", "the normal"))
     difference = data - matched
     if relative:
         result = safe_divide(difference, matched)
@@ -340,6 +342,7 @@ def spi(data, alpha, beta, prob_zero):
         matched[name], missing = _matched_by_slot(band, data)
         if len(missing) == data.sizes["t"]:
             raise ValueError(f"The fit has no {missing[0]}")
+        matched[name] = on_grid_of(data, matched[name], names=("the data", "the fit"))
     shape, scale, dry = matched["alpha"], matched["beta"], matched["prob_zero"]
 
     def cdf(x, a, b):
