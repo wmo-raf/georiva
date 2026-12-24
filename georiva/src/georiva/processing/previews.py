@@ -7,7 +7,8 @@ objects expire a day after they are written:
 
 - ``{org}/previews/{key}.json`` — its state (``running``, ``done`` or
   ``failed``) and, once done, what the map says beside it: the value range, the
-  unit, where it lies, how wide it was read and whether that was reduced;
+  unit, where it lies, how wide it was read and whether that was reduced.
+  A failure storage refuses to keep is in the cache instead, for as long as its page would wait;
 - ``{org}/previews/{key}.png`` — the field, coloured over its range and
   laid out in Web Mercator for MapLibre to place by its corners;
 - ``{org}/previews/{key}.geojson`` — for a step drawing areas, the areas, drawn over
@@ -36,7 +37,9 @@ from datetime import timedelta
 
 import numpy as np
 from django.conf import settings
+from django.core.cache import cache
 from django.utils import timezone
+from django.utils.translation import gettext as _
 
 from .units import unit_hash
 from .workflows import load, refs
@@ -123,6 +126,38 @@ def _read_facts(preview: Preview) -> dict | None:
         return None
     with bucket.open(path) as f:
         return json.loads(f.read())
+
+
+def _record_failure(preview: Preview, error: str, **more) -> dict:
+    """Say why ``preview`` failed where its page reads it, and give what was said: in the bucket or, where
+    storage refuses that as well, in the cache. A page is never left waiting for what will not come."""
+    facts = {"state": FAILED, "error": error, **more, "computed_at": timezone.now().isoformat()}
+    try:
+        _write(preview.facts_path, json.dumps(facts).encode())
+    except Exception as e:
+        logger.warning("The failure of preview %s could not be kept in storage: %s", preview.key, e)
+        try:
+            cache.set(_cache_key(preview), facts, GIVEN_UP_AFTER.total_seconds())
+        except Exception:
+            logger.exception("Nor in the cache: its page waits until it gives up")
+    return facts
+
+
+def _cache_key(preview: Preview) -> str:
+    return f"preview-failure:{preview.organisation_slug}:{preview.key}"
+
+
+def _refused_failure(preview: Preview, facts: dict | None) -> dict | None:
+    """The failure storage refused to keep, if one came after the ``facts`` it holds."""
+    try:
+        found = cache.get(_cache_key(preview))
+    except Exception as e:
+        logger.warning("Cannot ask the cache about preview %s: %s", preview.key, e)
+        return None
+    if not found:
+        return None
+    since = (facts or {}).get("computed_at") or (facts or {}).get("started_at") or ""
+    return found if found["computed_at"] > since else None
 
 
 def read_image(preview: Preview) -> bytes | None:
@@ -219,6 +254,8 @@ def states(product, unit: dict, steps) -> dict[str, str]:
 def read(preview: Preview) -> Preview:
     """``preview``, as the bucket has it."""
     facts = _read_facts(preview)
+    if facts is None or facts.get("state") != DONE:
+        facts = _refused_failure(preview, facts) or facts
     if facts is None:
         return Preview(preview.key, preview.organisation_slug)
     state = facts.get("state", MISSING)
@@ -237,7 +274,8 @@ def _given_up(facts: dict) -> bool:
 
 
 def request(product, unit: dict, step: str | None = None) -> Preview:
-    """The preview of ``unit`` up to ``step``: the one already made, or one sent to be made."""
+    """The preview of ``unit`` up to ``step``: the one already made, or one sent to be made — failed at once,
+    saying why, where the queue or storage refuses it."""
     from .products import edited
     from .tasks import preview_task
 
@@ -246,18 +284,25 @@ def request(product, unit: dict, step: str | None = None) -> Preview:
         return found
     target = edited(product)
     catalog = written_to(target)
+    asked = {
+        "organisation_id": target.organisation_id,
+        "graph": preview_graph(target.graph, step),
+        "parameters": _parameters(target, unit),
+        "key": found.key,
+        "width": max_width(),
+        "display": drawn_as(target, step),
+        "catalog_id": catalog.pk if catalog is not None else None,
+    }
     facts = {"state": RUNNING, "started_at": timezone.now().isoformat(), "step": step or ""}
-    _write(found.facts_path, json.dumps(facts).encode())
-    preview_task.delay(
-        organisation_id=target.organisation_id,
-        graph=preview_graph(target.graph, step),
-        parameters=_parameters(target, unit),
-        key=found.key,
-        width=max_width(),
-        display=drawn_as(target, step),
-        catalog_id=catalog.pk if catalog is not None else None,
-    )
-    return Preview(found.key, found.organisation_slug, RUNNING, facts)
+    try:
+        # Said first, or the task could be done before it is.
+        _write(found.facts_path, json.dumps(facts).encode())
+        preview_task.delay(**asked)
+    except Exception as e:
+        logger.exception("Preview %s could not be sent to be computed", found.key)
+        why = _("It could not be sent to be computed: %(error)s") % {"error": str(e) or type(e).__name__}
+        facts = _record_failure(found, why)
+    return Preview(found.key, found.organisation_slug, facts["state"], facts)
 
 
 def _parameters(product, unit) -> dict:
@@ -315,7 +360,8 @@ def make(
         if areas is not None:
             _write(preview.areas_path, areas)
             facts["has_areas"] = True
-        facts["state"] = DONE
+        facts.update(state=DONE, computed_at=timezone.now().isoformat())
+        _write(preview.facts_path, json.dumps(facts).encode())
     except Exception as e:  # a preview's failure is said on its page, not raised
         logger.info("Preview %s failed: %s", key, e)
         why = ""
@@ -323,9 +369,7 @@ def make(
             why = why_empty(organisation, graph, parameters)
         except Exception:  # noqa: BLE001 — the failure itself is what is said
             why = ""
-        facts = {"state": FAILED, "error": str(e) or type(e).__name__, "empty_why": why}
-    facts["computed_at"] = timezone.now().isoformat()
-    _write(preview.facts_path, json.dumps(facts).encode())
+        facts = _record_failure(preview, str(e) or type(e).__name__, empty_why=why)
     return facts
 
 

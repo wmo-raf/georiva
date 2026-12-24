@@ -98,6 +98,14 @@ class WizardPreviewTests(AdminTestCase):
         self.assertEqual(self.client.get(config["image"]).status_code, 200)
         self.assertEqual(DerivedProduct.objects.get().pk, product.pk)
 
+    def test_a_preview_that_cannot_be_queued_says_why_instead_of_waiting(self):
+        self.walk_to_publish()
+        with mock.patch.object(preview_task, "delay", side_effect=ConnectionError("Redis is unreachable")):
+            self.client.post(url("preview"))
+        soup = self.soup(url("preview"))
+        self.assertIsNone(soup.select_one("[data-preview-state]"))
+        self.assertIn("Redis is unreachable", self.text(soup, ".help-critical"))
+
     def test_the_steps_cards_link_to_the_preview_once_it_is_saved(self):
         self.start()
         self.client.post(url("inputs"), {"load": self.variable.pk})
