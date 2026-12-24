@@ -52,6 +52,21 @@ def known_runs(product, *, among=None, _seen=()) -> list[datetime]:
     return sorted(set.intersection(*(_known(collection, among, _seen) for collection in forecasts)))
 
 
+def open_runs(product, *, among, _seen=()) -> set[datetime]:
+    """Those of the runs ``among`` that are open in a forecast ``product`` reads: opened again, where ``product``
+    has outputs of one, which stand until it closes and are made anew then (ADR 0066 §12). A run no forecast
+    has a record of any more has aged out, and is not open."""
+    found = set()
+    for collection in run_collections(product) if among else ():
+        found |= _open(collection, among, _seen)
+    return found
+
+
+def is_of_run(unit: dict, runs) -> bool:
+    """Whether ``unit`` is of one of ``runs`` (reference times)."""
+    return bool(runs) and RUN in unit and load._instant(unit[RUN]) in runs
+
+
 def aged_out(product, runs, *, read, now) -> set[datetime]:
     """Those of ``runs`` a forecast ``product`` reads has no record of any more because they aged out of it.
     What was made of one stays until it ages out of its own collection (ADR 0041).
@@ -89,6 +104,23 @@ def _closed(collection, among=None, seen=()) -> set[datetime]:
     # A run its product's forecast has forgotten aged out of it: what was made of it is all there will be.
     known = set(known_runs(made_by, among=held, _seen=seen))
     return (held - known) | _ended(made_by, collection, closed_runs(made_by, among=held, _seen=seen))
+
+
+def _open(collection, among, seen) -> set[datetime]:
+    from georiva.ingestion.models import RunIngestion
+
+    made_by = maker(collection)
+    if made_by is None:
+        known = RunIngestion.objects.filter(collection=collection)
+        return _times(known.exclude(status=RunIngestion.COMPLETE_STATUS), among)
+    if collection.pk in seen:
+        return set()
+    seen = (*seen, collection.pk)
+    upstream = open_runs(made_by, among=among, _seen=seen)
+    # Closed for its product, which has not ended every unit of it yet.
+    held = _held(collection, among) - upstream
+    closed = set(closed_runs(made_by, among=held, _seen=seen)) if held else set()
+    return upstream | (closed - _ended(made_by, collection, closed))
 
 
 def _known(collection, among=None, seen=()) -> set[datetime]:

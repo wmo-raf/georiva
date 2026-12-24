@@ -9,8 +9,10 @@ from django.db import transaction
 from django.utils import timezone
 
 from ..units import unit_hash
+from ..workflows import load
 from ..workflows import run as workflow
 from . import checks, drafts, events, forecast_runs, reading, signals, unit_list
+from .constants import RUN
 
 logger = logging.getLogger(__name__)
 
@@ -187,12 +189,16 @@ def adopt_process_versions(product) -> bool:
 
 def follow_process_versions(product, *, dispatch=True) -> bool:
     """Rebuild ``product`` if a process it calls changed and nothing else did: every unit with an output
-    run again, whatever its run mode. Whether it did."""
+    run again, whatever its run mode — but those of a forecast run that is open again, made anew as it
+    closes. Whether it did."""
     from ..models import DerivationRun
 
     if not adopt_process_versions(product):
         return False
     made = _made_units(product)
+    among = {load._instant(unit[RUN]) for unit in made if RUN in unit}
+    still_open = forecast_runs.open_runs(product, among=among)
+    made = [unit for unit in made if not forecast_runs.is_of_run(unit, still_open)]
     if made:
         with signals.ensure_product_context(product):
             unit_list.run_units(product, only=made, dispatch=dispatch, reason=DerivationRun.RetryReason.INPUT_STALE)

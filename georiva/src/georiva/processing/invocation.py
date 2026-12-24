@@ -12,7 +12,9 @@ finding the live product that owns it by its engine type (``products.product_uni
   through its derived items (transitively) and re-dispatch each one.
 
 None of them queues a unit whose message still waits on the queue: it will be run on its inputs as they
-are then. Units with no run yet are found from their products (``products.queue_every_missed``).
+are then. Nor one of a forecast run that is open again: what was made of it stands until the run closes, which
+runs every unit of it (ADR 0066 §12). Units with no run yet are found from their products
+(``products.queue_every_missed``).
 
 See docs/adr/0005-generic-derivation-engine.md.
 """
@@ -155,10 +157,9 @@ def _due(runs, judge) -> list[tuple]:
         with load.asking_once():
             try:
                 product = _product_for(engine_type)
+                found = _not_of_an_open_run(product, found) if product is not None else []
             except Exception as e:
                 logger.warning("Sweep: cannot tell whether %s runs: %s", engine_type, e)
-                continue
-            if product is None:
                 continue
             for together in batched(sorted(found, key=_when), LOOKED_OVER_TOGETHER):
                 try:
@@ -174,6 +175,18 @@ def _due(runs, judge) -> list[tuple]:
                     if verdict is not None:
                         due.append((run, *verdict))
     return due
+
+
+def _not_of_an_open_run(product, runs) -> list:
+    """Those of ``runs``, of one product, that are not of a forecast run open again."""
+    from .products import forecast_runs
+    from .products.constants import RUN
+    from .workflows import load
+
+    runs = list(runs)
+    among = {load._instant(run.unit_key[RUN]) for run in runs if RUN in (run.unit_key or {})}
+    still_open = forecast_runs.open_runs(product.product, among=among) if among else set()
+    return [run for run in runs if not forecast_runs.is_of_run(run.unit_key or {}, still_open)]
 
 
 def _when(run_rec) -> str:
@@ -317,12 +330,15 @@ def reclaim_stale_running(*, dispatch: bool = True, sweep=None) -> int:
     stale_runs = _runs(DerivationRun.Status.RUNNING).filter(locked_at__lt=cutoff)
     reclaimed = 0
     for run_rec in stale_runs:
-        if _product_for(run_rec.engine_type) is None:
+        product = _product_for(run_rec.engine_type)
+        if product is None:
             logger.warning(
                 "Sweep: stale RUNNING unit %s names no live product '%s' — leaving as-is",
                 run_rec,
                 run_rec.engine_type,
             )
+            continue
+        if not _not_of_an_open_run(product, [run_rec]):
             continue
         if run_rec.lost_too_often:
             _fail_lost(run_rec, sweep)
@@ -384,12 +400,13 @@ def invalidate_downstream(changed_item, *, dispatch: bool = True, sweep=None) ->
 
     ``changed_item`` is an Item. Each derived item is
     re-run via its recorded ``DerivationRun`` (engine_type + unit_key). Returns
-    the number of downstream units re-dispatched.
+    the number of downstream units re-dispatched: not one of a forecast run that is open again.
     """
     from .models import DerivationLink, DerivationRun
 
     count = 0
     seen: set[tuple[str, int]] = set()
+    products = {}
     frontier = [changed_item]
     while frontier:
         node = frontier.pop()
@@ -402,6 +419,11 @@ def invalidate_downstream(changed_item, *, dispatch: bool = True, sweep=None) ->
                 continue
             seen.add(key)
             for run_rec in DerivationRun.objects.filter(produced_item=derived).exclude(DerivationRun.waiting_q()):
+                if run_rec.engine_type not in products:
+                    products[run_rec.engine_type] = _product_for(run_rec.engine_type)
+                product = products[run_rec.engine_type]
+                if product is not None and not _not_of_an_open_run(product, [run_rec]):
+                    continue
                 _dispatch_unit(
                     run_rec.engine_type,
                     run_rec.unit_key,

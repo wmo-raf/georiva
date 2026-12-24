@@ -168,8 +168,9 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
     A product records the version of each process it was published with. When its digest differs from the published
     one only because a process it calls has a later version — its graph, arguments and variants as published — it
     is not "changed since published": it takes the new versions as published by itself and rebuilds every output it
-    has made, whatever its run mode. The derivations sweep does it for every live product, and an arrival, a run
-    closing or a run by hand does it first for the product it reaches. A draft beside it changes nothing of that.
+    has made, whatever its run mode. (Those of a forecast run that is open again wait for it to close, §12.) The
+    derivations sweep does it for every live product, and an arrival, a run closing or a run by hand does it first
+    for the product it reaches. A draft beside it changes nothing of that.
 
 12. **Draft beside live.** Editing a live product makes a draft; the live version keeps running until the draft is
     published or discarded. Publishing validates the product and shows how many units will run, asking for
@@ -181,8 +182,9 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
     goes with its file. The outputs of a forecast run that is open again are not among those withdrawn: they stand
     until the run closes and they are made anew. Nor are those of a run whose record went as it aged out of the
     forecast (a harvest's Rolling window): they go when they age out of their own collection (ADR 0041). Of either,
-    a day or a variant the product no longer makes is withdrawn, and so is an aged-out run's output when the
-    product reads another forecast instead.
+    a day or a variant the product no longer makes is withdrawn, and so is an aged-out run's output when the product
+    reads another forecast instead. No sweep makes an output of a run that is open again before it closes, whether
+    the product's workflow, a process's version or an input changed meanwhile, or its unit failed.
     Publishing holds the product's row from before it plans until it is done. An edit saved meanwhile waits, then is
     a draft beside the version just published; only publishing writes a published product's live version (#1078).
 
