@@ -534,7 +534,8 @@ overrides. This ensures no collection is starved even if it has a shorter cadenc
 **Per-collection gating** (`DataFeedCollectionLink.is_due()`): asked at each collection's turn, only
 collections whose `last_run_at + effective_interval ≤ now()` are processed. Others are skipped.
 `DataFeed._update_run_stats()` stamps `last_run_at` on the individual link after every run, whatever
-its outcome, with the run's start time — so a slow failing run does not push back its own next run.
+its outcome, with the run's start time — so a slow failing run does not push back its own next run. A retry
+counts as part of the run it retries, and does not move the stamp.
 
 **PeriodicTask recalculation** is triggered by:
 

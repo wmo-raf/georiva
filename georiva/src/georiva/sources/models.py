@@ -469,7 +469,8 @@ class DataFeedCollectionLink(PolymorphicModel):
 
     Scheduling:
       - interval_minutes: per-collection override; null means use DataFeed.interval_minutes
-      - last_run_at: updated after each successful collection run for is_due() checks
+      - last_run_at: when its last run began, whatever it came to, for is_due() checks;
+        a retry does not move it
     """
 
     ORGANISATION_LOOKUP = "data_feed__catalog__organisation"
