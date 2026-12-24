@@ -503,7 +503,8 @@ _Avoid_: probe, discovery, crawl, validation
 **Upstream refusal** (`HarvestFeed.upstream_refusal`):
 Why a Harvest feed's Upstream store can no longer be used, set by a re-check that found it so. While it is set,
 every harvest of the feed stops with that reason and leaves its rows as they are; the Feed page says "Harvests
-stopped: …". A later re-check that finds the store usable, and is saved, clears it.
+stopped: …". A later re-check that finds the store usable, and is saved, clears it. Only a verdict reached by reading
+the Upstream is one: a catalog, collection or store that did not answer, or a store that did not open, records nothing.
 _Avoid_: broken feed, disabled feed (the feed stays active)
 
 **Sample item**:

@@ -474,7 +474,7 @@ class FakeUpstream:
     def describe_collection(self, collection_id: str) -> UpstreamCollection | None:
         self._answer()
         if self.collections_unreachable:
-            return None
+            raise UpstreamUnreachable(self.collections_unreachable)
         return next((c for c in self.collections if c.id == collection_id), None)
 
     def bucket_region(self, bucket: str) -> str | None:

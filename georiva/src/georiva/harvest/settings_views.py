@@ -270,10 +270,16 @@ def _add_chrome(request, feed) -> dict:
 
 def _add_refusal(feed, found) -> str:
     """Why nothing can be added from what the survey found, or "": the collection
-    is no longer published the way the feed was set up for, or — a store — it
-    moved, which "Check the catalog again" adopts first."""
+    is no longer published the way the feed was set up for, or — a store — the
+    feed's harvests are stopped or the store moved, either of which a saved
+    "Check the catalog again" settles first."""
     if not found.harvestable or found.shape.value != feed.upstream_shape:
         return found.reason or _("This collection is no longer published the way it was when this feed was set up.")
+    if feed.upstream_refusal:
+        return _(
+            "This feed's harvests are stopped, so nothing added would be shown: %(why)s The collection can be used "
+            "again now. Check the catalog again and save, then add from it."
+        ) % {"why": feed.upstream_refusal}
     if feed.is_store and found.store.href != feed.store_href:
         return _("This collection's data has moved. Check the catalog again to follow it, then add from it.")
     return ""
