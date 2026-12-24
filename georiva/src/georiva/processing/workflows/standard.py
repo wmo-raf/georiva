@@ -130,10 +130,10 @@ def divide(x, y):
         result = x / y
     if hasattr(result, "where"):
         result = result.where(np.isfinite(result))
-    return _with_attrs(result, x, y, _ratio_unit(x_units, y_units))
+    return _with_attrs(result, x, y, ratio_unit(x_units, y_units))
 
 
-def _ratio_unit(x_units, y_units) -> str:
+def ratio_unit(x_units, y_units) -> str:
     """The unit of ``x / y``, given each side's (``None``: a number)."""
     if y_units is None:
         return x_units or ""

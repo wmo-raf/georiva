@@ -171,6 +171,7 @@ def output_units(product, band: str | None = None) -> str:
     from georiva.core.unit_utils import difference_unit
 
     from ..workflows.processes import UnitRule, process_registry
+    from ..workflows.standard import ratio_unit
 
     slug = band or product.output_variable
     if product.output_collection_id is not None:
@@ -193,12 +194,19 @@ def output_units(product, band: str | None = None) -> str:
         rule = entry.units if entry is not None else UnitRule.SAME
         if node_id == result and band and entry is not None and band in entry.bands:
             rule = entry.bands[band]
-        if rule == UnitRule.DIMENSIONLESS:
-            return "dimensionless"
-        data = node.get("arguments", {}).get("data")
-        if not refs.is_node_ref(data):
+        arguments = node.get("arguments", {})
+        # With a number on its other side a field keeps its unit (100 - field, field / 10), but under one (10 / field).
+        sides = [refs.number_of(arguments.get(name), product.arguments) for name in entry.step_inputs] if entry else []
+        with_number = any(side is not None for side in sides)
+        if rule == UnitRule.DIMENSIONLESS and not with_number:
+            return DIMENSIONLESS
+        read = _first_step_input(arguments, entry)
+        if read is None:
             raise ValueError(f"The unit of {product.name}'s output cannot be followed")
-        found = units_of(data["from_node"], (*seen, node_id))
+        found = units_of(read, (*seen, node_id))
+        if with_number:
+            under_one = rule == UnitRule.DIMENSIONLESS and sides[0] is not None
+            return ratio_unit(None, found) if under_one else found
         return difference_unit(found) if rule == UnitRule.DIFFERENCE else found
 
     found = units_of(result)

@@ -217,6 +217,11 @@ class ProcessEntry:
         """The parameters other steps feed, in order: the step before it first, then a second dataset's."""
         return [p["name"] for p in self.parameters if self.field(p["name"]) == Field.STEP]
 
+    def takes_number(self, name: str) -> bool:
+        """Whether parameter ``name`` may be a number, though a step may feed it: a side of an arithmetic."""
+        parameter = next((p for p in self.parameters if p.get("name") == name), {})
+        return "number" in _schema_types(parameter.get("schema", {}))
+
     def label_of(self, name: str) -> str:
         """Parameter ``name`` in words: "Min area (km²)"."""
         if name in self.labels:
@@ -227,13 +232,20 @@ class ProcessEntry:
         return name.replace("_", " ").capitalize()
 
 
+def _schema_types(schema) -> set:
+    """The JSON types ``schema`` (one, or a list of alternatives) allows; ``None`` for one saying none."""
+    types = set()
+    for s in schema if isinstance(schema, list) else [schema]:
+        if isinstance(s, dict):
+            kind = s.get("type")
+            types |= set(kind) if isinstance(kind, list) else {kind}
+    return types
+
+
 def field_of_schema(schema, *, optional: bool = False) -> Field:
     """The field asking a value of ``schema`` (openEO's JSON schema, or a list of alternatives)."""
     schemas = [s for s in (schema if isinstance(schema, list) else [schema]) if isinstance(s, dict)]
-    types = set()
-    for s in schemas:
-        kind = s.get("type")
-        types |= set(kind) if isinstance(kind, list) else {kind}
+    types = _schema_types(schema)
     if any(s.get("subtype") in ("datacube", "geojson") for s in schemas):
         return Field.STEP
     if any(s.get("subtype") == "process-graph" for s in schemas):
