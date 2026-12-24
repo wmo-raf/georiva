@@ -58,6 +58,10 @@ so a correction runs down a chain of products.
 A product's result is a field, written as a COG, or areas (``workflows.areas``),
 written as one GeoJSON asset clipped as vectors to its catalog's boundary.
 
+**Nothing depends on an arrival being heard** (#1078). A unit gets its ``DerivationRun`` as it is queued,
+so the derivations sweep finds those never queued (:func:`queue_every_missed`), and a product resumed
+queues all it missed while it was paused (:func:`catch_up`).
+
 **Variants** (ADR 0066 §10) are list-valued arguments that multiply the units: one
 unit per combination of their values, each run with one value of each. A variant is
 recorded in ``DerivedProduct.variants`` as what it becomes. ``items`` in the one
@@ -75,8 +79,10 @@ from __future__ import annotations
 
 from .arrivals import (
     arrival_units,
+    catch_up,
     mark_linked_outputs_stale,
     on_published,
+    queue_every_missed,
     units_for_periods,
 )
 from .checks import (
@@ -248,6 +254,7 @@ __all__ = [
     "follow_every_process_version",
     "follow_process_versions",
     "from_template",
+    "catch_up",
     "cell_arguments",
     "input_arguments",
     "declared_otherwise",
@@ -274,6 +281,7 @@ __all__ = [
     "output_units",
     "period_loads",
     "pause",
+    "queue_every_missed",
     "plan",
     "producer_of",
     "product_units",

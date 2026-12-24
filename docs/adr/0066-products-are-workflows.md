@@ -181,9 +181,18 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
     stale and rebuilt through the same path as a digest change. This is what makes lookback windows safe.
     An Item is replaced when it is published again (ingestion re-publishing a period, or a product making an output
     again), whatever the run mode of the products made from it; the outputs made again are published in turn, so a
-    correction runs down a chain. A product paused, or changed since it was published, is left as it is.
+    correction runs down a chain. A product paused, or changed since it was published, is left as it is until it is
+    resumed or published.
     An input replaced while a unit reading it runs is taken up by the next derivations sweep, which finds that the
     unit's inputs are no longer those it recorded.
+    **No unit depends on its arrival being heard** (#1078). A harvest announces what it indexed or re-synced, once,
+    and a harvested file made local, as ingestion does a file. A unit has its `DerivationRun` from when it is queued,
+    so the derivations sweep finds the units of a live product that were never queued, whatever lost them, and queues
+    them; one waiting on the queue (`queued_at`, for up to 6 hours) is not queued again. Resuming a product queues all
+    it missed: periods and runs with no output, and outputs whose inputs were corrected or deleted meanwhile.
+    A **failed** unit is run again by the sweep, not by Celery: 5 minutes, 1, 6 and 24 hours after each failure in a
+    row, then no more. It is run at once, its tries starting again, when its inputs or its product's digest are no
+    longer those it failed on.
 
 14. **Outputs are provisioned on publish.** The output Collections and Variables are created in the catalog chosen
     in the wizard (by default, the first input's catalog), `private` by default, with name, unit and styling from the

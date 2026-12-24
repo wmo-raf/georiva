@@ -75,7 +75,8 @@ def publish(product) -> PublishPlan:
     A unit no longer made is forgotten whether or not it has an output: parked or
     failed, nothing makes it again.
 
-    The product's row is held from before it is planned: an edit saved until then is
+    The product is read again, its row held, before it is planned: what is published is what
+    is stored, not what was changed on ``product`` unsaved. An edit saved until then is
     published with it, a later one waits and is a draft beside it (``drafts.edit``).
     """
     from ..models import DerivedProduct
@@ -266,10 +267,20 @@ def pause(product) -> None:
 
 
 def resume(product) -> None:
-    """Make a paused ``product`` live again, at the digest it was published at."""
+    """Make a paused ``product`` live again, at the digest it was published at. What it missed is found and
+    queued by a task of its own (``arrivals.catch_up``): there may be thousands of units."""
     from ..models import DerivedProduct
 
     if product.state != DerivedProduct.State.PAUSED:
         raise ValueError(f"{product.name} is not paused")
     product.state = DerivedProduct.State.LIVE
     product.save(update_fields=["state", "modified"])
+
+    def queue_catch_up():
+        from ..tasks import catch_up_product
+
+        with signals.ensure_product_context(product):
+            catch_up_product.delay(product.pk)
+
+    # Robust: with the broker down the product is live all the same, and the sweep finds what it missed.
+    transaction.on_commit(queue_catch_up, robust=True)

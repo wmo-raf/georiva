@@ -18,6 +18,7 @@ inputs, which tolerates losing some of them.
 from unittest.mock import patch
 
 from django.db import transaction
+from django.utils import timezone
 
 from georiva.core.models import Item
 from georiva.events.testing import event_context
@@ -207,31 +208,36 @@ class RetractionNeedsChangedInputsTests(_Fixture):
 
 class TheSweepCatchesARedispatchThatLostTheLockTests(_Fixture):
     """A unit RUNNING when its input is deleted refuses the re-dispatch's lock;
-    the running attempt then fails on the vanished input. The stale sweep, which
-    looks only at completed runs, would never see it again."""
+    the running attempt then fails on the vanished input. The sweep's pass over
+    failed units finds it."""
 
     def test_a_failed_run_whose_item_lost_its_inputs_is_retracted_by_the_sweep(self):
-        from georiva.processing.invocation import sweep_stale_units
+        from georiva.processing.invocation import retry_failed_units
 
         output = self.made()
         self.delete_inputs()
-        DerivationRun.objects.filter(engine_type=self.engine_type).update(status=DerivationRun.Status.FAILED)
+        # The delete's re-dispatch was taken up and refused the lock: it no longer waits.
+        DerivationRun.objects.filter(engine_type=self.engine_type).update(
+            status=DerivationRun.Status.FAILED, queued_at=None
+        )
 
-        swept = sweep_stale_units(dispatch=False)
+        swept = retry_failed_units(dispatch=False)
 
         self.assertEqual(swept, 1)
         self.assertFalse(Item.objects.filter(pk=output.pk).exists())
         run_rec = DerivationRun.objects.get(engine_type=self.engine_type)
         self.assertEqual((run_rec.status, run_rec.last_retry_reason), ("not_ready", "input_deleted"))
 
-    def test_a_failed_run_whose_inputs_still_resolve_is_left_to_its_retries(self):
-        from georiva.processing.invocation import sweep_stale_units
+    def test_a_failed_run_whose_inputs_still_resolve_waits_for_its_retry(self):
+        from georiva.processing.invocation import retry_failed_units
 
         self.made()
-        DerivationRun.objects.filter(engine_type=self.engine_type).update(status=DerivationRun.Status.FAILED)
+        DerivationRun.objects.filter(engine_type=self.engine_type).update(
+            status=DerivationRun.Status.FAILED, failures=1, completed_at=timezone.now()
+        )
 
         with patch("georiva.processing.tasks.run_unit_task") as task:
-            swept = sweep_stale_units()
+            swept = retry_failed_units()
 
         self.assertEqual(swept, 0)
         task.delay.assert_not_called()
