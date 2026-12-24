@@ -110,7 +110,7 @@ def _numbers(levels) -> list[float]:
     accepts=Kind.RASTER,
     produces=Kind.VECTOR,
     units=UnitRule.SAME,
-    version="1",
+    version="2",
     fields={"levels": Field.LEVELS},
     choices={"direction": {"above": "Above (at or above the level)", "below": "Below (at or below the level)"}},
 )
@@ -143,7 +143,7 @@ def contour_areas(data, levels: list, direction: Literal["above", "below"] = "ab
     accepts=Kind.VECTOR,
     produces=Kind.VECTOR,
     units=UnitRule.SAME,
-    version="1",
+    version="2",
     takes_run=True,
     labels={
         "close_km": "Close gaps narrower than (km)",
@@ -164,7 +164,7 @@ def clean_polygons(
 ):
     """Areas made fit to hand to a person, at every level.
 
-    Gaps narrower than twice ``close_km`` are closed, holes removed unless ``holes``,
+    Gaps narrower than ``close_km`` are closed, holes removed unless ``holes``,
     outlines simplified within ``simplify_km``, the result made valid and, with
     ``clip``, clipped to the boundary of the catalog the product writes to; parts
     smaller than ``min_area_km2`` are dropped.

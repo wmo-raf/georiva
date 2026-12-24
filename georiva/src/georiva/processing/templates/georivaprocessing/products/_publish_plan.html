@@ -1,13 +1,13 @@
 {% load i18n %}
 {% comment %}
     What publishing a product does (ADR 0066 §12), the Publish page's and the wizard's last step's: how many
-    units run and how many outputs are withdrawn, and, when more than a hundred units run, the tick box
+    units run — or why none can yet — and how many outputs are withdrawn, and, when more than a hundred units run, the tick box
     confirming they should (processing.views.publishing). Takes `Publishing.context()`'s keys; drawn inside
     the form that publishes.
 {% endcomment %}
 <p class="gr-product-plan">
     {% if plan.changed %}{% for what in plan.changed %}{% if forloop.first %}{{ what }}{% else %}{{ what|lower }}{% endif %}{% if not forloop.last %}{% if forloop.revcounter == 2 %} {% trans "and" %} {% else %}, {% endif %}{% endif %}{% endfor %} {% trans "changed." %}{% endif %}
-    {% if plan.rebuild %}
+    {% if plan.rebuild and count %}
         {% blocktrans trimmed count counter=count %}
             Publishing makes its {{ counter }} output again.
         {% plural %}
@@ -19,6 +19,8 @@
         {% plural %}
             Publishing runs {{ counter }} units, each making one output.
         {% endblocktrans %}
+    {% elif why_none %}
+        {% trans "Publishing runs nothing yet." %} {{ why_none }}
     {% else %}
         {% trans "Publishing runs nothing: every output it makes is already made." %}
     {% endif %}

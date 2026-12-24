@@ -188,14 +188,23 @@ def sweep_derivations():
     time_limit=RUN_UNIT_HARD_TIME_LIMIT_SECONDS,
 )
 def preview_task(
-    self, organisation_id: int, graph: dict, parameters: dict, key: str, width: int, display: dict | None = None
+    self,
+    organisation_id: int,
+    graph: dict,
+    parameters: dict,
+    key: str,
+    width: int,
+    display: dict | None = None,
+    catalog_id: int | None = None,
 ):
     """Compute one unit of a derived product, up to a step, as a preview (ADR 0066 §25).
 
     Given the graph and its parameters as they were when it was asked for, so a
     draft changed meanwhile does not change what is drawn under this key. Writes to
     the ``previews`` bucket only. A failure is written there too, and said on the page.
+    ``catalog_id`` is the catalog the product writes to: its areas are clipped as it clips.
     """
+    from georiva.core.models import Catalog
     from georiva.organisations.models import Organisation
     from georiva.processing.previews import make
 
@@ -203,4 +212,12 @@ def preview_task(
     if organisation is None:
         logger.info("preview_task: organisation %s is gone", organisation_id)
         return None
-    return make(organisation=organisation, graph=graph, parameters=parameters, key=key, width=width, display=display)
+    return make(
+        organisation=organisation,
+        graph=graph,
+        parameters=parameters,
+        key=key,
+        width=width,
+        display=display,
+        catalog=Catalog.objects.filter(pk=catalog_id, organisation=organisation).first(),
+    )

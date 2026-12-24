@@ -237,7 +237,7 @@ class AmountsRampTests(SimpleTestCase):
 class DivergingHintTests(SimpleTestCase):
     def test_colours_diverging_are_laid_evenly_about_zero_over_the_widest_side(self):
         drawn = display.stops({"diverging": ["#0000ff", "#ffffff", "#ff0000"]}, np.linspace(-2.0, 10.0, 100))
-        self.assertEqual([value for value, _ in drawn], [-9.8, 0.0, 9.8])
+        self.assertEqual([value for value, _ in drawn], [-10.0, 0.0, 10.0])
 
     def test_a_calendar_anomaly_is_drawn_diverging(self):
         product = mock.Mock(template="", graph={"process_graph": {"a": {"process_id": "slot_anomaly", "result": True}}})
