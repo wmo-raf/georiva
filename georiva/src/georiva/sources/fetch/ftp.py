@@ -1,12 +1,15 @@
 """
-GeoRiva HTTP Fetch Strategy
+GeoRiva FTP Fetch Strategy
 
-For direct HTTP/HTTPS downloads
+For downloads over FTP, FTPS and SFTP
 """
 
+import base64
 import errno
 import ftplib
+import io
 import socket
+import threading
 import time
 from pathlib import Path
 
@@ -15,6 +18,32 @@ from .base import BaseFetchStrategy, FailureScope, FetchMode, FetchResult, FileR
 
 class _FileTimeout(Exception):
     """Raised from the transfer callback when a file outlasts max_file_seconds."""
+
+
+class _HostKeyRefused(Exception):
+    """The SFTP server's host key is not one the config trusts."""
+
+
+class _HostKeyCheck:
+    """The paramiko policy asked about the server's key, before any credential is sent.
+
+    `trusted` of None accepts any server. It is asked about every server, because the
+    client is given no known hosts of its own.
+    """
+
+    def __init__(self, trusted):
+        self.trusted = trusted
+
+    def missing_host_key(self, client, hostname, key):
+        if self.trusted is None or key in self.trusted:
+            return
+        offered = f"{key.get_name()} {key.get_base64()} ({key.fingerprint})"
+        if self.trusted:
+            raise _HostKeyRefused(f"Host key of {hostname} is not the configured one. It offered {offered}")
+        raise _HostKeyRefused(
+            f"No host_key configured for {hostname}. Check with its operator that this is its key, "
+            f"and set host_key to it: {offered}"
+        )
 
 
 class FTPFetchStrategy(BaseFetchStrategy):
@@ -37,9 +66,15 @@ class FTPFetchStrategy(BaseFetchStrategy):
             port: Server port (default: 21 for FTP, 22 for SFTP)
             username: Login username
             password: Login password
-            private_key: SSH private key (for SFTP)
+            private_key: SSH private key, the unencrypted text of it, in place of
+                a password (for SFTP)
+            host_key: The server's public host key, as `ssh-keyscan` or a
+                known_hosts file gives it; several, one a line (for SFTP)
+            verify_host_key: Refuse a server whose key is not host_key
+                (default: True). False trusts whoever answers (for SFTP)
             passive_mode: Use passive mode (default: True)
-            timeout: Connection timeout (default: 30)
+            timeout: Seconds of silence allowed, connecting and transferring
+                (default: 30)
             max_file_seconds: Wall-clock limit for one file (default: 900)
         """
         super().__init__(config)
@@ -50,10 +85,13 @@ class FTPFetchStrategy(BaseFetchStrategy):
         self.username = config.get("username")
         self.password = config.get("password")
         self.private_key = config.get("private_key")
+        self.host_key = config.get("host_key")
+        self.verify_host_key = config.get("verify_host_key", True)
         self.passive_mode = config.get("passive_mode", True)
         self.timeout = config.get("timeout", 30)
 
         self._connection = None
+        self._ssh = None
         self._sftp = None
 
     @property
@@ -69,64 +107,80 @@ class FTPFetchStrategy(BaseFetchStrategy):
 
     def _connect_ftp(self) -> None:
         """Connect via FTP/FTPS."""
-        from ftplib import FTP, FTP_TLS
+        connection = ftplib.FTP_TLS() if self.protocol == "ftps" else ftplib.FTP()
+        try:
+            connection.connect(host=self.host, port=self.port, timeout=self.timeout)
 
-        if self.protocol == "ftps":
-            self._connection = FTP_TLS()
-        else:
-            self._connection = FTP()
+            if self.username:
+                connection.login(self.username, self.password or "")
+            else:
+                connection.login()
 
-        self._connection.connect(
-            host=self.host,
-            port=self.port,
-            timeout=self.timeout,
-        )
+            if self.protocol == "ftps":
+                connection.prot_p()
 
-        if self.username:
-            self._connection.login(self.username, self.password or "")
-        else:
-            self._connection.login()
+            connection.set_pasv(self.passive_mode)
+        except Exception:
+            connection.close()
+            raise
 
-        if self.protocol == "ftps":
-            self._connection.prot_p()
-
-        if self.passive_mode:
-            self._connection.set_pasv(True)
-
+        self._connection = connection
         self.logger.info(f"Connected to {self.host}")
 
     def _connect_sftp(self) -> None:
         """Connect via SFTP."""
         import paramiko
 
-        self._ssh = paramiko.SSHClient()
-        self._ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+        trusted = _parse_host_keys(self.host_key) if self.verify_host_key else None
+        credentials = (
+            {"pkey": _parse_private_key(self.private_key)} if self.private_key else {"password": self.password}
+        )
 
-        connect_kwargs = {
-            "hostname": self.host,
-            "port": self.port,
-            "username": self.username,
-            "timeout": self.timeout,
-        }
+        ssh = paramiko.SSHClient()
+        ssh.set_missing_host_key_policy(_HostKeyCheck(trusted))
+        try:
+            ssh.connect(
+                hostname=self.host,
+                port=self.port,
+                username=self.username,
+                # Only what the config gives, never a key found on this machine.
+                allow_agent=False,
+                look_for_keys=False,
+                timeout=self.timeout,
+                banner_timeout=self.timeout,
+                auth_timeout=self.timeout,
+                channel_timeout=self.timeout,
+                disabled_algorithms={"keys": _other_key_algorithms(trusted)} if trusted else None,
+                **credentials,
+            )
+            self._sftp = self._open_sftp(ssh)
+        except Exception:
+            ssh.close()
+            raise
 
-        if self.private_key:
-            from io import StringIO
-
-            key_file = StringIO(self.private_key)
-            for key_class in [paramiko.RSAKey, paramiko.Ed25519Key, paramiko.ECDSAKey]:
-                try:
-                    key_file.seek(0)
-                    connect_kwargs["pkey"] = key_class.from_private_key(key_file)
-                    break
-                except paramiko.SSHException:
-                    continue
-        else:
-            connect_kwargs["password"] = self.password
-
-        self._ssh.connect(**connect_kwargs)
-        self._sftp = self._ssh.open_sftp()
-
+        self._ssh = ssh
         self.logger.info(f"Connected to {self.host} via SFTP")
+
+    def _open_sftp(self, ssh):
+        """`SSHClient.open_sftp`, with a limit on every wait."""
+        import paramiko
+
+        transport = ssh.get_transport()
+        channel = transport.open_session()
+        # Bounds each read of every later request too.
+        channel.settimeout(self.timeout)
+        # paramiko waits without limit for the answer to this one, unless the
+        # connection closes.
+        limit = threading.Timer(self.timeout, transport.close)
+        limit.daemon = True
+        limit.start()
+        try:
+            channel.invoke_subsystem("sftp")
+        except (paramiko.SSHException, EOFError) as e:
+            raise paramiko.SSHException(f"{self.host} did not start SFTP: {_describe(e)}") from e
+        finally:
+            limit.cancel()
+        return paramiko.SFTPClient(channel)
 
     def disconnect(self) -> None:
         """Close connection."""
@@ -134,7 +188,7 @@ class FTPFetchStrategy(BaseFetchStrategy):
             self._sftp.close()
             self._sftp = None
 
-        if hasattr(self, "_ssh") and self._ssh:
+        if self._ssh:
             self._ssh.close()
             self._ssh = None
 
@@ -146,12 +200,15 @@ class FTPFetchStrategy(BaseFetchStrategy):
             self._connection = None
 
     def _reset_connection(self) -> None:
-        """Reconnect after an aborted transfer; a failure to do so surfaces on the next fetch."""
-        try:
-            self.disconnect()
-            self.connect()
-        except Exception as e:
-            self.logger.warning(f"Reconnect after aborted transfer failed: {e}")
+        """Drop the connection without a goodbye; the next fetch opens another."""
+        connection, ssh = self._connection, self._ssh
+        self._connection = self._ssh = self._sftp = None
+        for dropped in (connection, ssh):
+            try:
+                if dropped:
+                    dropped.close()
+            except Exception as e:
+                self.logger.debug(f"Error closing a broken connection: {e}")
 
     def fetch(self, request: FileRequest, local_path: Path) -> FetchResult:
         """Download file via FTP/SFTP. A failed result carries its failure scope (#477)."""
@@ -182,6 +239,8 @@ class FTPFetchStrategy(BaseFetchStrategy):
 
         try:
             with local_file:
+                if not (self._connection or self._sftp):
+                    self.connect()
                 if self.protocol == "sftp":
                     self._sftp.getfo(remote_path, local_file, callback=lambda done, total: check_deadline())
                 else:
@@ -195,15 +254,75 @@ class FTPFetchStrategy(BaseFetchStrategy):
         except _FileTimeout:
             local_path.unlink(missing_ok=True)
             self.logger.error(f"FTP download of {remote_path} exceeded {self.max_file_seconds}s")
-            # The control connection is mid-transfer and unusable for the next file.
+            # The connection is mid-transfer and unusable for the next file.
             self._reset_connection()
             result.fail(self.file_timeout_error(), FailureScope.TRANSIENT)
 
         except Exception as e:
-            self.logger.error(f"FTP download failed: {e}")
-            result.fail(str(e), _classify_error(e))
+            error, scope = _describe(e), _classify_error(e, sftp=self.protocol == "sftp")
+            self.logger.error(f"FTP download of {remote_path} failed: {error}")
+            if scope != FailureScope.FILE:
+                # Only a plain refusal of this file is sure to leave the connection
+                # in step. After anything else a reply may still be on its way, and
+                # every later file would read the answer to the one before it.
+                self._reset_connection()
+            result.fail(error, scope)
 
         return result
+
+
+_RSA_ALGORITHMS = ("rsa-sha2-512", "rsa-sha2-256")
+_KEY_ALGORITHMS = {
+    "ssh-ed25519": ("ssh-ed25519",),
+    "ecdsa-sha2-nistp256": ("ecdsa-sha2-nistp256",),
+    "ecdsa-sha2-nistp384": ("ecdsa-sha2-nistp384",),
+    "ecdsa-sha2-nistp521": ("ecdsa-sha2-nistp521",),
+    "ssh-rsa": _RSA_ALGORITHMS,
+}
+
+
+def _parse_host_keys(text: str | None) -> list:
+    """The public keys in `text`, one a line: `[hosts] type base64 [comment]`."""
+    import paramiko
+
+    keys = []
+    for line in (text or "").splitlines():
+        words = line.split("#", 1)[0].split()
+        if not words:
+            continue
+        try:
+            if words[0].startswith("@"):  # known_hosts' @revoked, @cert-authority
+                raise ValueError("markers are not supported")
+            at = next(i for i, word in enumerate(words) if word in _KEY_ALGORITHMS)
+            keys.append(paramiko.PKey.from_type_string(words[at], base64.b64decode(words[at + 1], validate=True)))
+        except Exception as e:
+            raise ValueError(f"host_key has a line that is not a public host key: {line.strip()!r}") from e
+    return keys
+
+
+def _other_key_algorithms(keys) -> list[str]:
+    """The host key algorithms none of `keys` can answer to. A server has a key of
+    each kind and offers one: left on, it might offer one we were not given."""
+    ours = {key.get_name() for key in keys}
+    return [name for kind, names in _KEY_ALGORITHMS.items() if kind not in ours for name in names]
+
+
+def _parse_private_key(text: str):
+    import paramiko
+
+    for key_class in (paramiko.Ed25519Key, paramiko.ECDSAKey, paramiko.RSAKey):
+        try:
+            return key_class.from_private_key(io.StringIO(text))
+        except paramiko.PasswordRequiredException as e:
+            raise ValueError("private_key is encrypted; give it without a passphrase") from e
+        except Exception:
+            continue
+    raise ValueError("private_key is not an Ed25519, ECDSA or RSA private key")
+
+
+def _describe(exc: BaseException) -> str:
+    """What went wrong, for an exception that may carry no text (a timeout, an EOF)."""
+    return str(exc) or type(exc).__name__
 
 
 # Login refused, or an account needed: the server will not serve us at all.
@@ -212,14 +331,30 @@ _FTP_REFUSED_REPLIES = ("530", "332")
 _LOCAL_STORAGE_ERRNOS = {errno.ENOSPC, errno.EDQUOT, errno.EROFS}
 
 
-def _classify_error(exc: BaseException) -> FailureScope:
+def _classify_error(exc: BaseException, sftp: bool = False) -> FailureScope:
     """The failure scope of an exception raised while transferring one file."""
+    if sftp and (scope := _classify_sftp_error(exc)):
+        return scope
     if isinstance(exc, ftplib.error_perm):
         return FailureScope.SOURCE if str(exc)[:3] in _FTP_REFUSED_REPLIES else FailureScope.FILE
-    if isinstance(exc, (socket.gaierror, ConnectionRefusedError)):
+    if isinstance(exc, (socket.gaierror, ConnectionRefusedError, _HostKeyRefused)):
         return FailureScope.SOURCE
     if isinstance(exc, OSError) and exc.errno in _LOCAL_STORAGE_ERRNOS:
         return FailureScope.SOURCE
     # Timeouts, dropped connections, 4xx replies (error_temp) and anything else
     # unrecognised: ambiguous.
     return FailureScope.TRANSIENT
+
+
+def _classify_sftp_error(exc: BaseException) -> FailureScope | None:
+    """The failure scope of what only SFTP raises, or None."""
+    import paramiko
+    from paramiko.ssh_exception import IncompatiblePeer, NoValidConnectionsError
+
+    # Refused or unreachable, at every address; the login; nothing in common to speak.
+    if isinstance(exc, (NoValidConnectionsError, paramiko.AuthenticationException, IncompatiblePeer)):
+        return FailureScope.SOURCE
+    # The server's "no such file" and "permission denied", as FTP's 550 is.
+    if isinstance(exc, OSError) and exc.errno in (errno.ENOENT, errno.EACCES):
+        return FailureScope.FILE
+    return None

@@ -2,7 +2,8 @@
 
 ## Status
 
-accepted — see wmo-raf/georiva#473 (slices #477, #478, #479, #480); §9 added by #945, §10 by #947, §11 by #1074
+accepted — see wmo-raf/georiva#473 (slices #477, #478, #479, #480); §9 added by #945, §10 by #947, §11 by #1074;
+§1 amended by #1076
 
 ## Context
 
@@ -35,7 +36,12 @@ fetching the rows that failed, with no help from the source plugin.
    facts; a source-plugin override hook is deferred until a plugin needs one
    (ECMWF's step-0 404 after run detection said the run exists). Amended by
    ADR 0070: a source may say a `file` failure is a file not published yet,
-   which is not a failure.
+   which is not a failure. A strategy never sleeps a `Retry-After` itself
+   (#1076): the HTTP session's own retries are for a passing 5xx, and a 429, or a
+   503 with a hint, comes back at once for the Loader to wait on, within its cap,
+   or to stop the run. A transfer that ends in anything but a `file` failure drops
+   an FTP or SFTP connection, and the next file opens another: one broken transfer
+   must not fail the files after it and trip the breaker (3).
 
 2. **A run stops on the first `source` failure** (#478). Every remaining file
    would fail the same way, and continuing adds load to a source that is

@@ -67,6 +67,7 @@ dependencies = [
     "earthkit-transforms==1.0.0",
     "shapely==2.1.2",
     "scikit-image==0.26.0",
+    "paramiko==5.1.0",
 ]
 
 [project.scripts]
