@@ -130,6 +130,10 @@ the store, and Titiler draws maps by reading the store itself.**
    published at the run's expected steps, and a Variable whose time statistic is not `instant` has no lead-0 step.
    The AIFS store holds its running totals at lead 0, as a field of zeros, which the inference above read as a step.
 
+   *Amended (#1077):* the lead times are the array's own. A group of a store may have a step coordinate of its own, so
+   each mapped array is expected at the steps of the one it is measured on, and a run's expected steps — the count its
+   page shows — are all of its mapped arrays' taken together, an array it holds nothing of yet included.
+
    **A Fixed field is expected at its first Held step only** (wmo-raf/georiva#782). A time-invariant field —
    orography, a land–sea mask — sits on the run's whole step axis like every other array, but the store writes its
    first step alone. Counted from its first Held step on, it is expected at all of them, and the run never closes.

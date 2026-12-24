@@ -10,17 +10,20 @@ until an operator's own run re-checks the whole window.
 from datetime import timedelta
 from unittest import mock
 
+import zarr
 from django.test import TestCase
 from django.urls import reverse
 
 from georiva.core.models import Collection, Item, Variable
 from georiva.core.time_statistic import Declared
 from georiva.harvest.models import HarvestFeed, VariableMapping
+from georiva.harvest.upstream import read_held_steps
 from georiva.ingestion.models import RunIngestion
 from georiva.ingestion.run_closers import close_quiet_runs
 from georiva.organisations.testing import dial_org
 
 from .test_store_harvest import RUN_STEP_GRID, WHOLE_FIELD, StoreFeedMixin, hours
+from .test_store_steps import GRID, StoreFixture
 
 #: How many steps the fake store expects of a run, in the tests below.
 STEPS = 3
@@ -683,6 +686,103 @@ class AFixedFieldTests(StoreRunsMixin, TestCase):
         self.harvest()
 
         self.assertTrue(self.record().is_complete)
+
+
+class ArraysWithTheirOwnLeadTimesTests(StoreFeedMixin, StoreFixture, TestCase):
+    """A real store whose `pl/` group has lead times of its own (#1077): hourly
+    to 3h at the root, 0h and 3h in the group. Each array is expected at its own
+    steps, whichever is mapped first."""
+
+    LEVEL = "pl/temperature"
+    arrays = {"temperature_2m": (RUN_STEP_GRID, WHOLE_FIELD), LEVEL: (RUN_STEP_GRID, WHOLE_FIELD)}
+
+    def setUp(self):
+        super().setUp()
+
+        def build(store):
+            self.coordinates(store, runs=[self.run], leads=[hours(n) for n in range(4)])
+            self.coordinates(store, runs=[self.run], leads=[hours(0), hours(3)], group="pl/")
+            self.forecast(store, shape=(1, 4, *GRID))
+            self.forecast(store, self.LEVEL, shape=(1, 2, *GRID))
+
+        self.commit(build)
+        self.first_asked = []
+
+        def listed(_href, fields, window, *, skip_runs=frozenset(), **_kwargs):
+            self.first_asked.append(fields[0].path)
+            return read_held_steps(self.storage, fields, window, skip_runs=skip_runs)
+
+        self.upstream.list_held_steps = listed
+
+    def map_in_order(self, first):
+        """Both arrays mapped, `first` before the other."""
+        VariableMapping.objects.all().delete()
+        self.level = Variable.objects.create(
+            collection=self.feed.collection,
+            slug="level",
+            name="Level",
+            source_unit=self.temperature.source_unit,
+            unit=self.temperature.unit,
+        )
+        rows = [("temperature_2m", self.temperature), (self.LEVEL, self.level)]
+        for path, variable in sorted(rows, key=lambda row: row[0] != first):
+            VariableMapping.objects.create(feed=self.feed, asset_key=path, variable=variable)
+
+    def arrive(self, path, *indexes):
+        """The store writes `path` at each of `indexes` along its own lead times."""
+        session = self.repository.writable_session("main")
+        array = zarr.open_array(session.store, path=path, mode="r+")
+        for index in indexes:
+            array[0, index] = 1.0
+        session.commit("arrive")
+
+    def record(self):
+        return RunIngestion.objects.get(collection=self.feed.collection, reference_time=self.run)
+
+    def check_the_run_closes_once_everything_is_held(self, first):
+        self.map_in_order(first)
+        self.arrive(self.LEVEL, 0, 1)
+        self.arrive("temperature_2m", 0, 3)
+
+        self.harvest()
+
+        self.assertEqual(self.first_asked, [first])
+        record = self.record()
+        self.assertTrue(record.is_open)
+        self.assertEqual((record.file_count, record.expected_file_count), (2, 4))
+        self.assertEqual(record.shortfall_by_variable(), {self.temperature.pk: [hours(1), hours(2)]})
+
+        self.arrive("temperature_2m", 1, 2)
+        self.harvest()
+
+        record = self.record()
+        self.assertEqual((record.is_complete, record.closed_by), (True, RunIngestion.Closer.STORE_HELD))
+        self.assertEqual((record.file_count, record.expected_file_count), (4, 4))
+
+    def test_a_run_closes_once_everything_is_held_with_the_longer_array_mapped_first(self):
+        self.check_the_run_closes_once_everything_is_held("temperature_2m")
+
+    def test_a_run_closes_once_everything_is_held_with_the_shorter_array_mapped_first(self):
+        self.check_the_run_closes_once_everything_is_held(self.LEVEL)
+
+    def test_run_now_corrects_a_run_that_closed_before_it_was_whole(self):
+        self.map_in_order(self.LEVEL)
+        self.arrive(self.LEVEL, 0, 1)
+        self.arrive("temperature_2m", 0, 3)
+        self.harvest()
+        # As it was kept while the first array mapped spoke for them all.
+        both = {pk: frozenset({hours(0), hours(3)}) for pk in (self.temperature.pk, self.level.pk)}
+        RunIngestion.record_held_steps(
+            self.feed.collection, self.run, held=2, expected=2, expected_by_variable=both, complete=True
+        )
+        self.arrive("temperature_2m", 1, 2)
+
+        self.harvest()
+        self.assertEqual(self.steps(), [(self.run, 0), (self.run, 3)])  # settled, so not asked about
+
+        self.harvest(recheck=True)
+        self.assertEqual(self.steps(), [(self.run, n) for n in range(4)])
+        self.assertEqual((self.record().is_complete, self.record().expected_file_count), (True, 4))
 
 
 class WhichStepsAreHeldTests(StoreRunsMixin, TestCase):
