@@ -23,7 +23,7 @@ class ProductUnits:
     def __init__(self, product):
         self.product = product
         self.type = product.engine_type
-        # The idempotency key of a unit is its input checksums and this (ADR 0066 §11).
+        # The idempotency key of a unit is its inputs, as last written, and this (ADR 0066 §11).
         self.version = product.published_digest
         self.parameters = dict(product.arguments or {})
         self.slot_loads = _slot_loads(product.graph)
@@ -39,6 +39,12 @@ class ProductUnits:
         return self.mode.ready(
             self.product, unit or {}, resolved, run_loads=self.run_loads, period_loads=self.period_loads
         )
+
+    def outlives_inputs(self, unit, resolved, item) -> bool:
+        """Whether ``item``, the output ``unit`` made, is kept as it is though its inputs changed: retention
+        has deleted some of them, and it would be made again from what is left
+        (:meth:`RunModeRules.outlives_inputs`)."""
+        return self.mode.outlives_inputs(self.product, unit or {}, resolved, item, run_loads=self.run_loads)
 
     def parameters_of(self, unit) -> dict:
         """The graph's parameters for ``unit``: the fixed arguments, and its one value of each variant."""
@@ -63,6 +69,7 @@ class ProductUnits:
         unit = unit or {}
         parameters = create._parameters_known(self.product.graph, self.parameters_of(unit))
         for node_id, arguments in workflow.load_nodes(self.product.graph, parameters).items():
+            collection = variable = None
             try:
                 collection = load.find_collection(self.product.organisation, arguments["id"])
                 variable = load.find_variable(collection, arguments.get("bands"))
@@ -85,7 +92,12 @@ class ProductUnits:
                 begins, ends = (load._instant(end) for end in unit[WINDOW])
                 pairs = [(item, asset) for item, asset in pairs if begins <= item.time <= ends]
             resolved[node_id] = ResolvedInput(
-                node_id, required=True, items=[item for item, _ in pairs], assets=[asset for _, asset in pairs]
+                node_id,
+                required=True,
+                items=[item for item, _ in pairs],
+                assets=[asset for _, asset in pairs],
+                collection=collection,
+                variable=variable,
             )
         return resolved
 

@@ -130,7 +130,9 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
      A product matching each period to what another product made for its slot (an SPI to its fit) reads as many
      periods as that product was made from, where that product names a lookback.
    - Readiness stays generic: the required inputs are present. Conditions on the data (a minimum count of years)
-     belong to the process.
+     belong to the process. A `per_run` unit also needs its window whole: the step at its end, and the one at its
+     start or, for the run's first window, the run's first step (the first the run is expected to hold, else one no
+     further from the run's start than its steps are apart).
    - A `per_arrival` product's arriving input is the `load_collection` whose temporal extent is the graph parameter
      `period`; a unit is `{product, period, …its variants' values}` and gives that load the period's instant.
      Ingestion publishing a period and the engine making one both queue the units it arrives for, and wake the
@@ -149,7 +151,8 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
 
 11. **A digest decides what is stale.** It covers the canonical graph, the fixed arguments and the id and `version`
     of every process the graph uses. Package versions are not part of it; a process's `version` is bumped when its
-    behaviour changes. The idempotency key of a unit becomes its input checksums, the digest and its variant values.
+    behaviour changes. The idempotency key of a unit becomes its inputs (each Item and Asset it reads, and when
+    the Asset was last written), the digest and its variant values.
     A product records the version of each process it was published with. When its digest differs from the published
     one only because a process it calls has a later version — its graph, arguments and variants as published — it
     is not "changed since published": it takes the new versions as published by itself and rebuilds every output it
@@ -166,6 +169,8 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
     An Item is replaced when it is published again (ingestion re-publishing a period, or a product making an output
     again), whatever the run mode of the products made from it; the outputs made again are published in turn, so a
     correction runs down a chain. A product paused, or changed since it was published, is left as it is.
+    An input replaced while a unit reading it runs is taken up by the next derivations sweep, which finds that the
+    unit's inputs are no longer those it recorded.
 
 14. **Outputs are provisioned on publish.** The output Collections and Variables are created in the catalog chosen
     in the wizard (by default, the first input's catalog), `private` by default, with name, unit and styling from the

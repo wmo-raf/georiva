@@ -19,6 +19,7 @@ from dataclasses import dataclass
 
 from georiva.events.context import ensure_context
 
+from .staleness import InputState, input_state
 from .units import (
     ProductionUnit,
     compute_input_hash,
@@ -386,6 +387,13 @@ def _run_unit(
         )
 
         ihash = compute_input_hash(resolved, product.version)
+
+        # What retention left of its inputs never replaces an output made from all of them (ADR 0041).
+        if input_state(product, run, resolved) is InputState.KEPT:
+            logger.info("[unit %s] %s SKIP — retention deleted inputs of its output, which is kept as it is", pos, tag)
+            event = run.mark_skipped(input_hash=run.input_hash)
+            _log_progress(origin, unit_total)
+            return UnitResult(status="skipped", input_hash=run.input_hash, event_id=event.pk)
 
         # Readiness comes before ``outputs``: a product maps a unit onto its
         # output item *from* its inputs, which a deleted input no longer offers.

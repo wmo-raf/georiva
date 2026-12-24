@@ -64,9 +64,11 @@ unit not ready also retracts, which ends the forever-failing promotion.
 
 - Deleting a source now deletes what was promoted from it. That is the point, but it is new: an operator deleting a
   StagingItem to "clean up" also unpublishes its Published counterpart.
-- Retention (`prune_forecast_items`) deletes input Items too. A derived item built on pruned forecast items is
-  recomputed on what remains, or retracted if nothing does. Products that must outlive their inputs need to say so in
-  their recipe's readiness, not rely on the old orphaning.
+- Retention (`prune_forecast_items`, or a harvested forecast's Rolling window) deletes input Items too. A product run
+  per forecast run never makes a day again from the steps retention left of it (#1078): the output stays as it was
+  made, through a correction, a rebuild or a new process version, until it ages out of its own collection. Then it is
+  retracted like any other. A day retention has begun to delete is not made at all if it was not made before. Any
+  other product recomputes on what remains, or is retracted if it is no longer ready.
 - Each deleted input costs one indexed query to find what it fed, inside the delete. Bulk deletes pay it per row, as
   ADR 0032's receiver already does for assets.
 - A recomputed (not retracted) intermediate does not re-dispatch its own dependents here. They follow through the
