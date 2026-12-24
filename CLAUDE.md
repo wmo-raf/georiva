@@ -167,8 +167,8 @@ georiva/src/georiva/          # Main Django application
 │   │                         #   unit_hash, compute_input_hash
 │   ├── staleness.py          # Whether a unit's inputs changed since its output was made, or only aged out (`input_state`):
 │   │                         #   the engine and the sweep ask here, never compare `input_hash` themselves
-│   ├── invocation.py         # The sweeps and redispatch of known units: stale inputs, stale locks, parked units,
-│   │                         #   forward invalidation through DerivationLink
+│   ├── invocation.py         # The sweeps and redispatch of known units: stale inputs, stale locks, parked and
+│   │                         #   failed units, forward invalidation through DerivationLink
 │   ├── models.py             # DerivationRun, DerivationLink (lineage: derived Item ← source Item),
 │   │                         #   DerivedProduct, ProductOutputPublished / ProductOutputRetracted (ADR 0066)
 │   ├── products/             # Derived products, one module per concern, all imported from `processing.products`:
@@ -387,7 +387,9 @@ Defined in `api/urls.py`:
   and harvests (ADR 0042 §11) to `georiva-default`. Declare the queue on the task and dispatch with `delay(...)` — never
   `apply_async(queue=...)`, which silently overrides the declaration
 - **Celery retries**: ingestion tasks use `max_retries=0` (recovery via the `sweep_unprocessed` periodic task); some
-  newer tasks (e.g. `zonal_stats`) use bounded `max_retries`
+  newer tasks (e.g. `zonal_stats`) use bounded `max_retries`. A product's unit is retried by the derivations sweep, not
+  by Celery, and is dispatched only through `engine.run` or `invocation._dispatch_unit`, which note it as queued
+  (`DerivationRun.queued_at`), so that no sweep queues it again while it waits
 - **Wagtail hooks**: Each app owns its admin integration via `wagtail_hooks.py`
 - **Serving visibility**: never filter `visibility` by hand — go through `Collection.objects.visible_to(request)`
   (or `visible_q(request, prefix=...)` across a relation). `public` → anyone, `private` → members of the

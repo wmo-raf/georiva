@@ -214,6 +214,7 @@ declaration, so the same test walks the package AST and fails if any dispatch si
 
 **Retries**: Ingestion tasks use `max_retries=0` (recovery via `sweep_unprocessed`). Newer, idempotent tasks use
 bounded retries instead — e.g. `analysis/zonal_stats/tasks.py` (`compute_boundary_zonal_stats`, `max_retries=3`).
+A derived product's unit is retried by `sweep_derivations`, with backoff kept on its row (`DerivationRun.retry_due`).
 
 **Periodic task registration** via an `@app.on_after_finalize.connect` receiver that hands a list of
 `PeriodicSpec`s to `register_periodic_tasks` (`utils/periodic.py`), which creates the schedule records.
