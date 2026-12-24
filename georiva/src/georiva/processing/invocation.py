@@ -16,6 +16,7 @@ See docs/adr/0005-generic-derivation-engine.md.
 from __future__ import annotations
 
 import logging
+from contextlib import contextmanager, nullcontext
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +45,26 @@ def _revival_context(run_rec, sweep: str):
     return context_after(last, actor=actor)
 
 
+@contextmanager
+def _intervening(run_rec, sweep: str, why: str):
+    """Record ``SweepIntervened`` for ``run_rec``, and run the block in its chain, caused by the intervention."""
+    from georiva.events.context import caused_by, use_context
+    from georiva.events.models import SweepIntervened
+    from georiva.events.recording import record
+
+    with use_context(_revival_context(run_rec, sweep)):
+        intervention = record(
+            SweepIntervened,
+            sweep_name=sweep,
+            reason=why,
+            target_kind="derivation_run",
+            target_id=run_rec.pk,
+            target_label=str(run_rec),
+        )
+        with caused_by(intervention):
+            yield
+
+
 def _dispatch_unit(
     engine_type: str, unit: dict, *, dispatch: bool = True, reason="initial", run_rec=None, sweep=None, why=""
 ) -> None:
@@ -56,21 +77,8 @@ def _dispatch_unit(
     the unit's next attempt carries the sweep's Actor and the run's Correlation, and
     is caused by the intervention."""
     if sweep and run_rec is not None:
-        from georiva.events.context import caused_by, use_context
-        from georiva.events.models import SweepIntervened
-        from georiva.events.recording import record
-
-        with use_context(_revival_context(run_rec, sweep)):
-            intervention = record(
-                SweepIntervened,
-                sweep_name=sweep,
-                reason=why,
-                target_kind="derivation_run",
-                target_id=run_rec.pk,
-                target_label=str(run_rec),
-            )
-            with caused_by(intervention):
-                _dispatch_unit(engine_type, unit, dispatch=dispatch, reason=reason)
+        with _intervening(run_rec, sweep, why):
+            _dispatch_unit(engine_type, unit, dispatch=dispatch, reason=reason)
         return
     if dispatch:
         from .tasks import run_unit_task
@@ -241,10 +249,15 @@ def reclaim_stale_running(*, dispatch: bool = True, sweep=None) -> int:
     new task runs, ``run_unit`` → ``DerivationRun.acquire`` atomically steals the
     stale lock (its claim query re-checks the timeout, so a still-live lock is
     never stolen) and recomputes. No ``origin`` is passed, so ``acquire`` keeps
-    the run's existing product-origin stamp. Returns the number re-dispatched.
+    the run's existing product-origin stamp.
+
+    A unit lost with ``MAX_WORKERS_LOST`` workers in a row is failed instead: what
+    kills its worker each time would go on doing so (ADR 0071). Returns the number
+    re-dispatched.
     """
     from django.utils import timezone
 
+    from .constants import MAX_WORKERS_LOST
     from .models import DerivationRun
 
     cutoff = timezone.now() - DerivationRun.LOCK_TIMEOUT
@@ -260,6 +273,9 @@ def reclaim_stale_running(*, dispatch: bool = True, sweep=None) -> int:
                 run_rec,
                 run_rec.engine_type,
             )
+            continue
+        if run_rec.workers_lost + 1 >= MAX_WORKERS_LOST:
+            _fail_lost(run_rec, sweep)
             continue
         logger.warning(
             "Sweep: reclaiming stale RUNNING unit %s (locked_by=%s at %s, past %s) — re-dispatching",
@@ -281,6 +297,21 @@ def reclaim_stale_running(*, dispatch: bool = True, sweep=None) -> int:
     if reclaimed:
         logger.info("Sweep: reclaimed %d stale RUNNING unit(s)", reclaimed)
     return reclaimed
+
+
+def _fail_lost(run_rec, sweep) -> None:
+    """End a unit that loses its worker every time as failed, so the Failures page names it."""
+    from django.db import transaction
+
+    from .constants import MAX_WORKERS_LOST
+    from .models import DerivationRun
+
+    with transaction.atomic(), _intervening(run_rec, sweep, "worker_lost_too_often") if sweep else nullcontext():
+        failed = DerivationRun.fail_lost(run_rec.pk)
+        if failed is None:  # taken up or ended since the sweep read it: nothing was done, so nothing is recorded
+            transaction.set_rollback(True)
+            return
+    logger.error("Sweep: %s failed — its worker was lost %d times in a row", failed, MAX_WORKERS_LOST)
 
 
 def _product_for(engine_type: str):

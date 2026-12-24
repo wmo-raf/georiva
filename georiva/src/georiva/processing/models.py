@@ -22,7 +22,7 @@ from georiva.events.context import ensure_context
 from georiva.events.models import DomainEvent
 from georiva.events.recording import record
 from georiva.organisations.lookups import NOT_ORM_SCOPABLE
-from georiva.processing.constants import DERIVATION_LOCK_TIMEOUT_SECONDS
+from georiva.processing.constants import DERIVATION_LOCK_TIMEOUT_SECONDS, MAX_WORKERS_LOST
 
 #: Long enough for a product's digest (a sha256 in hex), which is a product's engine version (ADR 0066 §11).
 VERSION_LENGTH = 64
@@ -100,6 +100,9 @@ class DerivationRun(TimeStampedModel):
     # records why the latest attempt fired. No per-attempt history is kept — only
     # the count and the most recent trigger.
     attempts = models.PositiveIntegerField(default=0)
+    # How many attempts in a row, before the latest, never ended: their worker died with the
+    # lock held. Any attempt that ends starts the count again (ADR 0071).
+    workers_lost = models.PositiveSmallIntegerField(default=0)
     last_retry_reason = models.CharField(
         max_length=32,
         choices=RetryReason.choices,
@@ -177,6 +180,10 @@ class DerivationRun(TimeStampedModel):
             started_at=now,
             error="",
             attempts=models.F("attempts") + 1,
+            # Taken over from a worker that died holding it, or released by one that ended its attempt.
+            workers_lost=models.Case(
+                models.When(status=cls.Status.RUNNING, then=models.F("workers_lost") + 1), default=models.Value(0)
+            ),
             last_retry_reason=reason,
             last_retry_at=now,
         )
@@ -285,6 +292,21 @@ class DerivationRun(TimeStampedModel):
             ["status", "produced_item", "locked_at", "locked_by"],
             produced_item_id=retracted_item_id,
         )
+
+    @classmethod
+    def fail_lost(cls, pk) -> "DerivationRun | None":
+        """Fail a unit whose worker was lost ``MAX_WORKERS_LOST`` times in a row; None if this one
+        was not, or if another worker has taken it up meanwhile."""
+        with transaction.atomic():
+            run = cls.objects.select_for_update().filter(pk=pk).first()
+            if run is None or not run.is_stale or run.workers_lost + 1 < MAX_WORKERS_LOST:
+                return None
+            run.mark_failed(
+                f"Its worker was lost {run.workers_lost + 1} times in a row while computing it, most likely "
+                "killed for using too much memory. It is run again when its inputs change, or by the "
+                "run_product command."
+            )
+        return run
 
     def mark_failed(self, error: str):
         self.status = self.Status.FAILED
