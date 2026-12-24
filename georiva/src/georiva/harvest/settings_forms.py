@@ -61,6 +61,11 @@ class HarvestScheduleForm(forms.ModelForm):
             # A Store asset is a slice of a store, not a file to copy (ADR 0044).
             for local in ("materialize_start", "materialize_end"):
                 self.fields.pop(local)
+        else:
+            self.fields["is_active"].help_text = _(
+                "Untick to pause the feed: it stops looking for what is new, and makes no local copies "
+                "until it is active again."
+            )
 
     def clean(self):
         cleaned = super().clean()
