@@ -47,6 +47,7 @@
                                 {% if stage.status == "running" %}{% trans "Running" %}
                                 {% elif stage.status == "done" %}{% trans "Done" %}
                                 {% elif stage.status == "failed" %}{% trans "Failed" %}
+                                {% elif stage.status == "cancelled" %}{% trans "Cancelled" %}
                                 {% elif stage.status == "blocked" %}{% trans "Blocked" %}
                                 {% else %}{% trans "Pending" %}{% endif %}
                             </span>

@@ -50,6 +50,24 @@ def with_live_counters(run):
     return run
 
 
+def failed_and_not_attempted(run) -> tuple[int, int]:
+    """How many of a run's files failed, and how many it stopped before trying.
+
+    `files_failed` counts both, as a file never reached is stored as a failed row that can be
+    retried. Nothing went wrong with it, so the pages of a run that stopped say the two apart.
+    """
+    from georiva.sources.fetch.base import FailureScope
+    from georiva.sources.models import FetchedFile, FetchRun
+
+    stopped = (FetchRun.Status.CANCELLED, FetchRun.Status.FAILED, FetchRun.Status.INTERRUPTED)
+    if run.status not in stopped or not run.files_failed:
+        return run.files_failed, 0
+    untried = run.fetched_files.filter(
+        status=FetchedFile.Status.FAILED, failure_scope=FailureScope.NOT_ATTEMPTED
+    ).count()
+    return max(run.files_failed - untried, 0), untried
+
+
 def run_liveness(run, now=None):
     """The stuck-vs-slow verdict for a RUNNING run, with its evidence.
 
@@ -135,7 +153,7 @@ def run_progress_display(run, now=None):
     While it runs: each stage's status, how far through it is and its figures,
     whether it was asked to stop, and when the worker running it was last heard
     from — `quiet` once that is longer ago than the sweep's dead window. Once it has ended: how long each
-    stage took.
+    stage took. The stage a cancelled run stopped in is "cancelled", though it is saved as failed.
     """
     from datetime import datetime
 
@@ -152,6 +170,8 @@ def run_progress_display(run, now=None):
     stages = []
     for phase in run.phases or []:
         status = phase.get("status", "pending")
+        if status == "failed" and run.status == FetchRun.Status.CANCELLED:
+            status = "cancelled"
         total, position = phase.get("total"), phase.get("position") or 0
         duration = phase.get("duration")
         if status == "running" and running and phase.get("started_at"):
