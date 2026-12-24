@@ -198,6 +198,22 @@ def _register_document(item, oa, writer):
     return [asset]
 
 
+def _drop_superseded_assets(item, written) -> None:
+    """Delete the assets ``item`` has from an earlier build that this one did not write: a raster now made as
+    areas, a band no longer made. Their files follow on commit (ADR 0032)."""
+    from georiva.core import grids
+    from georiva.core.models import Asset, Item
+
+    superseded = Asset.objects.filter(item=item).exclude(pk__in=[asset.pk for asset in written])
+    if not superseded.exists():
+        return
+    row = Item.objects.select_for_update(of=("self",)).select_related("collection").get(pk=item.pk)
+    superseded.delete()
+    grids.settle(row)
+    for name in grids.ITEM_FIELDS:
+        setattr(item, name, getattr(row, name))
+
+
 def _write_links(item, resolved, product, input_hash: str):
     """Record DerivationLink edges from the new Item to each input item."""
     from georiva.processing.models import DerivationLink
@@ -475,6 +491,7 @@ def _run_unit(
                     ",".join(oa.roles),
                 )
                 written.extend(_register_asset(item, oa, writer, materializer, clipper, out_item.bounds))
+            _drop_superseded_assets(item, written)
             # Every COG widened it already; a GeoJSON document has nothing else to do it.
             item.collection.widen_extent(item.time, item.time, item.bounds)
             _write_links(item, resolved, product, ihash)
