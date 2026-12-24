@@ -231,6 +231,9 @@ class StoreField:
     axes: tuple[str, ...]
     #: The value of each extra axis it is read at (#830); empty for an array with none.
     selection: Selection = ()
+    #: The dimension each of `axes` is, by name, where they are in the order a collection lists them
+    #: rather than the array's own; empty where they are in the array's.
+    dimensions: tuple[str, ...] = ()
 
     @property
     def key(self) -> str:
@@ -1530,8 +1533,13 @@ def _field_steps(
     names = getattr(array.metadata, "dimension_names", None)
     if len(field.axes) != array.ndim or not names or len(names) != array.ndim:
         raise _StoreMisdescribed(f"“{field.path}” is not laid out as its collection says")
+    names = [str(name) for name in names]
+    if sorted(field.dimensions) == sorted(names):
+        # The store's own order is the one it is read in (ADR 0052, #1077).
+        part_of = dict(zip(field.dimensions, field.axes, strict=True))
+        field = replace(field, axes=tuple(part_of[name] for name in names))
     measured = {
-        part: _coordinate(store, field.path, str(name), known)
+        part: _coordinate(store, field.path, name, known)
         for part, name in zip(field.axes, names, strict=True)
         if part in _TIME_PARTS
     }

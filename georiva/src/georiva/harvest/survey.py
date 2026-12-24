@@ -911,14 +911,22 @@ def store_fields(cube: UpstreamCube, keys: Iterable[str]) -> list[StoreField]:
     has one — that is still a field a Variable can be mapped from, with which
     of its axes is which: what a harvest asks a store about. One the cube no
     longer offers is left out: an array it no longer offers, or a Selection
-    that does not choose one of the values it lists for each extra axis (#830)."""
+    that does not choose one of the values it lists for each extra axis (#830).
+
+    `cube` is the collection's, and its word on layout is not taken (ADR 0052):
+    its chunking is left out, and each field says the order the collection gives
+    its axes in, for whoever opens the store to put right. Only the arrays asked
+    for are judged, since the store may hold none of the others (#1077)."""
+    keys = list(keys)
+    asked = {path: cube.arrays[path] for path, _ in map(split_field_key, keys) if path in cube.arrays}
+    cube = replace(cube, arrays={path: replace(array, chunks=None) for path, array in asked.items()})
     offered = {array.path: array for array in _store_arrays(cube) if array.offered}
     fields = []
     for key in keys:
         path, selection = split_field_key(key)
         array = offered.get(path)
         if array is not None and _selects(array, dict(selection)):
-            fields.append(StoreField(path, tuple(array.axes), selection))
+            fields.append(StoreField(path, tuple(array.axes), selection, cube.arrays[path].dimensions))
     return fields
 
 

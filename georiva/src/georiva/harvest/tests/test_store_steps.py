@@ -18,9 +18,13 @@ from django.test import SimpleTestCase
 
 from georiva.core.time_statistic import Declared
 from georiva.harvest import upstream
+from georiva.harvest.survey import store_fields
 from georiva.harvest.upstream import (
+    CubeArray,
+    CubeDimension,
     HeldStep,
     StoreField,
+    UpstreamCube,
     UpstreamUnreachable,
     list_held_steps,
     read_held_steps,
@@ -695,7 +699,8 @@ class HeldStepsAtASelectionTests(StoreFixture, SimpleTestCase):
             )
             statistic[:] = np.array(statistics)
             shape = (len(RUNS), len(statistics), len(LEADS), *GRID)
-            array = self.forecast(store, shape=shape, names=STATISTIC_GRID, chunks=chunks or (1, 1, 1, *GRID), shards=shards)
+            spans = chunks or (1, 1, 1, *GRID)
+            array = self.forecast(store, shape=shape, names=STATISTIC_GRID, chunks=spans, shards=shards)
             array[0, :, :] = 1.0  # the first run whole, every statistic
             array[1, statistics.index("mean"), 0] = 1.0  # the second run: only its mean, at its first step
 
@@ -742,3 +747,26 @@ class HeldStepsAtASelectionTests(StoreFixture, SimpleTestCase):
             self.assertRaisesRegex(UpstreamUnreachable, "statistic"),
         ):
             list_held_steps(STORE, [MEAN], EVERYTHING)
+
+    def test_a_collection_that_lists_the_axes_in_another_order_is_read_in_the_stores(self):
+        # The survey judged the store by its own order; the harvest has only the collection's description (#1077).
+        self.build()
+        cube = UpstreamCube(
+            dimensions={
+                "init_time": CubeDimension("init_time", kind="temporal"),
+                "lead_time": CubeDimension("lead_time", kind="other"),
+                "statistic": CubeDimension("statistic", kind="other", values=tuple(STATISTICS)),
+                "latitude": CubeDimension("latitude", kind="spatial", axis="y"),
+                "longitude": CubeDimension("longitude", kind="spatial", axis="x"),
+            },
+            arrays={
+                "temperature_2m": CubeArray(
+                    "temperature_2m", ("init_time", "lead_time", "statistic", "latitude", "longitude")
+                )
+            },
+        )
+
+        mean, p90 = store_fields(cube, [MEAN.key, P90.key])
+
+        self.assertEqual(self.steps(mean), [(0, 0), (0, 1), (0, 2), (0, 3), (1, 0)])
+        self.assertEqual(self.steps(p90), [(0, 0), (0, 1), (0, 2), (0, 3)])
