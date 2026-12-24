@@ -135,7 +135,7 @@ def harvest_add_variables(request, pk):
     token = request.GET.get("check")
 
     if not token:
-        token = background_survey.start(feed.upstream_url, feed.upstream_collection_id)
+        token = background_survey.start(feed.upstream_url, feed.upstream_collection_id, feed.store_href)
         opened = {**opened, token: {"since": time.time()}}
         checks[str(feed.pk)] = dict(sorted(opened.items(), key=lambda check: check[1]["since"])[-_OPEN_ADDS:])
         request.session[_ADD_KEY] = checks

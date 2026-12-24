@@ -10,6 +10,7 @@ Driven through the re-check page as an operator; the only fake is the Upstream.
 """
 
 import json
+from dataclasses import replace
 from unittest import mock
 from urllib.parse import urlsplit
 
@@ -23,7 +24,7 @@ from georiva.core.machine_plane.remote_assets import PUBLISHED_FIELD, REMOTE_ASS
 from georiva.core.models import Asset, Catalog, Collection, Item
 from georiva.harvest import background_survey
 from georiva.harvest.models import HarvestFeed, VariableMapping
-from georiva.harvest.upstream import CubeDimension
+from georiva.harvest.upstream import CubeDimension, UpstreamAsset
 from georiva.ingestion.models import RunIngestion
 from georiva.organisations.testing import dial_org
 from georiva.sources.models import FetchRun
@@ -99,6 +100,24 @@ class StoreRecheckMixin(RecheckPages, StoreFeedMixin):
 
     def rows(self):
         return list(Asset.objects.order_by("pk").values_list("pk", "href", "store_array", "modified"))
+
+
+class SharedIdRecheckTests(StoreRecheckMixin, TestCase):
+    def test_a_shared_id_is_checked_against_the_one_with_the_feeds_store(self):
+        (published,) = self.upstream.collections
+        known = frozenset({published.id})
+        elsewhere = {"store": UpstreamAsset(href=MOVED_STORE, media_type=STORE_TYPE)}
+        self.upstream.collections = [
+            replace(published, id="gefs/v1", assets=elsewhere, known_as=known),
+            replace(published, id="gfs/v1", known_as=known),
+        ]
+        for page in ("harvest_recheck_upstream", "harvest_add_variables"):
+            with self.subTest(page):
+                shown = self.client.get(reverse(page, kwargs={"pk": self.feed.pk}), follow=True)
+                self.assertEqual(shown.status_code, 200)
+                self.assertNotContains(shown, MOVED_STORE)
+                self.assertNotContains(shown, "several collections")
+                self.assertNotContains(shown, "has moved")
 
 
 class NewlySeenArraysTests(StoreRecheckMixin, TestCase):

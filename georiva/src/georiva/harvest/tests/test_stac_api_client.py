@@ -10,6 +10,8 @@ network.
 import threading
 import time
 from datetime import UTC, datetime
+from itertools import permutations
+from urllib.parse import urljoin
 
 import requests
 import urllib3
@@ -24,6 +26,7 @@ from georiva.harvest.upstream import (
     UpstreamStatistics,
     UpstreamTimedOut,
     UpstreamUnreachable,
+    collection_named,
     parse_asset,
     parse_collection,
     parse_item,
@@ -796,6 +799,96 @@ class PlainFilesCatalogTests(SimpleTestCase):
 
         self.assertEqual([c.id for c in client.list_collections()], ["a"])
         self.assertEqual(self.asked(), [f"{api}/collections"])
+
+
+HOST = "https://stac.upstream.example/"
+
+
+def store_document(store):
+    """A collection's own document, all of which call themselves the same."""
+    return {"type": "Collection", "id": "v1", "title": store, "assets": {"store": {"href": store}}}
+
+
+class SameFolderNameTests(SimpleTestCase):
+    """Collections of a catalog of plain files whose folders share a name (#1077)."""
+
+    GFS_STORE = "https://data.example/gfs.icechunk"
+    GEFS_STORE = "https://data.example/gefs.icechunk"
+
+    def linking(self, *stores_by_link, **answers):
+        """A client over a root linking to each `(link, store)`."""
+        pages = {STATIC: {"type": "Catalog", "links": [{"rel": "child", "href": link} for link, _ in stores_by_link]}}
+        pages.update({urljoin(STATIC, link): store_document(store) for link, store in stores_by_link})
+        pages.update({urljoin(STATIC, link): answer for link, answer in answers.pop("instead", {}).items()})
+        return StacApiClient(STATIC, session=_Session(pages))
+
+    def ids(self, *links):
+        listed = self.linking(*((link, urljoin(STATIC, link)) for link in links)).list_collections()
+        return {c.title.removeprefix(HOST): c.id for c in listed}
+
+    def test_both_are_offered_each_by_more_of_its_path(self):
+        self.assertEqual(
+            self.ids("./gfs/v1/collection.json", "./gefs/v1/collection.json"),
+            {"gfs/v1/collection.json": "gfs/v1", "gefs/v1/collection.json": "gefs/v1"},
+        )
+
+    def test_an_id_no_other_shares_stays_as_it_was(self):
+        ids = self.ids(
+            "./gfs/v1/collection.json", "./gefs/v1/collection.json", "./a/chirps/collection.json", "./b/era5.json"
+        )
+        self.assertEqual(ids["a/chirps/collection.json"], "chirps")
+        self.assertEqual(ids["b/era5.json"], "era5")
+
+    def test_ids_do_not_depend_on_the_order_of_the_links(self):
+        links = ["v1/collection.json", "gfs/v1/collection.json", "gfs/v1.json", "gfs/v1/catalog.json", "x.json"]
+        expected = {
+            "v1/collection.json": "v1/collection.json",
+            "gfs/v1/collection.json": "gfs/v1/collection.json",
+            "gfs/v1.json": "gfs/v1.json",
+            "gfs/v1/catalog.json": "gfs/v1/catalog.json",
+            "x.json": "x",
+        }
+        for ordered in permutations(links):
+            self.assertEqual(self.ids(*ordered), expected)
+
+    def test_one_linked_twice_is_one_collection(self):
+        ids = self.ids("./gfs/v1/collection.json", "gfs/v1/collection.json")
+        self.assertEqual(ids, {"gfs/v1/collection.json": "v1"})
+
+    def test_an_id_shared_since_a_feed_was_set_up_leads_to_the_one_with_its_store(self):
+        gfs, gefs = ("./gfs/v1/collection.json", self.GFS_STORE), ("./gefs/v1/collection.json", self.GEFS_STORE)
+        for links in ((gfs, gefs), (gefs, gfs)):
+            for store in (self.GFS_STORE, self.GEFS_STORE):
+                with self.subTest(links=links, store=store):
+                    self.assertEqual(self.linking(*links).describe_collection("v1", store).title, store)
+                    listed = self.linking(*links).list_collections()
+                    self.assertEqual(collection_named(listed, "v1", store).title, store)
+
+    def test_a_store_listed_only_at_its_s3_address_is_known_by_its_https_one(self):
+        client = self.linking(
+            ("./gefs/v1/collection.json", "s3://other/gfs.icechunk"),
+            ("./gfs/v1/collection.json", "s3://ours/gfs.icechunk"),
+        )
+        described = client.describe_collection("v1", "https://ours.s3.us-west-2.amazonaws.com/gfs.icechunk")
+        self.assertEqual(described.title, "s3://ours/gfs.icechunk")
+
+    def test_a_shared_id_is_never_guessed_at(self):
+        links = ("./gfs/v1/collection.json", self.GFS_STORE), ("./gefs/v1/collection.json", self.GEFS_STORE)
+        for store in ("", "https://data.example/moved.icechunk"):
+            with self.subTest(store), self.assertRaisesRegex(UpstreamUnreachable, "gefs/v1, gfs/v1"):
+                self.linking(*links).describe_collection("v1", store)
+        # The feed's own is gone, or does not answer: the other is not taken for it.
+        for status in (404, 503):
+            client = self.linking(*links, instead={links[0][0]: _Response({}, status_code=status)})
+            with self.subTest(status), self.assertRaises(UpstreamUnreachable):
+                client.describe_collection("v1", self.GFS_STORE)
+
+    def test_a_longer_id_still_leads_to_its_collection_once_the_other_is_gone(self):
+        client = self.linking(("./gfs/v1/collection.json", self.GFS_STORE))
+        self.assertEqual([c.id for c in client.list_collections()], ["v1"])
+        self.assertEqual(client.describe_collection("gfs/v1").title, self.GFS_STORE)
+        self.assertEqual(collection_named(client.list_collections(), "gfs/v1").title, self.GFS_STORE)
+        self.assertIsNone(client.describe_collection("gefs/v1"))
 
 
 class _Streamed:
