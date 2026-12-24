@@ -163,6 +163,79 @@ class VectorRunTests(VectorFeedMixin, StoreRunsMixin, TestCase):
         self.assertTrue(self.record().is_complete)
 
 
+class VectorOverAStatisticTests(VectorFeedMixin, StoreRunsMixin, TestCase):
+    """A wind whose parts are statistics over the interval before each step,
+    which no store holds at a run's first step (#1077, ADR 0051). The vector
+    Variable is declared `instant`, as the wizard used to make every one."""
+
+    def setUp(self):
+        super().setUp()
+        self.speed = self.vector()
+        self.hold_run("temperature_2m")
+
+    def declare(self, variable, statistic="mean", window="preceding_interval"):
+        Variable.objects.filter(pk=variable.pk).update(time_statistic=statistic, statistic_window=window)
+
+    def test_a_run_closes_though_the_vector_itself_is_declared_instant(self):
+        self.declare(self.u)
+        self.declare(self.v)
+        self.hold(U, 3, 6)
+        self.hold(V, 3, 6)
+
+        self.harvest()
+
+        self.assertTrue(self.record().is_complete)
+        self.assertEqual(self.steps(self.speed), [(self.run, 3), (self.run, 6)])
+
+    def test_a_run_missing_a_later_step_of_one_part_stays_open_naming_it(self):
+        self.declare(self.u)
+        self.declare(self.v)
+        self.hold(U, 3, 6)
+        self.hold(V, 3)
+
+        self.harvest()
+
+        self.assertTrue(self.record().is_open)
+        self.assertEqual(self.record().shortfall_by_variable(), {self.v.pk: [hours(6)], self.speed.pk: [hours(6)]})
+
+    def test_parts_with_different_statistics_make_a_vector_expected_where_both_are(self):
+        # One part has a first step and the other does not, whichever way round.
+        for statistic, plain in ((self.u, self.v), (self.v, self.u)):
+            self.declare(statistic, "max")
+            self.declare(plain, "instant", "")
+            run = self.run - hours(6 if statistic == self.u else 12)
+            self.hold_run("temperature_2m", run=run)
+            self.hold(U, *((3, 6) if statistic == self.u else (0, 3, 6)), run=run)
+            self.hold(V, *((3, 6) if statistic == self.v else (0, 3, 6)), run=run)
+
+            self.harvest()
+
+            self.assertTrue(self.record(run).is_complete)
+
+    def test_a_vector_declared_a_statistic_over_plain_parts_is_not_expected_at_a_first_step(self):
+        self.declare(self.speed)
+        self.hold_run(U)
+        self.hold_run(V)
+
+        self.harvest()
+
+        self.assertTrue(self.record().is_complete)
+        self.assertEqual(self.steps(self.speed), [(self.run, 3), (self.run, 6)])
+
+    def test_a_run_left_open_before_closes_at_the_next_scheduled_harvest(self):
+        # Its parts declared instant, the vector is expected at the first step, as it was by mistake before.
+        self.hold(U, 3, 6)
+        self.hold(V, 3, 6)
+        self.harvest()
+        self.assertIn(hours(0), self.record().shortfall_by_variable()[self.speed.pk])
+
+        self.declare(self.u)
+        self.declare(self.v)
+        self.harvest()
+
+        self.assertTrue(self.record().is_complete)
+
+
 class VectorVariableCleanTests(VectorFeedMixin, TestCase):
     """A vector Variable of a store collection names two of the feed's mapped arrays."""
 

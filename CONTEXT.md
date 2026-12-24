@@ -292,9 +292,10 @@ ADR 0034), `upload_session` (every feeding `UploadSession` is closed and all its
 page), `store_held` (a harvest of an **Upstream store**, which writes no `FileIngestion` and so opens the run itself on
 its first **Held step**: every mapped Variable holds every step of the run's expected steps it has — all of them for an
 `instant` one, all but the first for one whose **Time statistic** is a statistic (ADR 0051); a **Fixed field** at its
-first Held step only. Which steps, not how many: a step held past the run's expected length gets a row but cannot stand
-in for a missing one; a closed run is not asked about again until an operator's "Run now" re-checks the window, and
-reopens if a step has gone — ADR 0044 §6). A store's run has no `last_file_at`, so quiet never closes one with holes.
+first Held step only; a vector where both its parts are. Which steps, not how many: a step held past the run's expected
+length gets a row but cannot stand in for a missing one; a closed run is not asked about again until an operator's "Run
+now" re-checks the window, and reopens if a step has gone — ADR 0044 §6). A store's run has no `last_file_at`, so quiet
+never closes one with holes.
 Exposes `version` = `ref_epoch_seconds × 100 + revision`. Emits `run_ingestion_closed` / `run_ingestion_reopened` from
 `ingestion/domain_signals.py`.
 _Avoid_: cycle, ModelRun, RunArrival, DataArrival

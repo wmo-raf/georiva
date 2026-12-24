@@ -9,7 +9,8 @@ itself, from the rows it holds:
 - it closes, as `store_held`, once every mapped Variable has a row for every
   step of the run's expected steps it has: all of them for an `instant`
   Variable, all but the first for a statistic, which has no lead-0 step
-  (`Variable.expected_leads`, ADR 0051). Which steps, not how many: a step
+  (`Variable.expected_leads`, ADR 0051); a vector, those both its parts are
+  expected at (ADR 0048 §6). Which steps, not how many: a step
   held past the run's expected length gets a row, and cannot stand in for a
   missing one (#672);
 - a closed run that is complete for every Variable mapped now is *settled*:

@@ -1604,10 +1604,20 @@ def _mismatched_vectors(vectors: list[dict], chosen: list[dict]) -> list[str]:
     ]
 
 
+def _statistic_of(field: dict) -> dict:
+    """A chosen field's time statistic, as Variable fields; `instant` for one chosen before it was kept."""
+    return Declared(
+        field.get("time_statistic", INSTANT.statistic),
+        field.get("statistic_window", INSTANT.window),
+        field.get("statistic_reset_hours"),
+    ).fields()
+
+
 def _planned_vectors(session: dict) -> list[PlannedVariable]:
     """The vector Variables chosen in step 4. A speed is in its parts' units and
     coloured from calm to the furthest either part reaches; a direction is in
-    degrees, all the way round."""
+    degrees, all the way round. Each is over time what both its parts are, where
+    they are the same: a wind over two means is a mean (ADR 0051, #1077)."""
     from georiva.core.models import Unit, Variable
 
     parts = {field["key"]: field for field in session.get("chosen") or []}
@@ -1631,6 +1641,7 @@ def _planned_vectors(session: dict) -> list[PlannedVariable]:
                 components=(vector["u"], vector["v"]),
                 transform=vector["transform"],
                 **units,
+                **(_statistic_of(u) if _statistic_of(u) == _statistic_of(v) else {}),
             )
         )
     return planned
@@ -1842,9 +1853,7 @@ def planned_fields(session: dict) -> list[PlannedVariable]:
             value_max=field["value_max"],
             description=field["description"],
             fixed_field=field.get("fixed", False),
-            time_statistic=field.get("time_statistic", INSTANT.statistic),
-            statistic_window=field.get("statistic_window", INSTANT.window),
-            statistic_reset_hours=field.get("statistic_reset_hours"),
+            **_statistic_of(field),
             standard_name=field.get("standard_name", ""),
         )
         for field in session["chosen"]
