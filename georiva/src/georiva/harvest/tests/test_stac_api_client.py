@@ -164,9 +164,9 @@ class ParseTests(SimpleTestCase):
 
 
 class StacApiClientTests(SimpleTestCase):
-    def client_over(self, pages):
+    def client_over(self, pages, url=f"{API}/"):
         self.session = _Session(pages)
-        return StacApiClient(f"{API}/", session=self.session, page_size=2)
+        return StacApiClient(url, session=self.session, page_size=2)
 
     def test_collections_are_listed_across_pages(self):
         client = self.client_over(
@@ -301,6 +301,47 @@ class StacApiClientTests(SimpleTestCase):
         with self.assertRaisesMessage(UpstreamUnreachable, "another host"):
             list(client.list_collections())
         self.assertEqual(len(self.session.calls), 1)
+
+    def test_a_next_page_that_spells_out_the_default_port_is_followed(self):
+        # As an API behind a proxy writes it (#1077); and the other way round, the operator's address spells it.
+        for scheme, port in (("https", 443), ("http", 80)):
+            bare, spelled = f"{scheme}://stac.upstream.example", f"{scheme}://stac.upstream.example:{port}"
+            for ours, theirs in ((bare, spelled), (spelled, bare)):
+                with self.subTest(ours=ours, theirs=theirs):
+                    listing, following = f"{ours}/api/collections/chirps/items", f"{theirs}/api/search?token=2"
+                    client = self.client_over(
+                        {
+                            listing: {
+                                "features": [feature("a", "2026-03-01T00:00:00Z")],
+                                "links": [{"rel": "next", "href": following}],
+                            },
+                            following: {"features": [feature("b", "2026-03-02T00:00:00Z")]},
+                        },
+                        url=f"{ours}/api",
+                    )
+
+                    items = list(client.list_items("chirps", (None, None)))
+
+                    self.assertEqual([item.id for item in items], ["a", "b"])
+
+    def test_a_next_page_on_another_port_or_scheme_is_refused(self):
+        elsewhere = (
+            "https://stac.upstream.example:8443/api/collections?page=2",
+            "https://stac.upstream.example:80/api/collections?page=2",
+            "https://stac.upstream.example:0/api/collections?page=2",
+            "http://stac.upstream.example:443/api/collections?page=2",
+            "http://stac.upstream.example/api/collections?page=2",
+            "https://other.example:443/api/collections?page=2",
+        )
+        for target in elsewhere:
+            with self.subTest(target=target):
+                client = self.client_over(
+                    {f"{API}/collections": {"collections": [], "links": [{"rel": "next", "href": target}]}}
+                )
+
+                with self.assertRaisesMessage(UpstreamUnreachable, "another host"):
+                    list(client.list_collections())
+                self.assertEqual(len(self.session.calls), 1)
 
     def test_a_next_page_that_loops_is_refused(self):
         client = self.client_over(

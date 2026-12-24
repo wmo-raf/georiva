@@ -1738,8 +1738,10 @@ def _rfc3339(when: datetime) -> str:
 
 
 def _scheme_host_port(url: str) -> tuple[str, str | None, int | None]:
+    """Where `url` is, a port left out being the scheme's own: spelled out or not, it is one place."""
     parts = urlsplit(url)
-    return (parts.scheme, parts.hostname, parts.port)
+    port = parts.port if parts.port is not None else {"https": 443, "http": 80}.get(parts.scheme)
+    return (parts.scheme, parts.hostname, port)
 
 
 #: The answers that send a GET elsewhere.

@@ -145,7 +145,8 @@ never copied.**
 
    - **A redirect is followed only to where the operator already pointed.** The catalog client follows a redirect
      whose target has the scheme, host and port of the catalog address the operator entered, up to a small number
-     of hops — the rule a `next` link already obeys. Any other redirect is a `source` failure naming the target.
+     of hops — the rule a `next` link already obeys. A port left out is the scheme's own, so `https://host` and
+     `https://host:443` are one place. Any other redirect is a `source` failure naming the target.
    - **An `s3://` href is translated, by a translation a person confirmed.** Catalogs commonly name a public
      bucket by `s3://bucket/key`, which is not an address we may open: inside our deployment `s3://` means our own
      object store, with our credentials. The survey works out the bucket's public `https` host, checks that it
