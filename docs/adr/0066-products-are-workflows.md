@@ -278,7 +278,7 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
     collection is not made yet; a derived collection that is there, another organisation's included, is chosen as
     a dataset. A product making several collections is not offered: a step reads one. When the data chosen on
     the wizard's Inputs changes, what it decided (a day's statistic, the clean-up's sizes) is decided again,
-    except a value the user changed on Steps.
+    except a value the user changed on Steps. An optional value left empty is the process's default.
     A preview needs a product, so the wizard saves one as a **draft** of the organisation as soon as its outputs
     are named, and keeps it in step with the answers on each later step; the Preview step, and each step card once
     it is saved, preview that draft. A wizard left unfinished leaves that draft in the products listing, where it

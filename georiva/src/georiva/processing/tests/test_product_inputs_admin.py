@@ -3,20 +3,22 @@ saved as it is shown changes nothing, and another dataset or product chosen is w
 
 from unittest import mock
 
+from django.test import SimpleTestCase
 from django.urls import reverse
 
 from georiva.core.models import Catalog, Collection, Variable
 from georiva.organisations.testing import dial_org, make_organisation
 from georiva.processing import products
-from georiva.processing.models import DerivedProduct
+from georiva.processing.models import DerivationRun, DerivedProduct
 from georiva.processing.workflows import run as workflow
+from georiva.processing.workflows.processes import Group, ProcessRegistry, process
 from georiva.processing.workflows.templates import template_catalogue
 
 from .plugin_with_climate_templates.product_templates import ANOMALY
 from .test_products_admin import MEAN, AdminTestCase
 from .test_template_dependencies import WizardTestCase
 from .test_threshold_admin import TEMPLATE, ThresholdAdminTestCase
-from .workflow_data import BASELINE_RANGE, RANGE, arrive, publish_daily, publish_forecast_run
+from .workflow_data import BASELINE_RANGE, RANGE, arrive, publish_daily, publish_forecast_run, reduce_over_t
 
 AREAS_PER_PERIOD = "core:areas-above-or-below-thresholds-per-period"
 
@@ -232,6 +234,79 @@ class ChangingTheDatasetTests(ThresholdAdminTestCase):
             self.next(as_shown(self.soup(step_url("steps"))))
             # The same data chosen again changes nothing.
             self.assertEqual(self.choose(self.tp)["statistic"], "sum")
+
+
+class ClearedNumberTests(AdminTestCase):
+    """Bug 31: an optional number left empty is the process's default, as an argument never written is."""
+
+    def normal(self, **arguments):
+        graph = reduce_over_t()
+        graph["process_graph"]["mean"] = {
+            "process_id": "slot_normal",
+            "arguments": {"data": {"from_node": "load"}, "slot": {"resolution": "month", "index": 1}, **arguments},
+            "result": True,
+        }
+        nodes = graph["process_graph"]
+        for name in list(nodes):
+            if name not in ("load", "mean"):
+                del nodes[name]
+        return products.new_product(
+            organisation=self.organisation,
+            name="January",
+            slug="january",
+            graph=graph,
+            arguments={"range": RANGE},
+            output_variable="t2m",
+        )
+
+    def ran(self, product):
+        products.publish(product)
+        products.run_units(product, dispatch=False)
+        return list(DerivationRun.objects.filter(engine_type=product.engine_type).values_list("status", "error"))
+
+    def test_it_is_taken_out_of_the_step_and_the_product_runs(self):
+        product = self.normal(min_count=2)
+        url = settings_url(product, "steps")
+        self.client.post(url, as_shown(self.soup(url), mean__min_count="", action="save"))
+        product.refresh_from_db()
+        self.assertNotIn("min_count", workflow.nodes(product.graph)["mean"]["arguments"])
+        self.assertEqual(as_shown(self.soup(url))["mean__min_count"], "1")
+        self.assertEqual(self.ran(product), [(DerivationRun.Status.COMPLETED, "")])
+
+    def test_one_already_saved_with_no_value_runs_and_shows_the_default(self):
+        product = self.normal(min_count=None)
+        self.assertEqual(as_shown(self.soup(settings_url(product, "steps")))["mean__min_count"], "1")
+        self.assertEqual(self.ran(product), [(DerivationRun.Status.COMPLETED, "")])
+
+    def test_all_of_the_years_is_still_no_span(self):
+        product = self.normal()
+        url = settings_url(product, "steps")
+        self.client.post(url, as_shown(self.soup(url), load__temporal_extent="all", action="save"))
+        product.refresh_from_db()
+        self.assertIsNone(workflow.nodes(product.graph)["load"]["arguments"]["temporal_extent"])
+
+
+class NoValueTests(SimpleTestCase):
+    def test_no_value_is_the_default_unless_the_process_takes_none(self):
+        def limited(data, limit: int = 5, most: int | None = 5):
+            return limit, most
+
+        entry = process(label="Limited", group=Group.CLIMATE)(limited).process_entry
+        self.assertEqual([entry.takes_none(name) for name in ("limit", "most")], [False, True])
+        registry = ProcessRegistry()
+        registry.register(limited)
+        called = registry.executable(None)["limited"].implementation
+        self.assertEqual(called(data=1, limit=None, most=None), (5, None))
+
+
+class ClearedProductNumberTests(WizardTestCase):
+    def test_one_kept_as_the_products_value_is_the_default_too(self):
+        normal = self.make_normal()
+        url = settings_url(normal, "steps")
+        self.client.post(url, as_shown(self.soup(url), min_count="", action="save"))
+        normal.refresh_from_db()
+        self.assertEqual(normal.arguments["min_count"], 1)
+        products.validate(normal)
 
 
 class RemovedReadingTests(AdminTestCase):
