@@ -12,6 +12,7 @@ from django.contrib.messages import get_messages
 from django.db.models import F
 from django.urls import reverse
 from django.utils import timezone
+from django.utils.html import strip_tags
 
 from georiva.events.testing import event_context
 from georiva.ingestion.models import LoaderJob
@@ -263,3 +264,48 @@ class WhatThePagesSayTests(CancelFromTheAdminTestCase):
         self.assertEqual(self.press_cancel().status_code, 404)
         self.run_.refresh_from_db()
         self.assertIsNone(self.run_.cancel_requested_at)
+
+
+class WhatACancelledRunSaysTests(CancelFromTheAdminTestCase):
+    """The files it never tried did not fail, and neither did the stage it was stopped in."""
+
+    def text(self, response):
+        return " ".join(strip_tags(response.content.decode()).split())
+
+    def test_its_page_and_its_row_count_the_files_it_did_not_try_apart(self):
+        self.during["surface1"] = self.press_cancel
+        self.tick()
+
+        said = "4 requested · 2 fetched · 0 skipped · 0 failed · 2 not attempted"
+        self.assertIn(said, self.text(self.client.get(self.url("detail"))))
+        self.assertIn(said, self.text(self.client.get(reverse("data_feed_detail", args=[self.feed.pk]))))
+
+    def test_a_file_that_did_fail_is_still_counted_and_shown_failed(self):
+        self.during["surface0"] = lambda: FetchResult(request=None, success=False, status="failed", error="404")
+        self.during["surface1"] = self.press_cancel
+        self.tick()
+
+        page = self.client.get(self.url("detail"))
+
+        self.assertIn("1 fetched · 0 skipped · 1 failed · 2 not attempted", self.text(page))
+        self.assertContains(page, '<span class="gaqd-badge gaqd-badge--failed">Failed</span>', count=1, html=True)
+        self.assertContains(page, ">Not attempted</span>", count=2)
+
+    def test_the_stage_it_stopped_in_is_cancelled(self):
+        self.during["surface1"] = self.press_cancel
+        self.tick()
+
+        page = self.client.get(self.url("detail"))
+
+        self.assertContains(page, '<li class="gr-run-progress-stage gr-run-progress-stage--cancelled">')
+        self.assertNotContains(page, '<li class="gr-run-progress-stage gr-run-progress-stage--failed">')
+
+    def test_a_run_that_failed_still_says_failed(self):
+        self.during["surface1"] = self.press_cancel
+        self.tick()
+        FetchRun.objects.update(status=FetchRun.Status.FAILED)
+
+        page = self.client.get(self.url("detail"))
+
+        self.assertIn("0 skipped · 2 failed", self.text(page))
+        self.assertContains(page, '<li class="gr-run-progress-stage gr-run-progress-stage--failed">')

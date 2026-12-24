@@ -93,7 +93,12 @@ def _run_row(feed, real_feed, *, may_change=False):
     one leads whoever ``may_change`` the feed to cancelling it."""
     from georiva.core.views.feed_history import _RUN_COLOURS, GREY, WARNING
     from georiva.core.views.object_page import ActivityRow
-    from georiva.sources.acquisition_tracking import retry_display, run_duration_seconds, with_live_counters
+    from georiva.sources.acquisition_tracking import (
+        failed_and_not_attempted,
+        retry_display,
+        run_duration_seconds,
+        with_live_counters,
+    )
     from georiva.sources.models import FetchRun
 
     def row(run):
@@ -107,12 +112,15 @@ def _run_row(feed, real_feed, *, may_change=False):
         if status == FetchRun.Status.RUNNING:
             summary = _("Under way")
         elif real_feed.fetches_files:
+            failed, not_attempted = failed_and_not_attempted(run)
             summary = _("%(requested)d requested · %(fetched)d fetched · %(skipped)d skipped · %(failed)d failed") % {
                 "requested": run.files_requested,
                 "fetched": run.files_fetched,
                 "skipped": run.files_skipped,
-                "failed": run.files_failed,
+                "failed": failed,
             }
+            if not_attempted:
+                summary += " · " + _("%(untried)d not attempted") % {"untried": not_attempted}
             if run.files_not_published:
                 summary += " · " + _("%(waiting)d not published yet") % {"waiting": run.files_not_published}
         else:
@@ -1400,11 +1408,13 @@ def data_feed_fetch_run_detail(request, feed_pk, run_pk):
     """
     from georiva.events.history import build_history
     from georiva.sources.acquisition_tracking import (
+        failed_and_not_attempted,
         retry_display,
         run_duration_seconds,
         run_liveness_display,
         with_live_counters,
     )
+    from georiva.sources.fetch.base import FailureScope
     from georiva.sources.models import FetchedFile, FetchRun
 
     feed = get_org_object_or_404(request, DataFeed, pk=feed_pk)
@@ -1446,9 +1456,12 @@ def data_feed_fetch_run_detail(request, feed_pk, run_pk):
                 messages.warning(request, _("Selected file(s) cannot be retried."))
         return redirect("data_feed_fetch_run_detail", feed_pk=feed.pk, run_pk=run.pk)
 
+    cancelled = run.status == FetchRun.Status.CANCELLED
     files = [
         {
             "file": f,
+            # Cancelled before it was tried: its row says so alone, not that it failed.
+            "untried": cancelled and f.failure_scope == FailureScope.NOT_ATTEMPTED,
             "retryable": (f.status == FetchedFile.Status.FAILED and bool(f.request_payload)),
         }
         for f in run.fetched_files.all()
@@ -1456,6 +1469,7 @@ def data_feed_fetch_run_detail(request, feed_pk, run_pk):
 
     from georiva.core.views.feed_page import RUNS, shell_context
 
+    files_failed, files_not_attempted = failed_and_not_attempted(run)
     runs_url = reverse("data_feed_detail", kwargs={"pk": feed.pk})
     context = {
         **shell_context(request, feed, RUNS, trail=[{"url": None, "label": _("Run")}], title=run_words["run"]),
@@ -1465,6 +1479,8 @@ def data_feed_fetch_run_detail(request, feed_pk, run_pk):
         "run": run,
         "duration": run_duration_seconds(run),
         "files": files,
+        "files_failed": files_failed,
+        "files_not_attempted": files_not_attempted,
         "runs_url": runs_url,
         "liveness": liveness,
         **_progress_context(request, feed, run_words, run),
