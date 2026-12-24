@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from django.db import transaction
 from django.utils import timezone
@@ -31,6 +31,9 @@ class PublishPlan:
     retract: list
     #: What changed since it was published, in words (``drafts.what_changed``).
     changed: list = None
+    #: Why each product reading what it makes stops running once it is published, in words
+    #: (``checks.readers_held_by``).
+    held: list = field(default_factory=list)
 
 
 def plan(product) -> PublishPlan:
@@ -40,18 +43,19 @@ def plan(product) -> PublishPlan:
     checks.validate(target)
     digest = target.digest()
     wanted = unit_list.units(target)
+    held = checks.readers_held_by(target)
     if not product.published_digest:
-        return PublishPlan(digest, first=True, rebuild=False, run=wanted, retract=[])
+        return PublishPlan(digest, first=True, rebuild=False, run=wanted, retract=[], held=held)
     rebuild = digest != product.published_digest
     kept = {unit_hash(unit) for unit in unit_list.kept_units(target)}
     made = _made_units(product)
     retract = [unit for unit in made if unit_hash(unit) not in kept]
     changed = drafts.what_changed(product)
     if rebuild:
-        return PublishPlan(digest, first=False, rebuild=True, run=wanted, retract=retract, changed=changed)
+        return PublishPlan(digest, first=False, rebuild=True, run=wanted, retract=retract, changed=changed, held=held)
     live = {unit_hash(unit) for unit in unit_list.units(product)}
     added = [unit for unit in wanted if unit_hash(unit) not in live]
-    return PublishPlan(digest, first=False, rebuild=False, run=added, retract=retract, changed=changed)
+    return PublishPlan(digest, first=False, rebuild=False, run=added, retract=retract, changed=changed, held=held)
 
 
 def _made_units(product) -> list[dict]:

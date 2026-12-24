@@ -82,7 +82,7 @@ def run_unit_task(
 
     product = product_units(engine_type)
     if product is None:
-        logger.error("No live product '%s' — dropping unit", engine_type)
+        logger.error("No live product '%s' that runs — dropping unit", engine_type)
         return
 
     if self.request.retries:

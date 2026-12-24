@@ -60,7 +60,7 @@ def on_run_closed(sender, run, **kwargs) -> None:
         if run.collection_id not in {c.pk for c in unit_list.run_collections(product)}:
             continue
         if not arrivals._runnable(product):
-            logger.warning("%s changed since it was published: its runs wait for it to be published", product)
+            logger.warning("%s does not run as it is: its runs wait for it to be published", product)
             continue
         with ensure_context(actor="system:products", organisation_id=product.organisation_id):
             try:

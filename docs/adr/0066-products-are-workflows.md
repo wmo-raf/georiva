@@ -129,7 +129,10 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
      run per arrival and for any other whose workflow reads it (a fit to 3-month totals). A process parameter
      declared `Field.LOOKBACK` is bound to it when the step is added; one given another size is refused in words.
      A product matching each period to what another product made for its slot (an SPI to its fit) reads as many
-     periods as that product was made from, where that product names a lookback.
+     periods as that product was made from, where that product names a lookback. The other product changes first,
+     since its reader cannot be published against the one that is live: its Publish page names each live product that
+     will then differ. Such a reader is held back (#1078): it runs nothing, by an arrival, a sweep or by hand, its
+     outputs stand, and its page says why, until it is published with the same lookback or the other has its own back.
    - Readiness stays generic: the required inputs are present. Conditions on the data (a minimum count of years)
      belong to the process.
    - A `per_arrival` product's arriving input is the `load_collection` whose temporal extent is the graph parameter

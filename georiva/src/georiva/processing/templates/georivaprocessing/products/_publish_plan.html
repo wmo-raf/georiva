@@ -1,7 +1,7 @@
 {% load i18n %}
 {% comment %}
     What publishing a product does (ADR 0066 §12), the Publish page's and the wizard's last step's: how many
-    units run and how many outputs are withdrawn, and, when more than a hundred units run, the tick box
+    units run, how many outputs are withdrawn and which products reading it stop running, and, when more than a hundred units run, the tick box
     confirming they should (processing.views.publishing). Takes `Publishing.context()`'s keys; drawn inside
     the form that publishes.
 {% endcomment %}
@@ -31,6 +31,16 @@
             {{ counter }} outputs it no longer makes are withdrawn.
         {% endblocktrans %}
     </p>
+{% endif %}
+{% if plan.held %}
+    <div class="help-block help-warning">
+        {% blocktrans trimmed count counter=plan.held|length %}
+            A product reading what it makes stops running until it is given the same lookback and published. What it made stays.
+        {% plural %}
+            {{ counter }} products reading what it makes stop running until they are given the same lookback and published. What they made stays.
+        {% endblocktrans %}
+        <ul>{% for why in plan.held %}<li>{{ why }}</li>{% endfor %}</ul>
+    </div>
 {% endif %}
 {% if needs_confirming %}
     <p class="help-block help-warning">{% blocktrans %}That is more than {{ confirm_above }} units.{% endblocktrans %}</p>
