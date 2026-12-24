@@ -84,14 +84,21 @@ class Held:
     def _entry(href, **said):
         return json.dumps({"store": href, "chunk_locations": {}, "allow_http": True, **said})
 
-    def _store(self, longitudes, arrays):
+    def _store(self, longitudes, arrays, *, packed_by=None):
+        """`packed_by` is the scale its latitudes and longitudes are packed with, past an offset of 1."""
         _handler, base = self.producer
         folder = os.path.join(self.tmp_path, "global", "v1.icechunk")
         session = icechunk.Repository.create(icechunk.local_filesystem_storage(folder)).writable_session("main")
         root = session.store
         grid = {"latitude": LATITUDES, "longitude": longitudes}
         for name, values in grid.items():
-            zarr.create_array(root, name=name, shape=values.shape, dtype="f8", dimension_names=[name])[:] = values
+            kept, attributes = {"dtype": "f8"}, {}
+            if packed_by:
+                values = numpy.round((values - 1) / packed_by)
+                kept, attributes = {"dtype": "i4"}, {"scale_factor": packed_by, "add_offset": 1.0, "units": "degrees"}
+            held = zarr.create_array(root, name=name, shape=values.shape, dimension_names=[name], **kept)
+            held[:] = values
+            held.attrs.update(attributes)
         runs = [int(numpy.datetime64(run.rstrip("Z"), "s").astype("int64")) for run in RUNS]
         for name, values, units in (
             ("init_time", runs, "seconds since 1970-01-01"),
@@ -231,6 +238,16 @@ class TestAGridReadAsItIs:
 
         assert value(client, 167) == 170
         assert ask(client, "/encoded-preview.png").headers["X-Image-Bounds"] == "145.0,-90.0,215.0,90.0"
+
+
+@pytest.mark.parametrize("scale", [0.5, 0.01])
+def test_a_store_whose_latitudes_and_longitudes_are_packed_is_placed_by_their_real_values(client, held, scale):
+    longitudes = numpy.arange(5.0, 80.0, 10.0)
+    href = held._store(longitudes, {"t": field(longitudes, "f8")}, packed_by=scale)
+    publish(held.fake_redis, {FIELD: held._entry(href, array="t")})
+
+    for place in (5, 35, 75):
+        assert value(client, place) == place
 
 
 @pytest.mark.parametrize("kind", KINDS)

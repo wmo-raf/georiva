@@ -741,6 +741,11 @@ def unpacked(raw: np.ndarray, attrs) -> np.ndarray:
     `add_offset`. Whole numbers it says are `_Unsigned` are read so first.
 
     Titiler has the same function (``titiler-app/app/store.py``), and must read every array alike."""
+    return np.asarray(_real_values(raw, attrs), dtype=np.float32)
+
+
+def _real_values(raw: np.ndarray, attrs) -> np.ndarray:
+    """:func:`unpacked`, before it is rounded to float32."""
     bits = 8 * raw.dtype.itemsize
     unsigned = raw.dtype.kind == "i" and str(attrs.get("_Unsigned")).lower() == "true"
     if unsigned:
@@ -759,7 +764,7 @@ def unpacked(raw: np.ndarray, attrs) -> np.ndarray:
     values = np.where(missing, np.nan, raw) if missing.any() else raw
     if (scale, offset) != (1.0, 0.0):
         values = values.astype("f8") * scale + offset
-    return np.asarray(values, dtype=np.float32)
+    return values
 
 
 def _numbers(said) -> list[float]:
@@ -779,12 +784,12 @@ def _numbers(said) -> list[float]:
 def _decoded(raw: np.ndarray, attrs) -> np.ndarray:
     """A coordinate's values, with times as numpy dates or lengths of time, as xarray writes them:
     whole numbers counting what their attributes say, the missing ones as the smallest int64 or a
-    declared fill."""
+    declared fill. Any other packed as a field may be is its real values (:func:`unpacked`)."""
     if raw.dtype.kind in "Mm" or raw.dtype.kind not in "iuf":
         return raw
     units = str(attrs.get("units") or "")
     if " since " not in units and units not in _TIMEDELTA_UNITS:
-        return raw
+        return _real_values(raw, attrs) if "scale_factor" in attrs or "add_offset" in attrs else raw
     from xarray.coding.times import decode_cf_datetime, decode_cf_timedelta
 
     numbers = raw

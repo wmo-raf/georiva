@@ -652,6 +652,12 @@ def unpacked(raw: np.ndarray, attrs) -> np.ndarray:
     in, and whole ones become float32.
 
     Core has the same function (``core/values/store.py``), and must read every array alike."""
+    kept = np.result_type(raw.dtype if raw.dtype.kind == "f" else "f4", "f4")
+    return _real_values(raw, attrs).astype(kept, copy=False)
+
+
+def _real_values(raw: np.ndarray, attrs) -> np.ndarray:
+    """:func:`unpacked`, before it is rounded to the type it is kept in."""
     bits = 8 * raw.dtype.itemsize
     unsigned = raw.dtype.kind == "i" and str(attrs.get("_Unsigned")).lower() == "true"
     if unsigned:
@@ -670,7 +676,7 @@ def unpacked(raw: np.ndarray, attrs) -> np.ndarray:
     values = np.where(missing, np.nan, raw) if missing.any() else raw
     if (scale, offset) != (1.0, 0.0):
         values = values.astype("f8") * scale + offset
-    return values.astype(np.result_type(raw.dtype if raw.dtype.kind == "f" else "f4", "f4"), copy=False)
+    return values
 
 
 def _numbers(said) -> list[float]:
@@ -692,12 +698,13 @@ def _decoded(values: np.ndarray, attrs) -> np.ndarray:
 
     As xarray writes times: whole numbers, with what they count in their
     attributes — the missing ones as the smallest int64 or a declared fill.
+    Any other packed as a field may be is its real values (:func:`unpacked`).
     """
     if values.dtype.kind in "Mm" or values.dtype.kind not in "iuf":
         return values
     units = str(attrs.get("units") or "")
     if " since " not in units and units not in _TIMEDELTA_UNITS:
-        return values
+        return _real_values(values, attrs) if "scale_factor" in attrs or "add_offset" in attrs else values
     from xarray.coding.times import decode_cf_datetime, decode_cf_timedelta
 
     numbers = values

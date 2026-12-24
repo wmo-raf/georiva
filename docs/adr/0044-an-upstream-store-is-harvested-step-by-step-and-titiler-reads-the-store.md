@@ -228,6 +228,7 @@ the store, and Titiler draws maps by reading the store itself.**
    its scale and its gaps are numbers. So every reader — the sample read of §12, core's value reader and Titiler —
    turns the cells holding either missing value into gaps, then scales and offsets the rest, as xarray does. A vector
    is computed from its parts' real values. An array that does not give its packing in numbers is not read.
+   The latitudes and longitudes a map is placed by, and an extra axis's values, are unpacked in the same way.
 
    *Also amended by #1077:* **a map kept on longitudes 0..360 is read from 180 west.** Every place is asked for in
    -180..180, so on such a grid everything west of Greenwich was off its edge. Core's value reader and Titiler put its
