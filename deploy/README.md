@@ -185,6 +185,34 @@ ends with `install-plugins: installed`, run `./deploy.sh <new version>`. If you
 upgraded without it and the site is down, `./deploy.sh <old version>` brings it
 back.
 
+**Upgrading from v0.6.0 or older: settings that did nothing now work.** Those
+releases offered them in `.env.sample` and ignored them. Before upgrading, look in
+your `.env` for the ones below; delete or correct any whose value you do not want:
+
+- **Email** (`SMTP_EMAIL_*`): email is now sent, password resets among it.
+- **`DJANGO_ADMINS`**: these addresses are mailed when a page fails with an error.
+  Anything in the value that is not an address is ignored.
+- **`TIME_ZONE`, `LANGUAGE_CODE`**: the admin now starts in them, for every user who
+  has not chosen their own under **Account**. Data times stay in UTC.
+- **`WAGTAIL_SITE_NAME`, `WAGTAILADMIN_BASE_URL`**: the name the admin shows and the
+  address in its emails.
+- **`AWS_ACCESS_KEY_ID`**: now used with `AWS_SECRET_ACCESS_KEY`. With only one of the
+  two set, the other still comes from `MINIO_ROOT_USER` or `MINIO_ROOT_PASSWORD`, so a
+  leftover `AWS_ACCESS_KEY_ID` on the bundled storage is ignored, with a line in the
+  app's log. The tile server now follows both too.
+- **`CORS_ALLOWED_ORIGINS`**, and these with what `.env.sample` says of each:
+  `GEORIVA_FETCH_RUN_DEAD_AFTER_SECONDS`, `GEORIVA_FETCH_RUN_HEARTBEAT_SECONDS`,
+  `GEORIVA_FETCH_RATE_LIMIT_*`, `GEORIVA_TIMESERIES_MAX_DIRECT_ASSETS`,
+  `GEORIVA_TIMESERIES_STORE_*`.
+- **`GEORIVA_WEB_APP_PATH_PREFIX`, `GEORIVA_WEB_APP_MOUNTS`**: plugin apps move to the
+  addresses these give. An empty `GEORIVA_WEB_APP_PATH_PREFIX=` puts them at the site
+  root; delete the line to keep them under `/app/`.
+- **`GEORIVA_GUNICORN_TIMEOUT`**: a web worker that does not answer is replaced after
+  this many seconds, 300 unless set. It was always 30.
+
+`DEBUG` and `AWS_STORAGE_BUCKET_NAME` are gone from `.env.sample`. They still do
+nothing, and can stay in your `.env`.
+
 Do not `git pull` or check out a version by hand first. Step 2 fetches the
 version itself, and the checkout sits on a detached HEAD at the version it runs,
 so there is no branch for `pull` to move — and moving the files without
@@ -305,34 +333,6 @@ so the front proxy can take 80/443, remember `GEORIVA_SITE_PORT` is the port
 - **`MINIO_PUBLIC_ENDPOINT`.** Use `s3.<base domain>`, with the port if it is not 80 or
   443. Senders and public asset URLs use it to reach storage. Set
   `MINIO_PUBLIC_ENDPOINT_USE_SSL=true` once TLS is in place.
-- **`GEORIVA_TASK_CONTEXT_MODE`.** `strict` (the default) rejects queued tasks that
-  carry no context, which tasks queued by older releases do not. Empty the task queues
-  before upgrading to `strict`, or run `warn` until they are empty.
-
-## Day to day
-
-Run from `deploy/`:
-
-```bash
-docker compose ps                     # what is running
-docker compose logs -f --tail 100 georiva-celery-ingestion-worker
-docker compose exec georiva bash      # a shell in the app container
-docker compose restart georiva-celery-processing-worker
-```
-
-The version a server runs is the `GEORIVA_TAG` that `deploy.sh` wrote into `.env`:
-
-```bash
-grep GEORIVA_TAG .env
-```
-
-After editing `.env`, apply it by re-running the version already running:
-
-```bash
-./deploy.sh "$(sed -n 's/^GEORIVA_TAG=//p' .env | tail -n 1)"
-```
-
-That validates the new `.env` before anything restarts, then recreates the
 - **Email.** Set `SMTP_EMAIL_HOST`, its user and password. The port is 587 unless you
   set it, and TLS follows the port: 465 uses it from the start, 587 starts it after
   connecting, 25 does without. Many mail servers accept only their own addresses as the
@@ -343,20 +343,10 @@ That validates the new `.env` before anything restarts, then recreates the
 - **Time zone and language.** `TIME_ZONE` (`Africa/Nairobi`) and `LANGUAGE_CODE` (`fr`)
   are what the admin starts in; each user can choose their own under **Account**. Times
   that name data, such as a model run's, are UTC everywhere.
-services whose settings changed. For a release tag the GeoRiva images are the
-ones already on the server; for `main` it moves to whatever `main` is now.
+- **`GEORIVA_TASK_CONTEXT_MODE`.** `strict` (the default) rejects queued tasks that
+  carry no context, which tasks queued by older releases do not. Empty the task queues
+  before upgrading to `strict`, or run `warn` until they are empty.
 
-## For maintainers
-
-- Images are published by the `publish` job in `.github/workflows/ci.yml`, once
-  every other check is green: `main` and `sha-<short>` on pushes to main, the tag
-  itself on a `v*` tag.
-- A new package on ghcr.io starts **private**. After the first publish, make
-  each of the three public once: the org's **Packages** tab → package →
-  **Package settings** → **Change visibility**.
-- `docker-compose.yml` here is the image-only copy of the root one. CI's
-  `compose-drift` job fails when they diverge; see
-  `.github/scripts/check-compose-drift.sh` for the differences it allows.
 ### The database password
 
 The login goes into connection strings and PgBouncer's files as you write it, where some
@@ -389,6 +379,46 @@ If it was the **first install** that failed and there is no data to keep, stop t
 (`docker compose down`), correct `.env`, empty the database folder (`docker/db_data`, or
 your `GEORIVA_DB_VOLUME`) and run `deploy.sh` again.
 
+## Day to day
+
+Run from `deploy/`:
+
+```bash
+docker compose ps                     # what is running
+docker compose logs -f --tail 100 georiva-celery-ingestion-worker
+docker compose exec georiva bash      # a shell in the app container
+docker compose restart georiva-celery-processing-worker
+```
+
+The version a server runs is the `GEORIVA_TAG` that `deploy.sh` wrote into `.env`:
+
+```bash
+grep GEORIVA_TAG .env
+```
+
+After editing `.env`, apply it by re-running the version already running:
+
+```bash
+./deploy.sh "$(sed -n 's/^GEORIVA_TAG=//p' .env | tail -n 1)"
+```
+
+That validates the new `.env` before anything restarts, then recreates the
+services whose settings changed. For a release tag the GeoRiva images are the
+ones already on the server; for `main` it moves to whatever `main` is now.
+
+## For maintainers
+
+- Images are published by the `publish` job in `.github/workflows/ci.yml`, once
+  every other check is green: `main` and `sha-<short>` on pushes to main, the tag
+  itself on a `v*` tag.
+- A new package on ghcr.io starts **private**. After the first publish, make
+  each of the three public once: the org's **Packages** tab → package →
+  **Package settings** → **Change visibility**.
+- `docker-compose.yml` here is the image-only copy of the root one. CI's
+  `compose-drift` job fails when they diverge; see
+  `.github/scripts/check-compose-drift.sh` for the differences it allows. The same
+  script fails when `.env.sample` offers a setting no compose file uses, or compose
+  passes the app or the tile server one its code does not read.
 - After editing `nginx/nginx.conf` or `martin/config.yaml`, run
   `just deploy-config-hashes` and commit the compose files with it. Compose does
   not notice a changed bind-mounted file, so each of the two services carries

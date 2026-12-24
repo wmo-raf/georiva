@@ -4,7 +4,6 @@
 # `${VAR:-dev default}`, so whatever a developer sets in .env still wins and the
 # default only fills a blank.
 x-dev-env: &dev-env
-  DEBUG: "True"
   GEORIVA_BASE_DOMAIN: ${GEORIVA_BASE_DOMAIN:-localhost}
   MINIO_PUBLIC_ENDPOINT: ${MINIO_PUBLIC_ENDPOINT:-localhost:9000}
 

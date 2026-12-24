@@ -19,6 +19,10 @@
 # because compose recreates a container for a changed label and never for a
 # changed file.
 #
+# And it follows each setting from .env.sample to the code that reads it (#1085):
+# a key the sample offers must be used by a compose file, and a variable compose
+# gives the app or the tile server must be read there.
+#
 # Run from anywhere:
 #   .github/scripts/check-compose-drift.sh
 #   .github/scripts/check-compose-drift.sh --write-hashes   after editing such a file
@@ -111,6 +115,39 @@ EOF
 fi
 if $write_hashes; then exit 0; fi
 
+# Keys of .env.sample that no compose file uses, and what does.
+not_for_compose=(
+    GEORIVA_TEST_WORKERS # the justfile
+)
+# What GDAL reads for itself, in both images.
+read_by_libraries='^(GDAL|CPL)_'
+
+settings_ok=true
+grep -hv '^ *#' docker-compose.yml deploy/docker-compose.yml >"$work/composes"
+while read -r key; do
+    [[ " ${not_for_compose[*]} " == *" $key "* ]] && continue
+    grep -qE '\$\{'"$key"'[}:?+-]' "$work/composes" && continue
+    echo ".env.sample offers $key, which neither compose file uses: setting it does nothing" >&2
+    settings_ok=false
+done < <(sed -nE 's/^#? ?([A-Z][A-Z0-9_]*)=.*/\1/p' .env.sample | sort -u)
+
+# is_read <service> <entrypoint> <python...>: every variable the service gets is
+# named in its Python, in quotes, or expanded by one of its shell scripts.
+is_read() {
+    local service="$1" key
+    shift
+    while read -r key; do
+        [[ "$key" =~ $read_by_libraries ]] && continue
+        grep -rqE --include='*.py' "\"$key\"" "$@" && continue
+        grep -rqE --include='*.sh' '\$\{?'"$key"'\b' "$@" && continue
+        echo "compose gives $service $key, which nothing there reads" >&2
+        settings_ok=false
+    done < <(jq -r --arg service "$service" '.services[$service].environment | keys[]' "$work/root.json")
+}
+is_read georiva georiva/src/georiva/config/settings docker-entrypoint.sh deploy/plugins/utils.sh
+is_read georiva-titiler-app titiler-app/app titiler-app/docker-entrypoint.sh
+$settings_ok || exit 1
+
 if jq -e '[.services[] | select(has("build"))] | length > 0' "$work/deploy.json" >/dev/null; then
     echo "deploy/docker-compose.yml must build nothing; these services have build:" >&2
     jq -r '.services | to_entries[] | select(.value | has("build")) | "  " + .key' "$work/deploy.json" >&2
@@ -156,4 +193,4 @@ EOF
     exit 1
 fi
 
-echo "deploy/docker-compose.yml matches docker-compose.yml"
+echo "deploy/docker-compose.yml matches docker-compose.yml, and every setting is read"
