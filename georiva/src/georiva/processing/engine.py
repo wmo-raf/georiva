@@ -565,8 +565,7 @@ def _drop(product, unit, run, pos, tag) -> UnitResult:
     with transaction.atomic():
         item = Item.objects.filter(pk=run.produced_item_id).select_related("collection__catalog").first()
         if item is not None:
-            product.retracted(unit, item)
-            Item.objects.filter(pk=item.pk).delete_locked()
+            product.withdraw(unit, item)
         run.delete()
     return UnitResult(status="dropped")
 

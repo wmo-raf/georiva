@@ -26,14 +26,12 @@ from django.utils.translation import gettext as _
 from django.utils.translation import gettext_lazy
 
 from georiva.core.views.variable_settings import variable_settings
-from georiva.organisations.ownership import rows_of
 from georiva.processing import products
-from georiva.processing.models import DerivedProduct
 from georiva.processing.products import run_modes
 from georiva.processing.workflows.templates import template_catalogue
 
 from . import builder
-from .forms import InputsForm, OutputsForm, inputs_initial, schedule_form
+from .forms import InputsForm, OutputsForm, inputs_initial, makers_offered, schedule_form
 from .product_page import SETTINGS, get_product, may, shell_context
 
 INPUTS, STEPS, SCHEDULE, OUTPUTS = "inputs", "steps", "schedule", "outputs"
@@ -82,7 +80,7 @@ def _form(product, slug, data):
     target = products.edited(product)
     if slug == INPUTS:
         entries = products.inputs(target)
-        makers = _makers(product, entries)
+        makers = _input_makers(product, entries)
         template = template_catalogue.get(product.template) if product.template else None
         matches = {}
         if template is not None:
@@ -107,13 +105,13 @@ def _form(product, slug, data):
     return None
 
 
-def _makers(product, entries) -> dict:
+def _input_makers(product, entries) -> dict:
     """For each input answered with a product: the name of the one making it, and the products it may be changed
     to — the organisation's made from the same template that a step can read. Those are the inputs its template
     has another product make, and those whose collection is not made yet; any other reads a dataset, whoever
     makes it."""
     template = template_catalogue.get(product.template) if product.template else None
-    makers = {}
+    asked, alone = {}, {}
     for entry in entries:
         maker = entry.maker
         if maker is None or maker.organisation_id != product.organisation_id or products.read_refusal(maker):
@@ -121,13 +119,11 @@ def _makers(product, entries) -> dict:
         slot = template.input(entry.node_id) if template is not None else None
         if entry.collection is not None and not (slot is not None and slot.made_by):
             continue
-        found = [maker]
         if maker.template:
-            others = rows_of(product.organisation, DerivedProduct.objects.filter(template=maker.template))
-            others = others.exclude(pk=product.pk).order_by("name")
-            found = [other for other in others if not products.read_refusal(other)]
-        makers[entry.node_id] = (maker.name, found)
-    return makers
+            asked[entry.node_id] = (maker.name, maker.template)
+        else:
+            alone[entry.node_id] = (maker.name, [maker])
+    return makers_offered(product.organisation, asked, but=product) | alone
 
 
 def _save(product, slug, form) -> None:

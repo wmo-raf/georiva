@@ -149,7 +149,7 @@ class ProductUnits:
         slot = unit_list.unit_slot(self.product, unit)
         if slot is not None:
             properties.update({"georiva:slot": slot, "georiva:baseline": unit_list.baseline(self.product)})
-        time, reference_time = unit_list._output_key(self.product, unit)
+        time, reference_time = unit_list.output_key(self.product, unit)
         return OutputItem(
             collection=self.provision_collection(unit),
             time=time,
@@ -291,6 +291,9 @@ class ProductUnits:
 
     def retracted(self, unit, item) -> None:
         events.record_retracted(self.product, unit, item)
+
+    def withdraw(self, unit, item) -> None:
+        events.withdraw(self.product, unit, item)
 
 
 def _at(result, period):

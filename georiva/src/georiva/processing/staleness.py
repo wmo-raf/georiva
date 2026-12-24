@@ -33,6 +33,19 @@ def input_state(product, run, resolved) -> InputState:
     return InputState.CHANGED
 
 
+def mark_stale(items) -> int:
+    """Have each output among ``items`` made again on its unit's next run, whatever its inputs did: an Item with no
+    ``input_hash`` is current for none. The number marked."""
+    marked = 0
+    for item in items:
+        properties = dict(item.properties or {})
+        properties["derivation"] = {**(properties.get("derivation") or {}), "input_hash": ""}
+        item.properties = properties
+        item.save(update_fields=["properties"])
+        marked += 1
+    return marked
+
+
 # -- outputs made before #1078, whose hash is of their inputs' checksums only
 
 

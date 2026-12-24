@@ -126,6 +126,21 @@ def name_taken(organisation, name: str, *, product=None) -> bool:
     return found.exists()
 
 
+def makers_offered(organisation, asked: dict, *, but=None) -> dict:
+    """``{step: (name, products)}`` for each step of ``asked``, ``{step: (name, template)}``, reading what a product
+    made from ``template`` makes: the organisation's such products a step can read, never ``but``, the product
+    reading them."""
+    from georiva.processing.models import DerivedProduct
+
+    found = {}
+    for node_id, (name, template) in asked.items():
+        made = rows_of(organisation, DerivedProduct.objects.filter(template=template)).order_by("name")
+        if but is not None:
+            made = made.exclude(pk=but.pk)
+        found[node_id] = (name, [product for product in made if not products.read_refusal(product)])
+    return found
+
+
 def inputs_initial(entries, makers) -> dict:
     """What each of ``entries`` (``ProductInput``) reads, as :class:`InputsForm` asks it: the product making it
     where ``makers`` has it, else its Variable."""

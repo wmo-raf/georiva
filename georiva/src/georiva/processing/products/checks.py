@@ -247,9 +247,9 @@ def _per_run_problems(product) -> list[str]:
     days = (product.arguments or {}).get(DAYS, DEFAULT_DAYS)
     if not refs.bounded_int(days, 1, 30):
         problems.append(f"A product run per forecast run makes 1 to 30 days of windows, not {days!r}")
-    if not _run_loads(product.graph):
+    if not run_loads(product.graph):
         problems.append("A product run per forecast run loads a forecast one run at a time: no step reads the run")
-    for node_id in _run_loads(product.graph):
+    for node_id in run_loads(product.graph):
         known = create._parameters_known(product.graph, product.arguments)
         arguments = workflow.load_nodes(product.graph, known)[node_id]
         try:
@@ -267,7 +267,7 @@ def _per_run_problems(product) -> list[str]:
     return problems
 
 
-def _run_loads(graph: dict) -> list[str]:
+def run_loads(graph: dict) -> list[str]:
     """The ``load_collection`` steps that read the unit's forecast run (``reference_time`` from ``run``)."""
     return sorted(
         node_id

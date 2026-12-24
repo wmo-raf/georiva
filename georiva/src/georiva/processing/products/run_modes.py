@@ -154,7 +154,7 @@ class PerRun(RunModeRules):
         return "No run of its forecast has closed yet: it has nothing to make until one does."
 
     def run_loads(self, product):
-        return set(checks._run_loads(product.graph))
+        return set(checks.run_loads(product.graph))
 
     def closed_run_units(self, product, closed):
         if closed.get("collection") not in {c.pk for c in forecast_runs.run_collections(product)}:

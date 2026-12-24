@@ -47,7 +47,7 @@ def kept_units(product, *, read) -> list[dict]:
     kept = units(product, runs=forecast_runs.known_runs(product))
     known = {unit_hash(unit) for unit in kept}
     others = {}
-    for unit in lifecycle._made_units(product):
+    for unit in lifecycle.made_units(product):
         if RUN in unit and unit_hash(unit) not in known:
             others.setdefault(load._instant(unit[RUN]), []).append(unit)
     if not others or not run_modes.run_mode(product).makes_forecasts:
@@ -272,7 +272,7 @@ def _variant_words(name: str, value) -> str:
     return f"{words} {value}"
 
 
-def _output_key(product, unit) -> tuple[datetime, datetime | None]:
+def output_key(product, unit) -> tuple[datetime, datetime | None]:
     """``(time, reference_time)`` of ``unit``'s output Item: a per-run unit's window end and run."""
     if WINDOW in unit:
         return load._instant(unit[WINDOW][1]), load._instant(unit[RUN])

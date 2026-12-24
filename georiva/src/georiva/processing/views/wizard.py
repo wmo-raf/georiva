@@ -60,6 +60,7 @@ from .forms import (
     asks_lookback,
     free_slug,
     inputs_initial,
+    makers_offered,
     name_taken,
     readable_variables,
     schedule_form,
@@ -195,21 +196,14 @@ def _slots(template, graph=None):
     return found
 
 
-def _makers(request, template, draft=None) -> dict:
-    """For each step another product's output is read by: the name of what makes it, and the organisation's such
-    products a step can read — never the product being made (``draft``, the wizard's saved draft)."""
-    makers = {}
+def _input_makers(template) -> dict:
+    """``{step: (name, template)}`` for each step another product's output is read by: what makes it."""
+    asked = {}
     for slot in template.inputs:
-        if not slot.made_by:
-            continue
-        needed = template_catalogue.get(slot.made_by)
-        found = scope_rows(request, DerivedProduct.objects.filter(template=slot.made_by)).order_by("name")
-        if draft is not None:
-            found = found.exclude(pk=draft.pk)
-        offered = [product for product in found if not products.read_refusal(product)]
-        for node in slot.nodes:
-            makers[node] = (needed.name if needed else slot.made_by, offered)
-    return makers
+        if slot.made_by:
+            needed = template_catalogue.get(slot.made_by)
+            asked |= {node: (needed.name if needed else slot.made_by, slot.made_by) for node in slot.nodes}
+    return asked
 
 
 def _inputs_initial(state) -> dict:
@@ -426,7 +420,7 @@ def step(request, step):
     if step == INPUTS:
         built = state.get("graph") if "graph" in state else (template.graph() if not template.inputs else None)
         draft = _draft(request, state)
-        makers = _makers(request, template, draft)
+        makers = makers_offered(organisation, _input_makers(template), but=draft)
         form = InputsForm(
             data,
             organisation=organisation,

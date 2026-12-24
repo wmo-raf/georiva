@@ -27,7 +27,7 @@ def _read(product) -> list:
     """The collection each step of ``product`` reading its run loads; ``None`` for one not there, or not made yet."""
     loads = workflow.load_nodes(product.graph, create._parameters_known(product.graph, product.arguments))
     found = []
-    for node_id in checks._run_loads(product.graph):
+    for node_id in checks.run_loads(product.graph):
         try:
             found.append(load.find_collection(product.organisation, loads[node_id].get("id")))
         except load.CollectionNotFound:
