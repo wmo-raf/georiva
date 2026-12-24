@@ -58,7 +58,8 @@ cp plugins.toml.sample plugins.toml   # then list your plugins (git + tag, or ur
 
 The one-shot `georiva-plugins` service installs the plugins and their dependencies, pinned to the versions core
 ships, then exits; the other services wait for it. Re-running is instant while `plugins.toml` and the release are
-unchanged; editing the manifest or upgrading reinstalls.
+unchanged; editing the manifest or upgrading reinstalls. On an upgrade `deploy.sh` installs them before it restarts
+anything, so a plugin that cannot be installed leaves the server running as it was.
 
 ### Updating a plugin
 

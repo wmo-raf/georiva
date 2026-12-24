@@ -88,10 +88,10 @@ class Site:
             raise InstallError(self.metadata_error)
         (folder / "src" / "x.egg-info").mkdir()
 
-    def run(self, tag="v1", environ=None, force=False):
+    def run(self, tag="v1", environ=None, force=False, site=None):
         return install(
             self.manifest,
-            self.site,
+            site or self.site,
             tag=tag,
             constraints=self.constraints,
             fetch=self.fetch,
@@ -214,6 +214,64 @@ class InstallTests(SimpleTestCase):
         info = '{"requires_env": [{"name": "CDSAPI_KEY", "required": true}]}'
         result = Site(self, requires_env=info).run(environ={"CDSAPI_KEY": "k"})
         self.assertEqual(result.warnings, [])
+
+
+class PreparedInstallTests(SimpleTestCase):
+    """``deploy.sh`` installs a release's plugins into ``.prepared`` before it stops anything (#1085)."""
+
+    def setUp(self):
+        self.site = Site(self)
+        self.site.info_version = "1.0.0"
+        self.site.run(tag="v1")
+        self.prepared = self.site.site / ".prepared"
+
+    def _prepare(self, tag):
+        self.site.info_version = "1.1.0"
+        self.site.run(tag=tag, site=self.prepared)
+        self.site.fetched.clear()
+        self.site.pip_calls.clear()
+
+    def _version(self):
+        return json.loads((self.site.site / INSTALLED).read_text())["georiva_source_cds"]["version"]
+
+    def test_preparing_leaves_the_live_install_alone(self):
+        self._prepare("v2")
+        self.assertEqual(self._version(), "1.0.0")
+        self.assertEqual((self.site.site / "stamp").read_text().strip(), stamp_for(self.site.manifest, "v1"))
+
+    def test_a_prepared_install_goes_live_without_the_network(self):
+        self._prepare("v2")
+        result = self.site.run(tag="v2")
+
+        self.assertTrue(result.installed)
+        self.assertEqual((self.site.fetched, self.site.pip_calls), ([], []))
+        self.assertTrue((self.site.site / "src" / "georiva_source_cds").is_dir())
+        self.assertTrue((self.site.site / "lib").is_dir())
+        (change,) = result.changes
+        self.assertEqual((change.kind, change.old["version"], change.new["version"]), ("~", "1.0.0", "1.1.0"))
+        self.assertEqual(self._version(), "1.1.0")
+        self.assertFalse(self.prepared.exists())
+        self.assertFalse(self.site.run(tag="v2").installed)
+
+    def test_one_prepared_for_another_release_is_not_used_and_is_removed(self):
+        self._prepare("v2")
+        self.site.run(tag="v3")
+        self.assertEqual(len(self.site.fetched), 1)
+        self.assertFalse(self.prepared.exists())
+
+    def test_force_fetches_again(self):
+        self._prepare("v2")
+        self.site.run(tag="v2", force=True)
+        self.assertEqual(len(self.site.fetched), 1)
+
+    def test_a_stamp_with_nothing_prepared_beside_it_is_not_an_install(self):
+        """deploy.sh copies the live stamp there first, and a preparation that failed leaves only that."""
+        self.prepared.mkdir()
+        (self.prepared / "stamp").write_text(stamp_for(self.site.manifest, "v2"))
+        self.site.fetched.clear()
+        self.site.run(tag="v2")
+        self.assertEqual(len(self.site.fetched), 1)
+        self.assertTrue((self.site.site / "src" / "georiva_source_cds").is_dir())
 
 
 TWO_PLUGINS = MANIFEST + textwrap.dedent(

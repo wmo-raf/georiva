@@ -7,8 +7,9 @@
 #   ./deploy.sh plugins       apply an edited plugins.toml (--force: reinstall)
 #
 # Checks out that version of deploy/, writes GEORIVA_TAG into .env, pulls the
-# images and restarts the stack. If the pull fails nothing has restarted, so the
-# checkout and tag are put back as they were. Rollback is the same command with
+# images, installs that version's plugins beside the live ones and restarts the
+# stack. Until the restart nothing running has changed, so a failure before it
+# puts the checkout and tag back as they were. Rollback is the same command with
 # the older version. See README.md.
 #
 # Everything runs from main(), called on the last line: the checkout below can
@@ -156,6 +157,42 @@ prune_images() {
     done < <(docker image ls --format '{{.Repository}}:{{.Tag}}' |
         grep -E "^${IMAGE_PREFIX}(-titiler-app|-stac-browser)?:" || true)
     docker image prune -f >/dev/null
+}
+
+# Install this version's plugins beside the live ones, in the plugins volume. It
+# is the step that needs GitHub and PyPI, and `up` replaces the app's containers
+# before it runs the installer: failing there takes the site down (#1085).
+#
+# The installer that `up` runs then swaps .prepared in. A release older than
+# that ignores it and installs again. The live stamp goes along so that plugins
+# which are up to date need no network.
+prepare_plugins() {
+    # shellcheck disable=SC2016 # expanded in the container
+    docker compose run --rm --no-deps -T --entrypoint sh georiva-plugins -c '
+        set -e
+        cd /georiva/site-plugins
+        rm -rf .prepared
+        mkdir .prepared
+        for file in stamp installed.json; do
+            [ ! -f "$file" ] || cp "$file" .prepared/
+        done
+        exec /georiva/docker-entrypoint.sh install-plugins --site /georiva/site-plugins/.prepared'
+}
+
+containers() { docker compose ps --all --quiet | sort; }
+
+# After a failed `up`: what is wrong, and the last lines of its log.
+report_failed_services() {
+    local service state health code waiting=()
+    while IFS='|' read -r service state health code; do
+        [[ "$state" == created ]] && waiting+=("$service")
+        [[ "$state" == restarting || "$health" == unhealthy ]] ||
+            [[ "$state" == exited && "$code" != 0 ]] || continue
+        [[ "$state" == exited ]] && state="exited with code $code"
+        echo "deploy: $service is $state${health:+, $health}. Its last lines:" >&2
+        docker compose logs --no-log-prefix --tail 20 "$service" 2>&1 | sed 's/^/    /' >&2
+    done < <(docker compose ps --all --format '{{.Service}}|{{.State}}|{{.Health}}|{{.ExitCode}}')
+    ((${#waiting[@]} == 0)) || echo "deploy: not started: ${waiting[*]}" >&2
 }
 
 # How long the georiva container gets to report healthy after a plugin update,
@@ -333,8 +370,32 @@ main() {
         die "could not pull $version. If it was just released, CI may still be publishing it: check the repo's Actions tab, then re-run."
     fi
 
+    info "preparing the plugins for $version"
+    if ! prepare_plugins; then
+        restore
+        die "the plugins in plugins.toml could not be installed for $version (the error is above). Fix them, or wait for the network, then re-run."
+    fi
+
     info "starting $version"
-    docker compose up -d --remove-orphans
+    local before
+    before="$(containers)"
+    if ! docker compose up -d --remove-orphans; then
+        report_failed_services
+        if [[ "$(containers)" == "$before" ]]; then
+            restore
+            die "docker compose up failed before it replaced anything (the error is above)"
+        fi
+        # The containers are this version's now, so .env and the checkout stay on it.
+        local previous="$old_tag"
+        if [[ "$previous" == "$version" ]]; then
+            previous="<the version before>"
+            [[ "$old_commit" == "$commit" ]] || previous="sha-${old_commit:0:7}"
+        fi
+        warn "$version did not start. .env and the checkout stay on it, as its containers have replaced the old ones."
+        echo "  fix the cause, then: ./deploy.sh $version" >&2
+        [[ -z "$previous" ]] || echo "  or roll back:        ./deploy.sh $previous   (README.md, \"Rollback\", if migrations ran)" >&2
+        exit 1
+    fi
 
     prune_images "$version" "$old_tag"
 
