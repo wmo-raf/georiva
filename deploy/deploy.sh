@@ -7,8 +7,9 @@
 #   ./deploy.sh plugins       apply an edited plugins.toml (--force: reinstall)
 #
 # Checks out that version of deploy/, writes GEORIVA_TAG into .env, pulls the
-# images and restarts the stack. If the pull fails nothing has restarted, so the
-# checkout and tag are put back as they were. Rollback is the same command with
+# images, installs that version's plugins beside the live ones and restarts the
+# stack. Until the restart nothing running has changed, so a failure before it
+# puts the checkout and tag back as they were. Rollback is the same command with
 # the older version. See README.md.
 #
 # Everything runs from main(), called on the last line: the checkout below can
@@ -107,6 +108,46 @@ warn_missing_keys() {
     fi
 }
 
+# The value of KEY in the compose config read from stdin, as JSON writes it: a
+# quote is \", the rest of what is looked for below is itself.
+config_value() {
+    sed -n "s/^ *\"$1\": \"\(.*\)\",\{0,1\}\$/\1/p" | head -n 1
+}
+
+# The database login is written as it is into the app's and Martin's connection
+# strings and into PgBouncer's files, and some characters mean something there.
+# Refuses only what never works, so a running server always passes (#1085); each
+# was tried with the images this release names. An override that writes
+# DATABASE_URL itself is on its own. The values are compose's, not .env's lines:
+# compose strips comments and quotes, and fills in $NAME.
+check_db_login() {
+    local config user password name bad=()
+    config="$(docker compose config --format json)"
+    user="$(config_value POSTGRES_USER <<<"$config")"
+    password="$(config_value POSTGRES_PASSWORD <<<"$config")"
+    name="$(config_value POSTGRES_DB <<<"$config")"
+    # Eight spaces: a service's, not the x-backend-variables it is written in.
+    grep -qF "        \"DATABASE_URL\": \"timescalegis://$user:$password@" <<<"$config" || return 0
+
+    local encoded='%[0-9A-Fa-f][0-9A-Fa-f]'
+    [[ "$password" == *[]\"/?\#[]* || "$password" == *$encoded* ]] &&
+        bad+=("GEORIVA_DB_PASSWORD has one of / ? # [ ] \" in it, or a % with two hex digits after it")
+    [[ "$user" == *[]\"/?\#[:\ ]* || "$user" == *$encoded* ]] &&
+        bad+=("GEORIVA_DB_USER has a space or one of / ? # [ ] : \" in it, or a % with two hex digits after it")
+    [[ "$name" == *[^A-Za-z0-9_.-]* ]] &&
+        bad+=("GEORIVA_DB_NAME has something other than letters, digits, _ . and - in it")
+    if ((${#bad[@]})); then
+        echo "deploy: the app cannot connect to the database with this .env:" >&2
+        printf '  %s\n' "${bad[@]}" >&2
+        echo "  A password that works: openssl rand -hex 24" >&2
+        echo "  .env does not change a database that already exists: see README.md, \"The database password\"" >&2
+        return 1
+    fi
+
+    [[ "$user$password" != *@* ]] ||
+        warn "GEORIVA_DB_$([[ "$user" == *@* ]] && echo USER || echo PASSWORD) contains @, which Martin cannot read: the maps of area statistics will not draw. See README.md, \"The database password\""
+}
+
 # The database image the compose files here name, overrides included, or empty
 # if compose cannot read them.
 db_image() {
@@ -144,11 +185,12 @@ resolve_commit() {
 }
 
 # Remove GeoRiva images other than the version now running and the one it
-# replaced, so a one-step rollback needs no download. Third-party images are
-# compose's business and are left alone.
+# replaced, so a one-step rollback needs no download. A re-run of the version
+# already running replaced none, so it removes none (#1085). Third-party images
+# are compose's business and are left alone.
 prune_images() {
     local keep_new="$1" keep_old="$2" image tag
-    while read -r image; do
+    while [[ "$keep_new" != "$keep_old" ]] && read -r image; do
         tag="${image##*:}"
         [[ "$tag" == "$keep_new" || "$tag" == "$keep_old" ]] && continue
         docker image rm "$image" >/dev/null 2>&1 || true
@@ -157,10 +199,49 @@ prune_images() {
     docker image prune -f >/dev/null
 }
 
-# How long the georiva container gets to report healthy after a plugin update:
-# its own healthcheck allows a 60 s start period and five 15 s retries, plus
-# whatever plugin migrations take.
-readonly HEALTH_TIMEOUT=600
+# Install this version's plugins beside the live ones, in the plugins volume. It
+# is the step that needs GitHub and PyPI, and `up` replaces the app's containers
+# before it runs the installer: failing there takes the site down (#1085).
+#
+# The installer that `up` runs then swaps .prepared in. A release older than
+# that ignores it and installs again. The live stamp goes along so that plugins
+# which are up to date need no network.
+#
+# .prepared and the two files are named in georiva/site_plugins/installer.py too
+# (PREPARED, STAMP, INSTALLED): change both.
+prepare_plugins() {
+    # shellcheck disable=SC2016 # expanded in the container
+    docker compose run --rm --no-deps -T --entrypoint sh georiva-plugins -c '
+        set -e
+        cd /georiva/site-plugins
+        rm -rf .prepared
+        mkdir .prepared
+        for file in stamp installed.json; do
+            [ ! -f "$file" ] || cp "$file" .prepared/
+        done
+        exec /georiva/docker-entrypoint.sh install-plugins --site /georiva/site-plugins/.prepared'
+}
+
+containers() { docker compose ps --all --quiet | sort; }
+
+# After a failed `up`: what is wrong, and the last lines of its log.
+report_failed_services() {
+    local service state health code waiting=()
+    while IFS='|' read -r service state health code; do
+        [[ "$state" == created ]] && waiting+=("$service")
+        [[ "$state" == restarting || "$health" == unhealthy ]] ||
+            [[ "$state" == exited && "$code" != 0 ]] || continue
+        [[ "$state" == exited ]] && state="exited with code $code"
+        echo "deploy: $service is $state${health:+, $health}. Its last lines:" >&2
+        docker compose logs --no-log-prefix --tail 20 "$service" 2>&1 | sed 's/^/    /' >&2
+    done < <(docker compose ps --all --format '{{.Service}}|{{.State}}|{{.Health}}|{{.ExitCode}}')
+    ((${#waiting[@]} == 0)) || echo "deploy: not started: ${waiting[*]}" >&2
+}
+
+# How long the georiva container gets to report healthy after a plugin update,
+# in seconds. Longer than its healthcheck's 15 min start period, which is what
+# migrations are allowed.
+readonly HEALTH_TIMEOUT=1200
 
 # The installer's last line when it reinstalled. Pinned on the Python side by
 # georiva/site_plugins/tests/test_installer.py (INSTALLED_LINE): change both.
@@ -177,7 +258,8 @@ plugin_services() {
         --filter label=com.docker.compose.volume=georiva-plugins)"
     [[ -n "$volume" ]] || return 0
     docker ps --filter "volume=$volume" --filter "label=com.docker.compose.project=$project" \
-        --format '{{.Label "com.docker.compose.service"}}' | grep -v '^georiva-plugins$' | sort -u
+        --format '{{.Label "com.docker.compose.service"}}' |
+        { grep -v '^georiva-plugins$' || true; } | sort -u
 }
 
 wait_healthy() {
@@ -188,7 +270,8 @@ wait_healthy() {
         status="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$container")"
         case "$status" in
             healthy | none) return 0 ;;
-            unhealthy) return 1 ;;
+            # Not the end: it turns healthy when slow migrations finish.
+            *) ;;
         esac
         sleep 5
         waited=$((waited + 5))
@@ -235,7 +318,7 @@ update_plugins() {
     fi
 
     if grep -qx georiva <<<"$services"; then
-        info "restarting georiva (runs any plugin migrations)"
+        info "restarting georiva (runs any plugin migrations) and waiting for it, at most $((HEALTH_TIMEOUT / 60)) minutes. To follow: docker compose logs -f georiva"
         docker compose restart georiva
         if ! wait_healthy georiva; then
             warn "georiva did not become healthy. The other services were not restarted and still run the previous plugin code."
@@ -299,17 +382,29 @@ main() {
     old_tag="$(env_value GEORIVA_TAG)"
     old_db_image="$(db_image)"
 
-    info "checking out $version (${commit:0:12})"
-    git -c advice.detachedHead=false checkout --quiet "$commit"
-    set_env_value GEORIVA_TAG "$version"
-
-    # Nothing has restarted yet, so any failure from here to `up` can put the
-    # server back exactly as it was.
+    # Nothing restarts before `up`, so any failure from here to there can put
+    # the server back exactly as it was. A second Ctrl-C does not stop that, and
+    # it says so last: after a dropped connection there is nobody to say it to.
     restore() {
-        warn "nothing was restarted. Putting the checkout and GEORIVA_TAG back."
+        trap '' "${signals[@]}"
         git -c advice.detachedHead=false checkout --quiet "$old_commit"
         set_env_value GEORIVA_TAG "$old_tag"
+        warn "nothing was restarted. The checkout and GEORIVA_TAG are back as they were."
     }
+
+    # Left on the new version, a killed deploy would have the next one restore
+    # to that instead of what runs (#1085). PIPE: a dropped connection without a
+    # terminal sends no HUP, and the next message fails.
+    local signals=(HUP INT TERM PIPE)
+    trap 'restore; die "interrupted"' "${signals[@]}"
+
+    info "checking out $version (${commit:0:12})"
+    # Not to be cut short: a signal waits until both are done.
+    (
+        trap '' "${signals[@]}"
+        git -c advice.detachedHead=false checkout --quiet "$commit"
+        set_env_value GEORIVA_TAG "$version"
+    )
 
     # Against the sample this version ships, not the one it replaced.
     warn_missing_keys
@@ -322,6 +417,11 @@ main() {
         die "$version's docker-compose.yml does not accept this .env: ${config_error}"
     fi
 
+    if ! check_db_login; then
+        restore
+        exit 1
+    fi
+
     warn_db_image_change "$old_db_image" "$(db_image)"
 
     info "pulling images for $version"
@@ -330,8 +430,33 @@ main() {
         die "could not pull $version. If it was just released, CI may still be publishing it: check the repo's Actions tab, then re-run."
     fi
 
+    info "preparing the plugins for $version"
+    if ! prepare_plugins; then
+        restore
+        die "the plugins in plugins.toml could not be installed for $version (the error is above). Fix them, or wait for the network, then re-run."
+    fi
+
     info "starting $version"
-    docker compose up -d --remove-orphans
+    local before
+    before="$(containers)"
+    trap - "${signals[@]}"
+    if ! docker compose up -d --remove-orphans; then
+        report_failed_services
+        if [[ "$(containers)" == "$before" ]]; then
+            restore
+            die "docker compose up failed before it replaced anything (the error is above)"
+        fi
+        # The containers are this version's now, so .env and the checkout stay on it.
+        local previous="$old_tag"
+        if [[ "$previous" == "$version" ]]; then
+            previous="<the version before>"
+            [[ "$old_commit" == "$commit" ]] || previous="sha-${old_commit:0:7}"
+        fi
+        warn "$version did not start. .env and the checkout stay on it, as its containers have replaced the old ones."
+        echo "  fix the cause, then: ./deploy.sh $version" >&2
+        [[ -z "$previous" ]] || echo "  or roll back:        ./deploy.sh $previous   (README.md, \"Rollback\", if migrations ran)" >&2
+        exit 1
+    fi
 
     prune_images "$version" "$old_tag"
 

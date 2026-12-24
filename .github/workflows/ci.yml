@@ -323,15 +323,19 @@ jobs:
   deploy-test:
     name: Deploy script tests
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
 
     # Moves a stand-in server up, back and sideways between releases with the
-    # real deploy.sh, and asks its proxy and Martin which config they run.
+    # real deploy.sh, and asks its proxy and Martin which config they run. Then
+    # the plugin installer that image builds use, on a local git repository.
     steps:
       - uses: actions/checkout@v7
 
       - name: Run deploy.sh against throwaway releases
         run: .github/scripts/test-deploy.sh
+
+      - name: Run install_plugin.sh against a local git repository
+        run: .github/scripts/test-install-plugin.sh
 
   publish:
     name: Publish ${{ matrix.image.name }}

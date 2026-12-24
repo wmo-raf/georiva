@@ -4,7 +4,6 @@
 # `${VAR:-dev default}`, so whatever a developer sets in .env still wins and the
 # default only fills a blank.
 x-dev-env: &dev-env
-  DEBUG: "True"
   GEORIVA_BASE_DOMAIN: ${GEORIVA_BASE_DOMAIN:-localhost}
   MINIO_PUBLIC_ENDPOINT: ${MINIO_PUBLIC_ENDPOINT:-localhost:9000}
 
@@ -79,6 +78,10 @@ services:
   # keeps the default.
   georiva-redis:
     command: redis-server --databases 256
+    # A volume of its own: a Redis with 16 databases does not start on data that
+    # has more, so running docker-compose.yml alone after this would fail.
+    volumes:
+      - georiva-redis-dev:/data
 
   georiva-minio:
     ports:
@@ -103,3 +106,6 @@ services:
       - ./titiler-app/app:/app/app
     ports:
       - "8888:8000"
+
+volumes:
+  georiva-redis-dev:

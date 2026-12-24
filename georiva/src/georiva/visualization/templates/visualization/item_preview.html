@@ -1,5 +1,5 @@
 {% extends "wagtailadmin/generic/base.html" %}
-{% load i18n static wagtailadmin_tags georiva_tags %}
+{% load i18n l10n static wagtailadmin_tags georiva_tags %}
 
 {% block titletag %}{{ item.collection.name }} - {{ item.time_label }}{% endblock %}
 
@@ -787,8 +787,8 @@
                                  data-asset-geojson-url="{{ asset.geojson_url|default:'' }}"
                                  data-asset-format="{{ asset.format }}"
                                  data-asset-bounds="{{ asset.map_bounds|join:',' }}"
-                                 data-asset-min="{{ asset.served_stats.min|default_if_none:'' }}"
-                                 data-asset-max="{{ asset.served_stats.max|default_if_none:'' }}"
+                                 data-asset-min="{{ asset.served_stats.min|default_if_none:''|unlocalize }}"
+                                 data-asset-max="{{ asset.served_stats.max|default_if_none:''|unlocalize }}"
                                  data-asset-units="{{ asset.served_unit|default:'' }}"
                                  data-asset-name="{{ asset.variable.name }}"
                                  data-asset-image-unscale='{{ asset.render_contract.image_unscale|to_json }}'
@@ -974,8 +974,8 @@
 
             const defaultBounds = [
                 {% if map_bounds %}
-                    [{{ map_bounds.0 }}, {{ map_bounds.1 }}],
-                    [{{ map_bounds.2 }}, {{ map_bounds.3 }}]
+                    [{{ map_bounds.0|unlocalize }}, {{ map_bounds.1|unlocalize }}],
+                    [{{ map_bounds.2|unlocalize }}, {{ map_bounds.3|unlocalize }}]
                         {% else %}
                         [-180, -90],
                     [180, 90]

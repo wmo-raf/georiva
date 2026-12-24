@@ -295,6 +295,15 @@ Environment variables in `.env` (see `.env.sample` for all options):
 - `GEORIVA_LOG_LEVEL` — Logging level
 - `AWS_*` / `MINIO_*` — S3/MinIO connection
 - `GEORIVA_CELERY_*_WORKER_CONCURRENCY` — Worker scaling
+- `TIME_ZONE` / `LANGUAGE_CODE` — what the admin starts in (`config/admin_locale.py`); Django's own settings stay UTC
+  and `en-us`. An admin template showing a data time writes `{{ time|utc|date:… }}`. A number that is not only read by
+  people — in an `<input>`'s value, a `data-` or `style` attribute, an inline script — takes `|unlocalize`: French
+  writes 1.5 as `1,5`, which a number input shows as blank. A Django form's own widgets need nothing
+
+A setting is read with `env` from `config/env.py` (blank or unreadable means the default; where blank means something
+else, as in `GEORIVA_WEB_APP_PATH_PREFIX`, read `os.environ` and say so there), passed in both compose files
+and listed in `.env.sample`; `.github/scripts/check-compose-drift.sh` fails when compose does not use a listed one, or
+passes one no code reads.
 
 Settings split: `config/settings/base.py` (shared) → `dev.py` / `production.py` (overrides).
 

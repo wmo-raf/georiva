@@ -1,4 +1,4 @@
-{% load i18n wagtailadmin_tags %}
+{% load i18n tz wagtailadmin_tags %}
 {% comment %}
     The Timeseries panel on a Collection's admin page (ADR 0058), rendered by
     the timeseries_store_panel tag. It sits inside core/collection_items.html
@@ -58,7 +58,7 @@
                     <th scope="row">{% if by_period %}{% trans "Covered until" %}{% else %}{% trans "Committed until" %}{% endif %}</th>
                     <td class="w-font-mono">
                         {% if committed_until %}
-                            {{ committed_until|date:"Y-m-d H:i" }}
+                            {{ committed_until|utc|date:"Y-m-d H:i" }}
                         {% else %}
                             <span class="ci-muted">{% if by_period %}{% trans "No period committed yet" %}{% else %}{% trans "No run committed yet" %}{% endif %}</span>
                         {% endif %}
@@ -111,7 +111,7 @@
                                 </p>
                                 <ul>
                                     {% for start, why in left_out.refused %}
-                                        <li><span class="w-font-mono">{{ start|date:"Y-m-d H:i" }}</span>: {{ why }}</li>
+                                        <li><span class="w-font-mono">{{ start|utc|date:"Y-m-d H:i" }}</span>: {{ why }}</li>
                                     {% endfor %}
                                 </ul>
                             {% endif %}

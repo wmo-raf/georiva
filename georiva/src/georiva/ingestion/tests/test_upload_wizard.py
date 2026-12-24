@@ -4,7 +4,7 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 import xarray as xr
 from django.contrib.auth import get_user_model
-from django.test import SimpleTestCase, TestCase
+from django.test import SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
 
 from georiva.core.models import Catalog, Collection, Unit, Variable
@@ -203,6 +203,12 @@ class Step2ConfigNameTests(TestCase):
         stored = self.client.session[SESSION_KEY]
         self.assertEqual(stored["files_per_run"], 4)
         self.assertEqual(stored["expected_interval_hours"], 6.0)
+
+    @override_settings(GEORIVA_ADMIN_LANGUAGE="fr")
+    def test_step2_shows_the_interval_again_in_a_language_with_decimal_commas(self):
+        """A number input takes 1.5 only, and shows nothing for 1,5."""
+        self.client.post(STEP2_URL, {"feed_name": "WRF", "files_per_run": "4", "expected_interval_hours": "1.5"})
+        self.assertContains(self.client.get(STEP2_URL), 'value="1.5"')
 
     def test_step2_interval_may_be_left_empty(self):
         self.client.post(STEP2_URL, {"feed_name": "WRF", "files_per_run": "1", "expected_interval_hours": ""})

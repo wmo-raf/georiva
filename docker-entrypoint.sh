@@ -6,6 +6,13 @@ MIGRATE_ON_STARTUP=${MIGRATE_ON_STARTUP:-true}
 COLLECT_STATICFILES_ON_STARTUP=${COLLECT_STATICFILES_ON_STARTUP:-true}
 
 GEORIVA_GUNICORN_NUM_OF_WORKERS=${GEORIVA_GUNICORN_NUM_OF_WORKERS:-}
+# Seconds a gunicorn worker may go without answering before it is replaced. Gunicorn
+# does not start on anything but a number.
+GEORIVA_GUNICORN_TIMEOUT=${GEORIVA_GUNICORN_TIMEOUT:-300}
+if [[ ! "$GEORIVA_GUNICORN_TIMEOUT" =~ ^[0-9]+$ ]]; then
+    echo "GEORIVA_GUNICORN_TIMEOUT is '$GEORIVA_GUNICORN_TIMEOUT', not a number of seconds; using 300" >&2
+    GEORIVA_GUNICORN_TIMEOUT=300
+fi
 GEORIVA_CELERY_BEAT_DEBUG_LEVEL=${GEORIVA_CELERY_BEAT_DEBUG_LEVEL:-INFO}
 GEORIVA_CELERY_WORKER_LOG_LEVEL=${GEORIVA_CELERY_WORKER_LOG_LEVEL:-INFO}
 
@@ -205,6 +212,7 @@ run_server() {
     # 2. Log to stdout
     # 3. Log requests to stdout
     exec gunicorn --workers="$GEORIVA_GUNICORN_NUM_OF_WORKERS" \
+        --timeout="$GEORIVA_GUNICORN_TIMEOUT" \
         --worker-tmp-dir "${TMPDIR:-/dev/shm}" \
         --log-file=- \
         --access-logfile=- \

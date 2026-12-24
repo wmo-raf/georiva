@@ -187,6 +187,10 @@ class CoreConfig(AppConfig):
     def ready(self):
         disable_admin_copy()
 
+        from georiva.config.admin_locale import use_admin_defaults
+
+        use_admin_defaults()
+
         from georiva.sources.tasks import update_collection_data_feed_periodic_task, update_link_data_feed_periodic_task
 
         from . import checks  # noqa: F401  (registers the system checks)
