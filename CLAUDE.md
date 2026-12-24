@@ -178,8 +178,9 @@ georiva/src/georiva/          # Main Django application
 │   │                         #   `delete(keep_outputs=)`), drafts.py (draft beside live, ADR 0066 §12: `edit`,
 │   │                         #   `edited`, `discard_draft`), reading.py (inputs/readers_of/producer_of),
 │   │                         #   unit_list.py (units, `run_units`, product_units by engine type `product:<pk>`),
-│   │                         #   run_modes.py (what fixed/per_run/per_arrival decide), forecast_windows.py (whether a
-│   │                         #   run holds a whole window), arrivals.py, signals.py,
+│   │                         #   run_modes.py (what fixed/per_run/per_arrival decide), forecast_runs.py (the runs a
+│   │                         #   per-run product is run for, of a forecast or of another product's output),
+│   │                         #   forecast_windows.py (whether a run holds a whole window), arrivals.py, signals.py,
 │   │                         #   engine_adapter.py (`ProductUnits`: a product as the engine sees it), events.py
 │   ├── previews.py           # One unit up to any step, on georiva-processing, into the `previews` bucket
 │   │                         #   (expires after a day): no Item, no lineage; cached by digest, arguments, unit
