@@ -182,13 +182,13 @@ class ProductUnits:
         from ..workflows.areas import Areas
 
         session = next(iter(resolved.values())).session
-        boundary = _catalog_boundary(self.provision_collection(unit).catalog)
+        catalog = self.provision_collection(unit).catalog
         result = workflow.run_graph(
             self.product.graph,
             organisation=self.product.organisation,
             session=session,
             parameters=self.parameters_of(unit),
-            boundary=_shape(boundary) if boundary is not None else None,
+            boundary=boundary_shape(catalog),
         )
         if isinstance(result, Areas):
             return [self._areas_asset(result, unit)]
@@ -225,13 +225,7 @@ class ProductUnits:
 
     def _areas_asset(self, result, unit=None) -> OutputAsset:
         """Areas as one GeoJSON asset, clipped as vectors as the catalog clips its rasters (ADR 0066 §18)."""
-        catalog = self.provision_collection(unit).catalog
-        boundary = _catalog_boundary(catalog)
-        if boundary is not None and catalog.clip_mode != "none":
-            from shapely.geometry import box
-
-            shape = _shape(boundary) if catalog.clip_mode == "mask" else box(*boundary.bbox)
-            result = result.clipped(shape)
+        result = clipped_as(self.provision_collection(unit).catalog, result)
         units = result.units
         if not units:
             raise ValueError("The workflow's result says no unit")
@@ -270,6 +264,24 @@ def _catalog_boundary(catalog):
     # Read past ``boundary_to_clip_to`` on purpose: it answers None where nothing is clipped, and a
     # catalog that is not clipped may still have a boundary, which is the area a product is computed over.
     return catalog.boundary if catalog.clip_mode == "none" else boundary_to_clip_to(catalog)
+
+
+def boundary_shape(catalog):
+    """The shape of the boundary of ``catalog``, which a product writes to, as shapely: what its run's areas
+    are clipped to (``workflow.RunContext.boundary``). ``None`` where it has none."""
+    boundary = _catalog_boundary(catalog)
+    return _shape(boundary) if boundary is not None else None
+
+
+def clipped_as(catalog, areas):
+    """``areas`` cut as vectors as ``catalog``, which they are written to, cuts its rasters: to its boundary,
+    to that boundary's bounding box, or not at all. Published areas and previewed ones alike."""
+    boundary = _catalog_boundary(catalog)
+    if boundary is None or catalog.clip_mode == "none":
+        return areas
+    from shapely.geometry import box
+
+    return areas.clipped(_shape(boundary) if catalog.clip_mode == "mask" else box(*boundary.bbox))
 
 
 def _shape(boundary):
