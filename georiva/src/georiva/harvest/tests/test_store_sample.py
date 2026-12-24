@@ -292,6 +292,45 @@ class NewestClosedRunTests(StoreFixture, SimpleTestCase):
 
         self.assertFalse(sample.readable, "the one whole run is older than the two that were asked")
 
+    def test_a_packed_field_ranges_over_its_real_values_and_its_missing_cells_count_for_nothing(self):
+        # As core reads it for a map or a point (#1077): a hundredth of a degree from 273.15 K.
+        def build(store):
+            attributes = {"scale_factor": 0.01, "add_offset": 273.15, "_FillValue": -32768, "missing_value": -1}
+            array = zarr.create_array(
+                store, name="rain", shape=(1, 4, 8), chunks=(1, 4, 8), dtype="i2", attributes=attributes
+            )
+            numbers = np.full((4, 8), 1000, dtype="i2")
+            numbers[2:] = 2000
+            numbers[0, :3] = -32768
+            numbers[3, :3] = -1
+            array[0] = numbers
+
+        self.commit(build)
+
+        sample = self.read(StoreField("rain", ("time", "y", "x")))["rain"]
+
+        self.assertTrue(sample.readable, sample.problem)
+        self.assertAlmostEqual(sample.value_min, 283.15, places=3)
+        self.assertAlmostEqual(sample.value_max, 293.15, places=3)
+
+    def test_a_field_whose_packing_is_no_number_is_not_read_and_says_so(self):
+        def build(store):
+            zarr.create_array(
+                store,
+                name="rain",
+                shape=(1, 4, 8),
+                chunks=(1, 4, 8),
+                dtype="i2",
+                attributes={"scale_factor": "a tenth"},
+            )[:] = 5
+
+        self.commit(build)
+
+        sample = self.read(StoreField("rain", ("time", "y", "x")))["rain"]
+
+        self.assertFalse(sample.readable)
+        self.assertIn("packed", sample.problem)
+
     def test_an_analysis_store_is_read_at_its_newest_time_step_that_holds_data(self):
         def build(store):
             array = zarr.create_array(store, name="rain", shape=(5, 4, 8), chunks=(1, 4, 8), dtype="f8")

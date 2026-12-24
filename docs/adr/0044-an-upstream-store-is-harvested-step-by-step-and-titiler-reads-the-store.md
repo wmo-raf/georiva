@@ -210,6 +210,13 @@ the store, and Titiler draws maps by reading the store itself.**
    locations — the way it publishes a Remote asset's href. Values and units are whatever the store's own decode
    chain produces; nothing is de-accumulated or converted on the way.
 
+   *Amended by wmo-raf/georiva#1077:* **the decode chain includes what an array's CF attributes say.** xarray and
+   most virtual NetCDF stores keep a field packed: whole numbers, with `scale_factor`, `add_offset` and `_FillValue`
+   or `missing_value` among the array's attributes, which no codec applies. Read as stored, such a field is wrong by
+   its scale and its gaps are numbers. So every reader — the sample read of §12, core's value reader and Titiler —
+   turns the cells holding either missing value into gaps, then scales and offsets the rest, as xarray does. A vector
+   is computed from its parts' real values. An array that does not give its packing in numbers is not read.
+
 10. **Titiler follows the store's branch and refreshes on a miss.** It keeps the store open. When a requested step is
     empty in the snapshot it holds, it reopens the branch once and looks again; if the step is still empty the tile
     is an error. A blank tile is never served for a step that has a row. Rows, not the store, decide what is offered.

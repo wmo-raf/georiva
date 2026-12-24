@@ -28,8 +28,9 @@ way (``harvest.upstream.open_repository``); tests on each side keep the two in
 agreement.
 
 **It reads one whole field, and writes nothing.** The field is decoded by
-whatever chain the store names — for a virtual store, ``gribberish`` — and the
-values and units are whatever that chain yields. It is georeferenced from the
+whatever chain the store names — for a virtual store, ``gribberish`` — and then
+by its array's CF attributes: missing cells become gaps, packed numbers their
+real values (:func:`unpacked`). Its unit is whatever that yields. It is georeferenced from the
 store's own latitude and longitude, handed to the COG reader as an in-memory
 raster, and from there renders exactly as a COG does: the same rescale,
 palette and crop. Every upstream read is bounded in time, and a failure is an
@@ -87,9 +88,11 @@ they range-read only the bytes they need (ADR 0043 §9).
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import logging
 import re
+import struct
 import threading
 from collections import OrderedDict
 from collections.abc import Callable, Iterator
@@ -540,7 +543,7 @@ class OpenStore:
         if not self._held(f"{path}/{array.metadata.encode_chunk_key(cell)}"):
             raise StoreStepNotHeld(NOT_HELD)
 
-        values = np.asarray(array[tuple(at.get(part, slice(None)) for part in axes)])
+        values = unpacked(np.asarray(array[tuple(at.get(part, slice(None)) for part in axes)]), array.attrs)
         if axes.index("x") < axes.index("y"):
             values = values.T
         y, x = measured[axes.index("y")], measured[axes.index("x")]
@@ -636,6 +639,49 @@ def _index(values: np.ndarray, wanted) -> int:
 
 def _naive(value: datetime) -> datetime:
     return value.astimezone(UTC).replace(tzinfo=None)
+
+
+def unpacked(raw: np.ndarray, attrs) -> np.ndarray:
+    """A field's real values, from the numbers its array stores: what its CF attributes say, applied
+    as xarray applies them. The cells holding its `_FillValue` or its `missing_value` are gaps
+    (NaN), and the rest are scaled by its `scale_factor` and then moved by its `add_offset`. Whole
+    numbers it says are `_Unsigned` are read so first. Real numbers keep the type they are stored
+    in, and whole ones become float32.
+
+    Core has the same function (``core/values/store.py``), and must read every array alike."""
+    bits = 8 * raw.dtype.itemsize
+    unsigned = raw.dtype.kind == "i" and str(attrs.get("_Unsigned")).lower() == "true"
+    if unsigned:
+        raw = raw.astype(f"u{raw.dtype.itemsize}")
+    missing = np.zeros(raw.shape, bool)
+    for fill in _numbers(attrs.get("_FillValue")) + _numbers(attrs.get("missing_value")):
+        if unsigned and fill < 0:
+            fill += 2**bits  # said as the signed number it is stored as
+        # A real number is compared as the array's own type rounds it, or -9999.9 would match no float32.
+        with np.errstate(over="ignore"):
+            missing |= raw == (raw.dtype.type(fill) if raw.dtype.kind == "f" else fill)
+    packing = [_numbers(attrs.get(name, neutral)) for name, neutral in (("scale_factor", 1.0), ("add_offset", 0.0))]
+    if any(len(numbers) != 1 for numbers in packing):
+        raise StoreMisdescribed("This upstream store does not say in numbers how its values are packed.")
+    (scale,), (offset,) = packing
+    values = np.where(missing, np.nan, raw) if missing.any() else raw
+    if (scale, offset) != (1.0, 0.0):
+        values = values.astype("f8") * scale + offset
+    return values.astype(np.result_type(raw.dtype if raw.dtype.kind == "f" else "f4", "f4"), copy=False)
+
+
+def _numbers(said) -> list[float]:
+    """The numbers an attribute gives: one, or each of a list. Text is read as the number it spells, or as xarray
+    writes a real number's fill value in Zarr version 3: its eight bytes in base64. Any other text gives none."""
+    found = []
+    for one in said if isinstance(said, list | tuple) else [said]:
+        if isinstance(one, str):
+            with contextlib.suppress(ValueError, struct.error):
+                found += struct.unpack("<d", base64.b64decode(one, validate=True))
+                continue
+        with contextlib.suppress(TypeError, ValueError):
+            found.append(float(one))
+    return found
 
 
 def _decoded(values: np.ndarray, attrs) -> np.ndarray:

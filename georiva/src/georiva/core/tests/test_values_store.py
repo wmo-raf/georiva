@@ -17,12 +17,14 @@ from unittest import mock
 
 import icechunk
 import numpy as np
+import xarray as xr
 import zarr
 from affine import Affine
 from django.test import SimpleTestCase, TestCase
 
 from georiva.core import values
 from georiva.core.models import Asset, Variable
+from georiva.core.models.variable import VectorComponents
 from georiva.harvest import upstream
 from georiva.harvest.models import HarvestFeed
 from georiva.harvest.testing import LocalStore, StoreArray, StoreVariable, StoreVector
@@ -239,6 +241,118 @@ class StoreReadTests(ReadsALocalStore, SimpleTestCase):
 
         with self.assertRaises(values.StepNotHeld):
             values.field(values.StoreSlice(STORE, ARRAY, run, run))
+
+
+#: A field as whole numbers of a hundredth of a degree from 273.15 K, its first cell missing — how xarray
+#: writes a packed array — and what each cell means.
+PACKED = {"scale_factor": 0.01, "add_offset": 273.15, "_FillValue": -32768}
+
+
+def stored_numbers(*cells, dtype="i2", rest=1500) -> np.ndarray:
+    """A field as its array stores it, north-up: `cells` along its first row, `rest` everywhere else."""
+    numbers = np.full((4, 8), rest, dtype=dtype)
+    numbers[0, : len(cells)] = cells
+    return numbers
+
+
+class PackedStoreTests(ReadsALocalStore, SimpleTestCase):
+    """An array's CF attributes say what its stored numbers mean: which are missing, and how the rest are packed."""
+
+    def write(self, numbers, attributes, *, name="packed"):
+        def build(store):
+            array = zarr.create_array(
+                store,
+                name=name,
+                shape=(2, 3, 4, 8),
+                chunks=(1, 1, 4, 8),
+                dtype=numbers.dtype,
+                dimension_names=["init_time", "lead_time", "latitude", "longitude"],
+                attributes=attributes,
+            )
+            array[0, 0] = np.flipud(numbers)  # south first, as the store keeps its latitudes
+
+        self.store.commit(build)
+
+    def read(self, name="packed"):
+        with values.session() as s:
+            return s.field(self.store.at(name, 0, 0)).data
+
+    def first_row(self, numbers, attributes):
+        self.write(numbers, attributes)
+        return self.read()[0, :4].tolist()
+
+    def test_a_packed_field_is_read_as_its_real_values_and_its_missing_cells_as_gaps(self):
+        self.write(stored_numbers(-32768, 1500, 0), PACKED)
+
+        data = self.read()
+
+        self.assertEqual(data.dtype, np.float32)
+        np.testing.assert_allclose(data[0, :3], [np.nan, 288.15, 273.15], rtol=1e-6)
+        with values.session() as s:
+            self.assertAlmostEqual(s.point(self.store.at("packed", 0, 0), 25.0, -5.0), 288.15, places=4)
+            self.assertTrue(np.isnan(s.point(self.store.at("packed", 0, 0), 5.0, 15.0)))
+
+    def test_it_reads_as_xarray_reads_the_same_store(self):
+        self.write(stored_numbers(-32768, 1500, -7), PACKED)
+
+        with xr.open_zarr(self.store.repository.readonly_session("main").store, consolidated=False) as ds:
+            truth = np.flipud(ds["packed"].values[0, 0])
+
+        np.testing.assert_allclose(self.read(), truth, rtol=1e-6)
+
+    def test_a_fill_value_and_a_missing_value_both_mark_missing_cells(self):
+        row = self.first_row(stored_numbers(-32768, -1, 10, 20), {**PACKED, "missing_value": -1})
+
+        np.testing.assert_allclose(row, [np.nan, np.nan, 273.25, 273.35], rtol=1e-6)
+
+    def test_a_field_of_real_numbers_has_its_missing_cells_as_gaps_too(self):
+        # A fraction float32 cannot hold exactly still matches the cells written with it.
+        row = self.first_row(
+            stored_numbers(-9999.9, 1e20, 280.5, rest=281, dtype="f4"), {"_FillValue": -9999.9, "missing_value": [1e20]}
+        )
+
+        np.testing.assert_array_equal(row, [np.nan, np.nan, 280.5, 281.0])
+
+    def test_a_fill_value_as_xarray_writes_one_for_real_numbers_is_understood(self):
+        import base64
+        import struct
+
+        encoded = base64.b64encode(struct.pack("<d", -9999.0)).decode()
+
+        row = self.first_row(stored_numbers(-9999.0, 280.5, rest=281, dtype="f4"), {"_FillValue": encoded})
+
+        np.testing.assert_array_equal(row, [np.nan, 280.5, 281.0, 281.0])
+
+    def test_a_missing_value_that_is_no_number_marks_nothing(self):
+        row = self.first_row(stored_numbers(1, 2, 3, 4), {"missing_value": "none"})
+
+        self.assertEqual(row, [1.0, 2.0, 3.0, 4.0])
+
+    def test_whole_numbers_said_to_be_unsigned_are_read_so(self):
+        # A NetCDF that has no unsigned type says so beside the numbers: -2 is 65534.
+        row = self.first_row(
+            stored_numbers(-1, -2, 10, 20), {"_Unsigned": "true", "_FillValue": -1, "scale_factor": 0.5}
+        )
+
+        self.assertEqual(row[1:], [32767.0, 5.0, 10.0])
+        self.assertTrue(np.isnan(row[0]))
+
+    def test_a_field_whose_packing_is_no_number_is_refused_not_read_raw(self):
+        self.write(stored_numbers(1), {"scale_factor": "a tenth"})
+
+        with self.assertRaisesRegex(values.StoreUnreadable, "packed"):
+            self.read()
+
+    def test_a_vector_is_computed_from_the_real_values_of_its_parts(self):
+        self.write(stored_numbers(-32768, rest=30), {"scale_factor": 0.1, "_FillValue": -32768}, name="u")
+        self.write(stored_numbers(0, 0, rest=-60), {"scale_factor": 0.1, "add_offset": 10.0}, name="v")
+        vector = VectorComponents("u", "v", Variable.TransformType.VECTOR_MAGNITUDE)
+
+        with values.session() as s:
+            speed = s.field(replace(self.store.at("", 0, 0), vector=vector)).data
+
+        # u = 3 and v = 4 but in the first row's second cell, where v = 10; u is missing in its first.
+        np.testing.assert_allclose(speed[0, :3], [np.nan, np.hypot(3, 10), 5.0], rtol=1e-6)
 
 
 class OnlyPinnedPlacesAreFollowedTests(ReadsALocalStore, SimpleTestCase):

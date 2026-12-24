@@ -13,11 +13,13 @@ stand-in on the same server: the provider's public endpoint is the one thing a
 test points elsewhere. Nothing reaches a network.
 """
 
+import base64
 import contextlib
 import http.server
 import json
 import os
 import shutil
+import struct
 import threading
 import time as clock
 import urllib.parse
@@ -1624,3 +1626,127 @@ class TestWarmingDropsWhatNoAssetNames:
 
     def test_the_channel_is_the_one_django_announces_on(self):
         assert config.STORES_CHANNEL == "georiva:stores-published"
+
+
+def _packed_store(tmp_path, base, arrays):
+    """A forecast store holding each of `arrays` — its stored numbers and its CF
+    attributes, by path — at the newest run's second step; its address."""
+    folder = os.path.join(tmp_path, "packed", "v0.1.0.icechunk")
+    repository = icechunk.Repository.create(icechunk.local_filesystem_storage(folder))
+    session = repository.writable_session("main")
+    root = session.store
+    init_time = zarr.create_array(root, name="init_time", shape=(2,), dtype="i8", dimension_names=["init_time"])
+    init_time[:] = [int(numpy.datetime64(run.rstrip("Z"), "s").astype("int64")) for run in RUNS]
+    init_time.attrs.update({"units": "seconds since 1970-01-01"})
+    lead_time = zarr.create_array(root, name="lead_time", shape=(3,), dtype="i8", dimension_names=["lead_time"])
+    lead_time[:] = [hours * 3600 for hours in LEADS_HOURS]
+    lead_time.attrs.update({"units": "seconds"})
+    zarr.create_array(root, name="latitude", shape=(5,), dtype="f8", dimension_names=["latitude"])[:] = LATITUDES
+    zarr.create_array(root, name="longitude", shape=(8,), dtype="f8", dimension_names=["longitude"])[:] = LONGITUDES
+    for path, (numbers, attributes) in arrays.items():
+        array = zarr.create_array(
+            root,
+            name=path,
+            shape=(2, 3, 5, 8),
+            chunks=(1, 1, 5, 8),
+            dtype=numbers.dtype,
+            dimension_names=["init_time", "lead_time", "latitude", "longitude"],
+            attributes=attributes,
+        )
+        array[1, 1] = numbers
+    session.commit("build")
+    return f"{base}/packed/v0.1.0.icechunk"
+
+
+def stored_numbers(*cells, dtype="i2", rest=1500):
+    """A field as its array stores it: `cells` along its first row, `rest` everywhere else."""
+    numbers = numpy.full((5, 8), rest, dtype=dtype)
+    numbers[0, : len(cells)] = cells
+    return numbers
+
+
+class TestAPackedStore:
+    """An array's CF attributes say what its stored numbers mean, here as in core
+    (``PackedStoreTests`` in ``core/tests/test_values_store.py``: the same cases; #1077)."""
+
+    PACKED = {"scale_factor": 0.01, "add_offset": 273.15, "_FillValue": -32768}
+
+    def first_row(self, tmp_path, producer, numbers, attributes):
+        href = _packed_store(tmp_path, producer[1], {"packed": (numbers, attributes)})
+        opened = store_reader.opened_store(href, (), True)
+        at = datetime(2026, 3, 23, 6, tzinfo=UTC), datetime(2026, 3, 23, tzinfo=UTC)
+        return opened.field("packed", *at).values[0, :4]
+
+    def test_a_point_reads_the_real_value_and_a_missing_cell_none(self, client, rendering, tmp_path, producer):
+        href = _packed_store(tmp_path, producer[1], {"packed": (stored_numbers(-32768), self.PACKED)})
+        publish(rendering, {FIELD: published(href, {}, array="packed")})
+
+        assert point(client, 0.5, 0.5).json()["values"] == [pytest.approx(288.15, abs=1e-4)]
+        assert point(client, -179.5, 89.5).json()["values"] == [None]
+
+    def test_a_tile_is_drawn_in_the_colour_of_the_real_values(self, client, rendering, tmp_path, producer):
+        # 3515 is 308.3 K, a sixth of the way up the palette; read raw it is past its end.
+        numbers = stored_numbers(rest=3515)
+        href = _packed_store(tmp_path, producer[1], {"packed": (numbers, self.PACKED)})
+        publish(rendering, {FIELD: published(href, {}, array="packed")})
+
+        ((red, _green, _blue),) = palette_colours(tile(client).content)
+
+        assert red == pytest.approx(255 * 8.3 / 50, abs=1)
+
+    @pytest.mark.parametrize(
+        "numbers, attributes, expected",
+        [
+            pytest.param(
+                stored_numbers(-32768, -1, 10, 20),
+                {**PACKED, "missing_value": -1},
+                [numpy.nan, numpy.nan, 273.25, 273.35],
+                id="a fill value and a missing value",
+            ),
+            pytest.param(
+                stored_numbers(-9999.9, 1e20, 280.5, rest=281, dtype="f4"),
+                {"_FillValue": -9999.9, "missing_value": [1e20]},
+                [numpy.nan, numpy.nan, 280.5, 281.0],
+                id="real numbers",
+            ),
+            pytest.param(
+                stored_numbers(-9999.0, 280.5, rest=281, dtype="f4"),
+                {"_FillValue": base64.b64encode(struct.pack("<d", -9999.0)).decode()},
+                [numpy.nan, 280.5, 281.0, 281.0],
+                id="a fill value as xarray writes one",
+            ),
+            pytest.param(
+                stored_numbers(1, 2, 3, 4),
+                {"missing_value": "none"},
+                [1.0, 2.0, 3.0, 4.0],
+                id="a missing value that is no number",
+            ),
+            pytest.param(
+                stored_numbers(-1, -2, 10, 20),
+                {"_Unsigned": "true", "_FillValue": -1, "scale_factor": 0.5},
+                [numpy.nan, 32767.0, 5.0, 10.0],
+                id="unsigned",
+            ),
+        ],
+    )
+    def test_its_attributes_are_read_as_core_reads_them(self, tmp_path, producer, numbers, attributes, expected):
+        row = self.first_row(tmp_path, producer, numbers, attributes)
+
+        numpy.testing.assert_allclose(row, expected, rtol=1e-6)
+
+    def test_a_field_whose_packing_is_no_number_is_refused(self, tmp_path, producer):
+        with pytest.raises(store_reader.StoreMisdescribed, match="packed"):
+            self.first_row(tmp_path, producer, stored_numbers(1), {"scale_factor": "a tenth"})
+
+    def test_a_vector_is_computed_from_the_real_values_of_its_parts(self, client, rendering, tmp_path, producer):
+        arrays = {
+            "u": (stored_numbers(-32768, rest=30), {"scale_factor": 0.1, "_FillValue": -32768}),
+            "v": (stored_numbers(rest=-60), {"scale_factor": 0.1, "add_offset": 10.0}),
+        }
+        entry = json.loads(published(_packed_store(tmp_path, producer[1], arrays), {}))
+        del entry["array"]
+        entry["vector"] = {"u": "u", "v": "v", "transform": "vector_magnitude"}
+        publish(rendering, {FIELD: json.dumps(entry)})
+
+        assert point(client, 0.5, 0.5).json()["values"] == [pytest.approx(5.0, abs=1e-5)]
+        assert point(client, -179.5, 89.5).json()["values"] == [None]

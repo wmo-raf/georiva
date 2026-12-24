@@ -29,7 +29,13 @@ import urllib3
 
 from georiva.core.selection import Selection, field_key, index_of
 from georiva.core.time_statistic import Declared, from_store_array
-from georiva.core.values.store import refused_place, repository_storage, store_coordinate
+from georiva.core.values.store import (
+    StoreUnreadable,
+    refused_place,
+    repository_storage,
+    store_coordinate,
+    unpacked,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -1220,6 +1226,7 @@ def _newest_whole(
 def _sample(store, field: StoreField, ask: Callable[[str, tuple], str | None] | None = None) -> FieldSample:
     """A sample of `field` from `store`. `ask` says why the field at a cell
     may not be read, before it is."""
+    import numpy as np
     import zarr
 
     array = zarr.open_array(store, path=field.path, mode="r")
@@ -1235,7 +1242,13 @@ def _sample(store, field: StoreField, ask: Callable[[str, tuple], str | None] | 
     where = tuple({**chosen, **at}.get(part, slice(None)) for part in field.axes)
     if ask is not None and (refused := ask(field.path, where)):
         return FieldSample(readable=False, problem=refused)
-    low, high = display_range(array[where])
+    raw = np.asarray(array[where])
+    try:
+        # Decoded as a map or a point of it will be (#1077).
+        values = unpacked(raw, array.attrs)
+    except StoreUnreadable:
+        return FieldSample(readable=False, problem="it does not say in numbers how its values are packed")
+    low, high = display_range(values)
     if low is None:
         return FieldSample(readable=False, problem="the map that was read holds no values")
     return FieldSample(
