@@ -130,6 +130,23 @@ class LinearTrendTests(SimpleTestCase):
         trend = linear_trend(cube([1, 2, np.nan, 4, 5], years))
         self.assertAlmostEqual(float(trend.values.ravel()[0]), 1.0, places=4)
 
+    def test_a_place_with_fewer_values_than_a_trend_needs_has_none(self):
+        years = pd.date_range("2001-01-01", periods=5, freq="YS")
+        values = np.full((5, 1, 4), np.nan)
+        values[2, 0, 0] = 20.0
+        values[:2, 0, 1] = [1, 2]
+        values[:3, 0, 2] = [1, 2, 3]
+        slopes = linear_trend(cube(values, years)).values[0]
+        np.testing.assert_array_equal(np.isnan(slopes), [True, True, False, True])
+        self.assertAlmostEqual(float(slopes[2]), 1.0, places=4)
+        # Two are enough when asked for, one never is: a point has no slope.
+        fewest = linear_trend(cube(values, years), min_count=1).values[0]
+        np.testing.assert_array_equal(np.isnan(fewest), [True, False, False, True])
+
+    def test_data_of_too_few_steps_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "3 or more .* holds 1"):
+            linear_trend(cube([20.0], ["2001-01-01"]))
+
     def test_the_result_is_one_field_in_a_difference_of_its_inputs_unit(self):
         years = pd.date_range("2001-01-01", periods=3, freq="YS")
         trend = linear_trend(cube(np.ones((3, 2, 2)), years, units="degC"))
@@ -153,6 +170,29 @@ class RollingSumTests(SimpleTestCase):
         total = rolling_sum(cube(values, dekads()), 2)
         np.testing.assert_array_equal(total.values[:, 0, 0], [np.nan, 3, np.nan, np.nan, 9])
         np.testing.assert_array_equal(total.values[:, 0, 1], [np.nan, 30, 50, 70, 90])
+
+    def test_a_window_reaching_across_a_missing_period_has_no_total(self):
+        times = ["2020-01-01", "2020-02-01", "2020-05-01", "2020-06-01", "2020-07-01"]
+        monthly = cube([1, 1, 1, 1, 1], times).assign_attrs(time_resolution="monthly")
+        np.testing.assert_array_equal(rolling_sum(monthly, 3).values.ravel(), [np.nan, np.nan, np.nan, np.nan, 3])
+        np.testing.assert_array_equal(rolling_sum(monthly, 2).values.ravel(), [np.nan, 2, np.nan, 2, 2])
+
+    def test_dekads_follow_one_another_across_a_month_and_a_year(self):
+        times = pd.DatetimeIndex(["2023-12-11", "2023-12-21", "2024-01-01", "2024-01-21"])
+        total = rolling_sum(cube([1, 2, 3, 4], times).assign_attrs(time_resolution="dekadal"), 2)
+        np.testing.assert_array_equal(total.values.ravel(), [np.nan, 3, 5, np.nan])
+
+    def test_periods_aggregated_to_are_the_ones_counted(self):
+        days = pd.date_range("2001-01-01", "2001-04-30", freq="D")
+        daily = cube(np.ones(len(days)), days).assign_attrs(time_resolution="daily")
+        for period, count in (("pentad", 24), ("dekad", 12), ("month", 4), ("year", 1)):
+            with self.subTest(period=period):
+                total = rolling_sum(aggregate_period(daily, period, "sum"), 2)
+                self.assertEqual(int(total.notnull().sum()), count - 1)
+
+    def test_steps_of_no_known_period_are_counted_as_they_come(self):
+        total = rolling_sum(cube([1, 1, 1], ["2020-01-01", "2020-02-01", "2020-05-01"]), 2)
+        np.testing.assert_array_equal(total.values.ravel(), [np.nan, 2, 2])
 
     def test_a_dry_spell_totals_exactly_nothing(self):
         total = rolling_sum(cube([0.1, 0.2, 0, 0, 0], dekads()), 3)

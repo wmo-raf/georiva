@@ -30,7 +30,11 @@ class DependencyTestCase(PublishedDekadalRainfall):
         with override_settings(GEORIVA_PLUGIN_NAMES=[PLUGIN]):
             self.catalogue = TemplateCatalogue()
             self.catalogue.all()
-        for where in ("georiva.processing.views.wizard", "georiva.processing.workflows.templates"):
+        for where in (
+            "georiva.processing.views.settings",
+            "georiva.processing.views.wizard",
+            "georiva.processing.workflows.templates",
+        ):
             patched = mock.patch(f"{where}.template_catalogue", self.catalogue)
             patched.start()
             self.addCleanup(patched.stop)

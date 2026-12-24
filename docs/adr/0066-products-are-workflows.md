@@ -116,6 +116,10 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
      configurable number of days (5 by default). Its Item has `time` = window end, `reference_time` = the run.
      It holds the steps after its start up to and including its end (a step's sum or mean is over the
      interval ending at it); the graph reads the run as `run` and the window as `window`.
+     It may read what another `per_run` product makes (#1078). Nothing records that collection's runs as closing: a
+     run of it is closed once the runs its product reads are, and that product has ended every unit it makes of it
+     (made, skipped, failed or not ready). Its last output of a run starts the reader's units of that run, and the
+     derivations sweep starts those whose last unit ended without one. A day missing there holds up its own day only.
    - A `per_arrival` input may declare a **lookback window** of N periods. The unit is ready when the whole window is
      present. An arriving period creates or refreshes every unit whose window includes it.
      The product's `lookback` argument is N (1 when it names none), so it is in the digest; the arriving load reads
@@ -123,14 +127,24 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
      `time_resolution`: a month, dekad or pentad as a calendar period, a year from 1 January, a step of hours or
      days from the period's own time; a resolution with no period of fixed length (seasonal, a climatology) takes no
      window above 1. A step that totals the window (`rolling_sum`) reads its size from `lookback` too. The output is
-     the result's step at the unit's period.
+     the result's step at the unit's period. In any run mode, a step whose window reaches across a missing period
+     has no total.
      The lookback is asked, and shown, with when the product runs (the wizard's step and Settings), for a product
      run per arrival and for any other whose workflow reads it (a fit to 3-month totals). A process parameter
      declared `Field.LOOKBACK` is bound to it when the step is added; one given another size is refused in words.
      A product matching each period to what another product made for its slot (an SPI to its fit) reads as many
-     periods as that product was made from, where that product names a lookback.
+     periods as that product was made from, where that product names a lookback. The other product changes first,
+     since its reader cannot be published against the one that is live: its Publish page names each live product that
+     will then differ. Such a reader is held back (#1078): it runs nothing, by an arrival, a sweep or by hand, its
+     outputs stand, and its page says why, until it is published with the same lookback or the other has its own back.
+     Publishing the other then catches it up, as resuming a paused product does: what was corrected, deleted or never
+     queued meanwhile is made.
    - Readiness stays generic: the required inputs are present. Conditions on the data (a minimum count of years)
-     belong to the process.
+     belong to the process. A `per_run` unit also needs its window whole: the step at its end, and its first
+     step. That of the run's first window is the run's own first (the first the run is expected to hold, else one no
+     further from the run's start than its steps are apart). That of a later one is told the same way, from the
+     window's start and with the other runs' steps there; the step at the window's start is the window before's, and
+     only a running total, undone from it, needs that one too.
    - A `per_arrival` product's arriving input is the `load_collection` whose temporal extent is the graph parameter
      `period`; a unit is `{product, period, …its variants' values}` and gives that load the period's instant.
      Ingestion publishing a period and the engine making one both queue the units it arrives for, and wake the
@@ -143,29 +157,55 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
     Settings') a value of a kind that may vary is made one, changed or made one value again: "items" is offered for a
     calendar slot only, "collections" for any. A step's own value made a variant becomes a parameter of the product,
     named after its argument. Variants are kept in the draft with the graph and arguments, so a live product's
-    change waits for publishing, which runs only the units added and retracts those removed. A separate collection's address name is the product's
+    change waits for publishing, which runs only the units added and retracts those removed. Every
+    variant is read by a step: removing the step takes the variant and its values away, and a product with one no
+    step reads is refused. A separate collection's address name is the product's
     with the value added (`relative: true` makes `<slug>-relative`; `false` adds nothing). A list of levels for one output (thresholds) is an argument,
     not a variant.
 
 11. **A digest decides what is stale.** It covers the canonical graph, the fixed arguments and the id and `version`
     of every process the graph uses. Package versions are not part of it; a process's `version` is bumped when its
-    behaviour changes. The idempotency key of a unit becomes its input checksums, the digest and its variant values.
+    behaviour changes. The idempotency key of a unit becomes its inputs (each Item and Asset it reads, and when
+    the Asset was last written), the digest and its variant values.
     A product records the version of each process it was published with. When its digest differs from the published
     one only because a process it calls has a later version — its graph, arguments and variants as published — it
     is not "changed since published": it takes the new versions as published by itself and rebuilds every output it
-    has made, whatever its run mode. The derivations sweep does it for every live product, and an arrival, a run
-    closing or a run by hand does it first for the product it reaches. A draft beside it changes nothing of that.
+    has made, whatever its run mode. (Those of a forecast run that is open again wait for it to close, §12.) The
+    derivations sweep does it for every live product, and an arrival, a run closing or a run by hand does it first
+    for the product it reaches. A draft beside it changes nothing of that.
 
 12. **Draft beside live.** Editing a live product makes a draft; the live version keeps running until the draft is
     published or discarded. Publishing validates the product and shows how many units will run, asking for
     confirmation above 100. A changed digest rebuilds every output; changed variant values only add the new units and
     retract the removed ones (ADR 0041). Preview is offered at any time but is not required to publish.
+    What the product no longer makes leaves nothing behind (#1078). A unit removed is forgotten whatever became of
+    it — parked, failed or running, not only one with an output — and a task still queued for it makes nothing. An
+    Item built again keeps only the assets that build wrote: a raster now made as areas, or a band no longer made,
+    goes with its file. The outputs of a forecast run that is open again are not among those withdrawn: they stand
+    until the run closes and they are made anew. Nor are those of a run whose record went as it aged out of the
+    forecast (a harvest's Rolling window): they go when they age out of their own collection (ADR 0041). Of either,
+    a day or a variant the product no longer makes is withdrawn, and so is an aged-out run's output when the product
+    reads another forecast instead. No sweep makes an output of a run that is open again before it closes, whether
+    the product's workflow, a process's version or an input changed meanwhile, or its unit failed.
+    Publishing holds the product's row from before it plans until it is done. An edit saved meanwhile waits, then is
+    a draft beside the version just published; only publishing writes a published product's live version (#1078).
 
 13. **Recompute follows lineage.** When an input Item is replaced, the outputs linked to it by `DerivationLink` are
     stale and rebuilt through the same path as a digest change. This is what makes lookback windows safe.
     An Item is replaced when it is published again (ingestion re-publishing a period, or a product making an output
     again), whatever the run mode of the products made from it; the outputs made again are published in turn, so a
-    correction runs down a chain. A product paused, or changed since it was published, is left as it is.
+    correction runs down a chain. A product paused, or changed since it was published, is left as it is until it is
+    resumed or published.
+    An input replaced while a unit reading it runs is taken up by the next derivations sweep, which finds that the
+    unit's inputs are no longer those it recorded.
+    **No unit depends on its arrival being heard** (#1078). A harvest announces what it indexed or re-synced, once,
+    and a harvested file made local, as ingestion does a file. A unit has its `DerivationRun` from when it is queued,
+    so the derivations sweep finds the units of a live product that were never queued, whatever lost them, and queues
+    them; one waiting on the queue (`queued_at`, for up to 6 hours) is not queued again. Resuming a product queues all
+    it missed: periods and runs with no output, and outputs whose inputs were corrected or deleted meanwhile.
+    A **failed** unit is run again by the sweep, not by Celery: 5 minutes, 1, 6 and 24 hours after each failure in a
+    row, then no more. It is run at once, its tries starting again, when its inputs or its product's digest are no
+    longer those it failed on.
 
 14. **Outputs are provisioned on publish.** The output Collections and Variables are created in the catalog chosen
     in the wizard (by default, the first input's catalog), `private` by default, with name, unit and styling from the
@@ -174,6 +214,8 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
     another product reads what it makes (made yet or not): its Delete page names those products, which are
     deleted, or changed to read something else, first. Kept outputs would leave a reader running on data
     nothing updates, and retracted ones would leave it without an input; neither is decided for it.
+    A reader names what it reads by catalog and address name, so before the output is made, when both may still
+    change, a change of either is refused too while a product, or its draft, reads it (#1078).
     Deleting a feed deletes its catalog, and with it any product output there: its Delete page names the
     products losing their outputs and those losing an input, and pauses the live ones, kept for the user to
     change and resume. Removing one collection from a feed does the same (#1076), and so does deleting a Catalog
@@ -203,7 +245,10 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
     of its own organisation, whatever its visibility, and the `public` collections of others, named
     `<organisation>/<catalog>/<collection>`. Products read own-organisation and public collections, one rule:
     `Collection.objects.readable_by_org(organisation)`. A forecast is loaded one run at a time. A slot collection carries a `slot`
-    coordinate. openEO's dimension names are used throughout; wrappers around xclim and earthkit rename `t` to `time`
+    coordinate; any cube but a forecast run's carries the collection's `time_resolution`, by which a later step
+    tells a missing period. Two fields are combined on one grid only: coordinates a rounding apart (a tenth of a
+    cell at most) are taken as the same cells, and any other grid is refused, never matched on what they share.
+    openEO's dimension names are used throughout; wrappers around xclim and earthkit rename `t` to `time`
     at their boundary. Tasks run on `georiva-processing` with dask's synchronous scheduler.
 
 17. **A calendar slot is a property, not a date.** A slot Item keeps `time` = the slot's start in the baseline's first
@@ -258,6 +303,11 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
     A product is created by a wizard (inputs, steps, when it runs, outputs, preview, publish), from a template with
     its steps filled in, or from an empty list. Every wizard question has a place on the product's Settings, as for a
     feed (ADR 0061).
+    An input is answered with a product where its template has another product make it (`made_by`), or where its
+    collection is not made yet; a derived collection that is there, another organisation's included, is chosen as
+    a dataset. A product making several collections is not offered: a step reads one. When the data chosen on
+    the wizard's Inputs changes, what it decided (a day's statistic, the clean-up's sizes) is decided again,
+    except a value the user changed on Steps. An optional value left empty is the process's default.
     A preview needs a product, so the wizard saves one as a **draft** of the organisation as soon as its outputs
     are named, and keeps it in step with the answers on each later step; the Preview step, and each step card once
     it is saved, preview that draft. A wizard left unfinished leaves that draft in the products listing, where it
@@ -293,6 +343,7 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
 
 24. **The workflow is a list of steps.** The graph is shown and edited as a vertical list of step cards; a step that
     combines with a second dataset holds that dataset's steps as a nested lane. There is no free wiring and no canvas.
+    An arithmetic may take a number on either side instead (`field - 273.15`): its card shows it, with no lane.
     Step forms are generated from process metadata. The builder shows a curated palette of about twenty processes in
     plain language, grouped Load, Time, Climate, Arithmetic, Areas; other registered processes run but are not offered.
     Validation is in words ("this is a running total; add *Undo running total* first"). A graph that is not such a
@@ -303,8 +354,14 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
     derivation units (ADR 0025's split by what waits on a task). It writes to a `previews` bucket whose
     objects (under `{org}/previews/`) expire after 24 hours, creates no Item and no lineage, is cached by the digest of the graph up to that
     step, the arguments and the unit, and may run at reduced resolution (512 px wide by default), which it says.
+    Areas it draws are clipped to the boundary of the catalog the product writes to, as the published ones are; that
+    boundary and the clip mode are part of what it is cached by.
+    One the queue or storage refuses fails at once with the reason (#1078); where storage refuses to keep that as
+    well, the cache holds it, so that no page waits for a preview that is not coming.
 
-26. **Permissions** are Wagtail model permissions on products: view, add and change, publish and pause. Showing a
+26. **Permissions** are Wagtail model permissions on products: view, add and change, publish and pause. Previewing
+    costs compute, so it needs more than view: change, or add for the draft the user's own wizard is making. That
+    one rule covers asking for a preview, waiting for it and reading it. Showing a
     graph's JSON has its own permission. No user edits a file: built-in workflows are developers' files, and sharing
     products between instances is left for later.
 

@@ -22,7 +22,13 @@ from georiva.events.context import ensure_context
 from georiva.events.models import DomainEvent
 from georiva.events.recording import record
 from georiva.organisations.lookups import NOT_ORM_SCOPABLE
-from georiva.processing.constants import DERIVATION_LOCK_TIMEOUT_SECONDS, MAX_WORKERS_LOST
+from georiva.processing.constants import (
+    DERIVATION_LOCK_TIMEOUT_SECONDS,
+    FAILED_UNIT_RETRY_AFTER_SECONDS,
+    MAX_WORKERS_LOST,
+    UNIT_QUEUED_FOR_SECONDS,
+)
+from georiva.processing.units import unit_hash
 
 #: Long enough for a product's digest (a sha256 in hex), which is a product's engine version (ADR 0066 §11).
 VERSION_LENGTH = 64
@@ -41,6 +47,9 @@ class DerivationRun(TimeStampedModel):
     # unit recovers in ~20 min rather than the old fixed 2h.
     LOCK_TIMEOUT = timedelta(seconds=DERIVATION_LOCK_TIMEOUT_SECONDS)
 
+    #: How long a queued unit is taken to be waiting for a worker (see processing/constants).
+    QUEUED_FOR = timedelta(seconds=UNIT_QUEUED_FOR_SECONDS)
+
     class Status(models.TextChoices):
         PENDING = "pending", "Pending"
         RUNNING = "running", "Running"
@@ -49,11 +58,17 @@ class DerivationRun(TimeStampedModel):
         SKIPPED = "skipped", "Skipped (idempotent no-op)"
         NOT_READY = "not_ready", "Not ready"
 
+    #: The statuses of a unit whose output is as it last left it: what the sweep looks for changed inputs of.
+    ENDED_WITH_OUTPUT = (Status.COMPLETED, Status.SKIPPED)
+    #: The statuses of a unit no worker has to do with, whatever came of it.
+    ENDED = (*ENDED_WITH_OUTPUT, Status.FAILED, Status.NOT_READY)
+
     class RetryReason(models.TextChoices):
         # Why the most recent RUNNING transition fired. Recorded so an operator
         # can tell a code failure (celery_retry) from an infrastructure reclaim
         # (stale_running_reclaim) from a legitimate freshness recompute
         # (input_stale) from a hand-triggered rerun (manual_rerun).
+        # CELERY_RETRY is of rows of before #1078 only: the sweep retries a failed unit.
         INITIAL = "initial", "Initial run"
         CELERY_RETRY = "celery_retry", "Celery auto-retry"
         STALE_RUNNING_RECLAIM = "stale_running_reclaim", "Stale RUNNING reclaimed"
@@ -63,6 +78,8 @@ class DerivationRun(TimeStampedModel):
         INPUT_ARRIVED = "input_arrived", "Required input arrived"
         INPUT_DELETED = "input_deleted", "Input deleted"
         ITEM_DELETED = "item_deleted", "Item deleted (recompute)"
+        FAILED_RETRY = "failed_retry", "Failed (sweep retry)"
+        MISSED = "missed", "Never queued, or lost while paused"
 
     engine_type = models.CharField(max_length=100, db_index=True)
     digest = models.CharField(max_length=VERSION_LENGTH)
@@ -88,6 +105,8 @@ class DerivationRun(TimeStampedModel):
         db_index=True,
     )
 
+    # When the unit was last put on the queue; null once a worker took the message up, whatever came of it.
+    queued_at = models.DateTimeField(null=True, blank=True)
     locked_at = models.DateTimeField(null=True, blank=True)
     locked_by = models.CharField(max_length=255, blank=True)
 
@@ -103,6 +122,10 @@ class DerivationRun(TimeStampedModel):
     # How many attempts in a row, before the latest, never ended: their worker died with the
     # lock held. Any attempt that ends starts the count again (ADR 0071).
     workers_lost = models.PositiveSmallIntegerField(default=0, db_default=0)
+    # How many attempts in a row failed on the inputs ``failed_inputs`` is the hash of (blank: they were
+    # never resolved). An attempt that ends otherwise clears both.
+    failures = models.PositiveIntegerField(default=0, db_default=0)
+    failed_inputs = models.CharField(max_length=64, blank=True, default="", db_default="")
     last_retry_reason = models.CharField(
         max_length=32,
         choices=RetryReason.choices,
@@ -144,6 +167,55 @@ class DerivationRun(TimeStampedModel):
         """Whether a unit whose lock has gone stale has now lost its worker ``MAX_WORKERS_LOST`` times in a row."""
         return self.workers_lost + 1 >= MAX_WORKERS_LOST
 
+    @property
+    def retry_due(self) -> bool:
+        """Whether a failed unit is to be run again though nothing changed: a while after each failure in a
+        row, and after the last of ``FAILED_UNIT_RETRY_AFTER_SECONDS`` no more."""
+        if self.failures > len(FAILED_UNIT_RETRY_AFTER_SECONDS):
+            return False
+        if self.completed_at is None:
+            return True
+        wait = FAILED_UNIT_RETRY_AFTER_SECONDS[max(self.failures, 1) - 1]
+        return dj_timezone.now() - self.completed_at >= timedelta(seconds=wait)
+
+    # -- waiting for a worker --------------------------------------------------
+
+    @classmethod
+    def waiting_q(cls) -> models.Q:
+        """The units whose message is on the queue: queuing one again adds nothing."""
+        return models.Q(queued_at__gt=dj_timezone.now() - cls.QUEUED_FOR)
+
+    @classmethod
+    def note_queued(cls, engine_type: str, units: list, *, digest: str, origin=None) -> None:
+        """Say ``units`` are about to be put on the queue. One never run gets its row here, ``pending``: a unit
+        without one was never queued. Called before the message is sent, or a worker could take it up first."""
+        now = dj_timezone.now()
+        rows = {}
+        for unit in units:
+            uhash = unit_hash(unit)
+            rows[uhash] = cls(
+                engine_type=engine_type,
+                unit_hash=uhash,
+                unit_key=unit,
+                digest=digest,
+                origin=origin,
+                queued_at=now,
+            )
+        cls.objects.bulk_create(
+            rows.values(),
+            update_conflicts=True,
+            update_fields=["queued_at"],
+            unique_fields=["engine_type", "unit_hash"],
+            batch_size=1000,
+        )
+
+    @classmethod
+    def note_not_queued(cls, engine_type: str, units: list) -> None:
+        """Say no message of ``units`` is on the queue: it could not be sent, or was taken up."""
+        cls.objects.filter(engine_type=engine_type, unit_hash__in=[unit_hash(unit) for unit in units]).update(
+            queued_at=None
+        )
+
     @classmethod
     def acquire(
         cls, *, engine_type, digest, unit_key, unit_hash, worker_id="", origin=None, reason=RetryReason.INITIAL
@@ -180,6 +252,7 @@ class DerivationRun(TimeStampedModel):
             status=cls.Status.RUNNING,
             digest=digest,
             unit_key=unit_key,
+            queued_at=None,
             locked_at=now,
             locked_by=worker_id,
             started_at=now,
@@ -217,6 +290,8 @@ class DerivationRun(TimeStampedModel):
         )
 
         if not claimed:
+            # Its message is spent: were the unit still said to wait, no sweep would queue it for its inputs.
+            cls.objects.filter(pk=run.pk).update(queued_at=None)
             return None
 
         run.refresh_from_db()
@@ -231,9 +306,11 @@ class DerivationRun(TimeStampedModel):
     # carried; the engine never resolves an organisation of its own.
 
     def _finish_attempt(self, outcome, update_fields, *, produced_item_id=None):
+        if outcome != DerivationAttemptFinished.Outcome.FAILED:
+            self.failures, self.failed_inputs = 0, ""
         with ensure_context(actor="system:engine"):
             with transaction.atomic():
-                self.save(update_fields=[*update_fields, "modified"])
+                self.save(update_fields=[*update_fields, "failures", "failed_inputs", "modified"])
                 self.last_event = record(
                     DerivationAttemptFinished,
                     derivation_run=self,
@@ -299,9 +376,10 @@ class DerivationRun(TimeStampedModel):
         )
 
     @classmethod
-    def fail_lost(cls, pk) -> "DerivationRun | None":
-        """Fail a unit whose worker was lost ``MAX_WORKERS_LOST`` times in a row; None if this one
-        was not, or if another worker has taken it up meanwhile."""
+    def fail_lost(cls, pk, *, input_hash="") -> "DerivationRun | None":
+        """Fail a unit whose worker was lost ``MAX_WORKERS_LOST`` times in a row, with the inputs of
+        ``input_hash``; None if this one was not, or if another worker has taken it up meanwhile.
+        It has had its tries: it is not run again on those inputs."""
         with transaction.atomic():
             run = cls.objects.select_for_update().filter(pk=pk).first()
             if run is None or not run.is_stale or not run.lost_too_often:
@@ -309,11 +387,21 @@ class DerivationRun(TimeStampedModel):
             run.mark_failed(
                 f"Its worker was lost {run.workers_lost + 1} times in a row while computing it, most likely "
                 "killed for using too much memory. It is run again when its inputs change, or by the "
-                "run_product command."
+                "run_product command.",
+                input_hash=input_hash,
+                for_good=True,
             )
         return run
 
-    def mark_failed(self, error: str):
+    def mark_failed(self, error: str, *, input_hash="", for_good=False):
+        """End the attempt as failed. ``input_hash`` is of the inputs it had, where it got as far as resolving
+        them: the sweep runs the unit again at once when they change, and otherwise a few times
+        (:attr:`retry_due`), or not at all when it failed ``for_good``."""
+        same = not (input_hash and self.failed_inputs) or input_hash == self.failed_inputs
+        self.failures = self.failures + 1 if same else 1
+        if for_good:
+            self.failures = len(FAILED_UNIT_RETRY_AFTER_SECONDS) + 1
+        self.failed_inputs = input_hash or self.failed_inputs
         self.status = self.Status.FAILED
         self.error = error or ""
         self.completed_at = dj_timezone.now()

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 
-from . import arrivals, engine_adapter, run_modes, unit_list
+from . import arrivals, engine_adapter, forecast_runs, run_modes, unit_list
 
 logger = logging.getLogger(__name__)
 
@@ -57,10 +57,10 @@ def on_run_closed(sender, run, **kwargs) -> None:
     live = DerivedProduct.objects.filter(state=DerivedProduct.State.LIVE, run_mode__in=run_modes.making_forecasts())
     trigger = {"run_closed": {"collection": run.collection_id, "reference_time": unit_list._iso(run.reference_time)}}
     for product in live.select_related("organisation"):
-        if run.collection_id not in {c.pk for c in unit_list.run_collections(product)}:
+        if run.collection_id not in {c.pk for c in forecast_runs.run_collections(product)}:
             continue
-        if not arrivals._runnable(product):
-            logger.warning("%s changed since it was published: its runs wait for it to be published", product)
+        if not arrivals.runnable(product):
+            logger.warning("%s does not run as it is: its runs wait for it to be published", product)
             continue
         with ensure_context(actor="system:products", organisation_id=product.organisation_id):
             try:

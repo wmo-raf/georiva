@@ -6,10 +6,11 @@ import copy
 from datetime import datetime
 
 from django.core.exceptions import ValidationError
+from django.db import transaction
 
 from ..workflows import load, refs
 from ..workflows import run as workflow
-from . import checks
+from . import checks, drafts
 from .constants import RANGE, UNDO_RUNNING_TOTAL, VARIANT_COLLECTIONS, WINDOW_STATISTIC
 
 
@@ -57,7 +58,11 @@ def new_product(
     into=None,
 ):
     """A draft product of ``organisation``, each load given the unit it reads in; or ``into``, a draft
-    never published, made that product instead (the wizard's draft, as its answers change)."""
+    never published, made that product instead (the wizard's draft, as its answers change).
+
+    Raises ``ValueError`` for a draft published since, or one others read whose address would change
+    (``lineage.address_problem``)."""
+    from .. import lineage
     from ..models import DerivedProduct
 
     fields = {
@@ -74,12 +79,17 @@ def new_product(
     }
     if into is None:
         return DerivedProduct.objects.create(**fields)
-    if into.published_digest:
-        raise ValueError(f"{into.name} is published: it is changed through its draft")
-    for name_, value in fields.items():
-        setattr(into, name_, value)
-    into.draft = None
-    into.save()
+    with transaction.atomic():
+        drafts.lock(into)
+        if into.published_digest:
+            raise ValueError(f"{into.name} is published: it is changed through its draft")
+        before = copy.copy(into)
+        for name_, value in fields.items():
+            setattr(into, name_, value)
+        if problem := lineage.address_problem(before, into):
+            raise ValueError(problem)
+        into.draft = None
+        into.save()
     return into
 
 
@@ -132,6 +142,16 @@ def read_product(graph: dict, node_id: str, organisation, product) -> dict:
     return graph
 
 
+def read_refusal(product) -> str:
+    """Why no step can read what ``product`` makes, in words; "" when one can (:func:`read_product`)."""
+    step = {"process_graph": {"load": {"process_id": "load_collection", "arguments": {}}}}
+    try:
+        read_product(step, "load", product.organisation, product)
+    except (load.CollectionNotFound, ValueError) as e:
+        return str(e)
+    return ""
+
+
 def output_bands(product) -> list[str]:
     """The Variables ``product`` writes in each output Item: one field's, its ``output_variable``; or each
     band of a result of several (a fitted distribution's parameters), by the band's name."""
@@ -171,6 +191,7 @@ def output_units(product, band: str | None = None) -> str:
     from georiva.core.unit_utils import difference_unit
 
     from ..workflows.processes import UnitRule, process_registry
+    from ..workflows.standard import ratio_unit
 
     slug = band or product.output_variable
     if product.output_collection_id is not None:
@@ -193,12 +214,19 @@ def output_units(product, band: str | None = None) -> str:
         rule = entry.units if entry is not None else UnitRule.SAME
         if node_id == result and band and entry is not None and band in entry.bands:
             rule = entry.bands[band]
-        if rule == UnitRule.DIMENSIONLESS:
-            return "dimensionless"
-        data = node.get("arguments", {}).get("data")
-        if not refs.is_node_ref(data):
+        arguments = node.get("arguments", {})
+        # With a number on its other side a field keeps its unit (100 - field, field / 10), but under one (10 / field).
+        sides = [refs.number_of(arguments.get(name), product.arguments) for name in entry.step_inputs] if entry else []
+        with_number = any(side is not None for side in sides)
+        if rule == UnitRule.DIMENSIONLESS and not with_number:
+            return DIMENSIONLESS
+        read = _first_step_input(arguments, entry)
+        if read is None:
             raise ValueError(f"The unit of {product.name}'s output cannot be followed")
-        found = units_of(data["from_node"], (*seen, node_id))
+        found = units_of(read, (*seen, node_id))
+        if with_number:
+            under_one = rule == UnitRule.DIMENSIONLESS and sides[0] is not None
+            return ratio_unit(None, found) if under_one else found
         return difference_unit(found) if rule == UnitRule.DIFFERENCE else found
 
     found = units_of(result)

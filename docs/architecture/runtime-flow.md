@@ -213,7 +213,9 @@ ADR-0024).
 ## Phase 4b — Derivations an arrival triggers
 
 ```
-IngestionService.process_file()
+IngestionService.process_file()          a file ingested: once per collection it wrote
+Harvester                                a harvest: once for the Items it indexed or re-synced
+harvest/materialize.py                   once per harvested asset made local
   └─ on commit: items_published(collection, items)       ingestion/domain_signals.py
        └─ processing.products.on_items_published
             └─ on_published(collection, items)
@@ -236,7 +238,7 @@ rather than Celery retry:
 |---|---|---|
 | `sweep_unprocessed` | `georiva-default` | Reset stale locks, re-scan `incoming`/`sources` for files with no completed ingestion or written again since it, archive and delete sources a completed ingestion left, retry failures (partly ingested files included) |
 | `sweep_stale_fetch_runs` | `georiva-default` | Interrupt fetch runs whose heartbeat stopped, and dispatch each run whose retry is due |
-| `sweep_derivations` | `georiva-default` | Re-dispatch derivations whose inputs changed or became ready |
+| `sweep_derivations` | `georiva-default` | Queue derivations whose inputs changed or became ready, failed ones due a retry, and units that never ran (a lost arrival) |
 | `close_quiet_run_ingestions` | `georiva-default` | Close a model run nothing has arrived for |
 | `record_overdue_push_feeds`, `reject_abandoned_deliveries` | `georiva-default` | Push-feed housekeeping |
 | `cleanup_archives` | `georiva-default` | Age out archived files |

@@ -269,7 +269,12 @@ def list_cards(steps, arguments: dict | None, inputs=(), *, form=None, problems=
         for i, step in enumerate(held):
             answered = form.answers.get(step.node_id, set()) if form is not None else set()
             # Another step's output is said by the list itself; a reduction's callback by its label.
-            leave_out = set(answered) | set(step.entry.step_inputs) | {"reducer", "dimension"}
+            # A number standing where a dataset may is shown: no other step says it.
+            by_steps = {name for name in step.entry.step_inputs if not step.given_number(name, arguments)}
+            leave_out = set(answered) | by_steps | {"reducer", "dimension"}
+            combines = step.lane_input is not None and (
+                bool(step.lane) or not step.given_number(step.lane_input, arguments)
+            )
             loads_first = bool(held) and held[0].loads
             found.append(
                 StepCard(
@@ -290,8 +295,8 @@ def list_cards(steps, arguments: dict | None, inputs=(), *, form=None, problems=
                     problems=about.get(step.node_id, []),
                     can_up=i > 0 and not step.loads and not (i == 1 and loads_first),
                     can_down=i < len(held) - 1 and not step.loads,
-                    combines=step.lane_input is not None,
-                    lane_needs_data=step.lane_input is not None and not (step.lane and step.lane[0].loads),
+                    combines=combines,
+                    lane_needs_data=combines and not (step.lane and step.lane[0].loads),
                 )
             )
         return found

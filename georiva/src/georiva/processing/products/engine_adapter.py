@@ -13,7 +13,7 @@ from ..units import OutputAsset, OutputItem, ResolvedInput
 from ..workflows import load, refs
 from ..workflows import run as workflow
 from . import create, events, run_modes, unit_list
-from .constants import BANDS, GEOJSON, PERIOD, SLOT_MATCHING, SLOT_PROCESSES, WINDOW
+from .constants import BANDS, GEOJSON, PERIOD, RUN, SLOT_MATCHING, SLOT_PROCESSES, WINDOW
 
 
 class ProductUnits:
@@ -23,7 +23,7 @@ class ProductUnits:
     def __init__(self, product):
         self.product = product
         self.type = product.engine_type
-        # The idempotency key of a unit is its input checksums and this (ADR 0066 §11).
+        # The idempotency key of a unit is its inputs, as last written, and this (ADR 0066 §11).
         self.version = product.published_digest
         self.parameters = dict(product.arguments or {})
         self.slot_loads = _slot_loads(product.graph)
@@ -40,11 +40,28 @@ class ProductUnits:
             self.product, unit or {}, resolved, run_loads=self.run_loads, period_loads=self.period_loads
         )
 
+    def outlives_inputs(self, unit, resolved, item) -> bool:
+        """Whether ``item``, the output ``unit`` made, is kept as it is though its inputs changed: retention
+        has deleted some of them, and it would be made again from what is left
+        (:meth:`RunModeRules.outlives_inputs`)."""
+        return self.mode.outlives_inputs(self.product, unit or {}, resolved, item, run_loads=self.run_loads)
+
     def parameters_of(self, unit) -> dict:
         """The graph's parameters for ``unit``: the fixed arguments, and its one value of each variant."""
         return unit_list.unit_parameters(self.product, unit or {})
 
     # -- units
+
+    def makes(self, unit) -> bool:
+        """Whether ``unit`` is one the product makes, as it is published now (:func:`.unit_list.makes`).
+
+        Asked under the product's row lock, once the unit's run is taken: a publish under way is waited
+        for, and one that begins later finds the run and forgets it.
+        """
+        with transaction.atomic():
+            rows = type(self.product).objects.select_for_update(no_key=True)
+            published = rows.filter(pk=self.product.pk).first()
+            return published is not None and unit_list.makes(published, unit or {})
 
     def candidate_units(self, trigger):
         # A fixed product runs when it is published or run by hand, never for an arrival;
@@ -58,11 +75,35 @@ class ProductUnits:
 
     # -- inputs
 
+    def look_ahead(self, units) -> None:
+        """Read at once what :meth:`resolve_inputs` is about to be asked for each of ``units``, inside
+        ``load.asking_once``: the steps of their periods, or of their runs."""
+        if not units:
+            return
+        parameters = create._parameters_known(self.product.graph, self.parameters_of(units[0]))
+        loads = workflow.load_nodes(self.product.graph, parameters)
+        spans = [self.parameters_of(unit)[PERIOD] for unit in units if unit.get(PERIOD)] if self.period_loads else []
+        spans = [[load._instant(end) for end in span] for span in spans]
+        runs = {unit[RUN] for unit in units if RUN in unit}
+        for node_id in self.period_loads | self.run_loads:
+            arguments = loads[node_id]
+            try:
+                collection = load.find_collection(self.product.organisation, arguments["id"])
+                variable = load.find_variable(collection, arguments.get("bands"))
+            except load.CollectionNotFound:
+                continue
+            if node_id in self.run_loads:
+                load.look_ahead(collection, variable, runs=runs)
+            elif spans:
+                span = [min(start for start, _ in spans), max(end for _, end in spans)]
+                load.look_ahead(collection, variable, span=span)
+
     def resolve_inputs(self, unit) -> dict[str, ResolvedInput]:
         resolved = {}
         unit = unit or {}
         parameters = create._parameters_known(self.product.graph, self.parameters_of(unit))
         for node_id, arguments in workflow.load_nodes(self.product.graph, parameters).items():
+            collection = variable = None
             try:
                 collection = load.find_collection(self.product.organisation, arguments["id"])
                 variable = load.find_variable(collection, arguments.get("bands"))
@@ -85,7 +126,12 @@ class ProductUnits:
                 begins, ends = (load._instant(end) for end in unit[WINDOW])
                 pairs = [(item, asset) for item, asset in pairs if begins <= item.time <= ends]
             resolved[node_id] = ResolvedInput(
-                node_id, required=True, items=[item for item, _ in pairs], assets=[asset for _, asset in pairs]
+                node_id,
+                required=True,
+                items=[item for item, _ in pairs],
+                assets=[asset for _, asset in pairs],
+                collection=collection,
+                variable=variable,
             )
         return resolved
 
@@ -103,7 +149,7 @@ class ProductUnits:
         slot = unit_list.unit_slot(self.product, unit)
         if slot is not None:
             properties.update({"georiva:slot": slot, "georiva:baseline": unit_list.baseline(self.product)})
-        time, reference_time = unit_list._output_key(self.product, unit)
+        time, reference_time = unit_list.output_key(self.product, unit)
         return OutputItem(
             collection=self.provision_collection(unit),
             time=time,
@@ -182,13 +228,13 @@ class ProductUnits:
         from ..workflows.areas import Areas
 
         session = next(iter(resolved.values())).session
-        boundary = _catalog_boundary(self.provision_collection(unit).catalog)
+        catalog = self.provision_collection(unit).catalog
         result = workflow.run_graph(
             self.product.graph,
             organisation=self.product.organisation,
             session=session,
             parameters=self.parameters_of(unit),
-            boundary=_shape(boundary) if boundary is not None else None,
+            boundary=boundary_shape(catalog),
         )
         if isinstance(result, Areas):
             return [self._areas_asset(result, unit)]
@@ -225,13 +271,7 @@ class ProductUnits:
 
     def _areas_asset(self, result, unit=None) -> OutputAsset:
         """Areas as one GeoJSON asset, clipped as vectors as the catalog clips its rasters (ADR 0066 §18)."""
-        catalog = self.provision_collection(unit).catalog
-        boundary = _catalog_boundary(catalog)
-        if boundary is not None and catalog.clip_mode != "none":
-            from shapely.geometry import box
-
-            shape = _shape(boundary) if catalog.clip_mode == "mask" else box(*boundary.bbox)
-            result = result.clipped(shape)
+        result = clipped_as(self.provision_collection(unit).catalog, result)
         units = result.units
         if not units:
             raise ValueError("The workflow's result says no unit")
@@ -252,6 +292,9 @@ class ProductUnits:
     def retracted(self, unit, item) -> None:
         events.record_retracted(self.product, unit, item)
 
+    def withdraw(self, unit, item) -> None:
+        events.withdraw(self.product, unit, item)
+
 
 def _at(result, period):
     """The step of ``result`` at ``period``'s time."""
@@ -270,6 +313,24 @@ def _catalog_boundary(catalog):
     # Read past ``boundary_to_clip_to`` on purpose: it answers None where nothing is clipped, and a
     # catalog that is not clipped may still have a boundary, which is the area a product is computed over.
     return catalog.boundary if catalog.clip_mode == "none" else boundary_to_clip_to(catalog)
+
+
+def boundary_shape(catalog):
+    """The shape of the boundary of ``catalog``, which a product writes to, as shapely: what its run's areas
+    are clipped to (``workflow.RunContext.boundary``). ``None`` where it has none."""
+    boundary = _catalog_boundary(catalog)
+    return _shape(boundary) if boundary is not None else None
+
+
+def clipped_as(catalog, areas):
+    """``areas`` cut as vectors as ``catalog``, which they are written to, cuts its rasters: to its boundary,
+    to that boundary's bounding box, or not at all. Published areas and previewed ones alike."""
+    boundary = _catalog_boundary(catalog)
+    if boundary is None or catalog.clip_mode == "none":
+        return areas
+    from shapely.geometry import box
+
+    return areas.clipped(_shape(boundary) if catalog.clip_mode == "mask" else box(*boundary.bbox))
 
 
 def _shape(boundary):

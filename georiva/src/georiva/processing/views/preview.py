@@ -4,12 +4,17 @@ One unit of the product as it would be published â€” its draft, if it has one â€
 computed up to a chosen step on ``georiva-processing`` and drawn on a MapLibre map
 with its value range and unit, saying when it was read at reduced resolution. A
 preview already made is shown at once; one not made yet is asked for, and the page
-waits for it. Previewing needs permission to change the product: it costs compute.
+waits for it.
+
+Previewing costs compute, so seeing a product is not enough. One rule says who may ask for
+a preview, wait for it and read it (:func:`may_preview`): who may ``change`` products; and who
+may ``add`` them, for the draft their own wizard is making.
 """
 
 from __future__ import annotations
 
 from django.contrib import messages
+from django.core.exceptions import PermissionDenied
 from django.http import Http404, HttpResponse, JsonResponse
 from django.shortcuts import redirect, render
 from django.urls import reverse
@@ -20,8 +25,24 @@ from django.views.decorators.http import require_GET
 from georiva.processing import previews, products
 from georiva.processing.workflows import run as workflow
 
-from .product_page import WORKFLOW, get_product, output_facts, shell_context
+from .product_page import WORKFLOW, get_org_product, may, output_facts, shell_context
 from .steps import every_card, step_cards
+
+
+def may_preview(request, product) -> bool:
+    """Whether the request's user may run and read ``product``'s previews: the wizard's Preview step, the
+    product's Preview page, and the addresses both read."""
+    from .wizard import is_being_made
+
+    return may(request.user, "change") or (may(request.user, "add") and is_being_made(request, product))
+
+
+def _get_previewed(request, pk):
+    """The organisation's product ``pk``, or 404; refused to who may not preview it."""
+    product = get_org_product(request, pk)
+    if not may_preview(request, product):
+        raise PermissionDenied
+    return product
 
 
 def _choices(request, target):
@@ -90,7 +111,7 @@ def preview_context(request, product, base_url):
 
 
 def preview(request, pk):
-    product = get_product(request, pk, "change")
+    product = _get_previewed(request, pk)
     answer = preview_context(request, product, reverse("products_preview", args=[product.pk]))
     if not isinstance(answer, dict):
         return answer
@@ -120,7 +141,7 @@ def _steps(product, target, cards, unit, label, base) -> list[dict]:
 @require_GET
 def preview_state(request, pk, key):
     """Whether the preview ``key`` is made yet: what its page waits on."""
-    product = get_product(request, pk, "change")
+    product = _get_previewed(request, pk)
     try:
         found = previews.read(previews.Preview(key, product.organisation.slug))
     except ValueError as e:
@@ -131,7 +152,7 @@ def preview_state(request, pk, key):
 @require_GET
 def preview_image(request, pk, key):
     """The preview's picture, from the organisation's own prefix of the ``previews`` bucket."""
-    product = get_product(request, pk, "view")
+    product = _get_previewed(request, pk)
     try:
         picture = previews.read_image(previews.Preview(key, product.organisation.slug))
     except ValueError as e:
@@ -146,7 +167,7 @@ def preview_image(request, pk, key):
 @require_GET
 def preview_areas(request, pk, key):
     """The preview's areas, a GeoJSON document, from the organisation's own prefix of the ``previews`` bucket."""
-    product = get_product(request, pk, "view")
+    product = _get_previewed(request, pk)
     try:
         document = previews.read_areas(previews.Preview(key, product.organisation.slug))
     except ValueError as e:

@@ -165,8 +165,10 @@ georiva/src/georiva/          # Main Django application
 │   │                         #   derived products only (there are no recipes, ADR 0066 §1)
 │   ├── units.py              # What the engine passes around: ProductionUnit, ResolvedInput, OutputItem/OutputAsset,
 │   │                         #   unit_hash, compute_input_hash
-│   ├── invocation.py         # The sweeps and redispatch of known units: stale inputs, stale locks, parked units,
-│   │                         #   forward invalidation through DerivationLink
+│   ├── staleness.py          # Whether a unit's inputs changed since its output was made, or only aged out (`input_state`):
+│   │                         #   the engine and the sweep ask here, never compare a run's `input_hash` themselves
+│   ├── invocation.py         # The sweeps and redispatch of known units: stale inputs, stale locks, parked and
+│   │                         #   failed units, forward invalidation through DerivationLink
 │   ├── models.py             # DerivationRun, DerivationLink (lineage: derived Item ← source Item),
 │   │                         #   DerivedProduct, ProductOutputPublished / ProductOutputRetracted (ADR 0066)
 │   ├── products/             # Derived products, one module per concern, all imported from `processing.products`:
@@ -176,7 +178,9 @@ georiva/src/georiva/          # Main Django application
 │   │                         #   `delete(keep_outputs=)`), drafts.py (draft beside live, ADR 0066 §12: `edit`,
 │   │                         #   `edited`, `discard_draft`), reading.py (inputs/readers_of/producer_of),
 │   │                         #   unit_list.py (units, `run_units`, product_units by engine type `product:<pk>`),
-│   │                         #   run_modes.py (what fixed/per_run/per_arrival decide), arrivals.py, signals.py,
+│   │                         #   run_modes.py (what fixed/per_run/per_arrival decide), forecast_runs.py (the runs a
+│   │                         #   per-run product is run for, of a forecast or of another product's output),
+│   │                         #   forecast_windows.py (whether a run holds a whole window), arrivals.py, signals.py,
 │   │                         #   engine_adapter.py (`ProductUnits`: a product as the engine sees it), events.py
 │   ├── previews.py           # One unit up to any step, on georiva-processing, into the `previews` bucket
 │   │                         #   (expires after a day): no Item, no lineage; cached by digest, arguments, unit
@@ -384,7 +388,9 @@ Defined in `api/urls.py`:
   and harvests (ADR 0042 §11) to `georiva-default`. Declare the queue on the task and dispatch with `delay(...)` — never
   `apply_async(queue=...)`, which silently overrides the declaration
 - **Celery retries**: ingestion tasks use `max_retries=0` (recovery via the `sweep_unprocessed` periodic task); some
-  newer tasks (e.g. `zonal_stats`) use bounded `max_retries`
+  newer tasks (e.g. `zonal_stats`) use bounded `max_retries`. A product's unit is retried by the derivations sweep, not
+  by Celery, and is dispatched only through `engine.run` or `invocation._dispatch_unit`, which note it as queued
+  (`DerivationRun.queued_at`), so that no sweep queues it again while it waits
 - **Wagtail hooks**: Each app owns its admin integration via `wagtail_hooks.py`
 - **Serving visibility**: never filter `visibility` by hand — go through `Collection.objects.visible_to(request)`
   (or `visible_q(request, prefix=...)` across a relation). `public` → anyone, `private` → members of the

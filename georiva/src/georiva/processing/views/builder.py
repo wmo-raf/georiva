@@ -131,7 +131,9 @@ def page_context(editing: Editing, form: StepsForm | None = None) -> dict:
             "steps": list_cards(steps, editing.arguments, inputs, form=form, problems=found),
             "problems": found,
             "list_problems": [p.message for p in found if not p.node_id],
-            "main_needs_data": not (steps and steps[0].loads),
+            "main_needs_data": not (
+                steps and (steps[0].loads or steps[0].given_number(steps[0].main_input, editing.arguments))
+            ),
         }
     )
     return context
@@ -212,6 +214,7 @@ def post(request, editing: Editing, *, next_url: str | None = None):
             graph = step_list.remove(graph, target)
     except step_list.StepRefused as e:
         messages.error(request, str(e))
+    arguments, variants = step_list.only_read(editing.graph, graph, arguments, variants)
     if (graph, arguments, variants) != (editing.graph, editing.arguments, editing.variants or {}):
         editing.save(graph, arguments, variants)
         editing.variants = variants

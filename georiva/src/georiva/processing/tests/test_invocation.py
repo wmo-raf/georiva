@@ -30,6 +30,7 @@ class SweepStalenessTests(LiveMeanTemperature):
             unit_hash=unit_hash(self.unit),
             input_hash=recorded_hash,
             status=DerivationRun.Status.COMPLETED,
+            produced_item=self.other_item,
             **fields,
         )
 

@@ -78,6 +78,13 @@ class Step:
     def loads(self) -> bool:
         return self.entry.accepts == Kind.NONE
 
+    def given_number(self, name: str | None, arguments: dict | None) -> bool:
+        """Whether its input ``name`` is a number, written in the step or in the product's ``arguments``,
+        where a dataset may be (``field - 273.15``)."""
+        if name is None or not self.entry.takes_number(name):
+            return False
+        return refs.number_of(self.arguments.get(name), arguments) is not None
+
     @property
     def label(self) -> str:
         return step_label(self.node)
@@ -444,6 +451,18 @@ def numbers(steps: list[Step], prefix: str = "") -> dict[str, str]:
 GIVEN_PARAMETERS = frozenset({"range", "run", "window", "days", "period", LOOKBACK})
 
 
+def only_read(before: dict, graph: dict, arguments: dict, variants: dict) -> tuple[dict, dict]:
+    """``(arguments, variants)`` without what no step of ``graph`` reads any more: every variant, whose values
+    would each make the same output, with its values; and every argument a step of ``before`` read. What the
+    run mode gives stays."""
+    named = workflow.parameters_named(graph)
+    unread = (workflow.parameters_named(before) | set(variants)) - named
+    return (
+        {name: value for name, value in arguments.items() if name not in unread - GIVEN_PARAMETERS},
+        {name: becomes for name, becomes in variants.items() if name in named},
+    )
+
+
 def _missing(value) -> bool:
     return value is None or value == "" or value == []
 
@@ -463,7 +482,8 @@ def _grid(variable):
 def problems(steps: list[Step], *, arguments=None, variants=None, inputs=(), run_mode=None) -> list[Problem]:
     """What in ``steps`` will not run, each in words: a step without data, areas where a field is taken,
     a value not chosen, a window other than the lookback, a running total undone that is none, two fields
-    on different grids. ``inputs`` are the product's ``ProductInput``, saying what each load reads."""
+    on different grids. A number may stand where a dataset does (``field - 273.15``). ``inputs`` are the
+    product's ``ProductInput``, saying what each load reads."""
     arguments, variants = arguments or {}, variants or {}
     by_node = {entry.node_id: entry for entry in inputs}
     numbered = numbers(steps)
@@ -478,7 +498,7 @@ def problems(steps: list[Step], *, arguments=None, variants=None, inputs=(), run
         previous = None
         for step in held:
             label = step.label
-            if step.loads:
+            if step.loads or (previous is None and step.given_number(step.main_input, arguments)):
                 pass
             elif previous is None:
                 found.append(
@@ -519,7 +539,9 @@ def problems(steps: list[Step], *, arguments=None, variants=None, inputs=(), run
                         )
                     )
             if step.lane_input is not None:
-                if not step.lane:
+                if not step.lane and step.given_number(step.lane_input, arguments):
+                    pass
+                elif not step.lane:
                     found.append(
                         Problem(
                             _("%(label)s combines with a second dataset: add its steps, starting with Load dataset.")

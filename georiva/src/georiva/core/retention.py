@@ -58,6 +58,20 @@ def prune(collection, now: datetime) -> int:
     return deleted
 
 
+def releases(collection, *, time: datetime, reference_time: datetime | None, now: datetime) -> bool:
+    """Whether an Item of ``collection`` at ``time``, of the run at ``reference_time``, is one retention deletes
+    by ``now``: ``prune``'s rule or, for a harvested forecast, its feed's Rolling window (ADR 0044 §7). One that
+    is missing was then deleted for its age, not because it was wrong."""
+    if retires(collection, valid_time_end=time, reference_time=reference_time, now=now):
+        return True
+    if reference_time is None:
+        return False
+    from georiva.harvest.models import HarvestFeed
+
+    feeds = HarvestFeed.objects.filter(collection_links__collection=collection, rolling_window_days__isnull=False)
+    return any(reference_time < feed.window[0] for feed in feeds)
+
+
 def retires(collection, *, valid_time_end: datetime | None, reference_time: datetime | None, now: datetime) -> bool:
     """Whether retention removes every Item a file produced in ``collection``.
 

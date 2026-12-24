@@ -87,6 +87,7 @@
                 </dl>
             {% elif preview.state == "running" %}
                 <p class="gr-preview-waiting" data-preview-state="{{ state_url }}">{% icon name="spinner" classname="gr-inline-spinner" %} {% trans "Computing one unit…" %}</p>
+                <p class="help-block help-critical" data-preview-stopped hidden>{% trans "This page can no longer ask whether the preview is ready: you may be signed out, or not allowed to see it. Reload the page to try again." %}</p>
             {% else %}
                 {% if preview.state == "failed" %}
                     <p class="help-block help-critical">{% blocktrans with error=preview.facts.error %}The preview failed: {{ error }}{% endblocktrans %}{% if preview.facts.empty_why %} {{ preview.facts.empty_why }}{% endif %}</p>

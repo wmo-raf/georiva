@@ -99,6 +99,10 @@ def on_run_closed(sender, run, event=None, **kwargs):
 
 Receivers written as `(sender, run, **kwargs)` keep working unchanged.
 
+`items_published` (`georiva.ingestion.domain_signals`) passes no event: its keywords are `collection` and `items`. It
+is sent for every Item written into a collection by an ingestion or a harvest, and again when a harvested asset is
+made local, so a receiver must tolerate the same Item twice.
+
 ## 5. Put your tasks on the base classes
 
 Task context travels in Celery headers, written by every publish from inside a context and read by the task base

@@ -7,15 +7,17 @@ objects expire a day after they are written:
 
 - ``{org}/previews/{key}.json`` — its state (``running``, ``done`` or
   ``failed``) and, once done, what the map says beside it: the value range, the
-  unit, where it lies, how wide it was read and whether that was reduced;
+  unit, where it lies, how wide it was read and whether that was reduced.
+  A failure storage refuses to keep is in the cache instead, for as long as its page would wait;
 - ``{org}/previews/{key}.png`` — the field, coloured over its range and
   laid out in Web Mercator for MapLibre to place by its corners;
 - ``{org}/previews/{key}.geojson`` — for a step drawing areas, the areas, drawn over
   the field they were drawn on.
 
 ``key`` is the cache key: the digest of the graph up to the step and of those of
-the product's arguments and variants it reads, the unit, the organisation and the
-width read at. Asking again for the same is answered from the bucket, without
+the product's arguments and variants it reads, the unit, the organisation, the width
+read at, and the boundary its areas are clipped to, with how: the catalog's the product
+writes to, as its published areas are. Asking again for the same is answered from the bucket, without
 computing anything — moving back to a step already previewed among them, even after
 a later step changed (:func:`states` says which steps have one).
 
@@ -35,7 +37,9 @@ from datetime import timedelta
 
 import numpy as np
 from django.conf import settings
+from django.core.cache import cache
 from django.utils import timezone
+from django.utils.translation import gettext as _
 
 from .units import unit_hash
 from .workflows import load, refs
@@ -124,6 +128,38 @@ def _read_facts(preview: Preview) -> dict | None:
         return json.loads(f.read())
 
 
+def _record_failure(preview: Preview, error: str, **more) -> dict:
+    """Say why ``preview`` failed where its page reads it, and give what was said: in the bucket or, where
+    storage refuses that as well, in the cache. A page is never left waiting for what will not come."""
+    facts = {"state": FAILED, "error": error, **more, "computed_at": timezone.now().isoformat()}
+    try:
+        _write(preview.facts_path, json.dumps(facts).encode())
+    except Exception as e:
+        logger.warning("The failure of preview %s could not be kept in storage: %s", preview.key, e)
+        try:
+            cache.set(_cache_key(preview), facts, GIVEN_UP_AFTER.total_seconds())
+        except Exception:
+            logger.exception("Nor in the cache: its page waits until it gives up")
+    return facts
+
+
+def _cache_key(preview: Preview) -> str:
+    return f"preview-failure:{preview.organisation_slug}:{preview.key}"
+
+
+def _refused_failure(preview: Preview, facts: dict | None) -> dict | None:
+    """The failure storage refused to keep, if one came after the ``facts`` it holds."""
+    try:
+        found = cache.get(_cache_key(preview))
+    except Exception as e:
+        logger.warning("Cannot ask the cache about preview %s: %s", preview.key, e)
+        return None
+    if not found:
+        return None
+    since = (facts or {}).get("computed_at") or (facts or {}).get("started_at") or ""
+    return found if found["computed_at"] > since else None
+
+
 def read_image(preview: Preview) -> bytes | None:
     """The preview's picture, or ``None`` when it is not (or no longer) there."""
     bucket = _bucket()
@@ -168,8 +204,25 @@ def preview_key(product, unit: dict, step: str | None = None, *, width: int | No
         "unit": unit_hash(unit),
         "max_width": width or max_width(),
         "drawn_as": drawn_as(target, step),
+        "clipped_to": _clipped_to(written_to(target)),
     }
     return hashlib.sha256(workflow.canonical(payload).encode()).hexdigest()
+
+
+def written_to(product):
+    """The catalog ``product``'s output is in, or will be once it is published; ``None`` where it has none yet."""
+    from .products import create
+
+    if product.output_collection_id is not None:
+        return product.output_collection.catalog
+    return create.output_catalog(product)
+
+
+def _clipped_to(catalog) -> dict | None:
+    """Which boundary ``catalog`` has, or lost, and how it clips to it: another is another preview."""
+    if catalog is None:
+        return None
+    return {"boundary": catalog.boundary_id, "lost": catalog.lost_boundary, "clip_mode": catalog.clip_mode}
 
 
 def drawn_as(product, step: str | None = None) -> dict:
@@ -187,13 +240,22 @@ def find(product, unit: dict, step: str | None = None) -> Preview:
 
 def states(product, unit: dict, steps) -> dict[str, str]:
     """For each of ``steps`` (``None``: the output), whether its preview of ``unit`` is made,
-    being made, failed or missing: what may be moved to without computing anything."""
-    return {step: find(product, unit, step).state for step in steps}
+    being made, failed or missing: what may be moved to without computing anything. A step that cannot be
+    previewed — it, or one before it, calls a process no longer installed — has none: the others still have."""
+    found = {}
+    for step in steps:
+        try:
+            found[step] = find(product, unit, step).state
+        except (workflow.UnknownProcess, ValueError):
+            found[step] = MISSING
+    return found
 
 
 def read(preview: Preview) -> Preview:
     """``preview``, as the bucket has it."""
     facts = _read_facts(preview)
+    if facts is None or facts.get("state") != DONE:
+        facts = _refused_failure(preview, facts) or facts
     if facts is None:
         return Preview(preview.key, preview.organisation_slug)
     state = facts.get("state", MISSING)
@@ -212,7 +274,8 @@ def _given_up(facts: dict) -> bool:
 
 
 def request(product, unit: dict, step: str | None = None) -> Preview:
-    """The preview of ``unit`` up to ``step``: the one already made, or one sent to be made."""
+    """The preview of ``unit`` up to ``step``: the one already made, or one sent to be made — failed at once,
+    saying why, where the queue or storage refuses it."""
     from .products import edited
     from .tasks import preview_task
 
@@ -220,17 +283,26 @@ def request(product, unit: dict, step: str | None = None) -> Preview:
     if found.state in (DONE, RUNNING):
         return found
     target = edited(product)
+    catalog = written_to(target)
+    asked = {
+        "organisation_id": target.organisation_id,
+        "graph": preview_graph(target.graph, step),
+        "parameters": _parameters(target, unit),
+        "key": found.key,
+        "width": max_width(),
+        "display": drawn_as(target, step),
+        "catalog_id": catalog.pk if catalog is not None else None,
+    }
     facts = {"state": RUNNING, "started_at": timezone.now().isoformat(), "step": step or ""}
-    _write(found.facts_path, json.dumps(facts).encode())
-    preview_task.delay(
-        organisation_id=target.organisation_id,
-        graph=preview_graph(target.graph, step),
-        parameters=_parameters(target, unit),
-        key=found.key,
-        width=max_width(),
-        display=drawn_as(target, step),
-    )
-    return Preview(found.key, found.organisation_slug, RUNNING, facts)
+    try:
+        # Said first, or the task could be done before it is.
+        _write(found.facts_path, json.dumps(facts).encode())
+        preview_task.delay(**asked)
+    except Exception as e:
+        logger.exception("Preview %s could not be sent to be computed", found.key)
+        why = _("It could not be sent to be computed: %(error)s") % {"error": str(e) or type(e).__name__}
+        facts = _record_failure(found, why)
+    return Preview(found.key, found.organisation_slug, facts["state"], facts)
 
 
 def _parameters(product, unit) -> dict:
@@ -242,13 +314,26 @@ def _parameters(product, unit) -> dict:
 # ---- making one ---------------------------------------------------------------------
 
 
-def make(*, organisation, graph: dict, parameters: dict, key: str, width: int, display: dict | None = None) -> dict:
+def make(
+    *,
+    organisation,
+    graph: dict,
+    parameters: dict,
+    key: str,
+    width: int,
+    display: dict | None = None,
+    catalog=None,
+) -> dict:
     """Compute ``graph`` and write its preview under ``key``: what the preview task does.
 
     Nothing the engine writes is written: no Item, no lineage, no run. ``display`` is how it is coloured,
-    by band (:func:`drawn_as`).
+    by band (:func:`drawn_as`); ``catalog`` the one the product writes to, whose boundary its areas are
+    clipped to as published ones are.
     """
     from georiva.core import values
+
+    from .products.engine_adapter import boundary_shape, clipped_as
+    from .workflows.areas import Areas
 
     preview = Preview(key, organisation.slug)
     try:
@@ -260,13 +345,23 @@ def make(*, organisation, graph: dict, parameters: dict, key: str, width: int, d
                 session=reading,
                 parameters=parameters,
                 max_width=width,
+                boundary=boundary_shape(catalog) if catalog is not None else None,
                 widths_read=widths_read,
             )
+        if isinstance(result, Areas) and catalog is not None:
+            result = clipped_as(catalog, result)
         facts, picture = draw(_own_period(result, parameters), display)
         areas = _areas_document(result)
         facts.update(_read_width(widths_read, width))
         if facts.get("min") is None:
             facts["empty_why"] = why_empty(organisation, graph, parameters)
+        # Kept before it is called done: storage refusing either is a failure to say, too.
+        _write(preview.image_path, picture)
+        if areas is not None:
+            _write(preview.areas_path, areas)
+            facts["has_areas"] = True
+        facts.update(state=DONE, computed_at=timezone.now().isoformat())
+        _write(preview.facts_path, json.dumps(facts).encode())
     except Exception as e:  # a preview's failure is said on its page, not raised
         logger.info("Preview %s failed: %s", key, e)
         why = ""
@@ -274,15 +369,7 @@ def make(*, organisation, graph: dict, parameters: dict, key: str, width: int, d
             why = why_empty(organisation, graph, parameters)
         except Exception:  # noqa: BLE001 — the failure itself is what is said
             why = ""
-        facts = {"state": FAILED, "error": str(e) or type(e).__name__, "empty_why": why}
-    else:
-        _write(preview.image_path, picture)
-        if areas is not None:
-            _write(preview.areas_path, areas)
-            facts["has_areas"] = True
-        facts["state"] = DONE
-    facts["computed_at"] = timezone.now().isoformat()
-    _write(preview.facts_path, json.dumps(facts).encode())
+        facts = _record_failure(preview, str(e) or type(e).__name__, empty_why=why)
     return facts
 
 

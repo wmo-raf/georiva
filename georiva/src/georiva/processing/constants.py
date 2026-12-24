@@ -34,3 +34,12 @@ MAX_WORKERS_LOST = 3
 # 20 min total, versus the old fixed 2h that left a dead unit unrecoverable for
 # hours.
 DERIVATION_LOCK_TIMEOUT_SECONDS = RUN_UNIT_HARD_TIME_LIMIT_SECONDS + LOCK_TIMEOUT_MARGIN_SECONDS  # 1200s = 20 min
+
+# How long a unit put on the queue is taken to be waiting there: until then no sweep queues it again,
+# however long the queue is. Past it, its message is taken for lost (a queue emptied, a worker killed as it
+# queued it), and running a unit twice is harmless. One a killed worker held comes back after 7 hours.
+UNIT_QUEUED_FOR_SECONDS = 6 * 60 * 60
+
+# How long after each failure in a row a unit is run again by the sweep, its inputs and its product as they
+# were: soon, for a fault that passes, then ever later. Past the last it is left failed until either changes.
+FAILED_UNIT_RETRY_AFTER_SECONDS = (5 * 60, 60 * 60, 6 * 60 * 60, 24 * 60 * 60)

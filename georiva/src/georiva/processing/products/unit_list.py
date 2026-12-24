@@ -6,13 +6,14 @@ import itertools
 from datetime import UTC, datetime, timedelta
 
 from django.core.exceptions import ValidationError
+from django.utils import timezone
 
 from georiva.geoprocessing import slots
 
 from ..units import unit_hash
 from ..workflows import load
 from ..workflows import run as workflow
-from . import checks, create, engine_adapter, lifecycle, run_modes
+from . import checks, create, engine_adapter, forecast_runs, lifecycle, run_modes
 from .constants import PERIOD, PERIOD_INSTANT, RUN, VARIANT_COLLECTIONS, WINDOW, WINDOW_HOURS
 
 
@@ -33,6 +34,38 @@ def units(product, *, runs=None) -> list[dict]:
     for a ``per_run`` product, per closed run (or each of ``runs``, reference times) and window of it; for a
     product run per arrival, per period already arrived."""
     return run_modes.run_mode(product).units(product, _variant_combinations(product), runs=runs)
+
+
+def kept_units(product, *, read) -> list[dict]:
+    """The units whose outputs publishing ``product`` keeps: its units, those of a run that is open again, and
+    those with an output of a run that has aged out of its forecast. A reopened run's outputs stand until it
+    closes and they are made anew (ADR 0066 §12); an aged-out run's until they age out of their own collection
+    (ADR 0041).
+
+    ``read`` are the forecasts ``product`` read as it was published until now (``forecast_runs.run_collections``).
+    """
+    kept = units(product, runs=forecast_runs.known_runs(product))
+    known = {unit_hash(unit) for unit in kept}
+    others = {}
+    for unit in lifecycle.made_units(product):
+        if RUN in unit and unit_hash(unit) not in known:
+            others.setdefault(load._instant(unit[RUN]), []).append(unit)
+    if not others or not run_modes.run_mode(product).makes_forecasts:
+        return kept
+    for run in forecast_runs.aged_out(product, others, read=read, now=timezone.now()):
+        kept.extend(unit for unit in others[run] if makes(product, unit))
+    return kept
+
+
+def makes(product, unit: dict) -> bool:
+    """Whether ``unit`` is still one of ``product``'s by its variants' values and its window: a unit parked or
+    queued before the product was published without them is not. Its run or period is not asked about."""
+    own = {name: value for name, value in unit.items() if name not in (RUN, WINDOW, PERIOD)}
+    if unit_hash(own) not in {unit_hash(combination) for combination in _variant_combinations(product)}:
+        return False
+    if WINDOW not in unit:
+        return True
+    return list(unit[WINDOW]) in [found[WINDOW] for found in run_windows(product, unit[RUN])]
 
 
 def why_no_units(product) -> str:
@@ -58,32 +91,6 @@ def run_windows(product, reference_time: datetime) -> list[dict]:
 
 def _iso(moment: datetime) -> str:
     return load._instant(moment).astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def run_collections(product) -> list:
-    """The forecast collections whose runs ``product`` is run per."""
-    loads = workflow.load_nodes(product.graph, create._parameters_known(product.graph, product.arguments))
-    found = []
-    for node_id in checks._run_loads(product.graph):
-        try:
-            found.append(load.find_collection(product.organisation, loads[node_id].get("id")))
-        except load.CollectionNotFound:
-            continue
-    return found
-
-
-def closed_runs(product) -> list[datetime]:
-    """The reference times of the runs ``product`` makes outputs of: those closed in every forecast it reads."""
-    from georiva.ingestion.models import RunIngestion
-
-    collections = run_collections(product)
-    if not collections:
-        return []
-    closed = None
-    for collection in collections:
-        times = set(RunIngestion.closed(collection).values_list("reference_time", flat=True))
-        closed = times if closed is None else closed & times
-    return sorted(closed)
 
 
 def arrival_collection(product):
@@ -118,7 +125,7 @@ def cadence(collection, _seen=()) -> str:
 def arrived(product, items=None) -> list[str]:
     """The periods (ISO 8601) of the arriving input a per-arrival product has: all, or those of ``items``."""
     collection, variable = arrival_collection(product)
-    if collection is None:
+    if collection is None or collection.has_runs():  # read one run at a time, which a period does not name
         return []
     pairs = load.load_inputs(collection, variable)
     if items is not None:
@@ -265,7 +272,7 @@ def _variant_words(name: str, value) -> str:
     return f"{words} {value}"
 
 
-def _output_key(product, unit) -> tuple[datetime, datetime | None]:
+def output_key(product, unit) -> tuple[datetime, datetime | None]:
     """``(time, reference_time)`` of ``unit``'s output Item: a per-run unit's window end and run."""
     if WINDOW in unit:
         return load._instant(unit[WINDOW][1]), load._instant(unit[RUN])
@@ -297,6 +304,8 @@ def run_units(product, *, unit_labels=None, only=None, rebuild=False, dispatch=T
         raise ValueError(f"{product.name} is a draft; publish it first")
     if product.state == DerivedProduct.State.PAUSED:
         raise ValueError(f"{product.name} is paused")
+    if held := checks.held_back(product):
+        raise ValueError(held)
     # A later version of a process it calls is followed: its outputs are stale, and made again.
     lifecycle.adopt_process_versions(product)
     if product.digest() != product.published_digest:
@@ -313,11 +322,12 @@ def run_units(product, *, unit_labels=None, only=None, rebuild=False, dispatch=T
 
 
 def product_units(engine_type: str):
-    """The engine's view of the live product ``engine_type`` names, or ``None``."""
+    """The engine's view of the live product ``engine_type`` names, or ``None``: none for one held back by
+    a product it reads (``checks.held_back``)."""
     from ..models import DerivedProduct
 
     product = DerivedProduct.for_origin(engine_type)
-    if product is None or product.state != DerivedProduct.State.LIVE:
+    if product is None or product.state != DerivedProduct.State.LIVE or checks.held_back(product):
         return None
     return engine_adapter.ProductUnits(product)
 

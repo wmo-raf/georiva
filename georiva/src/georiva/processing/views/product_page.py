@@ -8,8 +8,9 @@ discarding a draft and deleting are pages under a tab, each confirming before it
 acts; so is a preview (``preview.py``), under Workflow.
 
 Who may do what is Wagtail's model permissions on ``DerivedProduct`` (ADR 0066
-§26): ``view`` to open anything here, ``add`` to create, ``change`` to change its
-Settings, discard its draft and preview it, ``publish`` to publish, pause and
+§26): ``view`` to open anything here, ``add`` to create (and preview what the wizard
+is making, ``preview.may_preview``), ``change`` to change its Settings, discard its
+draft and preview it, ``publish`` to publish, pause and
 resume, ``delete`` to delete it, ``view_json`` to see its workflow's JSON.
 Which product an address names goes through the tenancy dispatcher: another
 organisation's is not found.
@@ -61,11 +62,16 @@ def require(request, action: str) -> None:
 
 def get_product(request, pk, action="view"):
     """The organisation's product ``pk``, or 404; refused without permission to ``action`` it."""
-    product = get_org_object_or_404(
-        request, DerivedProduct.objects.select_related("organisation", "output_collection__catalog"), pk=pk
-    )
+    product = get_org_product(request, pk)
     require(request, action)
     return product
+
+
+def get_org_product(request, pk):
+    """The organisation's product ``pk``, or 404: what the user may do with it is the caller's to ask."""
+    return get_org_object_or_404(
+        request, DerivedProduct.objects.select_related("organisation", "output_collection__catalog"), pk=pk
+    )
 
 
 # ---- its status -------------------------------------------------------------------
@@ -164,7 +170,10 @@ def product_page(request, product, active) -> ProductPage:
         facts.append(Fact(_("Made from"), template_name(product)))
 
     reason, tone = "", "critical"
-    if products.has_draft(product):
+    held = products.held_back(product) if product.state == DerivedProduct.State.LIVE else ""
+    if held:
+        reason = _("It does not run, and what it made stands: %(why)s.") % {"why": held}
+    elif products.has_draft(product):
         reason = _("A draft is waiting: the live version runs as published until you publish or discard it.")
         tone = "note"
     elif products.changed_since_published(product):

@@ -100,6 +100,12 @@ forecast run × one forecast window, run when the run closes. `per_arrival`: one
 optional lookback window of periods), run when the period arrives (ADR 0066 §9).
 _Avoid_: trigger mode (the removed definitions' `event | scheduled | manual`), schedule
 
+**Held back**:
+What a live **Derived product** is while a product it matches period to slot (an SPI to its fit) is published with
+another lookback than its own: its units are not run and its outputs stand, until both have one lookback again. Then it
+catches up with what it missed. Not a state anyone sets, unlike paused: it is worked out each time (ADR 0066 §9).
+_Avoid_: paused, blocked, on hold
+
 **Variant**:
 A list-valued argument of a **Derived product** that multiplies its units — one unit per value. A variant that decides
 the output's time (a calendar slot, a forecast window) makes Items in one collection; any other (absolute and relative
