@@ -938,7 +938,7 @@ are drawn; every worker and consumer also reads and writes the database and obje
 | Web Proxy (`...-web-proxy`)               | Nginx                                 | Reverse proxy, static & media, **and the `auth_request` tile auth gateway**|
 | Database (`...-db`)                       | PostgreSQL 18 + TimescaleDB + PostGIS | Models, the zonal-stats hypertable, spatial data                          |
 | Connection Pooler (`...-pgbouncer`)       | PgBouncer                             | Pools DB connections for the app and Martin                               |
-| Cache / Broker (`...-redis`)              | Redis                                 | Celery broker, application cache, and Bucket-notification bus                     |
+| Cache / Broker (`...-redis`)              | Redis                                 | Celery broker, application cache, and Bucket-notification bus. Its data is in the named volume `georiva-redis`, so queued work survives `docker compose down` |
 | Object Storage (`...-minio`)              | MinIO                                 | S3-compatible storage for all binary assets                               |
 | Plugin Installer (`...-plugins`)          | App image, one-shot                   | Installs the source plugins listed in `plugins.toml` into a shared volume, then exits ([ADR-0035](../adr/0035-source-plugins-install-once-into-a-shared-volume.md)) |
 
