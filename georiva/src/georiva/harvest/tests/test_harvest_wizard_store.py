@@ -88,7 +88,7 @@ class StoreWizardMixin(WizardMixin):
         if store:
             data["allow_store"] = "on"
         data.update(typed)
-        return self.client.post(step(4), data)
+        return self.post_page(4, data)
 
     def choose_temperature(self, places=(0,), **changes):
         """Both halves of step 4: tick the field, then accept what was read of it."""
@@ -1153,7 +1153,7 @@ class WizardReadsAFieldAsItIsTickedTests(StoreWizardMixin, TestCase):
             data["allow_store"] = "on"
         data["want"] = [str(index) for index in (indexes if want is None else want)]
         data.update(typed)
-        return self.client.post(reverse("harvest_wizard_step4_read"), data)
+        return self.post_page(4, data, url=reverse("harvest_wizard_step4_read"))
 
     def test_ticking_a_field_reads_one_map_of_it_and_sends_its_card(self):
         answer = self.read(0).json()

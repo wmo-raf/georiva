@@ -175,12 +175,8 @@ def harvest_add_variables(request, pk):
             },
         )
 
-    def keep(work):
-        opened[token]["samples"] = work.get("samples", {})
-        request.session[_ADD_KEY] = {**request.session.get(_ADD_KEY, {}), str(feed.pk): opened}
-
     if feed.is_store:
-        return _add_fields(request, feed, found, opened[token], keep, token)
+        return _add_fields(request, feed, found, opened[token], token)
     return _add_images(request, feed, found, token)
 
 
@@ -201,12 +197,27 @@ def harvest_add_variables_read(request, pk):
     if found is None or not feed.is_store or _add_refusal(feed, found):
         return JsonResponse({"error": _("There is no data store to read from.")}, status=409)
     work = _store_work(feed, found, opened[token])
-
-    def keep():
-        opened[token]["samples"] = work.get("samples", {})
-        request.session[_ADD_KEY] = {**request.session.get(_ADD_KEY, {}), str(feed.pk): opened}
-
+    keep = _keep_samples(request, feed, token, work)
     return read_fields_answer(request, work, keep, pinned=set(feed.pinned_chunk_locations))
+
+
+def _keep_samples(request, feed, token: str, work: dict):
+    """The `keep()` of a read to add from: what was read is kept with its check, in the
+    session as it stands once the read has ended (another tab may have moved it on)."""
+    from .wizard_views import read_session_again, samples_read
+
+    before = dict(work["samples"])
+
+    def keep() -> bool:
+        read_session_again(request)
+        checks = request.session.get(_ADD_KEY, {})
+        check = checks.get(str(feed.pk), {}).get(token)
+        if check is not None:
+            check["samples"] = samples_read(check.get("samples") or {}, before, work["samples"])
+            request.session[_ADD_KEY] = checks
+        return True
+
+    return keep
 
 
 def _add_chrome(request, feed) -> dict:
@@ -379,7 +390,7 @@ def _unread_values(array: dict, read: set[str]) -> list[dict]:
     return [{**axis, "values": values}] if values else []
 
 
-def _add_fields(request, feed, found, opened: dict, keep, token):
+def _add_fields(request, feed, found, opened: dict, token):
     from .setup import SetupRefused, add_harvest_variables
     from .wizard_views import (
         _republish,
@@ -394,7 +405,9 @@ def _add_fields(request, feed, found, opened: dict, keep, token):
     pinned = set(feed.pinned_chunk_locations)
     posted = request.POST if request.method == "POST" else None
     if posted is not None:
-        choice = settle_store_fields(request, work, lambda: keep(work), _("Choose at least one to add."), pinned)
+        choice = settle_store_fields(
+            request, work, _keep_samples(request, feed, token, work), _("Choose at least one to add."), pinned
+        )
         if choice is not None:
             twice = [field["name"] for field in choice["chosen"] if field["key"] in work["read"]]
             try:
