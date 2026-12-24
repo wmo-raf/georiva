@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from django.db import transaction
 from django.utils import timezone
@@ -32,6 +32,9 @@ class PublishPlan:
     retract: list
     #: What changed since it was published, in words (``drafts.what_changed``).
     changed: list = None
+    #: Why each product reading what it makes stops running once it is published, in words
+    #: (``checks.readers_held_by``).
+    held: list = field(default_factory=list)
 
 
 def plan(product) -> PublishPlan:
@@ -41,18 +44,19 @@ def plan(product) -> PublishPlan:
     checks.validate(target)
     digest = target.digest()
     wanted = unit_list.units(target)
+    held = checks.readers_held_by(target)
     if not product.published_digest:
-        return PublishPlan(digest, first=True, rebuild=False, run=wanted, retract=[])
+        return PublishPlan(digest, first=True, rebuild=False, run=wanted, retract=[], held=held)
     rebuild = digest != product.published_digest
     kept = {unit_hash(unit) for unit in unit_list.kept_units(target, read=forecast_runs.run_collections(product))}
     made = _made_units(product)
     retract = [unit for unit in made if unit_hash(unit) not in kept]
     changed = drafts.what_changed(product)
     if rebuild:
-        return PublishPlan(digest, first=False, rebuild=True, run=wanted, retract=retract, changed=changed)
+        return PublishPlan(digest, first=False, rebuild=True, run=wanted, retract=retract, changed=changed, held=held)
     live = {unit_hash(unit) for unit in unit_list.units(product)}
     added = [unit for unit in wanted if unit_hash(unit) not in live]
-    return PublishPlan(digest, first=False, rebuild=False, run=added, retract=retract, changed=changed)
+    return PublishPlan(digest, first=False, rebuild=False, run=added, retract=retract, changed=changed, held=held)
 
 
 def _made_units(product) -> list[dict]:
@@ -71,14 +75,19 @@ def publish(product) -> PublishPlan:
     retract the outputs of the removed units; the new ones are the plan's to run.
     A unit no longer made is forgotten whether or not it has an output: parked or
     failed, nothing makes it again.
+
+    The product is read again, its row held, before it is planned: what is published is what
+    is stored, not what was changed on ``product`` unsaved. An edit saved until then is
+    published with it, a later one waits and is a draft beside it (``drafts.edit``).
     """
     from ..models import DerivedProduct
 
-    planned = plan(product)
-    target = drafts.edited(product)
-    # The forecasts its outputs were made from: asked before it reads any other.
-    read = [] if planned.first else forecast_runs.run_collections(product)
     with transaction.atomic():
+        drafts.lock(product)
+        planned = plan(product)
+        target = drafts.edited(product)
+        # The forecasts its outputs were made from: asked before it reads any other.
+        read = [] if planned.first else forecast_runs.run_collections(product)
         product.graph, product.arguments, product.variants = target.graph, target.arguments, target.variants
         product.draft = None
         product.published_digest = planned.digest
@@ -164,6 +173,10 @@ def adopt_process_versions(product) -> bool:
     if product.state != DerivedProduct.State.LIVE or not drafts._only_versions_changed(product):
         return False
     with transaction.atomic():
+        drafts.lock(product)
+        # Published or paused since it was read: what is stored now decides.
+        if product.state != DerivedProduct.State.LIVE or not drafts._only_versions_changed(product):
+            return False
         product.published_digest = product.digest()
         product.published_versions = workflow.process_versions(product.graph)
         product.save(update_fields=["published_digest", "published_versions", "modified"])

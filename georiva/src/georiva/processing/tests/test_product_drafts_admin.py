@@ -92,6 +92,72 @@ class DraftAdminTests(AdminTestCase):
         self.assertEqual(len(run.call_args.kwargs["only"]), 101)
 
 
+class AddressOfAReadProductTests(AdminTestCase):
+    """A product others read keeps its address name and catalog: they name it by them (#1078)."""
+
+    def setUp(self):
+        super().setUp()
+        self.normal = self.product()
+        self.other = Catalog.objects.create(
+            organisation=self.organisation, name="Other", slug="other", file_format="geotiff"
+        )
+        self.url = reverse("products_settings_step", args=[self.normal.pk, "outputs"])
+        self.answers = {"name": "Mean", "slug": "t2m-mean", "catalog": self.catalog.pk}
+
+    def reader(self, reads="models/t2m-mean"):
+        return products.new_product(
+            organisation=self.organisation,
+            name="Max of mean",
+            slug="max-of-mean",
+            graph=reduce_over_t("max", collection_id=reads, units="degC"),
+            arguments={"range": ["2026-01-01T00:00:00Z", "2026-01-04T00:00:00Z"]},
+            output_catalog=self.catalog,
+            output_variable="t2m",
+        )
+
+    def assertKept(self, reader):
+        self.normal.refresh_from_db()
+        self.assertEqual((self.normal.slug, self.normal.output_catalog), ("t2m-mean", self.catalog))
+        self.assertEqual(products.inputs(products.edited(reader))[0].maker, self.normal)
+
+    def test_the_address_name_and_catalog_are_refused_a_change_naming_the_reader(self):
+        reader = self.reader()
+
+        for change in ({"slug": "t2m-normal"}, {"catalog": self.other.pk}):
+            with self.subTest(change):
+                self.assertContains(self.client.post(self.url, {**self.answers, **change}), "Max of mean reads")
+                self.assertKept(reader)
+
+    def test_its_name_still_changes(self):
+        self.reader()
+
+        self.assertRedirects(self.client.post(self.url, self.answers), self.url)
+
+        self.normal.refresh_from_db()
+        self.assertEqual(self.normal.name, "Mean")
+
+    def test_a_reader_whose_draft_only_reads_it_counts(self):
+        reader = self.reader(reads="models/daily")
+        products.publish(reader)
+        products.edit(reader, graph=reduce_over_t("max", collection_id="models/t2m-mean", units="degC"))
+
+        self.assertContains(self.client.post(self.url, {**self.answers, "slug": "t2m-normal"}), "Max of mean reads")
+        self.assertKept(reader)
+
+    def test_a_product_nothing_reads_takes_another_address_name(self):
+        self.client.post(self.url, {**self.answers, "slug": "t2m-normal"})
+
+        self.normal.refresh_from_db()
+        self.assertEqual(self.normal.slug, "t2m-normal")
+
+    def test_the_wizard_saving_its_draft_again_is_refused_it_too(self):
+        reader = self.reader()
+
+        with self.assertRaisesMessage(ValueError, "Max of mean reads"):
+            self.product(slug="t2m-normal", into=self.normal)
+        self.assertKept(reader)
+
+
 class DiscardAdminTests(AdminTestCase):
     def test_discarding_a_draft_is_offered_as_the_destructive_action_it_is(self):
         product = self.live()

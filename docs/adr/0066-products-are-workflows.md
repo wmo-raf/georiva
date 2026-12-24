@@ -133,7 +133,10 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
      run per arrival and for any other whose workflow reads it (a fit to 3-month totals). A process parameter
      declared `Field.LOOKBACK` is bound to it when the step is added; one given another size is refused in words.
      A product matching each period to what another product made for its slot (an SPI to its fit) reads as many
-     periods as that product was made from, where that product names a lookback.
+     periods as that product was made from, where that product names a lookback. The other product changes first,
+     since its reader cannot be published against the one that is live: its Publish page names each live product that
+     will then differ. Such a reader is held back (#1078): it runs nothing, by an arrival, a sweep or by hand, its
+     outputs stand, and its page says why, until it is published with the same lookback or the other has its own back.
    - Readiness stays generic: the required inputs are present. Conditions on the data (a minimum count of years)
      belong to the process. A `per_run` unit also needs its window whole: the step at its end, and the one at its
      start or, for the run's first window, the run's first step (the first the run is expected to hold, else one no
@@ -178,6 +181,8 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
     forecast (a harvest's Rolling window): they go when they age out of their own collection (ADR 0041). Of either,
     a day or a variant the product no longer makes is withdrawn, and so is an aged-out run's output when the
     product reads another forecast instead.
+    Publishing holds the product's row from before it plans until it is done. An edit saved meanwhile waits, then is
+    a draft beside the version just published; only publishing writes a published product's live version (#1078).
 
 13. **Recompute follows lineage.** When an input Item is replaced, the outputs linked to it by `DerivationLink` are
     stale and rebuilt through the same path as a digest change. This is what makes lookback windows safe.
@@ -203,6 +208,8 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
     another product reads what it makes (made yet or not): its Delete page names those products, which are
     deleted, or changed to read something else, first. Kept outputs would leave a reader running on data
     nothing updates, and retracted ones would leave it without an input; neither is decided for it.
+    A reader names what it reads by catalog and address name, so before the output is made, when both may still
+    change, a change of either is refused too while a product, or its draft, reads it (#1078).
     Deleting a feed deletes its catalog, and with it any product output there: its Delete page names the
     products losing their outputs and those losing an input, and pauses the live ones, kept for the user to
     change and resume. Removing one collection from a feed does the same (#1076), and so does deleting a Catalog

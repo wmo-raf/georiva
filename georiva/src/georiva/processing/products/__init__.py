@@ -87,6 +87,7 @@ from .arrivals import (
     units_for_periods,
 )
 from .checks import (
+    held_back,
     lookback,
     period_loads,
     validate,
@@ -264,6 +265,7 @@ __all__ = [
     "draws_areas",
     "cell_km",
     "has_draft",
+    "held_back",
     "inputs",
     "lookback",
     "maker_of",

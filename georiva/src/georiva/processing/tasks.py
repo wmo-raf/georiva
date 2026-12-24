@@ -80,8 +80,8 @@ def run_unit_task(
 
     product = product_units(engine_type)
     if product is None:
-        # Paused since it was queued, say: resuming the product queues what it is missing.
-        logger.error("No live product '%s' — dropping unit", engine_type)
+        # Paused or held back since it was queued, say: once it runs again, what it is missing is queued.
+        logger.error("No live product '%s' that runs — dropping unit", engine_type)
         DerivationRun.note_not_queued(engine_type, [unit])
         return
 

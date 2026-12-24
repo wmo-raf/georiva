@@ -6,10 +6,11 @@ import copy
 from datetime import datetime
 
 from django.core.exceptions import ValidationError
+from django.db import transaction
 
 from ..workflows import load, refs
 from ..workflows import run as workflow
-from . import checks
+from . import checks, drafts
 from .constants import RANGE, UNDO_RUNNING_TOTAL, VARIANT_COLLECTIONS, WINDOW_STATISTIC
 
 
@@ -57,7 +58,11 @@ def new_product(
     into=None,
 ):
     """A draft product of ``organisation``, each load given the unit it reads in; or ``into``, a draft
-    never published, made that product instead (the wizard's draft, as its answers change)."""
+    never published, made that product instead (the wizard's draft, as its answers change).
+
+    Raises ``ValueError`` for a draft published since, or one others read whose address would change
+    (``lineage.address_problem``)."""
+    from .. import lineage
     from ..models import DerivedProduct
 
     fields = {
@@ -74,12 +79,17 @@ def new_product(
     }
     if into is None:
         return DerivedProduct.objects.create(**fields)
-    if into.published_digest:
-        raise ValueError(f"{into.name} is published: it is changed through its draft")
-    for name_, value in fields.items():
-        setattr(into, name_, value)
-    into.draft = None
-    into.save()
+    with transaction.atomic():
+        drafts.lock(into)
+        if into.published_digest:
+            raise ValueError(f"{into.name} is published: it is changed through its draft")
+        before = copy.copy(into)
+        for name_, value in fields.items():
+            setattr(into, name_, value)
+        if problem := lineage.address_problem(before, into):
+            raise ValueError(problem)
+        into.draft = None
+        into.save()
     return into
 
 

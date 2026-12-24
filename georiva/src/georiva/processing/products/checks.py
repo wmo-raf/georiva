@@ -102,10 +102,28 @@ def _step_problems(product) -> list[str]:
     return [problem.message for problem in found]
 
 
-def _matched_lookback_problems(product) -> list[str]:
+def held_back(product) -> str:
+    """Why a published ``product`` does not run, though live: a product it matches by slot was published
+    with another lookback since, and comparing the two would give wrong values (ADR 0066 §9). Empty when it
+    runs. What it made stands until both have one lookback."""
+    return "; ".join(_matched_lookback_problems(product))
+
+
+def readers_held_by(target) -> list[str]:
+    """Why each live product reading what ``target`` makes would be :func:`held_back` once ``target``
+    — a draft, as it will be — is published."""
+    found = []
+    for reader in lineage.downstream(target):
+        if reader.state == reader.State.LIVE:
+            found.extend(_matched_lookback_problems(reader, instead=target))
+    return found
+
+
+def _matched_lookback_problems(product, instead=None) -> list[str]:
     """A product matching each period to what another product made for its slot (an index to its fit, an
     anomaly to its normal) reads that many periods as the other was made from: an SPI-3 reads three months as
-    its fit was fitted to 3-month totals. Checked where the other product names a lookback."""
+    its fit was fitted to 3-month totals. Checked where the other product names a lookback. ``instead`` stands in
+    for the stored product with its pk, and only what is read of it is checked."""
     matched = set()
     for node in workflow.nodes(product.graph).values():
         for name in SLOT_MATCHING.get(node.get("process_id"), ()):
@@ -119,6 +137,10 @@ def _matched_lookback_problems(product) -> list[str]:
         maker = entry.maker
         if entry.node_id not in matched or maker is None or maker == product:
             continue
+        if instead is not None:
+            if maker != instead:
+                continue
+            maker = instead
         if LOOKBACK not in (maker.arguments or {}) or maker in [m for m, _ in problems]:
             continue
         theirs, ours = lookback(maker), lookback(product)
