@@ -34,7 +34,8 @@ class FeedTick:
 
     @classmethod
     def begin(cls, data_feed_id) -> FeedTick | None:
-        """A new tick over all the feed's collections, or None for a feed switched off or deleted."""
+        """A new tick over all the feed's collections, or None for a feed switched off, deleted
+        or left without a catalog."""
         from georiva.sources.models import DataFeedCollectionLink
 
         data_feed = _active_feed(data_feed_id)
@@ -45,7 +46,7 @@ class FeedTick:
 
     @classmethod
     def resume(cls, data_feed_id, link_ids, aborted_in=None) -> FeedTick | None:
-        """The tick `task_args` described, or None if its feed has since been switched off or deleted."""
+        """The tick `task_args` described, or None if its feed can no longer run, as for `begin`."""
         data_feed = _active_feed(data_feed_id)
         if data_feed is None:
             return None
@@ -106,4 +107,9 @@ def _turn(link):
 def _active_feed(data_feed_id):
     from georiva.sources.models import DataFeed
 
-    return DataFeed.objects.filter(pk=data_feed_id, is_active=True).first()
+    data_feed = DataFeed.objects.filter(pk=data_feed_id, is_active=True).first()
+    if data_feed is not None and data_feed.catalog_id is None:
+        # Its catalog was deleted, and its collections with it: the feed and its schedule stay.
+        logger.warning("Data feed %s has no catalog to fetch into: nothing run", data_feed_id)
+        return None
+    return data_feed

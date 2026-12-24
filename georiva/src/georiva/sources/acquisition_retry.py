@@ -40,7 +40,7 @@ def _collection_for(fetched_file, feed):
 
 def retry_fetch(fetched_file):
     """Re-fetch one FetchedFile in place and recompute its run's counters."""
-    from georiva.sources.fetch.base import FileRequest
+    from georiva.sources.fetch.base import FailureScope, FetchResult, FileRequest
 
     if not fetched_file.request_payload:
         raise RetryNotPossible("no stored request on this record")
@@ -58,7 +58,13 @@ def retry_fetch(fetched_file):
     fetched_file.save(update_fields=["error", "skip_reason", "failure_scope", "completed_at"])
     fetched_file.mark_fetching()
 
-    result = loader.fetch_one(request)
+    try:
+        result = loader.fetch_one(request)
+    except Exception as exc:
+        # The source could not be connected to. The row is Fetching, which nothing else
+        # settles: left so, it is offered no Retry and no run plans it again (#1076).
+        logger.exception("FetchedFile %s: could not be fetched again", fetched_file.pk)
+        result = FetchResult(request=request).fail(f"{type(exc).__name__}: {exc}", FailureScope.SOURCE)
     if result.success:
         fetched_file.mark_stored(bytes_transferred=result.bytes_transferred or 0)
     else:

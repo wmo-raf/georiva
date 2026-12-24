@@ -42,12 +42,14 @@ class FeedTickYieldsTests(TestCase):
         ]
         self.first, self.second, self.third = self.links
 
+        self.plan = lambda collection: [
+            FileRequest(identifier=f"{collection.slug}-f", filename=f"{collection.slug}.grib")
+        ]
+
         def get_loader(feed, collection=None):
             source = MagicMock()
             source.name = "test"
-            source.generate_requests_for_collection.return_value = [
-                FileRequest(identifier=f"{collection.slug}-f", filename=f"{collection.slug}.grib")
-            ]
+            source.generate_requests_for_collection.side_effect = self.plan
             loader = Loader(data_source=source, collection=collection, data_feed=feed)
             loader._already_exists = lambda request: False
             loader._find_existing_catalog_path = lambda request: None
@@ -77,6 +79,20 @@ class FeedTickYieldsTests(TestCase):
 
         self.assertEqual(self._fetched(), ["first"])
         self.enqueued.assert_called_once_with(self.feed.pk, [self.second.pk, self.third.pk], None)
+
+    def test_a_source_that_fails_as_its_plan_is_read_is_not_asked_again_by_the_tick(self):
+        """A plan written as a generator raises only once it is read (#1076)."""
+
+        def plan(collection):
+            raise OSError("no route to host")
+            yield
+
+        self.plan = plan
+
+        run_data_feed_loader(self.feed.pk)
+
+        self.assertEqual(FetchRun.objects.get().error_message, "Stopped: OSError: no route to host")
+        self.enqueued.assert_called_once_with(self.feed.pk, [self.second.pk, self.third.pk], "First")
 
     def test_the_continuation_runs_the_next_collection_and_enqueues_what_is_left(self):
         self._continue([self.second.pk, self.third.pk])
@@ -130,6 +146,16 @@ class FeedTickYieldsTests(TestCase):
             continue_data_feed_tick(feed_pk, [self.second.pk, self.third.pk], None)
 
         self.enqueued.assert_not_called()
+
+    def test_a_feed_whose_catalog_was_deleted_runs_nothing_and_says_so(self):
+        # Deleted from the Catalogs index: the feed stays, and its schedule goes on firing.
+        self.feed.catalog.delete()
+
+        with self.assertLogs("georiva.sources.feed_tick", "WARNING") as logs:
+            self.assertIsNone(run_data_feed_loader(self.feed.pk))
+
+        self.assertIn("has no catalog", logs.output[0])
+        self.assertEqual(self._fetched(), [])
 
     def test_the_continuation_carries_which_collection_found_the_source_down(self):
         self._continue([self.second.pk, self.third.pk], "First")

@@ -54,13 +54,12 @@ def failed_and_not_attempted(run) -> tuple[int, int]:
     """How many of a run's files failed, and how many it stopped before trying.
 
     `files_failed` counts both, as a file never reached is stored as a failed row that can be
-    retried. Nothing went wrong with it, so the pages of a run that stopped say the two apart.
+    retried. Nothing went wrong with it, so the pages of a run that has ended say the two apart.
     """
     from georiva.sources.fetch.base import FailureScope
     from georiva.sources.models import FetchedFile, FetchRun
 
-    stopped = (FetchRun.Status.CANCELLED, FetchRun.Status.FAILED, FetchRun.Status.INTERRUPTED)
-    if run.status not in stopped or not run.files_failed:
+    if run.status == FetchRun.Status.RUNNING or not run.files_failed:
         return run.files_failed, 0
     untried = run.fetched_files.filter(
         status=FetchedFile.Status.FAILED, failure_scope=FailureScope.NOT_ATTEMPTED
@@ -238,7 +237,7 @@ def retry_display(run):
         text = _("Retry %(n)d/%(max)d due at %(time)s")
         own = {"text": text % {"n": run.retry_number, "max": max_retries(), "time": due}}
     elif run.parked:
-        done = run.resume_generation()
+        done = run.retries_used()
         own = {"text": _("Retries exhausted (%(n)d/%(max)d)") % {"n": done, "max": max_retries()}}
 
     earlier = run.resumed_from

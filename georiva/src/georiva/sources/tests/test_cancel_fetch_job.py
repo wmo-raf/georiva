@@ -263,20 +263,39 @@ class CancelWhereNoFileArrivesTests(FetchJobTestCase):
 
 
 class CancelWhilePlanningTests(FetchJobTestCase):
+    def before_the_run_begins(self, then):
+        """The cancel comes as the job gets the collection's source ready, before its run."""
+        source = self.data_source
+
+        def data_source(collection):
+            self.cancel()
+            then()
+            return source(collection)
+
+        self.data_source = data_source
+
+    def no_route(self):
+        raise OSError("no route to host")
+
+    def cancel_then_fail(self):
+        self.cancel()
+        self.no_route()
+
     def test_before_the_run_begins_nothing_is_fetched_or_recorded(self):
-        self.planning = self.cancel
+        self.before_the_run_begins(then=lambda: None)
 
         job = self.run_job()
 
         self.assertEqual((self.fetched, job.state), ([], "cancelled"))
         self.assertFalse(FetchRun.objects.exists())
 
-    def test_while_the_run_plans_its_files_say_they_were_not_fetched(self):
-        def once_the_run_is_going():
-            if FetchRun.objects.exists():
-                self.cancel()
+    def test_a_failure_before_the_run_begins_is_still_a_cancel(self):
+        self.before_the_run_begins(then=self.no_route)
 
-        self.planning = once_the_run_is_going
+        self.assertEqual(self.run_job().state, "cancelled")
+
+    def test_while_the_run_plans_its_files_say_they_were_not_fetched(self):
+        self.planning = self.cancel
 
         job = self.run_job()
 
@@ -284,21 +303,8 @@ class CancelWhilePlanningTests(FetchJobTestCase):
         self.assertEqual(FetchRun.objects.get().status, FetchRun.Status.CANCELLED)
         self.assertEqual(self.rows(), [NOT_FETCHED] * 4)
 
-    def cancel_then_fail(self, *, run_is_going):
-        def planning():
-            if FetchRun.objects.exists() == run_is_going:
-                self.cancel()
-                raise OSError("no route to host")
-
-        return planning
-
-    def test_planning_that_fails_after_the_cancel_is_still_a_cancel(self):
-        self.planning = self.cancel_then_fail(run_is_going=False)
-
-        self.assertEqual(self.run_job().state, "cancelled")
-
     def test_a_run_whose_planning_fails_after_the_cancel_is_cancelled(self):
-        self.planning = self.cancel_then_fail(run_is_going=True)
+        self.planning = self.cancel_then_fail
 
         self.assertEqual(self.run_job().state, "cancelled")
         run = FetchRun.objects.get()

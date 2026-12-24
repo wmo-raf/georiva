@@ -60,13 +60,10 @@ class LoaderJobType(JobType):
         Execute Loader runs for one or all collections in the DataFeed.
 
         Progress budget (100 points) is split evenly across collections.
-        Within each collection's slice:
-          - small portion for request planning
-          - rest for file fetches (one tick per file)
+        A collection's slice moves one step per file fetched, once its run has planned.
         """
         from georiva.core.models import Collection
 
-        from .loader import Loader, plan_requests
         from .models import DataFeed
 
         progress.increment(5, state="Loading data feed…")
@@ -100,77 +97,83 @@ class LoaderJobType(JobType):
         per_col_budget = 95 // len(collections)
 
         for i, collection in enumerate(collections, 1):
-            col_label = collection.name
-            prefix = f"[{i}/{len(collections)}] {col_label}"
+            self._fetch_collection(
+                job, progress, data_feed, collection, place=f"{i}/{len(collections)}", budget=per_col_budget
+            )
 
-            job.collection = collection
-            job.save(update_fields=["collection"])
+    def _fetch_collection(self, job, progress, data_feed, collection, *, place, budget) -> None:
+        """One collection's run, moving the job's progress by `budget` points; `place` is
+        which of the job's collections it is, "2/3"."""
+        from .loader import Loader
 
-            progress.increment(0, state=f"{prefix} — planning…")
+        col_label = collection.name
+        prefix = f"[{place}] {col_label}"
 
-            data_source = data_feed.get_data_source(collection=collection)
-            # A retry's plan is its earlier run's failed requests; the source is not asked.
-            requests = list(plan_requests(data_source, collection, job.resume_of_run))
+        job.collection = collection
+        job.save(update_fields=["collection"])
 
-            if self._is_cancelled(job):
-                raise JobCancelled
+        progress.increment(0, state=f"{prefix} — planning…")
 
-            job.files_total += len(requests)
+        data_source = data_feed.get_data_source(collection=collection)
+        if self._is_cancelled(job):
+            raise JobCancelled
+
+        # This collection's share of the bar: a step a file, once the run knows how many.
+        stage = None
+
+        def on_planned(count):
+            nonlocal stage
+            job.files_total += count
             job.save(update_fields=["files_total"])
+            logger.info("LoaderJob %d (%s): %d files to fetch", job.id, col_label, count)
+            stage = progress.create_child(represents=budget, total=max(count, 1))
 
-            logger.info(
-                "LoaderJob %d (%s): %d files to fetch",
+        def on_file_fetched(request, fetch_result):
+            job.files_fetched += 1
+            job.bytes_transferred += fetch_result.bytes_transferred or 0
+            job.save(update_fields=["files_fetched", "bytes_transferred"])
+            stage.increment(state=f"[{col_label}] {request.filename}")
+
+        # The run plans, and only the run: planning may ask the source, and when that
+        # fails it is the run that stops and is due a retry (ADR 0031 §4, §7).
+        loader = Loader(
+            data_source=data_source,
+            collection=collection,
+            data_feed=data_feed,
+            on_planned=on_planned,
+            on_file_fetched=on_file_fetched,
+            resumed_from=job.resume_of_run,
+            loader_job=job,
+        )
+        # With nothing to fetch too: the run it records is what says a retry was made,
+        # and without one the sweep would dispatch the retry again at every pass.
+        result = loader.run()
+        if stage is None:
+            progress.increment(budget, state=f"{prefix} — could not be planned")
+        elif not result.files_requested:
+            stage.increment(state=f"{prefix} — no files to fetch")
+
+        job.files_skipped += result.files_skipped
+        job.files_failed += result.files_failed
+        job.save(update_fields=["files_skipped", "files_failed"])
+
+        logger.info(
+            "LoaderJob %d (%s): %s",
+            job.id,
+            col_label,
+            result.summary(),
+        )
+
+        if result.cancelled:
+            raise JobCancelled
+
+        if result.files_failed > 0 and result.files_fetched == 0:
+            logger.error(
+                "LoaderJob %d (%s): all fetches failed — %s",
                 job.id,
                 col_label,
-                len(requests),
+                "; ".join(result.errors[:3]),
             )
-
-            fetch_stage = progress.create_child(
-                represents=per_col_budget,
-                total=max(len(requests), 1),
-            )
-
-            def on_file_fetched(request, fetch_result, _stage=fetch_stage, _label=col_label):
-                job.files_fetched += 1
-                job.bytes_transferred += fetch_result.bytes_transferred or 0
-                job.save(update_fields=["files_fetched", "bytes_transferred"])
-                _stage.increment(state=f"[{_label}] {request.filename}")
-
-            loader = Loader(
-                data_source=data_source,
-                collection=collection,
-                data_feed=data_feed,
-                on_file_fetched=on_file_fetched,
-                resumed_from=job.resume_of_run,
-                loader_job=job,
-            )
-            # With nothing to fetch too: the run it records is what says a retry was made,
-            # and without one the sweep would dispatch the retry again at every pass.
-            result = loader.run()
-            if not requests:
-                fetch_stage.increment(state=f"{prefix} — no files to fetch")
-
-            job.files_skipped += result.files_skipped
-            job.files_failed += result.files_failed
-            job.save(update_fields=["files_skipped", "files_failed"])
-
-            logger.info(
-                "LoaderJob %d (%s): %s",
-                job.id,
-                col_label,
-                result.summary(),
-            )
-
-            if result.cancelled:
-                raise JobCancelled
-
-            if result.files_failed > 0 and result.files_fetched == 0:
-                logger.error(
-                    "LoaderJob %d (%s): all fetches failed — %s",
-                    job.id,
-                    col_label,
-                    "; ".join(result.errors[:3]),
-                )
 
     @staticmethod
     def _park_run_not_retried(job) -> None:

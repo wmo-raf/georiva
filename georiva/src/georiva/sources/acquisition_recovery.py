@@ -239,9 +239,8 @@ def _record_in_schedule(run) -> None:
 def _record_cancelled_run(run) -> None:
     """Count the run in the feed's schedule, as its worker would have: not due again at once,
     and nothing said of the source. A newer run's stamps stand."""
-    before = _before(run)
-    run.data_feed.collection_links.filter(before, collection=run.collection_id).update(last_run_at=run.started_at)
-    type(run.data_feed)._base_manager.filter(before, pk=run.data_feed_id).update(last_run_at=run.started_at)
+    _record_in_schedule(run)
+    type(run.data_feed)._base_manager.filter(_before(run), pk=run.data_feed_id).update(last_run_at=run.started_at)
 
 
 def _backfill_feed_stats(run) -> None:
