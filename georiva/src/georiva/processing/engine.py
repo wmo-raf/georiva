@@ -409,7 +409,8 @@ def _run_unit(
         ihash = compute_input_hash(resolved, product.version)
 
         # What retention left of its inputs never replaces an output made from all of them (ADR 0041).
-        if input_state(product, run, resolved) is InputState.KEPT:
+        state = input_state(product, run, resolved)
+        if state is InputState.KEPT:
             logger.info("[unit %s] %s SKIP — retention deleted inputs of its output, which is kept as it is", pos, tag)
             event = run.mark_skipped(input_hash=run.input_hash)
             _log_progress(origin, unit_total)
@@ -421,7 +422,7 @@ def _run_unit(
         if not product.readiness(unit, resolved):
             missing = [ri.name for ri in resolved.values() if ri.required and not ri.present]
             if run.produced_item_id is not None:
-                if run.input_hash == ihash:
+                if state is InputState.UNCHANGED:
                     # Nothing it was built from has changed; a readiness that
                     # turned false on its own (a count, a window) withdraws nothing.
                     event = run.mark_skipped(input_hash=ihash)

@@ -199,7 +199,8 @@ files this way itself, or the feed states where else its run time is found
 from `incoming` and `sources`, and does not resolve collections; that is the ingestion service's job.
 
 Once a file's Items are published, ingestion sends `items_published` (`ingestion/domain_signals.py`) after the commit,
-and the derived products that read that collection are dispatched for each new Item.
+and the derived products that read that collection are dispatched for each new Item. A harvest sends it too, for the
+Items it indexed or re-synced, and once for each harvested asset made local.
 
 ### What happens to the raw file
 

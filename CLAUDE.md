@@ -166,7 +166,7 @@ georiva/src/georiva/          # Main Django application
 │   ├── units.py              # What the engine passes around: ProductionUnit, ResolvedInput, OutputItem/OutputAsset,
 │   │                         #   unit_hash, compute_input_hash
 │   ├── staleness.py          # Whether a unit's inputs changed since its output was made, or only aged out (`input_state`):
-│   │                         #   the engine and the sweep ask here, never compare `input_hash` themselves
+│   │                         #   the engine and the sweep ask here, never compare a run's `input_hash` themselves
 │   ├── invocation.py         # The sweeps and redispatch of known units: stale inputs, stale locks, parked and
 │   │                         #   failed units, forward invalidation through DerivationLink
 │   ├── models.py             # DerivationRun, DerivationLink (lineage: derived Item ← source Item),

@@ -53,9 +53,10 @@ Two things happened to the orphan afterwards, both by accident:
 
 5. **A re-dispatch that loses the lock is caught by the sweep.** A unit RUNNING when its input is deleted refuses the
    re-dispatch, and its own attempt then fails on the vanished input, leaving a FAILED run whose earlier item is still
-   served — and `sweep_stale_units` looks only at completed runs. The same sweep therefore also re-runs every FAILED
-   run that still has a produced item and whose unit is no longer ready, with reason `input_deleted`; the engine then
-   retracts. A failed unit whose inputs still resolve waits for its retry (ADR 0066 §13).
+   served — and `sweep_stale_units` looks only at completed runs. The pass over FAILED runs (`retry_failed_units`)
+   therefore re-runs one that still has a produced item and whose unit is no longer ready, with reason
+   `input_deleted`, and the engine then retracts. It does so at once when the inputs are not those the unit failed on,
+   and otherwise when its retry is due; so does a failed unit whose inputs still resolve (ADR 0066 §13).
 
 The same rule applies on every path that re-runs a unit, not only an input delete: a stale-sweep re-run that finds its
 unit not ready also retracts, which ends the forever-failing promotion.

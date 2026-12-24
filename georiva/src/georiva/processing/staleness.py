@@ -1,6 +1,8 @@
 """Whether the inputs of a unit changed since its output was made: the one place that is decided.
 
-The engine asks before it runs a unit, and the sweep before it queues one. A recorded
+The engine asks before it runs a unit, and the sweep before it queues one. Two other questions are not this
+one: whether the Item a unit writes to already holds the output of these inputs (``engine._is_current``), and
+whether a failed unit has other inputs than it failed on (``DerivationRun.failed_inputs``). A recorded
 ``DerivationRun.input_hash`` is taken before the inputs are read, so an input written while
 its unit runs is a change the next sweep finds (#1078).
 """
