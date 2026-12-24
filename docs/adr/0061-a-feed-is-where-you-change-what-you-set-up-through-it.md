@@ -49,8 +49,8 @@ A step that covers many objects — Collections, a harvest's Variables — lists
 step, inside the feed's page, with that object's own tabs and a Save of its own. A Collection's sub-page has its
 Settings tabs (Describe, Publishing, Forecast retention, Area statistics, Timeseries) and Variables; a Variable's has
 Describe, Units, Time statistic and Styling. A tab the feed owns is put beside them: a pull feed's per-collection
-"Source" (the link's config and cadence), a harvest Variable's "Mapping". The breadcrumbs run Feeds → feed → Settings
-→ the object, and a save returns to where it was made.
+"Source" (the link's config and cadence), a harvest Variable's "Mapping" (not a vector's, ADR 0048). The breadcrumbs
+run Feeds → feed → Settings → the object, and a save returns to where it was made.
 
 The Collections tab leaves the feed's tab strip: it is the Collections step. Products stays a tab, because most of
 what it holds is acted on (run, toggle, re-bind), not set.

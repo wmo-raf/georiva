@@ -475,15 +475,29 @@ class EditStoreFeedWithWindTests(StoreFeedFormMixin, TestCase):
         self.assertIn("Wind speed 10m", self.errors(response))
         self.assertEqual(VariableMapping.objects.count(), 2)
 
-    def test_nor_mapped_to_another_array(self):
+    def test_a_wind_follows_a_part_mapped_to_another_array(self):
         HarvestFeed.objects.filter(pk=self.feed.pk).update(
             surveyed_assets=[{"key": "wind_u_10m"}, {"key": "wind_v_10m"}, {"key": "wind_v_100m"}]
         )
 
-        response = self.edit(self.posted_rows(asset_key="wind_v_100m"))
+        with mock.patch.object(HarvestFeed, "run_now") as run_now, self.captureOnCommitCallbacks(execute=True):
+            response = self.edit(self.posted_rows(asset_key="wind_v_100m"))
+
+        self.assertRedirects(response, form_url("edit", pk=self.feed.pk))
+        speed = Variable.objects.get(slug="wind_speed_10m")
+        self.assertEqual(speed.vector_components.arrays, ("wind_u_10m", "wind_v_100m"))
+        run_now.assert_called_once()
+
+    def test_a_wind_is_not_mapped_itself(self):
+        HarvestFeed.objects.filter(pk=self.feed.pk).update(
+            surveyed_assets=[{"key": "wind_u_10m"}, {"key": "wind_v_10m"}, {"key": "wind_v_100m"}]
+        )
+        speed = Variable.objects.get(slug="wind_speed_10m")
+
+        response = self.edit([*self.posted_rows(), {"asset_key": "wind_v_100m", "variable": speed.pk}])
 
         self.assertEqual(response.status_code, 200)
-        self.assertIn("Wind speed 10m", self.errors(response))
+        self.assertIn("computed from its two parts", self.errors(response))
 
 
 class EditStoreFeedSelectionTests(StoreFeedFormMixin, TestCase):
