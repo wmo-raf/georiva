@@ -54,6 +54,10 @@ class UpstreamTimedOut(UpstreamUnreachable):
     the same read often succeeds a moment later: it is worth trying again."""
 
 
+class UpstreamNotFound(UpstreamUnreachable):
+    """The Upstream answered that there is nothing at the address."""
+
+
 @dataclass(frozen=True)
 class CubeDimension:
     """One dimension of a collection's cube, as the collection describes it."""
@@ -386,8 +390,9 @@ class UpstreamCatalogClient(Protocol):
         """What the Upstream's root address says of it."""
 
     def describe_collection(self, collection_id: str) -> UpstreamCollection | None:
-        """The Upstream's own description of one collection; `None` when it has
-        none to give. Raises only when the root itself cannot be read."""
+        """The Upstream's own description of one collection; `None` when it says
+        it has none. One that did not answer is raised, never `None`: the
+        survey judges on this, and a verdict can stop a feed (#1077)."""
 
     def bucket_region(self, bucket: str) -> str | None:
         """The region a public `s3://` bucket lives in; `None` when that cannot be found. Never raises."""
@@ -1739,6 +1744,16 @@ def _rfc3339(when: datetime) -> str:
     return when.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _listing(page: dict, key: str, url: str) -> list:
+    """What `page` lists under `key`. A page with no such list is no page of a
+    listing, whatever its status said: some gateways answer an error as a
+    success, and taken for an empty listing it reads as "everything is gone" (#1077)."""
+    listed = page.get(key)
+    if not isinstance(listed, list):
+        raise UpstreamUnreachable(f"upstream catalog answered with no list of {key} for {url}")
+    return listed
+
+
 def _scheme_host_port(url: str) -> tuple[str, str | None, int | None]:
     """Where `url` is, a port left out being the scheme's own: spelled out or not, it is one place."""
     parts = urlsplit(url)
@@ -1856,7 +1871,7 @@ class StacApiClient:
             yield from self._linked_collections(self.describe_root())
             return
         for page, page_url in self._pages(f"{self.url}/collections"):
-            for payload in page.get("collections") or []:
+            for payload in _listing(page, "collections", page_url):
                 if isinstance(payload, dict):
                     yield parse_collection(payload, base_url=page_url)
 
@@ -1898,15 +1913,20 @@ class StacApiClient:
 
     def _follow(self, href: str | None, collection_id: str) -> UpstreamCollection | None:
         """The collection document at `href`, when it is on the operator's own
-        host, answers, and is a collection: a child link is the Upstream's content."""
+        host: a child link is the Upstream's content. `None` when the Upstream says
+        there is none, or that it is another catalog. Raises `UpstreamUnreachable`
+        when it does not answer, or answers with anything else (#1077)."""
         if href is None or not self._is_ours(href):
             return None
         try:
             page, url = self._get(href, None)
-        except UpstreamUnreachable:
+        except UpstreamNotFound:
             return None
-        if page.get("type") not in (None, "Collection"):
+        kind = page.get("type")
+        if kind == "Catalog":
             return None
+        if kind != "Collection" and (kind is not None or not page.get("id")):
+            raise UpstreamUnreachable(f"upstream catalog answered with no collection for {url}")
         described = parse_collection(page, base_url=url)
         # The id the root's link gave is the one the operator was offered and picks by.
         return replace(described, id=collection_id)
@@ -1917,7 +1937,7 @@ class StacApiClient:
         if start or end:
             params["datetime"] = f"{_rfc3339(start) if start else '..'}/{_rfc3339(end) if end else '..'}"
         for page, page_url in self._pages(f"{self.url}/collections/{collection_id}/items", params):
-            for payload in page.get("features") or []:
+            for payload in _listing(page, "features", page_url):
                 if isinstance(payload, dict):
                     yield parse_item(payload, base_url=page_url)
 
@@ -1999,6 +2019,10 @@ class StacApiClient:
     def describe_root(self) -> UpstreamRoot:
         if self._root is None:
             page, url = self._get(self.url, None)
+            says_what_it_is = page.get("type") in ("Catalog", "Collection") or page.get("conformsTo")
+            if not says_what_it_is and not isinstance(page.get("links"), list):
+                # Taken for a catalog, an error answered as a success would be one with nothing in it (#1077).
+                raise UpstreamUnreachable(f"upstream catalog answered with no catalog for {url}")
             self._root = parse_root(page, base_url=url)
         return self._root
 
@@ -2099,6 +2123,8 @@ class StacApiClient:
             url, params = target, None
         else:
             raise UpstreamUnreachable(f"upstream catalog keeps redirecting, last to {url}")
+        if response.status_code in (404, 410):
+            raise UpstreamNotFound(f"upstream catalog answered {response.status_code} for {url}")
         if response.status_code != 200:
             raise UpstreamUnreachable(f"upstream catalog answered {response.status_code} for {url}")
         try:

@@ -66,6 +66,8 @@ never copied.**
    raster written here: Items indexed before CRSs were read all said EPSG:4326.
    **Removal happens only after the whole window was listed successfully.** A listing that fails part-way removes
    nothing, so an upstream outage can never read as "everything was deleted".
+   A page that answers with success but carries no list of items, as some gateways answer an error, is a listing
+   that failed, not an empty one (#1077).
 
    The collection's own description (title, extent) is read best-effort: a catalog whose collection pages do not
    answer while its item listing does is still harvested. But an empty listing is believed only of a collection the

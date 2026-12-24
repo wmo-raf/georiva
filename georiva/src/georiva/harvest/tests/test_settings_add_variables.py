@@ -289,6 +289,20 @@ class AddFieldsTests(StoreFeedMixin, TestCase):
         self.assertIn("Choose at least one to add.", self.errors(response))
         self.assertEqual(Variable.objects.count(), 1)
 
+    def test_nothing_is_added_while_the_feeds_harvests_are_stopped(self):
+        # The store is sound again, but the refusal of an earlier check stands until a re-check is saved.
+        data = self.typed(self.wind_index("wind_u_10m"), "Wind east")
+        HarvestFeed.objects.filter(pk=self.feed.pk).update(upstream_refusal="Its data is packed in an unknown way.")
+
+        page = self.open_add()
+
+        self.assertTemplateUsed(page, "georivaharvest/settings_add_refused.html")
+        self.assertContains(page, "harvests are stopped")
+        self.assertContains(page, "Its data is packed in an unknown way.")
+        self.assertContains(page, reverse("harvest_recheck_upstream", kwargs={"pk": self.feed.pk}))
+        self.add_fields(data, read_first=False)
+        self.assertFalse(Variable.objects.filter(name="Wind east").exists())
+
     def test_a_wind_over_two_new_parts_is_a_vector_with_no_mapping_of_its_own(self):
         rows = self.rows(self.open_add())
         u, v = rows["wind_u_10m"], rows["wind_v_10m"]
