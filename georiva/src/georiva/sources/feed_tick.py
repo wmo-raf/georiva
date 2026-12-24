@@ -13,6 +13,8 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 
+from django.db.models import F
+
 logger = logging.getLogger(__name__)
 
 
@@ -40,7 +42,10 @@ class FeedTick:
         data_feed = _active_feed(data_feed_id)
         if data_feed is None:
             return None
-        link_ids = list(DataFeedCollectionLink.objects.filter(data_feed=data_feed).values_list("pk", flat=True))
+        # Least recently run first: a collection that kills its worker each time ends the tick
+        # there, and would otherwise keep those after it from ever running (ADR 0071).
+        links = DataFeedCollectionLink.objects.filter(data_feed=data_feed)
+        link_ids = list(links.order_by(F("last_run_at").asc(nulls_first=True), "pk").values_list("pk", flat=True))
         return cls(data_feed, link_ids)
 
     @classmethod
