@@ -6,6 +6,10 @@
 x-dev-env: &dev-env
   GEORIVA_BASE_DOMAIN: ${GEORIVA_BASE_DOMAIN:-localhost}
   MINIO_PUBLIC_ENDPOINT: ${MINIO_PUBLIC_ENDPOINT:-localhost:9000}
+  # A code change restarts the workers, which waits for this: a second, not production's
+  # minutes. watchfiles kills a worker 5 seconds after `just stop` or `just restart`, whatever
+  # it is told, and this has to leave the worker time to hand its tasks back before that.
+  GEORIVA_CELERY_WORKER_STOP_SECONDS: ${GEORIVA_CELERY_WORKER_STOP_SECONDS:-1}
 
 services:
   # The one service that builds the `georiva` image; the workers, beat and the

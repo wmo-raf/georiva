@@ -3,7 +3,6 @@ import logging
 
 from django.contrib import messages
 from django.core.exceptions import PermissionDenied
-from django.db import transaction
 from django.db.models import Count
 from django.http import Http404
 from django.shortcuts import redirect, render
@@ -409,15 +408,11 @@ def data_feed_delete(request, pk):
         return permission_denied(request)
 
     catalog = feed.catalog
-    losing_outputs, losing_inputs = [], []
-    if catalog:
-        losing_outputs, losing_inputs = products.losing_with(catalog.collections.all(), catalog.organisation)
+    collections, organisation = (catalog.collections.all(), catalog.organisation) if catalog else ([], None)
 
     if request.method == "POST":
         feed_name = feed.name
-        with transaction.atomic():
-            # Kept, but paused: without their outputs' collections or their inputs, every run would fail.
-            products.pause_losing([*losing_outputs, *losing_inputs])
+        with products.pausing_those_losing(collections, organisation):
             feed.delete()  # cascades: Catalog → Collections → Variables → Items → Assets
         messages.success(request, _("Pull feed '%s' and all its data have been deleted.") % feed_name)
         return redirect("feed_list")
@@ -436,8 +431,7 @@ def data_feed_delete(request, pk):
             "feed": feed,
             "catalog": catalog,
             "collections": collections,
-            "losing_outputs": losing_outputs,
-            "losing_inputs": losing_inputs,
+            "losing": products.losing_with(collections, organisation),
         },
     )
 
@@ -503,6 +497,12 @@ def definition_collection_add(request, feed_pk, definition_key):
             messages.error(request, e)
     else:
         config_form = config_form_cls() if config_form_cls else None
+
+    if config_form is not None and "interval_minutes" in config_form.fields and definition.default_interval_minutes:
+        config_form.fields["interval_minutes"].help_text = (
+            _("Minutes between runs for this collection. Leave blank for this collection's default, every %d minutes.")
+            % definition.default_interval_minutes
+        )
 
     return render(
         request,
@@ -575,8 +575,11 @@ def collection_source_tab(request, feed, collection, frame):
 
 
 def definition_collection_remove_confirm(request, feed_pk, link_pk):
-    """Confirmation page before removing a collection link and deleting the collection."""
+    """Confirmation page before removing a collection link and deleting the collection.
+
+    It names the derived products reading or writing the collection, and removing it pauses the live ones."""
     from georiva.core.views.feed_settings import COLLECTIONS, settings_context
+    from georiva.processing import products
     from georiva.sources.models import DataFeedCollectionLink
 
     feed = get_org_object_or_404(request, DataFeed, pk=feed_pk)
@@ -584,10 +587,12 @@ def definition_collection_remove_confirm(request, feed_pk, link_pk):
     base_link = get_org_object_or_404(request, DataFeedCollectionLink, pk=link_pk, data_feed=feed)
     link = base_link.get_real_instance()
     collection = link.collection
+    organisation = collection.catalog.organisation
 
     if request.method == "POST":
         collection_name = collection.name
-        collection.delete()  # cascades: link → Variables → Items → Assets
+        with products.pausing_those_losing([collection], organisation):
+            collection.delete()  # cascades: link → Variables → Items → Assets
         messages.success(request, _("'%s' and all its data have been deleted.") % collection_name)
         return redirect("data_feed_settings_collections", pk=feed_pk)
 
@@ -604,6 +609,7 @@ def definition_collection_remove_confirm(request, feed_pk, link_pk):
             ),
             "link": link,
             "collection": collection,
+            "losing": products.losing_with([collection], organisation),
         },
     )
 
@@ -1218,8 +1224,7 @@ def wizard_provision(request, model_name):
             form_data = {k: v for k, v in raw_cfg.items() if k != "selected_variable_keys"}
             form = link_form_cls(form_data)
             if form.is_valid():
-                # interval_minutes=None means "use definition/feed default" — exclude it
-                cfg.update({k: v for k, v in form.cleaned_data.items() if not (k == "interval_minutes" and v is None)})
+                cfg.update(form.cleaned_data)
         if "selected_variable_keys" in raw_cfg:
             cfg["selected_variable_keys"] = raw_cfg["selected_variable_keys"]
         selected_definitions.append((defn, cfg))
@@ -1572,6 +1577,7 @@ def data_feed_fetch_run_recover(request, feed_pk, run_pk):
         RETRY_ALREADY_UNDER_WAY,
         RETRY_CANCELLED,
         RETRY_CAP_REACHED,
+        RETRY_COLLECTION_REMOVED,
         RETRY_QUEUED,
         recover_run,
     )
@@ -1614,6 +1620,11 @@ def data_feed_fetch_run_recover(request, feed_pk, run_pk):
             messages.warning(
                 request,
                 _("Run ended — no retry queued: its fetch was cancelled."),
+            )
+        elif outcome == RETRY_COLLECTION_REMOVED:
+            messages.warning(
+                request,
+                _("Run marked as interrupted — retry not queued: its collection was removed."),
             )
         elif outcome == RETRY_CAP_REACHED:
             messages.warning(

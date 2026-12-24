@@ -368,7 +368,9 @@ Defined in `api/urls.py`:
   that changes code, without blocking it (ADR 0069). What a plugin may rely on is `docs/plugins/what-a-plugin-may-rely-on.md`: a change to
   anything listed there says so in its PR and gets a PR in the plugin too
 - **Singletons**: `storage`, `format_registry`, `data_feed_viewset_registry` — import from their modules
-- **Celery tasks**: Late imports inside task body to avoid circular imports; `bind=True` + `acks_late=True`
+- **Celery tasks**: Late imports inside task body to avoid circular imports; `bind=True` + `acks_late=True`,
+  except a pull feed's fetch, which is acknowledged as it starts (`RECOVERED_BY_SWEEP`) because the recovery sweep
+  retries it. A stopping worker raises `SystemExit` in its task: a `finally` must not read that as success (ADR 0071)
 - **Celery queues**: split by what waits on the task, not by weight (ADR 0025). `georiva-ingestion` carries fetch
   and extraction *and nothing else* — it runs one pool process, so anything on it delays every file behind it;
   the admitted set is closed and asserted in `ingestion/tests/test_queue_routing.py`. Derived work something

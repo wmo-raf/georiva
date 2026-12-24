@@ -37,6 +37,7 @@ x-backend-variables: &backend-variables
   GEORIVA_DATABASE_LOG_LEVEL: ${GEORIVA_DATABASE_LOG_LEVEL:-ERROR}
   GEORIVA_CELERY_BEAT_DEBUG_LEVEL: ${GEORIVA_CELERY_BEAT_DEBUG_LEVEL:-INFO}
   GEORIVA_CELERY_WORKER_LOG_LEVEL: ${GEORIVA_CELERY_WORKER_LOG_LEVEL:-INFO}
+  GEORIVA_CELERY_WORKER_STOP_SECONDS: ${GEORIVA_CELERY_WORKER_STOP_SECONDS:-240}
   GEORIVA_FETCH_RUN_DEAD_AFTER_SECONDS: ${GEORIVA_FETCH_RUN_DEAD_AFTER_SECONDS:-300}
   GEORIVA_FETCH_RUN_HEARTBEAT_SECONDS: ${GEORIVA_FETCH_RUN_HEARTBEAT_SECONDS:-60}
   GEORIVA_FETCH_RUN_STALE_AFTER_HOURS: ${GEORIVA_FETCH_RUN_STALE_AFTER_HOURS:-6}
@@ -98,6 +99,15 @@ x-backend-volumes: &backend-volumes
     - ${GEORIVA_MEDIA_VOLUME:-./docker/media}:${MEDIA_ROOT:-/georiva/media}
     - ${GEORIVA_BACKUP_VOLUME:-./docker/backup}:/georiva/backup
     - georiva-plugins:/georiva/site-plugins:ro
+
+# How a Celery worker stops (ADR 0071). Asked to, it lets its tasks finish for
+# GEORIVA_CELERY_WORKER_STOP_SECONDS (240), then hands the unfinished ones
+# back to the queue. The grace period must be 30 seconds longer: a worker Docker kills hands
+# nothing back, and what it held waits 7 hours. `init` passes the signal on
+# while the container is still starting, when nothing there would hear it.
+x-celery-worker: &celery-worker
+  stop_grace_period: 5m
+  init: true
 
 services:
   georiva-db:
@@ -232,7 +242,7 @@ services:
 
   georiva-celery-default-worker:
     image: georiva
-    <<: *backend-volumes
+    <<: [ *backend-volumes, *celery-worker ]
     restart: unless-stopped
     command: celery-default-worker
     environment:
@@ -252,7 +262,7 @@ services:
 
   georiva-celery-ingestion-worker:
     image: georiva
-    <<: *backend-volumes
+    <<: [ *backend-volumes, *celery-worker ]
     restart: unless-stopped
     command: celery-ingestion-worker
     environment:
@@ -267,7 +277,7 @@ services:
 
   georiva-celery-processing-worker:
     image: georiva
-    <<: *backend-volumes
+    <<: [ *backend-volumes, *celery-worker ]
     restart: unless-stopped
     command: celery-processing-worker
     environment:
@@ -282,7 +292,7 @@ services:
 
   georiva-celery-bookkeeping-worker:
     image: georiva
-    <<: *backend-volumes
+    <<: [ *backend-volumes, *celery-worker ]
     restart: unless-stopped
     command: celery-bookkeeping-worker
     environment:
@@ -302,7 +312,7 @@ services:
   # backfill on georiva-processing.
   georiva-celery-previews-worker:
     image: georiva
-    <<: *backend-volumes
+    <<: [ *backend-volumes, *celery-worker ]
     restart: unless-stopped
     command: celery-previews-worker
     environment:

@@ -16,12 +16,17 @@ Interrupted runs and runs that ended with failures share one way to carry on:
 the finished run is given a `retry_due_at` (see retry_policy), and this sweep
 dispatches every run whose time has passed as a system LoaderJob scoped to the
 run's collection. The retry is a new FetchRun linked by `resumed_from` that
-fetches the earlier run's failed requests (Loader plan_from_earlier_run). The
+fetches the earlier run's failed requests (FetchRun.retry_plan). The
 lineage cap lives in retry_policy: a deterministic crash (a poison file that
 OOMs the worker every time) parks instead of looping forever.
 
-The broker visibility_timeout is raised above the staleness threshold (see
-settings.base) so acks-late redelivery never races this sweep; the dispatch
+The sweep serves every feed of every organisation, so a run it cannot interrupt
+or retry is logged and passed over: the others are still swept.
+
+This sweep is the only recovery of a killed fetch: its message is acknowledged as
+it starts, so the broker never brings it back (ADR 0071). A harvest's is not, and
+the broker's visibility_timeout is raised above the staleness threshold (see
+settings.base) so that its redelivery never races this sweep; the dispatch
 guard below makes the sweep idempotent against any concurrent recovery anyway.
 """
 
@@ -31,7 +36,7 @@ import logging
 from datetime import timedelta
 
 from django.conf import settings
-from django.db.models import Q
+from django.db.models import F, Q
 from django.utils import timezone
 
 from georiva.core.phases import stopped
@@ -47,6 +52,11 @@ RETRY_CAP_REACHED = "cap_reached"
 RETRY_ALREADY_UNDER_WAY = "already_under_way"
 RETRY_ENQUEUE_FAILED = "enqueue_failed"
 RETRY_CANCELLED = "cancelled"
+RETRY_COLLECTION_REMOVED = "collection_removed"
+
+# Longer than any one file takes, its waits on a busy source included: a file fetched
+# again on its own for this long was cut off when its worker stopped.
+FILE_RETRY_ABANDONED_AFTER = timedelta(hours=2)
 
 OPERATOR_SWEEP_REASON = "Interrupted — declared dead by an operator (targeted sweep)."
 
@@ -106,10 +116,17 @@ def sweep_stale_fetch_runs(
 
     swept = 0
     for run in stale_runs:
-        _sweep_run(run, reason or _why_dead(run, cutoff, hours))
-        if not resume:
-            FetchRun.objects.filter(pk=run.pk).update(retry_due_at=None)
+        try:
+            _sweep_run(run, reason or _why_dead(run, cutoff, hours))
+            if not resume:
+                FetchRun.objects.filter(pk=run.pk).update(retry_due_at=None)
+        except Exception:
+            logger.exception("FetchRun %d: could not be interrupted — left for the next sweep", run.pk)
+            continue
         swept += 1
+
+    if run_ids is None:
+        sweep_abandoned_file_retries()
 
     resumed = dispatch_due_retries() if resume and run_ids is None else 0
 
@@ -121,6 +138,37 @@ def sweep_stale_fetch_runs(
             jobs_reaped,
         )
     return {"swept": swept, "resumed": resumed, "jobs_reaped": jobs_reaped}
+
+
+def sweep_abandoned_file_retries() -> int:
+    """Fail the files an operator retried on their own whose worker was killed at it: their
+    run ended long ago, so the sweep of runs never sees them. Failed, they offer Retry again.
+
+    Only those started after their run ended: one started within it is a queued request,
+    which the run left with its provider."""
+    from georiva.sources.fetch.base import FailureScope
+    from georiva.sources.models import FetchedFile, FetchRun
+
+    abandoned = (
+        FetchedFile.objects.filter(
+            status=FetchedFile.Status.FETCHING,
+            started_at__lt=timezone.now() - FILE_RETRY_ABANDONED_AFTER,
+            started_at__gt=F("fetch_run__finished_at"),
+        )
+        .exclude(fetch_run__status=FetchRun.Status.RUNNING)
+        .select_related("fetch_run")
+    )
+    failed = 0
+    for fetched_file in abandoned:
+        try:
+            fetched_file.mark_failed(error=INTERRUPTED_FILE_ERROR, scope=FailureScope.TRANSIENT)
+            fetched_file.fetch_run.recompute_counters()
+        except Exception:
+            logger.exception("FetchedFile %d: could not be failed — left for the next sweep", fetched_file.pk)
+            continue
+        failed += 1
+        logger.warning("FetchedFile %d: its retry was cut off when its worker stopped", fetched_file.pk)
+    return failed
 
 
 def _why_dead(run, cutoff, hours) -> str:
@@ -156,6 +204,8 @@ def _sweep_run(run, reason) -> None:
         logger.warning("FetchRun %d (%s): its worker died after it was cancelled", run.pk, run.data_feed.name)
         return
     run.mark_interrupted(error=reason, phases=stopped(run.phases))
+    _end_job(run)
+    _record_in_schedule(run)
     _backfill_feed_stats(run)
     logger.warning(
         "FetchRun %d (%s): marked interrupted — %s",
@@ -165,25 +215,52 @@ def _sweep_run(run, reason) -> None:
     )
 
 
+def _end_job(run) -> None:
+    """End the job the run was part of, which died with it: until then it counts against its user's quota."""
+    from task_ferry.models import JOB_STARTED
+
+    from georiva.ingestion.models import LoaderJob
+
+    job = LoaderJob.objects.filter(pk=run.loader_job_id, state=JOB_STARTED).first()
+    if job is not None:
+        fail_interrupted_job(job)
+
+
+def _record_in_schedule(run) -> None:
+    """Count a killed run of the schedule's in it, as its worker would have: its collection is
+    not due again at once, in front of those its tick never reached. Its retry has its own time,
+    and leaves the schedule alone."""
+    from georiva.sources.models import last_ran_before
+
+    if run.resumed_from_id is None:
+        run.data_feed.collection_links.filter(last_ran_before(run.started_at), collection=run.collection_id).update(
+            last_run_at=run.started_at
+        )
+
+
 def _record_cancelled_run(run) -> None:
     """Count the run in the feed's schedule, as its worker would have: not due again at once,
     and nothing said of the source. A newer run's stamps stand."""
-    before = Q(last_run_at__isnull=True) | Q(last_run_at__lt=run.started_at)
-    run.data_feed.collection_links.filter(before, collection=run.collection_id).update(last_run_at=run.started_at)
-    type(run.data_feed)._base_manager.filter(before, pk=run.data_feed_id).update(last_run_at=run.started_at)
+    from georiva.sources.models import last_ran_before
+
+    _record_in_schedule(run)
+    type(run.data_feed)._base_manager.filter(last_ran_before(run.started_at), pk=run.data_feed_id).update(
+        last_run_at=run.started_at
+    )
 
 
 def _backfill_feed_stats(run) -> None:
     """A crashed run never reached _update_run_stats, so a first-ever run
     leaves the feed claiming "Never run". Record the attempt — unless a newer
     run has already reported fresher truth."""
-    feed = run.data_feed
-    if feed.last_run_at and feed.last_run_at >= run.started_at:
-        return
-    feed.last_run_at = run.started_at
-    feed.last_run_status = "failed"
-    feed.last_run_message = "Interrupted — worker stopped mid-run"
-    feed.save(update_fields=["last_run_at", "last_run_status", "last_run_message"])
+    from georiva.sources.models import last_ran_before
+
+    # Not `feed.save()`, which sets the feed's schedule from the row this sweep loaded (#1076).
+    type(run.data_feed)._base_manager.filter(last_ran_before(run.started_at), pk=run.data_feed_id).update(
+        last_run_at=run.started_at,
+        last_run_status="failed",
+        last_run_message=run.INTERRUPTED_MESSAGE,
+    )
 
 
 def recover_run(run) -> str:
@@ -211,7 +288,13 @@ def dispatch_due_retries(now=None) -> int:
         .select_related("data_feed")
         .order_by("retry_due_at")
     )
-    return sum(dispatch_retry(run) == RETRY_QUEUED for run in due)
+    queued = 0
+    for run in due:
+        try:
+            queued += dispatch_retry(run) == RETRY_QUEUED
+        except Exception:
+            logger.exception("FetchRun %d: could not dispatch its retry", run.pk)
+    return queued
 
 
 def dispatch_retry(run) -> str:
@@ -220,7 +303,8 @@ def dispatch_retry(run) -> str:
 
     Returns RETRY_QUEUED on success, or why it was skipped: the run already has
     a retry (a run, or a job not yet started), its retry was cancelled before it
-    had a run (the run is parked, as the job itself would do), or the enqueue failed. Whether a
+    had a run (the run is parked, as the job itself would do), its collection was removed
+    (its retry is dropped: there is nothing left to fetch), or the enqueue failed. Whether a
     newer run exists for the feed is deliberately not asked here — the schedule
     and a file feed's retry are independent (#480). A harvest's retry repeats
     the whole window, so its task drops one a later harvest has done (#683).
@@ -240,6 +324,11 @@ def dispatch_retry(run) -> str:
         logger.info("FetchRun %d: its retry was cancelled — parked", run.pk)
         run.park()
         return RETRY_CANCELLED
+
+    if run.collection_id is None:
+        logger.info("FetchRun %d: its collection was removed — its retry is dropped", run.pk)
+        run.drop_retry()
+        return RETRY_COLLECTION_REMOVED
 
     try:
         run.data_feed.get_real_instance().enqueue_retry(run)
@@ -261,10 +350,15 @@ def _reap_stale_loader_jobs(cutoff) -> int:
 
     reaped = 0
     for job in LoaderJob.objects.filter(state=JOB_STARTED, updated_at__lt=cutoff):
-        job.mark_failed(
-            error="interrupted — worker stopped mid-run (reaped by stale-run sweep)",
-            human_readable_error="Interrupted — the worker stopped mid-run.",
-        )
+        fail_interrupted_job(job)
         reaped += 1
         logger.warning("LoaderJob %d: reaped (stuck in 'started')", job.pk)
     return reaped
+
+
+def fail_interrupted_job(job) -> None:
+    """End a job whose worker stopped under it: the sweep's, or the worker itself on its way out."""
+    job.mark_failed(
+        error="interrupted — worker stopped mid-run",
+        human_readable_error="Interrupted — the worker stopped mid-run.",
+    )

@@ -230,6 +230,18 @@ class TwoFilesOnTwoGridsTests(GridsFixture):
         self.assertEqual(crs_of_collections([self.collection.pk]), {self.collection.pk: ["EPSG:4326", crs]})
         self.assertEqual(labels_of_collection(self.collection), ["EPSG:4326", crs])
 
+    def test_the_crss_are_named_in_one_order_however_the_rows_are_read(self):
+        self.assertTrue(self.send_grids(key=FIRST, a=COARSE, b=FINE))
+        Asset.objects.filter(variable__slug="b").update(crs="EPSG:32737")
+        Item.objects.update(crs="")
+        with connection.cursor() as cursor:
+            # As the planner reads a small table: in the order its rows lie, an updated one last.
+            cursor.execute("SET LOCAL enable_indexscan = off; SET LOCAL enable_bitmapscan = off")
+
+        for slug in ("a", "b"):
+            Asset.objects.filter(variable__slug=slug).update(file_size=1)
+            self.assertEqual(Item.objects.get().crs_label, "EPSG:4326, EPSG:32737")
+
     def geotiff(self, path, crs, ys, xs):
         west, north, cell = xs[0] - (xs[1] - xs[0]) / 2, ys[0] + (xs[1] - xs[0]) / 2, xs[1] - xs[0]
         with rasterio.open(

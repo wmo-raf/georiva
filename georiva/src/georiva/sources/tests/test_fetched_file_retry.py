@@ -20,6 +20,7 @@ from georiva.organisations.testing import dial_org, make_organisation
 from georiva.sources.fetch.base import FailureScope, FetchResult, FileRequest
 from georiva.sources.loader import Loader
 from georiva.sources.models import DataFeed, FetchedFile, FetchRun
+from georiva.sources.tasks import retry_fetched_file
 from georiva.sources.tests.support import control_values
 
 
@@ -182,6 +183,23 @@ class RetryFetchTests(TestCase):
 
         self.ff.refresh_from_db()
         self.assertEqual(self.ff.failure_scope, "source")
+
+    def test_a_source_that_cannot_be_connected_to_fails_the_file_again(self):
+        source = MagicMock()
+        source.name = "ftp"
+        source.fetch_strategy.return_value.connect.side_effect = OSError("no route to host")
+        loader = Loader(data_source=source, collection=self.collection, data_feed=self.feed)
+
+        with patch.object(DataFeed, "get_loader", return_value=loader):
+            with event_context():
+                retry_fetched_file(self.ff.pk)
+
+        self.ff.refresh_from_db()
+        self.assertEqual((self.ff.status, self.ff.failure_scope), ("failed", "source"))
+        self.assertEqual(self.ff.error, "OSError: no route to host")
+        self.assertIsNotNone(self.ff.completed_at)
+        self.run.refresh_from_db()
+        self.assertEqual(self.run.files_failed, 1)
 
     def test_a_successful_retry_clears_the_old_scope(self):
         self.ff.failure_scope = FailureScope.TRANSIENT

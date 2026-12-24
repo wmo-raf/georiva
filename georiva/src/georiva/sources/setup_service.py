@@ -467,6 +467,10 @@ class SourceSetupService:
         # Baked-in config from the plugin (e.g. CHIRPS period derived from definition key)
         baked_config = type(data_feed).get_link_config_for_definition(definition)
 
+        # One left blank runs at its definition's cadence, or at the feed's if that has none.
+        config_values = dict(config_values)
+        if config_values.get("interval_minutes") is None:
+            config_values.pop("interval_minutes", None)
         interval = definition.default_interval_minutes
 
         link, _created = link_model.objects.update_or_create(

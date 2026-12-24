@@ -131,9 +131,9 @@ class CollectionDefinition:
     wizard via DataFeedCollectionLink.get_form_class() — declare fields there,
     not here.
 
-    default_interval_minutes — if set, pre-fills the collection link's
-    interval_minutes. Useful when different collections have different cadences
-    (e.g. CHIRPS monthly vs pentadal).
+    default_interval_minutes — if set, the collection link's interval_minutes when
+    the operator gives none, in the wizard or adding the collection later. Useful when
+    different collections have different cadences (e.g. CHIRPS monthly vs pentadal).
     """
 
     key: str

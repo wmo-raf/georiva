@@ -141,10 +141,10 @@ class RunDeadlineTests(TestCase):
         run = FetchRun.objects.get()
         self.assertEqual(run.status, "completed")
         self.assertEqual(result.files_fetched, 2)
-        # The files it never reached are left for the next run, not failed.
-        self.assertEqual(run.files_requested, 2)
-        self.assertEqual(FetchedFile.objects.filter(fetch_run=run).count(), 2)
-        self.assertFalse(FetchedFile.objects.filter(status=FetchedFile.Status.FAILED).exists())
+        # The files it never reached are left for its retry, and say they were not tried.
+        self.assertEqual(run.files_requested, 4)
+        unreached = FetchedFile.objects.filter(status=FetchedFile.Status.FAILED)
+        self.assertEqual([row.failure_scope for row in unreached], [FailureScope.NOT_ATTEMPTED] * 2)
 
     @override_settings(GEORIVA_FETCH_RUN_MAX_SECONDS=7200)
     def test_a_run_inside_its_limit_completes(self):

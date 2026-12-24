@@ -1,5 +1,5 @@
 {% extends "core/feeds/settings/base.html" %}
-{% load i18n wagtailadmin_tags %}
+{% load i18n static wagtailadmin_tags %}
 
 
 {% block extra_css %}
@@ -65,6 +65,7 @@
             font-weight: 600;
         }
     </style>
+    <link rel="stylesheet" href="{% static 'core/css/losing_products.css' %}">
 {% endblock %}
 
 {% block settings_body %}
@@ -104,6 +105,8 @@
             {% trans "This cannot be undone." %}
         </p>
     </div>
+
+    {% include "core/losing_products/_losing_products.html" %}
 
     <form method="post">
         {% csrf_token %}

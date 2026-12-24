@@ -2,7 +2,8 @@
 
 ## Status
 
-accepted — see wmo-raf/georiva#473 (slices #477, #478, #479, #480); §9 added by #945, §10 by #947, §11 by #1074
+accepted — see wmo-raf/georiva#473 (slices #477, #478, #479, #480); §9 added by #945, §10 by #947, §11 by #1074;
+§1, §6 and §7 amended by #1076; §9 amended by ADR 0071 (#1076)
 
 ## Context
 
@@ -35,7 +36,12 @@ fetching the rows that failed, with no help from the source plugin.
    facts; a source-plugin override hook is deferred until a plugin needs one
    (ECMWF's step-0 404 after run detection said the run exists). Amended by
    ADR 0070: a source may say a `file` failure is a file not published yet,
-   which is not a failure.
+   which is not a failure. A strategy never sleeps a `Retry-After` itself
+   (#1076): the HTTP session's own retries are for a passing 5xx, and a 429, or a
+   503 with a hint, comes back at once for the Loader to wait on, within its cap,
+   or to stop the run. A transfer that ends in anything but a `file` failure drops
+   an FTP or SFTP connection, and the next file opens another: one broken transfer
+   must not fail the files after it and trip the breaker (3).
 
 2. **A run stops on the first `source` failure** (#478). Every remaining file
    would fail the same way, and continuing adds load to a source that is
@@ -64,15 +70,37 @@ fetching the rows that failed, with no help from the source plugin.
 
 6. **Wall-clock limits bound a trickling source** (#479): 15 minutes per file
    (strategy configuration; exceeding it is `transient`), 2 hours per run (a
-   setting; exceeding it stops the run as above).
+   setting, asked between files). Reaching the run's limit is not a failure of the
+   source: the run ends `COMPLETED`, and the files it never reached are `failed` /
+   `not_attempted`, for its retry (7) to fetch (#1076). They are not left to the
+   next scheduled run, which for a source that plans only the latest model run
+   would never ask for them. A run cut part way does not use up a retry: the count
+   of (7) starts again from it, so a long backfill takes as many runs as it needs.
+   That ends, because each such run settled files and its retry's plan is shorter.
+   A cut run that settled nothing, or whose retry would have to ask the source
+   again and so start over, counts as any failed run does. A retry fetches the
+   files never reached before those that failed, so files that go on failing cannot
+   keep the others from being tried.
 
 7. **A stopped or partially failed run retries its own plan** (#480): a new
    `FetchRun`, linked to the one before it, fetches that run's persisted failed
    requests, so the retry targets the same reference time rather than whatever
    is latest. Backoff is 5, 15, 45, then 120 minutes from when the run finished,
    with `Retry-After` as a floor; a lineage gets at most 4 retries, shared with
-   crash recovery, then is parked for an operator. `last_run_at` is stamped when
-   a run starts. A source with no plan to copy falls back to asking the source.
+   crash recovery, then is parked for an operator. A collection's
+   `last_run_at` is when its scheduled run started; a retry counts as part of that
+   run and does not move it, so the next scheduled run is not put off (#1076). A source with no plan to copy falls back to asking the source.
+   Only the run asks it, never the job around it: a source that cannot be asked
+   ends the retry `FAILED` like any run, and it has the rest of its retries (#1076).
+   A retry leaves out the files a later run of the collection has fetched since the
+   earlier one failed them: a source that plans from what it holds plans them again at its
+   next tick, and once ingested they are gone from storage, which can no longer say so (#1076).
+   A retry is always a run of its own, one that finds nothing to fetch included:
+   that run is how the sweep knows it was made (#1076). A retry is dropped,
+   and its run not parked, once there is nothing left for it to fetch: its
+   collection was removed, or an operator re-fetched every failed file by hand.
+   The sweep that dispatches retries serves every feed, so a run it cannot
+   interrupt or retry is logged and passed over, never ending the pass.
 
 8. **Stopping a fetch is never how a run's completeness is protected.** Whether
    a model run is complete enough to close or publish stays downstream:
@@ -93,6 +121,9 @@ fetching the rows that failed, with no help from the source plugin.
    worker. A run only ends while it is still running: one the sweep declared
    dead, whose loop returns afterwards, stays interrupted and leaves its feed's
    last-run stats as the sweep left them; its retry reports what it came to.
+   A dead run counts in its collection's schedule from when it began, and nothing
+   but its retry brings it back (ADR 0071). A worker told to stop does not leave its run
+   to the sweep: it ends it `interrupted` itself, its retry due, on its way out (ADR 0071 §5).
 
 10. **A run says what it is doing** (#947). Its loop names its stages on the
     run's phase tracker, the one builds use (ADR 0055 §2–4): every stage up

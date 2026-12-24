@@ -275,7 +275,7 @@ class CollectionDefinition:
     groups: tuple[VariableGroup, ...] = ()  # UX-only groupings in the wizard
     description: str = ''
     is_forecast: bool = False
-    default_interval_minutes: int | None = None  # pre-fills link.interval_minutes
+    default_interval_minutes: int | None = None  # the link's interval when the operator leaves it blank
 ```
 
 **`Collection.slug`** is derived as `slugify(definition.key)` — the definition key
@@ -288,7 +288,8 @@ alone, no catalog prefix (ADR-0010 §5); the storage-path segment already carrie
 **`groups`** (`VariableGroup`) are purely a wizard UX concern — they render variables as collapsible
 sections with a "check all" checkbox. They have no effect on the data model.
 
-**`default_interval_minutes`** pre-fills the link's `interval_minutes` override. Useful when
+**`default_interval_minutes`** becomes the link's `interval_minutes` when the operator leaves the interval blank; the
+form shows it as help text and does not fill it in. Useful when
 different collections in the same feed run at different cadences (e.g. CHIRPS monthly at 30 days,
 dekadal at 10 days).
 
@@ -534,17 +535,20 @@ overrides. This ensures no collection is starved even if it has a shorter cadenc
 **Per-collection gating** (`DataFeedCollectionLink.is_due()`): asked at each collection's turn, only
 collections whose `last_run_at + effective_interval ≤ now()` are processed. Others are skipped.
 `DataFeed._update_run_stats()` stamps `last_run_at` on the individual link after every run, whatever
-its outcome, with the run's start time — so a slow failing run does not push back its own next run.
+its outcome, with the run's start time — so a slow failing run does not push back its own next run. A retry
+counts as part of the run it retries, and does not move the stamp.
 
 **PeriodicTask recalculation** is triggered by:
 
 - `DataFeed.save()`
 - `Collection.save()` (iterates feed_links)
-- `DataFeedCollectionLink` post_save / post_delete (via `update_link_data_feed_periodic_task` signal handler)
+- `DataFeedCollectionLink.save()`, a plugin's own kind of link included
+- a `DataFeedCollectionLink` deleted (`update_link_data_feed_periodic_task`, on `post_delete`)
 
 Collections run one after another, **one per task** (`continue_data_feed_tick` carries the tick on, ADR 0068),
 so extraction runs between them. Cross-collection file dedup in `Loader._find_existing_catalog_path()` finds a
-sibling's file only while that file is still waiting to be ingested.
+sibling's file only while that file is still waiting to be ingested, and only if it was fetched by a request for
+the same content ([download-dedup.md](download-dedup.md#32-tier-2--cross-collection-copy)).
 
 ---
 

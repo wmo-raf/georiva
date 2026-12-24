@@ -331,6 +331,19 @@ class AFeedMaterializesOneAssetAtATimeTests(MaterializeMixin, TestCase):
 
         self.assertEqual(self.sent, [self.asset_on(3).pk])
 
+    def test_a_task_whose_worker_is_stopped_keeps_the_lane_for_its_message(self):
+        """It goes back to the queue: sent on as well, the feed would have two in its lane."""
+        self.harvest()
+        stopped = self.sent[0]
+
+        with mock.patch("georiva.harvest.materialize.materialize", side_effect=SystemExit):
+            with self.assertRaises(SystemExit):
+                self.materialize_sent()
+        self.assertEqual(self.sent, [])
+
+        self.assertEqual(self.run_in_lane(stopped, self.lanes[stopped]), MATERIALIZED)
+        self.assertEqual(self.sent, [self.asset_on(3).pk])
+
     def test_a_harvest_that_could_not_send_closes_the_lane_it_opened(self):
         with mock.patch("georiva.harvest.materialize._send_next", side_effect=RuntimeError("database went away")):
             self.harvest()

@@ -127,7 +127,7 @@ three roles: distributed **lock** (prevents two workers computing the same unit)
 → completed / failed / skipped / not_ready`, the only record of a failed/in-progress unit since those produce no
 Published item; `skipped` is an idempotent no-op, `not_ready` a unit whose inputs are not there yet), and **monitoring**
 surface. Carries the product's engine type and digest (`engine_type`, `digest`), serialized `unit_key`, `input_hash`,
-timing, error, and an FK to the produced item. Lives in the `processing` (engine) app, **not** the data layer — it is engine bookkeeping, while `DerivationLink` and Items survive.
+timing, error, and an FK to the produced item. A unit whose worker is lost three times in a row ends `failed` (ADR 0071). Lives in the `processing` (engine) app, **not** the data layer — it is engine bookkeeping, while `DerivationLink` and Items survive.
 _Avoid_: DerivationLog, RecipeRun, ProcessingRun
 
 ### Pipeline phases
@@ -175,8 +175,9 @@ finish, retry, events) belongs to the run-tracking spine, not to the loop that r
 or a Harvest's (ADR 0042). It carries a `collection` FK, which scopes its retry; the FK is null on runs that
 predate it or whose collection was since deleted. A per-file re-fetch — the only thing that needs it — then recovers
 the collection from `FetchedFile.file_path`'s third segment; a run's own retry does no such recovery.
-Status: `running → completed / failed / cancelled / interrupted` (`interrupted`: crash recovery found the worker gone
-mid-run). `completed` means the run walked its whole plan, however many files failed; `failed` means it **stopped
+Status: `running → completed / failed / cancelled / interrupted` (`interrupted`: its worker was stopped mid-run, or
+crash recovery found it gone). `completed` means the run walked its whole plan, however many files failed, or as much of it as its time
+limit allowed; `failed` means it **stopped
 early** — on a `source` failure, on `GEORIVA_FETCH_CIRCUIT_BREAKER_THRESHOLD` consecutive `transient` ones, or on an
 exception — with `error_message` `Stopped: <reason>` (ADR 0031). `cancelled` means an operator
 cancelled it, or the job running it: it stopped at the next file, or a harvest's next item, what it had stored or indexed
@@ -202,7 +203,7 @@ mismatch, a download that fails validation). `transient`: ambiguous (a timeout, 
 5xx that outlasted the HTTP retries); also any failure nobody classified. `source`: the source as a whole cannot serve
 us (the host does not resolve, refuses the connection, answers 401/403/429 or a 503 with `Retry-After`), or our side
 cannot accept the file (a storage write or local disk error). `not attempted`: on `FetchedFile` rows only, the run
-stopped before reaching it. Set by the fetch strategy on a failed `FetchResult` (with `retry_after` when the source sent
+ended before reaching it. Set by the fetch strategy on a failed `FetchResult` (with `retry_after` when the source sent
 `Retry-After`), by the Loader for what fails after the download, and persisted as `FetchedFile.failure_scope`.
 _Avoid_: error type, failure kind, severity
 
@@ -215,23 +216,26 @@ date the source says nothing, and the same 404 is a failure.
 _Avoid_: missing, unavailable, late (late is a failure)
 
 **Retry lineage**:
-The chain of `FetchRun`s that carry one run on, each linked to the one it retries by `resumed_from`; a run's depth is
-how many links it is from the first. Any run that ended with failures (`failed`, `completed` with a `failed` row, or
-`interrupted` by crash recovery; never a clean or `cancelled` one) is given `retry_due_at`: 5, 15, 45 and 120 minutes
-after it finished by its depth, with a source's `retry_after` as a floor. One recovery sweep dispatches each due run the
+The chain of `FetchRun`s that carry one run on, each linked to the one it retries by `resumed_from`. Any run that ended with failures (`failed`, `completed` with a `failed` row, or
+`interrupted` when its worker died or was stopped; never a clean or `cancelled` one) is given `retry_due_at`: 5, 15, 45 and 120 minutes
+after it finished by how many retries were used before it, with a source's `retry_after` as a floor. One recovery sweep dispatches each due run the
 way its feed retries: for a file feed, a system job for that run's collection; for a harvest, its own `run_harvest`
 task. The retry is a new run whose plan is the earlier run's `failed` rows, the same reference time and not whatever the
-source now calls latest; with no plan, or a row lacking its `request_payload`, it asks the source again. Capped at
-`GEORIVA_FETCH_RUN_MAX_RETRIES` (4), shared with crash recovery. A file feed's retry is independent of the regular
+source now calls latest; with no plan, or a row lacking its `request_payload`, it asks the source again. A row whose
+file a later run of the collection has fetched since is left out. Capped at
+`GEORIVA_FETCH_RUN_MAX_RETRIES` (4), shared with crash recovery; the count starts again at a run cut at
+`GEORIVA_FETCH_RUN_MAX_SECONDS` part way through its plan, whose unreached files (`not attempted`) its retry carries on
+with. A file feed's retry is independent of the regular
 schedule: neither holds back the other, and `skip_existing` settles any overlap. A harvest's retry repeats its whole
 window, so one that a later completed harvest of the feed has superseded is dropped: no retry is due, and it is not
-parked. Storage names predate the term: the link is the `resumed_from` field (reverse `resumes`) and a retry job carries
+parked. So is the retry of a run whose collection was removed, or whose failed files were all re-fetched by hand. A
+retry that finds nothing to fetch is still a run. Storage names predate the term: the link is the `resumed_from` field (reverse `resumes`) and a retry job carries
 `resume_of_run`. They mean retry; renaming them would be a migration for no behaviour.
 _Avoid_: auto-resume, resume
 
 **Parked run**:
 A run that ended with failures at the end of its **Retry lineage**: nothing retries it. Marked by `FetchRun.parked`; its
-`retry_due_at` is empty, as a clean run's is, and that of a harvest whose retry was dropped. Its feed shows the **Gaps**
+`retry_due_at` is empty, as a clean run's is, and that of a run whose retry was dropped. Its feed shows the **Gaps**
 health chip for 48 hours, or until its failed files are re-fetched by hand.
 _Avoid_: abandoned run, dead run
 

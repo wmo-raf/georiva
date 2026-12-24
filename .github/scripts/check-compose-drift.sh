@@ -23,6 +23,9 @@
 # a key the sample offers must be used by a compose file, and a variable compose
 # gives the app or the tile server must be read there.
 #
+# And it holds the workers' stop_grace_period to the time they take to hand
+# unfinished tasks back (GEORIVA_CELERY_WORKER_STOP_SECONDS, ADR 0071).
+#
 # Run from anywhere:
 #   .github/scripts/check-compose-drift.sh
 #   .github/scripts/check-compose-drift.sh --write-hashes   after editing such a file
@@ -147,6 +150,24 @@ is_read() {
 is_read georiva georiva/src/georiva/config/settings docker-entrypoint.sh deploy/plugins/utils.sh
 is_read georiva-titiler-app titiler-app/app titiler-app/docker-entrypoint.sh
 $settings_ok || exit 1
+
+# Docker kills a worker once its grace period is over, and what it held is then lost to the
+# broker for hours, so it must have handed its tasks back well before.
+stop_seconds="$(sed -nE 's/.*"GEORIVA_CELERY_WORKER_STOP_SECONDS", default=([0-9]+).*/\1/p' georiva/src/georiva/config/settings/base.py)"
+[[ -n "$stop_seconds" ]] || { echo "GEORIVA_CELERY_WORKER_STOP_SECONDS has no default in settings/base.py" >&2; exit 1; }
+# shellcheck disable=SC2016 # a jq program
+too_short='
+  def seconds: capture("^((?<h>[0-9]+)h)?((?<m>[0-9]+)m)?((?<s>[0-9]+)s)?$")
+    | (.h // "0" | tonumber) * 3600 + (.m // "0" | tonumber) * 60 + (.s // "0" | tonumber);
+  .services | to_entries[]
+  | select((.value.command // [])[0] // "" | test("^celery-.*-worker$"))
+  | select((.value.stop_grace_period // "10s" | seconds) < $stop + 30) | .key'
+short="$(jq -r --argjson stop "$stop_seconds" "$too_short" "$work/root.json")"
+if [[ -n "$short" ]]; then
+    echo "these workers need a stop_grace_period of at least $((stop_seconds + 30))s, 30s more than GEORIVA_CELERY_WORKER_STOP_SECONDS:" >&2
+    echo "$short" >&2
+    exit 1
+fi
 
 if jq -e '[.services[] | select(has("build"))] | length > 0' "$work/deploy.json" >/dev/null; then
     echo "deploy/docker-compose.yml must build nothing; these services have build:" >&2

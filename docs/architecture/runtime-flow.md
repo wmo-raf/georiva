@@ -65,9 +65,10 @@ ADR-0031 (fetch runs stop on source failures and retry their own plan).
 There is **one `PeriodicTask` per `DataFeed`**, not per collection
 (`create_or_update_data_feed_periodic_task`, `sources/tasks.py`). It is created
 or updated on every `DataFeed.save()` and on every collection-link save/delete,
-and it fires at the **shortest** effective interval across the feed and all of
-its links, so no collection is starved. The task it fires is the feed species'
-`run_task_name`: `run_data_feed_loader` for a pull feed, `run_harvest` (on
+and deleted with the feed. A finishing run records its stats without `save()`: the
+feed it holds was loaded when it began, and must not set the schedule. The schedule
+fires at the **shortest** effective interval across the feed and all of its links,
+so no collection is starved. The task it fires is the feed species' `run_task_name`: `run_data_feed_loader` for a pull feed, `run_harvest` (on
 `georiva-default`) for a harvest feed.
 
 ```
@@ -120,7 +121,7 @@ Loader.run()
        │    ├─ triage each request:
        │    │    ├─ already in this collection's sources path? → FetchedFile.mark_skipped()
        │    │    │    (unless its ingestion failed for good and it is time to ask for it again)
-       │    │    ├─ exists under a sibling collection?        → bucket.copy(), no download
+       │    │    ├─ a sibling holds it, same content asked?   → bucket.copy(), no download
        │    │    └─ otherwise                                 → queue for fetch
        │    └─ for each queued request:  _fetch_and_store()
        │         ├─ fetch_strategy.fetch(request, temp_path)
@@ -276,14 +277,14 @@ What the Loader owns, and a plugin therefore does not:
 - **Storage paths** and the `GR--` reference-time filename prefix.
 - **Where files land** — the `_bucket` property: the sources bucket.
 - **Dedup** — `_already_exists` (same collection) and
-  `_find_existing_catalog_path` (sibling collections, satisfied with a
-  server-side `bucket.copy()`).
+  `_find_existing_catalog_path` (sibling collections that fetched the same
+  content, satisfied with a server-side `bucket.copy()`).
 - **Generic validation** — file exists and is ≥1000 bytes; an `expected_size`
   mismatch only warns. Format-specific validation belongs in
   the plugin's `post_process_fetched_file`.
 - **Persistence** — `FetchRun`, `FetchedFile`, and the feed's run statistics.
 - **Stopping and retrying** — the circuit breaker, the run time limit (reached,
-  the run completes with what it fetched and the next run carries on), and the
+  the run completes with what it fetched and its retry fetches the rest), and the
   retry of a run's own plan.
 - **Pacing** — a source's `request_interval` is waited between fetches, and a
   429 is waited on (its `Retry-After`, capped) and asked again a few times before
