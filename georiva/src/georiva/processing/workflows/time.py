@@ -17,17 +17,19 @@ import numpy as np
 import pandas as pd
 
 from georiva.core.time_statistic import PRECEDING_INTERVAL, SINCE_RESET, Declared
+from georiva.geoprocessing import periods as calendar_periods
 from georiva.geoprocessing import slots
 from georiva.geoprocessing.temporal import SEASONS
 
+from .load import TIME_RESOLUTION
 from .processes import Field, Group, StatisticRule, UnitRule, process
 from .refs import bounded_int
 
 #: What ``filter_season`` keeps everything for.
 ANNUAL = "annual"
 
-#: The periods ``aggregate_period`` aggregates to.
-PERIODS = ("pentad", "dekad", "month", "year")
+#: The periods ``aggregate_period`` aggregates to, each with the ``Collection.time_resolution`` of what it gives.
+PERIODS = {"pentad": "pentadal", "dekad": "dekadal", "month": "monthly", "year": "annual"}
 
 
 def season_months(season) -> tuple[int, ...] | None:
@@ -126,8 +128,19 @@ def aggregate_period(
         reduced.append(value)
     result = xr.concat(reduced, dim=pd.DatetimeIndex(periods, name="t"))
     result = result.transpose("t", *[d for d in data.dims if d != "t"])
-    result.attrs = dict(data.attrs)
+    result.attrs = {**data.attrs, TIME_RESOLUTION: PERIODS[period]}
     return result
+
+
+def _follows(times: pd.DatetimeIndex, time_resolution: str) -> np.ndarray:
+    """Whether each of ``times`` but the first is in the period right after the one before it."""
+    return np.array(
+        [
+            calendar_periods.holds(calendar_periods.window(time, 2, time_resolution)[0], before)
+            for before, time in zip(times[:-1], times[1:], strict=True)
+        ],
+        dtype=bool,
+    )
 
 
 @process(
@@ -135,7 +148,7 @@ def aggregate_period(
     group=Group.TIME,
     palette=True,
     units=UnitRule.SAME,
-    version="1",
+    version="2",
     fields={"size": Field.LOOKBACK},
 )
 def rolling_sum(data, size: int):
@@ -143,10 +156,14 @@ def rolling_sum(data, size: int):
 
     ``size`` is how many steps the window holds, the step itself among them. A 3-dekad
     total is each dekad's rain with the two dekads before it's. A step with fewer than
-    ``size`` steps up to it has no total, nor has a place missing a value in any step
-    of the window. A product run for each arriving period reads the steps it
-    totals as its lookback window.
+    ``size`` steps up to it has no total, nor has a step whose window reaches across a
+    missing period, nor a place missing a value in any step of the window. Periods are
+    those of the data's time resolution; where it has none of a fixed length, as the
+    steps of a forecast run, steps are counted as they come. A product run for each
+    arriving period reads the steps it totals as its lookback window.
     """
+    import xarray as xr
+
     if not bounded_int(size, 1):
         raise ValueError(f"A total is over one time step or more, not {size!r}")
     if "t" not in data.dims:
@@ -155,6 +172,11 @@ def rolling_sum(data, size: int):
     # away as it goes leaves a dry spell a hair below nothing.
     windows = data.rolling(t=size).construct("window")
     total = windows.sum("window", skipna=False)
+    time_resolution = data.attrs.get(TIME_RESOLUTION) or ""
+    if size > 1 and calendar_periods.steppable(time_resolution):
+        follows = pd.Series(_follows(data.indexes["t"], time_resolution), dtype=float)
+        whole = np.concatenate([[False], follows.rolling(size - 1).sum().to_numpy() == size - 1])
+        total = total.where(xr.DataArray(whole[: data.sizes["t"]], dims="t", coords={"t": data["t"]}))
     total = total.transpose(*data.dims)
     total.attrs = dict(data.attrs)
     return total

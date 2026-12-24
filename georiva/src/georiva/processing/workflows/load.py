@@ -12,7 +12,9 @@ is part of the product's digest, and an admin changing the served unit later
 changes no product's output (ADR 0066 §16, ADR 0046 §13). The cube's ``units``
 attribute says it. The Variable's ``time_statistic``, ``statistic_window`` and ``statistic_reset_hours`` ride
 along as attributes, so a later step can tell a running total from an
-instantaneous field without asking the catalog again.
+instantaneous field without asking the catalog again. So does how long the collection's
+periods are (``time_resolution``), so a total over a window can tell a missing one; not for a
+forecast run, whose steps may widen as it goes.
 
 A product reads only collections its organisation can see: all of its own, and
 the ``public`` collections of other organisations (``Collection.objects.readable_by_org``).
@@ -32,6 +34,8 @@ from .processes import Field, Group, Kind, UnitRule, process
 
 #: The cube's dimensions, in openEO's names.
 DIMS = ("t", "y", "x")
+#: The attribute saying how long the periods of a cube's steps are, as a ``Collection.time_resolution``.
+TIME_RESOLUTION = "time_resolution"
 
 
 class CollectionNotFound(LookupError):
@@ -298,6 +302,8 @@ def load_collection(
     import pandas as pd
     import xarray as xr
 
+    from ..products import unit_list
+
     if spatial_extent is not None or properties:
         raise NotImplementedError("load_collection takes no spatial_extent or properties yet")
     if not units:
@@ -352,6 +358,7 @@ def load_collection(
 
     steps = [da.from_delayed(dask.delayed(read)(item, asset), shape=shape, dtype="float32") for item, asset in inputs]
     times = pd.DatetimeIndex([item.time for item, _ in inputs]).tz_convert(None)
+    cadence = unit_list.cadence(collection) if reference_time is None else ""
     cube = xr.DataArray(
         da.stack(steps),
         dims=DIMS,
@@ -363,6 +370,7 @@ def load_collection(
             "statistic_window": variable.statistic_window,
             **({"statistic_reset_hours": variable.statistic_reset_hours} if variable.statistic_reset_hours else {}),
             "crs": "EPSG:4326",
+            **({TIME_RESOLUTION: cadence} if cadence else {}),
             **({"reference_time": str(reference_time)} if reference_time is not None else {}),
         },
     )

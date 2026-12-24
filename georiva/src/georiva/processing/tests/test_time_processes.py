@@ -154,6 +154,29 @@ class RollingSumTests(SimpleTestCase):
         np.testing.assert_array_equal(total.values[:, 0, 0], [np.nan, 3, np.nan, np.nan, 9])
         np.testing.assert_array_equal(total.values[:, 0, 1], [np.nan, 30, 50, 70, 90])
 
+    def test_a_window_reaching_across_a_missing_period_has_no_total(self):
+        times = ["2020-01-01", "2020-02-01", "2020-05-01", "2020-06-01", "2020-07-01"]
+        monthly = cube([1, 1, 1, 1, 1], times).assign_attrs(time_resolution="monthly")
+        np.testing.assert_array_equal(rolling_sum(monthly, 3).values.ravel(), [np.nan, np.nan, np.nan, np.nan, 3])
+        np.testing.assert_array_equal(rolling_sum(monthly, 2).values.ravel(), [np.nan, 2, np.nan, 2, 2])
+
+    def test_dekads_follow_one_another_across_a_month_and_a_year(self):
+        times = pd.DatetimeIndex(["2023-12-11", "2023-12-21", "2024-01-01", "2024-01-21"])
+        total = rolling_sum(cube([1, 2, 3, 4], times).assign_attrs(time_resolution="dekadal"), 2)
+        np.testing.assert_array_equal(total.values.ravel(), [np.nan, 3, 5, np.nan])
+
+    def test_periods_aggregated_to_are_the_ones_counted(self):
+        days = pd.date_range("2001-01-01", "2001-04-30", freq="D")
+        daily = cube(np.ones(len(days)), days).assign_attrs(time_resolution="daily")
+        for period, count in (("pentad", 24), ("dekad", 12), ("month", 4), ("year", 1)):
+            with self.subTest(period=period):
+                total = rolling_sum(aggregate_period(daily, period, "sum"), 2)
+                self.assertEqual(int(total.notnull().sum()), count - 1)
+
+    def test_steps_of_no_known_period_are_counted_as_they_come(self):
+        total = rolling_sum(cube([1, 1, 1], ["2020-01-01", "2020-02-01", "2020-05-01"]), 2)
+        np.testing.assert_array_equal(total.values.ravel(), [np.nan, 2, 2])
+
     def test_a_dry_spell_totals_exactly_nothing(self):
         total = rolling_sum(cube([0.1, 0.2, 0, 0, 0], dekads()), 3)
         self.assertEqual(total.values.ravel()[-1], 0.0)

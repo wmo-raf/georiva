@@ -57,6 +57,22 @@ class LoadCollectionTests(PublishedDailyTemperature):
             last = cube.isel(t=2).compute(scheduler="synchronous")
             np.testing.assert_allclose(last.values, 273.0, atol=1e-4)
 
+    def test_its_attributes_say_how_long_its_periods_are(self):
+        """What a total over a window tells a missing period by (#1078)."""
+        with values.session() as s:
+            self.assertNotIn("time_resolution", self.load(s).attrs)
+            Collection.objects.filter(pk=self.collection.pk).update(time_resolution="daily")
+            self.assertEqual(self.load(s).attrs["time_resolution"], "daily")
+
+    def test_a_forecast_runs_steps_have_no_stated_length(self):
+        """A run's steps may widen as it goes, whatever cadence its collection says."""
+        run_start = DAYS[0]
+        Collection.objects.filter(pk=self.collection.pk).update(time_resolution="hourly", is_forecast=True)
+        self.collection.items.update(reference_time=run_start)
+        with values.session() as s:
+            cube = self.load(s, reference_time=run_start.isoformat())
+        self.assertNotIn("time_resolution", cube.attrs)
+
     def test_it_is_never_left_to_infer_a_unit(self):
         with values.session() as s, self.assertRaisesMessage(ValueError, "no unit"):
             self.load(s, units=None)
