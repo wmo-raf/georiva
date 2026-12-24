@@ -162,6 +162,11 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
     published or discarded. Publishing validates the product and shows how many units will run, asking for
     confirmation above 100. A changed digest rebuilds every output; changed variant values only add the new units and
     retract the removed ones (ADR 0041). Preview is offered at any time but is not required to publish.
+    What the product no longer makes leaves nothing behind (#1078). A unit removed is forgotten whatever became of
+    it — parked, failed or running, not only one with an output — and a task still queued for it makes nothing. An
+    Item built again keeps only the assets that build wrote: a raster now made as areas, or a band no longer made,
+    goes with its file. The outputs of a forecast run that is open again are not among those withdrawn: they stand
+    until the run closes and they are made anew.
 
 13. **Recompute follows lineage.** When an input Item is replaced, the outputs linked to it by `DerivationLink` are
     stale and rebuilt through the same path as a digest change. This is what makes lookback windows safe.

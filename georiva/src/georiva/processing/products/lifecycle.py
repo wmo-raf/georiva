@@ -27,7 +27,7 @@ class PublishPlan:
     rebuild: bool
     #: The units that run.
     run: list
-    #: The units whose outputs are withdrawn: no longer made.
+    #: The units whose outputs are withdrawn: no longer made. Not those of a run that is open again.
     retract: list
     #: What changed since it was published, in words (``drafts.what_changed``).
     changed: list = None
@@ -43,7 +43,7 @@ def plan(product) -> PublishPlan:
     if not product.published_digest:
         return PublishPlan(digest, first=True, rebuild=False, run=wanted, retract=[])
     rebuild = digest != product.published_digest
-    kept = {unit_hash(unit) for unit in wanted}
+    kept = {unit_hash(unit) for unit in unit_list.kept_units(target)}
     made = _made_units(product)
     retract = [unit for unit in made if unit_hash(unit) not in kept]
     changed = drafts.what_changed(product)
@@ -68,6 +68,8 @@ def publish(product) -> PublishPlan:
     A changed digest makes every output stale; the next run rebuilds them, and an
     output no unit makes any more is retracted. Changed variant values only
     retract the outputs of the removed units; the new ones are the plan's to run.
+    A unit no longer made is forgotten whether or not it has an output: parked or
+    failed, nothing makes it again.
     """
     from ..models import DerivedProduct
 
@@ -83,10 +85,10 @@ def publish(product) -> PublishPlan:
         product.save()
         if planned.rebuild:
             mark_outputs_stale(product)
-        # The outputs of the units gone first, recorded with their unit; then any other output
+        # The units gone first, their outputs recorded with their unit; then any other output
         # no unit makes any more (a range that moved).
-        _retract_units(product, planned.retract)
         if not planned.first:
+            _forget_units_gone(product)
             _retract_unmade(product)
     return planned
 
@@ -108,33 +110,39 @@ def mark_outputs_stale(product) -> int:
 
 
 def _retract_unmade(product) -> None:
-    """Withdraw the outputs no unit of ``product`` makes any more (a fixed range that moved)."""
+    """Withdraw the outputs no unit of ``product`` makes any more (a fixed range that moved), but those of a
+    run that is open again."""
     from georiva.core.models import Item
     from georiva.events.context import ensure_context
 
+    # Read before the units are: an output made meanwhile, of a period that arrived, is not taken for one gone.
+    outputs = [(c.slug, list(Item.objects.filter(collection=c))) for c in reading.output_collections(product)]
     made = {}
-    for unit in unit_list.units(product):
+    for unit in unit_list.kept_units(product):
         made.setdefault(unit_list.variant_collection(product, unit)[0], set()).add(unit_list._output_key(product, unit))
     with ensure_context(actor="system:products", organisation_id=product.organisation_id):
-        for collection in reading.output_collections(product):
-            kept = made.get(collection.slug, set())
-            found = Item.objects.filter(collection=collection)
+        for slug, found in outputs:
+            kept = made.get(slug, set())
             for item in [item for item in found if (item.time, item.reference_time) not in kept]:
                 events.record_retracted(product, {}, item)
                 Item.objects.filter(pk=item.pk).delete_locked()
 
 
-def _retract_units(product, gone: list) -> None:
-    """Withdraw the outputs of the units no longer made, and forget their runs, so no sweep makes them again."""
+def _forget_units_gone(product) -> None:
+    """Forget the units ``product`` no longer makes, whatever became of them, so no sweep or arrival makes them
+    again, and withdraw the output of each that has one."""
     from georiva.core.models import Item
     from georiva.events.context import ensure_context
 
     from ..models import DerivationRun
 
-    hashes = [unit_hash(unit) for unit in gone]
-    if not hashes:
+    # Read before the units are: one begun meanwhile, for a period that arrived, is not taken for one gone.
+    known = dict(DerivationRun.objects.filter(engine_type=product.engine_type).values_list("unit_hash", "pk"))
+    for unit in unit_list.kept_units(product):
+        known.pop(unit_hash(unit), None)
+    if not known:
         return
-    runs = DerivationRun.objects.filter(engine_type=product.engine_type, unit_hash__in=hashes)
+    runs = DerivationRun.objects.filter(pk__in=list(known.values()))
     with ensure_context(actor="system:products", organisation_id=product.organisation_id):
         for found in runs.select_related("produced_item__collection__catalog"):
             item = found.produced_item
