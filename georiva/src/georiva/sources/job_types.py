@@ -119,13 +119,9 @@ class LoaderJobType(JobType):
                 len(requests),
             )
 
-            if not requests:
-                progress.increment(per_col_budget, state=f"{prefix} — no files to fetch")
-                continue
-
             fetch_stage = progress.create_child(
                 represents=per_col_budget,
-                total=len(requests),
+                total=max(len(requests), 1),
             )
 
             def on_file_fetched(request, fetch_result, _stage=fetch_stage, _label=col_label):
@@ -142,7 +138,11 @@ class LoaderJobType(JobType):
                 resumed_from=job.resume_of_run,
                 loader_job=job,
             )
+            # With nothing to fetch too: the run it records is what says a retry was made,
+            # and without one the sweep would dispatch the retry again at every pass.
             result = loader.run()
+            if not requests:
+                fetch_stage.increment(state=f"{prefix} — no files to fetch")
 
             job.files_skipped += result.files_skipped
             job.files_failed += result.files_failed

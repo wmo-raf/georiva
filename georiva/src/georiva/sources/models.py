@@ -1010,21 +1010,18 @@ class FetchRun(models.Model):
     def recompute_counters(self):
         """Re-derive fetched/skipped/failed/bytes from this run's FetchedFiles —
         called after a per-file retry so the run reflects current truth."""
-        for field, value in self.derive_counters().items():
+        counters = self.derive_counters()
+        for field, value in counters.items():
             setattr(self, field, value)
-        # A parked run whose files were all re-fetched by hand has no gap left.
-        if self.parked and self.files_failed == 0 and self.fetched_files.exists():
+        fields = list(counters)
+        # A run whose files were all re-fetched by hand has no gap left, and nothing to retry.
+        # One still being re-fetched may fail again, so it counts as a gap until it settles.
+        unsettled = [FetchedFile.Status.FAILED, FetchedFile.Status.PENDING, FetchedFile.Status.FETCHING]
+        if self.fetched_files.exists() and not self.fetched_files.filter(status__in=unsettled).exists():
             self.parked = False
-        self.save(
-            update_fields=[
-                "files_fetched",
-                "files_skipped",
-                "files_failed",
-                "files_not_published",
-                "bytes_transferred",
-                "parked",
-            ]
-        )
+            self.retry_due_at = None
+            fields += ["parked", "retry_due_at"]
+        self.save(update_fields=fields)
 
 
 class FetchedFile(models.Model):

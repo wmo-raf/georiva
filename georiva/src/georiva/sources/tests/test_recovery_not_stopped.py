@@ -1,0 +1,106 @@
+"""One run cannot stop recovery for the others, nor be retried without end (#1076).
+
+Driven through the recovery sweep, and the retry's real job run as its worker would run it.
+"""
+
+from datetime import timedelta
+from unittest.mock import patch
+
+from django.contrib.auth import get_user_model
+from django.test import TestCase
+from django.urls import reverse
+from django.utils import timezone
+
+from georiva.core.models import Catalog, Collection
+from georiva.ingestion.models import LoaderJob
+from georiva.organisations.testing import dial_org, make_organisation
+from georiva.sources import acquisition_recovery
+from georiva.sources.acquisition_recovery import sweep_stale_fetch_runs
+from georiva.sources.models import DataFeed, FetchedFile, FetchRun, FetchRunFinished
+from georiva.sources.tests.test_cancel_fetch_job import FetchJobTestCase
+
+
+def come_due(run):
+    FetchRun.objects.filter(pk=run.pk).update(retry_due_at=timezone.now() - timedelta(minutes=1))
+
+
+class RetriedOnceTestCase(FetchJobTestCase):
+    def setUp(self):
+        super().setUp()
+        executor = patch("task_ferry.handler.get_executor")
+        executor.start()
+        self.addCleanup(executor.stop)
+
+    def failed_run(self, collection, **fields):
+        run = FetchRun.begin(data_feed=self.feed, collection=collection)
+        run.mark_failed(error="not attempted: source unavailable", **fields)
+        come_due(run)
+        return run
+
+    def sweep_and_work(self):
+        """One pass of the sweep, and every job it dispatched run by a worker."""
+        dispatched = sweep_stale_fetch_runs()["resumed"]
+        for job in LoaderJob.objects.filter(state="pending"):
+            self.run_job(job)
+        return dispatched
+
+
+class RetryWithNothingToFetchTests(RetriedOnceTestCase):
+    def data_source(self, collection):
+        source = super().data_source(collection)
+        source.generate_requests_for_collection.side_effect = lambda _: []
+        return source
+
+    def test_a_retry_the_source_has_nothing_for_is_dispatched_once(self):
+        run = self.failed_run(self.surface)
+
+        dispatched = [self.sweep_and_work() for _ in range(3)]
+
+        self.assertEqual(dispatched, [1, 0, 0])
+        retry = run.resumes.get()
+        self.assertEqual((retry.status, retry.files_requested), (FetchRun.Status.COMPLETED, 0))
+        self.assertIsNone(retry.retry_due_at)
+
+    def test_run_now_records_a_run_for_each_collection_the_source_has_nothing_for(self):
+        self.link("pressure")
+
+        job = self.run_job()
+
+        self.assertEqual((job.state, job.files_total), ("finished", 0))
+        self.assertEqual(
+            list(FetchRun.objects.order_by("pk").values_list("collection__slug", "status")),
+            [("surface", "completed"), ("pressure", "completed")],
+        )
+
+
+class FilesFetchedAgainByHandTests(TestCase):
+    def setUp(self):
+        catalog = Catalog.objects.create(
+            organisation=make_organisation(), name="Models", slug="models", file_format="grib2"
+        )
+        self.feed = DataFeed.objects.create(name="IFS", catalog=catalog)
+        self.run_ = FetchRun.begin(data_feed=self.feed)
+        self.rows = [FetchedFile.objects.create(fetch_run=self.run_, file_path=name) for name in "ab"]
+        for row in self.rows:
+            row.mark_failed(error="x")
+        self.run_.mark_completed(files_failed=2)
+
+    def retry_due(self):
+        return FetchRun.objects.get(pk=self.run_.pk).retry_due_at is not None
+
+    def test_a_run_whose_failed_files_were_all_fetched_by_hand_is_not_retried(self):
+        self.rows[0].mark_stored()
+        self.run_.recompute_counters()
+        self.assertTrue(self.retry_due())
+
+        self.rows[1].mark_stored()
+        self.run_.recompute_counters()
+        self.assertFalse(self.retry_due())
+
+    def test_the_retry_stands_while_a_file_is_still_being_fetched_by_hand(self):
+        self.rows[1].mark_fetching()
+        self.rows[0].mark_stored()
+
+        self.run_.recompute_counters()
+
+        self.assertTrue(self.retry_due())
