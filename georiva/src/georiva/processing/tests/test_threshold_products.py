@@ -585,6 +585,88 @@ class StoreHarvestedForecastTests(PublishedForecastRainfall):
 
         self.assertEqual(Item.objects.filter(collection=output).count(), 2)
 
+    def aged_out(self):
+        """Its days made, then their run out of the feed's Rolling window, its record with it."""
+        from georiva.harvest.runs import forget_aged_out
+
+        self.test_a_run_that_leaves_the_feeds_rolling_window_leaves_its_outputs()
+        forget_aged_out(self.collection_harvested, RUN_TIME + timedelta(days=1))
+        self.assertFalse(RunIngestion.objects.filter(collection=self.collection_harvested).exists())
+
+    def republish(self, **changes):
+        products.edit(self.store_product, **changes)
+        planned = products.plan(self.store_product)
+        with inline_unit_tasks(), ensure_context(actor="test", organisation_id=self.organisation.pk):
+            products.start(self.store_product)
+        self.store_product.refresh_from_db()
+        found = Item.objects.filter(collection=self.store_product.output_collection).order_by("time")
+        return planned, [(item.time - RUN_TIME) // timedelta(days=1) for item in found]
+
+    def test_publishing_a_change_keeps_the_outputs_of_a_run_that_aged_out(self):
+        """#1078: the run's record went with it, but they go when they age out of their own collection."""
+        from georiva.processing.tasks import sweep_derivations
+
+        self.aged_out()
+        planned, days = self.republish(arguments={**self.store_product.arguments, "levels": [40]})
+
+        self.assertEqual((planned.retract, days), ([], [1, 2]))
+        with inline_unit_tasks():
+            sweep_derivations.apply()
+        self.assertEqual(Item.objects.filter(collection=self.store_product.output_collection).count(), 2)
+
+    def test_a_day_no_longer_made_of_a_run_that_aged_out_is_withdrawn(self):
+        self.aged_out()
+        planned, days = self.republish(arguments={**self.store_product.arguments, "days": 1})
+
+        self.assertEqual((len(planned.retract), days), (1, [1]))
+
+    def test_outputs_of_a_forecast_it_reads_no_more_are_withdrawn(self):
+        self.aged_out()
+        RunIngestion.objects.filter(collection=self.forecast).delete()
+        planned, days = self.republish(
+            graph=products.read_variable(self.store_product.graph, "load", self.organisation, self.tp)
+        )
+
+        self.assertEqual((len(planned.retract), days), (2, []))
+
+    def test_a_product_of_the_product_keeps_its_outputs_too(self):
+        """Its input is what another product makes, whose own outputs of the run have gone as well."""
+        from .test_run_chains import window_graph
+
+        def make(slug, graph):
+            made = products.new_product(
+                organisation=self.organisation,
+                name=slug,
+                slug=slug,
+                graph=graph,
+                arguments={"days": 2},
+                run_mode=DerivedProduct.RunMode.PER_RUN,
+                output_catalog=self.ecmwf,
+                output_variable="tp",
+            )
+            with ensure_context(actor="test", organisation_id=self.organisation.pk):
+                products.start(made)
+            made.refresh_from_db()
+            return made
+
+        catalog = self.collection_harvested.catalog
+        source = f"{catalog.slug}/{self.collection_harvested.slug}"
+        with inline_unit_tasks():
+            first = make("day-total", window_graph(source, "tp", undo=True))
+            second = make("day-peak", window_graph("ecmwf/day-total", "tp", statistic="max"))
+        output = second.output_collection
+        type(output).objects.filter(pk=output.pk).update(retain_past_forecasts=True)
+        self.aged_out()
+        with inline_unit_tasks(), self.captureOnCommitCallbacks(execute=True):
+            Item.objects.filter(collection=first.output_collection).delete()
+        self.assertEqual(Item.objects.filter(collection=output).count(), 2)
+
+        products.edit(second, graph=window_graph("ecmwf/day-total", "tp", statistic="min"))
+        with inline_unit_tasks(), ensure_context(actor="test", organisation_id=self.organisation.pk):
+            products.start(second)
+
+        self.assertEqual(Item.objects.filter(collection=output).count(), 2)
+
     def test_a_variable_its_store_declares_a_running_total_is_said_to_be_declared_otherwise(self):
         """The dev stack's AIFS total precipitation: its store says a sum since the run's start, its
         Variable says instant (ADR 0062: the Variable decides). Its days would add up running totals."""

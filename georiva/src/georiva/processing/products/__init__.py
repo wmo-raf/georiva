@@ -36,7 +36,8 @@ Run modes (ADR 0066 §9):
   (5 when it names none); the graph reads the run as the parameter ``run`` (its
   reference time) and the window as ``window`` (``[start, end]``); its Item's time
   is the window's end and its reference time the run's. A run's closing runs its
-  units (``on_run_closed``).
+  units (``on_run_closed``); a run of what another per-run product makes is closed once
+  that product has ended every unit of it (``forecast_runs``).
 - ``per_arrival``: one unit per period of one input, run as each period arrives.
   The input is the one ``load_collection`` whose temporal extent is the parameter
   ``period``; a unit gives it that period's instant, and its Item has that time.
@@ -151,6 +152,10 @@ from .events import (
     record_published,
     record_retracted,
 )
+from .forecast_runs import (
+    closed_runs,
+    run_collections,
+)
 from .lifecycle import (
     PublishPlan,
     adopt_process_versions,
@@ -192,11 +197,9 @@ from .unit_list import (
     arrival_collection,
     arrived,
     baseline,
-    closed_runs,
     engine_type,
     organisation_for_origin,
     product_units,
-    run_collections,
     run_units,
     run_windows,
     unit_label,

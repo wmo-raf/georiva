@@ -116,6 +116,10 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
      configurable number of days (5 by default). Its Item has `time` = window end, `reference_time` = the run.
      It holds the steps after its start up to and including its end (a step's sum or mean is over the
      interval ending at it); the graph reads the run as `run` and the window as `window`.
+     It may read what another `per_run` product makes (#1078). Nothing records that collection's runs as closing: a
+     run of it is closed once the runs its product reads are, and that product has ended every unit it makes of it
+     (made, skipped, failed or not ready). Its last output of a run starts the reader's units of that run, and the
+     derivations sweep starts those whose last unit ended without one. A day missing there holds up its own day only.
    - A `per_arrival` input may declare a **lookback window** of N periods. The unit is ready when the whole window is
      present. An arriving period creates or refreshes every unit whose window includes it.
      The product's `lookback` argument is N (1 when it names none), so it is in the digest; the arriving load reads
@@ -173,7 +177,10 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
     it — parked, failed or running, not only one with an output — and a task still queued for it makes nothing. An
     Item built again keeps only the assets that build wrote: a raster now made as areas, or a band no longer made,
     goes with its file. The outputs of a forecast run that is open again are not among those withdrawn: they stand
-    until the run closes and they are made anew.
+    until the run closes and they are made anew. Nor are those of a run whose record went as it aged out of the
+    forecast (a harvest's Rolling window): they go when they age out of their own collection (ADR 0041). Of either,
+    a day or a variant the product no longer makes is withdrawn, and so is an aged-out run's output when the
+    product reads another forecast instead.
     Publishing holds the product's row from before it plans until it is done. An edit saved meanwhile waits, then is
     a draft beside the version just published; only publishing writes a published product's live version (#1078).
 
@@ -330,6 +337,7 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
 
 24. **The workflow is a list of steps.** The graph is shown and edited as a vertical list of step cards; a step that
     combines with a second dataset holds that dataset's steps as a nested lane. There is no free wiring and no canvas.
+    An arithmetic may take a number on either side instead (`field - 273.15`): its card shows it, with no lane.
     Step forms are generated from process metadata. The builder shows a curated palette of about twenty processes in
     plain language, grouped Load, Time, Climate, Arithmetic, Areas; other registered processes run but are not offered.
     Validation is in words ("this is a running total; add *Undo running total* first"). A graph that is not such a

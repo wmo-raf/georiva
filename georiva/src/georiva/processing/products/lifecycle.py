@@ -10,7 +10,7 @@ from django.utils import timezone
 
 from ..units import unit_hash
 from ..workflows import run as workflow
-from . import checks, drafts, events, reading, signals, unit_list
+from . import checks, drafts, events, forecast_runs, reading, signals, unit_list
 
 logger = logging.getLogger(__name__)
 
@@ -27,7 +27,8 @@ class PublishPlan:
     rebuild: bool
     #: The units that run.
     run: list
-    #: The units whose outputs are withdrawn: no longer made. Not those of a run that is open again.
+    #: The units whose outputs are withdrawn: no longer made. Not those of a run that is open again, or
+    #: has aged out of its forecast.
     retract: list
     #: What changed since it was published, in words (``drafts.what_changed``).
     changed: list = None
@@ -47,7 +48,7 @@ def plan(product) -> PublishPlan:
     if not product.published_digest:
         return PublishPlan(digest, first=True, rebuild=False, run=wanted, retract=[], held=held)
     rebuild = digest != product.published_digest
-    kept = {unit_hash(unit) for unit in unit_list.kept_units(target)}
+    kept = {unit_hash(unit) for unit in unit_list.kept_units(target, read=forecast_runs.run_collections(product))}
     made = _made_units(product)
     retract = [unit for unit in made if unit_hash(unit) not in kept]
     changed = drafts.what_changed(product)
@@ -85,6 +86,8 @@ def publish(product) -> PublishPlan:
         drafts.lock(product)
         planned = plan(product)
         target = drafts.edited(product)
+        # The forecasts its outputs were made from: asked before it reads any other.
+        read = [] if planned.first else forecast_runs.run_collections(product)
         product.graph, product.arguments, product.variants = target.graph, target.arguments, target.variants
         product.draft = None
         product.published_digest = planned.digest
@@ -97,8 +100,8 @@ def publish(product) -> PublishPlan:
         # The units gone first, their outputs recorded with their unit; then any other output
         # no unit makes any more (a range that moved).
         if not planned.first:
-            _forget_units_gone(product)
-            _retract_unmade(product)
+            _forget_units_gone(product, read)
+            _retract_unmade(product, read)
     return planned
 
 
@@ -118,16 +121,16 @@ def mark_outputs_stale(product) -> int:
     return stale
 
 
-def _retract_unmade(product) -> None:
+def _retract_unmade(product, read) -> None:
     """Withdraw the outputs no unit of ``product`` makes any more (a fixed range that moved), but those of a
-    run that is open again."""
+    run that is open again or has aged out of the forecasts it ``read``."""
     from georiva.core.models import Item
     from georiva.events.context import ensure_context
 
     # Read before the units are: an output made meanwhile, of a period that arrived, is not taken for one gone.
     outputs = [(c.slug, list(Item.objects.filter(collection=c))) for c in reading.output_collections(product)]
     made = {}
-    for unit in unit_list.kept_units(product):
+    for unit in unit_list.kept_units(product, read=read):
         made.setdefault(unit_list.variant_collection(product, unit)[0], set()).add(unit_list._output_key(product, unit))
     with ensure_context(actor="system:products", organisation_id=product.organisation_id):
         for slug, found in outputs:
@@ -137,7 +140,7 @@ def _retract_unmade(product) -> None:
                 Item.objects.filter(pk=item.pk).delete_locked()
 
 
-def _forget_units_gone(product) -> None:
+def _forget_units_gone(product, read) -> None:
     """Forget the units ``product`` no longer makes, whatever became of them, so no sweep or arrival makes them
     again, and withdraw the output of each that has one."""
     from georiva.core.models import Item
@@ -147,7 +150,7 @@ def _forget_units_gone(product) -> None:
 
     # Read before the units are: one begun meanwhile, for a period that arrived, is not taken for one gone.
     known = dict(DerivationRun.objects.filter(engine_type=product.engine_type).values_list("unit_hash", "pk"))
-    for unit in unit_list.kept_units(product):
+    for unit in unit_list.kept_units(product, read=read):
         known.pop(unit_hash(unit), None)
     if not known:
         return

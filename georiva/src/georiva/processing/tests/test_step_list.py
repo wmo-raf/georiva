@@ -230,6 +230,43 @@ class ProblemTests(SimpleTestCase):
             self.messages(graph),
         )
 
+    def combined(self, **given):
+        """A subtraction whose sides are ``given``, a number or what the load gives."""
+        load = _load(id="models/daily", bands=["t2m"])
+        subtract = {"process_id": "subtract", "arguments": given, "result": True}
+        return {"process_graph": {"load": load, "less": subtract}}
+
+    def test_a_number_on_either_side_is_given_and_needs_no_dataset(self):
+        """#1078: ``field - 273.15`` and ``100 - field`` run, so they fit."""
+        field = {"from_node": "load"}
+        self.assertEqual(self.messages(self.combined(x=field, y=273.15)), [])
+        self.assertEqual(self.messages(self.combined(x=100, y=field)), [])
+        named = self.combined(x=field, y={"from_parameter": "offset"})
+        self.assertEqual(self.messages(named, arguments={"offset": 0}), [])
+        self.assertTrue(self.messages(named, arguments={}))
+
+    def test_what_is_no_number_is_not_given(self):
+        for value in (True, "ten", None):
+            with self.subTest(value=value):
+                self.assertTrue(self.messages(self.combined(x={"from_node": "load"}, y=value)))
+
+    def test_a_number_is_no_normal(self):
+        """Only an arithmetic takes a number where a dataset may be."""
+        graph = self.combined(data={"from_node": "load"}, normal=5)
+        graph["process_graph"]["less"]["process_id"] = "slot_anomaly"
+        self.assertEqual(
+            self.messages(graph),
+            ["Anomaly against a normal combines with a second dataset: add its steps, starting with Load dataset."],
+        )
+
+    def test_a_number_is_kept_when_the_list_is_written_back(self):
+        for graph in (
+            self.combined(x={"from_node": "load"}, y=273.15),
+            self.combined(x=100, y={"from_node": "load"}),
+        ):
+            built = step_list.build(step_list.parse(graph), graph)
+            self.assertEqual(built["process_graph"], graph["process_graph"])
+
     def test_areas_where_a_field_is_taken_and_a_field_where_areas_are(self):
         graph, _areas = step_list.add(reduce_over_t(), "contour_areas")
         graph, clean = step_list.add(graph, "clean_polygons")
