@@ -164,7 +164,7 @@ from .reading import (
     losing_with,
     maker_of,
     output_collections,
-    pause_losing,
+    pausing_those_losing,
     producer_of,
     readers_of,
 )
@@ -282,7 +282,7 @@ __all__ = [
     "readers_of",
     "Losing",
     "losing_with",
-    "pause_losing",
+    "pausing_those_losing",
     "record_published",
     "record_retracted",
     "resume",

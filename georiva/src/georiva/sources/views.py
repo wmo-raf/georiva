@@ -3,7 +3,6 @@ import logging
 
 from django.contrib import messages
 from django.core.exceptions import PermissionDenied
-from django.db import transaction
 from django.db.models import Count
 from django.http import Http404
 from django.shortcuts import redirect, render
@@ -409,15 +408,11 @@ def data_feed_delete(request, pk):
         return permission_denied(request)
 
     catalog = feed.catalog
-    losing_outputs, losing_inputs = [], []
-    if catalog:
-        losing_outputs, losing_inputs = products.losing_with(catalog.collections.all(), catalog.organisation)
+    collections, organisation = (catalog.collections.all(), catalog.organisation) if catalog else ([], None)
 
     if request.method == "POST":
         feed_name = feed.name
-        with transaction.atomic():
-            # Kept, but paused: without their outputs' collections or their inputs, every run would fail.
-            products.pause_losing([*losing_outputs, *losing_inputs])
+        with products.pausing_those_losing(collections, organisation):
             feed.delete()  # cascades: Catalog → Collections → Variables → Items → Assets
         messages.success(request, _("Pull feed '%s' and all its data have been deleted.") % feed_name)
         return redirect("feed_list")
@@ -436,8 +431,7 @@ def data_feed_delete(request, pk):
             "feed": feed,
             "catalog": catalog,
             "collections": collections,
-            "losing_outputs": losing_outputs,
-            "losing_inputs": losing_inputs,
+            "losing": products.losing_with(collections, organisation),
         },
     )
 
@@ -593,13 +587,11 @@ def definition_collection_remove_confirm(request, feed_pk, link_pk):
     base_link = get_org_object_or_404(request, DataFeedCollectionLink, pk=link_pk, data_feed=feed)
     link = base_link.get_real_instance()
     collection = link.collection
-    losing_outputs, losing_inputs = products.losing_with([collection], collection.catalog.organisation)
+    organisation = collection.catalog.organisation
 
     if request.method == "POST":
         collection_name = collection.name
-        with transaction.atomic():
-            # Kept, but paused, as when the whole feed is deleted: every run would fail.
-            products.pause_losing([*losing_outputs, *losing_inputs])
+        with products.pausing_those_losing([collection], organisation):
             collection.delete()  # cascades: link → Variables → Items → Assets
         messages.success(request, _("'%s' and all its data have been deleted.") % collection_name)
         return redirect("data_feed_settings_collections", pk=feed_pk)
@@ -617,8 +609,7 @@ def definition_collection_remove_confirm(request, feed_pk, link_pk):
             ),
             "link": link,
             "collection": collection,
-            "losing_outputs": losing_outputs,
-            "losing_inputs": losing_inputs,
+            "losing": products.losing_with([collection], organisation),
         },
     )
 

@@ -176,7 +176,9 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
     nothing updates, and retracted ones would leave it without an input; neither is decided for it.
     Deleting a feed deletes its catalog, and with it any product output there: its Delete page names the
     products losing their outputs and those losing an input, and pauses the live ones, kept for the user to
-    change and resume. Removing one collection from a feed does the same (#1076).
+    change and resume. Removing one collection from a feed does the same (#1076), and so does deleting a Catalog
+    or a Collection from the Catalogs index (#1094): one function, `products.pausing_those_losing`, serves all four
+    pages. A delete made elsewhere (a shell, a cascade from an organisation) pauses nothing.
 
     A result may hold several fields along openEO's `bands` dimension — a fitted distribution's parameters, which
     are only useful together. Its process declares each band with its own unit rule; each band is a Variable of the
