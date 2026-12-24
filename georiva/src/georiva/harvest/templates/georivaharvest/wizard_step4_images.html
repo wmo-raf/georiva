@@ -4,6 +4,7 @@
 {% block wizard_content %}
     <form method="post" action="">
         {% csrf_token %}
+        {% include "georivaharvest/includes/wizard_page.html" %}
         {% include "georivaharvest/includes/pick_images.html" %}
 
         {% fragment as wizard_actions %}
