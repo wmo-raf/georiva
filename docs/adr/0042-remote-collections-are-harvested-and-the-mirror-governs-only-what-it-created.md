@@ -48,6 +48,14 @@ never copied.**
 3. **Operator-mapped variables only.** An upstream asset key with no mapping is not indexed, silently. Extending the
    mapping and harvesting again indexes it; nothing is lost by skipping it first.
 
+   *Amended (#1077):* **changing what a Variable is read from changes what it already has.** A harvested asset keeps
+   the upstream key it was indexed from (`upstream_asset_key` in `extra_fields`), and one whose Variable is now mapped
+   to another key is re-synced, though its item did not change. The key is compared, not the href, so links signed anew
+   at every listing rewrite nothing; an asset indexed before keys were kept is compared by its href, once. Each mapping
+   row keeps what it said when a harvest last completed (`harvested_as`); while it says otherwise now, the next harvest,
+   whoever starts it, is a re-check of the whole window (ADR 0044 §6). Saving a changed mapping starts one, which is
+   dropped when another is running: the row stays due. A file already copied here (§8) is ours, and is not replaced.
+
 4. **It rides the run-tracking spine, not the Loader's loop.** Scheduling, `FetchRun` lifecycle (status, stop reason,
    retry lineage, health, dashboard) are shared; the loop body is the harvester's own. The `FetchRun` lifecycle is
    extracted from `Loader.run()` into a seam both loops use. Harvested items never pass through
@@ -195,7 +203,8 @@ never copied.**
   whatever reads them (health, dashboard, retry) must take the harvest's own counts.
 - The allowlist is the guarantee against a hostile or careless upstream reaching MinIO or other internal services
   through Titiler. Redirects and DNS that changes after harvest are a deployment concern (ADR 0043).
-- An upstream that reprocesses an item without changing `updated` is not re-synced.
+- An upstream that reprocesses an item without changing `updated` is not re-synced. An operator's own change of mapping
+  is followed (§3).
 - Deleting a harvest feed leaves its rows with provenance pointing nowhere: they are then nobody's, and only an
   operator removes them.
 - An Upstream that moves its files to another bucket or host has every asset rejected from then on, until an

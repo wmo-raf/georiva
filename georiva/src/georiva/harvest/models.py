@@ -14,13 +14,14 @@ from urllib.parse import urlsplit
 from django.contrib.postgres.fields import ArrayField
 from django.core.exceptions import ValidationError
 from django.core.validators import MaxValueValidator, MinValueValidator
-from django.db import models
+from django.db import models, transaction
 from django.utils import timezone
 from django.utils.text import slugify
 from django.utils.translation import gettext_lazy as _
 from modelcluster.fields import ParentalKey
 from wagtail.admin.panels import FieldPanel, InlinePanel, MultiFieldPanel
 
+from georiva.core.storage.asset_location import store_q
 from georiva.sources.models import DataFeed, DataFeedCollectionLink
 
 from .forms import HarvestFeedForm, fixed_field_problem
@@ -427,6 +428,14 @@ class HarvestFeed(DataFeed):
         run_harvest.delay(self.pk, resume_of_run_id=run.pk)
 
 
+def vectors_over(collection, field: str) -> list:
+    """The vector Variables of `collection` computed from `field`, a field key (ADR 0048)."""
+    from georiva.core.models.variable import VECTOR_TRANSFORMS
+
+    vectors = collection.variables.filter(transform_type__in=VECTOR_TRANSFORMS)
+    return [vector for vector in vectors if vector.vector_components and field in vector.vector_components.arrays]
+
+
 class VariableMapping(models.Model):
     """One row of a Harvest feed's Variable mapping: an upstream asset key and
     the curated Variable its assets are indexed under. An upstream key with no
@@ -477,6 +486,16 @@ class VariableMapping(models.Model):
             "with the Variable's own, which decides (ADR 0051, ADR 0062)."
         ),
     )
+    harvested_as = models.JSONField(
+        default=dict,
+        db_default={},
+        blank=True,
+        editable=False,
+        help_text=(
+            "What this row said (`read_from`) when a harvest that looked at the feed's whole window last completed. "
+            "While it says otherwise now, the rows harvested before are due a re-check (ADR 0042 §6)."
+        ),
+    )
 
     class Meta:
         ordering = ["id"]
@@ -524,11 +543,47 @@ class VariableMapping(models.Model):
 
         return field_key(self.asset_key, selection_of(self.selection))
 
+    @property
+    def read_from(self) -> dict:
+        """All of this row that decides what its Variable's assets are, as `harvested_as` keeps it."""
+        return {"field": self.field_key, "fixed": self.fixed_field}
+
+    @property
+    def recheck_due(self) -> bool:
+        """Whether the feed's window has yet to be harvested whole as this row now stands. Kept as what was
+        last harvested, not as a flag to set, so a change made while a harvest runs, or by any other way
+        than the form, stays due (#1077)."""
+        return self.harvested_as != self.read_from
+
     def save(self, *args, **kwargs):
         # A form's empty field is no Selection, not a missing one.
         if self.selection is None:
             self.selection = {}
-        super().save(*args, **kwargs)
+        was = type(self).objects.filter(pk=self.pk).first() if self.pk else None
+        if was is None or was.field_key == self.field_key:
+            super().save(*args, **kwargs)
+            return
+        # Said of the array it was read from, not of this one.
+        self.store_declared = {}
+        with transaction.atomic():
+            super().save(*args, **kwargs)
+            self._move_vectors(was.field_key)
+
+    def _move_vectors(self, was: str) -> None:
+        """Have each vector Variable computed from the field `was` computed from this row's field instead
+        (ADR 0048): its part is the same quantity, read from another array."""
+        from georiva.core.models import Asset
+
+        for vector in vectors_over(self.variable.collection, was):
+            sources = vector.sources.get_prep_value()
+            for source in sources:
+                if source["value"]["source_name"] == was:
+                    source["value"]["source_name"] = self.field_key
+            vector.sources = sources
+            vector.save(update_fields=["sources"])
+            # Its rows name no array, so no harvest rewrites them: whatever was computed
+            # of one before now, such as its area statistics, is out of date.
+            Asset.objects.filter(store_q(), variable=vector).update(modified=timezone.now())
 
     def clean(self):
         from georiva.core.selection import SelectionInvalid, selection_of

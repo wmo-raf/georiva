@@ -9,7 +9,7 @@ import json
 from django import forms
 from django.utils.translation import gettext_lazy as _
 
-from .forms import fixed_field_problem, lost_vector_parts, selection_problem, windows_in_utc
+from .forms import fixed_field_problem, lost_vector_parts, selection_problem, vector_mapping_problem, windows_in_utc
 from .models import HarvestFeed, VariableMapping
 
 
@@ -96,6 +96,8 @@ class VariableMappingForm(forms.Form):
         self.feed = feed
         self.variable = variable
         self.row = feed.variable_mappings.filter(variable=variable).first()
+        #: What it was read from before this form, or None: see ``VariableMapping.read_from``.
+        self.was = self.row.read_from if self.row else None
         initial = {}
         if self.row:
             initial = {
@@ -134,6 +136,8 @@ class VariableMappingForm(forms.Form):
         others = self.feed.variable_mappings.exclude(variable=self.variable)
         kept = [(row.asset_key, row.selection) for row in others]
         if key:
+            if problem := vector_mapping_problem(self.variable):
+                self.add_error("asset_key", problem)
             if self.feed.is_store:
                 offered = {surveyed for surveyed, _label in self.feed.surveyed_asset_keys}
                 if offered and key not in offered:
@@ -153,7 +157,9 @@ class VariableMappingForm(forms.Form):
                 )
             kept.append((key, selection))
         if self.feed.is_store and self.feed.collection is not None:
-            for problem in lost_vector_parts(self.feed.collection, kept):
+            # Read from another array, it takes what is computed from it along (``VariableMapping.save``).
+            moved = {self.row.field_key} if self.row and key else set()
+            for problem in lost_vector_parts(self.feed, kept, moved=moved):
                 self.add_error(None, problem)
         cleaned["asset_key"] = key
         cleaned["selection"] = selection

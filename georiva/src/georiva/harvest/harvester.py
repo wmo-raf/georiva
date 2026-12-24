@@ -79,6 +79,10 @@ MAX_CHECKSUM_LENGTH = 64
 #: what the next harvest compares to tell whether the item changed (ADR 0042 §6).
 UPSTREAM_UPDATED = "upstream_updated"
 
+#: Where it keeps the key of the upstream asset it was indexed from: a Variable now read from
+#: another is re-synced, though its item did not change (#1077). A Store asset names its array itself.
+UPSTREAM_KEY = "upstream_asset_key"
+
 #: Rows removed, or whose CRS is corrected, per statement when there are many at once.
 REMOVAL_BATCH = 500
 
@@ -193,14 +197,19 @@ def _index_window(feed, collection, upstream, result: HarvestResult, *, recheck:
                 logger.warning("Harvest %s: data place %s refused — %s", feed.name, place, why)
                 raise RunStopped(f"data place refused — {why}")
     reach = _Reach.of(feed)
+    # Read before the mapping is, and recorded once this harvest is through: a change made meanwhile stays due.
+    mapping_rows = list(feed.variable_mappings.all())
+    as_harvested = {row.pk: row.read_from for row in mapping_rows}
+    recheck = recheck or any(row.recheck_due for row in mapping_rows)
     by_array = feed.mapped_variables(collection)
     # A store collection's vector Variables are indexed beside the arrays they are computed from (ADR 0048).
     vectors = _vectors(collection, by_array) if reach.is_store else {}
     variables = {**by_array, **vectors}
     mapped = {variable.pk for variable in variables.values()}
     # The closed runs every mapped Variable holds whole are not asked about again
-    # — unless a row still names a store address the feed has since left.
-    whole_window = recheck or not reach.is_store or _points_elsewhere(feed, collection, reach)
+    # — unless a row still names a store address the feed has since left, or a Variable's
+    # mapping has changed since the window was last harvested whole (#1077).
+    whole_window = recheck or not reach.is_store or _points_elsewhere(feed, collection, reach, vectors)
     settled = set() if whole_window else runs.settled_runs(collection, mapped, reach.runs_q())
     progress.phase(LISTING)
     described, undescribed = _description(feed, upstream)
@@ -295,14 +304,14 @@ def _index_window(feed, collection, upstream, result: HarvestResult, *, recheck:
                     continue
                 judged.add(place)
                 jurisdiction.compare_crs(mine, item)
-                if mine.is_current(item, asset, store=reach.is_store) or refused(key, asset, item):
+                if mine.is_current(item, asset, key, store=reach.is_store) or refused(key, asset, item):
                     continue
-                rewritten = jurisdiction.resync(mine, asset, item)
+                rewritten = jurisdiction.resync(mine, asset, item, key)
                 result.updated += rewritten
                 if rewritten and backfill and variable.has_area_map:
                     enqueue_harvested_boundary_stats(mine.pk)
             elif not indexed.has_asset(at, variable) and not refused(key, asset, item):
-                admitted.append((variable, asset))
+                admitted.append((key, variable, asset))
 
         # An item none of whose assets we index is not indexed either.
         if not admitted:
@@ -310,8 +319,8 @@ def _index_window(feed, collection, upstream, result: HarvestResult, *, recheck:
 
         with transaction.atomic():
             row, created = indexed.item_for(item, feed)
-            for variable, asset in admitted:
-                created_pk = _create_asset(row, variable, asset, item, feed, reach.format)
+            for key, variable, asset in admitted:
+                created_pk = _create_asset(row, variable, asset, item, key, feed, reach.format)
                 if created_pk is not None:
                     result.indexed += 1
                     if backfill and variable.has_area_map:
@@ -363,6 +372,8 @@ def _index_window(feed, collection, upstream, result: HarvestResult, *, recheck:
     for variable in variables.values():
         publish_variable(variable)
 
+    _keep_harvested_as(as_harvested)
+
     # The window the feed keeps local goes to the ingestion queue, as the run's
     # writes commit (ADR 0042 §8): what is already local, and what has left the
     # Jurisdiction, is no longer Remote and not sent. Bookkeeping of the run's,
@@ -383,16 +394,26 @@ def _index_window(feed, collection, upstream, result: HarvestResult, *, recheck:
             logger.exception("Harvest %s: lost boundary statistics could not be re-enqueued", feed.name)
 
 
-def _points_elsewhere(feed, collection, reach: _Reach) -> bool:
+def _keep_harvested_as(as_harvested: dict) -> None:
+    """Keep on each mapping row what it said when this harvest, now through, began: no re-check of it is due."""
+    from georiva.harvest.models import VariableMapping
+
+    for pk, said in as_harvested.items():
+        VariableMapping.objects.filter(pk=pk).exclude(harvested_as=said).update(harvested_as=said)
+
+
+def _points_elsewhere(feed, collection, reach: _Reach, vectors: dict) -> bool:
     """Whether a Store asset the Mirror judges — the feed's, in its window —
     names a store other than the one the feed names now: a confirmed new
     address the window has not yet been re-synced to, closed runs included.
+    Or names an array though its Variable is one of `vectors`, which was once
+    mapped to it and is computed from two others (#1077).
     A row outside the window is never re-synced, so it is not asked about."""
     from georiva.core.models import Asset
 
     return (
         Asset.objects.filter(store_q(), reach.judged_q("item__"), harvested_by_id=feed.pk, item__collection=collection)
-        .exclude(href=feed.store_href)
+        .filter(~Q(href=feed.store_href) | (Q(variable__in=vectors.values()) & ~Q(store_array="")))
         .exists()
     )
 
@@ -698,10 +719,15 @@ class _Mine:
     item_pk: int | None = None
     item_crs: str = ""
 
-    def is_current(self, item: UpstreamItem, asset: UpstreamAsset, *, store: bool = False) -> bool:
-        """Whether the upstream item's `updated` is the one this asset was last
-        written from. An Upstream that changes an item and not its `updated`
-        is not re-synced (ADR 0042, consequences).
+    def is_current(self, item: UpstreamItem, asset: UpstreamAsset, key, *, store: bool = False) -> bool:
+        """Whether this asset was last written from the item's asset under `key`,
+        as the item's `updated` has it now. An Upstream that changes an item and
+        not its `updated` is not re-synced (ADR 0042, consequences); a Variable
+        mapped to another key since is (#1077).
+
+        An asset indexed before its key was kept is current while its href is the
+        one listed. Where links are signed anew at each listing it is not: it is
+        rewritten once, which keeps its key, and then compared by that.
 
         A step of a store has no `updated`. Its Store asset says where the
         store is and which array it means — a vector one, none (ADR 0048) — at
@@ -710,7 +736,11 @@ class _Mine:
         if store or asset.array:
             mine = (self.href, self.store_array, self.store_selection or {})
             return mine == (asset.href, asset.array, as_dict(asset.selection))
-        return self.extra_fields.get(UPSTREAM_UPDATED) == _updated_stamp(item)
+        if UPSTREAM_KEY in self.extra_fields:
+            same_asset = self.extra_fields[UPSTREAM_KEY] == key
+        else:
+            same_asset = self.href == asset.href
+        return same_asset and self.extra_fields.get(UPSTREAM_UPDATED) == _updated_stamp(item)
 
 
 class _Jurisdiction:
@@ -763,14 +793,14 @@ class _Jurisdiction:
 
         return Asset.objects.filter(remote_q(), harvested_by_id=self.feed.pk)
 
-    def resync(self, mine: _Mine, asset, item: UpstreamItem) -> int:
+    def resync(self, mine: _Mine, asset, item: UpstreamItem, key) -> int:
         """Rewrite one asset from what the Upstream now says of it. Returns how
         many rows that rewrote: 1, or 0 when it left the Jurisdiction meanwhile.
         Of `extra_fields` only the keys a harvest owns are rewritten: what another
         hand put there since `mine` was read stays."""
         from .extra_fields import rewritten
 
-        lifted = _lifted(asset, item)
+        lifted = _lifted(asset, item, key)
         lifted["extra_fields"] = rewritten(drop=_LIFTED_EXTRA, put=lifted["extra_fields"])
         count = self._rows().filter(pk=mine.pk).update(**lifted, modified=timezone.now())
         if count:
@@ -912,15 +942,16 @@ def _updated_stamp(item: UpstreamItem) -> str | None:
 
 
 #: The keys of `extra_fields` a harvest owns: on a re-sync, only these are rewritten.
-_LIFTED_EXTRA = ("nodata", UPSTREAM_UPDATED)
+_LIFTED_EXTRA = ("nodata", UPSTREAM_UPDATED, UPSTREAM_KEY)
 
 
-def _lifted(asset, item: UpstreamItem) -> dict:
+def _lifted(asset, item: UpstreamItem, key) -> dict:
     """The fields of an `Asset` a harvest takes from the Upstream: written at
     creation, and written again on a re-sync — of `extra_fields`, only the keys
     in `_LIFTED_EXTRA`."""
     stats = asset.statistics
-    extra = {}
+    # A Store asset says which array it is of itself, below; a vector's key is no upstream name.
+    extra = {} if isinstance(key, VectorKey) or asset.array else {UPSTREAM_KEY: key}
     if asset.nodata is not None:
         extra["nodata"] = asset.nodata
     if item.updated is not None:
@@ -944,7 +975,7 @@ def _lifted(asset, item: UpstreamItem) -> dict:
     }
 
 
-def _create_asset(row, variable, asset, item: UpstreamItem, feed, format: str) -> int | None:
+def _create_asset(row, variable, asset, item: UpstreamItem, key, feed, format: str) -> int | None:
     """Index one Remote asset — of a store, a Store asset — in `format`. Returns
     the pk of the row it created, or None when another asset took its place since
     the collection was read."""
@@ -954,7 +985,7 @@ def _create_asset(row, variable, asset, item: UpstreamItem, feed, format: str) -
         item=row,
         variable=variable,
         format=format,
-        defaults={**_lifted(asset, item), "roles": [Asset.Role.DATA], "harvested_by": feed},
+        defaults={**_lifted(asset, item, key), "roles": [Asset.Role.DATA], "harvested_by": feed},
     )
     return row_asset.pk if created else None
 

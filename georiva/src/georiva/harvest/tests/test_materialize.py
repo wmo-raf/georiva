@@ -917,11 +917,11 @@ class AMarkAndAHarvestWriteTheRowWithoutLosingEachOthersFieldsTests(MaterializeM
 
         resync = _Jurisdiction.resync
 
-        def refused_meanwhile(jurisdiction, mine, asset, item):
+        def refused_meanwhile(jurisdiction, mine, asset, item, key):
             self.upstream.addresses["stac.upstream.example"] = ["10.0.0.7"]
             self.materialize(self.asset.pk)
             del self.upstream.addresses["stac.upstream.example"]
-            return resync(jurisdiction, mine, asset, item)
+            return resync(jurisdiction, mine, asset, item, key)
 
         self.upstream.items = [item for item in self.upstream.items if item.datetime != day(3)]
         self.upstream.add_item(day(3), {"rainfall": rain_href(3)}, updated=day(10))
