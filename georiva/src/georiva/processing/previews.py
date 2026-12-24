@@ -303,6 +303,12 @@ def make(
         facts.update(_read_width(widths_read, width))
         if facts.get("min") is None:
             facts["empty_why"] = why_empty(organisation, graph, parameters)
+        # Kept before it is called done: storage refusing either is a failure to say, too.
+        _write(preview.image_path, picture)
+        if areas is not None:
+            _write(preview.areas_path, areas)
+            facts["has_areas"] = True
+        facts["state"] = DONE
     except Exception as e:  # a preview's failure is said on its page, not raised
         logger.info("Preview %s failed: %s", key, e)
         why = ""
@@ -311,12 +317,6 @@ def make(
         except Exception:  # noqa: BLE001 — the failure itself is what is said
             why = ""
         facts = {"state": FAILED, "error": str(e) or type(e).__name__, "empty_why": why}
-    else:
-        _write(preview.image_path, picture)
-        if areas is not None:
-            _write(preview.areas_path, areas)
-            facts["has_areas"] = True
-        facts["state"] = DONE
     facts["computed_at"] = timezone.now().isoformat()
     _write(preview.facts_path, json.dumps(facts).encode())
     return facts
