@@ -14,7 +14,7 @@ import numpy as np
 import rasterio
 from django.test import SimpleTestCase
 from rasterio.enums import Resampling
-from rasterio.transform import from_origin
+from rasterio.transform import from_bounds, from_origin
 
 from georiva.harvest import upstream
 from georiva.harvest.upstream import StacApiClient, parse_asset, parse_collection, parse_root, probe_raster
@@ -134,6 +134,36 @@ class ProbeRasterTests(SimpleTestCase):
         for probe in (missing, junk):
             self.assertFalse(probe.readable)
             self.assertTrue(probe.problem)
+
+
+class WhereARasterIsTests(SimpleTestCase):
+    """Whether every place on a file's grid can be read is asked of the file (#1077)."""
+
+    def misplaced(self, west, east, crs="EPSG:4326"):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        path = f"{folder.name}/grid.tif"
+        size = {"width": 36, "height": 18, "count": 1, "dtype": "float32"}
+        with rasterio.open(
+            path, "w", driver="GTiff", crs=crs, transform=from_bounds(west, -90, east, 90, 36, 18), **size
+        ) as dst:
+            dst.write(np.ones((18, 36), dtype="float32"), 1)
+        probe = probe_raster(path, estimate_range=False)
+        self.assertTrue(probe.readable)
+        return probe.misplaced
+
+    def test_a_grid_every_place_of_which_is_read_is_not(self):
+        for west, east in ((-180, 180), (-5, 355), (0, 360), (330, 350), (-20, 52)):
+            self.assertEqual(self.misplaced(west, east), "", (west, east))
+
+    def test_a_projected_grid_is_not(self):
+        self.assertEqual(self.misplaced(0, 9e6, crs="EPSG:3832"), "")
+
+    def test_a_regional_grid_across_the_180_line_is(self):
+        self.assertIn("180°", self.misplaced(150, 222))
+
+    def test_a_grid_said_to_be_in_degrees_that_is_not_is(self):
+        self.assertIn("degrees", self.misplaced(200_000, 900_000))
 
 
 class ParseForTheSurveyTests(SimpleTestCase):

@@ -107,6 +107,8 @@ class Shape(StrEnum):
     EMPTY = "empty"
     NO_RASTERS = "no-rasters"
     UNTIMED = "untimed"
+    #: Image files read, on a grid places would be missed on.
+    UNPLACED_RASTERS = "unplaced-rasters"
 
 
 #: Why each other shape cannot be harvested, for an operator. No word here is
@@ -152,6 +154,7 @@ _REASONS = {
     Shape.EMPTY: "This collection lists no items.",
     Shape.NO_RASTERS: "This collection's items carry no GeoTIFF image files.",
     Shape.UNTIMED: "This collection's items carry no time GeoRiva can use.",
+    Shape.UNPLACED_RASTERS: "GeoRiva cannot show this collection's image files",
 }
 
 
@@ -635,6 +638,9 @@ def survey_collection(
         assets = list(pool.map(lambda found: _survey_asset(*found, upstream), located))
     locations = places.locations(assets)
     if not any(asset.readable for asset in assets):
+        if misplaced := next((asset.problem for asset in assets if asset.misplaced), ""):
+            reason = f"{_REASONS[Shape.UNPLACED_RASTERS]}: {misplaced}."
+            return CollectionSurvey(Shape.UNPLACED_RASTERS, reason, sampled, assets, locations)
         problem = next((asset.problem for asset in assets if asset.problem), "")
         reason = f"{_REASONS[Shape.NEEDS_ACCOUNT]} ({problem})" if problem else _REASONS[Shape.NEEDS_ACCOUNT]
         return CollectionSurvey(Shape.NEEDS_ACCOUNT, reason, sampled, assets, locations)
@@ -764,7 +770,7 @@ def _survey_store(
             why_not_read = probe.problem or "it could not be opened"
     read = not why_not_read
     if read:
-        cube = _as_the_store_says(cube, probe.chunking, held=probe.codecs.keys())
+        cube = _as_the_store_says(cube, probe.chunking, held=probe.codecs.keys(), misplaced=probe.misplaced)
 
     shape, fields, shape_said = _store_shape(cube)
     if shape is StoreShape.UNKNOWN and not read:
@@ -979,7 +985,8 @@ def _axes(array: CubeArray, cube: UpstreamCube, horizontal: dict[str, str]) -> t
 
     An array that keeps several steps, or several values of an extra axis, in
     one file (a shard) is refused: which of them a file holds is not known
-    from its key, which is all a harvest asks (#1077)."""
+    from its key, which is all a harvest asks (#1077). So is one on a grid that
+    places would be missed on."""
     axes, times, selectable = [], [], []
     for position, name in enumerate(array.dimensions):
         dimension = cube.dimensions.get(name)
@@ -1014,6 +1021,8 @@ def _axes(array: CubeArray, cube: UpstreamCube, horizontal: dict[str, str]) -> t
         run = _run_axis(array, cube, times)
         for position in times:
             axes[position] = "run" if position == run else "step"
+    if array.misplaced:
+        return [], f"{array.misplaced[0].upper()}{array.misplaced[1:]}.", []
     return axes, "", selectable
 
 
@@ -1032,10 +1041,11 @@ def _run_axis(array: CubeArray, cube: UpstreamCube, times: list[int]) -> int:
     return dated[0] if len(dated) == 1 else times[0]
 
 
-def _as_the_store_says(cube: UpstreamCube, chunking: dict[str, StoreChunking], *, held) -> UpstreamCube:
+def _as_the_store_says(cube: UpstreamCube, chunking: dict[str, StoreChunking], *, held, misplaced) -> UpstreamCube:
     """`cube` with what the store itself says in place of what the collection
     published: which of its arrays the store holds (`held`), each one's
-    chunking, and each dimension's size (ADR 0052 §1). What kind each dimension
+    chunking, each dimension's size, and why an array's maps would be
+    `misplaced` (ADR 0052 §1). What kind each dimension
     is stays the collection's to say, and so do the names it is known by
     wherever the store names it otherwise; an array the store says nothing
     readable of keeps the collection's word."""
@@ -1043,6 +1053,7 @@ def _as_the_store_says(cube: UpstreamCube, chunking: dict[str, StoreChunking], *
     for path, array in cube.arrays.items():
         if path not in held:
             continue
+        array = replace(array, misplaced=misplaced.get(path, ""))
         said = chunking.get(path)
         named = said.dimensions if said else ()
         unknown = not named or not set(named) <= cube.dimensions.keys()
@@ -1185,6 +1196,8 @@ class _Places:
 class _Located(SurveyedAsset):
     #: The place this asset's file is in, as `_Places` holds it.
     location: FileLocation | None = None
+    #: Whether its file was read, and is on a grid that places would be missed on.
+    misplaced: bool = False
 
 
 def _survey_asset(
@@ -1199,6 +1212,8 @@ def _survey_asset(
     probe = upstream.probe_asset(href, estimate_range=not lifted)
     if not probe.readable:
         return _Located(**said, href=href, problem=probe.problem or "the file could not be read")
+    if probe.misplaced:
+        return _Located(**said, href=href, problem=probe.misplaced, misplaced=True)
 
     if lifted:
         low, high, source = stats.minimum, stats.maximum, "upstream"

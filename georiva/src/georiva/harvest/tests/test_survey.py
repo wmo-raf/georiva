@@ -854,6 +854,29 @@ class StoreSurveyTests(SurveyMixin, SimpleTestCase):
             "It keeps several time steps in one file, which GeoRiva cannot read yet.",
         )
 
+    def test_a_store_whose_maps_cross_the_180_line_is_refused_with_why(self):
+        self.map_shaped()
+        why = "its map crosses the 180° line"
+        self.upstream.misplaced = {"temperature_2m": why, "wind_u_10m": why}
+
+        found = self.survey()
+
+        self.assertFalse(found.accepted)
+        self.assertEqual(found.shape, Shape.UNMAPPABLE_STORE)
+        self.assertIn("Its map crosses the 180° line.", found.reason)
+
+    def test_only_the_arrays_on_such_a_grid_are_not_offered(self):
+        self.map_shaped()
+        self.upstream.misplaced = {"wind_u_10m": "its map crosses the 180° line"}
+
+        found = self.survey()
+
+        self.assertTrue(found.accepted)
+        self.assertEqual(
+            {array.path: array.reason for array in found.store.arrays},
+            {"temperature_2m": "", "wind_u_10m": "Its map crosses the 180° line."},
+        )
+
     def test_an_array_that_keeps_several_values_of_an_extra_axis_in_one_file_is_not_offered(self):
         self.upstream.become_store(
             STORE,
@@ -1257,6 +1280,37 @@ class AssetTests(SurveyMixin, SimpleTestCase):
         self.assertTrue(found.harvestable)
         readable = {a.key: a.readable for a in found.assets}
         self.assertEqual(readable, {"rainfall": True, "anomaly": False})
+
+
+class MisplacedFileTests(SurveyMixin, SimpleTestCase):
+    """A file on a grid that places west of Greenwich, or past 180, would be missed on (#1077)."""
+
+    WHY = "its map crosses the 180° line without going all the way round the globe"
+
+    def misplace(self, href):
+        self.upstream.probes[href] = AssetProbe(readable=True, tiled=True, overviews=True, misplaced=self.WHY)
+
+    def test_a_collection_of_such_files_is_refused_with_why(self):
+        self.add_days(lambda n: "https://data.upstream.example/pacific.tif")
+        self.misplace("https://data.upstream.example/pacific.tif")
+
+        found = self.survey()
+
+        self.assertFalse(found.accepted)
+        self.assertEqual(found.shape, Shape.UNPLACED_RASTERS)
+        self.assertIn(self.WHY, found.reason)
+        self.assertNotIn("account", found.reason)
+        self.assertTrue(found.reached_by_reading)
+
+    def test_one_such_file_does_not_condemn_the_others(self):
+        self.add_days(lambda n: "https://data.upstream.example/rain.tif")
+        self.add_days(lambda n: "https://data.upstream.example/pacific.tif", days=(4, 5), key="sst")
+        self.misplace("https://data.upstream.example/pacific.tif")
+
+        found = self.survey()
+
+        self.assertTrue(found.accepted)
+        self.assertEqual({a.key: (a.readable, a.problem) for a in found.assets}["sst"], (False, self.WHY))
 
 
 class FileLocationTests(SurveyMixin, SimpleTestCase):
