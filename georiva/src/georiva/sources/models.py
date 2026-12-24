@@ -21,7 +21,7 @@ from wagtail.admin.panels import FieldPanel
 from georiva.events.models import DomainEvent
 from georiva.events.recording import record
 
-from .fetch.base import FailureScope
+from .fetch.base import FailureScope, FileRequest
 from .health import DataFeedManager
 from .source import BaseDataSource
 
@@ -29,6 +29,11 @@ logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from georiva.sources.collection_definitions import CollectionDefinition
+
+
+def last_ran_before(began) -> Q:
+    """The feeds or links last stamped before `began`: a stamp left by a newer run stands."""
+    return Q(last_run_at__isnull=True) | Q(last_run_at__lt=began)
 
 
 class DataFeedForm(WagtailAdminModelForm):
@@ -287,8 +292,7 @@ class DataFeed(PolymorphicModel, TimeStampedModel, ClusterableModel):
 
         now = timezone.now()
         began = started_at or now
-        before = Q(last_run_at__isnull=True) | Q(last_run_at__lt=began)
-        self.collection_links.filter(before, collection=collection).update(last_run_at=began)
+        self.collection_links.filter(last_ran_before(began), collection=collection).update(last_run_at=began)
 
         stats = {"last_run_at": now}
         if not result.cancelled:
@@ -621,7 +625,8 @@ class FetchRun(models.Model):
         blank=True,
         on_delete=models.SET_NULL,
         related_name="resumes",
-        help_text="The run this run retries. Chain depth bounds the retry lineage cap.",
+        help_text="The run this run retries. The retries used along the chain are capped; one that follows a run cut "
+        "at its time limit starts the count again.",
     )
     collection = models.ForeignKey(
         "georivacore.Collection",
@@ -746,7 +751,7 @@ class FetchRun(models.Model):
                     feed_name=data_feed.name,
                     catalog_slug=data_feed.catalog.slug,
                     collection_slug=run.collection.slug if run.collection_id else "",
-                    retry_number=run.resume_generation(),
+                    retry_number=run.retries_used(),
                 )
         return run
 
@@ -998,33 +1003,28 @@ class FetchRun(models.Model):
         rows = type(self).objects.filter(pk=self.pk, status=self.Status.RUNNING)
         write_now(lambda: rows.update(phases=phases), using=rows.db)
 
-    def resume_generation(self):
-        """How many retries deep this run's lineage is: 0 for an original
-        run, 1 for its retry, and so on. Walked via resumed_from links."""
-        depth = 0
+    def _lineage(self):
+        """This run, the run it retries, and so on back to the first."""
         run = self
-        while run.resumed_from_id is not None:
-            depth += 1
+        while run is not None:
+            yield run
             run = run.resumed_from
-        return depth
 
     def lineage_began_at(self):
         """When the run this one retries, or carries on, first began: its own start for a
         run that retries nothing. What it counts as in its collection's schedule."""
-        run = self
-        while run.resumed_from_id is not None:
-            run = run.resumed_from
-        return run.started_at
+        *_, first = self._lineage()
+        return first.started_at
 
     def retries_used(self):
         """How many of its lineage's retries this run has used. The count starts again at
         a run cut at its time limit part way through its plan: the next one carries it on,
         and has not failed at anything (#1076)."""
         used = 0
-        run = self
-        while run.resumed_from_id is not None and not run.cut_part_way():
+        for run in self._lineage():
+            if run.resumed_from_id is None or run.cut_part_way():
+                break
             used += 1
-            run = run.resumed_from
         return used
 
     def cut_part_way(self) -> bool:
@@ -1032,8 +1032,6 @@ class FetchRun(models.Model):
         others, and left a plan its retry can fetch. That plan is then shorter than this
         run's, which is what ends a chain of such runs: one that settled nothing, or whose
         retry must ask the source again, could be cut the same way for ever."""
-        from georiva.sources.loader import plan_from_earlier_run
-
         settled = self.files_fetched + self.files_skipped + self.files_not_published
         if self.status != self.Status.COMPLETED or not settled:
             return False
@@ -1041,7 +1039,34 @@ class FetchRun(models.Model):
         unreached = self.fetched_files.filter(
             status=FetchedFile.Status.FAILED, failure_scope=FailureScope.NOT_ATTEMPTED
         )
-        return unreached.exists() and plan_from_earlier_run(self, self.collection) is not None
+        return unreached.exists() and self.retry_plan() is not None
+
+    def retry_plan(self) -> list[FileRequest] | None:
+        """The requests this run failed, rebuilt from its stored plan, or None when its retry
+        must ask the source again: its collection was removed, it has no failed rows (plan
+        generation failed, a short-circuited run), or one whose request was never stored (#480).
+
+        Those it never reached come first: behind the ones that failed, a run cut at its
+        time limit could spend every retry on the same files and never try the rest. Those a
+        later run of the collection has fetched since are left out, which may leave none: once
+        ingested they are gone from storage, and would be downloaded again (#1076)."""
+        failed = list(self.fetched_files.filter(status=FetchedFile.Status.FAILED))
+        if self.collection_id is None or not failed or any(not row.request_payload for row in failed):
+            return None
+        fetched = FetchedFile.objects.filter(
+            fetch_run__collection=self.collection_id,
+            file_path__in=[row.file_path for row in failed],
+            status=FetchedFile.Status.STORED,
+        )
+        fetched_at = dict(fetched.values_list("file_path").annotate(models.Max("completed_at")))
+        left = [
+            row for row in failed if row.file_path not in fetched_at or fetched_at[row.file_path] <= row.completed_at
+        ]
+        left.sort(key=lambda row: row.failure_scope != FailureScope.NOT_ATTEMPTED)
+        try:
+            return [FileRequest.from_dict(row.request_payload) for row in left]
+        except Exception:
+            return None
 
     def derive_counters(self):
         """Aggregate fetched/skipped/failed/bytes from this run's FetchedFiles

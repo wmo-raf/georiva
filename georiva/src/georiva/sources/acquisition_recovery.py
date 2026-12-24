@@ -16,7 +16,7 @@ Interrupted runs and runs that ended with failures share one way to carry on:
 the finished run is given a `retry_due_at` (see retry_policy), and this sweep
 dispatches every run whose time has passed as a system LoaderJob scoped to the
 run's collection. The retry is a new FetchRun linked by `resumed_from` that
-fetches the earlier run's failed requests (Loader plan_from_earlier_run). The
+fetches the earlier run's failed requests (FetchRun.retry_plan). The
 lineage cap lives in retry_policy: a deterministic crash (a poison file that
 OOMs the worker every time) parks instead of looping forever.
 
@@ -36,7 +36,7 @@ import logging
 from datetime import timedelta
 
 from django.conf import settings
-from django.db.models import Q
+from django.db.models import F, Q
 from django.utils import timezone
 
 from georiva.core.phases import stopped
@@ -142,13 +142,18 @@ def sweep_stale_fetch_runs(
 
 def sweep_abandoned_file_retries() -> int:
     """Fail the files an operator retried on their own whose worker was killed at it: their
-    run ended long ago, so the sweep of runs never sees them. Failed, they offer Retry again."""
+    run ended long ago, so the sweep of runs never sees them. Failed, they offer Retry again.
+
+    Only those started after their run ended: one started within it is a queued request,
+    which the run left with its provider."""
     from georiva.sources.fetch.base import FailureScope
     from georiva.sources.models import FetchedFile, FetchRun
 
     abandoned = (
         FetchedFile.objects.filter(
-            status=FetchedFile.Status.FETCHING, started_at__lt=timezone.now() - FILE_RETRY_ABANDONED_AFTER
+            status=FetchedFile.Status.FETCHING,
+            started_at__lt=timezone.now() - FILE_RETRY_ABANDONED_AFTER,
+            started_at__gt=F("fetch_run__finished_at"),
         )
         .exclude(fetch_run__status=FetchRun.Status.RUNNING)
         .select_related("fetch_run")
@@ -221,17 +226,14 @@ def _end_job(run) -> None:
         fail_interrupted_job(job)
 
 
-def _before(run) -> Q:
-    """What was last stamped before `run` began: a newer run's stamps stand."""
-    return Q(last_run_at__isnull=True) | Q(last_run_at__lt=run.started_at)
-
-
 def _record_in_schedule(run) -> None:
     """Count a killed run of the schedule's in it, as its worker would have: its collection is
     not due again at once, in front of those its tick never reached. Its retry has its own time,
     and leaves the schedule alone."""
+    from georiva.sources.models import last_ran_before
+
     if run.resumed_from_id is None:
-        run.data_feed.collection_links.filter(_before(run), collection=run.collection_id).update(
+        run.data_feed.collection_links.filter(last_ran_before(run.started_at), collection=run.collection_id).update(
             last_run_at=run.started_at
         )
 
@@ -239,16 +241,22 @@ def _record_in_schedule(run) -> None:
 def _record_cancelled_run(run) -> None:
     """Count the run in the feed's schedule, as its worker would have: not due again at once,
     and nothing said of the source. A newer run's stamps stand."""
+    from georiva.sources.models import last_ran_before
+
     _record_in_schedule(run)
-    type(run.data_feed)._base_manager.filter(_before(run), pk=run.data_feed_id).update(last_run_at=run.started_at)
+    type(run.data_feed)._base_manager.filter(last_ran_before(run.started_at), pk=run.data_feed_id).update(
+        last_run_at=run.started_at
+    )
 
 
 def _backfill_feed_stats(run) -> None:
     """A crashed run never reached _update_run_stats, so a first-ever run
     leaves the feed claiming "Never run". Record the attempt — unless a newer
     run has already reported fresher truth."""
+    from georiva.sources.models import last_ran_before
+
     # Not `feed.save()`, which sets the feed's schedule from the row this sweep loaded (#1076).
-    type(run.data_feed)._base_manager.filter(_before(run), pk=run.data_feed_id).update(
+    type(run.data_feed)._base_manager.filter(last_ran_before(run.started_at), pk=run.data_feed_id).update(
         last_run_at=run.started_at,
         last_run_status="failed",
         last_run_message=run.INTERRUPTED_MESSAGE,

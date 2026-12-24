@@ -6,6 +6,9 @@
 >
 > Amended (#1076): a sibling's file is copied only when it was fetched by a request for the same content, not by its
 > name alone. Collections that select different parts of a file under one name each fetch their own.
+>
+> Amended by ADR 0071 (#1076): the tasks of a tick are acknowledged as they start, and a tick takes its due
+> collections least recently run first.
 
 ## Status
 
@@ -27,8 +30,8 @@ The copy held because extraction could not run during the tick, which is the fau
 
 ## Decision
 
-1. **A tick runs one due collection per task.** `run_data_feed_loader` lists the feed's links and runs the first due
-   one. If any links are left, it enqueues `continue_data_feed_tick(feed, rest, source_down_in)` on `georiva-ingestion`,
+1. **A tick runs one due collection per task.** `run_data_feed_loader` lists the feed's links, least recently run
+   first (ADR 0071), and runs the first due one. If any links are left, it enqueues `continue_data_feed_tick(feed, rest, source_down_in)` on `georiva-ingestion`,
    which does the same with the rest. Each next collection lands at the back of the queue, behind the extractions the
    previous collection's fetch set off.
 

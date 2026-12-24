@@ -19,7 +19,7 @@ from django.utils import timezone
 from task_ferry.exceptions import JobCancelled
 
 from georiva.core.storage import BucketType, storage
-from georiva.sources.fetch.base import BaseFetchStrategy, FailureScope, FetchResult, FileRequest, NotPublished
+from georiva.sources.fetch.base import BaseFetchStrategy, FailureScope, FetchResult, NotPublished
 from georiva.sources.fetch_run_spine import (
     RunResult,
     RunStopped,
@@ -171,32 +171,12 @@ class _PlanWalk:
     in_flight: object | None = None
 
 
-def plan_from_earlier_run(earlier, collection):
-    """The requests an earlier run failed, rebuilt from its stored plan, or None
-    when the source must be asked again: the run is not for this collection, has
-    no failed rows (plan generation failed, a short-circuited run), or has one
-    whose request was never stored (#480).
-
-    Those it never reached come first: behind the ones that failed, a run cut at its
-    time limit could spend every retry on the same files and never try the rest."""
-    if earlier is None or collection is None or earlier.collection_id != collection.pk:
-        return None
-    from georiva.sources.models import FetchedFile
-
-    failed = list(earlier.fetched_files.filter(status=FetchedFile.Status.FAILED))
-    if not failed or any(not row.request_payload for row in failed):
-        return None
-    failed.sort(key=lambda row: row.failure_scope != FailureScope.NOT_ATTEMPTED)
-    try:
-        return [FileRequest.from_dict(row.request_payload) for row in failed]
-    except Exception:
-        return None
-
-
 def plan_requests(data_source, collection, earlier=None):
     """The requests a run fetches: the earlier run's failed ones when this is its
     retry, else whatever the source generates now (#480)."""
-    planned = plan_from_earlier_run(earlier, collection)
+    planned = None
+    if earlier is not None and collection is not None and earlier.collection_id == collection.pk:
+        planned = earlier.retry_plan()
     if planned is None:
         planned = data_source.generate_requests_for_collection(collection)
     return planned
@@ -651,7 +631,7 @@ class Loader:
 
         limit, count = _format_duration(run_max_seconds), len(unreached)
         result.cut_note = (
-            f"Reached the run time limit ({limit}): {count} file{'s' if count != 1 else ''} left for the next run"
+            f"Reached the run time limit ({limit}): {count} file{'s' if count != 1 else ''} left for its retry"
         )
         self.logger.info(result.cut_note)
         if fetch_run:

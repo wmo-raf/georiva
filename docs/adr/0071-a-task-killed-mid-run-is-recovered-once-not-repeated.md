@@ -48,10 +48,18 @@ that were meant to do without them, and three things followed.
    their messages back on the queue. A task that does not hear it, in a native call or waiting on the database, is
    killed 10 seconds later. A worker with nothing left to do stops at once.
 
+   A stopped task hears it as `SystemExit`, raised wherever it is, which no `except Exception` sees. A fetch or a harvest
+   ends its run `interrupted` there, its retry due and its files settled, ends its job, and lets the exit go on. (Before,
+   the run ended `completed`: while it was still planning, with no retry, so that scheduled run was lost.) A harvest's
+   message that comes back harvests the window at once, which makes the retry unnecessary; one that was itself a retry
+   finds its run already retried and does nothing, the stopped run being due a retry of its own. A materialization keeps
+   its feed's lane for its message instead of passing it on, which would put two in one lane.
+
 6. **Docker waits for that.** The worker services have `stop_grace_period: 5m`, in both compose files;
    `check-compose-drift.sh` fails if it is not at least 30 seconds longer than (5). They also have `init: true`: a
    process that is PID 1 ignores a signal it has no handler for, so a worker stopped while still starting would now
-   have taken the whole 5 minutes.
+   have taken the whole 5 minutes. An installation may set (5) in its environment; one longer than 4 minutes 30 needs
+   `stop_grace_period` raised with it.
 
 7. **In dev the wait is 1 second.** A code change restarts the workers, and `watchfiles` kills a worker 5 seconds after
    the container is stopped whatever it is told.
