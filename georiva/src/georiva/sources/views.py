@@ -1456,12 +1456,11 @@ def data_feed_fetch_run_detail(request, feed_pk, run_pk):
                 messages.warning(request, _("Selected file(s) cannot be retried."))
         return redirect("data_feed_fetch_run_detail", feed_pk=feed.pk, run_pk=run.pk)
 
-    cancelled = run.status == FetchRun.Status.CANCELLED
     files = [
         {
             "file": f,
-            # Cancelled before it was tried: its row says so alone, not that it failed.
-            "untried": cancelled and f.failure_scope == FailureScope.NOT_ATTEMPTED,
+            # The run stopped before trying it: its row says so alone, not that it failed.
+            "untried": f.status == FetchedFile.Status.FAILED and f.failure_scope == FailureScope.NOT_ATTEMPTED,
             "retryable": (f.status == FetchedFile.Status.FAILED and bool(f.request_payload)),
         }
         for f in run.fetched_files.all()

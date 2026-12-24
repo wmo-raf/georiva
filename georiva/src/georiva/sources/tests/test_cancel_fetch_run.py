@@ -266,7 +266,7 @@ class WhatThePagesSayTests(CancelFromTheAdminTestCase):
         self.assertIsNone(self.run_.cancel_requested_at)
 
 
-class WhatACancelledRunSaysTests(CancelFromTheAdminTestCase):
+class WhatARunThatStoppedSaysTests(CancelFromTheAdminTestCase):
     """The files it never tried did not fail, and neither did the stage it was stopped in."""
 
     def text(self, response):
@@ -300,12 +300,19 @@ class WhatACancelledRunSaysTests(CancelFromTheAdminTestCase):
         self.assertContains(page, '<li class="gr-run-progress-stage gr-run-progress-stage--cancelled">')
         self.assertNotContains(page, '<li class="gr-run-progress-stage gr-run-progress-stage--failed">')
 
-    def test_a_run_that_failed_still_says_failed(self):
+    def test_a_run_that_failed_or_was_interrupted_counts_them_apart_too_but_its_stage_failed(self):
         self.during["surface1"] = self.press_cancel
         self.tick()
-        FetchRun.objects.update(status=FetchRun.Status.FAILED)
+        for status in (FetchRun.Status.FAILED, FetchRun.Status.INTERRUPTED):
+            with self.subTest(status.value):
+                FetchRun.objects.update(status=status)
 
-        page = self.client.get(self.url("detail"))
+                page = self.client.get(self.url("detail"))
 
-        self.assertIn("0 skipped · 2 failed", self.text(page))
-        self.assertContains(page, '<li class="gr-run-progress-stage gr-run-progress-stage--failed">')
+                said = "4 requested · 2 fetched · 0 skipped · 0 failed · 2 not attempted"
+                self.assertIn(said, self.text(page))
+                self.assertIn(said, self.text(self.client.get(reverse("data_feed_detail", args=[self.feed.pk]))))
+                # The one "Failed" badge is the failed run's own, none is a file's.
+                badge = '<span class="gaqd-badge gaqd-badge--failed">Failed</span>'
+                self.assertContains(page, badge, count=int(status == FetchRun.Status.FAILED), html=True)
+                self.assertContains(page, '<li class="gr-run-progress-stage gr-run-progress-stage--failed">')
