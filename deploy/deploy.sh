@@ -206,6 +206,9 @@ prune_images() {
 # The installer that `up` runs then swaps .prepared in. A release older than
 # that ignores it and installs again. The live stamp goes along so that plugins
 # which are up to date need no network.
+#
+# .prepared and the two files are named in georiva/site_plugins/installer.py too
+# (PREPARED, STAMP, INSTALLED): change both.
 prepare_plugins() {
     # shellcheck disable=SC2016 # expanded in the container
     docker compose run --rm --no-deps -T --entrypoint sh georiva-plugins -c '
@@ -379,17 +382,29 @@ main() {
     old_tag="$(env_value GEORIVA_TAG)"
     old_db_image="$(db_image)"
 
-    info "checking out $version (${commit:0:12})"
-    git -c advice.detachedHead=false checkout --quiet "$commit"
-    set_env_value GEORIVA_TAG "$version"
-
-    # Nothing has restarted yet, so any failure from here to `up` can put the
-    # server back exactly as it was.
+    # Nothing restarts before `up`, so any failure from here to there can put
+    # the server back exactly as it was. A second Ctrl-C does not stop that, and
+    # it says so last: after a dropped connection there is nobody to say it to.
     restore() {
-        warn "nothing was restarted. Putting the checkout and GEORIVA_TAG back."
+        trap '' "${signals[@]}"
         git -c advice.detachedHead=false checkout --quiet "$old_commit"
         set_env_value GEORIVA_TAG "$old_tag"
+        warn "nothing was restarted. The checkout and GEORIVA_TAG are back as they were."
     }
+
+    # Left on the new version, a killed deploy would have the next one restore
+    # to that instead of what runs (#1085). PIPE: a dropped connection without a
+    # terminal sends no HUP, and the next message fails.
+    local signals=(HUP INT TERM PIPE)
+    trap 'restore; die "interrupted"' "${signals[@]}"
+
+    info "checking out $version (${commit:0:12})"
+    # Not to be cut short: a signal waits until both are done.
+    (
+        trap '' "${signals[@]}"
+        git -c advice.detachedHead=false checkout --quiet "$commit"
+        set_env_value GEORIVA_TAG "$version"
+    )
 
     # Against the sample this version ships, not the one it replaced.
     warn_missing_keys
@@ -424,6 +439,7 @@ main() {
     info "starting $version"
     local before
     before="$(containers)"
+    trap - "${signals[@]}"
     if ! docker compose up -d --remove-orphans; then
         report_failed_services
         if [[ "$(containers)" == "$before" ]]; then

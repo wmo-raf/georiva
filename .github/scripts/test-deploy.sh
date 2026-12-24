@@ -120,6 +120,10 @@ case "\${1:-} \${2:-}" in
     "image ls") cat "$work/images" ;;
     "image rm") sed -i "\\|^\$3\$|d" "$work/images" ;;
     "image "*) ;;
+    "compose pull")
+        [[ ! -e "$work/slow-pull" ]] || { touch "$work/pulling"; sleep 60; }
+        exec "$real_docker" "\$@"
+        ;;
     *) exec "$real_docker" "\$@" ;;
 esac
 EOF
@@ -393,6 +397,49 @@ deploy_said "$what" "$COMPOSE_PROJECT_NAME-absent"
 deploy_said "$what" "nothing was restarted"
 check "$what: .env and the checkout" "v0.3.0 v0.3.0" "$(says)"
 check "$what: the app" "$before v0.3.0 running" "$(app_containers) $(runs)"
+
+# --- the deploy is killed ------------------------------------------------------------------
+
+# As a terminal does it: the signal reaches deploy.sh and what it runs.
+# killed <signal> <output>: "gone" closes what reads deploy.sh's output first, as a dropped SSH does.
+killed() {
+    local signal="$1" output="$2" pid result=0
+    rm -f "$work/pulling" "$work/output"
+    touch "$work/slow-pull"
+    mkfifo "$work/output"
+    cat "$work/output" >"$work/deploy.log" &
+    local reader=$!
+    set -m # a process group of its own, and SIGINT not ignored
+    "$server/deploy.sh" v0.4.0 >"$work/output" 2>&1 &
+    pid=$!
+    set +m
+    for _ in {1..150}; do
+        [[ ! -e "$work/pulling" ]] || break
+        sleep 0.2
+    done
+    [[ "$output" == read ]] || kill "$reader"
+    kill -s "$signal" -- "-$pid"
+    wait "$pid" 2>/dev/null || result=$?
+    wait "$reader" 2>/dev/null || true
+    rm "$work/slow-pull"
+    ((result)) && echo fails || echo succeeds
+}
+
+before="$(app_containers)"
+for signal in INT TERM HUP; do
+    what="a deploy killed by SIG$signal before the restart"
+    check "$what: deploy.sh" fails "$(killed "$signal" read)"
+    deploy_said "$what" "nothing was restarted"
+    check "$what: .env and the checkout" "v0.3.0 v0.3.0" "$(says)"
+    check "$what: it restores once" 1 "$(grep -c "nothing was restarted" "$work/deploy.log")"
+done
+what="a deploy whose SSH connection drops"
+check "$what: deploy.sh" fails "$(killed HUP gone)"
+check "$what: .env and the checkout" "v0.3.0 v0.3.0" "$(says)"
+what="a deploy whose output nobody reads any more"
+check "$what: deploy.sh" fails "$(killed PIPE gone)"
+check "$what: .env and the checkout" "v0.3.0 v0.3.0" "$(says)"
+check "a killed deploy leaves the app alone" "$before v0.3.0 running" "$(app_containers) $(runs)"
 
 # --- deploy.sh plugins ----------------------------------------------------------------
 
