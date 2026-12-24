@@ -62,6 +62,7 @@
                             {% blocktrans trimmed with width=preview.facts.width full=preview.facts.full_width limit=preview.facts.max_width %}
                                 Reduced: read {{ width }} cells wide of {{ full }}, at most {{ limit }} for a preview. The published output is at full resolution.
                             {% endblocktrans %}
+                            {% if preview_areas %}{% trans "Areas here are drawn on the cells read: their outlines are coarser, and small ones may be missing." %}{% endif %}
                         {% else %}
                             {% blocktrans trimmed with full=preview.facts.full_width %}Full: {{ full }} cells wide.{% endblocktrans %}
                         {% endif %}

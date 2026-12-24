@@ -8,6 +8,7 @@ day of each closed run. Its first day rains, up to 160 mm at the centre; its sec
 is dry.
 """
 
+import copy
 import json
 from datetime import timedelta
 from unittest import mock
@@ -442,6 +443,23 @@ class PreviewClipTests(ThresholdProductTestCase):
     def test_its_areas_are_the_published_ones_in_a_catalog_not_clipped(self):
         """Its clean-up still clips them to the catalog's boundary, as "Clip to the catalog's boundary" says."""
         self.assertPreviewedAsPublished("none")
+
+    def test_whole_cells_are_previewed_as_published(self):
+        smooth, _ = self.previewed()
+        graph = copy.deepcopy(self.product.graph)
+        nodes = graph["process_graph"]
+        step = next(node for node in nodes.values() if node["process_id"] == "contour_areas")
+        step["arguments"]["outline"] = "cells"
+        self.product.graph = graph
+        self.product.save()
+        found, document = self.previewed()
+        self.assertNotEqual(found.key, smooth.key)
+        self.start()
+        _, published = self.document(self.outputs()[0])
+        self.assertEqual(document, published)
+        self.assertNotEqual(
+            published["features"][0]["properties"]["area_km2"], smooth.facts["areas"]["levels"][0]["area_km2"]
+        )
 
     def test_a_step_drawing_areas_before_their_clean_up_is_cut_too(self):
         self.clip_to(self.boundary, "mask")
