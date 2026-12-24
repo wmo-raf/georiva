@@ -125,7 +125,7 @@ def cadence(collection, _seen=()) -> str:
 def arrived(product, items=None) -> list[str]:
     """The periods (ISO 8601) of the arriving input a per-arrival product has: all, or those of ``items``."""
     collection, variable = arrival_collection(product)
-    if collection is None:
+    if collection is None or collection.has_runs():  # read one run at a time, which a period does not name
         return []
     pairs = load.load_inputs(collection, variable)
     if items is not None:

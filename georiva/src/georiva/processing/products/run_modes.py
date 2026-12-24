@@ -236,6 +236,9 @@ class PerArrival(RunModeRules):
         return arrivals.units_for_periods(product, unit_list.arrived(product))
 
     def waiting_for(self, product) -> str:
+        collection, _variable = unit_list.arrival_collection(product)
+        if collection is not None and collection.has_runs():
+            return checks._run_not_named(checks.period_loads(product.graph)[0], collection, product.graph)
         if not unit_list.arrived(product):
             return "No period of its data has arrived yet: it has nothing to make until one does."
         return ""

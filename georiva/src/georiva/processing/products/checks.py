@@ -45,12 +45,15 @@ def validate(product) -> None:
         if not arguments.get("units"):
             errors.append(f"Step {node_id!r} names no unit to read {arguments.get('id')!r} in")
         try:
-            load.find_variable(load.find_collection(product.organisation, arguments.get("id")), arguments.get("bands"))
+            collection = load.find_collection(product.organisation, arguments.get("id"))
+            load.find_variable(collection, arguments.get("bands"))
+            errors.append(_run_not_named(node_id, collection, product.graph))
         except load.CollectionNotFound as e:
             if reading.maker_of(product.organisation, arguments.get("id")) in (None, product):
                 errors.append(str(e))
         except ValueError as e:
             errors.append(str(e))
+    errors = [error for error in errors if error]
     errors.extend(run_modes.run_mode(product).problems(product))
     errors.extend(_variant_problems(product))
     errors.extend(message for message in _step_problems(product) if message not in errors)
@@ -65,6 +68,17 @@ def validate(product) -> None:
             errors.append("The output catalog is another organisation's")
     if errors:
         raise ValidationError(errors)
+
+
+def _run_not_named(node_id: str, collection, graph: dict) -> str:
+    """Why the load ``node_id`` cannot read ``collection``, in words, when it holds runs and the load names none:
+    a forecast, or a reanalysis or hindcast, which has runs without being marked one. Empty when it can."""
+    if workflow.nodes(graph)[node_id].get("arguments", {}).get("reference_time") or not collection.has_runs():
+        return ""
+    return (
+        f"{collection.name} holds model runs, and step {node_id!r} reads it without naming one: a product run "
+        "for each forecast run reads one run at a time"
+    )
 
 
 def _step_problems(product) -> list[str]:
