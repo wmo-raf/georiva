@@ -100,6 +100,10 @@ for — the Variable's served unit unless the reader names another.**
     contract `processing/raster_io.read_north_up` holds today — in a stated unit. It sits beside
     `core/storage/asset_location.py`, which still answers *where*; this answers *what values*.
 
+    *Since #1077* a field kept on longitudes 0..360 is returned from 180 west, whichever kind of asset holds it
+    (ADR 0044 §9), and a place the raster's projection does not reach has no value: a point is NaN, a window empty,
+    and an area any part of which is past it NaN.
+
 11. **The served unit by default; `in_unit` on request.** A reader that names `in_unit` gets `source_unit → in_unit`
     in one conversion, refused up front if rule 4 refuses it. A program with a contract of its own names its unit
     and is unaffected by what anybody chooses to look at.

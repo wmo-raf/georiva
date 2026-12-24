@@ -148,13 +148,12 @@ class _OpenSeriesStore:
 
     def cell(self, lon: float, lat: float) -> tuple[int, int] | None:
         """The ``(row, col)`` holding ``(lon, lat)``, or None outside the grid."""
-        x, y = lon, lat
-        if self.crs not in ("EPSG:4326", "OGC:CRS84"):
-            from rasterio.warp import transform
+        from .session import point_in_crs
 
-            xs, ys = transform("EPSG:4326", self.crs, [lon], [lat])
-            x, y = xs[0], ys[0]
-        col, row = ~self.transform * (x, y)
+        place = (lon, lat) if self.crs in ("EPSG:4326", "OGC:CRS84") else point_in_crs(lon, lat, self.crs)
+        if place is None:
+            return None
+        col, row = ~self.transform * place
         row, col = math.floor(row), math.floor(col)
         if not (0 <= row < self.height and 0 <= col < self.width):
             return None
@@ -256,12 +255,9 @@ class OpenTimeseriesStores:
         ``convert(step)`` before aggregating — the cell rule of a direct area
         read. Each run's (or period's) steps over the polygon's cells are read once; NaN where
         no cell inside holds a value, or the polygon misses the grid."""
-        from rasterio.features import bounds as geometry_bounds
-
         from georiva.geoprocessing.window import cells_under
-        from georiva.geoprocessing.zonal import reproject_geometry
 
-        from .session import Field, _aggregate, _cells_inside
+        from .session import Field, _aggregate, _cells_inside, shape_in_crs
 
         runs: dict[tuple, tuple | None] = {}
         answered = []
@@ -270,8 +266,13 @@ class OpenTimeseriesStores:
             chunk, index = store.locate(step)
             key = (step.repo_path, step.snapshot_id, step.array, chunk, step.variable_id)
             if key not in runs:
-                shape = reproject_geometry(geometry, store.crs)
-                col0, row0, cols, rows = cells_under(store.transform, store.width, store.height, geometry_bounds(shape))
+                placed = shape_in_crs(geometry, store.crs)
+                if placed is None:
+                    runs[key] = None
+                    answered.append(math.nan)
+                    continue
+                shape, bounds = placed
+                col0, row0, cols, rows = cells_under(store.transform, store.width, store.height, bounds)
                 if cols == 0 or rows == 0:
                     runs[key] = None
                 else:

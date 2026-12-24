@@ -63,6 +63,8 @@ from affine import Affine
 
 from georiva.core.selection import Selection, index_of, selection_of
 
+from . import longitudes as layout
+
 if TYPE_CHECKING:
     from georiva.core.models.variable import VectorComponents
 
@@ -623,6 +625,34 @@ def _grid(latitudes: np.ndarray, longitudes: np.ndarray, shape: tuple[int, int])
     return Affine(x_step, 0.0, longitudes[0] - x_step / 2, 0.0, y_step, latitudes[0] - y_step / 2)
 
 
+#: The names a map's rows and columns go by in a store.
+LATITUDE_NAMES = ("lat", "latitude", "y")
+LONGITUDE_NAMES = ("lon", "longitude", "x")
+
+
+def misplaced(store, path: str, dimensions: Iterable[str], known: dict) -> str:
+    """Why the maps of the array at ``path``, whose ``dimensions`` are given in its order, could not be
+    placed, or places on them would be missed: for an operator, after what it is said of. Empty where
+    neither is so, and where its latitudes and longitudes are not to be read. ``known`` is as
+    :func:`store_coordinate` has it."""
+    names = [(name, name.lower()) for name in dimensions]
+    rows = [name for name, lowered in names if lowered in LATITUDE_NAMES]
+    columns = [name for name, lowered in names if lowered in LONGITUDE_NAMES]
+    if len(rows) != 1 or len(columns) != 1:
+        return ""
+    try:
+        latitudes, longitudes = (store_coordinate(store, path, name, known) for name in (rows[0], columns[0]))
+    except Exception:  # kept where a reader with no pins does not follow, or packed as none here unpacks
+        return ""
+    if latitudes is None or longitudes is None or latitudes.ndim != 1 or longitudes.ndim != 1:
+        return ""
+    try:
+        _grid(latitudes, longitudes, (len(latitudes), len(longitudes)))
+    except StoreUnreadable:
+        return "its map is not on evenly spaced latitudes and longitudes, west to east, so GeoRiva cannot place it"
+    return layout.misplaced(latitudes, longitudes)
+
+
 def _axes(names: list[str], measured: list[np.ndarray], selected: frozenset = frozenset()) -> list[str]:
     """Which part each dimension is — "run", "step", "time", "y", "x" — or,
     for one in ``selected``, its own name: an extra axis read at one value (#830)."""
@@ -635,9 +665,9 @@ def _axes(names: list[str], measured: list[np.ndarray], selected: frozenset = fr
             axes.append("time")
         elif coordinate.dtype.kind == "m":
             axes.append("step")
-        elif lowered in ("lat", "latitude", "y"):
+        elif lowered in LATITUDE_NAMES:
             axes.append("y")
-        elif lowered in ("lon", "longitude", "x"):
+        elif lowered in LONGITUDE_NAMES:
             axes.append("x")
         else:
             raise StoreUnreadable(f"This upstream array is divided up in a way maps are not read from (“{name}”).")

@@ -31,8 +31,10 @@ import urllib3
 
 from georiva.core.selection import Selection, field_key, index_of
 from georiva.core.time_statistic import Declared, from_store_array
+from georiva.core.values.longitudes import raster_misplaced
 from georiva.core.values.store import (
     StoreUnreadable,
+    misplaced,
     refused_place,
     repository_storage,
     store_coordinate,
@@ -96,6 +98,9 @@ class CubeArray:
     dimensions: tuple[str, ...] = ()
     #: How many steps of each dimension one chunk spans; `None` when the collection does not say.
     chunks: tuple[int, ...] | None = None
+    #: Why its maps could not be placed, or places on them would be missed, as the store's own
+    #: latitudes and longitudes show; empty when neither is so, or none was read.
+    misplaced: str = ""
     #: How many steps of each dimension one file of a sharded array spans, as the
     #: store itself says: a collection has no word for it. Empty for any other.
     shards: tuple[int, ...] = ()
@@ -175,6 +180,8 @@ class AssetProbe:
     #: overview), when one was asked for and could be read cheaply.
     value_min: float | None = None
     value_max: float | None = None
+    #: Why places on its map would be missed, for an operator; empty when none would (#1077).
+    misplaced: str = ""
 
 
 class StoreFormat(StrEnum):
@@ -208,12 +215,16 @@ class StoreArrayMetadata:
     codecs: tuple[str, ...] = ()
     #: How it is divided up; `None` when its metadata does not say in a form we read.
     chunking: StoreChunking | None = None
+    #: Why its maps could not be placed, or places on them would be missed, for an operator;
+    #: empty when neither is so, or its latitudes and longitudes could not be read (#1077).
+    misplaced: str = ""
 
 
 @dataclass(frozen=True)
 class StoreProbe:
     """What opening an Upstream store showed of its arrays. Only their metadata
-    is read: no data, and so nothing of where a virtual store's chunks live."""
+    is read, and the latitudes and longitudes they are on: none of their data, and
+    so nothing of where a virtual store's chunks live."""
 
     readable: bool
     #: Why it could not be opened; empty when it could.
@@ -222,6 +233,8 @@ class StoreProbe:
     codecs: dict[str, tuple[str, ...]] = field(default_factory=dict)
     #: How each array is divided up, by its path, where its metadata says.
     chunking: dict[str, StoreChunking] = field(default_factory=dict)
+    #: Why an array's maps could not be placed, or places on them would be missed, by its path, where that is so.
+    misplaced: dict[str, str] = field(default_factory=dict)
     store_format: StoreFormat = StoreFormat.ICECHUNK
     #: What its library said, word for word, where it did not open: for the
     #: verdict's technical details, never its headline.
@@ -898,6 +911,7 @@ def probe_raster(path: str, *, estimate_range: bool, timeout: float = PROBE_TIME
                 crs=src.crs.to_string() if src.crs else "",
                 value_min=low,
                 value_max=high,
+                misplaced=raster_misplaced(src),
             )
     except (RasterioError, OSError, ValueError) as exc:
         return AssetProbe(readable=False, problem=str(exc)[:300] or type(exc).__name__)
@@ -1030,7 +1044,8 @@ def read_store_arrays(
     storage, *, branch: str = "main", opened: Callable[[], None] = lambda: None
 ) -> dict[str, StoreArrayMetadata]:
     """Open the repository in `storage` read-only and say what each array's
-    own metadata says of it: its codecs and how it is divided up. `opened` is
+    own metadata says of it — its codecs and how it is divided up — and whether
+    the latitudes and longitudes it is on can be read whole. `opened` is
     told once the repository is open, before its table of contents — the
     snapshot, tens of megabytes for a large store — is read.
 
@@ -1043,7 +1058,14 @@ def read_store_arrays(
 
     repository = icechunk.Repository.open(storage)
     opened()
-    return asyncio.run(_array_metadata(repository.readonly_session(branch).store))
+    store = repository.readonly_session(branch).store
+    arrays, known = asyncio.run(_array_metadata(store)), {}
+    return {
+        path: replace(
+            array, misplaced=misplaced(store, path, array.chunking.dimensions if array.chunking else (), known)
+        )
+        for path, array in arrays.items()
+    }
 
 
 def read_plain_zarr(href: str, *, address: str, timeout: float) -> dict[str, StoreArrayMetadata] | None:
@@ -1175,6 +1197,7 @@ def probe_store(href: str, *, timeout: float = STORE_TIMEOUT) -> StoreProbe:
             readable=True,
             codecs={path: array.codecs for path, array in arrays.items()},
             chunking={path: array.chunking for path, array in arrays.items() if array.chunking is not None},
+            misplaced={path: array.misplaced for path, array in arrays.items() if array.misplaced},
             store_format=kind,
         )
     except TimedOut:
@@ -1345,6 +1368,8 @@ def _sample(store, field: StoreField, ask: Callable[[str, tuple], str | None] | 
         return FieldSample(readable=False, problem=missing)
     where = tuple({**chosen, **at}.get(part, slice(None)) for part in field.axes)
     if ask is not None and (refused := ask(field.path, where)):
+        return FieldSample(readable=False, problem=refused)
+    if refused := misplaced(store, field.path, array.metadata.dimension_names or (), {}):
         return FieldSample(readable=False, problem=refused)
     raw = np.asarray(array[where])
     try:

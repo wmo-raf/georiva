@@ -209,6 +209,25 @@ class NewestClosedRunTests(StoreFixture, SimpleTestCase):
         self.assertLessEqual(sample.value_max, 300.0)
         self.assertLess(sample.value_min, sample.value_max)
 
+    def test_a_field_whose_map_crosses_the_180_line_is_not_read_and_says_why(self):
+        # Its grid may be kept where the survey, which follows its data nowhere, could not read it (#1077).
+        def build(store):
+            names = ("init_time", "lead_time", "latitude", "longitude")
+            array = zarr.create_array(
+                store, name="temperature_2m", shape=SHAPE, chunks=(1, 1, 4, 8), dtype="f8", dimension_names=names
+            )
+            array[:] = 1.0
+            for name, first, count in (("latitude", 0.0, 4), ("longitude", 150.0, 8)):
+                held = zarr.create_array(store, name=name, shape=(count,), dtype="f8", dimension_names=(name,))
+                held[:] = first + 10.0 * np.arange(count)
+
+        self.commit(build)
+
+        sample = self.read()["temperature_2m"]
+
+        self.assertFalse(sample.readable)
+        self.assertIn("crosses the 180° line", sample.problem)
+
     def test_a_run_with_a_gap_in_the_middle_is_not_closed(self):
         def build(store):
             array = self.forecast(store)
