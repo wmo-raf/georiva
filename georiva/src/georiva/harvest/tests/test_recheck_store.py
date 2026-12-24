@@ -22,6 +22,7 @@ from django_redis import get_redis_connection
 
 from georiva.core.machine_plane.remote_assets import PUBLISHED_FIELD, REMOTE_ASSETS_KEY_PREFIX, variable_key
 from georiva.core.models import Asset, Catalog, Collection, Item
+from georiva.core.values.longitudes import CROSSES_180
 from georiva.harvest import background_survey
 from georiva.harvest.models import HarvestFeed, VariableMapping
 from georiva.harvest.upstream import CubeDimension, UpstreamAsset
@@ -325,6 +326,44 @@ class ChangedVerdictTests(StoreRecheckMixin, TestCase):
         self.harvest()
 
         self.assertEqual(FetchRun.objects.latest("pk").status, FetchRun.Status.COMPLETED)
+
+    def test_maps_across_the_180_line_this_feed_already_reads_do_not_stop_it(self):
+        """A new feed is refused them; one set up before reads them as they are stored (#1077)."""
+        # An earlier check stopped it for this.
+        HarvestFeed.objects.filter(pk=self.feed.pk).update(upstream_refusal="It crosses the 180° line.")
+        self.publish_store(places=(GFS_BUCKET, MOVED_BUCKET))
+        self.upstream.misplaced = dict.fromkeys(self.arrays, CROSSES_180)
+
+        page = self.look()
+
+        self.assertTrue(page.context["fits"])
+        self.assertContains(page, "This feed goes on reading them as it did")
+        self.assertEqual(page.context["gone_arrays"], [])
+        self.answer({"offer_arrays": "1", "allow_place": [MOVED_BUCKET]})
+        self.feed.refresh_from_db()
+        self.assertEqual({key for key, _label in self.feed.surveyed_asset_keys}, set(self.arrays))
+        self.assertEqual(self.feed.pinned_chunk_locations, {GFS_BUCKET: "us-east-1", MOVED_BUCKET: "us-east-1"})
+        self.assert_no_refusal_and_harvests_go_on()
+
+    def test_one_of_them_beside_maps_that_can_be_shown_stays_offered(self):
+        self.publish_store(arrays={**self.arrays, "precipitation_surface": (RUN_STEP_GRID, WHOLE_FIELD)})
+        self.upstream.misplaced = {"temperature_2m": CROSSES_180, "wind_u_10m": "its map is not placed in degrees"}
+
+        page = self.look()
+        self.answer({"offer_arrays": "1"})
+
+        self.assertEqual(page.context["gone_arrays"], ["wind_u_10m"])
+        self.feed.refresh_from_db()
+        offered = {key for key, _label in self.feed.surveyed_asset_keys}
+        self.assertEqual(offered, {"temperature_2m", "precipitation_surface"})
+
+    def test_maps_that_cannot_be_placed_at_all_still_stop_it(self):
+        self.publish_store()
+        self.upstream.misplaced = {"temperature_2m": "its map is not placed in degrees", "wind_u_10m": CROSSES_180}
+
+        self.look()
+
+        self.assertIn("not placed in degrees", HarvestFeed.objects.get(pk=self.feed.pk).upstream_refusal)
 
     def test_an_unreachable_upstream_records_no_refusal(self):
         self.upstream.unreachable = "timed out"

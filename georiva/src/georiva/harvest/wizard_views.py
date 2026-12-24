@@ -2020,6 +2020,13 @@ def _seen_arrays(arrays) -> list[dict]:
     return seen
 
 
+def seen_again(feed, store) -> list[dict]:
+    """:func:`_seen_arrays` of a new survey of the store `feed` reads: those it was offered
+    before that cross the 180° line stay, for it goes on reading them (#1077)."""
+    kept = [asset for asset in feed.surveyed_assets or [] if asset.get("key") in store.crossing]
+    return _seen_arrays(store.arrays) + kept
+
+
 def _seen(assets) -> list[dict]:
     """The readable raster asset keys a survey saw, as a feed remembers them."""
     seen = []
@@ -2090,6 +2097,10 @@ def harvest_recheck_upstream(request, pk):
 
     # Still the shape the feed was set up for: a feed's shape is fixed (ADR 0044 §1).
     fits = found.harvestable and found.shape.value == feed.upstream_shape
+    if feed.is_store and found.shape is Shape.UNMAPPABLE_STORE:
+        # Not over maps across the 180° line, where it reads nothing else: it reads them as before (#1077).
+        read = {row.asset_key for row in feed.variable_mappings.all()}
+        fits = bool(read) and read <= found.store.crossing
     reason = found.reason or _("This collection is no longer published the way it was when this feed was set up.")
     if feed.is_store:
         return _recheck_store(request, feed, found, fits, reason, token)
@@ -2188,7 +2199,9 @@ def _recheck_store(request, feed, found, fits: bool, reason: str, token: str):
 
     store = found.store
     surveyed = {key for key, _label in feed.surveyed_asset_keys}
-    offered = {array.path for array in store.offered}
+    # What this feed reads across the 180° line is refused to a new feed, not taken from this one.
+    crossing = store.crossing & surveyed
+    offered = {array.path for array in store.offered} | crossing
     new_arrays = [array for array in store.offered if array.path not in surveyed]
     gone_arrays = sorted(surveyed - offered)
     # An array still offered at other values of its extra axes (#830): offered again, and
@@ -2248,7 +2261,7 @@ def _recheck_store(request, feed, found, fits: bool, reason: str, token: str):
                 feed.asset_hosts = sorted({*feed.asset_hosts, *hosts})
                 changed += ["pinned_buckets", "asset_hosts"]
         if (new_arrays or gone_arrays or changed_arrays) and posted.get("offer_arrays"):
-            feed.surveyed_assets = _seen_arrays(store.arrays)
+            feed.surveyed_assets = seen_again(feed, store)
             changed.append("surveyed_assets")
         if feed.upstream_refusal:
             # Seen usable again, and saved by the operator: its harvests may run.
@@ -2281,7 +2294,8 @@ def _recheck_store(request, feed, found, fits: bool, reason: str, token: str):
             "gone_arrays": gone_arrays,
             "changed_arrays": changed_arrays,
             "lost_selections": lost_selections,
-            "unoffered": [array for array in store.arrays if not array.offered],
+            "crossing": [array for array in store.arrays if array.path in crossing],
+            "unoffered": [array for array in store.arrays if not array.offered and array.path not in crossing],
             "new_places": new_places,
             "gone_places": gone_places,
             "moved_to": moved_to,

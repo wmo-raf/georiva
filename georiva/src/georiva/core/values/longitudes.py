@@ -17,6 +17,12 @@ from affine import Affine
 from georiva.formats.base import UnsupportedGridError
 from georiva.formats.grid import recentred, require_degrees
 
+#: Why a grid across the 180° line is refused, for an operator, after what it is said of (:func:`misplaced`).
+CROSSES_180 = (
+    "its map crosses the 180° line without going all the way round the globe, "
+    "and GeoRiva cannot read the part past the line yet"
+)
+
 
 def from_180_west(src):
     """``src``, an open raster, with its columns from 180 west where it keeps them otherwise; itself
@@ -52,10 +58,7 @@ def misplaced(latitudes: np.ndarray, longitudes: np.ndarray) -> str:
     try:
         recentred(longitudes, "longitude")
     except UnsupportedGridError:
-        return (
-            "its map crosses the 180° line without going all the way round the globe, "
-            "and GeoRiva cannot read the part past the line yet"
-        )
+        return CROSSES_180
     return ""
 
 

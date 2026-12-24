@@ -35,6 +35,7 @@ from itertools import islice
 from urllib.parse import urlsplit
 
 from georiva.core.selection import chooses, split_field_key
+from georiva.core.values.longitudes import CROSSES_180
 
 from .asset_hosts import (
     AssetHostAllowlist,
@@ -366,6 +367,9 @@ class SurveyedArray:
     #: statistic, a level — as `{"name", "values", "unit"}`, in its own order.
     #: A Variable mapped from it names one of `values` for each: its Selection (#830).
     selectable: list[dict] = field(default_factory=list)
+    #: Refused for one thing only: its map crosses the 180° line. A feed set up
+    #: before that was refused reads it as it is stored, and goes on (#1077).
+    crosses_180: bool = False
 
     @property
     def offered(self) -> bool:
@@ -388,12 +392,17 @@ class SurveyedStore:
     #: The region of each of those that needs one to be read, where it could be
     #: found. One that needs a region and has none here cannot be read from.
     chunk_regions: dict[str, str] = field(default_factory=dict)
-    #: Its fields, offered or not; empty unless the store was accepted.
+    #: Its fields, offered or not; empty where the store was refused before they were looked at.
     arrays: list[SurveyedArray] = field(default_factory=list)
 
     @property
     def offered(self) -> list[SurveyedArray]:
         return [array for array in self.arrays if array.offered]
+
+    @property
+    def crossing(self) -> set[str]:
+        """The paths of those refused only for crossing the 180° line."""
+        return {array.path for array in self.arrays if array.crosses_180}
 
     @property
     def has_runs(self) -> bool:
@@ -793,12 +802,12 @@ def _survey_store(
 
     # Every axis is accepted: what is left is which of its arrays can be shown (ADR 0044 §8).
     arrays = _store_arrays(cube)
+    progress(FINDING_PLACES)
+    store.update(arrays=arrays, chunk_regions=_chunk_regions(upstream, declared))
     if not any(array.offered for array in arrays):
         why = "; ".join(dict.fromkeys(array.reason for array in arrays))
         return verdict(Shape.UNMAPPABLE_STORE, f"{_REASONS[Shape.UNMAPPABLE_STORE]} {why}", axes, **store)
-    progress(FINDING_PLACES)
-    regions = _chunk_regions(upstream, declared)
-    return verdict(Shape.MAP_STORE, "", axes, **store, arrays=arrays, chunk_regions=regions)
+    return verdict(Shape.MAP_STORE, "", axes, **store)
 
 
 def _format_of(probe, named: list[str]) -> dict:
@@ -908,6 +917,8 @@ def _store_arrays(cube: UpstreamCube) -> list[SurveyedArray]:
                 axes=[] if reason else axes,
                 reason=reason,
                 selectable=[] if reason else selectable,
+                # The last thing an array is refused for: there is no other reason beside it.
+                crosses_180=reason == _sentence(CROSSES_180),
             )
         )
     # One store, one window: where a forecast's fields and plain time steps sit together, the forecast's are offered.
@@ -1029,8 +1040,12 @@ def _axes(array: CubeArray, cube: UpstreamCube, horizontal: dict[str, str]) -> t
         said = ", ".join(f"“{name}”" for name in array.disputed)
         return [], f"Its collection and the store disagree on what it is divided by ({said}).", []
     if array.misplaced:
-        return [], f"{array.misplaced[0].upper()}{array.misplaced[1:]}.", []
+        return [], _sentence(array.misplaced), []
     return axes, "", selectable
+
+
+def _sentence(why: str) -> str:
+    return f"{why[:1].upper()}{why[1:]}."
 
 
 def _run_axis(array: CubeArray, cube: UpstreamCube, times: list[int]) -> int:

@@ -435,8 +435,8 @@ def _add_fields(request, feed, found, opened: dict, token):
     from .setup import SetupRefused, add_harvest_variables
     from .wizard_views import (
         _republish,
-        _seen_arrays,
         planned_fields,
+        seen_again,
         settle_store_fields,
         store_pins,
         store_step_context,
@@ -464,7 +464,7 @@ def _add_fields(request, feed, found, opened: dict, token):
                     pinned_chunk_locations={
                         place: region for place, region in choice["chunk_places"].items() if place not in pinned
                     },
-                    surveyed_assets=_seen_arrays(found.store.arrays),
+                    surveyed_assets=seen_again(feed, found.store),
                 )
             except SetupRefused as refused:
                 messages.error(request, str(refused))
