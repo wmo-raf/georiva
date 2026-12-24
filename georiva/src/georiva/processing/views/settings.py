@@ -33,7 +33,7 @@ from georiva.processing.products import run_modes
 from georiva.processing.workflows.templates import template_catalogue
 
 from . import builder
-from .forms import InputsForm, OutputsForm, schedule_form
+from .forms import InputsForm, OutputsForm, inputs_initial, schedule_form
 from .product_page import SETTINGS, get_product, may, shell_context
 
 INPUTS, STEPS, SCHEDULE, OUTPUTS = "inputs", "steps", "schedule", "outputs"
@@ -82,8 +82,7 @@ def _form(product, slug, data):
     target = products.edited(product)
     if slug == INPUTS:
         entries = products.inputs(target)
-        initial = {e.node_id: e.variable.pk for e in entries if e.variable is not None and e.maker is None}
-        initial.update({e.node_id: f"product:{e.maker.pk}" for e in entries if e.maker is not None})
+        makers = _makers(product, entries)
         template = template_catalogue.get(product.template) if product.template else None
         matches = {}
         if template is not None:
@@ -92,12 +91,12 @@ def _form(product, slug, data):
             data,
             organisation=organisation,
             slots=input_slots(target),
-            makers=_makers(product, entries),
+            makers=makers,
             make_first=False,
             matches=matches,
             run_mode=product.run_mode,
             own_origin=product.engine_type,
-            initial=initial,
+            initial=inputs_initial(entries, makers),
         )
     if slug == SCHEDULE:
         schedule = schedule_form(product.run_mode, target.graph)
@@ -109,17 +108,25 @@ def _form(product, slug, data):
 
 
 def _makers(product, entries) -> dict:
-    """For each input another product makes: that product's name, and the products it may be changed to —
-    the organisation's made from the same template."""
+    """For each input answered with a product: the name of the one making it, and the products it may be changed
+    to — the organisation's made from the same template that a step can read. Those are the inputs its template
+    has another product make, and those whose collection is not made yet; any other reads a dataset, whoever
+    makes it."""
+    template = template_catalogue.get(product.template) if product.template else None
     makers = {}
     for entry in entries:
-        if entry.maker is None:
+        maker = entry.maker
+        if maker is None or maker.organisation_id != product.organisation_id or products.read_refusal(maker):
             continue
-        found = [entry.maker]
-        if entry.maker.template:
-            others = rows_of(product.organisation, DerivedProduct.objects.filter(template=entry.maker.template))
-            found = list(others.exclude(pk=product.pk).order_by("name"))
-        makers[entry.node_id] = (entry.maker.name, found)
+        slot = template.input(entry.node_id) if template is not None else None
+        if entry.collection is not None and not (slot is not None and slot.made_by):
+            continue
+        found = [maker]
+        if maker.template:
+            others = rows_of(product.organisation, DerivedProduct.objects.filter(template=maker.template))
+            others = others.exclude(pk=product.pk).order_by("name")
+            found = [other for other in others if not products.read_refusal(other)]
+        makers[entry.node_id] = (maker.name, found)
     return makers
 
 
@@ -252,10 +259,14 @@ def step(request, pk, slug):
         for field in form.fields.values():
             field.disabled = True
     if request.method == "POST" and form is not None and form.is_valid():
-        with transaction.atomic():
-            _save(product, slug, form)
-        messages.success(request, _("%(step)s of %(name)s saved.") % {"step": current.label, "name": product.name})
-        return redirect(step_url(product, slug))
+        try:
+            with transaction.atomic():
+                _save(product, slug, form)
+        except ValueError as e:
+            form.add_error(None, str(e))
+        else:
+            messages.success(request, _("%(step)s of %(name)s saved.") % {"step": current.label, "name": product.name})
+            return redirect(step_url(product, slug))
 
     context = _context(request, product, current, form=form)
     if slug == OUTPUTS:
