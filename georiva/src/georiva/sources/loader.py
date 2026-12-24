@@ -417,11 +417,12 @@ class Loader:
 
         # Connect and generate requests from the data source. Either failing
         # means the source cannot serve this run (a plugin's run detection
-        # failing on DNS, say), not that there was nothing to fetch.
+        # failing on DNS, say), not that there was nothing to fetch. A plan
+        # written as a generator asks the source only as it is read: read it here.
         try:
             self.fetch_strategy.connect()
             self.logger.debug("Fetch strategy connected")
-            generated = plan_requests(self.data_source, self.collection, self.resumed_from)
+            generated = list(plan_requests(self.data_source, self.collection, self.resumed_from))
         except Exception as e:
             self.logger.exception(f"Could not plan the run: {e}")
             raise RunStopped(f"{type(e).__name__}: {e}") from e
