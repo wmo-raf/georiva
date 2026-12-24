@@ -5,13 +5,15 @@ from __future__ import annotations
 from datetime import date, datetime
 
 from django.core.exceptions import ValidationError
+from django.utils import timezone
 from django.utils.translation import gettext as _
 from django.utils.translation import gettext_lazy, ngettext
 
+from georiva.core import retention
 from georiva.geoprocessing import periods as calendar_periods
 
 from ..workflows import load
-from . import arrivals, checks, create, unit_list
+from . import arrivals, checks, create, forecast_windows, unit_list
 from .constants import DAYS, DEFAULT_DAYS, PERIOD, RANGE, RUN, WINDOW
 
 
@@ -91,6 +93,10 @@ class RunModeRules:
         """Whether ``unit`` may run, every required input present."""
         return True
 
+    def outlives_inputs(self, product, unit: dict, resolved: dict, item, *, run_loads) -> bool:
+        """Whether ``item``, which ``unit`` made, stays as it is because retention deleted some of its inputs."""
+        return False
+
     def cadence(self, product, _seen=()) -> str:
         """How often its output has a period (a ``Collection.time_resolution``); empty: none said."""
         return ""
@@ -155,17 +161,28 @@ class PerRun(RunModeRules):
         return unit_list.units(product, runs=[reference_time])
 
     def ready(self, product, unit, resolved, *, run_loads, period_loads):
-        """A window of a run is covered: the run holds its end, and its start (unless the start is the
-        run's own, when nothing has fallen yet)."""
+        """The run holds the whole window, from its first step to its end (:mod:`.forecast_windows`)."""
         if WINDOW not in unit:
             return True
         begins, ends = (load._instant(end) for end in unit[WINDOW])
         run_start = load._instant(unit[RUN])
-        for node_id in run_loads:
-            times = {item.time for item in resolved[node_id].items}
-            if ends not in times or (begins != run_start and begins not in times):
-                return False
-        return True
+        return all(forecast_windows.is_whole(resolved[node_id], begins, ends, run_start) for node_id in run_loads)
+
+    def outlives_inputs(self, product, unit, resolved, item, *, run_loads):
+        """While its window's first steps age out of its input, until it ages out of its own collection: then
+        it is withdrawn as any output whose inputs are gone (ADR 0041). An input lost any other way
+        withdraws it too."""
+        if WINDOW not in unit or any(
+            ri.required and not ri.present for node_id, ri in resolved.items() if node_id not in run_loads
+        ):
+            return False
+        now = timezone.now()
+        begins, run_start = load._instant(unit[WINDOW][0]), load._instant(unit[RUN])
+        if not any(
+            forecast_windows.lost_to_retention(resolved[node_id], begins, run_start, now) for node_id in run_loads
+        ):
+            return False
+        return not retention.releases(item.collection, time=item.time, reference_time=item.reference_time, now=now)
 
     def when(self, product) -> str:
         days = (product.arguments or {}).get(DAYS) or DEFAULT_DAYS

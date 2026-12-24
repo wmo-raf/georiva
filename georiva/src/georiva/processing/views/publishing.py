@@ -39,6 +39,11 @@ class Publishing:
         return len(self.plan.retract) if self.plan else 0
 
     @property
+    def why_none(self) -> str:
+        """Why it has nothing to run yet: no unit exists. Empty where its outputs are simply all made."""
+        return "" if self.count or self.plan is None else products.why_no_units(products.edited(self.product))
+
+    @property
     def needs_confirming(self) -> bool:
         return self.count > CONFIRM_ABOVE
 
@@ -47,6 +52,7 @@ class Publishing:
             "errors": self.errors,
             "plan": self.plan,
             "count": self.count,
+            "why_none": self.why_none,
             "retract_count": self.retract_count,
             "needs_confirming": self.needs_confirming,
             "confirm_above": CONFIRM_ABOVE,

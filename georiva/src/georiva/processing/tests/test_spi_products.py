@@ -148,6 +148,28 @@ class OutputStyleTests(SpiTestCase):
         self.assertEqual(display.first_range(np.array([[np.nan, 0.0], [5.0, 10.0]])), (0.2, 9.8))
         self.assertIsNone(display.first_range(np.array([np.nan])))
 
+    def test_a_first_range_is_as_fine_as_the_values_are_spread_however_far_from_zero(self):
+        from georiva.processing.products import display
+
+        # Each field's 2nd and 98th percentiles are the two values it holds.
+        for low, high, expected in (
+            (1004.0, 1021.0, (1004.0, 1021.0)),
+            (296.0, 303.0, (296.0, 303.0)),
+            (285.23, 303.04, (285.0, 304.0)),
+            (-1021.4, -1004.2, (-1022.0, -1004.0)),
+            (0.00123, 0.00456, (0.0012, 0.0046)),
+            (12340.0, 56780.0, (12000.0, 57000.0)),
+        ):
+            with self.subTest(low=low, high=high):
+                self.assertEqual(display.first_range(np.array([low] * 50 + [high] * 50)), expected)
+
+    def test_one_value_everywhere_has_a_range_about_it(self):
+        from georiva.processing.products import display
+
+        for value in (1013.0, -3.0, 0.0):
+            low, high = display.first_range(np.full(10, value))
+            self.assertTrue(low < value < high, (low, value, high))
+
 
 class SpiPreviewTests(SpiTestCase):
     """A preview of the output is drawn as the output is once published: SPI dry to wet over ±3, not over

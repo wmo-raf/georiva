@@ -19,6 +19,7 @@ from shapely.geometry import shape
 from georiva.core.models import Asset, Item
 from georiva.core.storage import storage
 from georiva.events.context import ensure_context
+from georiva.harvest.models import HarvestFeed
 from georiva.ingestion.models import RunIngestion
 from georiva.processing import products
 from georiva.processing.models import (
@@ -385,6 +386,94 @@ class ClipTests(ThresholdProductTestCase):
             self.assertLessEqual(shape(feature["geometry"]).bounds[2], 30.5 + 1e-9)
 
 
+class PreviewClipTests(ThresholdProductTestCase):
+    """A preview's areas are clipped as the published ones are: to the boundary of the catalog written to."""
+
+    def setUp(self):
+        from adminboundarymanager.models import AdminBoundary
+        from django.contrib.gis.geos import GEOSGeometry, MultiPolygon
+
+        from .test_product_previews import use_previews_bucket
+
+        super().setUp()
+        use_previews_bucket(self)
+        self.run.close(RunIngestion.Closer.MANUAL)
+        # A triangle over the west: its bounding box reaches farther than it does.
+        west = GEOSGeometry("POLYGON((30 0, 30.6 0, 30 1, 30 0))", srid=4326)
+        self.boundary = AdminBoundary.objects.create(name_0="West", gid_0="WST", level=0, geom=MultiPolygon(west))
+        self.unit = products.units(self.product)[0]
+
+    def clip_to(self, boundary, clip_mode):
+        self.catalog = products.create.output_catalog(self.product)
+        self.catalog.boundary, self.catalog.clip_mode = boundary, clip_mode
+        self.catalog.save()
+        self.product = DerivedProduct.objects.get(pk=self.product.pk)
+
+    def preview(self, step=None):
+        from .test_product_previews import made
+
+        return made(self.product, self.unit, step)
+
+    def previewed(self):
+        from georiva.processing import previews
+
+        found = self.preview()
+        self.assertEqual(found.state, previews.DONE, found.facts.get("error"))
+        return found, json.loads(previews.read_areas(found))
+
+    def assertPreviewedAsPublished(self, clip_mode):
+        whole, _ = self.previewed()
+        self.clip_to(self.boundary, clip_mode)
+        found, document = self.previewed()
+        self.assertFalse(Item.objects.filter(collection__derived_by=self.product.engine_type).exists())
+        self.start()
+        _, published = self.document(self.outputs()[0])
+        self.assertEqual(document, published)
+        lowest = published["features"][0]["properties"]["area_km2"]
+        self.assertEqual(found.facts["areas"]["levels"][0]["area_km2"], lowest)
+        self.assertLess(lowest, whole.facts["areas"]["levels"][0]["area_km2"])
+
+    def test_its_areas_are_the_published_ones_cut_to_the_boundary(self):
+        self.assertPreviewedAsPublished("mask")
+
+    def test_its_areas_are_the_published_ones_cut_to_the_bounding_box(self):
+        self.assertPreviewedAsPublished("bbox")
+
+    def test_its_areas_are_the_published_ones_in_a_catalog_not_clipped(self):
+        """Its clean-up still clips them to the catalog's boundary, as "Clip to the catalog's boundary" says."""
+        self.assertPreviewedAsPublished("none")
+
+    def test_a_step_drawing_areas_before_their_clean_up_is_cut_too(self):
+        self.clip_to(self.boundary, "mask")
+        nodes = self.product.graph["process_graph"]
+        step = next(name for name, node in nodes.items() if node["process_id"] == "contour_areas")
+        found = self.preview(step)
+        self.assertEqual(found.state, "done", found.facts.get("error"))
+        from georiva.processing import previews
+
+        document = json.loads(previews.read_areas(found))
+        self.assertLessEqual(shape(document["features"][0]["geometry"]).bounds[2], 30.6 + 1e-9)
+
+    def test_another_boundary_or_way_of_clipping_is_another_preview(self):
+        from georiva.processing import previews
+
+        keys = {previews.preview_key(self.product, self.unit)}
+        for boundary, clip_mode in ((self.boundary, "mask"), (self.boundary, "bbox"), (self.boundary, "none")):
+            self.clip_to(boundary, clip_mode)
+            keys.add(previews.preview_key(self.product, self.unit))
+        self.assertEqual(len(keys), 4)
+
+    def test_a_catalog_whose_boundary_was_deleted_is_said_not_drawn_whole(self):
+        from georiva.processing import previews
+
+        self.clip_to(self.boundary, "mask")
+        self.boundary.delete()
+        self.product = DerivedProduct.objects.get(pk=self.product.pk)
+        found = self.preview()
+        self.assertEqual(found.state, previews.FAILED)
+        self.assertIn("no longer loaded", found.facts["error"])
+
+
 class RunCloseTests(ThresholdProductTestCase):
     def setUp(self):
         super().setUp()
@@ -481,6 +570,20 @@ class StoreHarvestedForecastTests(PublishedForecastRainfall):
         self.assertFalse(wet.is_empty)
         west, south, east, north = wet.bounds
         self.assertTrue(20 <= west < 30 and 50 < east <= 60 and -10 <= south < 0 and 0 < north <= 10)
+
+    def test_a_run_that_leaves_the_feeds_rolling_window_leaves_its_outputs(self):
+        """#1078: they go when they age out of their own collection, not before."""
+        with inline_unit_tasks(), ensure_context(actor="test", organisation_id=self.organisation.pk):
+            products.start(self.store_product)
+        self.store_product.refresh_from_db()
+        output = self.store_product.output_collection
+        type(output).objects.filter(pk=output.pk).update(retain_past_forecasts=True)
+        HarvestFeed.objects.filter(collection_links__collection=self.collection_harvested).update(rolling_window_days=1)
+
+        with inline_unit_tasks(), self.captureOnCommitCallbacks(execute=True):
+            Item.objects.filter(collection=self.collection_harvested).delete()
+
+        self.assertEqual(Item.objects.filter(collection=output).count(), 2)
 
     def test_a_variable_its_store_declares_a_running_total_is_said_to_be_declared_otherwise(self):
         """The dev stack's AIFS total precipitation: its store says a sum since the run's start, its

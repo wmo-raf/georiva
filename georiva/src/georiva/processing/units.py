@@ -33,9 +33,18 @@ def unit_hash(unit: ProductionUnit) -> str:
 
 
 def compute_input_hash(resolved: dict[str, ResolvedInput], version: str) -> str:
-    """input_hash = sha256(sorted(input checksums) + version), the version being a product's digest."""
-    checksums = sorted(c for ri in resolved.values() for c in ri.checksums if c)
-    payload = "|".join(checksums) + "|" + version
+    """What a unit is made from, as one hash: each input's Items and Assets, as they were last written, and
+    ``version``, a product's digest.
+
+    An Asset is told by its row and by when the row was last written (``modified``), which moves whenever its
+    file is written again. Its checksum is there besides, but most Assets have none (#1078). So an input
+    added, deleted, deleted and brought back, or corrected gives another hash.
+    """
+    read = {
+        name: sorted([asset.item_id, asset.pk, asset.modified.isoformat(), asset.checksum] for asset in ri.assets)
+        for name, ri in resolved.items()
+    }
+    payload = json.dumps([read, version], sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
@@ -54,14 +63,13 @@ class ResolvedInput:
     assets: list = field(default_factory=list)  # their data assets
     #: The production unit's reading session; set by the engine.
     session: Any = field(default=None, repr=False, compare=False)
+    #: What it is read from, there or not: None for a collection gone, or no longer visible.
+    collection: Any = None  # core.Collection
+    variable: Any = None  # core.Variable
 
     @property
     def present(self) -> bool:
         return len(self.items) > 0
-
-    @property
-    def checksums(self) -> list[str]:
-        return [getattr(a, "checksum", "") for a in self.assets]
 
 
 @dataclass

@@ -165,6 +165,8 @@ georiva/src/georiva/          # Main Django application
 │   │                         #   derived products only (there are no recipes, ADR 0066 §1)
 │   ├── units.py              # What the engine passes around: ProductionUnit, ResolvedInput, OutputItem/OutputAsset,
 │   │                         #   unit_hash, compute_input_hash
+│   ├── staleness.py          # Whether a unit's inputs changed since its output was made, or only aged out (`input_state`):
+│   │                         #   the engine and the sweep ask here, never compare `input_hash` themselves
 │   ├── invocation.py         # The sweeps and redispatch of known units: stale inputs, stale locks, parked units,
 │   │                         #   forward invalidation through DerivationLink
 │   ├── models.py             # DerivationRun, DerivationLink (lineage: derived Item ← source Item),
@@ -176,7 +178,8 @@ georiva/src/georiva/          # Main Django application
 │   │                         #   `delete(keep_outputs=)`), drafts.py (draft beside live, ADR 0066 §12: `edit`,
 │   │                         #   `edited`, `discard_draft`), reading.py (inputs/readers_of/producer_of),
 │   │                         #   unit_list.py (units, `run_units`, product_units by engine type `product:<pk>`),
-│   │                         #   run_modes.py (what fixed/per_run/per_arrival decide), arrivals.py, signals.py,
+│   │                         #   run_modes.py (what fixed/per_run/per_arrival decide), forecast_windows.py (whether a
+│   │                         #   run holds a whole window), arrivals.py, signals.py,
 │   │                         #   engine_adapter.py (`ProductUnits`: a product as the engine sees it), events.py
 │   ├── previews.py           # One unit up to any step, on georiva-processing, into the `previews` bucket
 │   │                         #   (expires after a day): no Item, no lineage; cached by digest, arguments, unit

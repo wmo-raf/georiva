@@ -8,6 +8,7 @@ how many days of each run.
 from django.test import SimpleTestCase
 from django.urls import reverse
 
+from georiva.ingestion.models import RunIngestion
 from georiva.processing import products, suggestions
 from georiva.processing.models import DerivedProduct
 from georiva.processing.workflows import run as workflow
@@ -375,3 +376,52 @@ class OutputFactsTests(SimpleTestCase):
             }
         )
         self.assertEqual(facts, [("Below -1.5", "2 areas, 800 km², lowest inside -2.41")])
+
+
+class PublishBeforeAnyUnitTests(ThresholdAdminTestCase):
+    """A product with nothing to make yet: its Publish page says what it waits for, not that all is made."""
+
+    MADE = "already made"
+
+    def areas(self, template, variable, **arguments):
+        return products.from_template(
+            template_catalogue.get(template),
+            organisation=self.organisation,
+            name="Areas",
+            slug="areas",
+            inputs={"load": variable},
+            arguments={"levels": [30], **arguments},
+        )
+
+    def publish_text(self, product):
+        return self.soup(reverse("products_publish", args=[product.pk])).get_text(" ", strip=True)
+
+    def test_a_forecast_with_no_closed_run_is_said(self):
+        text = self.publish_text(self.areas(TEMPLATE, self.tp))
+        self.assertIn("No run of its forecast has closed yet", text)
+        self.assertNotIn(self.MADE, text)
+
+    def test_data_with_no_period_yet_is_said(self):
+        from georiva.core.models import Item
+
+        Item.objects.filter(collection=self.variable.collection).delete()
+        text = self.publish_text(self.areas(f"{TEMPLATE}-per-period", self.variable))
+        self.assertIn("No period of its data has arrived yet", text)
+        self.assertNotIn(self.MADE, text)
+
+    def test_a_live_product_still_waiting_is_said_changed_or_not(self):
+        product = self.areas(TEMPLATE, self.tp)
+        products.publish(product)
+        self.assertIn("No run of its forecast has closed yet", self.publish_text(product))
+        products.edit(product, arguments={**product.arguments, "levels": [50]})
+        text = self.publish_text(product)
+        self.assertIn("No run of its forecast has closed yet", text)
+        self.assertNotIn("all 0", text)
+
+    def test_a_product_whose_outputs_are_made_runs_nothing(self):
+        self.run.close(RunIngestion.Closer.MANUAL)
+        product = self.areas(TEMPLATE, self.tp)
+        self.client.post(reverse("products_publish", args=[product.pk]))
+        product.refresh_from_db()
+        self.assertTrue(product.output_collection.items.exists())
+        self.assertIn(self.MADE, self.publish_text(product))

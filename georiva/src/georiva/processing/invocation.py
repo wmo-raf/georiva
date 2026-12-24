@@ -93,8 +93,7 @@ def _dispatch_unit(
 
 
 def current_input_hash(product, unit: dict) -> str:
-    """The input_hash a unit would have *now*, from its inputs' current
-    checksums — compared against the recorded hash to detect staleness."""
+    """The input_hash a unit would have *now*, from its inputs as last written."""
     from .units import compute_input_hash
 
     return compute_input_hash(product.resolve_inputs(unit), product.version)
@@ -103,23 +102,30 @@ def current_input_hash(product, unit: dict) -> str:
 def sweep_stale_units(*, dispatch: bool = True, sweep=None) -> int:
     """
     The write-side mirror of ``sweep_unprocessed``: find already-computed units
-    whose inputs have since changed (recorded ``input_hash`` ≠ current) and
+    whose inputs have since changed (``staleness.input_state``) and
     recompute them — without any event. Returns the number re-dispatched.
+
+    Only a unit whose output is there: one deleted since went by retention, or by an admin,
+    whose delete re-ran its unit (``input_deletion.recompute_deleted``). One made before #1078
+    is first told from its lineage to be current (``staleness.carry_over``).
     """
     from .models import DerivationRun
+    from .staleness import InputState, carry_over, input_state
 
-    terminal = [DerivationRun.Status.COMPLETED, DerivationRun.Status.SKIPPED]
     stale = 0
-    for run_rec in DerivationRun.objects.filter(status__in=terminal):
+    ended = DerivationRun.objects.filter(status__in=DerivationRun.ENDED_WITH_OUTPUT, produced_item__isnull=False)
+    for run_rec in ended.select_related("produced_item__collection"):
         product = _product_for(run_rec.engine_type)
         if product is None:
             continue
         try:
-            current = current_input_hash(product, run_rec.unit_key)
+            resolved = product.resolve_inputs(run_rec.unit_key)
+            changed = input_state(product, run_rec, resolved) is InputState.CHANGED
+            changed = changed and not carry_over(product, run_rec, resolved)
         except Exception as e:  # a product that can't resolve is skipped, not fatal
-            logger.warning("Sweep: cannot hash %s: %s", run_rec, e)
+            logger.warning("Sweep: cannot tell whether the inputs of %s changed: %s", run_rec, e)
             continue
-        if current != run_rec.input_hash:
+        if changed:
             _dispatch_unit(
                 run_rec.engine_type,
                 run_rec.unit_key,

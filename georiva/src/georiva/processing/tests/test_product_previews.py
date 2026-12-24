@@ -154,6 +154,21 @@ class PreviewTests(PreviewTestCase):
         self.assertEqual(found.state, previews.FAILED)
         self.assertIn("Nothing to load", found.facts["error"])
 
+    def test_a_picture_that_cannot_be_kept_is_a_failure_said_not_a_preview_still_computing(self):
+        bucket = type(storage.previews)
+        put = bucket.put
+
+        def full(this, path, content, *args, **kwargs):
+            if path.endswith(".png"):
+                raise OSError("No space left on the storage")
+            return put(this, path, content, *args, **kwargs)
+
+        with mock.patch.object(bucket, "put", full):
+            found = self.preview()
+
+        self.assertEqual(found.state, previews.FAILED)
+        self.assertIn("No space left", found.facts["error"])
+
 
 class PreviewKeyTests(PreviewTestCase):
     def test_the_same_graph_arguments_and_unit_are_the_same_preview(self):
