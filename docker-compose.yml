@@ -208,7 +208,10 @@ services:
       interval: 15s
       timeout: 10s
       retries: 5
-      start_period: 60s
+      # The port opens only after the migrations. Past this, `up` gives up on
+      # what waits for the app; a passing check ends it at once. deploy.sh's
+      # HEALTH_TIMEOUT must stay longer.
+      start_period: 15m
 
   georiva-celery-default-worker:
     image: georiva

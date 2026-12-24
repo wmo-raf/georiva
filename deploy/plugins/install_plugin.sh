@@ -173,9 +173,10 @@ if [[ -n "$git" ]]; then
             git clone --depth 1 "$repo_url" "$temp_work_dir"
         fi
     else
-        # Non-GitHub repos: just clone
-        log "Cloning non-GitHub repo: $repo_url"
-        git clone "$repo_url" "$temp_work_dir"
+        # Any other host: clone at the tag. A branch works too; a name the
+        # repository does not have fails the install.
+        log "Cloning non-GitHub repo: $repo_url${tag:+ at $tag}"
+        git clone ${tag:+--branch "$tag"} "$repo_url" "$temp_work_dir"
     fi
 
     # The repo root IS the plugin (flat PEP 621 layout).

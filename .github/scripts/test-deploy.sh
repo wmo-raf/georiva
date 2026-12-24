@@ -6,12 +6,14 @@
 # What it holds: whichever way a server moves between releases, its web proxy
 # and Martin end up on the config files of the release it moved to. The files
 # are bind-mounted, and git replaces a file rather than writing into it, so a
-# container that is left running keeps the old one.
+# container that is left running keeps the old one. And that a deploy which
+# fails either changes nothing or says how to go back (#1085).
 #
-# The compose file, nginx.conf and deploy.sh are this checkout's own. Every
-# service but the proxy is a stub that sleeps, so nothing is built and only
-# the nginx image is needed. Safe beside a running stack: the project name is
-# this run's own, and `docker image ...` (deploy.sh prunes) is not passed on.
+# The compose file, nginx.conf and deploy.sh are this checkout's own, except in
+# v0.6.0, which is the real release. Every service but the proxy is a stub that
+# sleeps, so nothing is built and only the nginx image is needed. Safe beside a
+# running stack: the project name is this run's own, and `docker image ...`
+# (deploy.sh prunes) is answered from a file.
 
 set -euo pipefail
 
@@ -62,11 +64,19 @@ set_config() {
 commit() { git_origin add -A && git_origin commit --quiet --allow-empty -m "$1"; }
 release() { commit "$1" && git_origin tag "$1"; }
 
-mkdir -p "$origin/.github/scripts" "$work/bin"
+mkdir -p "$origin/.github/scripts" "$work/bin" "$work/stub"
+git init --quiet --initial-branch=main "$origin"
+
+# The last release before #1085, as it shipped: an upgrade from it is run by its
+# own deploy.sh. A shallow clone, as in CI, does not have the tag.
+git -C "$repo" rev-parse --verify --quiet 'v0.6.0^{commit}' >/dev/null ||
+    git -C "$repo" fetch --quiet --depth 1 origin refs/tags/v0.6.0:refs/tags/v0.6.0
+git -C "$repo" archive v0.6.0 deploy docker-compose.yml .env.sample .gitignore | tar -x -C "$origin"
+release v0.6.0
+
 # Tracked files only: a developer's deploy/ also holds data, plugins.toml, .env.
 (cd "$repo" && git ls-files -z deploy docker-compose.yml .env.sample .gitignore | xargs -0 cp --parents -t "$origin")
 cp "$repo/.github/scripts/check-compose-drift.sh" "$origin/.github/scripts/"
-git init --quiet --initial-branch=main "$origin"
 git_origin add -A # the hashes cover tracked files
 
 # As released before the compose file carried the hashes.
@@ -81,16 +91,67 @@ release v0.3.0
 echo "# nothing the proxy or Martin reads" >>"$origin/.env.sample"
 release v0.4.0
 
+# A release that `docker compose up` refuses before it touches a container.
+git_origin checkout --quiet -b refused
+cat >>"$origin/deploy/docker-compose.yml" <<EOF
+
+networks:
+  absent:
+    external: true
+    name: $COMPOSE_PROJECT_NAME-absent
+EOF
+sed -i "s|^volumes:\$|  needs-a-network: {image: '$nginx_image', pull_policy: never, networks: [absent]}\n\nvolumes:|" \
+    "$origin/deploy/docker-compose.yml"
+release v0.5.0
+git_origin checkout --quiet main
+
 # --- server ------------------------------------------------------------------
 
 real_docker="$(command -v docker)"
 cat >"$work/bin/docker" <<EOF
 #!/usr/bin/env bash
-[[ "\${1:-}" == image ]] && exit 0
-exec "$real_docker" "\$@"
+case "\${1:-} \${2:-}" in
+    "image ls") cat "$work/images" ;;
+    "image rm") sed -i "\\|^\$3\$|d" "$work/images" ;;
+    "image "*) ;;
+    *) exec "$real_docker" "\$@" ;;
+esac
 EOF
 chmod +x "$work/bin/docker"
+: >"$work/images"
 export PATH="$work/bin:$PATH"
+
+# Stands in for the image's entrypoint running `install-plugins`, with what the
+# installer of every release has in common: a matching stamp needs no network,
+# anything else does. What an install leaves is the name of its release.
+cat >"$work/stub/entrypoint" <<'EOF'
+#!/bin/sh
+set -eu
+shift
+site=/georiva/site-plugins force=
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --site) site="$2"; shift ;;
+        --force) force=1 ;;
+        *) echo "install-plugins: unrecognized arguments: $1" >&2; exit 2 ;;
+    esac
+    shift
+done
+stamp="$({ cat /georiva/plugins.toml; echo "$GEORIVA_TAG"; } | sha256sum)"
+if [ -z "$force" ] && [ "$(cat "$site/stamp" 2>/dev/null)" = "$stamp" ]; then
+    echo "install-plugins: up to date"
+    exit 0
+fi
+if [ -e /stub/network-down ] && [ -s /georiva/plugins.toml ]; then
+    echo "install-plugins: cloning https://example.org/plugin.git failed" >&2
+    exit 1
+fi
+mkdir -p "$site/src"
+echo "$GEORIVA_TAG" >"$site/src/release"
+echo "$stamp" >"$site/stamp"
+echo "install-plugins: installed"
+EOF
+chmod +x "$work/stub/entrypoint"
 
 git clone --quiet "$origin" "$work/server"
 git -C "$work/server" checkout --quiet v0.1.0
@@ -128,16 +189,32 @@ sed -n 's/^\([A-Z_]*_VOLUME\)=stub-.*/\1=/p' "$server/.env" >"$work/no-volumes"
         echo "    pull_policy: never"
         case "$service" in
             georiva-web-proxy) continue ;;
-            georiva-plugins) run='["true"]' ;;
-            *) run='["sleep", "infinity"]' ;;
+            georiva-plugins)
+                cat <<EOF
+    image: $nginx_image
+    entrypoint: ["/georiva/docker-entrypoint.sh"]
+    volumes:
+      - $work/stub:/stub:ro
+      - $work/stub/entrypoint:/georiva/docker-entrypoint.sh:ro
+EOF
+                continue
+                ;;
+            # Every stub has the same image, so a label is what recreates the
+            # services a new release's image would.
+            georiva | georiva-celery-* | georiva-minio-consumer)
+                # shellcheck disable=SC2016  # compose's variable
+                echo '    labels: {release: "${GEORIVA_TAG}"}'
+                ;;
         esac
         health=true
-        # shellcheck disable=SC2016  # compose's variable
-        [[ "$service" == georiva ]] && health='${APP_HEALTH:-true}'
+        # /tmp/slow, when a test writes it, is how many seconds the app takes to start.
+        # shellcheck disable=SC2016  # compose's variables
+        [[ "$service" == georiva ]] &&
+            health='${APP_HEALTH:-true} && [ $$(($$(date +%s) - $$(cat /tmp/started))) -ge $$(cat /tmp/slow || echo 0) ]'
         cat <<EOF
     image: $nginx_image
     init: true
-    entrypoint: $run
+    entrypoint: ["sh", "-c", "date +%s >/tmp/started; exec sleep infinity"]
     command: []
     healthcheck: {test: ["CMD-SHELL", "$health"], interval: 1s, timeout: 1s, retries: 2, start_period: 0s}
 EOF
@@ -146,9 +223,24 @@ EOF
 mv "$work/override.yml" "$server/docker-compose.override.yml"
 
 compose() { (cd "$server" && docker compose "$@"); }
-deploy() {
-    "$server/deploy.sh" "$1" >"$work/deploy.log" 2>&1 && return
-    [[ "${2:-}" == may-fail ]] || { cat "$work/deploy.log"; echo "deploy.sh $1 failed" >&2; exit 1; }
+
+# Logged through a pipe: deploy.sh reopens /dev/stderr, which would empty a file.
+run_deploy() { "$server/deploy.sh" "$@" 2>&1 | cat >"$work/deploy.log"; }
+deploy() { run_deploy "$@" || { cat "$work/deploy.log"; echo "deploy.sh $* failed" >&2; exit 1; }; }
+# deploy_fails <what> <version>: it must exit with an error.
+deploy_fails() {
+    local what="$1" result=fails
+    shift
+    run_deploy "$@" && result=succeeds
+    check "$what: deploy.sh" fails "$result"
+}
+# deploy_said <what> <text>: the last deploy printed it.
+deploy_said() {
+    if grep -qF -- "$2" "$work/deploy.log"; then
+        echo "ok    $1: it says '$2'"
+    else
+        check "$1: it says" "$2" "$(tail -n 12 "$work/deploy.log")"
+    fi
 }
 
 container() { compose ps --all --quiet "$1"; }
@@ -165,6 +257,19 @@ check_both() {
     check "$1: the proxy" "$2" "$(proxy_serves)"
     check "$1: Martin" "$2" "$(martin_has)"
 }
+
+app_services=(georiva georiva-celery-default-worker georiva-celery-beat georiva-minio-consumer)
+app_containers() { for service in "${app_services[@]}"; do container "$service"; done | paste -sd' '; }
+# The release the app's containers are from, and their state.
+runs() {
+    for service in "${app_services[@]}"; do
+        docker inspect --format '{{index .Config.Labels "release"}} {{.State.Status}}' "$(container "$service")"
+    done | sort -u | paste -sd,
+}
+# The release .env names, and the one checked out.
+says() { echo "$(sed -n 's/^GEORIVA_TAG=//p' "$server/.env" | tail -n 1) $(git -C "$work/server" describe --tags --exact-match)"; }
+# The release the live plugins were installed for, or those in a directory beside them.
+plugins_from() { compose run --rm --no-deps -T --entrypoint cat georiva-plugins "/georiva/site-plugins/${1:-.}/src/release" 2>/dev/null; }
 
 # --- what a server does --------------------------------------------------------
 
@@ -203,13 +308,117 @@ check_both "docker compose up -d after a checkout by hand" two
 
 # Migrations can outlast the app's health check; the script then stops, and the
 # proxy must not be the thing that is down when the app comes up.
-APP_HEALTH=false deploy v0.3.0 may-fail
+APP_HEALTH=false deploy_fails "the app is not healthy yet" v0.3.0
 check "the app is not healthy yet: the proxy" three "$(proxy_serves)"
 deploy v0.3.0
 check_both "re-run once the app is healthy" three
+
+# --- upgrading from v0.6.0, with a plugin ----------------------------------------
+
+echo "[[plugins]]" >"$server/plugins.toml"
+deploy v0.6.0
+check "v0.6.0" "v0.6.0 running" "$(runs)"
+deploy v0.3.0
+check "upgrade from v0.6.0, by its own deploy.sh" "v0.3.0 running" "$(runs)"
+check_both "upgrade from v0.6.0" three
+check "upgrade from v0.6.0: the plugins" v0.3.0 "$(plugins_from)"
+
+# --- the plugins cannot be installed ----------------------------------------------
+
+what="the plugins cannot be installed"
+before="$(app_containers)"
+touch "$work/stub/network-down"
+deploy_fails "$what" v0.4.0
+deploy_said "$what" "cloning https://example.org/plugin.git failed"
+check "$what: the app" "v0.3.0 running" "$(runs)"
+check "$what: the app's containers" "$before" "$(app_containers)"
+check "$what: .env and the checkout" "v0.3.0 v0.3.0" "$(says)"
+check "$what: the live plugins" v0.3.0 "$(plugins_from)"
+
+deploy v0.3.0
+check "a re-run without a network, the plugins up to date" "v0.3.0 running" "$(runs)"
+mv "$work/stub/network-down" "$work/stub/network-up"
+
+# --- upgrading from v0.6.0 when they cannot be installed ---------------------------
+
+# Its deploy.sh does not install them first, so README.md has the operator do it.
+prepare_by_hand() {
+    (cd "$server" && GEORIVA_TAG="$1" docker compose run --rm --no-deps -T georiva-plugins \
+        install-plugins --site /georiva/site-plugins/.prepared) >/dev/null 2>&1 && echo ready || echo refused
+}
+
+what="upgrade from v0.6.0"
+deploy v0.6.0
+mv "$work/stub/network-up" "$work/stub/network-down"
+check "$what, without a network: the check by hand" refused "$(prepare_by_hand v0.3.0)"
+check "$what, without a network: after the check" "v0.6.0 running" "$(runs)"
+deploy_fails "$what, without a network and without the check" v0.3.0
+deploy v0.6.0
+check "$what, without a network: rolled back, still without" "v0.6.0 running" "$(runs)"
+mv "$work/stub/network-down" "$work/stub/network-up"
+check "$what: the check by hand" ready "$(prepare_by_hand v0.3.0)"
+check "$what: the live plugins after the check" v0.6.0 "$(plugins_from)"
+check "$what: the ones the check installed" v0.3.0 "$(plugins_from .prepared)"
+deploy v0.3.0
+check "$what after the check" "v0.3.0 running" "$(runs)"
+
+# --- `docker compose up` fails for another reason -----------------------------------
+
+what="a first start that fails"
+compose down --timeout 1 >/dev/null 2>&1
+APP_HEALTH=false deploy_fails "$what" v0.3.0
+deploy_said "$what" "not started: georiva-martin"
+deploy v0.3.0
+check_both "$what, re-run once the cause is fixed" three
+
+what="the app does not start"
+APP_HEALTH=false deploy_fails "$what" v0.4.0
+deploy_said "$what" "georiva is running, unhealthy"
+deploy_said "$what" "./deploy.sh v0.3.0 "
+check "$what: .env and the checkout say what the containers are" "v0.4.0 v0.4.0 v0.4.0 running" "$(says) $(runs)"
+deploy v0.6.0
+check "$what: rolled back to v0.6.0" "v0.6.0 running" "$(runs)"
+deploy v0.3.0
+
+what="nothing could be replaced"
+before="$(app_containers)"
+deploy_fails "$what" v0.5.0
+deploy_said "$what" "$COMPOSE_PROJECT_NAME-absent"
+deploy_said "$what" "nothing was restarted"
+check "$what: .env and the checkout" "v0.3.0 v0.3.0" "$(says)"
+check "$what: the app" "$before v0.3.0 running" "$(app_containers) $(runs)"
+
+# --- deploy.sh plugins ----------------------------------------------------------------
+
+what="an app slower than its health check, after a plugin update"
+echo "# edited" >>"$server/plugins.toml"
+compose exec -T georiva sh -c 'echo 12 >/tmp/slow'
+run_deploy plugins || true
+deploy_said "$what" "every service that loads them has restarted"
+
+waits_for="$(sed -n 's/^readonly HEALTH_TIMEOUT=//p' "$repo/deploy/deploy.sh")"
+start_period="$(cd "$server" && docker compose -f docker-compose.yml --env-file .env --env-file "$work/no-volumes" config --format json |
+    jq -r '.services.georiva.healthcheck.start_period' | awk -F'[ms]' '{ print NF == 3 ? $1 * 60 + $2 : $1 }')"
+check "the app gets at least 15 minutes to start" yes "$( ((start_period >= 900)) && echo yes || echo "$start_period s")"
+check "a plugin update waits longer than that" yes "$( ((waits_for > start_period)) && echo yes || echo "$waits_for s")"
+
+what="a plugin update while the stack is stopped"
+compose stop --timeout 1 >/dev/null 2>&1
+echo "# edited again" >>"$server/plugins.toml"
+run_deploy plugins || true
+deploy_said "$what" "install-plugins: installed"
+deploy_said "$what" "No running service mounts the plugins volume"
+
+# --- the images a rollback needs -------------------------------------------------------
+
+printf 'ghcr.io/wmo-raf/georiva:%s\n' v0.2.0 v0.3.0 v0.4.0 >"$work/images"
+deploy v0.4.0
+check "an upgrade keeps the version it replaced" "v0.3.0 v0.4.0" "$(sed 's/.*://' "$work/images" | paste -sd' ')"
+deploy v0.4.0
+check "a re-run keeps it too" "v0.3.0 v0.4.0" "$(sed 's/.*://' "$work/images" | paste -sd' ')"
 
 if ((failures)); then
     echo "$failures failed" >&2
     exit 1
 fi
-echo "deploys apply each release's proxy and Martin config"
+echo "deploys apply each release's proxy and Martin config, and fail safely"

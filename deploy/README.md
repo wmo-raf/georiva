@@ -146,19 +146,43 @@ docker compose exec -T georiva-db sh -c 'pg_dump -U "$POSTGRES_USER" -Fc "$POSTG
 3. warns about settings the new `.env.sample` lists that your `.env` does not —
    copy over any you need from `../.env.sample`;
 4. validates the compose file against your `.env`, then pulls the images;
-5. restarts the stack (`docker compose up -d`), running any migrations. The web
+5. installs the plugins in `plugins.toml` for that version, beside the ones in
+   use. This is the step that needs GitHub and PyPI;
+6. restarts the stack (`docker compose up -d`), running any migrations. The web
    proxy and Martin are recreated when the release changes `nginx/nginx.conf` or
    `martin/config.yaml`, and left running when it does not;
-6. removes GeoRiva images older than the version it replaced.
+7. removes GeoRiva images older than the version it replaced.
 
-If step 4 fails — a new required setting, or images CI has not finished
-publishing — nothing has restarted, and the checkout and `GEORIVA_TAG` are put
-back as they were.
+If step 4 or 5 fails — a new required setting, images CI has not finished
+publishing, a plugin that cannot be fetched or conflicts with the release —
+nothing has restarted, and the checkout and `GEORIVA_TAG` are put back as they
+were.
 
-If step 5 fails with `dependency failed to start: container georiva-georiva-1 is
-unhealthy`, the migrations took longer than the app's health check allows. Follow
-them with `docker compose logs -f georiva`; once the app is up, run the same
-`./deploy.sh` command again to start what was waiting for it.
+If step 6 fails, `deploy.sh` prints which service failed and the end of its log.
+If the containers were already replaced, `.env` and the checkout stay on the new
+version, and it prints the two ways on: fix the cause and run the same command
+again, or [roll back](#rollback).
+
+The app has 15 minutes to migrate and start. If `up` ends with `dependency failed
+to start: container georiva-georiva-1 is unhealthy`, it took longer. Follow it with
+`docker compose logs -f georiva`; once the app is up, run the same `./deploy.sh`
+command again to start what was waiting for it.
+
+**Upgrading from v0.6.0 or older, with plugins.** The `deploy.sh` of those
+releases does not have step 5, and it is the one that runs this upgrade: a plugin
+that cannot be installed takes the site down. Run that step yourself first, from
+`deploy/`, with the version you are going to:
+
+```bash
+GEORIVA_TAG=<new version> docker compose run --rm --no-deps georiva-plugins \
+    install-plugins --site /georiva/site-plugins/.prepared
+```
+
+It pulls the new image and changes nothing that is running. If it ends with an
+error, do not upgrade yet: fix `plugins.toml`, or wait for the network. If it
+ends with `install-plugins: installed`, run `./deploy.sh <new version>`. If you
+upgraded without it and the site is down, `./deploy.sh <old version>` brings it
+back.
 
 Do not `git pull` or check out a version by hand first. Step 2 fetches the
 version itself, and the checkout sits on a detached HEAD at the version it runs,
@@ -211,7 +235,9 @@ The same command, with the version you came from:
 ./deploy.sh v0.5.0
 ```
 
-The previous version's images are kept, so this needs no download. The proxy
+The previous version's images are kept, so they need no download. Plugins are
+installed again for the older version, which needs the network, unless the upgrade
+failed before it replaced them. The proxy
 and Martin go back to the older release's config files too. After a rollback
 to v0.5.0 or older, [recreate them by hand](#upgrade) as well.
 
@@ -327,4 +353,5 @@ ones already on the server; for `main` it moves to whatever `main` is now.
   fails when a hash is stale, or when a service mounts another file of the
   release without one.
 - `just deploy-test` runs `deploy.sh` against throwaway releases: upgrade,
-  rollback, re-run.
+  rollback, re-run, and deploys that fail. `just install-plugin-test` runs the
+  build-time `plugins/install_plugin.sh` against a local git repository.
