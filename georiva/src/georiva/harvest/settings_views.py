@@ -280,16 +280,20 @@ def _added(request, feed, made) -> None:
 
 
 def _image_survey(feed, found) -> dict:
-    """The survey as the wizard keeps it, with only the images the feed does not
-    read yet, and each place the feed reads files from already not asked about again."""
+    """The survey as the wizard keeps it, with each image the feed reads already
+    marked `read`, which is not offered, and each place it reads files from
+    already not asked about again. Neither is taken out: the page's boxes are
+    numbered by place in this list, and a Variable mapped while the page is
+    open must not shift them onto something else (#1077)."""
     from . import background_survey
 
     survey = background_survey.as_session(found)
     read = {row.asset_key for row in feed.variable_mappings.all()}
-    survey["assets"] = [asset for asset in survey["assets"] if asset["key"] not in read]
+    for asset in survey["assets"]:
+        asset["read"] = asset["key"] in read
     for location in survey["locations"]:
         if _place_is_pinned(feed, location):
-            location.update(pinned=True, proposed=False)
+            location.update(pinned=True, asked=location["proposed"], proposed=False)
     return survey
 
 
@@ -340,25 +344,17 @@ def _add_images(request, feed, found, token):
 
 def _store_work(feed, found, opened: dict) -> dict:
     """What the wizard's fields picker works on, for a feed that exists: the
-    survey with only the fields the feed does not read yet — an array whose
-    every value it reads already is left out, and a value it reads is not
-    offered again — the store's own place not asked about again when the feed
+    survey with what the feed reads already marked and so not offered — an
+    array whose every value it reads, or one value of an extra axis — in its
+    place still, as an image is (`_image_survey`); the store's own place not asked about again when the feed
     reads from it, and what was read of each field so far."""
     from . import background_survey
 
     survey = background_survey.as_session(found)
     read = {row.field_key for row in feed.variable_mappings.all()}
-    arrays = []
     for array in survey["store"]["arrays"]:
         if array["offered"]:
-            if array["selectable"]:
-                array["selectable"] = _unread_values(array, read)
-                if not array["selectable"]:
-                    continue
-            elif array["path"] in read:
-                continue
-        arrays.append(array)
-    survey["store"]["arrays"] = arrays
+            array["read"] = _mark_read_values(array, read) if array["selectable"] else array["path"] in read
     own = survey["locations"][0] if survey["locations"] else None
     if own is not None and own["proposed"] and _place_is_pinned(feed, own):
         own.update(pinned=True, proposed=False)
@@ -370,10 +366,10 @@ def _store_work(feed, found, opened: dict) -> dict:
     }
 
 
-def _unread_values(array: dict, read: set[str]) -> list[dict]:
-    """An array's extra axes, with only the values the feed does not read yet
-    where it has one such axis; empty when it reads every one. With several
-    axes, each is kept whole, and a combination read already is refused on save."""
+def _mark_read_values(array: dict, read: set[str]) -> bool:
+    """Whether the feed reads an array with extra axes at every value; where it
+    has one such axis, the values it reads are marked on it (`read`). With
+    several axes, each is kept whole, and a combination read already is refused on save."""
     from georiva.core.selection import field_key, selection_of, split_field_key
 
     axes = array["selectable"]
@@ -382,12 +378,12 @@ def _unread_values(array: dict, read: set[str]) -> list[dict]:
         for axis in axes:
             combinations *= len(axis["values"])
         mine = sum(1 for key in read if split_field_key(key)[0] == array["path"] and split_field_key(key)[1])
-        return [] if mine >= combinations else axes
+        return mine >= combinations
     axis = axes[0]
-    values = [
-        value for value in axis["values"] if field_key(array["path"], selection_of({axis["name"]: value})) not in read
+    axis["read"] = [
+        value for value in axis["values"] if field_key(array["path"], selection_of({axis["name"]: value})) in read
     ]
-    return [{**axis, "values": values}] if values else []
+    return len(axis["read"]) == len(axis["values"])
 
 
 def _add_fields(request, feed, found, opened: dict, token):

@@ -489,12 +489,34 @@ def harvest_wizard_step4(request):
     )
 
 
+def _read_already(names: list[str]) -> str:
+    """What to say of a box ticked for what the feed has come to read since the page was opened."""
+    return _(
+        "This feed reads %(names)s already: it was mapped after this page was opened, so nothing was added. "
+        "Check what is left, then save again."
+    ) % {"names": _named(names)}
+
+
+def _asked_places(survey: dict) -> list[tuple[int, dict]]:
+    """Each place an images step asks about, with its number on the page. A place the
+    feed has come to read from since the survey is not asked about and keeps its number,
+    so a yes for one place is never read as a yes for another (#1077)."""
+    asked = [location for location in survey["locations"] if location["proposed"] or location.get("asked")]
+    return [(index, location) for index, location in enumerate(asked) if location["proposed"]]
+
+
 def settle_images(survey: dict, posted, none_chosen: str) -> tuple[list[dict], list[dict], list[str]]:
     """`(the images chosen, the places confirmed, what is wrong)` of a posted
     images step: the wizard's step 4, or images added to a feed after setup."""
-    proposed = [location for location in survey["locations"] if location["proposed"]]
+    read = [
+        asset["title"] or asset["key"]
+        for index, asset in enumerate(survey["assets"])
+        if asset.get("read") and posted.get(f"use_{index}")
+    ]
+    if read:
+        return [], [], [_read_already(read)]
     chosen, errors = _chosen_images(survey, posted)
-    confirmed = [location for index, location in enumerate(proposed) if posted.get(f"allow_{index}")]
+    confirmed = [location for index, location in _asked_places(survey) if posted.get(f"allow_{index}")]
     if not chosen and not errors:
         errors.append(none_chosen)
     errors += _unconfirmed(chosen, survey, confirmed)
@@ -506,7 +528,6 @@ def image_step_context(survey: dict, posted, chosen=None, confirmed=()) -> dict:
     image, and each place to confirm, as posted or as chosen earlier."""
     from georiva.core.models import Unit
 
-    proposed = [location for location in survey["locations"] if location["proposed"]]
     return {
         "rows": _image_rows(survey, chosen, posted),
         "locations": [
@@ -515,7 +536,7 @@ def image_step_context(survey: dict, posted, chosen=None, confirmed=()) -> dict:
                 "index": index,
                 "allowed": bool(posted.get(f"allow_{index}")) if posted is not None else location in confirmed,
             }
-            for index, location in enumerate(proposed)
+            for index, location in _asked_places(survey)
         ],
         "units": Unit.objects.order_by("name"),
     }
@@ -530,11 +551,14 @@ def _image_rows(survey: dict, chosen, posted) -> list[dict]:
     """One row per raster asset the survey saw: what the form shows for it.
 
     What was posted wins, then what was chosen on an earlier visit, then what
-    the Sample item suggests.
+    the Sample item suggests. One the feed reads already has no row, and keeps
+    its number: a row's is its place in the survey.
     """
     earlier = {image["key"]: image for image in chosen or []}
     rows = []
     for index, asset in enumerate(survey["assets"]):
+        if asset.get("read"):
+            continue
         low, high = asset["value_min"], asset["value_max"]
         if low is not None and high is not None:
             low, high = _nice_bounds(low, high)
@@ -756,8 +780,16 @@ _NAMED_IN_A_MESSAGE = 5
 
 
 def _offered(store: dict) -> list[dict]:
+    """The store's arrays an operator may pick from: those that can become
+    Variables, but for one whose every value the feed reads already."""
+    return [array for array in _arrays(store) if not array.get("read")]
+
+
+def _arrays(store: dict) -> list[dict]:
     """The store's arrays that can become Variables, each with its place in the
-    survey's list and the name it is shown by.
+    survey's list and the name it is shown by. What a feed reads already is
+    marked and not taken out — an array `read`, a value of an extra axis in
+    its axis's `read` — so that the rest keep their places (#1077).
 
     A store with levels names dozens of its fields alike — "Temperature",
     "Pressure" — and tells them apart only by their paths (#685). A field whose
@@ -770,22 +802,47 @@ def _offered(store: dict) -> list[dict]:
         array["label"] = title if title and titles[title] == 1 else _spelt(array["path"]) or array["path"]
         array["forecast"] = "run" in array["axes"]
         array["component"] = _is_component(array)
-        # Each extra axis, with its values, for the operator to tick one or more of (#830).
+        # Each extra axis, with its values, for the operator to tick one or more of (#830):
+        # those the feed reads already apart, and `size` counting both.
         array["choices"] = [
             {
                 "position": position,
                 "name": axis["name"],
                 "label": axis["name"].replace("_", " "),
-                "values": [
-                    {"position": at, "value": value, "shown": f"{value} {axis['unit']}".strip()}
-                    for at, value in enumerate(axis["values"])
-                ],
+                "size": len(axis["values"]),
+                "values": [value for value in _axis_values(axis) if value["value"] not in axis.get("read", ())],
+                "read": [value for value in _axis_values(axis) if value["value"] in axis.get("read", ())],
             }
             for position, axis in enumerate(array.get("selectable") or [])
         ]
         # Its card is the one an image's is (`settings_card.html`): what only an image has, it has empty.
         array.update(key="", ident=array["path"], warning="")
     return offered
+
+
+def _axis_values(axis: dict) -> list[dict]:
+    """Each value of an extra axis, with its place on it and how it is shown."""
+    return [
+        {"position": at, "value": value, "shown": f"{value} {axis['unit']}".strip()}
+        for at, value in enumerate(axis["values"])
+    ]
+
+
+def _read_and_ticked(store: dict, posted) -> dict[str, str]:
+    """Each field ticked on a page that the feed has come to read since it was
+    opened, by its index there, with its name."""
+    found = {}
+    for array in _arrays(store):
+        if not posted.get(f"use_{array['index']}"):
+            continue
+        values = {
+            f"{array['index']}-{value['position']}": f"{array['label']} ({axis['label']} {value['shown']})"
+            for axis in array["choices"]
+            for value in axis["read"]
+            if posted.get(f"pick_{array['index']}_{axis['position']}_{value['position']}")
+        }
+        found.update(values or ({str(array["index"]): array["label"]} if array.get("read") else {}))
+    return found
 
 
 #: How far apart two arrays' fields stand in the page's order: room for every combination of one's values.
@@ -804,14 +861,15 @@ def _fields_of(array: dict, picked: list[list[int]]) -> list[dict]:
     if not array["choices"]:
         whole = {"index": str(array["index"]), "field": array["path"], "selection": {}}
         return [{**array, **whole, "order": array["index"] * _PLACES}]
-    sizes = [len(axis["values"]) for axis in array["choices"]]
+    sizes = [axis["size"] for axis in array["choices"]]
+    values = [array["selectable"][axis["position"]]["values"] for axis in array["choices"]]
     fields = []
     for combination in itertools.product(*picked):
         ordinal = 0
         for size, at in zip(sizes, combination, strict=True):
             ordinal = ordinal * size + at
         selection = selection_of(
-            {axis["name"]: axis["values"][at]["value"] for axis, at in zip(array["choices"], combination, strict=True)}
+            {axis["name"]: held[at] for axis, held, at in zip(array["choices"], values, combination, strict=True)}
         )
         units = {axis["name"]: (array["selectable"][axis["position"]].get("unit") or "") for axis in array["choices"]}
         said = described(selection, units=units)
@@ -975,6 +1033,9 @@ def settle_store_fields(request, session: dict, keep, none_chosen: str, pinned=(
     of a field ticked for the first time are now shown to be checked."""
     survey = session["survey"]
     own, posted = survey["locations"][0], request.POST
+    if read := _read_and_ticked(survey["store"], posted):
+        messages.error(request, _read_already(list(read.values())))
+        return None
     places = _chunk_places(survey["store"])
     ticked, errors = _ticked_fields(_offered(survey["store"]), posted)
     allowed = _allowed_places(places, posted, pinned)
@@ -1111,6 +1172,7 @@ def read_fields_answer(request, session: dict, keep, pinned=()) -> JsonResponse 
 
     shown = _store_fields(session, offered, posted)
     units = Unit.objects.order_by("name")
+    already = dict.fromkeys(_read_and_ticked(store, posted), _("This feed reads it already. Untick it."))
     return JsonResponse(
         {
             "cards": {
@@ -1124,7 +1186,8 @@ def read_fields_answer(request, session: dict, keep, pinned=()) -> JsonResponse 
                 render_to_string("georivaharvest/includes/wind_card.html", {"pair": pair}, request)
                 for pair in shown["pairs"]
             ],
-            "problems": {field["index"]: problems[field["field"]] for field in ticked if field["field"] in problems},
+            "problems": already
+            | {field["index"]: problems[field["field"]] for field in ticked if field["field"] in problems},
         }
     )
 

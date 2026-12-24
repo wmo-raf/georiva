@@ -140,3 +140,8 @@ Creating something step by step, where each step's choices depend on the last. R
 Step pills along the top, one step per page with Back and Next, and a last step that saves everything together or
 nothing. A wizard creates; it is not used to change something that exists (that is Settings tabs). The three wizards
 each carry their own frame CSS today; a new wizard copies the Harvest one's frame (`wizard_base.html`).
+
+A wizard kept in the session is one wizard however many tabs it is open in. A step's form says what it was opened on
+(`includes/wizard_page.html`), and the step refuses one sent after another tab moved on, says so, and shows the wizard
+as it now stands; a step that reads something slowly takes up the session again before it saves
+(`read_session_again`).

@@ -95,7 +95,8 @@ why and what to do instead ("To harvest a different collection, create a new fee
 ### 6. What this closes
 
 - A harvest feed adds Variables after setup from its upstream ("Add from the catalog", as the wizard calls its upstream), with the wizard's own picker
-  over a fresh survey.
+  over a fresh survey. Each box on the page is numbered by its place in that survey, what the feed reads already keeping
+  its number, and one ticked for something mapped since the page was opened is refused with that said (#1077).
 - A push feed adds a collection or a file variable after setup from a new sample file. A file variable the feed already
   reads by the time the form is saved (a double click sends it twice) is not added again: nothing is.
 - A pull feed's per-collection cadence is editable even when its plugin declares no other field for the link.

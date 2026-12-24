@@ -29,11 +29,13 @@ document.addEventListener('DOMContentLoaded', function () {
         if (!block) return [String(array)];
         let combinations = [0];
         block.querySelectorAll('.gr-map-card__values').forEach(function (axis) {
+            // By each value's place on the whole axis: those the feed reads already are not on the page.
+            const size = Number(axis.dataset.size);
             const boxes = Array.from(axis.querySelectorAll('.gr-map-card__pick'));
             const next = [];
             combinations.forEach(function (ordinal) {
-                boxes.forEach(function (value, at) {
-                    if (value.checked) next.push(ordinal * boxes.length + at);
+                boxes.forEach(function (value) {
+                    if (value.checked) next.push(ordinal * size + Number(value.dataset.position));
                 });
             });
             combinations = next;
