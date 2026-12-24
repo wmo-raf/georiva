@@ -236,6 +236,7 @@ the store, and Titiler draws maps by reading the store itself.**
    column is dropped, and the 180 column becomes the -180 one. A regional grid across the 180 line splits in two that
    way, so the survey refuses it in words, as it does a store whose latitudes and longitudes are not evenly spaced. One
    harvested before is read as it is stored: its feed goes on, and a re-check records no refusal for that alone.
+   A raster that says no projection is taken to be in latitudes and longitudes by both.
 
 10. **Titiler follows the store's branch and refreshes on a miss.** It keeps the store open. When a requested step is
     empty in the snapshot it holds, it reopens the branch once and looks again; if the step is still empty the tile

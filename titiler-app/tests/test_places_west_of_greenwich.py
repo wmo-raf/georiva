@@ -137,6 +137,14 @@ def value(client, lon, lat=5.0):
     return response.json()["values"][0]
 
 
+def click(client, column):
+    """The value a GetFeatureInfo at ``column`` of the world's 256, near the equator, finds."""
+    query = kvp(REQUEST="GetFeatureInfo", INFOFORMAT="application/json", I=column, J="124", TIME=TIME, REFTIME=REFTIME)
+    response = client.get(f"/{ORG}/wmts", params=query)
+    assert response.status_code == 200, response.text
+    return response.json()["value"]
+
+
 def pixels(response):
     assert response.status_code == 200, response.text
     with MemoryFile(response.content) as memory, memory.open() as picture:
@@ -256,6 +264,26 @@ def test_a_regional_grid_wholly_west_of_greenwich_is_moved_there_whole(client, h
 
     assert value(client, -17) == -20
     assert ask(client, "/encoded-preview.png").headers["X-Image-Bounds"] == "-35.0,-90.0,-5.0,90.0"
+
+
+@pytest.mark.parametrize("west", [-185.0, -5.0])
+def test_a_file_that_says_no_projection_is_taken_to_be_in_degrees(client, rendering, seed_cog, west):
+    """As core takes it, on either layout of its longitudes."""
+    longitudes = numpy.arange(west + 5, west + 360, 10.0)
+    seed_cog(time=TIME, reftime=REFTIME, data=field(longitudes), bounds=edges(longitudes), crs=None)
+
+    assert value(client, -17) == -20
+    assert value(client, 38) == 40
+    assert ask(client, "/encoded-preview.png").headers["X-Image-Bounds"] == "-185.0,-90.0,175.0,90.0"
+    assert ask(client, "/tiles/WebMercatorQuad/1/0/0.png", rescale="-180,180").status_code == 200
+    # A click at 178 E: stored from 180 west, its last column ends at 175 and is not joined to its first.
+    assert click(client, "254") == (None if west < -5 else -180)
+
+
+def test_a_file_that_says_no_projection_and_is_not_in_degrees_is_placed_nowhere(client, rendering, seed_cog):
+    seed_cog(time=TIME, reftime=REFTIME, data=field(GRIDS["on the degree"]), bounds=(2e5, 0, 9e5, 1e6), crs=None)
+
+    assert click(client, "128") is None
 
 
 def test_a_packed_file_keeps_its_scale_its_gaps_and_its_mask(client, rendering, seed_cog):

@@ -50,18 +50,21 @@ def recentred(longitudes: np.ndarray) -> tuple[np.ndarray, float] | None:
 
 @contextlib.contextmanager
 def from_180_west(dataset) -> Iterator:
-    """``dataset`` with its columns from 180 west, or None where it is read as it is."""
+    """``(view, moved)``: ``dataset`` as it is to be read, or None where that is as it is, and whether its
+    columns are laid out from 180 west there. One that does not say its CRS is in latitudes and longitudes,
+    as Django takes it to be."""
     grid = dataset.transform
-    if dataset.crs is None or not dataset.crs.is_geographic or grid.a <= 0 or grid.b or grid.d:
-        yield None
+    unsaid = dataset.crs is None
+    if (not unsaid and not dataset.crs.is_geographic) or grid.a <= 0 or grid.b or grid.d:
+        yield None, False
         return
     layout = recentred(grid.c + (np.arange(dataset.width) + 0.5) * grid.a)
-    if layout is None:
-        yield None
+    if layout is None and not unsaid:
+        yield None, False
         return
-    columns, first = layout
+    columns, first = layout or (np.arange(dataset.width), grid.c + grid.a / 2)
     with rasterio.open(_view(dataset, columns, first - grid.a / 2)) as view:
-        yield view
+        yield view, layout is not None
 
 
 def _view(dataset, columns: np.ndarray, west: float) -> str:
@@ -77,6 +80,8 @@ def _view(dataset, columns: np.ndarray, west: float) -> str:
 
     grid = dataset.transform
     document.set("rasterXSize", str(len(columns)))
+    if dataset.crs is None:
+        ElementTree.SubElement(document, "SRS", dataAxisToSRSAxisMapping="2,1").text = "EPSG:4326"
     document.find("GeoTransform").text = ", ".join(repr(float(n)) for n in (west, grid.a, 0, grid.f, 0, grid.e))
     for name in document.iter("SourceFilename"):
         name.set("shared", "0")  # no other request's view of the same file is read through
