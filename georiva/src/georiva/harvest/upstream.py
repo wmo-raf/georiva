@@ -1737,6 +1737,16 @@ def _rfc3339(when: datetime) -> str:
     return when.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _listing(page: dict, key: str, url: str) -> list:
+    """What `page` lists under `key`. A page with no such list is no page of a
+    listing, whatever its status said: some gateways answer an error as a
+    success, and taken for an empty listing it reads as "everything is gone" (#1077)."""
+    listed = page.get(key)
+    if not isinstance(listed, list):
+        raise UpstreamUnreachable(f"upstream catalog answered with no list of {key} for {url}")
+    return listed
+
+
 def _scheme_host_port(url: str) -> tuple[str, str | None, int | None]:
     """Where `url` is, a port left out being the scheme's own: spelled out or not, it is one place."""
     parts = urlsplit(url)
@@ -1854,7 +1864,7 @@ class StacApiClient:
             yield from self._linked_collections(self.describe_root())
             return
         for page, page_url in self._pages(f"{self.url}/collections"):
-            for payload in page.get("collections") or []:
+            for payload in _listing(page, "collections", page_url):
                 if isinstance(payload, dict):
                     yield parse_collection(payload, base_url=page_url)
 
@@ -1915,7 +1925,7 @@ class StacApiClient:
         if start or end:
             params["datetime"] = f"{_rfc3339(start) if start else '..'}/{_rfc3339(end) if end else '..'}"
         for page, page_url in self._pages(f"{self.url}/collections/{collection_id}/items", params):
-            for payload in page.get("features") or []:
+            for payload in _listing(page, "features", page_url):
                 if isinstance(payload, dict):
                     yield parse_item(payload, base_url=page_url)
 
