@@ -17,8 +17,10 @@ from georiva.harvest.upstream import UpstreamAsset
 
 from .test_harvest_wizard import BUCKET, COG, WizardMixin, month
 from .test_harvest_wizard_store import ECMWF_S3, GFS, RUN_STEP_GRID, WHOLE_FIELD, StoreWizardMixin
+from .test_harvest_wizard_store_selection import StatisticsWizardMixin
 
 OTHER_HOST = "files.elsewhere.example"
+THIRD_HOST = "files.third.example"
 
 
 class AddPages:
@@ -30,6 +32,17 @@ class AddPages:
 
     def open_add(self):
         return self.client.get(self.add_url(), follow=True)
+
+    def map_by_hand(self, key, selection=None):
+        """A colleague reads a Variable from `key`, in the Mapping tab."""
+        variable = Variable.objects.create(
+            collection=self.feed.collection, slug=f"{key}-hand", name=key, unit=self.mm, source_unit=self.mm
+        )
+        VariableMapping.objects.create(feed=self.feed, asset_key=key, selection=selection or {}, variable=variable)
+
+    def mapped(self):
+        """What each Variable is read from, by its name."""
+        return {row.variable.name: row.field_key for row in VariableMapping.objects.select_related("variable")}
 
     def post_add(self, data):
         shown = self.open_add()
@@ -66,8 +79,9 @@ class ItemsFeedMixin(AddPages, WizardMixin):
             )
 
     def add_anomaly(self, **changes):
-        data = {"use_0": "on", "name_0": "Anomaly", "unit_0": self.mm.pk, "low_0": "-50", "high_0": "50"}
-        data["allow_0"] = "on"
+        """Tick the anomaly and its place: each comes after the rainfall's, which the feed reads already."""
+        data = {"use_1": "on", "name_1": "Anomaly", "unit_1": self.mm.pk, "low_1": "-50", "high_1": "50"}
+        data["allow_1"] = "on"
         data.update(changes)
         with self.captureOnCommitCallbacks(execute=True):
             return self.post_add({name: value for name, value in data.items() if value is not None})
@@ -113,7 +127,7 @@ class AddImagesTests(ItemsFeedMixin, TestCase):
         self.assertContains(page, "Added “Anomaly”")
 
     def test_a_place_not_allowed_adds_nothing(self):
-        response = self.add_anomaly(allow_0=None)
+        response = self.add_anomaly(allow_1=None)
 
         self.assertEqual(response.status_code, 200)
         self.assertIn(OTHER_HOST, self.errors(response))
@@ -121,7 +135,7 @@ class AddImagesTests(ItemsFeedMixin, TestCase):
         self.assertNotIn(OTHER_HOST, HarvestFeed.objects.get().asset_hosts)
 
     def test_nothing_chosen_is_refused(self):
-        response = self.add_anomaly(use_0=None)
+        response = self.add_anomaly(use_1=None)
 
         self.assertIn("Choose at least one to add.", self.errors(response))
         self.assertEqual(Variable.objects.count(), 1)
@@ -177,12 +191,6 @@ class AddImagesTests(ItemsFeedMixin, TestCase):
         response = self.client.get(reverse("harvest_add_variables", kwargs={"pk": theirs.pk}))
 
         self.assertEqual(response.status_code, 404)
-
-    def map_by_hand(self, key):
-        variable = Variable.objects.create(
-            collection=self.feed.collection, slug=f"{key}-hand", name=key, unit=self.mm, source_unit=self.mm
-        )
-        VariableMapping.objects.create(feed=self.feed, asset_key=key, variable=variable)
 
 
 class StoreFeedMixin(AddPages, StoreWizardMixin):
@@ -328,3 +336,179 @@ class AddFieldsTests(StoreFeedMixin, TestCase):
         self.assertEqual(answer.status_code, 200)
         self.assertIn(str(u), answer.json()["cards"])
         self.assertEqual(self.client.post(f"{read_url}?check=not-mine", {}).status_code, 409)
+
+
+class AnImageMappedWhileThePageIsOpenTests(ItemsFeedMixin, TestCase):
+    """What a page's boxes stand for never shifts under it (#1077): the Upstream also offers
+    a station count, kept at a place of its own."""
+
+    def setUp(self):
+        super().setUp()
+        for item in self.upstream.items[-2:]:
+            item.assets["count"] = UpstreamAsset(
+                href=f"https://{THIRD_HOST}/count/{item.id}.tif", media_type=COG, title="Station count", unit="mm"
+            )
+        page = self.open_add()
+        self.url = page.redirect_chain[-1][0]
+        self.at = {row["key"]: row["index"] for row in page.context["rows"]}
+        self.place = {location["host"]: location["index"] for location in page.context["locations"]}
+        self.assertEqual((set(self.at), set(self.place)), ({"anomaly", "count"}, {OTHER_HOST, THIRD_HOST}))
+
+    def send(self, *keys, allow=(OTHER_HOST, THIRD_HOST)):
+        data = {f"allow_{self.place[host]}": "on" for host in allow}
+        for key in keys:
+            at = self.at[key]
+            typed = {f"use_{at}": "on", f"name_{at}": f"The {key}", f"unit_{at}": self.mm.pk}
+            data.update({**typed, f"low_{at}": "-50", f"high_{at}": "50"})
+        return self.client.post(self.url, data)
+
+    def test_its_box_is_never_read_as_the_next_image(self):
+        self.map_by_hand("anomaly")
+
+        page = self.send("anomaly")
+
+        self.assertEqual(self.mapped(), {"Rainfall": "rainfall", "anomaly": "anomaly"})
+        self.assertIn("“Rainfall anomaly”", self.errors(page))
+        self.assertIn("nothing was added", self.errors(page).lower())
+        self.assertEqual([row["key"] for row in page.context["rows"]], ["count"])
+
+    def test_what_was_typed_for_the_others_is_still_theirs(self):
+        self.map_by_hand("anomaly")
+
+        page = self.send("anomaly", "count")
+        self.assertEqual([row["name"] for row in page.context["rows"]], ["The count"])
+        self.send("count")
+
+        self.assertEqual(self.mapped()["The count"], "count")
+
+    def test_an_image_unmapped_meanwhile_shifts_nothing(self):
+        VariableMapping.objects.all().delete()
+
+        self.send("count")
+
+        self.assertEqual(self.mapped(), {"The count": "count"})
+
+    def test_a_yes_for_one_place_is_never_a_yes_for_another(self):
+        HarvestFeed.objects.filter(pk=self.feed.pk).update(asset_hosts=[OTHER_HOST])
+
+        page = self.send("count", allow=[OTHER_HOST])
+
+        self.assertIn(THIRD_HOST, self.errors(page))
+        self.assertNotIn("The count", self.mapped())
+        self.assertEqual(HarvestFeed.objects.get().asset_hosts, [OTHER_HOST])
+
+
+class AFieldMappedWhileThePageIsOpenTests(StoreFeedMixin, TestCase):
+    def setUp(self):
+        super().setUp()
+        # One wind part right after the other: a list that lost the first would have the second in its place.
+        for path in ("wind_v_10m", "pressure_level/temperature", "init_time"):
+            self.arrays[path] = self.arrays.pop(path)
+        self.store()
+        self.upstream.field_places = {path: GFS for path in self.arrays}
+        page = self.open_add()
+        self.url = page.redirect_chain[-1][0]
+        self.at = self.rows(page)
+        self.read_url = f"{reverse('harvest_add_variables_read', kwargs={'pk': self.feed.pk})}?{self.url.split('?')[1]}"
+
+    def test_its_box_is_never_read_as_the_next_field(self):
+        u = self.at["wind_u_10m"]
+        self.client.post(self.url, {f"use_{u}": "on"})
+        self.map_by_hand("wind_u_10m")
+
+        page = self.client.post(self.url, self.typed(u, "Wind east"))
+
+        self.assertNotIn("Wind east", self.mapped())
+        self.assertIn("nothing was added", self.errors(page).lower())
+        self.assertNotIn("wind_u_10m", self.rows(page))
+        self.assertEqual(self.rows(page)["wind_v_10m"], self.at["wind_v_10m"])
+
+    def test_ticking_it_says_the_feed_reads_it_already_and_reads_nothing(self):
+        u = self.at["wind_u_10m"]
+        self.map_by_hand("wind_u_10m")
+        asked = len(self.upstream.samples_asked)
+
+        answer = self.client.post(self.read_url, {f"use_{u}": "on", "want": str(u)}).json()
+
+        self.assertEqual(answer["cards"], {})
+        self.assertIn("reads it already", answer["problems"][str(u)])
+        self.assertEqual(len(self.upstream.samples_asked), asked)
+
+    def test_a_yes_for_one_place_is_never_a_yes_for_another(self):
+        # The page asked about ECMWF's place; GFS's, allowed then, is no longer.
+        HarvestFeed.objects.filter(pk=self.feed.pk).update(pinned_chunk_locations={ECMWF_S3: "eu-central-1"})
+        u = self.at["wind_u_10m"]
+
+        self.client.post(self.url, {f"use_{u}": "on", f"allow_{self.ecmwf}": "on"})
+        page = self.client.post(self.url, {**self.typed(u, "Wind east"), f"allow_{self.ecmwf}": "on"})
+
+        self.assertIn("noaa-gfs-bdp-pds", self.errors(page))
+        self.assertNotIn("Wind east", self.mapped())
+
+
+class AValueMappedWhileThePageIsOpenTests(AddPages, StatisticsWizardMixin, TestCase):
+    """A field read at one value of an extra axis: the feed reads the mean, and is offered the rest."""
+
+    def setUp(self):
+        super().setUp()
+        self.pick("mean")
+        self.pick("mean", **self.typed("0-0", "Mean"))
+        self.save_store()
+        self.forget_the_wizard()
+        self.feed = HarvestFeed.objects.get()
+        page = self.open_add()
+        self.url = page.redirect_chain[-1][0]
+        self.page = page
+        self.at = self.positions(page)
+
+    def positions(self, page):
+        row = next(row for row in page.context["rows"] if row["path"] == "temperature_2m")
+        return {value["value"]: value["position"] for value in row["choices"][0]["values"]}
+
+    def data(self, value, name):
+        at = self.at[value]
+        return {"use_0": "on", f"pick_0_0_{at}": "on", **self.typed(f"0-{at}", name)}
+
+    def test_only_the_values_not_read_yet_are_offered(self):
+        self.assertEqual(set(self.at), {"p10", "p90"})
+
+    def test_its_box_is_never_read_as_the_next_value(self):
+        self.client.post(self.url, {"use_0": "on", f"pick_0_0_{self.at['p10']}": "on"})
+        self.map_by_hand("temperature_2m", {"statistic": "p10"})
+
+        page = self.client.post(self.url, self.data("p10", "Cold"))
+
+        self.assertNotIn("Cold", self.mapped())
+        self.assertIn("p10", self.errors(page))
+        self.assertIn("nothing was added", self.errors(page).lower())
+        self.assertEqual(self.positions(page), {"p90": self.at["p90"]})
+
+    def test_the_last_value_mapped_leaves_the_other_fields_where_they_were(self):
+        for value in ("p10", "p90"):
+            VariableMapping.objects.create(
+                feed=self.feed,
+                asset_key="temperature_2m",
+                selection={"statistic": value},
+                variable=Variable.objects.create(
+                    collection=self.feed.collection, slug=value, name=value, unit=self.mm, source_unit=self.mm
+                ),
+            )
+
+        page = self.client.post(self.url, self.data("p90", "Warm"))
+
+        self.assertNotIn("Warm", self.mapped())
+        self.assertIn("p90", self.errors(page))
+        self.assertEqual(
+            {row["path"]: row["index"] for row in page.context["rows"]}, {"wind_u_10m": 1, "wind_v_10m": 2}
+        )
+
+    def test_a_value_is_added_under_the_box_the_page_gave_it(self):
+        self.client.post(self.url, {"use_0": "on", f"pick_0_0_{self.at['p90']}": "on"})
+        self.client.post(self.url, self.data("p90", "Warm"))
+
+        self.assertEqual(self.mapped()["Warm"], 'temperature_2m{"statistic":"p90"}')
+
+    def test_the_page_tells_its_script_where_each_value_stands(self):
+        # The script works a field's index out from these, as the server does.
+        self.assertContains(self.page, 'data-size="3"')
+        self.assertContains(self.page, f'data-position="{self.at["p90"]}"')

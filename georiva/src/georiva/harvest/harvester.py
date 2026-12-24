@@ -352,7 +352,7 @@ def _index_window(feed, collection, upstream, result: HarvestResult, *, recheck:
         fixed = feed.fixed_fields()
         for _steps, by_array in expected.values():
             by_array.update(_fixed_steps(by_array, fixed))
-            by_array.update(_vector_steps(by_array, vectors))
+            by_array.update(_vector_steps(by_array, vectors, variables))
         expected = {
             run: runs.Expected(
                 steps,
@@ -605,9 +605,14 @@ def _fixed_steps(by_array: dict, fixed: frozenset[str]) -> dict:
     return {path: frozenset({min(steps)}) for path, steps in by_array.items() if path in fixed and steps}
 
 
-def _vector_steps(by_array: dict, vectors: dict) -> dict:
-    """The steps of a run each vector is expected at: those both its arrays are."""
-    return {key: by_array[key.u] & by_array[key.v] for key in vectors if key.u in by_array and key.v in by_array}
+def _vector_steps(by_array: dict, vectors: dict, variables: dict) -> dict:
+    """The steps of a run each vector is expected at: those both its parts are,
+    each by its own time statistic, whatever the vector's is (ADR 0048 §6, #1077)."""
+    return {
+        key: variables[key.u].expected_leads(by_array[key.u]) & variables[key.v].expected_leads(by_array[key.v])
+        for key in vectors
+        if key.u in by_array and key.v in by_array
+    }
 
 
 @dataclass(frozen=True)

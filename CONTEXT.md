@@ -292,9 +292,10 @@ ADR 0034), `upload_session` (every feeding `UploadSession` is closed and all its
 page), `store_held` (a harvest of an **Upstream store**, which writes no `FileIngestion` and so opens the run itself on
 its first **Held step**: every mapped Variable holds every step of the run's expected steps it has — all of them for an
 `instant` one, all but the first for one whose **Time statistic** is a statistic (ADR 0051); a **Fixed field** at its
-first Held step only. Which steps, not how many: a step held past the run's expected length gets a row but cannot stand
-in for a missing one; a closed run is not asked about again until an operator's "Run now" re-checks the window, and
-reopens if a step has gone — ADR 0044 §6). A store's run has no `last_file_at`, so quiet never closes one with holes.
+first Held step only; a vector where both its parts are. Which steps, not how many: a step held past the run's expected
+length gets a row but cannot stand in for a missing one; a closed run is not asked about again until an operator's "Run
+now" re-checks the window, and reopens if a step has gone — ADR 0044 §6). A store's run has no `last_file_at`, so quiet
+never closes one with holes.
 Exposes `version` = `ref_epoch_seconds × 100 + revision`. Emits `run_ingestion_closed` / `run_ingestion_reopened` from
 `ingestion/domain_signals.py`.
 _Avoid_: cycle, ModelRun, RunArrival, DataArrival
@@ -489,7 +490,8 @@ The multi-step Wagtail admin flow that creates a Harvest feed from an Upstream's
 (2) pick a collection, (3) the Upstream survey's verdict, (4) pick raster assets as Variables and confirm where the
 files live — for an Upstream store, pick arrays, confirm each place its data lives, and read one field of each with
 those places only — (5) window (a Rolling window for a forecast store), cadence, review and save. Provisioning is atomic and creates the Catalog, Collection,
-Variables, Variable mapping and feed together. Parallel to the New Push Feed Wizard; reached from the Add Data Front
+Variables, Variable mapping and feed together. A session holds one wizard: a page sent from a
+tab the wizard has moved on from is refused, never saved as another collection's. Parallel to the New Push Feed Wizard; reached from the Add Data Front
 Door.
 _Avoid_: STAC wizard, remote wizard, import wizard
 

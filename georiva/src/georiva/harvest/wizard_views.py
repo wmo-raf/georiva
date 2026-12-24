@@ -22,11 +22,17 @@ should (#667). What a survey learnt is kept for the rest of the wizard
 session, so going back a step or reloading one does not read the Upstream
 again; "Re-check upstream" on a feed always reads afresh.
 
+A session holds one wizard, whatever number of tabs it is open in. So the forms
+of steps 4 and 5 say what they were opened on, and one sent after the wizard has
+moved on is refused: a page saves what it shows or nothing (#1077).
+
 What an operator reads here is in their words: no "STAC", "S3" or "COG", and
 of a store no "Zarr", "chunk" or "codec".
 """
 
+import hashlib
 import itertools
+import json
 import re
 import time
 from collections import Counter
@@ -44,6 +50,7 @@ from django.urls import reverse
 from django.utils.text import slugify
 from django.utils.translation import gettext as _
 from django.views.decorators.http import require_POST
+from wagtail.admin import messages as admin_messages
 
 # The Push Feed Wizard's Sample File needs the same two things of a scanned
 # variable — a Unit for its unit string, and bounds rounded outward — and has them.
@@ -127,6 +134,84 @@ def _session(request):
 
 def _save(request, data):
     request.session[_SESSION_KEY] = data
+
+
+def read_session_again(request) -> None:
+    """Take up the session as it is kept now. Another tab may have changed it while this
+    request read an Upstream, which can take a minute, and saving writes all of it."""
+    now = request.session.load()
+    request.session.clear()
+    request.session.update(now)
+
+
+def samples_read(kept: dict, before: dict, after: dict) -> dict:
+    """The samples `kept` in the session now, with what one read changed of them: the
+    read began with `before` and ended with `after`."""
+    dropped = set(before) - set(after)
+    changed = {key: sample for key, sample in after.items() if before.get(key) != sample}
+    return {**{key: sample for key, sample in kept.items() if key not in dropped}, **changed}
+
+
+# ── Which page a form was sent from: several tabs share one wizard (#1077) ──
+
+#: What was chosen on step 4, and step 5 shows.
+_CHOICES = ("chosen", "vectors", "confirmed", "chunk_places", "declined_places")
+
+
+def _shown_by(session: dict, *, choices: bool = False) -> str:
+    """A mark of what a page shows: the collection's survey and, with `choices`, what was
+    chosen of it on step 4. Empty when no collection was surveyed."""
+    if not session.get("survey"):
+        return ""
+    shown = [session.get(key) for key in ("upstream_url", "collection_id", "survey", *(_CHOICES if choices else ()))]
+    return hashlib.sha256(json.dumps(shown, sort_keys=True).encode()).hexdigest()
+
+
+def _page_marks(session: dict, *, choices: bool = False) -> dict:
+    """What a form says of the page it is on (`includes/wizard_page.html`)."""
+    return {
+        "wizard_page": _shown_by(session, choices=choices),
+        "wizard_collection": session.get("collection_id", ""),
+    }
+
+
+def _sent_from_another(request, session: dict, *, choices: bool = False) -> bool:
+    """Whether a posted form was opened on something else than the wizard now has open."""
+    shown = _shown_by(session, choices=choices)
+    return not shown or request.POST.get("wizard_page") != shown
+
+
+def _moved_on(request, session: dict) -> str:
+    """What became of the wizard since the posted page was opened, for the operator."""
+    now = session.get("checking") or (session if session.get("survey") else None)
+    if now is None:
+        return _("Nothing was saved: this wizard was finished, or started again, in another tab or window.")
+    page_id = request.POST.get("wizard_collection", "")
+    if page_id == now["collection_id"]:
+        return _(
+            "Nothing was saved: what is set up here for “%(now)s” was changed in another tab or window after this "
+            "page was opened. It is shown now as it stands. Look it over, then continue."
+        ) % {"now": now["collection_title"]}
+    page = next((card["title"] or page_id for card in session.get("collections", []) if card["id"] == page_id), "")
+    if not page:
+        return _(
+            "Nothing was saved: that page was for another collection. “%(now)s” was opened in another tab or window "
+            "since, and is shown now. The wizard sets up one collection at a time."
+        ) % {"now": now["collection_title"]}
+    return _(
+        "Nothing was saved: that page was for “%(page)s”. “%(now)s” was opened in another tab or window since, and is "
+        "shown now. The wizard sets up one collection at a time: finish “%(now)s”, then set up “%(page)s”. Choosing "
+        "“%(page)s” now drops what was chosen for “%(now)s”."
+    ) % {"page": page, "now": now["collection_title"]}
+
+
+def _say_moved_on(request, session: dict) -> None:
+    """Tell the operator the page they sent was not saved and why, with somewhere to go from there."""
+    if session.get("collections"):
+        button = admin_messages.button(reverse("harvest_wizard_step2"), _("Choose a collection"))
+    else:
+        button = admin_messages.button(reverse("feed_list"), _("See your feeds"))
+    admin_messages.error(request, _moved_on(request, session), buttons=[button])
 
 
 def _client(url: str):
@@ -370,8 +455,13 @@ def harvest_wizard_step4(request):
     require_active_org(request)
     session = _session(request)
     survey = session.get("survey")
+    another = request.method == "POST" and _sent_from_another(request, session)
+    if another:
+        _say_moved_on(request, session)
     if not survey or not survey["harvestable"]:
         return redirect("harvest_wizard_step3" if survey or session.get("checking") else "harvest_wizard_step1")
+    if another:
+        return redirect("harvest_wizard_step4")
     if survey["store"]:
         return _step4_store(request, session)
 
@@ -393,17 +483,40 @@ def harvest_wizard_step4(request):
         {
             "session": session,
             **image_step_context(survey, posted, session.get("chosen"), session.get("confirmed", [])),
+            **_page_marks(session),
             **_chrome(4),
         },
     )
 
 
+def _read_already(names: list[str]) -> str:
+    """What to say of a box ticked for what the feed has come to read since the page was opened."""
+    return _(
+        "This feed reads %(names)s already: it was mapped after this page was opened, so nothing was added. "
+        "Check what is left, then save again."
+    ) % {"names": _named(names)}
+
+
+def _asked_places(survey: dict) -> list[tuple[int, dict]]:
+    """Each place an images step asks about, with its number on the page. A place the
+    feed has come to read from since the survey is not asked about and keeps its number,
+    so a yes for one place is never read as a yes for another (#1077)."""
+    asked = [location for location in survey["locations"] if location["proposed"] or location.get("asked")]
+    return [(index, location) for index, location in enumerate(asked) if location["proposed"]]
+
+
 def settle_images(survey: dict, posted, none_chosen: str) -> tuple[list[dict], list[dict], list[str]]:
     """`(the images chosen, the places confirmed, what is wrong)` of a posted
     images step: the wizard's step 4, or images added to a feed after setup."""
-    proposed = [location for location in survey["locations"] if location["proposed"]]
+    read = [
+        asset["title"] or asset["key"]
+        for index, asset in enumerate(survey["assets"])
+        if asset.get("read") and posted.get(f"use_{index}")
+    ]
+    if read:
+        return [], [], [_read_already(read)]
     chosen, errors = _chosen_images(survey, posted)
-    confirmed = [location for index, location in enumerate(proposed) if posted.get(f"allow_{index}")]
+    confirmed = [location for index, location in _asked_places(survey) if posted.get(f"allow_{index}")]
     if not chosen and not errors:
         errors.append(none_chosen)
     errors += _unconfirmed(chosen, survey, confirmed)
@@ -415,7 +528,6 @@ def image_step_context(survey: dict, posted, chosen=None, confirmed=()) -> dict:
     image, and each place to confirm, as posted or as chosen earlier."""
     from georiva.core.models import Unit
 
-    proposed = [location for location in survey["locations"] if location["proposed"]]
     return {
         "rows": _image_rows(survey, chosen, posted),
         "locations": [
@@ -424,7 +536,7 @@ def image_step_context(survey: dict, posted, chosen=None, confirmed=()) -> dict:
                 "index": index,
                 "allowed": bool(posted.get(f"allow_{index}")) if posted is not None else location in confirmed,
             }
-            for index, location in enumerate(proposed)
+            for index, location in _asked_places(survey)
         ],
         "units": Unit.objects.order_by("name"),
     }
@@ -439,11 +551,14 @@ def _image_rows(survey: dict, chosen, posted) -> list[dict]:
     """One row per raster asset the survey saw: what the form shows for it.
 
     What was posted wins, then what was chosen on an earlier visit, then what
-    the Sample item suggests.
+    the Sample item suggests. One the feed reads already has no row, and keeps
+    its number: a row's is its place in the survey.
     """
     earlier = {image["key"]: image for image in chosen or []}
     rows = []
     for index, asset in enumerate(survey["assets"]):
+        if asset.get("read"):
+            continue
         low, high = asset["value_min"], asset["value_max"]
         if low is not None and high is not None:
             low, high = _nice_bounds(low, high)
@@ -665,8 +780,16 @@ _NAMED_IN_A_MESSAGE = 5
 
 
 def _offered(store: dict) -> list[dict]:
+    """The store's arrays an operator may pick from: those that can become
+    Variables, but for one whose every value the feed reads already."""
+    return [array for array in _arrays(store) if not array.get("read")]
+
+
+def _arrays(store: dict) -> list[dict]:
     """The store's arrays that can become Variables, each with its place in the
-    survey's list and the name it is shown by.
+    survey's list and the name it is shown by. What a feed reads already is
+    marked and not taken out — an array `read`, a value of an extra axis in
+    its axis's `read` — so that the rest keep their places (#1077).
 
     A store with levels names dozens of its fields alike — "Temperature",
     "Pressure" — and tells them apart only by their paths (#685). A field whose
@@ -679,22 +802,47 @@ def _offered(store: dict) -> list[dict]:
         array["label"] = title if title and titles[title] == 1 else _spelt(array["path"]) or array["path"]
         array["forecast"] = "run" in array["axes"]
         array["component"] = _is_component(array)
-        # Each extra axis, with its values, for the operator to tick one or more of (#830).
+        # Each extra axis, with its values, for the operator to tick one or more of (#830):
+        # those the feed reads already apart, and `size` counting both.
         array["choices"] = [
             {
                 "position": position,
                 "name": axis["name"],
                 "label": axis["name"].replace("_", " "),
-                "values": [
-                    {"position": at, "value": value, "shown": f"{value} {axis['unit']}".strip()}
-                    for at, value in enumerate(axis["values"])
-                ],
+                "size": len(axis["values"]),
+                "values": [value for value in _axis_values(axis) if value["value"] not in axis.get("read", ())],
+                "read": [value for value in _axis_values(axis) if value["value"] in axis.get("read", ())],
             }
             for position, axis in enumerate(array.get("selectable") or [])
         ]
         # Its card is the one an image's is (`settings_card.html`): what only an image has, it has empty.
         array.update(key="", ident=array["path"], warning="")
     return offered
+
+
+def _axis_values(axis: dict) -> list[dict]:
+    """Each value of an extra axis, with its place on it and how it is shown."""
+    return [
+        {"position": at, "value": value, "shown": f"{value} {axis['unit']}".strip()}
+        for at, value in enumerate(axis["values"])
+    ]
+
+
+def _read_and_ticked(store: dict, posted) -> dict[str, str]:
+    """Each field ticked on a page that the feed has come to read since it was
+    opened, by its index there, with its name."""
+    found = {}
+    for array in _arrays(store):
+        if not posted.get(f"use_{array['index']}"):
+            continue
+        values = {
+            f"{array['index']}-{value['position']}": f"{array['label']} ({axis['label']} {value['shown']})"
+            for axis in array["choices"]
+            for value in axis["read"]
+            if posted.get(f"pick_{array['index']}_{axis['position']}_{value['position']}")
+        }
+        found.update(values or ({str(array["index"]): array["label"]} if array.get("read") else {}))
+    return found
 
 
 #: How far apart two arrays' fields stand in the page's order: room for every combination of one's values.
@@ -713,14 +861,15 @@ def _fields_of(array: dict, picked: list[list[int]]) -> list[dict]:
     if not array["choices"]:
         whole = {"index": str(array["index"]), "field": array["path"], "selection": {}}
         return [{**array, **whole, "order": array["index"] * _PLACES}]
-    sizes = [len(axis["values"]) for axis in array["choices"]]
+    sizes = [axis["size"] for axis in array["choices"]]
+    values = [array["selectable"][axis["position"]]["values"] for axis in array["choices"]]
     fields = []
     for combination in itertools.product(*picked):
         ordinal = 0
         for size, at in zip(sizes, combination, strict=True):
             ordinal = ordinal * size + at
         selection = selection_of(
-            {axis["name"]: axis["values"][at]["value"] for axis, at in zip(array["choices"], combination, strict=True)}
+            {axis["name"]: held[at] for axis, held, at in zip(array["choices"], values, combination, strict=True)}
         )
         units = {axis["name"]: (array["selectable"][axis["position"]].get("unit") or "") for axis in array["choices"]}
         said = described(selection, units=units)
@@ -815,16 +964,38 @@ def _chunk_places(store: dict) -> list[dict]:
     return places
 
 
+def _keep_samples(request, session: dict):
+    """The `keep()` of a read for the wizard: what was read goes into the wizard as it
+    stands once the read has ended, unless it has moved on to another collection."""
+    before = dict(session.get("samples", {}))
+
+    def keep() -> bool:
+        read_session_again(request)
+        now = _session(request)
+        if _shown_by(now) != _shown_by(session):
+            return False
+        now["samples"] = samples_read(now.get("samples", {}), before, session.get("samples", {}))
+        _save(request, now)
+        return True
+
+    return keep
+
+
 def _step4_store(request, session):
     posted = request.POST if request.method == "POST" else None
 
     if posted is not None:
         choice = settle_store_fields(
-            request, session, lambda: _save(request, session), _("Choose at least one kind of map to show.")
+            request, session, _keep_samples(request, session), _("Choose at least one kind of map to show.")
         )
+        # As it is kept now: reading the store may have taken a while.
+        now = _session(request)
+        if _sent_from_another(request, now):
+            _say_moved_on(request, now)
+            return redirect("harvest_wizard_step4")
         if choice is not None:
-            session.update(choice)
-            _save(request, session)
+            now.update(choice)
+            _save(request, now)
             return redirect("harvest_wizard_step5")
 
     return render(
@@ -833,6 +1004,7 @@ def _step4_store(request, session):
         {
             "session": session,
             **store_step_context(session, posted),
+            **_page_marks(session),
             "read_url": reverse("harvest_wizard_step4_read"),
             **_chrome(4, store=True),
         },
@@ -852,7 +1024,8 @@ def settle_store_fields(request, session: dict, keep, none_chosen: str, pinned=(
     """Act on a posted fields step of a store: the wizard's step 4, or fields
     added to a feed after setup, whose store places already `pinned` are
     allowed without asking. Reads one map of each field ticked that has none
-    yet, and calls `keep()` so that what was read is kept, whatever comes next.
+    yet, and calls `keep()` so that what was read is kept, whatever comes next;
+    `keep()` answers whether this step is still the one open, and nothing more is done when it is not.
 
     Returns what was chosen — `chosen`, `vectors`, `confirmed` (the store's own
     place, when it was asked about), `chunk_places` and `declined_places` — or
@@ -860,6 +1033,9 @@ def settle_store_fields(request, session: dict, keep, none_chosen: str, pinned=(
     of a field ticked for the first time are now shown to be checked."""
     survey = session["survey"]
     own, posted = survey["locations"][0], request.POST
+    if read := _read_and_ticked(survey["store"], posted):
+        messages.error(request, _read_already(list(read.values())))
+        return None
     places = _chunk_places(survey["store"])
     ticked, errors = _ticked_fields(_offered(survey["store"]), posted)
     allowed = _allowed_places(places, posted, pinned)
@@ -874,7 +1050,8 @@ def settle_store_fields(request, session: dict, keep, none_chosen: str, pinned=(
     if not errors:
         errors = _read_samples(session, ticked, allowed, places)
         # What was read is kept whatever comes next: the next try reads only what it lacks.
-        keep()
+        if not keep():
+            return None
     if not errors:
         chosen, errors, unseen = _chosen_fields(ticked, posted, session["samples"])
         vectors = _chosen_vectors(_vector_pairs(ticked), posted)
@@ -953,21 +1130,29 @@ def harvest_wizard_step4_read(request):
     its index), `winds` (the wind cards over every pair now ticked and read)
     and `problems` (why a ticked field was not read, by its index). What is
     read is kept in the session, as Continue would keep it: it reads the same
-    way, through `_read_samples`, and is the path without a script.
+    way, through `_read_samples`, and is the path without a script. `error`
+    says why nothing was read, or kept, for a page the wizard has moved on from.
     """
     require_active_org(request)
     session = _session(request)
     survey = session.get("survey")
     if not survey or not survey["harvestable"] or not survey["store"]:
+        if session.get("checking"):
+            return JsonResponse({"error": _moved_on(request, session)}, status=409)
         return JsonResponse({"error": _("This wizard has no data store to read from.")}, status=409)
-    return read_fields_answer(request, session, lambda: _save(request, session))
+    answer = None
+    if not _sent_from_another(request, session):
+        answer = read_fields_answer(request, session, _keep_samples(request, session))
+    if answer is None:
+        return JsonResponse({"error": _moved_on(request, _session(request))}, status=409)
+    return answer
 
 
-def read_fields_answer(request, session: dict, keep, pinned=()) -> JsonResponse:
+def read_fields_answer(request, session: dict, keep, pinned=()) -> JsonResponse | None:
     """The answer to a read of the fields ticked on a fields step: the
     wizard's, or one adding fields to a feed after setup, whose store places
     already `pinned` are allowed without asking. Calls `keep()` once what was
-    read is in `session["samples"]`."""
+    read is in `session["samples"]`; `None` when it answers that the step is no longer open."""
     from georiva.core.models import Unit
 
     survey = session["survey"]
@@ -982,10 +1167,12 @@ def read_fields_answer(request, session: dict, keep, pinned=()) -> JsonResponse:
             problems[field["field"]] = _("Allow reading from “%(host)s” above first.") % {"host": own["host"]}
     else:
         _read_samples(session, ticked, _allowed_places(places, posted, pinned), places, problems)
-        keep()
+        if not keep():
+            return None
 
     shown = _store_fields(session, offered, posted)
     units = Unit.objects.order_by("name")
+    already = dict.fromkeys(_read_and_ticked(store, posted), _("This feed reads it already. Untick it."))
     return JsonResponse(
         {
             "cards": {
@@ -999,7 +1186,8 @@ def read_fields_answer(request, session: dict, keep, pinned=()) -> JsonResponse:
                 render_to_string("georivaharvest/includes/wind_card.html", {"pair": pair}, request)
                 for pair in shown["pairs"]
             ],
-            "problems": {field["index"]: problems[field["field"]] for field in ticked if field["field"] in problems},
+            "problems": already
+            | {field["index"]: problems[field["field"]] for field in ticked if field["field"] in problems},
         }
     )
 
@@ -1416,10 +1604,20 @@ def _mismatched_vectors(vectors: list[dict], chosen: list[dict]) -> list[str]:
     ]
 
 
+def _statistic_of(field: dict) -> dict:
+    """A chosen field's time statistic, as Variable fields; `instant` for one chosen before it was kept."""
+    return Declared(
+        field.get("time_statistic", INSTANT.statistic),
+        field.get("statistic_window", INSTANT.window),
+        field.get("statistic_reset_hours"),
+    ).fields()
+
+
 def _planned_vectors(session: dict) -> list[PlannedVariable]:
     """The vector Variables chosen in step 4. A speed is in its parts' units and
     coloured from calm to the furthest either part reaches; a direction is in
-    degrees, all the way round."""
+    degrees, all the way round. Each is over time what both its parts are, where
+    they are the same: a wind over two means is a mean (ADR 0051, #1077)."""
     from georiva.core.models import Unit, Variable
 
     parts = {field["key"]: field for field in session.get("chosen") or []}
@@ -1443,6 +1641,7 @@ def _planned_vectors(session: dict) -> list[PlannedVariable]:
                 components=(vector["u"], vector["v"]),
                 transform=vector["transform"],
                 **units,
+                **(_statistic_of(u) if _statistic_of(u) == _statistic_of(v) else {}),
             )
         )
     return planned
@@ -1457,9 +1656,14 @@ def harvest_wizard_step5(request):
 
     organisation = require_active_org(request)
     session = _session(request)
+    another = request.method == "POST" and _sent_from_another(request, session, choices=True)
+    if another:
+        _say_moved_on(request, session)
     if not session.get("chosen") or not session.get("survey"):
         earlier = session.get("survey") or session.get("checking")
         return redirect("harvest_wizard_step4" if earlier else "harvest_wizard_step1")
+    if another:
+        return redirect("harvest_wizard_step5")
 
     # Only unclaimed catalogs of this organisation's: a catalog has one feed (ADR 0034).
     catalogs = Catalog.objects.filter(
@@ -1521,6 +1725,7 @@ def harvest_wizard_step5(request):
         {
             "session": session,
             "form": form,
+            **_page_marks(session, choices=True),
             "catalogs": catalogs,
             "cadences": _cadences(store),
             "chosen": session["chosen"],
@@ -1648,9 +1853,7 @@ def planned_fields(session: dict) -> list[PlannedVariable]:
             value_max=field["value_max"],
             description=field["description"],
             fixed_field=field.get("fixed", False),
-            time_statistic=field.get("time_statistic", INSTANT.statistic),
-            statistic_window=field.get("statistic_window", INSTANT.window),
-            statistic_reset_hours=field.get("statistic_reset_hours"),
+            **_statistic_of(field),
             standard_name=field.get("standard_name", ""),
         )
         for field in session["chosen"]

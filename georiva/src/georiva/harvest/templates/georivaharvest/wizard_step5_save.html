@@ -39,6 +39,7 @@
 
     <form method="post" action="">
         {% csrf_token %}
+        {% include "georivaharvest/includes/wizard_page.html" %}
         <div class="w-field__wrapper hwiz-field">
             <label class="w-field__label" for="feed_name">{% trans "Name of this feed" %} <sup>*</sup></label>
             <input type="text" name="feed_name" id="feed_name" class="w-field__input" value="{{ form.feed_name }}" required>

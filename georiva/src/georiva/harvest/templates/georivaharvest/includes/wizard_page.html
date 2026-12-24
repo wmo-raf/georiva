@@ -1,0 +1,6 @@
+{% comment %}
+    What the page a form is on was showing: the form is refused once the wizard has moved
+    on to something else in another tab (`wizard_views._sent_from_another`).
+{% endcomment %}
+<input type="hidden" name="wizard_page" value="{{ wizard_page }}">
+<input type="hidden" name="wizard_collection" value="{{ wizard_collection }}">
