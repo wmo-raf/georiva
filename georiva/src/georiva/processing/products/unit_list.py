@@ -6,13 +6,14 @@ import itertools
 from datetime import UTC, datetime, timedelta
 
 from django.core.exceptions import ValidationError
+from django.utils import timezone
 
 from georiva.geoprocessing import slots
 
 from ..units import unit_hash
 from ..workflows import load
 from ..workflows import run as workflow
-from . import checks, create, engine_adapter, lifecycle, run_modes
+from . import checks, create, engine_adapter, forecast_runs, lifecycle, run_modes
 from .constants import PERIOD, PERIOD_INSTANT, RUN, VARIANT_COLLECTIONS, WINDOW, WINDOW_HOURS
 
 
@@ -35,10 +36,25 @@ def units(product, *, runs=None) -> list[dict]:
     return run_modes.run_mode(product).units(product, _variant_combinations(product), runs=runs)
 
 
-def kept_units(product) -> list[dict]:
-    """The units whose outputs publishing ``product`` keeps: its units, and those of a run that is open
-    again. A reopened run's outputs stand until it closes and they are made anew (ADR 0066 §12)."""
-    return units(product, runs=known_runs(product))
+def kept_units(product, *, read) -> list[dict]:
+    """The units whose outputs publishing ``product`` keeps: its units, those of a run that is open again, and
+    those with an output of a run that has aged out of its forecast. A reopened run's outputs stand until it
+    closes and they are made anew (ADR 0066 §12); an aged-out run's until they age out of their own collection
+    (ADR 0041).
+
+    ``read`` are the forecasts ``product`` read as it was published until now (``forecast_runs.run_collections``).
+    """
+    kept = units(product, runs=forecast_runs.known_runs(product))
+    known = {unit_hash(unit) for unit in kept}
+    others = {}
+    for unit in lifecycle._made_units(product):
+        if RUN in unit and unit_hash(unit) not in known:
+            others.setdefault(load._instant(unit[RUN]), []).append(unit)
+    if not others or not run_modes.run_mode(product).makes_forecasts:
+        return kept
+    for run in forecast_runs.aged_out(product, others, read=read, now=timezone.now()):
+        kept.extend(unit for unit in others[run] if makes(product, unit))
+    return kept
 
 
 def makes(product, unit: dict) -> bool:
@@ -75,40 +91,6 @@ def run_windows(product, reference_time: datetime) -> list[dict]:
 
 def _iso(moment: datetime) -> str:
     return load._instant(moment).astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def run_collections(product) -> list:
-    """The forecast collections whose runs ``product`` is run per."""
-    loads = workflow.load_nodes(product.graph, create._parameters_known(product.graph, product.arguments))
-    found = []
-    for node_id in checks._run_loads(product.graph):
-        try:
-            found.append(load.find_collection(product.organisation, loads[node_id].get("id")))
-        except load.CollectionNotFound:
-            continue
-    return found
-
-
-def closed_runs(product) -> list[datetime]:
-    """The reference times of the runs ``product`` makes outputs of: those closed in every forecast it reads."""
-    from georiva.ingestion.models import RunIngestion
-
-    return _in_every_forecast(product, RunIngestion.closed)
-
-
-def known_runs(product) -> list[datetime]:
-    """The reference times of the runs every forecast ``product`` reads has, closed or open."""
-    from georiva.ingestion.models import RunIngestion
-
-    return _in_every_forecast(product, lambda collection: RunIngestion.objects.filter(collection=collection))
-
-
-def _in_every_forecast(product, runs_of) -> list[datetime]:
-    """The reference times ``runs_of`` finds in every one of the forecasts ``product`` reads."""
-    found = [
-        set(runs_of(collection).values_list("reference_time", flat=True)) for collection in run_collections(product)
-    ]
-    return sorted(set.intersection(*found)) if found else []
 
 
 def arrival_collection(product):

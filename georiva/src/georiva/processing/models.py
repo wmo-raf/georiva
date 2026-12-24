@@ -60,6 +60,8 @@ class DerivationRun(TimeStampedModel):
 
     #: The statuses of a unit whose output is as it last left it: what the sweep looks for changed inputs of.
     ENDED_WITH_OUTPUT = (Status.COMPLETED, Status.SKIPPED)
+    #: The statuses of a unit no worker has to do with, whatever came of it.
+    ENDED = (*ENDED_WITH_OUTPUT, Status.FAILED, Status.NOT_READY)
 
     class RetryReason(models.TextChoices):
         # Why the most recent RUNNING transition fired. Recorded so an operator

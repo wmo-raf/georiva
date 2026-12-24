@@ -209,11 +209,14 @@ def _per_run_problems(product) -> list[str]:
         try:
             collection = load.find_collection(product.organisation, arguments.get("id"))
         except load.CollectionNotFound:
-            continue
-        if not collection.is_forecast:
+            # What another product will make when it first runs.
+            read = reading.maker_of(product.organisation, arguments.get("id"))
+            forecast = read is None or run_modes.run_mode(read).makes_forecasts
+        else:
+            read, forecast = collection, collection.is_forecast
+        if not forecast:
             problems.append(
-                f"A product run per forecast run reads a forecast; step {node_id!r} reads {collection.name}, "
-                "which is not"
+                f"A product run per forecast run reads a forecast; step {node_id!r} reads {read.name}, which is not"
             )
     return problems
 

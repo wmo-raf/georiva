@@ -79,7 +79,7 @@ def queue_every_missed(*, dispatch=True) -> int:
     queued = 0
     for product in _live():
         with _on_its_own(product, "be looked at for units it is missing"):
-            found = _never_queued(product)
+            found = never_queued(product)
             queued += _run_units(product, found, dispatch=dispatch, reason=DerivationRun.RetryReason.MISSED)
     if queued:
         logger.info("Sweep: queued %d unit(s) no arrival had", queued)
@@ -97,7 +97,7 @@ def catch_up(product, *, dispatch=True) -> int:
         return 0
     with signals.ensure_product_context(product):
         queued = invocation.sweep_stale_units(dispatch=dispatch, engine_type=product.engine_type)
-        missing = _never_queued(product) + _ended_without_output(product)
+        missing = never_queued(product) + _ended_without_output(product)
         queued += _run_units(product, missing, dispatch=dispatch, reason=DerivationRun.RetryReason.MISSED)
         queued += invocation.resurrect_not_ready_units(
             dispatch=dispatch, origins=[product.engine_type], reason=DerivationRun.RetryReason.MISSED
@@ -106,14 +106,15 @@ def catch_up(product, *, dispatch=True) -> int:
     return queued
 
 
-def _never_queued(product) -> list[dict]:
-    """The units of ``product`` with no run, or with one that was never begun and does not wait on the queue."""
+def never_queued(product, *, runs=None) -> list[dict]:
+    """The units of ``product`` — of the forecast ``runs`` given, for one run per run — with no record, or
+    with one that was never begun and does not wait on the queue."""
     from ..models import DerivationRun
 
-    runs = DerivationRun.objects.filter(engine_type=product.engine_type)
-    never = runs.filter(status=DerivationRun.Status.PENDING).exclude(DerivationRun.waiting_q())
-    known = set(runs.exclude(pk__in=never.values("pk")).values_list("unit_hash", flat=True))
-    return [unit for unit in unit_list.units(product) if unit_hash(unit) not in known]
+    queued = DerivationRun.objects.filter(engine_type=product.engine_type)
+    never = queued.filter(status=DerivationRun.Status.PENDING).exclude(DerivationRun.waiting_q())
+    known = set(queued.exclude(pk__in=never.values("pk")).values_list("unit_hash", flat=True))
+    return [unit for unit in unit_list.units(product, runs=runs) if unit_hash(unit) not in known]
 
 
 def _ended_without_output(product) -> list[dict]:

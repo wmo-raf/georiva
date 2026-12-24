@@ -116,6 +116,10 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
      configurable number of days (5 by default). Its Item has `time` = window end, `reference_time` = the run.
      It holds the steps after its start up to and including its end (a step's sum or mean is over the
      interval ending at it); the graph reads the run as `run` and the window as `window`.
+     It may read what another `per_run` product makes (#1078). Nothing records that collection's runs as closing: a
+     run of it is closed once the runs its product reads are, and that product has ended every unit it makes of it
+     (made, skipped, failed or not ready). Its last output of a run starts the reader's units of that run, and the
+     derivations sweep starts those whose last unit ended without one. A day missing there holds up its own day only.
    - A `per_arrival` input may declare a **lookback window** of N periods. The unit is ready when the whole window is
      present. An arriving period creates or refreshes every unit whose window includes it.
      The product's `lookback` argument is N (1 when it names none), so it is in the digest; the arriving load reads
@@ -170,7 +174,10 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
     it — parked, failed or running, not only one with an output — and a task still queued for it makes nothing. An
     Item built again keeps only the assets that build wrote: a raster now made as areas, or a band no longer made,
     goes with its file. The outputs of a forecast run that is open again are not among those withdrawn: they stand
-    until the run closes and they are made anew.
+    until the run closes and they are made anew. Nor are those of a run whose record went as it aged out of the
+    forecast (a harvest's Rolling window): they go when they age out of their own collection (ADR 0041). Of either,
+    a day or a variant the product no longer makes is withdrawn, and so is an aged-out run's output when the
+    product reads another forecast instead.
 
 13. **Recompute follows lineage.** When an input Item is replaced, the outputs linked to it by `DerivationLink` are
     stale and rebuilt through the same path as a digest change. This is what makes lookback windows safe.
