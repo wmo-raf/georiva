@@ -342,6 +342,14 @@ class ShapeTests(SurveyMixin, SimpleTestCase):
 
         self.assertTrue(self.survey().harvestable)
 
+    def test_a_collection_that_does_not_answer_gets_no_verdict(self):
+        # What the catalog says of it is all a survey has to go on here: with no answer there is nothing to judge.
+        self.upstream.collections_unreachable = BROKEN
+        for is_api in (True, False):
+            self.upstream.is_api = is_api
+            with self.subTest(is_api=is_api), self.assertRaises(UpstreamUnreachable):
+                self.survey()
+
     def test_only_a_sample_of_a_long_listing_is_read(self):
         for n in range(1, 29):
             self.upstream.add_item(day(n), {"rainfall": UpstreamAsset(href=f"{OWN}/{n}.tif", media_type=COG)})

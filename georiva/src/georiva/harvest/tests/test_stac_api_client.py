@@ -366,6 +366,47 @@ class StacApiClientTests(SimpleTestCase):
                 with self.assertRaises(UpstreamUnreachable):
                     list(client.list_collections())
 
+    #: What some gateways answer with status 200 when they failed.
+    ERROR_BODIES = (
+        {"code": "InternalError", "description": "try again later"},
+        {"message": "Internal server error"},
+        {"type": "FeatureCollection", "features": None, "collections": None},
+    )
+
+    def test_an_answer_with_no_list_of_items_is_unreachable_and_not_an_empty_window(self):
+        items = f"{API}/collections/chirps/items"
+        whole = {"features": [feature("a", "2026-03-01T00:00:00Z")], "links": [{"rel": "next", "href": "?page=2"}]}
+        for body in self.ERROR_BODIES:
+            with self.subTest("the first page", body=body), self.assertRaises(UpstreamUnreachable):
+                list(self.client_over({items: body}).list_items("chirps", (None, None)))
+            with self.subTest("a later page", body=body), self.assertRaises(UpstreamUnreachable):
+                list(self.client_over({items: whole, f"{items}?page=2": body}).list_items("chirps", (None, None)))
+
+    def test_an_empty_list_of_items_is_an_honest_answer(self):
+        client = self.client_over({f"{API}/collections/chirps/items": {"type": "FeatureCollection", "features": []}})
+
+        self.assertEqual(list(client.list_items("chirps", (None, None))), [])
+
+    def test_an_answer_with_no_list_of_collections_is_unreachable(self):
+        for body in self.ERROR_BODIES:
+            with self.subTest(body=body), self.assertRaises(UpstreamUnreachable):
+                list(self.client_over({f"{API}/collections": body}).list_collections())
+
+    def test_a_root_that_answers_with_an_error_body_is_unreachable_and_not_a_catalog_of_nothing(self):
+        for body in self.ERROR_BODIES:
+            with self.subTest(body=body), self.assertRaises(UpstreamUnreachable):
+                self.client_over({API: body}).describe_root()
+
+    def test_an_apis_collection_that_does_not_answer_is_told_from_one_that_is_not_there(self):
+        root = {API: {"conformsTo": ["core"], "links": []}}
+        document = f"{API}/collections/chirps"
+
+        self.assertIsNone(
+            self.client_over({**root, document: _Response({}, status_code=404)}).describe_collection("chirps")
+        )
+        with self.assertRaises(UpstreamUnreachable):
+            self.client_over({**root, document: _Response({}, status_code=503)}).describe_collection("chirps")
+
     def test_a_catalog_that_does_not_answer_in_time_says_so_apart_from_one_that_refuses(self):
         client = self.client_over({f"{API}/collections": requests.Timeout("read timed out")})
 
@@ -504,6 +545,29 @@ class PlainFilesCatalogTests(SimpleTestCase):
         client = self.client_over(pages)
 
         self.assertIsNone(client.describe_collection("chirps"))
+
+    def test_a_collection_whose_document_does_not_answer_is_not_said_to_be_missing(self):
+        failures = {
+            "a server error": _Response({}, status_code=503),
+            "too many requests": _Response({}, status_code=429),
+            "a connection error": requests.ConnectionError("refused"),
+            "not JSON": _Response(ValueError("no json")),
+            "an error body": {"message": "Internal server error"},
+            "an error body with a type": {"type": "about:blank", "title": "Bad gateway", "status": 502},
+        }
+        for what, answer in failures.items():
+            with self.subTest(what), self.assertRaises(UpstreamUnreachable):
+                self.client_over(self.catalog(**{CHIRPS: answer})).describe_collection("chirps")
+
+        with self.assertRaises(UpstreamTimedOut):
+            self.client_over(self.catalog(**{CHIRPS: requests.Timeout("slow")})).describe_collection("chirps")
+
+    def test_a_collection_that_is_gone_is_described_as_none(self):
+        for status in (404, 410):
+            with self.subTest(status):
+                client = self.client_over(self.catalog(**{CHIRPS: _Response({}, status_code=status)}))
+                self.assertIsNone(client.describe_collection("chirps"))
+        self.assertIsNone(self.client_over(self.catalog()).describe_collection("never-linked"))
 
     def test_an_address_that_is_one_collections_own_document_lists_that_collection(self):
         client = self.client_over({GFS: GFS_COLLECTION}, url=GFS)
