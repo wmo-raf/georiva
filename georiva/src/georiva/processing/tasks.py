@@ -189,12 +189,14 @@ def sweep_derivations():
 @app.task(
     name="georiva.processing.tasks.catch_up_product",
     base=ChainedTask,
+    bind=True,
     # Its units wait on georiva-processing; finding them is a sweep's work, of one product.
     queue="georiva-default",
+    acks_late=True,
     max_retries=0,
 )
-def catch_up_product(product_id: int):
-    """Queue what a product just resumed missed while it was paused (``products.catch_up``)."""
+def catch_up_product(self, product_id: int):
+    """Queue what a product missed while it was paused, or held back by one it reads (``products.catch_up``)."""
     from georiva.processing.models import DerivedProduct
     from georiva.processing.products import catch_up
 

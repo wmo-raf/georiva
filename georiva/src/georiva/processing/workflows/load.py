@@ -22,7 +22,10 @@ the ``public`` collections of other organisations (``Collection.objects.readable
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from bisect import bisect_left
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from datetime import datetime
 
 import numpy as np
@@ -66,8 +69,70 @@ class CollectionRef:
         return cls(parts[0], parts[1])
 
 
+# ---- asked once, for many units of a product ----
+
+
+@dataclass
+class _Answers:
+    """What was asked inside :func:`asking_once`, and found."""
+
+    collections: dict = field(default_factory=dict)
+    variables: dict = field(default_factory=dict)
+    #: The latest few of what :func:`load_inputs` found: thousands of steps each, perhaps.
+    inputs: dict = field(default_factory=dict)
+    #: What :func:`look_ahead` read: ``(start, end, times, pairs)`` of a series, and the pairs of each run.
+    spans: dict = field(default_factory=dict)
+    runs: dict = field(default_factory=dict)
+
+
+_answers: ContextVar[_Answers | None] = ContextVar("georiva_load_answers", default=None)
+
+#: How many answers of :func:`load_inputs` are kept at once.
+INPUTS_KEPT = 16
+
+
+@contextmanager
+def asking_once():
+    """What is found inside is kept, and asked of the database once: which collection and Variable a load reads,
+    and its steps. For looking over many units of one product, never for running one: what is written
+    meanwhile is not seen."""
+    token = _answers.set(_Answers())
+    try:
+        yield
+    finally:
+        _answers.reset(token)
+
+
+def look_ahead(collection, variable, *, span=None, runs=None) -> None:
+    """Inside :func:`asking_once`, read at once the steps ``[start, end)`` of a series, or of the forecast
+    ``runs``, that :func:`load_inputs` is about to be asked for by parts. Only the latest are kept."""
+    answers = _answers.get()
+    if answers is None:
+        return
+    series = (collection.pk, variable.pk)
+    if span is not None:
+        start, end = temporal_bounds(span)
+        pairs = _load_inputs(collection, variable, start, end, None)
+        answers.spans[series] = (start, end, [item.time for item, _ in pairs], pairs)
+    if runs is not None:
+        by_run = {_instant(run): [] for run in runs}
+        for item, asset in _pairs(_assets(collection, variable).filter(item__reference_time__in=list(by_run))):
+            by_run[item.reference_time].append((item, asset))
+        answers.runs[series] = by_run
+
+
 def find_collection(organisation, collection_id: str):
     """The collection ``collection_id`` names, if ``organisation`` may read it."""
+    answers = _answers.get()
+    if answers is None:
+        return _find_collection(organisation, collection_id)
+    key = (organisation.pk, str(collection_id))
+    if key not in answers.collections:
+        answers.collections[key] = _find_collection(organisation, collection_id)
+    return answers.collections[key]
+
+
+def _find_collection(organisation, collection_id: str):
     from georiva.core.models import Collection
 
     ref = CollectionRef.parse(collection_id)
@@ -87,6 +152,16 @@ def find_collection(organisation, collection_id: str):
 
 def find_variable(collection, bands=None):
     """The Variable a load reads: the one band named, or the collection's only Variable."""
+    answers = _answers.get()
+    if answers is None:
+        return _find_variable(collection, bands)
+    key = (collection.pk, tuple(bands or ()))
+    if key not in answers.variables:
+        answers.variables[key] = _find_variable(collection, bands)
+    return answers.variables[key]
+
+
+def _find_variable(collection, bands=None):
     variables = list(collection.variables.select_related("unit", "source_unit"))
     if bands:
         if len(bands) != 1:
@@ -133,21 +208,49 @@ def load_inputs(collection, variable, temporal_extent=None, reference_time=None)
     one run at a time. The engine resolves a run's inputs with this too, so the
     lineage it writes is exactly what the cube read.
     """
-    from georiva.core import values
-    from georiva.core.models import Asset
-
     start, end = temporal_bounds(temporal_extent)
-    assets = values.readable(Asset.objects.filter(item__collection=collection, variable=variable))
+    run = _instant(reference_time)
+    answers = _answers.get()
+    if answers is None:
+        return _load_inputs(collection, variable, start, end, run)
+    series = (collection.pk, variable.pk)
+    if run is not None and start is None and end is None and run in answers.runs.get(series, {}):
+        return answers.runs[series][run]
+    if run is None and start is not None and end is not None and series in answers.spans:
+        first, last, times, pairs = answers.spans[series]
+        if first <= start and end <= last:
+            return pairs[bisect_left(times, start) : bisect_left(times, end)]
+    key = (*series, start, end, run)
+    if key not in answers.inputs:
+        if len(answers.inputs) >= INPUTS_KEPT:
+            answers.inputs.clear()
+        answers.inputs[key] = _load_inputs(collection, variable, start, end, run)
+    return answers.inputs[key]
+
+
+def _load_inputs(collection, variable, start, end, run) -> list:
+    assets = _assets(collection, variable)
     if start is not None:
         assets = assets.filter(item__time__gte=start)
     if end is not None:
         assets = assets.filter(item__time__lt=end)
-    if reference_time is not None:
-        assets = assets.filter(item__reference_time=_instant(reference_time))
+    if run is not None:
+        assets = assets.filter(item__reference_time=run)
     elif assets.exclude(item__reference_time=None).exists():
         raise ValueError(f"{collection.name} is a forecast: name the run it loads (reference_time)")
-    assets = assets.select_related("item", "variable").order_by("item__time", "item__reference_time")
-    return [(asset.item, asset) for asset in assets]
+    return _pairs(assets)
+
+
+def _assets(collection, variable):
+    from georiva.core import values
+    from georiva.core.models import Asset
+
+    return values.readable(Asset.objects.filter(item__collection=collection, variable=variable))
+
+
+def _pairs(assets) -> list:
+    found = assets.select_related("item", "variable").order_by("item__time", "item__reference_time")
+    return [(asset.item, asset) for asset in found]
 
 
 def reduction(width: int, max_width: int | None) -> int:

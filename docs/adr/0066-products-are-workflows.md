@@ -137,10 +137,14 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
      since its reader cannot be published against the one that is live: its Publish page names each live product that
      will then differ. Such a reader is held back (#1078): it runs nothing, by an arrival, a sweep or by hand, its
      outputs stand, and its page says why, until it is published with the same lookback or the other has its own back.
+     Publishing the other then catches it up, as resuming a paused product does: what was corrected, deleted or never
+     queued meanwhile is made.
    - Readiness stays generic: the required inputs are present. Conditions on the data (a minimum count of years)
-     belong to the process. A `per_run` unit also needs its window whole: the step at its end, and the one at its
-     start or, for the run's first window, the run's first step (the first the run is expected to hold, else one no
-     further from the run's start than its steps are apart).
+     belong to the process. A `per_run` unit also needs its window whole: the step at its end, and its first
+     step. That of the run's first window is the run's own first (the first the run is expected to hold, else one no
+     further from the run's start than its steps are apart). That of a later one is told the same way, from the
+     window's start and with the other runs' steps there; the step at the window's start is the window before's, and
+     only a running total, undone from it, needs that one too.
    - A `per_arrival` product's arriving input is the `load_collection` whose temporal extent is the graph parameter
      `period`; a unit is `{product, period, …its variants' values}` and gives that load the period's instant.
      Ingestion publishing a period and the engine making one both queue the units it arrives for, and wake the
@@ -166,8 +170,9 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
     A product records the version of each process it was published with. When its digest differs from the published
     one only because a process it calls has a later version — its graph, arguments and variants as published — it
     is not "changed since published": it takes the new versions as published by itself and rebuilds every output it
-    has made, whatever its run mode. The derivations sweep does it for every live product, and an arrival, a run
-    closing or a run by hand does it first for the product it reaches. A draft beside it changes nothing of that.
+    has made, whatever its run mode. (Those of a forecast run that is open again wait for it to close, §12.) The
+    derivations sweep does it for every live product, and an arrival, a run closing or a run by hand does it first
+    for the product it reaches. A draft beside it changes nothing of that.
 
 12. **Draft beside live.** Editing a live product makes a draft; the live version keeps running until the draft is
     published or discarded. Publishing validates the product and shows how many units will run, asking for
@@ -179,8 +184,9 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
     goes with its file. The outputs of a forecast run that is open again are not among those withdrawn: they stand
     until the run closes and they are made anew. Nor are those of a run whose record went as it aged out of the
     forecast (a harvest's Rolling window): they go when they age out of their own collection (ADR 0041). Of either,
-    a day or a variant the product no longer makes is withdrawn, and so is an aged-out run's output when the
-    product reads another forecast instead.
+    a day or a variant the product no longer makes is withdrawn, and so is an aged-out run's output when the product
+    reads another forecast instead. No sweep makes an output of a run that is open again before it closes, whether
+    the product's workflow, a process's version or an input changed meanwhile, or its unit failed.
     Publishing holds the product's row from before it plans until it is done. An edit saved meanwhile waits, then is
     a draft beside the version just published; only publishing writes a published product's live version (#1078).
 
@@ -350,6 +356,8 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
     step, the arguments and the unit, and may run at reduced resolution (512 px wide by default), which it says.
     Areas it draws are clipped to the boundary of the catalog the product writes to, as the published ones are; that
     boundary and the clip mode are part of what it is cached by.
+    One the queue or storage refuses fails at once with the reason (#1078); where storage refuses to keep that as
+    well, the cache holds it, so that no page waits for a preview that is not coming.
 
 26. **Permissions** are Wagtail model permissions on products: view, add and change, publish and pause. Previewing
     costs compute, so it needs more than view: change, or add for the draft the user's own wizard is making. That

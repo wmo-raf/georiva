@@ -12,7 +12,9 @@ finding the live product that owns it by its engine type (``products.product_uni
   through its derived items (transitively) and re-dispatch each one.
 
 None of them queues a unit whose message still waits on the queue: it will be run on its inputs as they
-are then. Units with no run yet are found from their products (``products.queue_every_missed``).
+are then. Nor one of a forecast run that is open again: what was made of it stands until the run closes, which
+runs every unit of it (ADR 0066 §12). Units with no run yet are found from their products
+(``products.queue_every_missed``).
 
 See docs/adr/0005-generic-derivation-engine.md.
 """
@@ -21,12 +23,16 @@ from __future__ import annotations
 
 import logging
 from contextlib import contextmanager, nullcontext
+from itertools import batched, groupby
 
 from django.utils import timezone
 
 from .units import compute_input_hash, unit_hash
 
 logger = logging.getLogger(__name__)
+
+#: How many units of a product a sweep reads the inputs of at once.
+LOOKED_OVER_TOGETHER = 500
 
 
 def _organisation_for_origin(origin):
@@ -108,6 +114,19 @@ def _dispatch_unit(
             run_unit(product, unit, reason=reason)
 
 
+def _run_again(run_rec, reason, why, *, dispatch, sweep) -> None:
+    """Re-dispatch the unit of ``run_rec``, as ``sweep`` found it due."""
+    _dispatch_unit(
+        run_rec.engine_type,
+        run_rec.unit_key,
+        dispatch=dispatch,
+        reason=reason,
+        run_rec=run_rec,
+        sweep=sweep,
+        why=why,
+    )
+
+
 def current_input_hash(product, unit: dict) -> str:
     """The input_hash a unit would have *now*, from its inputs as last written."""
     return compute_input_hash(product.resolve_inputs(unit), product.version)
@@ -121,6 +140,61 @@ def _runs(status, engine_type=None):
     statuses = [status] if isinstance(status, str) else list(status)
     found = DerivationRun.objects.filter(status__in=statuses).exclude(DerivationRun.waiting_q())
     return found if engine_type is None else found.filter(engine_type=engine_type)
+
+
+def _due(runs, judge) -> list[tuple]:
+    """``[(run, reason, why)]`` of each of ``runs`` that ``judge(product, run)`` gives a ``(reason, why)`` to
+    run again for; it gives ``None`` for one left as it is.
+
+    What is a product's own — whether it runs, what it reads — is asked once for all its units, and their inputs
+    are read many units at a time: the sweep looks at every unit there is. So nothing is run in here. A
+    product, or a unit, that cannot be looked at is skipped, not fatal.
+    """
+    from .workflows import load
+
+    due = []
+    for engine_type, found in groupby(runs.order_by("engine_type", "pk"), key=lambda run: run.engine_type):
+        with load.asking_once():
+            try:
+                product = _product_for(engine_type)
+                found = _not_of_an_open_run(product, found) if product is not None else []
+            except Exception as e:
+                logger.warning("Sweep: cannot tell whether %s runs: %s", engine_type, e)
+                continue
+            for together in batched(sorted(found, key=_when), LOOKED_OVER_TOGETHER):
+                try:
+                    product.look_ahead([run.unit_key for run in together])
+                except Exception as e:  # each unit's own look says which it is
+                    logger.debug("Sweep: cannot look ahead for %s: %s", engine_type, e)
+                for run in together:
+                    try:
+                        verdict = judge(product, run)
+                    except Exception as e:
+                        logger.warning("Sweep: cannot resolve %s: %s", run, e)
+                        continue
+                    if verdict is not None:
+                        due.append((run, *verdict))
+    return due
+
+
+def _not_of_an_open_run(product, runs) -> list:
+    """Those of ``runs``, of one product, that are not of a forecast run open again."""
+    from .products import forecast_runs
+    from .products.constants import RUN
+    from .workflows import load
+
+    runs = list(runs)
+    among = {load._instant(run.unit_key[RUN]) for run in runs if RUN in (run.unit_key or {})}
+    still_open = forecast_runs.open_runs(product.product, among=among) if among else set()
+    return [run for run in runs if not forecast_runs.is_of_run(run.unit_key or {}, still_open)]
+
+
+def _when(run_rec) -> str:
+    """What puts the units whose inputs are read together near one another in time."""
+    from .products.constants import PERIOD, RUN
+
+    unit = run_rec.unit_key or {}
+    return str(unit.get(PERIOD) or unit.get(RUN) or "")
 
 
 def sweep_stale_units(*, dispatch: bool = True, sweep=None, engine_type=None) -> int:
@@ -137,39 +211,25 @@ def sweep_stale_units(*, dispatch: bool = True, sweep=None, engine_type=None) ->
     from .models import DerivationRun
     from .staleness import InputState, carry_over, input_state
 
-    stale = 0
+    def judge(product, run_rec):
+        resolved = product.resolve_inputs(run_rec.unit_key)
+        if input_state(product, run_rec, resolved) is not InputState.CHANGED or carry_over(product, run_rec, resolved):
+            return None
+        return DerivationRun.RetryReason.INPUT_STALE, "inputs_changed"
+
     ended = _runs(DerivationRun.ENDED_WITH_OUTPUT, engine_type).filter(produced_item__isnull=False)
-    for run_rec in ended.select_related("produced_item__collection"):
-        product = _product_for(run_rec.engine_type)
-        if product is None:
-            continue
-        try:
-            resolved = product.resolve_inputs(run_rec.unit_key)
-            changed = input_state(product, run_rec, resolved) is InputState.CHANGED
-            changed = changed and not carry_over(product, run_rec, resolved)
-        except Exception as e:  # a product that can't resolve is skipped, not fatal
-            logger.warning("Sweep: cannot tell whether the inputs of %s changed: %s", run_rec, e)
-            continue
-        if changed:
-            _dispatch_unit(
-                run_rec.engine_type,
-                run_rec.unit_key,
-                dispatch=dispatch,
-                reason=DerivationRun.RetryReason.INPUT_STALE,
-                run_rec=run_rec,
-                sweep=sweep,
-                why="inputs_changed",
-            )
-            stale += 1
-            # Recomputing this unit will change its output, so anything derived
-            # from it is stale too — propagate forward in this same pass (the
-            # intermediate hasn't recomputed yet, so a hash check wouldn't catch
-            # it). Walks transitively through internal intermediates.
-            if run_rec.produced_item_id:
-                invalidate_downstream(run_rec.produced_item, dispatch=dispatch, sweep=sweep)
-    if stale:
-        logger.info("Sweep: re-dispatched %d stale unit(s)", stale)
-    return stale
+    due = _due(ended.select_related("produced_item__collection"), judge)
+    for run_rec, reason, why in due:
+        _run_again(run_rec, reason, why, dispatch=dispatch, sweep=sweep)
+        # Recomputing this unit will change its output, so anything derived
+        # from it is stale too — propagate forward in this same pass (the
+        # intermediate hasn't recomputed yet, so a hash check wouldn't catch
+        # it). Walks transitively through internal intermediates.
+        if run_rec.produced_item_id:
+            invalidate_downstream(run_rec.produced_item, dispatch=dispatch, sweep=sweep)
+    if due:
+        logger.info("Sweep: re-dispatched %d stale unit(s)", len(due))
+    return len(due)
 
 
 def retry_failed_units(*, dispatch: bool = True, sweep=None, engine_type=None) -> int:
@@ -183,42 +243,23 @@ def retry_failed_units(*, dispatch: bool = True, sweep=None, engine_type=None) -
     """
     from .models import DerivationRun
 
-    count = 0
-    for run_rec in _runs(DerivationRun.Status.FAILED, engine_type):
-        product = _product_for(run_rec.engine_type)
-        if product is None:
-            continue
-        try:
-            resolved = product.resolve_inputs(run_rec.unit_key)
-            ready = product.readiness(run_rec.unit_key, resolved)
-        except Exception as e:  # a product that can't resolve is skipped, not fatal
-            logger.warning("Sweep: cannot resolve %s: %s", run_rec, e)
-            continue
+    def judge(product, run_rec):
+        resolved = product.resolve_inputs(run_rec.unit_key)
         same = run_rec.failed_inputs == compute_input_hash(resolved, product.version)
-        changed = bool(run_rec.failed_inputs) and not same
-        if ready:
-            reason, why = DerivationRun.RetryReason.FAILED_RETRY, "failed_retried"
-            if changed:
-                reason, why = DerivationRun.RetryReason.INPUT_STALE, "inputs_changed"
-            due = changed or run_rec.retry_due
-        else:
-            reason, why = DerivationRun.RetryReason.INPUT_DELETED, "inputs_lost"
-            due = run_rec.produced_item_id is not None and (not same or run_rec.retry_due)
-        if not due:
-            continue
-        _dispatch_unit(
-            run_rec.engine_type,
-            run_rec.unit_key,
-            dispatch=dispatch,
-            reason=reason,
-            run_rec=run_rec,
-            sweep=sweep,
-            why=why,
-        )
-        count += 1
-    if count:
-        logger.info("Sweep: re-dispatched %d failed unit(s)", count)
-    return count
+        if product.readiness(run_rec.unit_key, resolved):
+            if run_rec.failed_inputs and not same:
+                return DerivationRun.RetryReason.INPUT_STALE, "inputs_changed"
+            return (DerivationRun.RetryReason.FAILED_RETRY, "failed_retried") if run_rec.retry_due else None
+        if run_rec.produced_item_id is not None and (not same or run_rec.retry_due):
+            return DerivationRun.RetryReason.INPUT_DELETED, "inputs_lost"
+        return None
+
+    due = _due(_runs(DerivationRun.Status.FAILED, engine_type), judge)
+    for run_rec, reason, why in due:
+        _run_again(run_rec, reason, why, dispatch=dispatch, sweep=sweep)
+    if due:
+        logger.info("Sweep: re-dispatched %d failed unit(s)", len(due))
+    return len(due)
 
 
 def resurrect_not_ready_units(*, dispatch: bool = True, origins=None, reason=None, sweep=None) -> int:
@@ -250,31 +291,16 @@ def resurrect_not_ready_units(*, dispatch: bool = True, origins=None, reason=Non
             return 0
         qs = qs.filter(origin__in=origins)
 
-    revived = 0
-    for run_rec in qs:
-        product = _product_for(run_rec.engine_type)
-        if product is None:
-            continue
-        try:
-            resolved = product.resolve_inputs(run_rec.unit_key)
-        except Exception as e:  # a unit that can't resolve is skipped, not fatal
-            logger.warning("Resurrect: cannot resolve %s: %s", run_rec, e)
-            continue
-        if not product.readiness(run_rec.unit_key, resolved):
-            continue
-        _dispatch_unit(
-            run_rec.engine_type,
-            run_rec.unit_key,
-            dispatch=dispatch,
-            reason=reason,
-            run_rec=run_rec,
-            sweep=sweep,
-            why="not_ready_revived",
-        )
-        revived += 1
-    if revived:
-        logger.info("Resurrect: re-dispatched %d now-ready unit(s)", revived)
-    return revived
+    def judge(product, run_rec):
+        resolved = product.resolve_inputs(run_rec.unit_key)
+        return (reason, "not_ready_revived") if product.readiness(run_rec.unit_key, resolved) else None
+
+    due = _due(qs, judge)
+    for run_rec, reason, why in due:
+        _run_again(run_rec, reason, why, dispatch=dispatch, sweep=sweep)
+    if due:
+        logger.info("Resurrect: re-dispatched %d now-ready unit(s)", len(due))
+    return len(due)
 
 
 def reclaim_stale_running(*, dispatch: bool = True, sweep=None) -> int:
@@ -304,12 +330,15 @@ def reclaim_stale_running(*, dispatch: bool = True, sweep=None) -> int:
     stale_runs = _runs(DerivationRun.Status.RUNNING).filter(locked_at__lt=cutoff)
     reclaimed = 0
     for run_rec in stale_runs:
-        if _product_for(run_rec.engine_type) is None:
+        product = _product_for(run_rec.engine_type)
+        if product is None:
             logger.warning(
                 "Sweep: stale RUNNING unit %s names no live product '%s' — leaving as-is",
                 run_rec,
                 run_rec.engine_type,
             )
+            continue
+        if not _not_of_an_open_run(product, [run_rec]):
             continue
         if run_rec.lost_too_often:
             _fail_lost(run_rec, sweep)
@@ -371,12 +400,13 @@ def invalidate_downstream(changed_item, *, dispatch: bool = True, sweep=None) ->
 
     ``changed_item`` is an Item. Each derived item is
     re-run via its recorded ``DerivationRun`` (engine_type + unit_key). Returns
-    the number of downstream units re-dispatched.
+    the number of downstream units re-dispatched: not one of a forecast run that is open again.
     """
     from .models import DerivationLink, DerivationRun
 
     count = 0
     seen: set[tuple[str, int]] = set()
+    products = {}
     frontier = [changed_item]
     while frontier:
         node = frontier.pop()
@@ -389,6 +419,11 @@ def invalidate_downstream(changed_item, *, dispatch: bool = True, sweep=None) ->
                 continue
             seen.add(key)
             for run_rec in DerivationRun.objects.filter(produced_item=derived).exclude(DerivationRun.waiting_q()):
+                if run_rec.engine_type not in products:
+                    products[run_rec.engine_type] = _product_for(run_rec.engine_type)
+                product = products[run_rec.engine_type]
+                if product is not None and not _not_of_an_open_run(product, [run_rec]):
+                    continue
                 _dispatch_unit(
                     run_rec.engine_type,
                     run_rec.unit_key,

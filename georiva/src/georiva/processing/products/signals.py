@@ -59,7 +59,7 @@ def on_run_closed(sender, run, **kwargs) -> None:
     for product in live.select_related("organisation"):
         if run.collection_id not in {c.pk for c in forecast_runs.run_collections(product)}:
             continue
-        if not arrivals._runnable(product):
+        if not arrivals.runnable(product):
             logger.warning("%s does not run as it is: its runs wait for it to be published", product)
             continue
         with ensure_context(actor="system:products", organisation_id=product.organisation_id):

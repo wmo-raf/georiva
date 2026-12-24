@@ -620,6 +620,30 @@ class StoreHarvestedForecastTests(PublishedForecastRainfall):
 
         self.assertEqual((len(planned.retract), days), (1, [1]))
 
+    def test_a_variant_no_longer_made_of_a_run_that_aged_out_is_withdrawn(self):
+        from georiva.harvest.runs import forget_aged_out
+
+        both = {**self.store_product.arguments, "direction": ["above", "below"]}
+        products.edit(self.store_product, arguments=both, variants={"direction": products.VARIANT_COLLECTIONS})
+        with inline_unit_tasks(), ensure_context(actor="test", organisation_id=self.organisation.pk):
+            products.start(self.store_product)
+        written = products.output_collections(self.store_product)
+        made = {c.slug: c.items.count() for c in written}
+        self.assertEqual(made, {"store-rain-areas-above": 2, "store-rain-areas-below": 2})
+        type(written[0]).objects.filter(pk__in=[c.pk for c in written]).update(retain_past_forecasts=True)
+        HarvestFeed.objects.filter(collection_links__collection=self.collection_harvested).update(rolling_window_days=1)
+        with inline_unit_tasks(), self.captureOnCommitCallbacks(execute=True):
+            Item.objects.filter(collection=self.collection_harvested).delete()
+        forget_aged_out(self.collection_harvested, RUN_TIME + timedelta(days=1))
+
+        products.edit(self.store_product, arguments={**both, "direction": ["above"]})
+        planned = products.plan(self.store_product)
+        products.publish(self.store_product)
+
+        self.assertEqual([unit["direction"] for unit in planned.retract], ["below", "below"])
+        left = Item.objects.filter(collection__derived_by=self.store_product.engine_type)
+        self.assertEqual([item.collection.slug for item in left], ["store-rain-areas-above"] * 2)
+
     def test_outputs_of_a_forecast_it_reads_no_more_are_withdrawn(self):
         self.aged_out()
         RunIngestion.objects.filter(collection=self.forecast).delete()

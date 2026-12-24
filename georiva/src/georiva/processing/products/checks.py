@@ -119,6 +119,16 @@ def readers_held_by(target) -> list[str]:
     return found
 
 
+def held_by(maker) -> list:
+    """The live products :func:`held_back` by ``maker`` as it is stored, of any organisation reading it."""
+    from ..models import DerivedProduct
+
+    live = DerivedProduct.objects.filter(state=DerivedProduct.State.LIVE).exclude(pk=maker.pk)
+    return [
+        reader for reader in live.select_related("organisation") if _matched_lookback_problems(reader, instead=maker)
+    ]
+
+
 def _matched_lookback_problems(product, instead=None) -> list[str]:
     """A product matching each period to what another product made for its slot (an index to its fit, an
     anomaly to its normal) reads that many periods as the other was made from: an SPI-3 reads three months as
@@ -237,9 +247,9 @@ def _per_run_problems(product) -> list[str]:
     days = (product.arguments or {}).get(DAYS, DEFAULT_DAYS)
     if not refs.bounded_int(days, 1, 30):
         problems.append(f"A product run per forecast run makes 1 to 30 days of windows, not {days!r}")
-    if not _run_loads(product.graph):
+    if not run_loads(product.graph):
         problems.append("A product run per forecast run loads a forecast one run at a time: no step reads the run")
-    for node_id in _run_loads(product.graph):
+    for node_id in run_loads(product.graph):
         known = create._parameters_known(product.graph, product.arguments)
         arguments = workflow.load_nodes(product.graph, known)[node_id]
         try:
@@ -257,7 +267,7 @@ def _per_run_problems(product) -> list[str]:
     return problems
 
 
-def _run_loads(graph: dict) -> list[str]:
+def run_loads(graph: dict) -> list[str]:
     """The ``load_collection`` steps that read the unit's forecast run (``reference_time`` from ``run``)."""
     return sorted(
         node_id

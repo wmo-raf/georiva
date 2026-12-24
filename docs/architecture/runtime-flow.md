@@ -213,7 +213,9 @@ ADR-0024).
 ## Phase 4b — Derivations an arrival triggers
 
 ```
-IngestionService.process_file()
+IngestionService.process_file()          a file ingested: once per collection it wrote
+Harvester                                a harvest: once for the Items it indexed or re-synced
+harvest/materialize.py                   once per harvested asset made local
   └─ on commit: items_published(collection, items)       ingestion/domain_signals.py
        └─ processing.products.on_items_published
             └─ on_published(collection, items)

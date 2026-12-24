@@ -8,9 +8,12 @@ from dataclasses import dataclass, field
 from django.db import transaction
 from django.utils import timezone
 
+from ..staleness import mark_stale
 from ..units import unit_hash
+from ..workflows import load
 from ..workflows import run as workflow
 from . import checks, drafts, events, forecast_runs, reading, signals, unit_list
+from .constants import RUN
 
 logger = logging.getLogger(__name__)
 
@@ -49,7 +52,7 @@ def plan(product) -> PublishPlan:
         return PublishPlan(digest, first=True, rebuild=False, run=wanted, retract=[], held=held)
     rebuild = digest != product.published_digest
     kept = {unit_hash(unit) for unit in unit_list.kept_units(target, read=forecast_runs.run_collections(product))}
-    made = _made_units(product)
+    made = made_units(product)
     retract = [unit for unit in made if unit_hash(unit) not in kept]
     changed = drafts.what_changed(product)
     if rebuild:
@@ -59,7 +62,7 @@ def plan(product) -> PublishPlan:
     return PublishPlan(digest, first=False, rebuild=False, run=added, retract=retract, changed=changed, held=held)
 
 
-def _made_units(product) -> list[dict]:
+def made_units(product) -> list[dict]:
     """The units of ``product`` with an output, as the engine recorded them."""
     from ..models import DerivationRun
 
@@ -79,6 +82,8 @@ def publish(product) -> PublishPlan:
     The product is read again, its row held, before it is planned: what is published is what
     is stored, not what was changed on ``product`` unsaved. An edit saved until then is
     published with it, a later one waits and is a draft beside it (``drafts.edit``).
+
+    A product that was held back by this one and is no longer is caught up with what it missed.
     """
     from ..models import DerivedProduct
 
@@ -88,6 +93,8 @@ def publish(product) -> PublishPlan:
         target = drafts.edited(product)
         # The forecasts its outputs were made from: asked before it reads any other.
         read = [] if planned.first else forecast_runs.run_collections(product)
+        same_lookback = checks.lookback(target) == checks.lookback(product)
+        held = [] if planned.first or same_lookback else checks.held_by(product)
         product.graph, product.arguments, product.variants = target.graph, target.arguments, target.variants
         product.draft = None
         product.published_digest = planned.digest
@@ -102,6 +109,9 @@ def publish(product) -> PublishPlan:
         if not planned.first:
             _forget_units_gone(product, read)
             _retract_unmade(product, read)
+        for reader in held:
+            if not checks.held_back(reader):
+                _queue_catch_up(reader)
     return planned
 
 
@@ -109,16 +119,7 @@ def mark_outputs_stale(product) -> int:
     """Every output of ``product`` is computed again on its next run, whatever its inputs did."""
     from georiva.core.models import Item
 
-    stale = 0
-    for item in Item.objects.filter(collection__in=reading.output_collections(product)):
-        properties = dict(item.properties or {})
-        derivation = dict(properties.get("derivation") or {})
-        derivation["input_hash"] = ""
-        properties["derivation"] = derivation
-        item.properties = properties
-        item.save(update_fields=["properties"])
-        stale += 1
-    return stale
+    return mark_stale(Item.objects.filter(collection__in=reading.output_collections(product)))
 
 
 def _retract_unmade(product, read) -> None:
@@ -131,19 +132,17 @@ def _retract_unmade(product, read) -> None:
     outputs = [(c.slug, list(Item.objects.filter(collection=c))) for c in reading.output_collections(product)]
     made = {}
     for unit in unit_list.kept_units(product, read=read):
-        made.setdefault(unit_list.variant_collection(product, unit)[0], set()).add(unit_list._output_key(product, unit))
+        made.setdefault(unit_list.variant_collection(product, unit)[0], set()).add(unit_list.output_key(product, unit))
     with ensure_context(actor="system:products", organisation_id=product.organisation_id):
         for slug, found in outputs:
             kept = made.get(slug, set())
             for item in [item for item in found if (item.time, item.reference_time) not in kept]:
-                events.record_retracted(product, {}, item)
-                Item.objects.filter(pk=item.pk).delete_locked()
+                events.withdraw(product, {}, item)
 
 
 def _forget_units_gone(product, read) -> None:
     """Forget the units ``product`` no longer makes, whatever became of them, so no sweep or arrival makes them
     again, and withdraw the output of each that has one."""
-    from georiva.core.models import Item
     from georiva.events.context import ensure_context
 
     from ..models import DerivationRun
@@ -157,10 +156,8 @@ def _forget_units_gone(product, read) -> None:
     runs = DerivationRun.objects.filter(pk__in=list(known.values()))
     with ensure_context(actor="system:products", organisation_id=product.organisation_id):
         for found in runs.select_related("produced_item__collection__catalog"):
-            item = found.produced_item
-            if item is not None:
-                events.record_retracted(product, found.unit_key, item)
-                Item.objects.filter(pk=item.pk).delete_locked()
+            if found.produced_item is not None:
+                events.withdraw(product, found.unit_key, found.produced_item)
         runs.delete()
 
 
@@ -187,12 +184,16 @@ def adopt_process_versions(product) -> bool:
 
 def follow_process_versions(product, *, dispatch=True) -> bool:
     """Rebuild ``product`` if a process it calls changed and nothing else did: every unit with an output
-    run again, whatever its run mode. Whether it did."""
+    run again, whatever its run mode — but those of a forecast run that is open again, made anew as it
+    closes. Whether it did."""
     from ..models import DerivationRun
 
     if not adopt_process_versions(product):
         return False
-    made = _made_units(product)
+    made = made_units(product)
+    among = {load._instant(unit[RUN]) for unit in made if RUN in unit}
+    still_open = forecast_runs.open_runs(product, among=among)
+    made = [unit for unit in made if not forecast_runs.is_of_run(unit, still_open)]
     if made:
         with signals.ensure_product_context(product):
             unit_list.run_units(product, only=made, dispatch=dispatch, reason=DerivationRun.RetryReason.INPUT_STALE)
@@ -240,8 +241,7 @@ def delete(product, *, keep_outputs: bool) -> None:
                 type(collection).objects.filter(pk=collection.pk).update(derived_by="")
                 continue
             for item in Item.objects.filter(collection=collection).select_related("collection__catalog"):
-                events.record_retracted(product, {}, item)
-                Item.objects.filter(pk=item.pk).delete_locked()
+                events.withdraw(product, {}, item)
             collection.delete()
         DerivationRun.objects.filter(engine_type=product.engine_type).delete()
         product.delete()
@@ -278,12 +278,17 @@ def resume(product) -> None:
         raise ValueError(f"{product.name} is not paused")
     product.state = DerivedProduct.State.LIVE
     product.save(update_fields=["state", "modified"])
+    _queue_catch_up(product)
 
-    def queue_catch_up():
+
+def _queue_catch_up(product) -> None:
+    """Once this commits, have a task queue what ``product`` missed while it did not run."""
+
+    def queue():
         from ..tasks import catch_up_product
 
         with signals.ensure_product_context(product):
             catch_up_product.delay(product.pk)
 
     # Robust: with the broker down the product is live all the same, and the sweep finds what it missed.
-    transaction.on_commit(queue_catch_up, robust=True)
+    transaction.on_commit(queue, robust=True)

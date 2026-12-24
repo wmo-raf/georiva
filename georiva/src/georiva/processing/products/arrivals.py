@@ -10,6 +10,7 @@ from django.utils import timezone
 from georiva.core import retention
 from georiva.geoprocessing import periods as calendar_periods
 
+from ..staleness import mark_stale
 from ..units import unit_hash
 from ..workflows import load
 from ..workflows import run as workflow
@@ -73,12 +74,15 @@ def _on_its_own(product, doing: str):
 
 def queue_every_missed(*, dispatch=True) -> int:
     """Queue the units of every live product that were never queued (#1078): the message of their arrival, or
-    of a run closing, was lost, or the broker refused it. Returns how many."""
+    of a run closing, was lost, or the broker refused it. One held back is passed over: it is caught up once it is
+    not (:func:`catch_up`). Returns how many."""
     from ..models import DerivationRun
 
     queued = 0
     for product in _live():
         with _on_its_own(product, "be looked at for units it is missing"):
+            if checks.held_back(product):
+                continue
             found = never_queued(product)
             queued += _run_units(product, found, dispatch=dispatch, reason=DerivationRun.RetryReason.MISSED)
     if queued:
@@ -87,13 +91,13 @@ def queue_every_missed(*, dispatch=True) -> int:
 
 
 def catch_up(product, *, dispatch=True) -> int:
-    """Queue what ``product`` missed while it was paused: the units never made, those whose output was deleted,
-    and those whose inputs were corrected or deleted meanwhile. A failed one is tried again too, however often
-    it failed. Returns how many."""
+    """Queue what ``product`` missed while it was paused, or held back: the units never made, those whose output
+    was deleted, and those whose inputs were corrected or deleted meanwhile. A failed one is tried again too,
+    however often it failed. Returns how many."""
     from .. import invocation
     from ..models import DerivationRun
 
-    if not _runnable(product):
+    if not runnable(product):
         return 0
     with signals.ensure_product_context(product):
         queued = invocation.sweep_stale_units(dispatch=dispatch, engine_type=product.engine_type)
@@ -135,7 +139,7 @@ def _ended_without_output(product) -> list[dict]:
         collection = written.get(unit_list.variant_collection(product, unit)[0])
         if collection is None:
             return False
-        time, reference_time = unit_list._output_key(product, unit)
+        time, reference_time = unit_list.output_key(product, unit)
         return retention.releases(collection, time=time, reference_time=reference_time, now=now)
 
     return [
@@ -148,7 +152,7 @@ def _ended_without_output(product) -> list[dict]:
 def _run_units(product, chosen, *, dispatch, reason) -> int:
     if not chosen:
         return 0
-    if not _runnable(product):
+    if not runnable(product):
         logger.warning("%s does not run as it is: its arrivals wait for it to be published", product)
         return 0
     with signals.ensure_product_context(product):
@@ -156,7 +160,7 @@ def _run_units(product, chosen, *, dispatch, reason) -> int:
     return len(chosen)
 
 
-def _runnable(product) -> bool:
+def runnable(product) -> bool:
     """Whether ``product`` runs as it was published: live, nothing it calls changed since, and not held back
     by a product it reads (``checks.held_back``)."""
     from ..models import DerivedProduct
@@ -203,23 +207,19 @@ def mark_linked_outputs_stale(items) -> list[tuple]:
     derived = DerivationLink.objects.filter(
         source_item__in=[item.pk for item in items], engine_type__startswith=prefix
     ).values("derived_item")
-    runs = DerivationRun.objects.filter(produced_item__in=derived, engine_type__startswith=prefix)
+    attempts = DerivationRun.objects.filter(produced_item__in=derived, engine_type__startswith=prefix)
     found = {}
-    for engine_type in sorted(set(runs.values_list("engine_type", flat=True))):
+    for engine_type in sorted(set(attempts.values_list("engine_type", flat=True))):
         product = DerivedProduct.for_origin(engine_type)
         if product is None:
             continue
-        runnable = False
+        runs = False
         with _on_its_own(product, "say whether it runs as published"):
-            runnable = _runnable(product)
-        if not runnable:
+            runs = runnable(product)
+        if not runs:
             continue
-        chosen = list(runs.filter(engine_type=engine_type).order_by("pk"))
-        for made in Item.objects.filter(pk__in=[r.produced_item_id for r in chosen]):
-            properties = dict(made.properties or {})
-            properties["derivation"] = {**(properties.get("derivation") or {}), "input_hash": ""}
-            made.properties = properties
-            made.save(update_fields=["properties"])
+        chosen = list(attempts.filter(engine_type=engine_type).order_by("pk"))
+        mark_stale(Item.objects.filter(pk__in=[r.produced_item_id for r in chosen]))
         found[engine_type] = (product, [r.unit_key for r in chosen])
     return list(found.values())
 

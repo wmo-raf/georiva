@@ -9,6 +9,7 @@ from datetime import timedelta
 from unittest import mock
 
 from django.core.exceptions import ValidationError
+from django.utils import timezone
 
 from georiva.core.models import Item
 from georiva.events.context import ensure_context
@@ -218,6 +219,74 @@ class ReopenedRunTests(RunChainTestCase):
         self.assertEqual(self.sweep()["input_stale"], 0)
 
 
+class OutputsOfAReopenedRunTests(RunChainTestCase):
+    """What was made of a run stands while it is open again, whatever a sweep finds; closing makes it anew."""
+
+    def setUp(self):
+        super().setUp()
+        self.start(self.daily, self.peak)
+        self.close(self.run)
+        self.before = self.written()
+        self.reopen(self.run)
+
+    def written(self):
+        found = Item.objects.filter(collection__derived_by__in=[self.daily.engine_type, self.peak.engine_type])
+        return {item.pk: item.modified for item in found}
+
+    def publish_a_change(self):
+        """Another workflow for each; publishing marks what they made stale, and writes those Items for it."""
+        products.edit(self.daily, graph=window_graph("ecmwf/aifs-tp", "tp", undo=True, statistic="max"))
+        products.edit(self.peak, graph=window_graph("ecmwf/daily", "tp", statistic="min"))
+        self.start(self.daily, self.peak)
+        self.before = self.written()
+
+    def assert_made_anew_once_closed(self):
+        self.assertEqual(self.written(), self.before)
+        self.close(self.run)
+        after = self.written()
+        self.assertEqual(after.keys(), self.before.keys())
+        self.assertFalse(after.items() & self.before.items())
+
+    def test_a_published_change_waits_for_it_to_close(self):
+        self.publish_a_change()
+
+        self.assertEqual(self.sweep()["input_stale"], 0)
+
+        self.assert_made_anew_once_closed()
+
+    def test_so_do_units_that_failed_lost_their_worker_or_were_not_ready(self):
+        self.publish_a_change()
+        past = timezone.now() - timedelta(days=1)
+        for status in ("failed", "running", "not_ready"):
+            with self.subTest(status):
+                DerivationRun.objects.update(status=status, completed_at=past, locked_at=past, failures=1)
+                swept = self.sweep()
+                self.assertEqual([swept[name] for name in ("retried", "reclaimed", "revived")], [0, 0, 0])
+
+        self.assert_made_anew_once_closed()
+
+    def test_so_does_a_later_version_of_a_process(self):
+        from .test_process_versions import changed
+
+        attempts = dict(DerivationRun.objects.values_list("pk", "attempts"))
+        with changed("window_statistic"):
+            self.assertEqual(self.sweep()["rebuilt"], 2)
+            self.before = self.written()
+            self.sweep()
+
+            self.assertEqual(dict(DerivationRun.objects.values_list("pk", "attempts")), attempts)
+            self.assert_made_anew_once_closed()
+
+    def test_a_run_beside_it_is_swept_all_the_same(self):
+        later, _ = publish_forecast_run(self.materializer, self.forecast, self.tp, RUN_TIME + timedelta(hours=12))
+        self.close(later)
+        self.before = self.written()
+        products.mark_outputs_stale(self.peak)
+        DerivationRun.objects.filter(engine_type=self.peak.engine_type).update(input_hash="")
+
+        self.assertEqual(self.sweep()["input_stale"], 2)
+
+
 class ChainOfThreeTests(RunChainTestCase):
     def setUp(self):
         super().setUp()
@@ -300,3 +369,29 @@ class SaidInWordsTests(RunChainTestCase):
             products.validate(reader)
 
         self.assertIn(f"{fixed.name}, which is not", " ".join(refused.exception.messages))
+
+
+class MissingDayTests(RunChainTestCase):
+    """The first product's day 1 is never made: the run lacks that day's first step."""
+
+    def setUp(self):
+        super().setUp()
+        self.highest = self.make("highest", window_graph("ecmwf/aifs-tp", "tp", statistic="max"))
+        self.reader = self.make("reader", window_graph("ecmwf/highest", "tp", statistic="max"))
+        self.run_items[0].delete()
+        self.start(self.highest, self.reader)
+        self.close(self.run)
+
+    def test_it_holds_up_the_same_day_of_the_second_only(self):
+        self.assertEqual(self.made(self.highest), [(RUN_TIME, 2)])
+        self.assertEqual(self.made(self.reader), [(RUN_TIME, 2)])
+
+    def test_a_correction_to_the_next_day_still_reaches_the_second(self):
+        before = Item.objects.get(collection__derived_by=self.reader.engine_type).modified
+        self.run_items[-1].assets.get().save()
+
+        self.sweep()
+        self.sweep()
+
+        self.assertEqual(self.made(self.reader), [(RUN_TIME, 2)])
+        self.assertGreater(Item.objects.get(collection__derived_by=self.reader.engine_type).modified, before)

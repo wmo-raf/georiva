@@ -154,7 +154,7 @@ class PerRun(RunModeRules):
         return "No run of its forecast has closed yet: it has nothing to make until one does."
 
     def run_loads(self, product):
-        return set(checks._run_loads(product.graph))
+        return set(checks.run_loads(product.graph))
 
     def closed_run_units(self, product, closed):
         if closed.get("collection") not in {c.pk for c in forecast_runs.run_collections(product)}:
@@ -188,9 +188,10 @@ class PerRun(RunModeRules):
         ):
             return False
         now = timezone.now()
-        begins, run_start = load._instant(unit[WINDOW][0]), load._instant(unit[RUN])
+        begins, ends = (load._instant(end) for end in unit[WINDOW])
+        run_start = load._instant(unit[RUN])
         if not any(
-            forecast_windows.lost_to_retention(resolved[node_id], begins, run_start, now) for node_id in run_loads
+            forecast_windows.lost_to_retention(resolved[node_id], begins, ends, run_start, now) for node_id in run_loads
         ):
             return False
         return not retention.releases(item.collection, time=item.time, reference_time=item.reference_time, now=now)
