@@ -45,7 +45,9 @@ def reduce_dimension(data, reducer, dimension, context=None):
 def _reduce(data, method: str, ignore_nodata: bool, dimension):
     if dimension is None:
         raise ValueError(f"{method} reduces a cube along a dimension; call it inside reduce_dimension")
-    return getattr(data, method)(dim=dimension, skipna=ignore_nodata, keep_attrs=True)
+    # A sum of nothing is no value, not nought: a place missing every step stays missing.
+    extra = {"min_count": 1} if method == "sum" and ignore_nodata else {}
+    return getattr(data, method)(dim=dimension, skipna=ignore_nodata, keep_attrs=True, **extra)
 
 
 @process(standard=True, reducer=True, label="Mean", group=Group.ARITHMETIC, palette=True)
@@ -53,7 +55,7 @@ def mean(data, ignore_nodata=True, dimension=None):
     return _reduce(data, "mean", ignore_nodata, dimension)
 
 
-@process(id="sum", standard=True, reducer=True, label="Sum", group=Group.ARITHMETIC, palette=True)
+@process(id="sum", standard=True, reducer=True, label="Sum", group=Group.ARITHMETIC, palette=True, version="2")
 def sum_(data, ignore_nodata=True, dimension=None):
     return _reduce(data, "sum", ignore_nodata, dimension)
 

@@ -282,6 +282,26 @@ class RunGraphTests(PublishedDailyTemperature):
         self.assertEqual(result.attrs["units"], "degC")
         np.testing.assert_allclose(result.values, MEAN_DEGC, atol=1e-4)
 
+    def test_a_sum_over_t_leaves_out_missing_values_and_of_nothing_is_no_value(self):
+        for item in self.items:
+            data = np.full((HEIGHT, WIDTH), 275.0, dtype="float32")
+            data[0, 0] = np.nan  # no day holds a value here
+            if item.time == DAYS[1]:
+                data[0, 1] = np.nan
+            self.materializer.materialize_variable(
+                item=item,
+                variable=self.variable,
+                data=data,
+                bounds=[30.0, -2.0, 35.0, 2.0],
+                crs="EPSG:4326",
+                timestamp=item.time,
+            )
+        graph = reduce_over_t("sum", temporal_extent=RANGE, units="K")
+        with values.session() as s:
+            total = run.run_graph(graph, organisation=self.organisation, session=s).values
+        self.assertTrue(np.isnan(total[0, 0]))
+        np.testing.assert_allclose(total[0, 1:3], [550.0, 825.0], rtol=1e-6)
+
     def test_a_graph_calling_an_unknown_process_does_not_run(self):
         with values.session() as s, self.assertRaises(run.UnknownProcess):
             run.run_graph(
