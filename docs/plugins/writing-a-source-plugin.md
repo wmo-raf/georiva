@@ -114,7 +114,8 @@ Each selected entry provisions one `Collection`, one `Variable` per declared
 variable, and one `DataFeedCollectionLink`.
 
 Per-collection fields, besides `name`, `time_resolution` and `variables`:
-`description`, `default_interval_minutes` (pre-fills the link's interval),
+`description`, `default_interval_minutes` (the link's interval when the operator
+leaves it blank, in the wizard or adding the collection later),
 `groups`, and `is_forecast` — set it for a collection whose items belong to
 model runs, so each run is kept apart.
 
@@ -234,9 +235,38 @@ choose a naming scheme.
 
 **Fetch strategy is a separate concern.** `HTTPFetchStrategy` / `FTPFetchStrategy`
 know *how* to retrieve; your source knows *what*. Pass the strategy **class**
-(not an instance) — `Loader` instantiates it with no arguments. For
-queued APIs there is `FetchMode.ASYNC` with `check_status(job_id)`; look at
-`georiva-source-cds` rather than CHIRPS for that pattern.
+(not an instance) — `Loader` instantiates it with no arguments, so bind
+the configuration of one that needs some (below). For queued APIs there is
+`FetchMode.ASYNC` with `check_status(job_id)`; look at `georiva-source-cds` rather
+than CHIRPS for that pattern.
+
+`HTTPFetchStrategy` retries a passing server error itself, but hands a 429, or a
+503 with `Retry-After`, straight back: the Loader decides how long to wait. If
+your strategy calls the session directly, it sees those answers too, and should
+return them as failures rather than ask for something else. It asks for files
+uncompressed (`Accept-Encoding: identity`); a body sent compressed anyway is
+stored decoded, except a `.gz` file, which is stored as the `.gz` it is.
+
+`FTPFetchStrategy` speaks FTP, FTPS and SFTP:
+
+```python
+from functools import partial
+
+super().__init__(config, fetch_strategy=partial(FTPFetchStrategy, {
+    "protocol": "sftp",
+    "host": "sftp.example.org",
+    "username": config["username"],
+    "password": config["password"],   # or "private_key": the unencrypted key's text
+    "host_key": "ssh-ed25519 AAAAC3Nza...",
+}))
+```
+
+Over SFTP the server must show the `host_key` you give, or nothing is sent to it,
+so that a password never goes to someone else's machine. It takes a line of
+`ssh-keyscan <host>` or of a `known_hosts` file, or several. Leave it out and the
+connection is refused with an error that holds the key the server offered: check
+it with whoever runs the server, then set it. `"verify_host_key": False` trusts
+whoever answers. The strategy does not check an FTPS server's certificate.
 
 ### 5. Derived products — optional
 

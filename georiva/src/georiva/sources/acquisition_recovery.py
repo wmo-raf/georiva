@@ -185,13 +185,13 @@ def _backfill_feed_stats(run) -> None:
     """A crashed run never reached _update_run_stats, so a first-ever run
     leaves the feed claiming "Never run". Record the attempt — unless a newer
     run has already reported fresher truth."""
-    feed = run.data_feed
-    if feed.last_run_at and feed.last_run_at >= run.started_at:
-        return
-    feed.last_run_at = run.started_at
-    feed.last_run_status = "failed"
-    feed.last_run_message = "Interrupted — worker stopped mid-run"
-    feed.save(update_fields=["last_run_at", "last_run_status", "last_run_message"])
+    # Not `feed.save()`, which sets the feed's schedule from the row this sweep loaded (#1076).
+    before = Q(last_run_at__isnull=True) | Q(last_run_at__lt=run.started_at)
+    type(run.data_feed)._base_manager.filter(before, pk=run.data_feed_id).update(
+        last_run_at=run.started_at,
+        last_run_status="failed",
+        last_run_message="Interrupted — worker stopped mid-run",
+    )
 
 
 def recover_run(run) -> str:
