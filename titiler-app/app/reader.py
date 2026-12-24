@@ -20,8 +20,10 @@ happens — it is the seam every route already shares.
 
 import logging
 
+from rasterio._err import CPLE_BaseError
 from rasterio.errors import RasterioIOError
 from rio_tiler.constants import WGS84_CRS
+from rio_tiler.errors import PointOutsideBounds
 from rio_tiler.io import Reader
 
 from app import longitudes, store, vsicurl
@@ -126,4 +128,10 @@ class ResilientReader(Reader):
         # Laid out from 180 west, the cell centred on 180 is the first: its western half is just short of 180 east.
         if self._from_180_west and coord_crs == WGS84_CRS and self.bounds[2] < lon <= 180:
             lon -= 360
-        return super().point(lon, lat, coord_crs=coord_crs, **kwargs)
+        try:
+            return super().point(lon, lat, coord_crs=coord_crs, **kwargs)
+        except CPLE_BaseError as exc:
+            if "outside of projection domain" not in str(exc):
+                raise
+            # A satellite's grid has no coordinates for the far side of the Earth: the point is off the raster.
+            raise PointOutsideBounds(str(exc)) from exc

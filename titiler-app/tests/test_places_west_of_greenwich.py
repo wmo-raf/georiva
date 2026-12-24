@@ -275,3 +275,21 @@ def test_a_map_of_the_world_is_drawn_from_the_file_s_overviews(client, rendering
     drawn = pixels(ask(client, "/tiles/WebMercatorQuad/0/0/0.png"))
 
     assert (drawn[0][drawn[3] > 0] == 255).all()
+
+
+def test_a_click_a_projection_does_not_reach_finds_nothing(client, rendering, seed_cog):
+    """A geostationary satellite has no coordinates for the far side of the Earth."""
+    seed_cog(
+        time=TIME,
+        reftime=REFTIME,
+        data=numpy.full((10, 10), 7.0, "float32"),
+        bounds=(-5e6, -5e6, 5e6, 5e6),
+        crs="+proj=geos +h=35785831 +lon_0=0 +sweep=y +ellps=WGS84",
+    )
+    asked = kvp(REQUEST="GetFeatureInfo", INFOFORMAT="application/json", J="124", TIME=TIME, REFTIME=REFTIME)
+
+    there, here = (client.get(f"/{ORG}/wmts", params={**asked, "I": column}) for column in ("20", "128"))
+
+    assert there.status_code == 200, there.text
+    assert there.json()["value"] is None
+    assert here.json()["value"] == 7.0
