@@ -219,6 +219,19 @@ class ChangingTheDatasetTests(ThresholdAdminTestCase):
         self.next(self.choose(self.tp), levels="1")
         self.assertEqual(self.choose(self.temperature)["statistic"], "max")
 
+    def test_undo_running_total_left_in_the_steps_for_a_temperature_is_flagged(self):
+        """The steps are the user's once they are saved: the wizard says it does not fit, and goes no further."""
+        self.next(self.choose(self.tp), levels="1")
+        shown = self.choose(self.temperature)
+
+        flagged = self.soup(step_url("steps")).select(".gr-product-step--unfit")
+        self.assertEqual([step["id"] for step in flagged], ["step-load_undone"])
+        self.assertIn("takes a running total; Temperature is not one", flagged[0].get_text(" ", strip=True))
+        refused = self.client.post(step_url("steps"), {**shown, "action": "next"})
+        self.assertRedirects(refused, step_url("steps"))
+        self.client.post(step_url("steps"), {**shown, "action": "remove:load_undone"})
+        self.next(shown)
+
     def test_the_clean_up_is_sized_by_the_new_datas_grid(self):
         with mock.patch.object(products.create, "cell_km", return_value=5):
             self.next(self.choose(self.temperature), levels="1", simplify_km="7")
