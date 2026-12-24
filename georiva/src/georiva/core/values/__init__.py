@@ -17,8 +17,8 @@ Reads happen in a session::
         series = s.point_series(assets, lon, lat)
 
 and each call has a one-call helper (``values.field(asset)`` …) that is a
-session of its own. A field is north-up float32 with NaN for nodata, with its
-georeferencing (:class:`Field`).
+session of its own. A field is north-up float32 with NaN for nodata, from 180 west
+where it is kept on longitudes 0..360 (``longitudes.py``), with its georeferencing (:class:`Field`).
 
 What is read: a core ``Asset`` or its :class:`AssetLocation` — a local COG,
 read by range from the assets bucket, or a Remote COG, read by range from its

@@ -217,6 +217,13 @@ the store, and Titiler draws maps by reading the store itself.**
    turns the cells holding either missing value into gaps, then scales and offsets the rest, as xarray does. A vector
    is computed from its parts' real values. An array that does not give its packing in numbers is not read.
 
+   *Also amended by #1077:* **a map kept on longitudes 0..360 is read from 180 west.** Every place is asked for in
+   -180..180, so on such a grid everything west of Greenwich was off its edge. Core's value reader and Titiler put its
+   columns in the order ingestion puts a file's (`formats.grid.recentred`), a Remote COG's as a store's: a repeated 360
+   column is dropped, and the 180 column becomes the -180 one. A regional grid across the 180 line splits in two that
+   way, so the survey refuses it in words, as it does a store whose latitudes and longitudes are not evenly spaced. One
+   harvested before is read as it is stored.
+
 10. **Titiler follows the store's branch and refreshes on a miss.** It keeps the store open. When a requested step is
     empty in the snapshot it holds, it reopens the branch once and looks again; if the step is still empty the tile
     is an error. A blank tile is never served for a step that has a row. Rows, not the store, decide what is offered.

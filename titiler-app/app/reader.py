@@ -21,9 +21,10 @@ happens — it is the seam every route already shares.
 import logging
 
 from rasterio.errors import RasterioIOError
+from rio_tiler.constants import WGS84_CRS
 from rio_tiler.io import Reader
 
-from app import store, vsicurl
+from app import longitudes, store, vsicurl
 
 # Not merely a setting this module happens to read: no read below is correct
 # without it, because GDAL would otherwise cache a listing of the directory
@@ -86,10 +87,18 @@ class ResilientReader(Reader):
     offset is read with them applied, after its missing cells are masked, as
     Django's own reader (``core.values``) reads it (#1077). A file declaring
     neither is read in its own dtype, as it is.
+
+    A map kept on longitudes 0..360 is read from 180 west, so a place west of
+    Greenwich is on it (:mod:`app.longitudes`).
     """
 
     def __attrs_post_init__(self):
         self._open()
+        view = self._ctx_stack.enter_context(longitudes.from_180_west(self.dataset))
+        self._from_180_west = view is not None
+        if view is not None:
+            self.dataset = view
+            super().__attrs_post_init__()
         if any(scale != 1.0 for scale in self.dataset.scales) or any(self.dataset.offsets):
             # rio-tiler's own: every read made through this reader takes it.
             self.options = {"unscale": True, **self.options}
@@ -112,3 +121,9 @@ class ResilientReader(Reader):
             logger.warning("Retrying %s after a transient storage failure: %s", self.input, exc)
 
         super().__attrs_post_init__()
+
+    def point(self, lon, lat, coord_crs=WGS84_CRS, **kwargs):
+        # Laid out from 180 west, the cell centred on 180 is the first: its western half is just short of 180 east.
+        if self._from_180_west and coord_crs == WGS84_CRS and self.bounds[2] < lon <= 180:
+            lon -= 360
+        return super().point(lon, lat, coord_crs=coord_crs, **kwargs)
