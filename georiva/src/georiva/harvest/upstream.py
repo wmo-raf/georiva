@@ -16,11 +16,13 @@ from __future__ import annotations
 import logging
 import re
 import socket
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from functools import partial
+from itertools import chain
 from pathlib import Path
 from typing import Protocol
 from urllib.parse import quote, unquote, urljoin, urlsplit
@@ -128,6 +130,9 @@ class UpstreamCollection:
     assets: dict[str, UpstreamAsset] = field(default_factory=dict)
     #: The cube an Upstream store's collection describes; `None` when it describes none.
     cube: UpstreamCube | None = None
+    #: Other ids a feed may hold it by: in a catalog of plain files, the id it
+    #: has now depends on which others are linked beside it (#1077).
+    known_as: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -389,10 +394,11 @@ class UpstreamCatalogClient(Protocol):
     def describe_root(self) -> UpstreamRoot:
         """What the Upstream's root address says of it."""
 
-    def describe_collection(self, collection_id: str) -> UpstreamCollection | None:
+    def describe_collection(self, collection_id: str, store_href: str = "") -> UpstreamCollection | None:
         """The Upstream's own description of one collection; `None` when it says
         it has none. One that did not answer is raised, never `None`: the
-        survey judges on this, and a verdict can stop a feed (#1077)."""
+        survey judges on this, and a verdict can stop a feed (#1077). For a
+        feed, `store_href` is its store: see `collection_named`."""
 
     def bucket_region(self, bucket: str) -> str | None:
         """The region a public `s3://` bucket lives in; `None` when that cannot be found. Never raises."""
@@ -601,6 +607,46 @@ def _reference_system(value) -> str:
     return value.strip()[:100] if isinstance(value, str) else "defined"
 
 
+def collection_named(
+    collections: Iterable[UpstreamCollection], collection_id: str, store_href: str = ""
+) -> UpstreamCollection | None:
+    """The one of `collections` a feed holds as `collection_id`; `None` when there is none.
+
+    Folders of one name in a catalog of plain files share the id a feed may have
+    been given when only one of them was offered. The one meant is then the one
+    whose store is the feed's, `store_href`. Where none is, `UpstreamUnreachable`
+    is raised: the first would be a guess, and perhaps another model's data (#1077).
+    """
+    found = []
+    for collection in collections:
+        if collection.id == collection_id and not collection.known_as:
+            return collection
+        if collection_id == collection.id or collection_id in collection.known_as:
+            found.append(collection)
+    if len(found) < 2:
+        return found[0] if found else None
+    for collection in found:
+        if store_href and any(_is_kept_at(asset.href, store_href) for asset in collection.assets.values()):
+            return collection
+    ids = ", ".join(sorted(collection.id for collection in found))
+    raise UpstreamUnreachable(
+        f"upstream catalog has several collections called {collection_id!r} ({ids}), "
+        "and which of them this feed harvests could not be told"
+    )
+
+
+def _is_kept_at(href: str, store_href: str) -> bool:
+    """Whether `href` is the store at `store_href`, the `https` address a feed
+    keeps: an `s3://` href is, when that address is its bucket's own."""
+    from .asset_hosts import PinnedBuckets, s3_bucket_of
+
+    bucket = s3_bucket_of(href)
+    if bucket is None:
+        return href == store_href
+    host = urlsplit(store_href).hostname or ""
+    return host.startswith(f"{bucket.lower()}.s3.") and PinnedBuckets({bucket: host}).locate(href) == store_href
+
+
 def _parse_assets(assets, *, base_url: str = "") -> dict[str, UpstreamAsset]:
     if not isinstance(assets, dict):
         return {}
@@ -613,21 +659,53 @@ def parse_root(payload: dict, *, base_url: str = "") -> UpstreamRoot:
     of plain files only links to more files."""
     links = [link for link in payload.get("links") or [] if isinstance(link, dict) and link.get("href")]
     is_api = bool(payload.get("conformsTo")) or any(link.get("rel") in ("data", "search") for link in links)
-    children, child_hrefs = [], {}
+    titles, short_ids = {}, {}
     for link in links:
         if link.get("rel") != "child":
             continue
         href = urljoin(base_url, str(link["href"]))
         child_id = _child_id(urlsplit(href).path, is_api=is_api)
-        if child_id and child_id not in child_hrefs:
-            children.append(UpstreamCollection(id=child_id, title=str(link.get("title") or "")))
-            child_hrefs[child_id] = href
+        # An API's own id names one collection, however often it is linked.
+        if child_id and href not in titles and not (is_api and child_id in short_ids.values()):
+            titles[href] = str(link.get("title") or "")
+            short_ids[href] = child_id
+    names = {} if is_api else _names_told_apart(short_ids, base_url)
+    children, child_hrefs = [], {}
+    for href, title in titles.items():
+        child_id, known_as = names.get(href, (short_ids[href], frozenset()))
+        children.append(UpstreamCollection(id=child_id, title=title, known_as=known_as))
+        child_hrefs[child_id] = href
     return UpstreamRoot(
         is_api=is_api,
         children=children,
         child_hrefs=child_hrefs,
         own=parse_collection(payload, base_url=base_url) if payload.get("type") == "Collection" else None,
     )
+
+
+def _names_told_apart(short_ids: dict[str, str], base_url: str) -> dict[str, tuple[str, frozenset[str]]]:
+    """The id of each collection a catalog of plain files links to, by href, and
+    the other ids it may be held by. `short_ids` are their folders' names, and
+    one no other shares is the id. Those that share one are told apart by their
+    folder's path from the catalog, then their file's, then the whole address:
+    by what each is, never by the order they are linked in (#1077)."""
+    root = urlsplit(base_url).path.rpartition("/")[0] + "/"
+    forms = {}
+    for href, short in short_ids.items():
+        path = urlsplit(href).path
+        file = unquote(path.removeprefix(root))
+        folder, _, last = file.rstrip("/").rpartition("/")
+        if last.lower() not in ("collection.json", "catalog.json"):
+            folder = file.rstrip("/").removesuffix(".json")
+        forms[href] = [form for form in (short, folder, file, href) if form]
+    shared = Counter(short_ids.values())
+    held = Counter(form for listed in forms.values() for form in set(listed))
+    ids = {
+        href: listed[0] if shared[listed[0]] == 1 else next((form for form in listed if held[form] == 1), href)
+        for href, listed in forms.items()
+    }
+    taken = set(ids.values())
+    return {href: (ids[href], frozenset(set(listed) - taken)) for href, listed in forms.items()}
 
 
 def _child_id(path: str, *, is_api: bool) -> str | None:
@@ -1870,7 +1948,17 @@ class StacApiClient:
         if self._is_plain_files():
             yield from self._linked_collections(self.describe_root())
             return
-        for page, page_url in self._pages(f"{self.url}/collections"):
+        pages = self._pages(f"{self.url}/collections")
+        try:
+            first = next(pages)
+        except UpstreamNotFound:
+            # Nothing is there to ask: the address may be a catalog of plain files
+            # that does not name one. Only its root can say (#1077).
+            if self.describe_root().is_api:
+                raise
+            yield from self._linked_collections(self.describe_root())
+            return
+        for page, page_url in chain([first], pages):
             for payload in _listing(page, "collections", page_url):
                 if isinstance(payload, dict):
                     yield parse_collection(payload, base_url=page_url)
@@ -1879,7 +1967,8 @@ class StacApiClient:
         """Whether the Upstream is a catalog of plain files, with no listing to
         ask. Known once its root has been read; before that, only an address
         that names a file is worth reading the root for — an API is asked for
-        its collections directly, with no request it was not sent before."""
+        its collections directly, with no request it was not sent before, and the
+        root is read only if it has no such listing."""
         if self._root is None and urlsplit(self.url).path.lower().endswith(".json"):
             self.describe_root()
         return self._root is not None and not self._root.is_api
@@ -1901,7 +1990,7 @@ class StacApiClient:
             return []
         pool = ThreadPoolExecutor(max_workers=self.LISTING_CONCURRENCY, thread_name_prefix="upstream-listing")
         try:
-            asked = [pool.submit(self._follow, root.child_hrefs.get(child.id), child.id) for child in root.children]
+            asked = [pool.submit(self._follow, root.child_hrefs.get(child.id), child) for child in root.children]
             done, _late = wait(asked, timeout=self.listing_timeout)
         finally:
             # Those still waiting are not waited for: their threads end with their own requests' timeouts.
@@ -1911,8 +2000,8 @@ class StacApiClient:
             for child, answer in zip(root.children, asked, strict=True)
         ]
 
-    def _follow(self, href: str | None, collection_id: str) -> UpstreamCollection | None:
-        """The collection document at `href`, when it is on the operator's own
+    def _follow(self, href: str | None, offered: UpstreamCollection) -> UpstreamCollection | None:
+        """The collection document at `href`, `offered` by its link, when it is on the operator's own
         host: a child link is the Upstream's content. `None` when the Upstream says
         there is none, or that it is another catalog. Raises `UpstreamUnreachable`
         when it does not answer, or answers with anything else (#1077)."""
@@ -1929,7 +2018,7 @@ class StacApiClient:
             raise UpstreamUnreachable(f"upstream catalog answered with no collection for {url}")
         described = parse_collection(page, base_url=url)
         # The id the root's link gave is the one the operator was offered and picks by.
-        return replace(described, id=collection_id)
+        return replace(described, id=offered.id, known_as=offered.known_as)
 
     def list_items(self, collection_id: str, window: Window) -> Iterator[UpstreamItem]:
         params = {"limit": self.page_size}
@@ -2026,14 +2115,21 @@ class StacApiClient:
             self._root = parse_root(page, base_url=url)
         return self._root
 
-    def describe_collection(self, collection_id: str) -> UpstreamCollection | None:
+    def describe_collection(self, collection_id: str, store_href: str = "") -> UpstreamCollection | None:
         root = self.describe_root()
         if root.own is not None and root.own.id == collection_id:
             return root.own
-        href = root.child_hrefs.get(collection_id)
-        if href is None and root.is_api:
-            href = f"{self.url}/collections/{quote(collection_id, safe='')}"
-        return self._follow(href, collection_id)
+        if root.is_api:
+            href = root.child_hrefs.get(collection_id) or f"{self.url}/collections/{quote(collection_id, safe='')}"
+            return self._follow(href, UpstreamCollection(id=collection_id))
+        named = [child for child in root.children if collection_id == child.id or collection_id in child.known_as]
+        # One that is gone still counts among those sharing an id: another is not taken for it.
+        described = [self._follow(root.child_hrefs[child.id], child) for child in named]
+        if len(named) < 2:
+            return described[0] if described else None
+        return collection_named(
+            [found or child for found, child in zip(described, named, strict=True)], collection_id, store_href
+        )
 
     def bucket_region(self, bucket: str) -> str | None:
         """Asked of S3 itself, which names a bucket's region on any answer. This

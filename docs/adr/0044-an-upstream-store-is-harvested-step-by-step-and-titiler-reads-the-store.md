@@ -37,6 +37,13 @@ Amended when the open was warmed in advance (wmo-raf/georiva#684): each tile ser
 published Store assets as it starts, in the background, so the cost recorded under Consequences falls on the worker
 rather than a user's first map. Nothing is reversed.
 
+Amended when static catalogs were found to be read in part (wmo-raf/georiva#1077). An address is taken for a catalog of
+plain files when it has no `/collections` (404 or 410) and its root is not an API's; any other failure stays a failure.
+A collection in one is still named by its folder. Those whose folders share a name are named by their folder's path
+from the catalog's root (`gfs/v1`, `gefs/v1`), then by their file's, whatever order they are linked in. A feed set up
+under an id that is now shared follows the collection whose store is its own, and from then on holds it by the longer
+id; where none has its store, the harvest stops and removes nothing. Nothing is reversed.
+
 Amended by [ADR-0052](0052-stac-says-what-exists-a-store-says-how-it-is-laid-out.md): §5's shape is now read from
 the store's own metadata, with the collection's published chunking as a fallback, so §12's opening of the store moves
 ahead of the shape. Series-shaped stores stay refused.
