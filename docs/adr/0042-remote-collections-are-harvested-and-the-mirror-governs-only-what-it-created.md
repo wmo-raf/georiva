@@ -117,7 +117,12 @@ never copied.**
    (#1074), a grid in metres, on 0..360 or centred on the poles alike; only what the collection's extent grows by is
    in longitude and latitude. The Item records the CRS its upstream item states (the projection extension), and the
    file's own once it is materialized; until then an Item whose Upstream states none records none, and is shown as "Not stated" (a store's Items say
-   EPSG:4326, which their fields are read in). A file declaring no nodata is given none. Nor is the copy
+   EPSG:4326, which their fields are read in). A file declaring no nodata is given none. *Since #1077* two things
+   are not copied as they are, for our files say neither: a file packed with a scale and an offset is saved as the
+   values it stands for, in floats with NaN for nodata, so that no reader has a scale to apply; and a cell the
+   file's mask or alpha band hides is saved as nodata — the file's own value or, in a file declaring none, NaN, its
+   bands then floats. A file read remotely has its scale applied as it is read, in core, the wizard's estimated
+   range and Titiler alike. Nor is the copy
    clipped to the catalog's boundary, as an ingested file is (#726): its Remote neighbours are served as the
    Upstream publishes them, so a clipped copy would give a Mixed collection two footprints — in tiles, STAC bbox
    and timeseries alike. A `display` catalog crops both kinds alike, on the map only (ADR 0038). The item keeps
@@ -153,7 +158,8 @@ never copied.**
 
    - **A redirect is followed only to where the operator already pointed.** The catalog client follows a redirect
      whose target has the scheme, host and port of the catalog address the operator entered, up to a small number
-     of hops — the rule a `next` link already obeys. Any other redirect is a `source` failure naming the target.
+     of hops — the rule a `next` link already obeys. A port left out is the scheme's own, so `https://host` and
+     `https://host:443` are one place. Any other redirect is a `source` failure naming the target.
    - **An `s3://` href is translated, by a translation a person confirmed.** Catalogs commonly name a public
      bucket by `s3://bucket/key`, which is not an address we may open: inside our deployment `s3://` means our own
      object store, with our credentials. The survey works out the bucket's public `https` host, checks that it

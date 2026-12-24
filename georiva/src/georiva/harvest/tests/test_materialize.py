@@ -25,11 +25,13 @@ from django.test import TestCase, override_settings
 from django.urls import reverse
 from django_redis import get_redis_connection
 from rasterio.crs import CRS
+from rasterio.enums import ColorInterp
 from rasterio.io import MemoryFile
 from rasterio.transform import Affine
 from rasterio.warp import transform_bounds
 from wagtail import hooks
 
+from georiva.core import values
 from georiva.core.models import Asset, Item
 from georiva.core.storage.asset_location import AssetLocation
 from georiva.formats.tests.published import FolderBucket, place, place_in
@@ -474,6 +476,149 @@ class AMaterializedCopyHoldsWhatTheUpstreamFileHeldTests(MaterializeMixin, TestC
         self.copy_of(data)
 
         self.assertEqual((self.asset.stats_min, self.asset.stats_max), (18, 73))
+
+
+class TheCopyHoldsRealValuesTests(MaterializeMixin, TestCase):
+    """A packed file (integers with a scale and an offset) is saved as the values it stands for, and a
+    file's mask becomes nodata, so every reader finds the same values in the copy (#1077)."""
+
+    def setUp(self):
+        super().setUp()
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        self.enterContext(override_settings(GEORIVA_TEMP_DIR=str(self.root)))
+        self.writer = AssetWriter(FolderBucket(self.root / "assets"))
+
+    def copy_of(self, *bands, scales=None, offsets=None, nodata=None, valid=None, colorinterp=None):
+        """The materialized asset of a file holding ``bands`` as stored; ``valid`` is its internal mask."""
+        bands = numpy.stack(bands)
+        self.file = self.root / "upstream.tif"
+        with (
+            rasterio.Env(GDAL_TIFF_INTERNAL_MASK=True),
+            rasterio.open(
+                self.file,
+                "w",
+                driver="GTiff",
+                width=bands.shape[2],
+                height=bands.shape[1],
+                count=len(bands),
+                dtype=bands.dtype,
+                crs="EPSG:4326",
+                nodata=nodata,
+                transform=Affine(1, 0, 33, 0, -1, 5),
+            ) as out,
+        ):
+            if colorinterp:
+                out.colorinterp = colorinterp
+            out.write(bands)
+            if scales:
+                out.scales, out.offsets = scales, offsets
+            if valid is not None:
+                out.write_mask(valid)
+        self.upstream.files[rain_href(3)] = self.file.read_bytes()
+        self.harvest()
+        asset = self.asset_on(3)
+        self.assertEqual(self.materialize(asset.pk), MATERIALIZED)
+        asset.refresh_from_db()
+        return asset
+
+    def opened(self, asset):
+        return rasterio.open(self.root / "assets" / asset.href)
+
+    def field(self, path):
+        """What the platform's own value reader finds in the file at ``path``."""
+        with mock.patch.object(AssetLocation, "open_raster", lambda location: rasterio.open(path)):
+            return values.field(AssetLocation("https://data.upstream.example/rain.tif", Asset.Format.COG)).data
+
+    def test_a_packed_file_is_saved_as_the_values_it_stands_for(self):
+        packed = numpy.full((10, 9), 2500, dtype="int16")
+        packed[0, 0], packed[0, 1] = -9999, 100
+
+        asset = self.copy_of(packed, scales=(0.01,), offsets=(5.0,), nodata=-9999)
+
+        with self.opened(asset) as src:
+            self.assertEqual((src.scales, src.offsets), ((1.0,), (0.0,)))
+            copied = src.read(1, masked=True)
+        # The cell without data stays without: it is not -9999 scaled into a value.
+        self.assertTrue(copied.mask[0, 0])
+        self.assertEqual(copied.mask.sum(), 1)
+        self.assertAlmostEqual(float(copied[0, 1]), 6.0, places=5)
+        self.assertAlmostEqual(float(copied[5, 5]), 30.0, places=5)
+        self.assertAlmostEqual(asset.stats_min, 6.0, places=5)
+        self.assertAlmostEqual(asset.stats_max, 30.0, places=5)
+
+    def test_the_copy_reads_as_the_remote_file_did(self):
+        packed = numpy.arange(90, dtype="int16").reshape(10, 9)
+
+        asset = self.copy_of(packed, scales=(0.1,), offsets=(-20.0,), nodata=0)
+
+        remote, local = self.field(self.file), self.field(self.root / "assets" / asset.href)
+        self.assertAlmostEqual(float(remote[0, 5]), -19.5, places=5)
+        numpy.testing.assert_allclose(local, remote, atol=1e-5)
+
+    def test_each_band_is_scaled_by_its_own(self):
+        asset = self.copy_of(
+            numpy.full((10, 9), 100, dtype="int16"),
+            numpy.full((10, 9), 100, dtype="int16"),
+            scales=(1.0, 0.5),
+            offsets=(0.0, 3.0),
+        )
+
+        with self.opened(asset) as src:
+            self.assertEqual([float(band[0, 0]) for band in src.read()], [100.0, 53.0])
+
+    def test_large_packed_integers_keep_their_digits(self):
+        asset = self.copy_of(numpy.full((10, 9), 123_456_789, dtype="int32"), scales=(0.001,), offsets=(0.0,))
+
+        with self.opened(asset) as src:
+            self.assertAlmostEqual(float(src.read(1)[0, 0]), 123456.789, places=6)
+
+    def test_cells_an_internal_mask_hides_hold_no_value(self):
+        # 0 is a value here, so nothing but the mask says which cells have none.
+        data = numpy.zeros((10, 9), dtype="uint8")
+        data[5:], data[:2] = 40, 99
+        valid = numpy.ones((10, 9), dtype=bool)
+        valid[:2] = False
+
+        asset = self.copy_of(data, valid=valid)
+
+        numpy.testing.assert_array_equal(numpy.isnan(self.field(self.root / "assets" / asset.href)), ~valid)
+        self.assertEqual((asset.stats_min, asset.stats_max), (0, 40))
+
+    def test_cells_a_mask_hides_are_given_the_nodata_the_file_declares(self):
+        data = numpy.full((10, 9), 40, dtype="int16")
+        valid = numpy.ones((10, 9), dtype=bool)
+        valid[:2] = False
+        data[9, 8] = -1
+
+        asset = self.copy_of(data, nodata=-1, valid=valid)
+
+        with self.opened(asset) as src:
+            self.assertEqual((src.dtypes[0], src.nodata), ("int16", -1))
+            self.assertTrue((src.read(1)[:2] == -1).all())
+            self.assertEqual((src.read(1) == 40).sum(), 71)
+
+    def test_a_masked_packed_file(self):
+        data = numpy.full((10, 9), 2500, dtype="int16")
+        valid = numpy.ones((10, 9), dtype=bool)
+        valid[:2] = False
+
+        asset = self.copy_of(data, scales=(0.01,), offsets=(0.0,), valid=valid)
+
+        copied = self.field(self.root / "assets" / asset.href)
+        self.assertTrue(numpy.isnan(copied[:2]).all())
+        numpy.testing.assert_allclose(copied[2:], 25.0)
+
+    def test_cells_an_alpha_band_makes_transparent_hold_no_value(self):
+        data = numpy.full((10, 9), 40, dtype="uint8")
+        alpha = numpy.full((10, 9), 255, dtype="uint8")
+        alpha[:2] = 0
+
+        asset = self.copy_of(data, alpha, colorinterp=(ColorInterp.gray, ColorInterp.alpha))
+
+        copied = self.field(self.root / "assets" / asset.href)
+        self.assertTrue(numpy.isnan(copied[:2]).all())
+        self.assertTrue((copied[2:] == 40).all())
 
 
 class ASouthUpUpstreamFileIsKeptTheRightWayUpTests(MaterializeMixin, TestCase):

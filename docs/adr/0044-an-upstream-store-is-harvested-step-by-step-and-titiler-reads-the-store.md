@@ -236,7 +236,8 @@ the store, and Titiler draws maps by reading the store itself.**
 
     **The store's reader follows redirects, so we ask first.** Icechunk's HTTP reader follows a redirect to any
     host, and nothing turns that off. So a file of a web place is asked for (one byte) by our own reader, which
-    connects only at an address it judged and follows no redirect: by the sample read, the file each chosen field
+    connects only at an address it judged (IPv4 first, the next only when one cannot be connected to, as for a COG's
+    file) and follows no redirect: by the sample read, the file each chosen field
     is read from; and by every harvest, one file of each pinned web place, found among the newest step of each run
     in the window — settled runs too, which a harvest does not list again but the tile server still reads. A web
     place no run in the window reads from has nothing to serve, and is not asked about. The file is found by a
