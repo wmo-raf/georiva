@@ -235,6 +235,17 @@ class SpiTests(SimpleTestCase):
         self.assertTrue(np.isnan(index.values[:2]).all())
         self.assertEqual(int(np.isfinite(index.values[2]).sum()), 10)
 
+    def test_a_fit_a_hair_off_the_datas_grid_gives_the_same_index(self):
+        totals = rolling_sum(cube(self.data), SCALE)
+        moved = {name: band.assign_coords(x=band["x"] + 1e-12) for name, band in self.parameters.items()}
+        np.testing.assert_array_equal(spi(totals, **moved).values, spi(totals, **self.parameters).values)
+
+    def test_a_fit_on_another_grid_is_refused(self):
+        totals = rolling_sum(cube(self.data), SCALE)
+        moved = {name: band.assign_coords(x=band["x"] + 0.5) for name, band in self.parameters.items()}
+        with self.assertRaisesRegex(ValueError, "not on one grid"):
+            spi(totals, **moved)
+
     def test_data_in_another_unit_than_the_fit_is_refused(self):
         totals = rolling_sum(cube(self.data / 1000, units="m"), SCALE)
         with self.assertRaisesMessage(ValueError, "one unit"):

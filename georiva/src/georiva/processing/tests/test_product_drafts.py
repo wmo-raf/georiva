@@ -148,11 +148,23 @@ def dekad(index):
     return {"resolution": "dekad", "index": index}
 
 
+def daily_slot_normal():
+    """The normal of the daily temperature for the calendar slot ``slot``."""
+    graph = reduce_over_t(units="degC")
+    graph["process_graph"]["reduce"] = {
+        "process_id": "slot_normal",
+        "arguments": {"data": {"from_node": "load"}, "slot": {"from_parameter": "slot"}, "min_count": 1},
+        "result": True,
+    }
+    return graph
+
+
 class VariantTests(DraftTestCase):
     """A variant's values are not in the digest: changing them adds and retracts units only."""
 
     def setUp(self):
         super().setUp()
+        self.product.graph = daily_slot_normal()
         self.product.variants = {"slot": products.VARIANT_ITEMS}
         self.product.arguments = {"range": RANGE, "slot": [dekad(1), dekad(2)]}
         self.product.save()

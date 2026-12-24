@@ -3,6 +3,7 @@ Engine tests — a live derived product's unit run through run()/run_unit(), on 
 real rasters, asserting on the records it produces.
 """
 
+import copy
 from datetime import UTC, datetime
 from unittest.mock import MagicMock, patch
 
@@ -10,11 +11,12 @@ import numpy as np
 from django.utils import timezone
 
 from georiva.core.models import Asset, Item
+from georiva.processing import products
 from georiva.processing.engine import run
 from georiva.processing.models import DerivationLink, DerivationRun
 from georiva.processing.units import OutputAsset, unit_hash
 
-from .workflow_data import LiveMeanTemperature
+from .workflow_data import LiveMeanTemperature, reduce_over_t
 
 
 def _mock_writer():
@@ -90,6 +92,41 @@ class UnitThroughTheEngineTests(LiveMeanTemperature):
         self.assertEqual(DerivationLink.objects.filter(derived_item_id=second.item_id).count(), 3)
         item = Item.objects.get(pk=second.item_id)
         self.assertEqual(item.properties["derivation"]["input_hash"], second.input_hash)
+
+    def republish(self, graph):
+        products.edit(self.product, graph=graph)
+        products.publish(self.product)
+        self.engine = products.product_units(self.engine_type)
+
+    def test_an_output_made_as_areas_keeps_no_raster_of_the_workflow_before(self):
+        """The Item says what is true of what it holds now, and the raster's file goes with it (#1078)."""
+        item = Item.objects.get(pk=self.run_unit().item_id)
+        raster = item.assets.get()
+        graph = copy.deepcopy(self.product.graph)
+        nodes = graph["process_graph"]
+        nodes["reduce"].pop("result")
+        nodes["areas"] = {
+            "process_id": "contour_areas",
+            "arguments": {"data": {"from_node": "reduce"}, "levels": [0]},
+            "result": True,
+        }
+        self.republish(graph)
+
+        deleting = patch("georiva.core.storage.asset_deletion.dispatch")
+        with deleting as deleted, self.captureOnCommitCallbacks(execute=True):
+            self.assertEqual(self.run_unit().item_id, item.pk)
+
+        self.assertEqual([a.format for a in item.assets.all()], [Asset.Format.GEOJSON])
+        self.assertIn(raster.href, {href for call in deleted.call_args_list for href in call.args[0]})
+        item.refresh_from_db()
+        self.assertEqual((item.width, item.height), (None, None))
+        self.assertEqual(item.bounds, item.assets.get().extent)
+
+    def test_an_output_made_again_keeps_its_asset(self):
+        first = Item.objects.get(pk=self.run_unit().item_id).assets.get()
+        self.republish(reduce_over_t("max", units="degC"))
+
+        self.assertEqual(Item.objects.get(pk=self.run_unit().item_id).assets.get().pk, first.pk)
 
     def test_dispatch_fans_out_one_task_per_unit(self):
         units = [self.unit, {**self.unit, "n": 2}]

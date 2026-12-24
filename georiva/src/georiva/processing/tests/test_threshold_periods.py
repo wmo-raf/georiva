@@ -74,7 +74,6 @@ class PerPeriodTestCase(PublishedDailyTemperature, PublishedDekadalRainfall):
                 bounds=[30.0, -6.0, 37.0, 0.0],
                 crs="EPSG:4326",
                 timestamp=ARRIVING,
-                checksum=f"{slug}/1",
             )
         return collection, variable
 

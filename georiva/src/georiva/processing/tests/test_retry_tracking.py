@@ -92,6 +92,7 @@ class InputStaleReasonTests(LiveMeanTemperature):
             unit_hash=unit_hash(self.unit),
             input_hash="STALE",
             status=DerivationRun.Status.COMPLETED,
+            produced_item=self.other_item,
         )
 
         sweep_stale_units(dispatch=False)

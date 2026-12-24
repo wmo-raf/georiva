@@ -123,14 +123,17 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
      `time_resolution`: a month, dekad or pentad as a calendar period, a year from 1 January, a step of hours or
      days from the period's own time; a resolution with no period of fixed length (seasonal, a climatology) takes no
      window above 1. A step that totals the window (`rolling_sum`) reads its size from `lookback` too. The output is
-     the result's step at the unit's period.
+     the result's step at the unit's period. In any run mode, a step whose window reaches across a missing period
+     has no total.
      The lookback is asked, and shown, with when the product runs (the wizard's step and Settings), for a product
      run per arrival and for any other whose workflow reads it (a fit to 3-month totals). A process parameter
      declared `Field.LOOKBACK` is bound to it when the step is added; one given another size is refused in words.
      A product matching each period to what another product made for its slot (an SPI to its fit) reads as many
      periods as that product was made from, where that product names a lookback.
    - Readiness stays generic: the required inputs are present. Conditions on the data (a minimum count of years)
-     belong to the process.
+     belong to the process. A `per_run` unit also needs its window whole: the step at its end, and the one at its
+     start or, for the run's first window, the run's first step (the first the run is expected to hold, else one no
+     further from the run's start than its steps are apart).
    - A `per_arrival` product's arriving input is the `load_collection` whose temporal extent is the graph parameter
      `period`; a unit is `{product, period, …its variants' values}` and gives that load the period's instant.
      Ingestion publishing a period and the engine making one both queue the units it arrives for, and wake the
@@ -143,13 +146,16 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
     Settings') a value of a kind that may vary is made one, changed or made one value again: "items" is offered for a
     calendar slot only, "collections" for any. A step's own value made a variant becomes a parameter of the product,
     named after its argument. Variants are kept in the draft with the graph and arguments, so a live product's
-    change waits for publishing, which runs only the units added and retracts those removed. A separate collection's address name is the product's
+    change waits for publishing, which runs only the units added and retracts those removed. Every
+    variant is read by a step: removing the step takes the variant and its values away, and a product with one no
+    step reads is refused. A separate collection's address name is the product's
     with the value added (`relative: true` makes `<slug>-relative`; `false` adds nothing). A list of levels for one output (thresholds) is an argument,
     not a variant.
 
 11. **A digest decides what is stale.** It covers the canonical graph, the fixed arguments and the id and `version`
     of every process the graph uses. Package versions are not part of it; a process's `version` is bumped when its
-    behaviour changes. The idempotency key of a unit becomes its input checksums, the digest and its variant values.
+    behaviour changes. The idempotency key of a unit becomes its inputs (each Item and Asset it reads, and when
+    the Asset was last written), the digest and its variant values.
     A product records the version of each process it was published with. When its digest differs from the published
     one only because a process it calls has a later version — its graph, arguments and variants as published — it
     is not "changed since published": it takes the new versions as published by itself and rebuilds every output it
@@ -160,12 +166,19 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
     published or discarded. Publishing validates the product and shows how many units will run, asking for
     confirmation above 100. A changed digest rebuilds every output; changed variant values only add the new units and
     retract the removed ones (ADR 0041). Preview is offered at any time but is not required to publish.
+    What the product no longer makes leaves nothing behind (#1078). A unit removed is forgotten whatever became of
+    it — parked, failed or running, not only one with an output — and a task still queued for it makes nothing. An
+    Item built again keeps only the assets that build wrote: a raster now made as areas, or a band no longer made,
+    goes with its file. The outputs of a forecast run that is open again are not among those withdrawn: they stand
+    until the run closes and they are made anew.
 
 13. **Recompute follows lineage.** When an input Item is replaced, the outputs linked to it by `DerivationLink` are
     stale and rebuilt through the same path as a digest change. This is what makes lookback windows safe.
     An Item is replaced when it is published again (ingestion re-publishing a period, or a product making an output
     again), whatever the run mode of the products made from it; the outputs made again are published in turn, so a
     correction runs down a chain. A product paused, or changed since it was published, is left as it is.
+    An input replaced while a unit reading it runs is taken up by the next derivations sweep, which finds that the
+    unit's inputs are no longer those it recorded.
 
 14. **Outputs are provisioned on publish.** The output Collections and Variables are created in the catalog chosen
     in the wizard (by default, the first input's catalog), `private` by default, with name, unit and styling from the
@@ -203,7 +216,10 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
     of its own organisation, whatever its visibility, and the `public` collections of others, named
     `<organisation>/<catalog>/<collection>`. Products read own-organisation and public collections, one rule:
     `Collection.objects.readable_by_org(organisation)`. A forecast is loaded one run at a time. A slot collection carries a `slot`
-    coordinate. openEO's dimension names are used throughout; wrappers around xclim and earthkit rename `t` to `time`
+    coordinate; any cube but a forecast run's carries the collection's `time_resolution`, by which a later step
+    tells a missing period. Two fields are combined on one grid only: coordinates a rounding apart (a tenth of a
+    cell at most) are taken as the same cells, and any other grid is refused, never matched on what they share.
+    openEO's dimension names are used throughout; wrappers around xclim and earthkit rename `t` to `time`
     at their boundary. Tasks run on `georiva-processing` with dask's synchronous scheduler.
 
 17. **A calendar slot is a property, not a date.** A slot Item keeps `time` = the slot's start in the baseline's first

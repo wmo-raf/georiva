@@ -139,7 +139,7 @@ def sweep_derivations():
 
     Three independent recovery passes, none depending on an event:
       1. ``sweep_stale_units`` — recomputes units whose inputs changed since they
-         were last derived (recorded ``input_hash`` ≠ current).
+         were last derived (``staleness.input_state``).
       2. ``reclaim_stale_running`` — re-dispatches units stuck in RUNNING past the
          lock timeout (a worker died mid-unit), which pass 1 never inspects.
       3. ``resurrect_not_ready_units`` — re-dispatches parked NOT_READY units

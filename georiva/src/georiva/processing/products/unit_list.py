@@ -35,6 +35,23 @@ def units(product, *, runs=None) -> list[dict]:
     return run_modes.run_mode(product).units(product, _variant_combinations(product), runs=runs)
 
 
+def kept_units(product) -> list[dict]:
+    """The units whose outputs publishing ``product`` keeps: its units, and those of a run that is open
+    again. A reopened run's outputs stand until it closes and they are made anew (ADR 0066 §12)."""
+    return units(product, runs=known_runs(product))
+
+
+def makes(product, unit: dict) -> bool:
+    """Whether ``unit`` is still one of ``product``'s by its variants' values and its window: a unit parked or
+    queued before the product was published without them is not. Its run or period is not asked about."""
+    own = {name: value for name, value in unit.items() if name not in (RUN, WINDOW, PERIOD)}
+    if unit_hash(own) not in {unit_hash(combination) for combination in _variant_combinations(product)}:
+        return False
+    if WINDOW not in unit:
+        return True
+    return list(unit[WINDOW]) in [found[WINDOW] for found in run_windows(product, unit[RUN])]
+
+
 def why_no_units(product) -> str:
     """Why ``product`` has no unit yet, in words: what it waits for, or a variant naming no values."""
     waiting = run_modes.run_mode(product).waiting_for(product)
@@ -76,14 +93,22 @@ def closed_runs(product) -> list[datetime]:
     """The reference times of the runs ``product`` makes outputs of: those closed in every forecast it reads."""
     from georiva.ingestion.models import RunIngestion
 
-    collections = run_collections(product)
-    if not collections:
-        return []
-    closed = None
-    for collection in collections:
-        times = set(RunIngestion.closed(collection).values_list("reference_time", flat=True))
-        closed = times if closed is None else closed & times
-    return sorted(closed)
+    return _in_every_forecast(product, RunIngestion.closed)
+
+
+def known_runs(product) -> list[datetime]:
+    """The reference times of the runs every forecast ``product`` reads has, closed or open."""
+    from georiva.ingestion.models import RunIngestion
+
+    return _in_every_forecast(product, lambda collection: RunIngestion.objects.filter(collection=collection))
+
+
+def _in_every_forecast(product, runs_of) -> list[datetime]:
+    """The reference times ``runs_of`` finds in every one of the forecasts ``product`` reads."""
+    found = [
+        set(runs_of(collection).values_list("reference_time", flat=True)) for collection in run_collections(product)
+    ]
+    return sorted(set.intersection(*found)) if found else []
 
 
 def arrival_collection(product):

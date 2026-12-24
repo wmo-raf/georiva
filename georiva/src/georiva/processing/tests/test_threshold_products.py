@@ -19,6 +19,7 @@ from shapely.geometry import shape
 from georiva.core.models import Asset, Item
 from georiva.core.storage import storage
 from georiva.events.context import ensure_context
+from georiva.harvest.models import HarvestFeed
 from georiva.ingestion.models import RunIngestion
 from georiva.processing import products
 from georiva.processing.models import (
@@ -27,6 +28,7 @@ from georiva.processing.models import (
     ProductOutputPublished,
     ProductOutputRetracted,
 )
+from georiva.processing.testing import run_queued_unit
 from georiva.processing.workflows.templates import template_catalogue
 
 from .workflow_data import RUN_TIME, PublishedForecastRainfall, publish_forecast_run
@@ -315,6 +317,46 @@ class PerRunOutputTests(ThresholdProductTestCase):
         sources = DerivationLink.objects.filter(derived_item=first).values_list("source_item__time", flat=True)
         self.assertEqual(sorted(sources), [RUN_TIME + timedelta(hours=h) for h in (6, 12, 18, 24)])
 
+    def reopened(self):
+        """The run, reopened as a late file reopens it."""
+        self.run.refresh_from_db()
+        self.run._reopen()
+        self.run.save()
+
+    def test_publishing_while_a_run_is_reopened_keeps_that_runs_outputs(self):
+        made = [item.pk for item in self.outputs()]
+        self.reopened()
+        products.edit(self.product, arguments={**self.product.arguments, "levels": [40]})
+
+        self.assertEqual(products.plan(self.product).retract, [])
+        self.start()
+
+        self.assertEqual([item.pk for item in self.outputs()], made)
+        self.run.close(RunIngestion.Closer.MANUAL)
+        products.run_units(self.product, dispatch=False)
+        _, document = self.document(self.outputs()[0])
+        self.assertEqual([f["properties"]["level"] for f in document["features"]], [40])
+
+    def test_a_day_no_longer_made_is_withdrawn_of_a_reopened_run_too(self):
+        first, second = self.outputs()
+        self.reopened()
+        products.edit(self.product, arguments={**self.product.arguments, "days": 1})
+
+        self.assertEqual([unit["window"][1] for unit in products.plan(self.product).retract], ["2026-03-03T00:00:00Z"])
+        self.start()
+
+        self.assertEqual([item.pk for item in self.outputs()], [first.pk])
+
+    def test_a_task_queued_for_a_day_no_longer_made_makes_nothing(self):
+        first, second = self.outputs()
+        queued = products.units(self.product)[1]
+        products.edit(self.product, arguments={**self.product.arguments, "days": 1})
+        self.start()
+
+        run_queued_unit(engine_type=self.product.engine_type, unit=queued)
+
+        self.assertEqual([item.pk for item in self.outputs()], [first.pk])
+
     def test_pruning_the_run_retracts_its_areas_and_their_files(self):
         from georiva.core import retention
 
@@ -528,6 +570,20 @@ class StoreHarvestedForecastTests(PublishedForecastRainfall):
         self.assertFalse(wet.is_empty)
         west, south, east, north = wet.bounds
         self.assertTrue(20 <= west < 30 and 50 < east <= 60 and -10 <= south < 0 and 0 < north <= 10)
+
+    def test_a_run_that_leaves_the_feeds_rolling_window_leaves_its_outputs(self):
+        """#1078: they go when they age out of their own collection, not before."""
+        with inline_unit_tasks(), ensure_context(actor="test", organisation_id=self.organisation.pk):
+            products.start(self.store_product)
+        self.store_product.refresh_from_db()
+        output = self.store_product.output_collection
+        type(output).objects.filter(pk=output.pk).update(retain_past_forecasts=True)
+        HarvestFeed.objects.filter(collection_links__collection=self.collection_harvested).update(rolling_window_days=1)
+
+        with inline_unit_tasks(), self.captureOnCommitCallbacks(execute=True):
+            Item.objects.filter(collection=self.collection_harvested).delete()
+
+        self.assertEqual(Item.objects.filter(collection=output).count(), 2)
 
     def test_a_variable_its_store_declares_a_running_total_is_said_to_be_declared_otherwise(self):
         """The dev stack's AIFS total precipitation: its store says a sum since the run's start, its
