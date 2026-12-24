@@ -163,8 +163,14 @@ def period_loads(graph: dict) -> list[str]:
 
 def _variant_problems(product) -> list[str]:
     arguments = product.arguments or {}
+    read = workflow.parameters_named(product.graph)
     problems = []
     for name, becomes in sorted((product.variants or {}).items()):
+        if name not in read:
+            problems.append(
+                f"No step reads the variant {name!r}: each of its values would make the same output. "
+                "Saving the product's Steps takes it away"
+            )
         values = arguments.get(name)
         if not isinstance(values, list) or not values:
             problems.append(f"The variant {name!r} names no list of values in the product's arguments")

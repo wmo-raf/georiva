@@ -27,6 +27,7 @@ from georiva.processing.models import (
     ProductOutputPublished,
     ProductOutputRetracted,
 )
+from georiva.processing.testing import run_queued_unit
 from georiva.processing.workflows.templates import template_catalogue
 
 from .workflow_data import RUN_TIME, PublishedForecastRainfall, publish_forecast_run
@@ -314,6 +315,46 @@ class PerRunOutputTests(ThresholdProductTestCase):
         first = self.outputs()[0]
         sources = DerivationLink.objects.filter(derived_item=first).values_list("source_item__time", flat=True)
         self.assertEqual(sorted(sources), [RUN_TIME + timedelta(hours=h) for h in (6, 12, 18, 24)])
+
+    def reopened(self):
+        """The run, reopened as a late file reopens it."""
+        self.run.refresh_from_db()
+        self.run._reopen()
+        self.run.save()
+
+    def test_publishing_while_a_run_is_reopened_keeps_that_runs_outputs(self):
+        made = [item.pk for item in self.outputs()]
+        self.reopened()
+        products.edit(self.product, arguments={**self.product.arguments, "levels": [40]})
+
+        self.assertEqual(products.plan(self.product).retract, [])
+        self.start()
+
+        self.assertEqual([item.pk for item in self.outputs()], made)
+        self.run.close(RunIngestion.Closer.MANUAL)
+        products.run_units(self.product, dispatch=False)
+        _, document = self.document(self.outputs()[0])
+        self.assertEqual([f["properties"]["level"] for f in document["features"]], [40])
+
+    def test_a_day_no_longer_made_is_withdrawn_of_a_reopened_run_too(self):
+        first, second = self.outputs()
+        self.reopened()
+        products.edit(self.product, arguments={**self.product.arguments, "days": 1})
+
+        self.assertEqual([unit["window"][1] for unit in products.plan(self.product).retract], ["2026-03-03T00:00:00Z"])
+        self.start()
+
+        self.assertEqual([item.pk for item in self.outputs()], [first.pk])
+
+    def test_a_task_queued_for_a_day_no_longer_made_makes_nothing(self):
+        first, second = self.outputs()
+        queued = products.units(self.product)[1]
+        products.edit(self.product, arguments={**self.product.arguments, "days": 1})
+        self.start()
+
+        run_queued_unit(engine_type=self.product.engine_type, unit=queued)
+
+        self.assertEqual([item.pk for item in self.outputs()], [first.pk])
 
     def test_pruning_the_run_retracts_its_areas_and_their_files(self):
         from georiva.core import retention

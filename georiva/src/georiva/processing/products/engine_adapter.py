@@ -46,6 +46,17 @@ class ProductUnits:
 
     # -- units
 
+    def makes(self, unit) -> bool:
+        """Whether ``unit`` is one the product makes, as it is published now (:func:`.unit_list.makes`).
+
+        Asked under the product's row lock, once the unit's run is taken: a publish under way is waited
+        for, and one that begins later finds the run and forgets it.
+        """
+        with transaction.atomic():
+            rows = type(self.product).objects.select_for_update(no_key=True)
+            published = rows.filter(pk=self.product.pk).first()
+            return published is not None and unit_list.makes(published, unit or {})
+
     def candidate_units(self, trigger):
         # A fixed product runs when it is published or run by hand, never for an arrival;
         # a per-run product, besides, for a run that closed in a forecast it reads.

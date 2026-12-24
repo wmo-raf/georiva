@@ -31,7 +31,7 @@ logger = logging.getLogger(__name__)
 
 @dataclass
 class UnitResult:
-    status: str  # completed | skipped | not_ready | retracted | locked | failed
+    status: str  # completed | skipped | not_ready | retracted | dropped | locked | failed
     item_id: int | None = None
     input_hash: str = ""
     event_id: object = None  # the DerivationAttemptFinished this attempt wrote, if any
@@ -196,6 +196,22 @@ def _register_document(item, oa, writer):
     )
     settle_item(item, row, asset, added=added)
     return [asset]
+
+
+def _drop_superseded_assets(item, written) -> None:
+    """Delete the assets ``item`` has from an earlier build that this one did not write: a raster now made as
+    areas, a band no longer made. Their files follow on commit (ADR 0032)."""
+    from georiva.core import grids
+    from georiva.core.models import Asset, Item
+
+    superseded = Asset.objects.filter(item=item).exclude(pk__in=[asset.pk for asset in written])
+    if not superseded.exists():
+        return
+    row = Item.objects.select_for_update(of=("self",)).select_related("collection").get(pk=item.pk)
+    superseded.delete()
+    grids.settle(row)
+    for name in grids.ITEM_FIELDS:
+        setattr(item, name, getattr(row, name))
 
 
 def _write_links(item, resolved, product, input_hash: str):
@@ -369,6 +385,9 @@ def _run_unit(
         return UnitResult(status="locked")
     logger.info("[unit %s] %s lock acquired (run_id=%s worker=%s)", pos, tag, run.pk, worker_id or "-")
 
+    if not product.makes(unit):
+        return _drop(product, unit, run, pos, tag)
+
     try:
         logger.info("[unit %s] %s step 1/6 — resolving inputs…", pos, tag)
         resolved = product.resolve_inputs(unit)
@@ -475,6 +494,7 @@ def _run_unit(
                     ",".join(oa.roles),
                 )
                 written.extend(_register_asset(item, oa, writer, materializer, clipper, out_item.bounds))
+            _drop_superseded_assets(item, written)
             # Every COG widened it already; a GeoJSON document has nothing else to do it.
             item.collection.widen_extent(item.time, item.time, item.bounds)
             _write_links(item, resolved, product, ihash)
@@ -505,6 +525,12 @@ def _run_unit(
         _log_progress(origin, unit_total)
         return UnitResult(status="completed", item_id=item.pk, input_hash=ihash, event_id=event.pk)
 
+    except DerivationRun.NotUpdated:
+        # Its row went while it ran: the product was published without this unit, or deleted.
+        # Nothing it registered is committed.
+        logger.info("[unit %s] %s DROPPED — its product stopped making it while it ran", pos, tag)
+        return UnitResult(status="dropped")
+
     except Exception as exc:
         logger.exception(
             "[unit %s] %s FAILED after %.1fs — %s",
@@ -516,6 +542,23 @@ def _run_unit(
         run.mark_failed(str(exc))
         _log_progress(origin, unit_total)
         raise
+
+
+def _drop(product, unit, run, pos, tag) -> UnitResult:
+    """Forget a unit its product no longer makes, and withdraw what it made: it was queued or parked before
+    the product was published without it."""
+    from django.db import transaction
+
+    from georiva.core.models import Item
+
+    logger.info("[unit %s] %s DROPPED — its product no longer makes it", pos, tag)
+    with transaction.atomic():
+        item = Item.objects.filter(pk=run.produced_item_id).select_related("collection__catalog").first()
+        if item is not None:
+            product.retracted(unit, item)
+            Item.objects.filter(pk=item.pk).delete_locked()
+        run.delete()
+    return UnitResult(status="dropped")
 
 
 def _retract(product, unit, run, pos, tag, missing, origin, unit_total) -> UnitResult:
