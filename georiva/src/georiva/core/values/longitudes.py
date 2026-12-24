@@ -21,19 +21,25 @@ from georiva.formats.grid import recentred, require_degrees
 def from_180_west(src):
     """``src``, an open raster, with its columns from 180 west where it keeps them otherwise; itself
     where it does not, or where its columns cannot be put so (:func:`misplaced`)."""
-    cells = _in_degrees(src)
+    laid_out = laid_out_from_180_west(src.transform, src.crs, src.width, src.height)
+    return _From180West(src, *laid_out) if laid_out else src
+
+
+def laid_out_from_180_west(grid: Affine, crs, width: int, height: int) -> tuple[np.ndarray, Affine] | None:
+    """``(columns, transform)`` of a grid as :func:`from_180_west` reads it: which of its columns goes in each
+    place, and where they then are. None for one read as it is stored. ``crs`` is a rasterio ``CRS`` or None."""
+    cells = _in_degrees(grid, crs, width, height)
     if cells is None or cells[1][-1] <= 180:
-        return src
+        return None
     latitudes, longitudes = cells
     try:
         require_degrees(latitudes, longitudes, "latitude", "longitude", "")
         columns, placed = recentred(longitudes, "longitude")
     except UnsupportedGridError:
-        return src
+        return None
     if placed[0] == longitudes[0]:
-        return src
-    grid = src.transform
-    return _From180West(src, columns, Affine(grid.a, 0.0, placed[0] - grid.a / 2, 0.0, grid.e, grid.f))
+        return None
+    return columns, Affine(grid.a, 0.0, placed[0] - grid.a / 2, 0.0, grid.e, grid.f)
 
 
 def misplaced(latitudes: np.ndarray, longitudes: np.ndarray) -> str:
@@ -55,16 +61,15 @@ def misplaced(latitudes: np.ndarray, longitudes: np.ndarray) -> str:
 
 def raster_misplaced(src) -> str:
     """:func:`misplaced`, of an open raster; empty for one on a projected grid, or that does not say its CRS."""
-    cells = _in_degrees(src) if src.crs is not None else None
+    cells = _in_degrees(src.transform, src.crs, src.width, src.height) if src.crs is not None else None
     return misplaced(*cells) if cells is not None else ""
 
 
-def _in_degrees(src) -> tuple[np.ndarray, np.ndarray] | None:
-    """The latitudes and longitudes ``src``'s cells are centred on, as stored; None for a projected or a turned grid."""
-    grid = src.transform
-    if (src.crs is not None and not src.crs.is_geographic) or grid.a <= 0 or grid.b or grid.d:
+def _in_degrees(grid: Affine, crs, width: int, height: int) -> tuple[np.ndarray, np.ndarray] | None:
+    """The latitudes and longitudes its cells are centred on, as stored; None for a projected or a turned grid."""
+    if (crs is not None and not crs.is_geographic) or grid.a <= 0 or grid.b or grid.d:
         return None
-    return _centres(grid.f, grid.e, src.height), _centres(grid.c, grid.a, src.width)
+    return _centres(grid.f, grid.e, height), _centres(grid.c, grid.a, width)
 
 
 def _centres(edge: float, cell: float, count: int) -> np.ndarray:

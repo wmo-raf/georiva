@@ -100,8 +100,11 @@ def _newest_asset_grid(collection) -> tuple[int | None, int | None]:
         return (None, None)
     asset = (
         values.cogs(Asset.objects.filter(variable__collection=collection, width__isnull=False, height__isnull=False))
+        .select_related("item")
         .order_by("-item__time")
-        .values_list("height", "width")
         .first()
     )
-    return asset or (None, None)
+    if asset is None:
+        return (None, None)
+    grid = asset.grid.as_read if asset.grid is not None else asset
+    return (grid.height, grid.width)

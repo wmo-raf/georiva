@@ -160,6 +160,28 @@ class LoadOnSeveralGridsTests(PublishedDailyTemperature):
             with self.assertRaisesRegex(ValueError, "on another at"):
                 cube.compute(scheduler="synchronous")
 
+    def test_a_local_copy_kept_from_0_to_360_is_read_from_180_west(self):
+        """A harvest's copy keeps its Upstream's cells, and its values are read from 180 west (#1077)."""
+        columns = np.arange(8, dtype="float32") * 45 + 22.5  # each cell holds its own longitude, 0..360
+        for day in DAYS:
+            self.put_on(day, [0.0, -90.0, 360.0, 90.0], (4, 8))
+        item = self.collection.items.get(time=DAYS[0])
+        self.materializer.materialize_variable(
+            item=item,
+            variable=self.variable,
+            data=np.tile(columns, (4, 1)),
+            bounds=[0.0, -90.0, 360.0, 90.0],
+            crs="EPSG:4326",
+            timestamp=item.time,
+        )
+
+        with values.session() as s:
+            cube = self.load(s, units=self.variable.source_unit.symbol).compute(scheduler="synchronous")
+
+        self.assertEqual(list(cube.x.values), [-157.5, -112.5, -67.5, -22.5, 22.5, 67.5, 112.5, 157.5])
+        first = cube.sel(t=cube.t.values[0]).values[0]
+        np.testing.assert_allclose(first, [202.5, 247.5, 292.5, 337.5, 22.5, 67.5, 112.5, 157.5], atol=0.01)
+
     def test_an_item_shared_with_a_variable_on_a_finer_grid_does_not_matter(self):
         finer = Variable.objects.create(
             collection=self.collection,

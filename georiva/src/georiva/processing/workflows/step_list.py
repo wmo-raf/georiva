@@ -449,13 +449,14 @@ def _missing(value) -> bool:
 
 
 def _grid(variable):
-    """The grid of ``variable``'s latest Asset (``core.grids``): size, CRS and edges; ``None`` when it records none."""
+    """The grid of ``variable``'s latest Asset as it is read (``core.grids``): size, CRS and edges; ``None`` when it records
+    none."""
     from georiva.core.grids import latest_asset
 
     latest = latest_asset(variable) if variable is not None else None
-    grid = latest.grid if latest is not None else None
-    if grid is None:
+    if latest is None or latest.grid is None:
         return None
+    grid = latest.grid.as_read
     return grid.width, grid.height, grid.crs, tuple(round(float(edge), 6) for edge in grid.bounds)
 
 
