@@ -333,6 +333,16 @@ After editing `.env`, apply it by re-running the version already running:
 ```
 
 That validates the new `.env` before anything restarts, then recreates the
+- **Email.** Set `SMTP_EMAIL_HOST`, its user and password. The port is 587 unless you
+  set it, and TLS follows the port: 465 uses it from the start, 587 starts it after
+  connecting, 25 does without. Many mail servers accept only their own addresses as the
+  sender: set `SMTP_EMAIL_FROM` if the user name is not one. Test it with
+  `docker compose exec georiva python manage.py sendtestemail you@example.org`. A
+  password reset email links to the hostname the user asked on.
+- **`DJANGO_ADMINS`.** Addresses, comma-separated: `ops@example.org,Amina <amina@example.org>`.
+- **Time zone and language.** `TIME_ZONE` (`Africa/Nairobi`) and `LANGUAGE_CODE` (`fr`)
+  are what the admin starts in; each user can choose their own under **Account**. Times
+  that name data, such as a model run's, are UTC everywhere.
 services whose settings changed. For a release tag the GeoRiva images are the
 ones already on the server; for `main` it moves to whatever `main` is now.
 

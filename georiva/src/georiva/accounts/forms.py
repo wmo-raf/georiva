@@ -1,5 +1,16 @@
 from django import forms
+from django.conf import settings
 from django.utils.translation import gettext_lazy as _
+from wagtail.admin.forms.auth import PasswordResetForm as WagtailPasswordResetForm
+
+
+class PasswordResetForm(WagtailPasswordResetForm):
+    """Writes the emailed link for the host the user asked on, which ``ALLOWED_HOSTS`` has checked."""
+
+    def save(self, *, request, use_https=False, **kwargs):
+        # TLS may end in front of the stack, and the request then says plain HTTP.
+        use_https = use_https or settings.WAGTAILADMIN_BASE_URL.startswith("https://")
+        super().save(request=request, use_https=use_https, domain_override=request.get_host(), **kwargs)
 
 
 class ApiKeyCreateForm(forms.Form):

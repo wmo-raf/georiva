@@ -1,5 +1,5 @@
 {% extends "wagtailadmin/generic/base.html" %}
-{% load i18n static wagtailadmin_tags events_tags %}
+{% load i18n tz static wagtailadmin_tags events_tags %}
 
 {% block titletag %}{% blocktrans %}Run — {{ run }}{% endblocktrans %}{% endblock %}
 
@@ -57,7 +57,7 @@
         <dt>{% trans "Collection" %}</dt>
         <dd>{{ run.collection.catalog.slug }} / {{ run.collection.slug }}</dd>
         <dt>{% trans "Reference time" %}</dt>
-        <dd>{{ run.reference_time|date:"Y-m-d H:i" }}Z</dd>
+        <dd>{{ run.reference_time|utc|date:"Y-m-d H:i" }}Z</dd>
         <dt>{% trans "Status" %}</dt>
         <dd>{{ run.get_status_display }}</dd>
         <dt>{% trans "Revision" %}</dt>

@@ -295,6 +295,13 @@ Environment variables in `.env` (see `.env.sample` for all options):
 - `GEORIVA_LOG_LEVEL` — Logging level
 - `AWS_*` / `MINIO_*` — S3/MinIO connection
 - `GEORIVA_CELERY_*_WORKER_CONCURRENCY` — Worker scaling
+- `TIME_ZONE` / `LANGUAGE_CODE` — what the admin starts in (`config/admin_locale.py`); Django's own settings stay UTC
+  and `en-us`. An admin template showing a data time writes `{{ time|utc|date:… }}`, and a number read by a script
+  `|unlocalize`
+
+A setting is read with `env` from `config/env.py` (blank or unreadable means the default), passed in both compose files
+and listed in `.env.sample`; `.github/scripts/check-compose-drift.sh` fails when compose does not use a listed one, or
+passes one no code reads.
 
 Settings split: `config/settings/base.py` (shared) → `dev.py` / `production.py` (overrides).
 

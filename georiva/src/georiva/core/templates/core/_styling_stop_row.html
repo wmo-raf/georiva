@@ -1,4 +1,4 @@
-{% load i18n %}
+{% load i18n l10n %}
 {% comment %}
     One stop row of the canonical styling form. Expects `value` and `color`
     (both may be empty). Included by the server-rendered loop and by the
@@ -6,7 +6,7 @@
     drift apart.
 {% endcomment %}
 <tr class="vs-stop-row">
-    <td><input type="text" name="stop_value" value="{{ value|default_if_none:'' }}"></td>
+    <td><input type="text" name="stop_value" value="{{ value|default_if_none:''|unlocalize }}"></td>
     <td><input type="text" name="stop_color" value="{{ color|default_if_none:'' }}"></td>
     <td><input type="color" class="vs-stop-picker" aria-label="{% trans 'Pick color' %}"></td>
     <td>
