@@ -132,6 +132,16 @@ def read_product(graph: dict, node_id: str, organisation, product) -> dict:
     return graph
 
 
+def read_refusal(product) -> str:
+    """Why no step can read what ``product`` makes, in words; "" when one can (:func:`read_product`)."""
+    step = {"process_graph": {"load": {"process_id": "load_collection", "arguments": {}}}}
+    try:
+        read_product(step, "load", product.organisation, product)
+    except (load.CollectionNotFound, ValueError) as e:
+        return str(e)
+    return ""
+
+
 def output_bands(product) -> list[str]:
     """The Variables ``product`` writes in each output Item: one field's, its ``output_variable``; or each
     band of a result of several (a fitted distribution's parameters), by the band's name."""

@@ -125,6 +125,18 @@ def name_taken(organisation, name: str, *, product=None) -> bool:
     return found.exists()
 
 
+def inputs_initial(entries, makers) -> dict:
+    """What each of ``entries`` (``ProductInput``) reads, as :class:`InputsForm` asks it: the product making it
+    where ``makers`` has it, else its Variable."""
+    initial = {}
+    for entry in entries:
+        if entry.node_id in makers and entry.maker is not None:
+            initial[entry.node_id] = f"{PRODUCT_CHOICE}{entry.maker.pk}"
+        elif entry.variable is not None:
+            initial[entry.node_id] = entry.variable.pk
+    return initial
+
+
 #: The answer to an input another product makes: make that product first.
 MAKE_FIRST = "new"
 PRODUCT_CHOICE = "product:"
@@ -168,6 +180,9 @@ class InputsForm(forms.Form):
             if node_id not in self.makers:
                 match = input_match(matches.get(node_id), run_mode) if run_mode else matches.get(node_id)
                 offered = suitable(readable, match=match)
+                current = self._variables.get(self.initial.get(node_id))
+                if current is not None and current not in offered:
+                    offered.append(current)  # what it reads already stays offered
                 grouped = grouped_choices(offered, organisation, match, only_fitting=only_fitting, scope=scope)
                 choices = [("", "---------"), *grouped]
                 self.fields[node_id] = forms.TypedChoiceField(
