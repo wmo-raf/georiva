@@ -276,7 +276,7 @@ class MirrorResyncsWhatChangedUpstreamTests(HarvestFeedMixin, TestCase):
 
         with (
             mock.patch("georiva.core.tasks.recalculate_extents.delay") as delay,
-            mock.patch("georiva.harvest.harvester._extend_collection", side_effect=RunStopped("stopped")),
+            mock.patch("georiva.harvest.harvester._Jurisdiction.correct_crs", side_effect=RunStopped("stopped")),
             self.captureOnCommitCallbacks(execute=True),
         ):
             self.harvest()
