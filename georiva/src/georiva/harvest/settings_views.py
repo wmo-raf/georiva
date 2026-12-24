@@ -13,9 +13,10 @@ from django.utils.translation import gettext as _
 
 from georiva.core import feed_permissions
 from georiva.core.models import Variable
+from georiva.core.models.variable import VECTOR_TRANSFORMS
 from georiva.organisations.access import scoped_queryset
 
-from .models import HarvestFeed
+from .models import HarvestFeed, vectors_over
 
 
 def _harvest(request, pk):
@@ -91,11 +92,10 @@ def variable_mapping_tab(request, feed, variable, frame):
     editable = feed_permissions.editable_or_read_only(request, feed, form)
     if request.method == "POST" and form.is_valid():
         row = form.save()
-        if row is None:
-            messages.success(request, _("“%s” is no longer harvested.") % variable.name)
-        else:
-            read_from = {"name": variable.name, "key": row.field_key}
-            messages.success(request, _("“%(name)s” is now read from %(key)s.") % read_from)
+        _say_mapped(request, feed, variable, form.was, row)
+        if row is None and variable.transform_type in VECTOR_TRANSFORMS:
+            # A vector has no Mapping tab once it is not mapped (ADR 0048).
+            return redirect("harvest_settings_variables", pk=feed.pk)
         return redirect(frame.return_url("mapping"))
     return frame.render(
         request,
@@ -103,6 +103,57 @@ def variable_mapping_tab(request, feed, variable, frame):
         "mapping",
         {"form": form, "editable": editable, "cancel_url": frame.cancel_url(), "harvest": feed},
     )
+
+
+def _say_mapped(request, feed, variable, was, row) -> None:
+    """Tell the operator what saving a Variable's mapping changed, and harvest again where what was
+    harvested before is to follow it (#1077). ``was`` is what it was read from
+    (``VariableMapping.read_from``), None when it was not; ``row`` is its mapping now."""
+    from georiva.core.storage.asset_location import remote_q
+
+    vector = variable.transform_type in VECTOR_TRANSFORMS
+    if row is None:
+        if vector:
+            messages.success(request, _("“%s” is computed from its two parts again.") % variable.name)
+            if was:
+                transaction.on_commit(feed.run_now)
+            return
+        messages.success(request, _("“%s” is no longer harvested.") % variable.name)
+        if feed.is_store and was and (over := vectors_over(variable.collection, was["field"])):
+            messages.warning(
+                request,
+                _(
+                    "%(names)s cannot be computed without it. If the store has it under another name, "
+                    "map it to that instead of unmapping it."
+                )
+                % {"names": _quoted(over)},
+            )
+        return
+
+    messages.success(request, _("“%(name)s” is now read from %(key)s.") % {"name": variable.name, "key": row.field_key})
+    if was == row.read_from:
+        return
+    transaction.on_commit(feed.run_now)
+    if was is None or was["field"] == row.field_key:
+        return
+    if feed.is_store and (over := vectors_over(variable.collection, row.field_key)):
+        messages.info(request, _("%(names)s is now computed from it too.") % {"names": _quoted(over)})
+        apart = [vector for vector in over if not vector.vector_components.one_selection]
+        if apart:
+            messages.warning(
+                request,
+                _("%(names)s is not harvested until both its parts are read at the same values. Change the other too.")
+                % {"names": _quoted(apart)},
+            )
+    if variable.assets.filter(harvested_by=feed).exclude(remote_q()).exists():
+        messages.warning(
+            request,
+            _("Its files already copied into GeoRiva's storage stay as they are, read from %s.") % was["field"],
+        )
+
+
+def _quoted(variables) -> str:
+    return ", ".join(f"“{variable.name}”" for variable in variables)
 
 
 # ── Add from the catalog: Variables after setup, from a fresh survey (ADR 0061 §6) ──

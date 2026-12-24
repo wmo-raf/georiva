@@ -530,7 +530,8 @@ _Avoid_: http place, URL bucket, HTTP container
 
 **Variable mapping**:
 A Harvest feed's explicit table of upstream name → curated `Variable`: an asset key, or for an Upstream store the
-array's path in the store. An unmapped name is not indexed.
+array's path in the store. An unmapped name is not indexed. Mapping a Variable to another name re-points what was
+harvested before too, at the next harvest.
 _Avoid_: asset mapping, auto-discovery, band mapping
 
 **Remote asset**:
