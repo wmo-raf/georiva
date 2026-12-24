@@ -14,10 +14,11 @@ place.
 
 **It is core's one store decoder.** How a store is reached over HTTP
 (:func:`repository_storage`), where a dimension's coordinate is found and how
-its times are decoded (:func:`store_coordinate`), and what the store's library
-says of a read it would not follow (:func:`refused_place`) are here, and the
-Upstream client (``harvest.upstream``) reads stores through them. Titiler keeps
-its own copy, across the process boundary (``titiler-app/app/store.py``).
+its times are decoded (:func:`store_coordinate`), how a packed field's numbers
+become its real values (:func:`unpacked`), and what the store's library says of
+a read it would not follow (:func:`refused_place`) are here, and the Upstream
+client (``harvest.upstream``) reads stores through them. Titiler keeps its own
+copy, across the process boundary (``titiler-app/app/store.py``).
 
 **A session holds what it opened** (:class:`OpenStores`): each store opened
 once, read-only at the snapshot it was opened on, for the session's life — a
@@ -46,11 +47,13 @@ and a Remote COG, read by GDAL, is not counted.
 from __future__ import annotations
 
 import asyncio
+import base64
+import contextlib
 import re
+import struct
 import threading
 from collections import OrderedDict
 from collections.abc import Iterable, Mapping
-from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
@@ -409,7 +412,7 @@ class OpenStores:
             return locks.setdefault(key, threading.Lock())
 
 
-@contextmanager
+@contextlib.contextmanager
 def _answering():
     """Raise any failure that is not the store's own answer as :class:`StoreNotAnswering`."""
     try:
@@ -495,6 +498,7 @@ class _OpenStore:
     def field(self, wanted: StoreSlice) -> _ArraySource:
         selected = dict(wanted.selection)
         array, axes, measured = self._measured(wanted.array, selected)
+        spans = stored_spans(array)
         # The Selection first: a value that is gone is a misdescribed store, whatever the step (#830).
         chosen = {}
         for name, value in selected.items():
@@ -502,26 +506,27 @@ class _OpenStore:
             index = index_of(measured[position], value)
             if index is None:
                 raise StoreUnreadable(f"The upstream store has no “{value}” among the values of “{name}”.")
-            if array.chunks[position] != 1:
+            if spans[position] != 1:
                 raise StoreUnreadable(f"This upstream store does not keep one map per “{name}” value.")
             chosen[name] = index
         at = _where(dict(zip(axes, measured, strict=True)), wanted.time, wanted.reference_time)
         for part in at:
-            if array.chunks[axes.index(part)] != 1:
+            if spans[axes.index(part)] != 1:
                 raise StoreUnreadable("This upstream store does not keep one map per time step.")
         at = {**chosen, **at}
         cell = tuple(at.get(part, 0) for part in axes)
         if not asyncio.run(self.store.exists(f"{wanted.array}/{array.metadata.encode_chunk_key(cell)}")):
             raise StepNotHeld(f"The upstream store does not hold {wanted.array} at {_when(wanted)}.")
         try:
-            # float32, as every value a session returns is: a float64 store's field
-            # held as stored would cost twice the memory for nothing.
-            data = np.asarray(array[tuple(at.get(part, slice(None)) for part in axes)], dtype=np.float32)
+            raw = np.asarray(array[tuple(at.get(part, slice(None)) for part in axes)])
         except Exception as exc:
             place = refused_place(str(exc))
             if place is not None:
                 raise StoreDataNotPinned(place) from exc
             raise
+        # float32, as every value a session returns is: a float64 store's field
+        # held as stored would cost twice the memory for nothing.
+        data = unpacked(raw, array.attrs)
         if axes.index("x") < axes.index("y"):
             data = data.T
         return _ArraySource(data, _grid(measured[axes.index("y")], measured[axes.index("x")], data.shape))
@@ -690,6 +695,55 @@ def store_coordinate(store, path: str, name: str, known: dict) -> np.ndarray | N
         known[at] = _decoded(np.asarray(coordinate[:]), coordinate.attrs)
         return known[at]
     return None
+
+
+def stored_spans(array) -> tuple[int, ...]:
+    """How many steps of each dimension one file of `array` spans: one of its shards, for an array that keeps
+    several chunks in a file, else one of its chunks. Whether a step is held is asked of the store by file,
+    so a file of more than one step cannot say which of them it holds (#1077)."""
+    return array.shards or array.chunks
+
+
+def unpacked(raw: np.ndarray, attrs) -> np.ndarray:
+    """A field's real values, as float32, from the numbers its array stores: what its CF attributes
+    say, applied as xarray applies them. The cells holding its `_FillValue` or its `missing_value`
+    are gaps (NaN), and the rest are scaled by its `scale_factor` and then moved by its
+    `add_offset`. Whole numbers it says are `_Unsigned` are read so first.
+
+    Titiler has the same function (``titiler-app/app/store.py``), and must read every array alike."""
+    bits = 8 * raw.dtype.itemsize
+    unsigned = raw.dtype.kind == "i" and str(attrs.get("_Unsigned")).lower() == "true"
+    if unsigned:
+        raw = raw.astype(f"u{raw.dtype.itemsize}")
+    missing = np.zeros(raw.shape, bool)
+    for fill in _numbers(attrs.get("_FillValue")) + _numbers(attrs.get("missing_value")):
+        if unsigned and fill < 0:
+            fill += 2**bits  # said as the signed number it is stored as
+        # A real number is compared as the array's own type rounds it, or -9999.9 would match no float32.
+        with np.errstate(over="ignore"):
+            missing |= raw == (raw.dtype.type(fill) if raw.dtype.kind == "f" else fill)
+    packing = [_numbers(attrs.get(name, neutral)) for name, neutral in (("scale_factor", 1.0), ("add_offset", 0.0))]
+    if any(len(numbers) != 1 for numbers in packing):
+        raise StoreUnreadable("The upstream store does not say in numbers how this array's values are packed.")
+    (scale,), (offset,) = packing
+    values = np.where(missing, np.nan, raw) if missing.any() else raw
+    if (scale, offset) != (1.0, 0.0):
+        values = values.astype("f8") * scale + offset
+    return np.asarray(values, dtype=np.float32)
+
+
+def _numbers(said) -> list[float]:
+    """The numbers an attribute gives: one, or each of a list. Text is read as the number it spells, or as xarray
+    writes a real number's fill value in Zarr version 3: its eight bytes in base64. Any other text gives none."""
+    found = []
+    for one in said if isinstance(said, list | tuple) else [said]:
+        if isinstance(one, str):
+            with contextlib.suppress(ValueError, struct.error):
+                found += struct.unpack("<d", base64.b64decode(one, validate=True))
+                continue
+        with contextlib.suppress(TypeError, ValueError):
+            found.append(float(one))
+    return found
 
 
 def _decoded(raw: np.ndarray, attrs) -> np.ndarray:

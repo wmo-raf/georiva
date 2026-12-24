@@ -432,7 +432,8 @@ How an Upstream store's chunking divides its data, which decides the read planes
 offers; only map-shaped stores are harvested. The survey also names what is neither: **tiled** (each field cut
 into tiles within one step), **not a grid** (cells that are no rows and columns, such as an icosahedral mesh) and
 **unknown** (nothing in the store or its collection says). Read from the store's own metadata; the collection's datacube
-description is a fallback for a store that cannot be opened (ADR 0052).
+description is a fallback for a store that cannot be opened (ADR 0052). An array of a map-shaped store that keeps
+several steps in one file (a **shard**) is not offered: which of them have arrived cannot be told by file.
 _Avoid_: time-optimised / map-optimised (the Upstream's words), store type, layout
 
 **Store placement**:

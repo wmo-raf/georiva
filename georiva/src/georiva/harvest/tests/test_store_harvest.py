@@ -558,6 +558,20 @@ class AnalysisStoreHarvestTests(StoreFeedMixin, TestCase):
         asset = Asset.objects.first()
         self.assertEqual((asset.href, asset.format, asset.store_array), (STORE, Asset.Format.ZARR, "temperature_2m"))
 
+    def test_a_forecast_the_collection_lists_and_the_feed_does_not_map_does_not_stop_it(self):
+        # The store does not hold it, so the survey offered the analysis's fields; every harvest must too (#1077).
+        self.upstream.become_store(
+            STORE,
+            {**self.dimensions, **FORECAST},
+            {**self.arrays, "temperature_2m_forecast": (RUN_STEP_GRID, WHOLE_FIELD)},
+            media_type=STORE_TYPE,
+        )
+        del self.upstream.stores[STORE]["temperature_2m_forecast"]
+
+        result = self.harvest()
+
+        self.assertEqual(FetchRun.objects.get().status, FetchRun.Status.COMPLETED, result.errors)
+
     def test_a_time_no_longer_held_loses_its_row_and_one_outside_the_window_is_left(self):
         for n in (2, 3):
             self.upstream.hold("temperature_2m", datetime(2026, 3, n, tzinfo=UTC))
@@ -1030,6 +1044,23 @@ class StoreHarvestAtASelectionTests(StoreFeedMixin, TestCase):
         again = self.harvest()
 
         self.assertEqual((again.indexed, again.updated, again.removed), (0, 0, 0))
+
+    def test_chunking_the_collection_gives_wrongly_does_not_stop_a_harvest(self):
+        # The store keeps one map per statistic, and the feed was accepted for it; the
+        # collection says it keeps all three together (#1077).
+        self.upstream.become_store(
+            STORE,
+            self.dimensions,
+            self.arrays,
+            media_type=STORE_TYPE,
+            published={"temperature_2m": (1, 3, 1, 721, 1440)},
+        )
+        self.hold(MEAN_KEY, 0)
+
+        result = self.harvest()
+
+        self.assertEqual(FetchRun.objects.get().status, FetchRun.Status.COMPLETED, result.errors)
+        self.assertEqual(self.steps(), [(self.run, 0)])
 
     def test_a_value_the_collection_no_longer_offers_stops_the_harvest(self):
         VariableMapping.objects.filter(variable=self.p90).update(selection={"statistic": "p95"})
