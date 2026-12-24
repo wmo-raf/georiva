@@ -90,6 +90,19 @@ class ProbeRasterTests(SimpleTestCase):
 
         self.assertEqual((probe.value_min, probe.value_max), (40.0, 90.0))
 
+    def test_the_range_of_a_packed_file_is_of_the_values_it_stands_for(self):
+        values = np.linspace(2500, 2570, 512 * 512).reshape(512, 512).astype("float32")
+        values[:100] = -9999.0
+        path = self.write("packed.tif", cog=True, values=values)
+        with rasterio.open(path, "r+") as dst:
+            dst.scales, dst.offsets = (0.01,), (-5.0,)
+
+        probe = probe_raster(path, estimate_range=True)
+
+        # Without its nodata, which scaled would have been -104.99.
+        self.assertAlmostEqual(probe.value_min, 20.15, delta=0.1)
+        self.assertAlmostEqual(probe.value_max, 20.69, delta=0.1)
+
     def test_a_file_that_is_all_nodata_has_no_range(self):
         values = np.full((512, 512), -9999.0, dtype="float32")
 

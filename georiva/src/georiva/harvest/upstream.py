@@ -771,7 +771,6 @@ def probe_raster(path: str, *, estimate_range: bool, timeout: float = PROBE_TIME
     small enough to be cheap: a file with no overviews is not read whole to
     learn its range. Whatever goes wrong is the probe's answer, not an error.
     """
-    import numpy as np
     import rasterio
     from rasterio.errors import RasterioError
 
@@ -789,7 +788,10 @@ def probe_raster(path: str, *, estimate_range: bool, timeout: float = PROBE_TIME
                 factor = max(factors, default=1)
                 shape = (max(1, src.height // factor), max(1, src.width // factor))
                 if shape[0] * shape[1] <= PROBE_MAX_POINTS:
-                    low, high = display_range(np.ma.masked_invalid(src.read(1, out_shape=shape, masked=True)))
+                    stored = src.read(1, out_shape=shape, masked=True)
+                    # What the cells stand for, as every value read answers: without
+                    # those holding nothing, by the band's scale and offset (#1077).
+                    low, high = display_range(stored.astype("float64") * src.scales[0] + src.offsets[0])
             return AssetProbe(
                 readable=True,
                 tiled=bool(src.profile.get("tiled")),
