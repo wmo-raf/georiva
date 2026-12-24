@@ -99,7 +99,12 @@ never copied.**
    renewed as each task starts and as it passes the lane on: longer than any wait on the queue, since a lane lapsing
    while its task still waited would let each harvest open another. One whose task was lost is opened again by the
    feed's next harvest once its lease lapses; the lost task, should it run after all, stands down — renewing and
-   closing compare the lane's token and write in one step, so it can neither take over nor close the newer lane. The task fetches the bytes through the Upstream catalog client — the href, and every
+   closing compare the lane's token and write in one step, so it can neither take over nor close the newer lane.
+   *Since #1077* a paused feed makes no local copies: none of its harvests opens a lane, an operator's own run
+   included, an asset already on the queue is not fetched when its task runs, and the lane closes there. The first
+   harvest once the feed is active again opens it, and the window carries on. An asset a harvest re-syncs while its
+   file is being fetched — another href, or another `updated` — is not written from the bytes in hand, which are the
+   superseded file's: it stays Remote and due, and is fetched again. The task fetches the bytes through the Upstream catalog client — the href, and every
    redirect, judged by the feed's Asset host allowlist as at harvest time, and connected to at the very address the
    allowlist judged, never a second lookup of the host (#723): IPv4 first, then each judged address in turn, and
    through no proxy, since a proxy would look the host up again; a deployment whose only way out is a proxy cannot
