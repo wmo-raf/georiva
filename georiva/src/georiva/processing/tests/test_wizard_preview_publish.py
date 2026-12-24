@@ -105,3 +105,14 @@ class WizardPreviewTests(AdminTestCase):
         self.walk_to_publish()
         links = [a["href"] for a in self.soup(url("steps")).select(".gr-product-step__preview")]
         self.assertEqual(links, [f"{url('preview')}?step={step}" for step in ("load", "season", "reduce")])
+
+    def test_a_step_with_no_dataset_yet_is_said_on_steps_not_a_server_error(self):
+        self.walk_to_publish()
+        self.client.post(url("steps"), {"action": "remove:load"})
+        self.client.post(reverse("products_wizard_steps_add"), {"key": "load_collection", "lane": "", "at": "0"})
+
+        for step in ("preview", "publish"):
+            response = self.client.get(url(step), follow=True)
+
+            self.assertRedirects(response, url("steps"))
+            self.assertIn("no dataset yet", " ".join(str(m) for m in response.context["messages"]))
