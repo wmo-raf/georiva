@@ -24,7 +24,7 @@ from django.db import transaction
 from django.test import SimpleTestCase, TestCase
 from django.utils import timezone
 
-from georiva.core.models import Asset, Collection, Item
+from georiva.core.models import Asset, Item
 from georiva.core.storage import asset_deletion
 from georiva.core.storage.asset_cleanup import (
     DELETE,
@@ -246,41 +246,6 @@ class DispatchOnCommitTests(TestCase):
             self.tree["item"].delete()
 
         self.assertEqual(sorted(delay.call_args.args[0]), ["x.tif", "x.webp"])
-
-
-class ItemCountTests(TestCase):
-    @classmethod
-    def setUpTestData(cls):
-        cls.tree = make_org_tree(make_organisation("kenya"))
-
-    def count(self):
-        return Collection.objects.get(pk=self.tree["collection"].pk).item_count
-
-    def test_deleting_an_item_counts_it_out(self):
-        Collection.objects.filter(pk=self.tree["collection"].pk).update(item_count=1)
-
-        self.tree["item"].delete()
-
-        self.assertEqual(self.count(), 0)
-
-    def test_a_count_that_already_drifted_low_clamps_at_zero(self):
-        Collection.objects.filter(pk=self.tree["collection"].pk).update(item_count=0)
-
-        self.tree["item"].delete()
-
-        self.assertEqual(self.count(), 0)
-
-    def test_deleting_the_collection_itself_is_not_an_error(self):
-        self.tree["collection"].delete()
-
-        self.assertFalse(Collection.objects.filter(pk=self.tree["collection"].pk).exists())
-
-    def test_recount_repairs_a_drifted_count(self):
-        Collection.objects.filter(pk=self.tree["collection"].pk).update(item_count=40)
-
-        call_command("recount_items", stdout=StringIO())
-
-        self.assertEqual(self.count(), 1)
 
 
 class SweepMarginTests(AssetsBucketTestCase):

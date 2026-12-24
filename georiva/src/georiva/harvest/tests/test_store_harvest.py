@@ -185,7 +185,7 @@ class StoreHarvestTests(StoreFeedMixin, TestCase):
         self.assertEqual(item.harvested_by_id, self.feed.pk)
         self.assertEqual(item.crs, "EPSG:4326")  # what a store's field is read in, though nobody states it
         collection = self.feed.collection
-        self.assertEqual(collection.item_count, 1)
+        self.assertEqual(collection.items.count(), 1)
         self.assertEqual(collection.name, "NOAA GFS forecast")
 
     def test_an_unmapped_array_is_not_indexed_and_not_asked_about(self):
@@ -314,7 +314,7 @@ class StoreMirrorTests(StoreFeedMixin, TestCase):
 
         self.assertEqual(self.steps(), [(self.run, 0), (self.run, 3), (self.run, 6), (self.run, 9)])
         self.assertEqual((result.indexed, result.updated, result.removed), (2, 0, 0))
-        self.assertEqual(self.feed.collection.item_count, 4)
+        self.assertEqual(self.feed.collection.items.count(), 4)
 
     def test_a_harvest_of_the_same_window_twice_changes_nothing(self):
         self.hold("temperature_2m", 0, 3)
@@ -337,7 +337,7 @@ class StoreMirrorTests(StoreFeedMixin, TestCase):
         self.assertEqual(self.steps(), [(self.run, 0)])
         self.assertEqual(result.removed, 1)
         self.assertEqual(Item.objects.count(), 1)
-        self.assertEqual(self.feed.collection.item_count, 1)
+        self.assertEqual(self.feed.collection.items.count(), 1)
 
     def test_a_run_that_has_aged_out_of_the_rolling_window_loses_its_rows(self):
         newer = self.run + hours(12)

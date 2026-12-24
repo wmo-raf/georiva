@@ -75,8 +75,6 @@ class ConfirmationPageTests(DataFeedDeleteBase):
         self.assertContains(response, "CHIRPS")
         self.assertContains(response, "Rainfall Monthly")
         self.assertContains(response, "Rainfall Anomaly")
-        # Live item counts, not the denormalised Collection.item_count field
-        # (which stays 0 for directly-created rows).
         self.assertContains(response, "2 items")
         self.assertContains(response, "1 item")
 

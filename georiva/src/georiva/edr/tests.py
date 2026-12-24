@@ -53,6 +53,36 @@ class EDRVisibilityTests(TestCase):
         hidden = self.client.get(reverse("edr:collection-detail", args=["cmip6.tas-anomaly"]))
         self.assertEqual(hidden.status_code, 404)
 
+    def test_the_item_count_is_of_the_items_there_are(self):
+        """However they were made: a derived product's or a harvest's as a file's (#1077)."""
+        times = [datetime(2026, 1, day, tzinfo=UTC) for day in (1, 2, 3)]
+        for time in times:
+            Item.objects.create(collection=self.public, time=time)
+
+        def counts():
+            listed = self.client.get(reverse("edr:collection-list")).json()["collections"]
+            detail = self.client.get(reverse("edr:collection-detail", args=["cmip6.tas"])).json()
+            return [found["x-georiva"]["item_count"] for found in (*listed, detail)]
+
+        self.assertEqual(counts(), [3, 3])
+        Item.objects.filter(time=times[0]).delete()
+        self.assertEqual(counts(), [2, 2])
+        Item.objects.all().delete()
+        self.assertEqual(counts(), [0, 0])
+
+    def test_counting_the_items_of_more_collections_makes_no_more_queries(self):
+        def reading_items():
+            with CaptureQueriesContext(connection) as queries:
+                self.client.get(reverse("edr:collection-list"))
+            return len([q for q in queries if '"georivacore_item"' in q["sql"]])
+
+        one = reading_items()
+        for n in range(3):
+            Collection.objects.create(
+                catalog=self.catalog, name=f"More {n}", slug=f"more-{n}", visibility=Collection.Visibility.PUBLIC
+            )
+        self.assertEqual(reading_items(), one)
+
     def test_collection_advertises_no_data_query_it_cannot_serve(self):
         # EDR is metadata-only: a client reads data_queries to decide what a
         # collection supports, so listing one with no route sends it to a 404.

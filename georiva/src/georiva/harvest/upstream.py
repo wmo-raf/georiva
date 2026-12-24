@@ -294,12 +294,13 @@ class HeldStep:
     reference_time: datetime | None = None
     #: The arrays that hold data at this step, by their full path in the store.
     arrays: frozenset[str] = frozenset()
-    #: How many steps the store expects of its run: the run's lead times, those
-    #: past the store's own expected forecast length for it left out where it
-    #: publishes one. `None` for an analysis store, which has no runs.
+    #: How many steps the store expects of its run: the lead times of every array
+    #: asked about, taken together, those past the store's own expected forecast
+    #: length for it left out where it publishes one. `None` for an analysis
+    #: store, which has no runs.
     run_steps: int | None = None
-    #: The lead times of its run each of `arrays` is published at: the run's
-    #: expected lead times. Which of them a Variable mapped from it is expected
+    #: The lead times of its run each of `arrays` is published at: its own, for a
+    #: group of the store may have lead times of its own (#1077). Which of them a Variable mapped from it is expected
     #: at is the Variable's to say — a statistic has no lead-0 step (ADR 0051).
     #: The steps themselves, not how many, so a step held past the expected
     #: length cannot stand in for a missing one (ADR 0044 §6). Empty for an
@@ -1577,15 +1578,15 @@ def _run_lengths(store, path: str, runs, known: dict):
     return lengths
 
 
-def _expected_leads(leads, length) -> tuple[timedelta, ...]:
+def _expected_leads(leads, length) -> frozenset[timedelta]:
     """The lead times of `leads` a run reaching `length` ahead is expected to
-    have, in order; every one when `length` is unknown."""
+    have; every one when `length` is unknown."""
     import numpy as np
 
-    known = sorted(lead for lead in leads if not np.isnat(lead))
+    known = [lead for lead in leads if not np.isnat(lead)]
     if length is not None and not np.isnat(length):
         known = [lead for lead in known if lead <= length]
-    return tuple(_duration(lead) for lead in known)
+    return frozenset(_duration(lead) for lead in known)
 
 
 def _duration(value) -> timedelta:
@@ -1601,11 +1602,13 @@ def _field_steps(
     skip_runs: frozenset = frozenset(),
     declared=None,
     files=None,
-) -> list[tuple[datetime | None, datetime, tuple[timedelta, ...] | None]]:
-    """`(run, valid time, lead times its run expects)` of every step in
-    `window` that the store holds for one field, of no run in `skip_runs`. The
-    last is `None` for a store without runs. What the field declares of its
-    time statistic, where it does, goes into `declared`, by its path.
+    expected=None,
+) -> list[tuple[datetime | None, datetime]]:
+    """`(run, valid time)` of every step in `window` that the store holds for
+    one field, of no run in `skip_runs`. What the field declares of its time
+    statistic, where it does, goes into `declared`, by its path. Given
+    `expected`, the lead times each of those runs expects of the field go into
+    it, by run and then by its path, a run it holds no step of too.
 
     Given `files`, the cells a file of the field may be looked for in go into
     it, by its path, newest first: a Held step of each run in `window`, the
@@ -1648,7 +1651,7 @@ def _field_steps(
         if measured["time"].dtype.kind != "M":
             raise _StoreMisdescribed(f"“{field.path}” has time steps that are not dates")
         times = [(index, _moment(value)) for index, value in enumerate(measured["time"])]
-        asked = [(index, None, when, None) for index, when in times if when is not None and in_window(when, window)]
+        asked = [(index, None, when) for index, when in times if when is not None and in_window(when, window)]
         cells = [cell(time=index) for index, *_rest in asked]
         settled = []
     else:
@@ -1661,7 +1664,9 @@ def _field_steps(
             run = _moment(run_value)
             if run is None or not in_window(run, window) or (run in skip_runs and files is None):
                 continue
-            expected = _expected_leads(leads, None if lengths is None else lengths[run_index])
+            if expected is not None and run not in skip_runs:
+                length = None if lengths is None else lengths[run_index]
+                expected.setdefault(run, {})[field.key] = _expected_leads(leads, length)
             for step_index, lead in enumerate(leads):
                 when = None if np.isnat(lead) else _moment(run_value + lead)
                 if when is None:
@@ -1670,7 +1675,7 @@ def _field_steps(
                     # Not listed again; asked about only to find a file in it.
                     settled.append(cell(run=run_index, step=step_index))
                 else:
-                    asked.append((step_index, run, when, expected))
+                    asked.append((step_index, run, when))
                     cells.append(cell(run=run_index, step=step_index))
     held = _held(store, array, field.path, cells) if cells else []
     if files is not None:
@@ -1774,17 +1779,15 @@ def read_held_steps(
     repository = icechunk.Repository.open(storage)
     store = repository.readonly_session(branch).store
     found: dict[tuple[datetime | None, datetime], set[str]] = {}
-    expected: dict[datetime, tuple[timedelta, ...]] = {}
+    # Each array's own: arrays of two groups of a store may differ in their lead times (#1077).
+    expected: dict[datetime, dict[str, frozenset[timedelta]]] = {}
     declared: dict[str, Declared] = {}
     known: dict = {}
     files: dict[str, tuple[str, list[tuple]]] | None = {} if web else None
     for field_ in fields:
-        steps = _field_steps(store, field_, window, known, frozenset(skip_runs), declared, files)
-        for run, when, run_leads in steps:
+        steps = _field_steps(store, field_, window, known, frozenset(skip_runs), declared, files, expected)
+        for run, when in steps:
             found.setdefault((run, when), set()).add(field_.key)
-            if run is not None:
-                # The first array to say speaks for the run: arrays beside one another share its lead times.
-                expected.setdefault(run, run_leads)
     if files:
         _ask_about_web_places(follow_into(repository, {}).readonly_session(branch).store, web, check_chunk, files)
     return [
@@ -1792,8 +1795,8 @@ def read_held_steps(
             time=when,
             reference_time=run,
             arrays=frozenset(paths),
-            run_steps=len(expected[run]) if run is not None else None,
-            array_steps={path: frozenset(expected[run]) for path in paths} if run is not None else {},
+            run_steps=len(frozenset().union(*expected[run].values())) if run is not None else None,
+            array_steps={path: expected[run][path] for path in paths} if run is not None else {},
             declared={path: declared[path] for path in paths if path in declared},
         )
         for (run, when), paths in sorted(found.items(), key=lambda step: (step[0][0] or step[0][1], step[0][1]))

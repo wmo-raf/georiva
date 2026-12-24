@@ -9,12 +9,16 @@ Each is a Variable of the collection, computed from the two when read.
 from django.test import TestCase
 
 from georiva.core.models import Unit, Variable
+from georiva.core.time_statistic import Declared
 from georiva.harvest.models import HarvestFeed, VariableMapping
 
 from .test_harvest_wizard import step
 from .test_harvest_wizard_store import RUN_STEP_GRID, WHOLE_FIELD, StoreWizardMixin
 
 U, V = "wind_u_10m", "wind_v_10m"
+
+#: What an operator answers of a total whose window its store does not state.
+RESET = {"window": "since_reset", "reset_hours": "6"}
 
 
 class WindWizardMixin(StoreWizardMixin):
@@ -112,6 +116,33 @@ class WizardOffersWindTests(WindWizardMixin, TestCase):
 
         chosen = {offer["kind"]: offer["chosen"] for offer in pair["offers"]}
         self.assertEqual(chosen, {"speed": False, "direction": True})
+
+
+class WindOverAStatisticTests(WindWizardMixin, TestCase):
+    """A wind computed from two statistics is one itself (#1077, ADR 0051)."""
+
+    def save_wind(self, u, v, **typed):
+        self.upstream.field_declared = {U: u, V: v}
+        self.choose_wind(speed_1="on", direction_1="on", **typed)
+        self.save_store()
+        return [Variable.objects.get(slug=slug).declared for slug in ("wind_speed_10m", "wind_direction_10m")]
+
+    def test_it_is_given_the_time_statistic_its_two_parts_share(self):
+        mean = Declared("mean", "preceding_interval")
+
+        self.assertEqual(self.save_wind(mean, mean), [mean, mean])
+
+    def test_a_total_that_resets_keeps_its_hours(self):
+        reset = {f"{name}_{index}": value for index in (1, 2) for name, value in RESET.items()}
+
+        self.assertEqual(
+            self.save_wind(Declared("sum"), Declared("sum"), **reset), [Declared("sum", "since_reset", 6)] * 2
+        )
+
+    def test_over_parts_that_differ_it_claims_neither(self):
+        saved = self.save_wind(Declared("mean", "preceding_interval"), Declared("max", "preceding_interval"))
+
+        self.assertEqual(saved, [Declared("instant")] * 2)
 
 
 class WizardRefusesMismatchedWindTests(WindWizardMixin, TestCase):
