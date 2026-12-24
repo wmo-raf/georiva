@@ -119,6 +119,16 @@ def readers_held_by(target) -> list[str]:
     return found
 
 
+def held_by(maker) -> list:
+    """The live products :func:`held_back` by ``maker`` as it is stored, of any organisation reading it."""
+    from ..models import DerivedProduct
+
+    live = DerivedProduct.objects.filter(state=DerivedProduct.State.LIVE).exclude(pk=maker.pk)
+    return [
+        reader for reader in live.select_related("organisation") if _matched_lookback_problems(reader, instead=maker)
+    ]
+
+
 def _matched_lookback_problems(product, instead=None) -> list[str]:
     """A product matching each period to what another product made for its slot (an index to its fit, an
     anomaly to its normal) reads that many periods as the other was made from: an SPI-3 reads three months as

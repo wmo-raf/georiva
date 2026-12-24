@@ -194,7 +194,7 @@ def sweep_derivations():
     max_retries=0,
 )
 def catch_up_product(product_id: int):
-    """Queue what a product just resumed missed while it was paused (``products.catch_up``)."""
+    """Queue what a product missed while it was paused, or held back by one it reads (``products.catch_up``)."""
     from georiva.processing.models import DerivedProduct
     from georiva.processing.products import catch_up
 

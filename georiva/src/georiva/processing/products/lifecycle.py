@@ -81,6 +81,8 @@ def publish(product) -> PublishPlan:
     The product is read again, its row held, before it is planned: what is published is what
     is stored, not what was changed on ``product`` unsaved. An edit saved until then is
     published with it, a later one waits and is a draft beside it (``drafts.edit``).
+
+    A product that was held back by this one and is no longer is caught up with what it missed.
     """
     from ..models import DerivedProduct
 
@@ -90,6 +92,8 @@ def publish(product) -> PublishPlan:
         target = drafts.edited(product)
         # The forecasts its outputs were made from: asked before it reads any other.
         read = [] if planned.first else forecast_runs.run_collections(product)
+        same_lookback = checks.lookback(target) == checks.lookback(product)
+        held = [] if planned.first or same_lookback else checks.held_by(product)
         product.graph, product.arguments, product.variants = target.graph, target.arguments, target.variants
         product.draft = None
         product.published_digest = planned.digest
@@ -104,6 +108,9 @@ def publish(product) -> PublishPlan:
         if not planned.first:
             _forget_units_gone(product, read)
             _retract_unmade(product, read)
+        for reader in held:
+            if not checks.held_back(reader):
+                _queue_catch_up(reader)
     return planned
 
 
@@ -284,12 +291,17 @@ def resume(product) -> None:
         raise ValueError(f"{product.name} is not paused")
     product.state = DerivedProduct.State.LIVE
     product.save(update_fields=["state", "modified"])
+    _queue_catch_up(product)
 
-    def queue_catch_up():
+
+def _queue_catch_up(product) -> None:
+    """Once this commits, have a task queue what ``product`` missed while it did not run."""
+
+    def queue():
         from ..tasks import catch_up_product
 
         with signals.ensure_product_context(product):
             catch_up_product.delay(product.pk)
 
     # Robust: with the broker down the product is live all the same, and the sweep finds what it missed.
-    transaction.on_commit(queue_catch_up, robust=True)
+    transaction.on_commit(queue, robust=True)

@@ -73,12 +73,15 @@ def _on_its_own(product, doing: str):
 
 def queue_every_missed(*, dispatch=True) -> int:
     """Queue the units of every live product that were never queued (#1078): the message of their arrival, or
-    of a run closing, was lost, or the broker refused it. Returns how many."""
+    of a run closing, was lost, or the broker refused it. One held back is passed over: it is caught up once it is
+    not (:func:`catch_up`). Returns how many."""
     from ..models import DerivationRun
 
     queued = 0
     for product in _live():
         with _on_its_own(product, "be looked at for units it is missing"):
+            if checks.held_back(product):
+                continue
             found = never_queued(product)
             queued += _run_units(product, found, dispatch=dispatch, reason=DerivationRun.RetryReason.MISSED)
     if queued:
@@ -87,9 +90,9 @@ def queue_every_missed(*, dispatch=True) -> int:
 
 
 def catch_up(product, *, dispatch=True) -> int:
-    """Queue what ``product`` missed while it was paused: the units never made, those whose output was deleted,
-    and those whose inputs were corrected or deleted meanwhile. A failed one is tried again too, however often
-    it failed. Returns how many."""
+    """Queue what ``product`` missed while it was paused, or held back: the units never made, those whose output
+    was deleted, and those whose inputs were corrected or deleted meanwhile. A failed one is tried again too,
+    however often it failed. Returns how many."""
     from .. import invocation
     from ..models import DerivationRun
 

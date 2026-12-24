@@ -137,6 +137,8 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
      since its reader cannot be published against the one that is live: its Publish page names each live product that
      will then differ. Such a reader is held back (#1078): it runs nothing, by an arrival, a sweep or by hand, its
      outputs stand, and its page says why, until it is published with the same lookback or the other has its own back.
+     Publishing the other then catches it up, as resuming a paused product does: what was corrected, deleted or never
+     queued meanwhile is made.
    - Readiness stays generic: the required inputs are present. Conditions on the data (a minimum count of years)
      belong to the process. A `per_run` unit also needs its window whole: the step at its end, and its first
      step. That of the run's first window is the run's own first (the first the run is expected to hold, else one no

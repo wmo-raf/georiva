@@ -20,7 +20,9 @@ from django.core.exceptions import ValidationError
 from georiva.core import values
 from georiva.core.models import Asset, Item, Variable
 from georiva.processing import products
-from georiva.processing.models import DerivationLink, DerivedProduct
+from georiva.processing.models import DerivationLink, DerivationRun, DerivedProduct
+from georiva.processing.products import queue_every_missed
+from georiva.processing.tasks import catch_up_product
 from georiva.processing.testing import (
     CALIBRATION,
     JULY,
@@ -263,6 +265,11 @@ class ChangedFitTests(SpiTestCase):
 
     def setUp(self):
         super().setUp()
+        catching_up = mock.patch.object(
+            catch_up_product, "delay", side_effect=lambda pk: catch_up_product.apply(args=[pk])
+        )
+        catching_up.start()
+        self.addCleanup(catching_up.stop)
         products.start(self.fit)
         self.spi = self.spi_product()
         products.start(self.spi)
@@ -321,6 +328,38 @@ class ChangedFitTests(SpiTestCase):
 
         self.assertIn(self.spi, [call.args[0] for call in run.call_args_list])
         np.testing.assert_allclose(self.july(), self.before, rtol=1e-6, equal_nan=True)
+
+    def publish_fit(self, lookback):
+        """Publish the fit with ``lookback``, running nothing of it."""
+        self.refit(lookback)
+        with self.captureOnCommitCallbacks(execute=True):
+            products.publish(self.fit)
+        self.fit.refresh_from_db()
+
+    def test_an_output_deleted_while_it_waited_is_made_again_once_the_fit_has_its_lookback_back(self):
+        self.publish_fit(6)
+        found = Item.objects.filter(collection__slug="spi-3").latest("time")
+        moment = found.time
+        found.delete()
+
+        self.publish_fit(3)
+
+        self.assertTrue(Item.objects.filter(collection__slug="spi-3", time=moment).exists())
+
+    def test_only_a_product_that_waits_no_longer_is_caught_up(self):
+        with mock.patch.object(catch_up_product, "delay") as delay:
+            self.publish_fit(6)
+            self.publish_fit(4)
+            delay.assert_not_called()
+            self.publish_fit(3)
+        delay.assert_called_once_with(self.spi.pk)
+
+    def test_a_sweep_says_nothing_of_a_unit_that_was_never_queued_while_it_waits(self):
+        self.publish_fit(6)
+        DerivationRun.objects.filter(engine_type=self.spi.engine_type).first().delete()
+
+        with self.assertNoLogs("georiva.processing.products", "WARNING"):
+            self.assertEqual(queue_every_missed(), 0)
 
     def test_its_page_and_the_fits_publish_page_say_so(self):
         from django.contrib.auth import get_user_model
