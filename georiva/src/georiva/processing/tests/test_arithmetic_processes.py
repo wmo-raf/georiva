@@ -30,6 +30,26 @@ class SubtractTests(SimpleTestCase):
         with self.assertRaises(ValueError):
             subtract(field([5, 7]), field([1, 2], x=(10.5, 11.5)))
 
+    def test_fields_whose_coordinates_differ_by_rounding_are_on_one_grid(self):
+        # A product's output is read back a hair from where its input was (#1078, bug 20).
+        rounded = field([1, 2], x=(0.5 + 1e-15, 1.5 + 1e-15))
+        self.assertNotEqual(rounded["x"].values.tolist(), [0.5, 1.5])
+        result = subtract(field([5, 7]), rounded)
+        self.assertEqual(result.values.ravel().tolist(), [4.0, 5.0])
+        self.assertEqual(result["x"].values.tolist(), [0.5, 1.5])
+        self.assertEqual(divide(field([4, 6]), rounded).values.ravel().tolist(), [4.0, 3.0])
+
+    def test_fields_half_a_cell_apart_are_refused(self):
+        with self.assertRaisesRegex(ValueError, "not on one grid"):
+            subtract(field([5, 7]), field([1, 2], x=(1.0, 2.0)))
+
+    def test_fields_over_different_time_steps_are_refused(self):
+        def dated(day):
+            return field([5, 7]).expand_dims(t=[np.datetime64(day, "ns")])
+
+        with self.assertRaisesRegex(ValueError, "same steps along t"):
+            subtract(dated("2026-01-01"), dated("2026-01-02"))
+
     def test_a_number_off_a_field_keeps_its_unit(self):
         self.assertEqual(subtract(field([5, 7]), 1).attrs["units"], "mm")
 

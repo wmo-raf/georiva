@@ -123,7 +123,8 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
      `time_resolution`: a month, dekad or pentad as a calendar period, a year from 1 January, a step of hours or
      days from the period's own time; a resolution with no period of fixed length (seasonal, a climatology) takes no
      window above 1. A step that totals the window (`rolling_sum`) reads its size from `lookback` too. The output is
-     the result's step at the unit's period.
+     the result's step at the unit's period. In any run mode, a step whose window reaches across a missing period
+     has no total.
      The lookback is asked, and shown, with when the product runs (the wizard's step and Settings), for a product
      run per arrival and for any other whose workflow reads it (a fit to 3-month totals). A process parameter
      declared `Field.LOOKBACK` is bound to it when the step is added; one given another size is refused in words.
@@ -210,7 +211,10 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
     of its own organisation, whatever its visibility, and the `public` collections of others, named
     `<organisation>/<catalog>/<collection>`. Products read own-organisation and public collections, one rule:
     `Collection.objects.readable_by_org(organisation)`. A forecast is loaded one run at a time. A slot collection carries a `slot`
-    coordinate. openEO's dimension names are used throughout; wrappers around xclim and earthkit rename `t` to `time`
+    coordinate; any cube but a forecast run's carries the collection's `time_resolution`, by which a later step
+    tells a missing period. Two fields are combined on one grid only: coordinates a rounding apart (a tenth of a
+    cell at most) are taken as the same cells, and any other grid is refused, never matched on what they share.
+    openEO's dimension names are used throughout; wrappers around xclim and earthkit rename `t` to `time`
     at their boundary. Tasks run on `georiva-processing` with dask's synchronous scheduler.
 
 17. **A calendar slot is a property, not a date.** A slot Item keeps `time` = the slot's start in the baseline's first

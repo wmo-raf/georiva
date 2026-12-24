@@ -94,3 +94,24 @@ class SlotAnomalyTests(SimpleTestCase):
         value = value_cube([np.ones((1, 1))], ["2022-06-11"])
         with self.assertRaisesRegex(ValueError, "unit"):
             slot_anomaly(value, normal_cube([np.ones((1, 1))], [17], units="cm"))
+
+    def test_a_normal_a_hair_off_the_datas_grid_loses_no_row(self):
+        """A normal's grid is worked out again from its Items' edges: the same cells, not the same bits (#1078)."""
+        data, normal = self.fields_on_rows(1e-14)
+        self.assertFalse(np.array_equal(data["y"], normal["y"]))
+        anomaly = slot_anomaly(data, normal)
+        self.assertEqual(anomaly.shape, (1, 99, 80))
+        np.testing.assert_array_equal(anomaly["y"], data["y"])
+        np.testing.assert_array_equal(anomaly.values, np.full((1, 99, 80), 10.0))
+
+    def test_a_normal_on_another_grid_is_refused(self):
+        for name, normal in (("shifted", self.fields_on_rows(0.05)[1]), ("cut", self.fields_on_rows(0)[1][:, 1:])):
+            with self.subTest(name), self.assertRaisesRegex(ValueError, "not on one grid"):
+                slot_anomaly(self.fields_on_rows(0)[0], normal)
+
+    def fields_on_rows(self, off):
+        """30 mm and a normal of 20 mm on 99 x 80 cells of 0.1 degree, the normal's rows ``off`` degrees away."""
+        rows = 5.05 - 0.1 * np.arange(99)
+        data = value_cube(np.full((1, 99, 80), 30.0), ["2022-06-11"]).assign_coords(y=rows)
+        normal = normal_cube(np.full((1, 99, 80), 20.0), [17]).assign_coords(y=rows + off)
+        return data, normal
