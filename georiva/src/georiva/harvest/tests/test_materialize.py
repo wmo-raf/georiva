@@ -37,12 +37,14 @@ from georiva.core.storage.asset_location import AssetLocation
 from georiva.formats.tests.published import FolderBucket, place, place_in
 from georiva.harvest import tasks
 from georiva.harvest.materialize import (
+    CHANGED,
     LEFT,
     MATERIALIZE_CLAIM,
     MATERIALIZE_CLAIM_LONGEST,
     MATERIALIZE_LANE_LEASE,
     MATERIALIZED,
     NOT_DUE,
+    PAUSED,
     REFUSED,
     UNREACHABLE,
     UNRESOLVED_MARK,
@@ -355,6 +357,17 @@ class AFeedMaterializesOneAssetAtATimeTests(MaterializeMixin, TestCase):
 
         self.assertEqual(self.sent, [self.asset_on(4).pk])
 
+    def test_a_lane_that_could_not_be_passed_on_is_opened_by_the_next_harvest(self):
+        """Left taken, it would keep every harvest from sending anything until its lease lapsed (#1077)."""
+        self.harvest()
+        with mock.patch("georiva.harvest.materialize._send_next", side_effect=RuntimeError("database went away")):
+            self.assertEqual(self.materialize_sent(), [MATERIALIZED])
+        self.assertEqual(self.sent, [])
+
+        self.harvest()
+
+        self.assertEqual(self.sent, [self.asset_on(3).pk])
+
     def test_a_task_sent_without_a_lane_sends_nothing_on(self):
         """One sent before lanes existed, still on the queue as they are deployed."""
         self.harvest()
@@ -371,6 +384,64 @@ class AFeedMaterializesOneAssetAtATimeTests(MaterializeMixin, TestCase):
         self.harvest()
 
         self.assertEqual(self.sent, [Asset.objects.get(harvested_by_id=self.feed.pk, item__time=day(4)).pk])
+
+
+class APausedFeedMakesNoLocalCopiesTests(MaterializeMixin, TestCase):
+    """Pausing a feed stops its local copies too; they carry on once it is active again (#1077)."""
+
+    def setUp(self):
+        super().setUp()
+        self.feed.materialize_start = day(1)
+        self.feed.save()
+
+    def set_active(self, active):
+        self.feed.is_active = active
+        self.feed.save()
+
+    def test_an_asset_already_queued_is_not_fetched_and_nothing_is_sent_after_it(self):
+        self.harvest()
+        self.set_active(False)
+
+        self.assertEqual(self.materialize_sent(), [PAUSED])
+
+        self.assertEqual(self.upstream.fetched, [])
+        self.assertEqual(self.writer.written, {})
+        self.assertTrue(self.asset_on(4).location.is_remote)
+        self.assertEqual(self.sent, [])
+
+    def test_a_feed_paused_while_an_asset_is_fetched_sends_nothing_after_it(self):
+        self.harvest()
+        fetch = self.upstream.fetch_asset
+
+        def paused_meanwhile(href, dest, *, addresses):
+            self.set_active(False)
+            return fetch(href, dest, addresses=addresses)
+
+        with mock.patch.object(self.upstream, "fetch_asset", side_effect=paused_meanwhile):
+            self.materialize_sent()
+
+        self.assertEqual(self.sent, [])
+
+    def test_an_operators_own_run_of_a_paused_feed_sends_nothing(self):
+        self.set_active(False)
+
+        self.harvest()
+
+        self.assertEqual(self.sent, [])
+        self.assertTrue(self.asset_on(4).location.is_remote)
+
+    def test_the_copies_carry_on_once_the_feed_is_active_again(self):
+        """At its next harvest, the asset that was queued as it was paused first: neither the
+        feed's lane nor that asset's claim is left taken."""
+        self.harvest()
+        self.set_active(False)
+        self.materialize_sent()
+        self.set_active(True)
+
+        self.harvest()
+
+        self.assertEqual(self.drain(), [self.asset_on(n).pk for n in (4, 3, 2, 1)])
+        self.assertFalse(Asset.objects.filter(item__collection=self.feed.collection, href__startswith="https").exists())
 
 
 class AMaterializedAssetIsTheSameAssetMadeLocalTests(MaterializeMixin, TestCase):
@@ -1184,6 +1255,59 @@ class OnlyWhatIsStillDueIsMaterializedTests(MaterializeMixin, TestCase):
         self.assertEqual(self.materialize(self.asset.pk), MATERIALIZED)
 
         self.assertEqual(self.writer.depths, [depth])
+
+
+class AnAssetRepublishedWhileItsBytesAreFetchedTests(MaterializeMixin, TestCase):
+    """A harvest re-syncs an asset while its file is being fetched: the bytes in hand are the
+    superseded file's, and are not kept as the new one's (#1077)."""
+
+    FINAL = f"{ASSET_HOST}/final/rain.tif"
+
+    def setUp(self):
+        super().setUp()
+        self.upstream.rasters[rain_href(4)] = numpy.full((8, 8), 1.0, dtype="float32")
+        self.publish(rain_href(4), updated=day(10))
+        self.harvest()
+        self.asset = self.asset_on(4)
+
+    def publish(self, href, updated):
+        self.upstream.drop_item(day(4))
+        self.upstream.add_item(day(4), {"rainfall": href}, updated=updated)
+
+    def republished_during_the_fetch(self, href):
+        """Run the queued asset, its item republished at `href` and harvested again once the old bytes are read."""
+        fetch = self.upstream.fetch_asset
+
+        def fetched_then_republished(old_href, dest, *, addresses):
+            fetch(old_href, dest, addresses=addresses)
+            self.upstream.rasters[href] = numpy.full((8, 8), 2.0, dtype="float32")
+            self.publish(href, updated=day(20))
+            self.harvest()
+
+        with mock.patch.object(self.upstream, "fetch_asset", side_effect=fetched_then_republished):
+            return self.materialize_sent()
+
+    def assert_stands_down_and_is_fetched_again(self, href):
+        self.assertEqual(self.republished_during_the_fetch(href), [CHANGED])
+
+        self.asset.refresh_from_db()
+        self.assertEqual(self.asset.href, href)
+        self.assertEqual(self.writer.written, {}, "the superseded copy is left behind")
+        self.assertEqual(self.sent, [self.asset.pk], "still due, and the newest: it is the next one sent")
+
+        self.assertEqual(self.materialize_sent(), [MATERIALIZED])
+        self.asset.refresh_from_db()
+        self.assertFalse(self.asset.location.is_remote)
+        self.assertEqual(self.asset.stats_min, 2.0)
+        self.assertEqual(numpy.max(self.writer.written[self.asset.href]), 2.0)
+        self.assertEqual(self.asset.extra_fields["upstream"]["href"], href)
+        self.assertEqual(self.asset.extra_fields["upstream"]["updated"], day(20).isoformat())
+
+    def test_at_another_href(self):
+        self.assert_stands_down_and_is_fetched_again(self.FINAL)
+
+    def test_at_the_same_href(self):
+        self.assert_stands_down_and_is_fetched_again(rain_href(4))
 
 
 class ALocalAssetIsBookkeptAsAnyIngestedAssetTests(MaterializeMixin, TestCase):
