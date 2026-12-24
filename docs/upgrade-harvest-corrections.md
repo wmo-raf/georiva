@@ -110,6 +110,18 @@ upstream, and copies the files again if they are inside the local window (done o
 still in the upstream catalog, come back: for older ones set the window back first. Deleting only the asset is enough
 where an item holds other Variables' copies that are right.
 
+### Ingested GeoTIFFs with hidden cells
+
+Not only for harvest feeds. A GeoTIFF can hide cells with a mask or an alpha band instead of a nodata value. They were
+ingested as values, often 0; now they have none. What is stored does not say so: look at the source files, with
+
+```bash
+gdalinfo file.tif | grep -E "Mask Flags: PER_DATASET|ColorInterp=Alpha"
+```
+
+**Repair:** ingest the files again, as told in
+[the other guide](upgrade-ingestion-corrections.md#2-ingest-the-files-again), then recompute what was made from them (*untried*).
+
 ### Value ranges
 
 A range the wizard proposed for a packed file was in raw numbers. One it proposed for a catalog stating no unit was

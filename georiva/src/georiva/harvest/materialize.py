@@ -456,12 +456,15 @@ def _real_values(src) -> tuple[numpy.ndarray, float | None]:
     declaring no nodata. Those become floats wide enough to lose nothing, NaN
     where there is no value."""
     import numpy
-    from rasterio.enums import MaskFlags
+
+    from georiva.formats.mask import hidden_cells
 
     data, nodata = src.read(), src.nodata
-    # A mask band's, or an alpha band's: a mask made only of the nodata value says nothing more than it.
-    masked = any(MaskFlags.per_dataset in flags for flags in src.mask_flag_enums)
-    hidden = src.read_masks() == 0 if masked else None
+    by_band = [hidden_cells(src, band) for band in src.indexes]
+    hidden = None
+    if any(cells is not None for cells in by_band):
+        shown = numpy.zeros(src.shape, dtype=bool)
+        hidden = numpy.stack([shown if cells is None else cells for cells in by_band])
     scaled = any(scale != 1.0 for scale in src.scales) or any(src.offsets)
 
     if not scaled and (hidden is None or nodata is not None):

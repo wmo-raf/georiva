@@ -681,8 +681,15 @@ class TheCopyHoldsRealValuesTests(MaterializeMixin, TestCase):
         numpy.testing.assert_allclose(copied[2:], 25.0)
 
     def test_cells_an_alpha_band_makes_transparent_hold_no_value(self):
-        data = numpy.full((10, 9), 40, dtype="uint8")
-        alpha = numpy.full((10, 9), 255, dtype="uint8")
+        self.assert_alpha_hides("uint8")
+
+    def test_cells_an_alpha_band_of_floats_makes_transparent_hold_no_value(self):
+        # GDAL makes no mask of this one.
+        self.assert_alpha_hides("float32")
+
+    def assert_alpha_hides(self, dtype):
+        data = numpy.full((10, 9), 40, dtype=dtype)
+        alpha = numpy.full((10, 9), 255, dtype=dtype)
         alpha[:2] = 0
 
         asset = self.copy_of(data, alpha, colorinterp=(ColorInterp.gray, ColorInterp.alpha))

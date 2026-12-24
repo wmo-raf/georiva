@@ -9,6 +9,7 @@ import netCDF4
 import numpy as np
 import rasterio
 from django.core.files.uploadedfile import SimpleUploadedFile
+from rasterio.enums import ColorInterp
 from rasterio.transform import Affine
 
 from georiva.formats.base import NotInFileError, UnsupportedGridError
@@ -76,27 +77,45 @@ class GeoTIFFFixture(PublishedFixture):
     plugin_class = GeoTIFFFormatPlugin
     source_name = "band_1"
 
-    def write(self, *bands, dtype="float32", west=30.0, south_up=False, cell=1.0, scale=None, **profile):
+    def write(
+        self,
+        *bands,
+        dtype="float32",
+        west=30.0,
+        south_up=False,
+        cell=1.0,
+        scale=None,
+        shown=None,
+        colorinterp=None,
+        **profile,
+    ):
         """Each of ``bands`` in the order the file stores its rows, over cells of ``cell`` degrees from 0N down
-        (or up)."""
+        (or up). ``shown`` is its internal mask: 0 hides a cell."""
         path = self.root / "20260101.tif"
         rows, columns = np.shape(bands[0])
-        with rasterio.open(
-            path,
-            "w",
-            driver="GTiff",
-            width=columns,
-            height=rows,
-            count=len(bands),
-            dtype=dtype,
-            crs="EPSG:4326",
-            transform=Affine(cell, 0, west, 0, cell if south_up else -cell, 0),
-            **profile,
-        ) as dst:
+        with (
+            rasterio.Env(GDAL_TIFF_INTERNAL_MASK=True),
+            rasterio.open(
+                path,
+                "w",
+                driver="GTiff",
+                width=columns,
+                height=rows,
+                count=len(bands),
+                dtype=dtype,
+                crs="EPSG:4326",
+                transform=Affine(cell, 0, west, 0, cell if south_up else -cell, 0),
+                **profile,
+            ) as dst,
+        ):
+            if colorinterp:
+                dst.colorinterp = colorinterp
             for number, band in enumerate(bands, 1):
                 dst.write(np.asarray(band).astype(dtype), number)
             if scale:
                 dst.scales, dst.offsets = zip(*[scale] * len(bands), strict=True)
+            if shown is not None:
+                dst.write_mask(np.asarray(shown, dtype="uint8"))
         return path
 
 
@@ -121,6 +140,45 @@ class GeoTIFFValuesTests(GeoTIFFFixture):
             with self.subTest(nodata=nodata):
                 self.collection.items.all().delete()
                 np.testing.assert_array_equal(self.stored([[1, nodata], [2, 3]], nodata=nodata), [[1, NAN], [2, 3]])
+
+    def test_a_cell_the_files_mask_hides_has_no_value(self):
+        # 0 is a value here, so nothing but the mask says which cells have none.
+        cells = self.stored([[0, 5], [0, 7]], shown=[[255, 0], [0, 255]])
+
+        np.testing.assert_array_equal(cells, [[0, NAN], [NAN, 7]])
+
+    def test_a_masked_file_that_is_packed_and_declares_nodata_too(self):
+        cells = self.stored(
+            [[10, 20], [-1, 40]], dtype="int16", nodata=-1, scale=(0.5, 1.0), shown=[[255, 0], [255, 255]]
+        )
+
+        np.testing.assert_array_equal(cells, [[6, NAN], [NAN, 21]])
+
+    def test_a_cell_an_alpha_band_makes_transparent_has_no_value(self):
+        # GDAL makes a mask of an alpha band of whole numbers only, and of none beside a nodata value.
+        for dtype, nodata in (("uint8", None), ("float32", None), ("uint8", 9)):
+            with self.subTest(dtype, nodata=nodata):
+                self.collection.items.all().delete()
+                cells = self.stored(
+                    [[4, 5], [6, 7]],
+                    [[255, 0], [0, 255]],
+                    dtype=dtype,
+                    nodata=nodata,
+                    colorinterp=(ColorInterp.gray, ColorInterp.alpha),
+                )
+
+                np.testing.assert_array_equal(cells, [[4, NAN], [NAN, 7]])
+
+    def test_a_mask_is_laid_out_as_its_cells_are(self):
+        """A global grid from 0 to 360, stored south up: its cells are put in another order as they are read."""
+        band = np.arange(16.0).reshape(2, 8)
+        shown = np.where(np.isin(band, (1, 6, 11)), 0, 255)
+        masked = self.stored(band, west=0.0, cell=45.0, south_up=True, shown=shown)
+        self.collection.items.all().delete()
+        marked = self.stored(np.where(shown, band, -1), west=0.0, cell=45.0, south_up=True, nodata=-1)
+
+        self.assertEqual(np.isnan(marked).sum(), 3)
+        np.testing.assert_array_equal(masked, marked)
 
 
 class OpenAGeoTIFFTests(GeoTIFFFixture):

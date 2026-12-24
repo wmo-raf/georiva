@@ -88,7 +88,7 @@ class _From180West:
         self.transform = transform
         self.crs, self.height, self.width = src.crs, src.height, len(columns)
         self.nodata, self.scales, self.offsets = src.nodata, src.scales, src.offsets
-        self.mask_flag_enums = src.mask_flag_enums
+        self.mask_flag_enums, self.colorinterp = src.mask_flag_enums, src.colorinterp
 
     def read(self, band: int, window=None) -> np.ndarray:
         return self._in_order(self._src.read, band, window)

@@ -16,6 +16,7 @@ from django.db.models import Q, QuerySet
 from georiva.core.storage import BucketType, storage
 from georiva.core.storage.asset_location import AssetLocation, local_q, store_q
 from georiva.core.storage.manager import RASTER_OPEN_OPTIONS
+from georiva.formats.mask import hidden_cells
 from georiva.geoprocessing.window import cells_under
 
 from .longitudes import from_180_west
@@ -383,12 +384,10 @@ def _values(src, to: Conversion, window=None) -> np.ndarray:
     """Band 1's cells as float32 values: nodata, non-finite and what the file's mask or alpha
     band hides as NaN, the band's own scale and offset applied, then converted ``to`` the unit
     read in. A copy a harvest makes of a file has gaps in the same cells (``harvest.materialize``)."""
-    from rasterio.enums import MaskFlags
-
     raw = src.read(1, window=window)
     data = raw.astype(np.float32)
-    if any(MaskFlags.per_dataset in flags for flags in src.mask_flag_enums):
-        data[src.read_masks(1, window=window) == 0] = np.nan
+    if (hidden := hidden_cells(src, 1, lambda method, band: method(band, window=window))) is not None:
+        data[hidden] = np.nan
     if src.nodata is not None and not math.isnan(src.nodata):
         data[raw == src.nodata] = np.nan
     data[~np.isfinite(data)] = np.nan
