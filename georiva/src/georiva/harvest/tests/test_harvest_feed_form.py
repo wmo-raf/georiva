@@ -245,6 +245,11 @@ class EditHarvestFeedTests(HarvestFeedAdminMixin, HarvestFeedMixin, TestCase):
         self.feed.refresh_from_db()
         self.assertFalse(self.feed.is_active)
 
+    def test_the_page_says_that_pausing_stops_the_local_copies_too(self):
+        page = self.client.get(reverse("data_feed_edit", kwargs={"pk": self.feed.pk}))
+
+        self.assertContains(page, "makes no local copies")
+
     def test_the_catalog_of_a_saved_feed_does_not_move(self):
         other = self.make_catalog("other")
 
