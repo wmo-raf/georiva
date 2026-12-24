@@ -31,7 +31,7 @@
         <dt>{% trans "Path" %}</dt>
         <dd>{{ log.file_path }}</dd>
         <dt>{% trans "Status" %}</dt>
-        <dd>{{ log.get_status_display }}</dd>
+        <dd>{{ log.status_label }}</dd>
         <dt>{% trans "Attempts" %}</dt>
         <dd>{{ log.retry_count }}</dd>
         <dt>{% trans "Items / assets" %}</dt>
@@ -39,6 +39,10 @@
         {% if log.error %}
             <dt>{% trans "Error" %}</dt>
             <dd>{{ log.error }}</dd>
+        {% endif %}
+        {% if log.not_held %}
+            <dt>{% trans "Not in the file" %}</dt>
+            <dd>{{ log.not_held|linebreaksbr }}</dd>
         {% endif %}
     </dl>
 

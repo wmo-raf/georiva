@@ -2,7 +2,7 @@
 
 ## Status
 
-accepted — see wmo-raf/georiva#473 (slices #477, #478, #479, #480); §9 added by #945, §10 by #947
+accepted — see wmo-raf/georiva#473 (slices #477, #478, #479, #480); §9 added by #945, §10 by #947, §11 by #1074
 
 ## Context
 
@@ -113,6 +113,41 @@ fetching the rows that failed, with no help from the source plugin.
     before the run's previous outcome, so a run that may mend a failure, or a
     feed's first run, shows as under way. Its card on the Feeds listing shows the
     stage, "Indexing items · 120 / 340", in place of when it next runs.
+
+11. **An operator can cancel any running run** (#1074), whatever started it: Run
+    now, a scheduled tick, a retry, a harvest. The cancel is asked for on the run
+    (`FetchRun.request_cancel`, stamping `cancel_requested_at`) and heard by its
+    loop, which asks between files, whether or not anything is being fetched, or
+    between a harvest's items: what is under way is finished, then the run ends
+    `cancelled`. A run's job and the run are cancelled together, from either side:
+    the run's cancel cancels its job, and `FetchRun.cancel_asked` answers yes for a
+    run whose job (`FetchRun.loader_job`) was cancelled through the jobs API.
+    - **What is kept.** What was stored stays and is ingested; the rows never
+      reached become `failed` / `not_attempted`, "cancelled by operator", and can be
+      fetched again one by one. A harvest keeps what it indexed and withdraws
+      nothing: a window read in part says nothing of what is gone upstream, so
+      a cancelled harvest never reaches that stage. A cancel that comes once
+      it is withdrawing is too late, and the run completes.
+    - **What does not start.** The later collections of the same job, or of the same
+      scheduled tick (ADR 0068). A tick's stay due, so the feed's next wake-up runs
+      them. A job's need not have been due: Run now fetches every collection, and one
+      not reached is fetched when its own interval has passed.
+    - **What comes next.** A cancelled run is not retried, nor is one that was
+      asked to stop and ended another way before it heard. The schedule is
+      untouched: the cancelled collection is due again once its interval has passed
+      since the run began. A harvest of a catalog reads its whole window again; one of a
+      store asks again about the runs it does not hold whole, and only Run now
+      re-checks those that are closed and complete (ADR 0044 §6).
+    - **What is recorded.** No `FetchRunFinished`, and the feed's `last_run_status`
+      stays as it was: a cancel says nothing about the source. A feed none of whose
+      runs came to anything but a cancel reads **No completed run**, with the new
+      feeds, not OK. Cancelling a retry's job before it has a run parks the run it
+      would have retried.
+    - **A worker that dies before it hears.** The recovery sweep, or an operator's
+      Recover, ends the run cancelled in its place.
+    - **In the admin.** A running run's page and its row in the feed's Runs tab lead
+      to a page that asks first, for whoever may change the feed. Once asked, both say
+      so until the run has ended.
 
 ## Consequences
 

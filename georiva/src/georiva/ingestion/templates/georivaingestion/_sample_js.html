@@ -108,7 +108,7 @@ window.GrSampleVariables = (function () {
         const selectAll = document.getElementById('select-all-vars');
         const warning   = document.getElementById('no-sel-warning');
 
-        function boxes() { return document.querySelectorAll('.var-checkbox'); }
+        function boxes() { return document.querySelectorAll('.var-checkbox:not(:disabled)'); }
 
         function checked() {
             return Array.from(document.querySelectorAll('.var-checkbox:checked')).map(function (cb) { return cb.value; });
@@ -124,13 +124,14 @@ window.GrSampleVariables = (function () {
         function build(variables, selectedNames) {
             tbody.innerHTML = '';
             variables.forEach(function (v) {
-                const isChecked = selectedNames && selectedNames.includes(v.name);
+                const isChecked = !v.problem && selectedNames && selectedNames.includes(v.name);
                 const tr = document.createElement('tr');
                 tr.innerHTML =
                     '<td class="uwiz-vars-table__check"><input type="checkbox" class="var-checkbox" value="' +
-                        esc(v.name) + '"' + (isChecked ? ' checked' : '') + '></td>' +
+                        esc(v.name) + '"' + (isChecked ? ' checked' : '') + (v.problem ? ' disabled' : '') + '></td>' +
                     '<td><code>' + esc(v.name || '') + '</code></td>' +
-                    '<td>' + esc(v.long_name || '') + '</td>' +
+                    '<td>' + esc(v.long_name || '') +
+                        (v.problem ? '<div class="uwiz-vars-table__problem">' + esc(v.problem) + '</div>' : '') + '</td>' +
                     '<td>' + esc(v.units || '') + '</td>';
                 tbody.appendChild(tr);
             });

@@ -242,7 +242,7 @@ def client(fake_redis, django_configs):
     return TestClient(app)
 
 
-def cog_bytes(bounds=None, data=None, nodata=None) -> bytes:
+def cog_bytes(bounds=None, data=None, nodata=None, crs="EPSG:3857") -> bytes:
     """The seeded grid as a byte string: one definition of what a test COG is.
 
     ``seed_cog`` puts these bytes on disk at the key the app will derive; the
@@ -262,7 +262,7 @@ def cog_bytes(bounds=None, data=None, nodata=None) -> bytes:
             height=height,
             count=1,
             dtype="float32",
-            crs="EPSG:3857",
+            crs=crs,
             nodata=nodata,
             transform=from_bounds(left, bottom, right, top, width, height),
         ) as dst:
@@ -278,7 +278,7 @@ def seed_cog():
     that seeds ``time=X`` and requests ``TIME=X`` exercises the real
     time-to-key derivation end to end.
 
-    ``bounds`` narrows the footprint in WebMercator metres, for the tests that
+    ``bounds`` narrows the footprint, in ``crs`` (WebMercator metres), for the tests that
     need somewhere a click can honestly land outside the data; ``data`` and
     ``nodata`` replace the ramp and declare a no-data value, for the tests that
     need a pixel holding nothing.
@@ -294,6 +294,7 @@ def seed_cog():
         bounds=None,
         data=None,
         nodata=None,
+        crs="EPSG:3857",
     ):
         time_dt = datetime.fromisoformat(time.replace("Z", "+00:00")).astimezone(UTC)
         date_path = time_dt.strftime("%Y/%m/%d")
@@ -317,7 +318,7 @@ def seed_cog():
         os.makedirs(os.path.dirname(path), exist_ok=True)
 
         with open(path, "wb") as sink:
-            sink.write(cog_bytes(bounds=bounds, data=data, nodata=nodata))
+            sink.write(cog_bytes(bounds=bounds, data=data, nodata=nodata, crs=crs))
         return path
 
     return write

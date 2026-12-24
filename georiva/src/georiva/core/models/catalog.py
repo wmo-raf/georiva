@@ -112,6 +112,10 @@ class Catalog(Indexed, TimeStampedModel):
         blank=True,
         help_text="Boundary to clip data to",
     )
+    # Which boundary this catalog was clipped to, where that row has been deleted
+    # (``core.boundaries.identity_of``). Null where none was: a clip mode with
+    # neither this nor a boundary is a catalog that never chose one.
+    lost_boundary = models.JSONField(null=True, blank=True, editable=False)
     clip_mode = models.CharField(
         max_length=20,
         choices=ClipMode.choices,
@@ -153,6 +157,17 @@ class Catalog(Indexed, TimeStampedModel):
 
     def __str__(self):
         return self.name
+
+    def save(self, *args, **kwargs):
+        # Choosing a boundary, or not to clip, settles the loss of the one before.
+        if self.lost_boundary and (self.boundary_id is not None or self.clip_mode == self.ClipMode.NONE):
+            from georiva.core.boundaries import revive_files_of
+
+            revive_files_of(self)
+            self.lost_boundary = None
+            if kwargs.get("update_fields") is not None:
+                kwargs["update_fields"] = {*kwargs["update_fields"], "lost_boundary"}
+        super().save(*args, **kwargs)
 
     def clean(self):
         super().clean()

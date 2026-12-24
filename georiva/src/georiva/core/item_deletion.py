@@ -9,7 +9,7 @@ receiver:
 
 - the model runs it reached are dropped or reopened (``RunIngestion.items_deleted``);
 - a derived item it deleted is recomputed (``processing.input_deletion.recompute_deleted``);
-- each source file it emptied is marked ``force_reingest``, so the Sweep ingests
+- each source file that filled a deleted item is marked ``force_reingest``, so the Sweep ingests
   it again even when other items of the file are left. A file no longer in
   ``sources`` or ``incoming`` is never found by the Sweep, and the mark does nothing;
 - it is written to the audit log.
@@ -138,9 +138,10 @@ def delete(collection, items, *, user=None) -> int:
 
     with transaction.atomic():
         produced_runs = runs_producing(ids)
+        # An Item names the last file that filled it; another may have written it too.
+        filled = Q(pk__in=FileIngestion.that_filled(collection, [(ref, time) for _, time, ref, _ in rows]))
         source_files = _source_file_q({source_file for *_, source_file in rows if source_file})
-        if source_files:
-            FileIngestion.objects.filter(source_files).update(force_reingest=True)
+        FileIngestion.objects.filter(filled | source_files if source_files else filled).update(force_reingest=True)
 
         single = items.model.objects.get(pk=ids[0]) if len(ids) == 1 else None
         items.model.objects.filter(pk__in=ids).delete_locked()

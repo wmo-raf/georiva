@@ -3,6 +3,7 @@ from django.shortcuts import render
 from django.urls import reverse, reverse_lazy
 from django.utils.translation import gettext as _
 
+from georiva.core.grids import grid_labels
 from georiva.core.machine_plane import titiler_encoded_preview_url
 from georiva.core.machine_plane.render_contract import render_contract
 from georiva.core.models import Item
@@ -14,9 +15,9 @@ from georiva.processing.lineage import item_lineage
 def map_bounds(bounds) -> list[float] | None:
     """``bounds`` within longitude and latitude, for the map to be placed by: an Item recorded with a global
     grid's cell edges lies half a cell past the poles, and MapLibre refuses a latitude beyond 90."""
-    from georiva.ingestion.utils import normalize_bounds
+    from georiva.geoprocessing.placement import wgs84_extent
 
-    return [float(b) for b in normalize_bounds(bounds)] if bounds else None
+    return wgs84_extent(bounds) if bounds else None
 
 
 def item_preview(request, item_id):
@@ -34,6 +35,8 @@ def item_preview(request, item_id):
     # current render range (ADR 0021) — no stored visual asset — from the COG,
     # or from the Upstream store a Store asset names (ADR 0044 §9).
     for asset in assets:
+        # Its raster covers no more than its own grid, whatever else the item holds.
+        asset.map_bounds = map_bounds(asset.extent)
         asset.texture_url = titiler_encoded_preview_url(item, asset.variable) if asset.is_drawable else ""
         # Areas a product drew are drawn by MapLibre from the document (ADR 0066 §18): no tile server serves them.
         asset.geojson_url = (
@@ -57,6 +60,7 @@ def item_preview(request, item_id):
         "item": item,
         "map_bounds": map_bounds(item.bounds),
         "assets": assets,
+        "grids": grid_labels(item, assets),
         # The product that made it, what it was made from and what was made from it (ADR 0066 §23).
         "lineage": item_lineage(item),
     }

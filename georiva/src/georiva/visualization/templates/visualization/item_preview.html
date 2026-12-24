@@ -734,10 +734,15 @@
                         <dt class="gr-item-panel__label">Grid</dt>
                         <dd class="gr-item-panel__value">{{ item.width }}×{{ item.height }}</dd>
                     </div>
+                {% elif grids %}
+                    <div>
+                        <dt class="gr-item-panel__label">{% trans "Grid" %}</dt>
+                        <dd class="gr-item-panel__value">{% for names, grid in grids %}{{ names }}: {{ grid.width }}×{{ grid.height }}{% if not forloop.last %}; {% endif %}{% endfor %}</dd>
+                    </div>
                 {% endif %}
                 <div>
                     <dt class="gr-item-panel__label">CRS</dt>
-                    <dd class="gr-item-panel__value">{{ item.crs }}</dd>
+                    <dd class="gr-item-panel__value">{{ item.crs_label }}</dd>
                 </div>
                 <div>
                     <dt class="gr-item-panel__label">Variables</dt>
@@ -781,7 +786,7 @@
                                  data-asset-texture-url="{{ asset.texture_url|default:'' }}"
                                  data-asset-geojson-url="{{ asset.geojson_url|default:'' }}"
                                  data-asset-format="{{ asset.format }}"
-                                 data-asset-bounds="{{ map_bounds|join:',' }}"
+                                 data-asset-bounds="{{ asset.map_bounds|join:',' }}"
                                  data-asset-min="{{ asset.served_stats.min|default_if_none:'' }}"
                                  data-asset-max="{{ asset.served_stats.max|default_if_none:'' }}"
                                  data-asset-units="{{ asset.served_unit|default:'' }}"

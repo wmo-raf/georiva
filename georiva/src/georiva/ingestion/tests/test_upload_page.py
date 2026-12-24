@@ -334,7 +334,7 @@ class UploadSubmitTests(TestCase):
 
         self.assertEqual(response.status_code, 200)
         uf = Delivery.objects.get(pk=response.json()["files"][0]["id"])
-        self.assertEqual(uf.file_path, "test-org/imagery/ndvi/band_1/2025/03/02/scene.tif")
+        self.assertEqual(uf.file_path, "test-org/imagery/ndvi/band_1/2025/03/02/VT--20250302T0000--scene.tif")
 
     def test_grib_forecast_path_gets_gr_prefix(self, mock_incoming, mock_task):
         mock_incoming.return_value = _mock_incoming_bucket()

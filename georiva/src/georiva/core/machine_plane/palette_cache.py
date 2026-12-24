@@ -156,6 +156,27 @@ def warm_variable(variable):
         return None
 
 
+def warm_catalog(catalog) -> None:
+    """Write the rendering config of every active Variable under ``catalog``.
+
+    The display boundary rides in each (ADR 0038), so a change to what the catalog
+    clips to changes how all of them draw. A renamed catalog renames both of a
+    Variable's keys, so its Remote assets are published again as well.
+    """
+    from georiva.core.models import Variable
+
+    from .remote_assets import publish_variable
+
+    variables = (
+        Variable.objects.filter(collection__catalog=catalog, is_active=True)
+        .select_related("collection__catalog__organisation", "collection__catalog__boundary")
+        .prefetch_related("styles")
+    )
+    for variable in variables:
+        publish_variable(variable)
+        warm_variable(variable)
+
+
 def prune_variable(variable) -> None:
     """Drop one Variable's rendering config from Redis, for its deletion —
     the styleless alias and every per-style key under it.

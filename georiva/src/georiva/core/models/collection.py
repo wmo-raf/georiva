@@ -2,7 +2,8 @@ from datetime import datetime
 
 from django.contrib.postgres.fields import ArrayField
 from django.core.exceptions import ValidationError
-from django.db import models
+from django.db import connections, models, router, transaction
+from django.db.models.functions import Greatest, Least
 from django.utils.translation import gettext_lazy as _
 from django_extensions.db.models import TimeStampedModel
 from modelcluster.models import ClusterableModel
@@ -15,6 +16,11 @@ ADM_LEVEL_CHOICES = [
     (2, "Level 2"),
     (3, "Level 3"),
 ]
+
+
+#: How long a recalculation of a collection's extent waits for the writers adding to it, in
+#: milliseconds, before it gives up to be tried again.
+EXTENT_LOCK_TIMEOUT_MS = 10_000
 
 
 def default_adm_levels():
@@ -67,6 +73,16 @@ def visible_q(request, prefix=""):
 
     granted = DownloadGrant.objects.held_by(user).live().collections().values("pk")
     return public | (private & models.Q(**{f"{prefix}pk__in": granted}))
+
+
+def _held_key_share(collections, field: str):
+    """Lock the one row of ``collections`` ``FOR KEY SHARE`` and return its ``field``. Django has no such lock.
+    PostgreSQL works ``field`` out again on a row it had to wait for."""
+    sql, params = collections.order_by().values_list(field, flat=True).query.sql_with_params()
+    with connections[collections.db].cursor() as cursor:
+        cursor.execute(f"{sql} FOR KEY SHARE", params)
+        row = cursor.fetchone()
+    return row and row[0]
 
 
 class CollectionQuerySet(models.QuerySet):
@@ -412,6 +428,128 @@ class Collection(AbstractCollection, HarvestProvenance, TimeStampedModel, Cluste
             extent = boundary.geom.extent  # (west, south, east, north) from GEOS
             return list(extent)
         return self.bounds
+
+    def widen_extent(self, start: datetime, end: datetime, bounds: list | tuple | None = None) -> None:
+        """Widen the recorded extent to hold what was written: ``start`` to ``end`` and, given, ``bounds``
+        (west, south, east, north in degrees).
+
+        The one way a writer extends it, called after the Item is written. The database widens the row as
+        it stands, so an instance read before another writer's update cannot move the extent back (#1074),
+        and an extent narrowed or cleared in the meantime is not brought back either. This instance then
+        says what the row does.
+
+        A row that holds it already is not written, only locked as a foreign key check locks it
+        (``FOR KEY SHARE``), to the end of the caller's transaction. Writers do not wait for each other
+        there. It is for :meth:`recalculate_extent`, which must not narrow the row between this answer and
+        the commit of the Item it was given for.
+        """
+        wider = {
+            "time_start": Least(models.F("time_start"), models.Value(start)),
+            "time_end": Greatest(models.F("time_end"), models.Value(end)),
+        }
+        short = models.Q(time_start__isnull=True) | models.Q(time_start__gt=start)
+        short |= models.Q(time_end__isnull=True) | models.Q(time_end__lt=end)
+        if bounds:
+            west, south, east, north = (float(edge) for edge in bounds)
+            # PostgreSQL's LEAST and GREATEST pass over a null, which an edge not recorded yet reads as.
+            wider["bounds"] = models.Func(
+                Least(models.F("bounds__0"), models.Value(west)),
+                Least(models.F("bounds__1"), models.Value(south)),
+                Greatest(models.F("bounds__2"), models.Value(east)),
+                Greatest(models.F("bounds__3"), models.Value(north)),
+                template="ARRAY[%(expressions)s]",
+                output_field=ArrayField(models.FloatField()),
+            )
+            short |= models.Q(bounds__isnull=True) | models.Q(bounds__0__gt=west) | models.Q(bounds__1__gt=south)
+            short |= models.Q(bounds__2__lt=east) | models.Q(bounds__3__lt=north)
+        collections = type(self).objects.using(router.db_for_write(type(self), instance=self)).filter(pk=self.pk)
+        short_now = models.ExpressionWrapper(short, models.BooleanField())
+        if not _held_key_share(collections.annotate(short=short_now), "short"):
+            return
+        if collections.filter(short).update(**wider):
+            self.refresh_from_db(fields=["time_start", "time_end", "bounds"])
+
+    widen_extent.alters_data = True
+
+    def reached_only_by(self, was: list | tuple, now: list | tuple | None) -> bool:
+        """Whether an Item that covered ``was`` and now covers ``now`` was at an edge of the recorded area it
+        has left: only then may the area have narrowed. Another Item may still be at that edge.
+
+        The row is locked as :meth:`widen_extent` locks it. A recalculation under way has read the Item where
+        it was and may be about to narrow the area to it: judged by the wider one, the Item is at no edge and
+        nobody asks again. So this waits for it, and a later one waits for the caller's commit.
+        """
+        collections = type(self).objects.using(router.db_for_write(type(self), instance=self)).filter(pk=self.pk)
+        recorded = _held_key_share(collections, "bounds")
+        if not recorded:
+            return False
+        # Negated, the two upper edges are judged as the lower ones are: less is further out.
+        signs = (1, 1, -1, -1)
+        return any(
+            sign * before <= sign * edge and (after is None or sign * after > sign * before)
+            for sign, edge, before, after in zip(signs, recorded, was, now or (None,) * 4, strict=True)
+        )
+
+    def recalculate_extent(self, *, dry_run: bool = False) -> bool:
+        """Set the recorded extent to that of the Items the collection holds; whether it changed.
+        This instance then says what the row does or, with ``dry_run``, what it would.
+
+        The one way an extent narrows (#1074). It is asked after Items were deleted or moved, once per
+        transaction (``core/extent_recalculation.py``), never by a writer. A collection with no Items has
+        no extent. An Item with no ``bounds`` says nothing of the area, as when it was added; when no Item
+        left has any, the recorded area stays, for it may be the Upstream's own (ADR 0042 §6) and nothing
+        here contradicts it.
+
+        The row is locked before the Items are read. ``FOR UPDATE`` waits for each writer that found the
+        extent wide enough (:meth:`widen_extent`) to commit, so its Item is read here, and makes the next
+        one wait for the narrower extent, which it then widens. Most calls change nothing and take no
+        lock. Raises ``OperationalError`` when writers hold the row for ``EXTENT_LOCK_TIMEOUT_MS``.
+        """
+        using = router.db_for_write(type(self), instance=self)
+        collections = type(self).objects.using(using).filter(pk=self.pk).order_by()
+        fields = ("time_start", "time_end", "bounds")
+        recorded = collections.values(*fields).first()
+        if recorded is None:
+            return False
+        extent = self._extent_of_items()
+        if dry_run or extent == recorded:
+            self._take(extent)
+            return extent != recorded
+        with transaction.atomic(using=using):
+            with connections[using].cursor() as cursor:
+                cursor.execute(f"SET LOCAL lock_timeout = {int(EXTENT_LOCK_TIMEOUT_MS)}")
+            recorded = collections.select_for_update().values(*fields).first()
+            if recorded is None:
+                return False
+            # A statement of its own, after the lock: it reads what was committed while the lock was awaited.
+            extent = self._extent_of_items()
+            changed = extent != recorded
+            if changed:
+                collections.update(**extent)
+        self._take(extent)
+        return changed
+
+    recalculate_extent.alters_data = True
+
+    def _take(self, extent: dict) -> None:
+        for name, value in extent.items():
+            setattr(self, name, value)
+
+    def _extent_of_items(self) -> dict:
+        """The extent of the Items committed now, the recorded area standing in for one no Item tells."""
+        edges = {"west": models.Min, "south": models.Min, "east": models.Max, "north": models.Max}
+        using = router.db_for_write(type(self), instance=self)
+        found = self.items.using(using).aggregate(
+            time_start=models.Min("time"),
+            time_end=models.Max("time"),
+            **{name: edge(f"bounds__{n}") for n, (name, edge) in enumerate(edges.items())},
+        )
+        bounds = [found.pop(name) for name in edges]
+        if None in bounds:
+            bounds = None
+            if found["time_start"] is not None:
+                bounds = type(self).objects.using(using).filter(pk=self.pk).values_list("bounds", flat=True).first()
+        return {**found, "bounds": bounds}
 
     @property
     def date_picker_type(self) -> str:

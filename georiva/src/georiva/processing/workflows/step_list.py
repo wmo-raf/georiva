@@ -448,16 +448,15 @@ def _missing(value) -> bool:
     return value is None or value == "" or value == []
 
 
-def _grid(collection):
-    """The grid of ``collection``'s latest Item: ``(width, height, bounds)``, ``None`` when it has none."""
-    from georiva.core.models import Item
+def _grid(variable):
+    """The grid of ``variable``'s latest Asset (``core.grids``): size, CRS and edges; ``None`` when it records none."""
+    from georiva.core.grids import latest_asset
 
-    latest = Item.objects.filter(collection=collection).order_by("-time")
-    found = latest.values_list("width", "height", "bounds").first()
-    if found is None or not found[0]:
+    latest = latest_asset(variable) if variable is not None else None
+    grid = latest.grid if latest is not None else None
+    if grid is None:
         return None
-    width, height, bounds = found
-    return width, height, tuple(round(float(b), 6) for b in bounds or ())
+    return grid.width, grid.height, grid.crs, tuple(round(float(edge), 6) for edge in grid.bounds)
 
 
 def problems(steps: list[Step], *, arguments=None, variants=None, inputs=(), run_mode=None) -> list[Problem]:
@@ -617,15 +616,19 @@ def _values_missing(step: Step, arguments: dict, variants: dict) -> list[Problem
 def _grids_differ(step: Step, first, second) -> list[Problem]:
     if first is None or second is None or first.collection is None or second.collection is None:
         return []
-    if first.collection.pk == second.collection.pk:
+    one_variable, other_variable = getattr(first, "variable", None), getattr(second, "variable", None)
+    if one_variable == other_variable:
         return []
-    one, other = _grid(first.collection), _grid(second.collection)
+    one, other = _grid(one_variable), _grid(other_variable)
     if one is None or other is None or one == other:
         return []
+    names = (first.collection.name, second.collection.name)
+    if first.collection.pk == second.collection.pk:
+        names = (one_variable.name, other_variable.name)
     return [
         Problem(
             _("%(label)s combines two fields on one grid, but %(a)s and %(b)s are on different grids.")
-            % {"label": step.label, "a": first.collection.name, "b": second.collection.name},
+            % {"label": step.label, "a": names[0], "b": names[1]},
             step.node_id,
         )
     ]

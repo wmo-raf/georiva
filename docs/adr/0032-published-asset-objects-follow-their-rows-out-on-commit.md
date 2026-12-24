@@ -62,6 +62,9 @@ transaction.
 7. **Deleting an item counts it out.** An `Item` `post_delete` receiver
    decrements `item_count` by `collection_id`, clamped at zero. `recount_items`
    repairs counts that drifted before this change. Run it once after deploying.
+   The collection's dates and area follow since #1074: another receiver asks, on commit and once per transaction, for
+   them to be recalculated from the items left (`core/extent_recalculation.py`); `recalculate_extents` does it by hand.
+   An item that stays and moves to a smaller area asks for the same (`item_moved`).
 
 ## Consequences
 

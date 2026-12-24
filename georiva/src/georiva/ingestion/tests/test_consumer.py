@@ -305,7 +305,9 @@ class QuarantineTests(TestCase):
         return task
 
     def _assert_quarantined(self, key):
-        self.storage.move_between.assert_called_once_with(self.storage.incoming, self.storage.quarantine, key)
+        self.storage.move_between.assert_called_once_with(
+            self.storage.incoming, self.storage.quarantine, key, version=None
+        )
 
     def test_root_writing_into_a_feeds_area_is_quarantined_and_shown_on_the_feed(self):
         from georiva.ingestion.models import Delivery, DeliveryRejected

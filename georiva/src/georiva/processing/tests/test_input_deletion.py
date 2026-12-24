@@ -138,6 +138,16 @@ class TheEngineRetractsWhatIsNoLongerReadyTests(_Fixture):
         self.assertEqual(attempt.outcome, "retracted")
         self.assertEqual(attempt.produced_item_id, output.pk)  # names what was withdrawn
 
+    def test_the_output_collections_extent_is_asked_for_again(self):
+        output = self.made()
+        self.delete_inputs()
+
+        with patch("georiva.core.tasks.recalculate_extents.delay") as delay:
+            with event_context(), self.captureOnCommitCallbacks(execute=True):
+                self.run_unit(reason="input_deleted")
+
+        delay.assert_called_once_with([output.collection_id])
+
     def test_a_unit_that_tolerates_the_loss_recomputes_on_what_remains(self):
         first = self.run_unit()
         Item.objects.filter(pk=self.items[2].pk).delete()

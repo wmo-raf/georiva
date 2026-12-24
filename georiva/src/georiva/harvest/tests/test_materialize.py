@@ -12,18 +12,27 @@ of ours, and that takes it out of the Mirror's Jurisdiction for good.
 The Upstream is the fake, and our storage a writer that keeps what it is given.
 """
 
+import shutil
+import tempfile
+from pathlib import Path
 from unittest import mock
 
 import numpy
+import rasterio
 from django.core.cache import cache
 from django.db import connection
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.urls import reverse
 from django_redis import get_redis_connection
+from rasterio.crs import CRS
+from rasterio.io import MemoryFile
+from rasterio.transform import Affine
+from rasterio.warp import transform_bounds
 from wagtail import hooks
 
 from georiva.core.models import Asset, Item
 from georiva.core.storage.asset_location import AssetLocation
+from georiva.formats.tests.published import FolderBucket, place, place_in
 from georiva.harvest import tasks
 from georiva.harvest.materialize import (
     LEFT,
@@ -42,6 +51,7 @@ from georiva.harvest.materialize import (
     refusals,
 )
 from georiva.harvest.upstream import UpstreamAsset
+from georiva.ingestion.asset_writer import AssetWriter
 from georiva.ingestion.constants import GEORIVA_AFTER_SAVE_ASSET
 from georiva.organisations.testing import make_organisation
 
@@ -83,7 +93,7 @@ class KeptWriter:
         self.versions: dict[str, int] = {}
         self.bucket = KeptBucket(self.written, self.versions)
 
-    def write_cog(self, data, output_path, bounds, crs="EPSG:4326", nodata=None):
+    def write_cog(self, data, output_path, bounds, crs="EPSG:4326", nodata=None, overview_resampling="average"):
         self.depths.append(len(connection.savepoint_ids))
         self.written[output_path] = numpy.array(data)
         self.nodata[output_path] = nodata
@@ -451,6 +461,157 @@ class AMaterializedCopyHoldsWhatTheUpstreamFileHeldTests(MaterializeMixin, TestC
         self.copy_of(data)
 
         self.assertEqual((self.asset.stats_min, self.asset.stats_max), (18, 73))
+
+
+class ASouthUpUpstreamFileIsKeptTheRightWayUpTests(MaterializeMixin, TestCase):
+    """A file whose first row is its southernmost is copied north up, over the
+    same box, every band (#1074, bug 7)."""
+
+    def test_each_cell_of_the_copy_holds_its_own_place(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        self.enterContext(override_settings(GEORIVA_TEMP_DIR=str(root)))
+        self.writer = AssetWriter(FolderBucket(root / "assets"))
+        lats, lons = numpy.arange(-9.5, 10.0), numpy.arange(20.5, 50.0)
+        bands = numpy.stack([place(lats, lons), -place(lats, lons)])
+        with MemoryFile() as file:
+            with file.open(
+                driver="GTiff",
+                width=30,
+                height=20,
+                count=2,
+                dtype="float32",
+                crs="EPSG:4326",
+                transform=Affine(1, 0, 20, 0, 1, -10),
+            ) as out:
+                out.write(bands)
+            self.upstream.files[rain_href(3)] = file.read()
+        self.harvest()
+        asset = self.asset_on(3)
+
+        self.assertEqual(self.materialize(asset.pk), MATERIALIZED)
+
+        asset.refresh_from_db()
+        with rasterio.open(root / "assets" / asset.href) as src:
+            self.assertEqual(src.transform[:6], (1, 0, 20, 0, -1, 10))
+            numpy.testing.assert_array_equal(src.read(), bands[:, ::-1])
+
+
+class TheCopyIsPlacedAsTheUpstreamFileIsTests(MaterializeMixin, TestCase):
+    """A copy differs from the Remote file in nothing but the href: its CRS and the edges of its cells too
+    (#1074, bug 10). Only the Collection's extent is in longitude and latitude."""
+
+    def setUp(self):
+        super().setUp()
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        self.enterContext(override_settings(GEORIVA_TEMP_DIR=str(self.root)))
+        self.writer = AssetWriter(FolderBucket(self.root / "assets"))
+
+    def upstream_file(self, crs, transform, height, width):
+        """Cells holding their own place, wherever ``crs`` puts them."""
+        ys = transform.f + (numpy.arange(height) + 0.5) * transform.e
+        xs = transform.c + (numpy.arange(width) + 0.5) * transform.a
+        data = place_in(crs or "EPSG:4326", ys, xs)
+        with MemoryFile() as file:
+            with file.open(
+                driver="GTiff", width=width, height=height, count=1, dtype="float32", crs=crs, transform=transform
+            ) as out:
+                out.write(data, 1)
+            self.upstream.files[rain_href(3)] = file.read()
+        return data
+
+    def assert_copied(self, crs, transform, height, width, extent):
+        data = self.upstream_file(crs, transform, height, width)
+        self.harvest()
+        asset = self.asset_on(3)
+        collection = asset.item.collection
+        type(collection).objects.filter(pk=collection.pk).update(bounds=None)
+
+        self.assertEqual(self.materialize(asset.pk), MATERIALIZED)
+
+        asset.refresh_from_db()
+        with rasterio.open(self.root / "assets" / asset.href) as src:
+            self.assertEqual(src.crs, CRS.from_user_input(crs))
+            numpy.testing.assert_allclose(src.transform[:6], transform[:6], rtol=1e-12)
+            numpy.testing.assert_array_equal(src.read(1), data)
+        self.assertEqual(asset.item.crs, crs)
+        collection.refresh_from_db()
+        numpy.testing.assert_allclose(collection.bounds, extent, atol=1e-6)
+
+    def test_a_projected_file(self):
+        # The equal-area grid of an Africa-wide product, 50 km cells.
+        transform = Affine(50_000, 0, -2_000_000, 0, -50_000, 4_500_000)
+        extent = transform_bounds("EPSG:6933", "EPSG:4326", -2_000_000, -4_000_000, 5_000_000, 4_500_000)
+
+        self.assert_copied("EPSG:6933", transform, 170, 140, extent)
+
+    def test_a_file_on_0_to_360(self):
+        self.assert_copied("EPSG:4326", Affine(2.5, 0, 0, 0, -2.5, 90), 72, 144, [-180, -90, 180, 90])
+
+    def test_a_global_file_with_cells_centred_on_the_poles(self):
+        self.assert_copied("EPSG:4326", Affine(2.5, 0, -181.25, 0, -2.5, 91.25), 73, 144, [-180, -90, 178.75, 90])
+
+    def test_copies_on_two_grids_in_one_item_each_say_their_own(self):
+        """A projected file beside one in degrees, of one upstream item (#1074)."""
+        self.map_variable("humidity", "humidity")
+        rain, humidity = rain_href(3), rain_href(3).replace(".tif", "-humidity.tif")
+        self.upstream.items = [item for item in self.upstream.items if item.datetime != day(3)]
+        self.upstream.add_item(day(3), {"rainfall": rain, "humidity": humidity}, crs="EPSG:4326")
+        self.upstream_file("EPSG:6933", Affine(50_000, 0, 3_000_000, 0, -50_000, 1_000_000), 20, 30)
+        projected = self.upstream.files.pop(rain)
+        degrees = self.upstream_file("EPSG:4326", Affine(1, 0, 33, 0, -1, 5), 10, 9)
+        self.upstream.files[humidity] = projected
+        self.harvest()
+        item = Item.objects.get(time=day(3))
+        stated = item.bounds
+
+        by_slug = {asset.variable.slug: asset for asset in item.assets.select_related("variable")}
+        self.assertIsNone(by_slug["rain"].grid)  # Remote: its own file says it
+        self.assertEqual(self.materialize(by_slug["rain"].pk), MATERIALIZED)
+        item.refresh_from_db()
+        self.assertEqual((item.crs, item.bounds, item.width), ("EPSG:4326", stated, None))
+        self.assertEqual(self.materialize(by_slug["humidity"].pk), MATERIALIZED)
+
+        item.refresh_from_db()
+        for asset in item.assets.select_related("variable"):
+            with rasterio.open(self.root / "assets" / asset.href) as src:
+                self.assertEqual(asset.raster_bounds, list(src.bounds))
+                self.assertEqual((asset.crs, asset.width, asset.height), (src.crs.to_string(), src.width, src.height))
+                if asset.variable.slug == "rain":
+                    numpy.testing.assert_array_equal(src.read(1), degrees)
+        self.assertEqual((item.crs, item.width, item.raster_bounds), ("", None, None))
+        humid = item.assets.get(variable__slug="humidity").extent
+        # What the Upstream stated of the item stands, widened to what its files turned out to cover.
+        both = [*map(min, stated[:2], humid[:2]), *map(max, stated[2:], humid[2:])]
+        self.assertEqual(item.bounds, both)
+        self.assertLess(humid[0], stated[0])
+
+    def test_an_item_moved_upstream_goes_on_covering_the_copy(self):
+        self.map_variable("humidity", "humidity")
+        item = next(item for item in self.upstream.items if item.datetime == day(3))
+        self.upstream.items.remove(item)
+        assets = {"rainfall": rain_href(3), "humidity": rain_href(3).replace(".tif", "-humidity.tif")}
+        self.upstream.add_item(day(3), assets, updated=day(20))
+        self.upstream_file("EPSG:4326", Affine(1, 0, 33, 0, -1, 5), 10, 9)
+        self.harvest()
+        self.assertEqual(self.materialize(self.asset_on(3).pk), MATERIALIZED)
+
+        self.upstream.items = [item for item in self.upstream.items if item.datetime != day(3)]
+        self.upstream.add_item(day(3), assets, updated=day(21), bbox=[36.0, 0.0, 45.0, 2.0], crs="EPSG:32737")
+        self.harvest()
+
+        item = Item.objects.get(time=day(3))
+        self.assertEqual(item.bounds, [33.0, -5.0, 45.0, 5.0])
+        self.assertEqual(item.crs, "EPSG:4326")  # of the one file that was read
+
+    def test_a_file_in_metres_that_says_no_crs_is_left_remote(self):
+        self.upstream_file(None, Affine(50_000, 0, 200_000, 0, -50_000, 4_500_000), 10, 10)
+        self.harvest()
+
+        self.assertEqual(self.materialize(self.asset_on(3).pk), UNREACHABLE)
+
+        self.assertTrue(self.asset_on(3).location.is_remote)
 
 
 class AMaterializedAssetKeepsItsUpstreamAsHistoryTests(MaterializeMixin, TestCase):

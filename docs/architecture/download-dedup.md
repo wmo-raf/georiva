@@ -96,6 +96,17 @@ bucket** (`Loader._bucket`).
 expected for *this* collection. If it does, the request is skipped (`files_skipped`, its
 `FetchedFile` marked skipped, no I/O). This handles re-runs and idempotent scheduling.
 
+A file whose ingestion failed for good stays in the bucket. It does not count as held for ever: a download may have
+been cut short, or the provider may have corrected it. Its source is asked for it again a day after it failed, and then
+each time after as long as it has been failing (1, 2, 4, 8 days and so on), so a file that never gets better costs a
+handful of downloads. Each copy is ingested with all its attempts. A file with attempts left, or one an operator
+cancelled, is not downloaded again (`FileIngestion.may_be_fetched_again`).
+
+A file already ingested is no longer in the bucket, so a source that plans it again has it downloaded again. What was
+downloaded is then compared with what was ingested: a changed file is ingested, an unchanged one is deleted
+(`ingestion/rewrites.py`; [A file that comes again](../plugins/storage.md#a-file-that-comes-again)). The Loader asks
+before it marks the file stored, so a model run published again is not closed on its old files as the fetch ends.
+
 ### 3.2 Tier 2 — Cross-Collection Copy
 
 If the file is not in the current collection, `Loader._find_existing_catalog_path()` checks
@@ -105,11 +116,12 @@ strategies are tried in order:
 1. **A `FileIngestion` query (fast, no storage I/O).** It looks for a row in the sources
    bucket, under the catalog's `{org}/{catalog}/` prefix, whose path ends in the filename and is
    not under this collection, with status `PENDING` or `PROCESSING`. `COMPLETED` is excluded
-   because `SourceFileManager.cleanup()` deletes a source file once it has ingested; a completed
+   because `SourceFileManager.settle()` deletes a source file once it has ingested; a completed
    row names a path that no longer exists.
 2. **A direct existence check (fallback).** For each other link in `collection_links`, it asks
    the sources bucket for `{org}/{catalog}/{sibling}/{filename}`. This catches a file that is in
-   storage with no `FileIngestion` row: a dropped event, or a consumer restart.
+   storage with no `FileIngestion` row: a dropped event, or a consumer restart. A sibling's copy whose
+   ingestion failed for good is left alone, and the file is downloaded.
 
 When a match is found, the Loader issues a server-side copy in the sources bucket instead of an HTTP
 fetch, and the request's `FetchedFile` is marked stored with zero bytes transferred. If the copy

@@ -12,7 +12,8 @@ from wagtail.contrib.routable_page.models import RoutablePageMixin, path
 from wagtail.models import Page
 
 from georiva.analysis.zonal_stats.service import offered_levels
-from georiva.core import retention
+from georiva.core import raster_crs, retention
+from georiva.core.grids import grid_labels
 from georiva.core.machine_plane import (
     MARTIN_PREFIX,
     martin_boundary_stats_url,
@@ -390,6 +391,7 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
             "run": run_str,
         }
 
+        crs_labels = raster_crs.labels_of_collection(collection)
         return render(
             request,
             "datasets/collection_detail.html",
@@ -397,6 +399,8 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
                 "page": self,
                 "catalog": catalog,
                 "collection": collection,
+                # A fact nobody stated has no row, as any other here.
+                "crs_labels": [] if crs_labels == [str(raster_crs.NOT_STATED)] else crs_labels,
                 "variables": variables,
                 "ungrouped_variables": ungrouped_variables,
                 "variable_groups": variable_groups,
@@ -444,6 +448,7 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
         texture_urls = {
             a.variable.slug: titiler_encoded_preview_url(item, a.variable) for a in map_assets if a.is_drawable
         }
+        texture_bounds = {a.variable.slug: a.extent for a in map_assets if a.is_drawable}
         # Shapes are fetched from their display address and drawn by the page,
         # where the variable has nothing Titiler draws (ADR 0067).
         shapes_urls = {
@@ -592,6 +597,8 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
                 "active_var_slug": active_var_slug,
                 "map_assets": map_assets,
                 "texture_urls": texture_urls,
+                "texture_bounds": texture_bounds,
+                "grids": grid_labels(item, map_assets),
                 "shapes_urls": shapes_urls,
                 "ungrouped_map_assets": ungrouped_map_assets,
                 "map_asset_groups": map_asset_groups,

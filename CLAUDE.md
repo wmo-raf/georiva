@@ -45,6 +45,10 @@ georiva/src/georiva/          # Main Django application
 │   │                         #   addresses.py, auth_view.py, config_view.py, palette_cache.py,
 │   │                         #   remote_assets.py (where Titiler finds a Remote asset, ADR 0043, or a Store
 │   │                         #   asset's store, array and pins, ADR 0044 §9)
+│   ├── raster_crs.py         # The CRS a collection's rasters are in, asked of its Items; `Collection.crs` is the extent's
+│   ├── extent_recalculation.py # After Items are deleted, asks once per commit for the extent of what is left
+│   ├── grids.py              # The grid is each Asset's (`Asset.grid`, `Asset.extent`); `settle` makes the Item say
+│   │                         #   what is true of all its Assets. Never read a grid off an Item for one of its Assets
 │   ├── concurrency.py        # `held` and `a_slot`: Redis limits on what runs at once across the instance
 │   ├── values/               # What values an asset holds (ADR 0046 §10): `values.session()` reads a field,
 │   │                         #   window, point or series of a local or Remote COG, north-up float32 / NaN;
@@ -59,6 +63,8 @@ georiva/src/georiva/          # Main Django application
 │   ├── build_discipline/     # Shared build discipline (ADR 0027/0054/0055): states, dispatch, heartbeat, sweep
 │   ├── publishing/           # `PublicationSink` (sink.py) and completion markers — how a plugin writes objects (ADR 0027)
 │   ├── style_catalogue/      # Bundled style-template catalogues (earthkit-plots, Magics; ADR 0050)
+│   ├── boundaries.py         # What a catalog's data is cut to (`boundary_to_clip_to`), and catalogs kept clipped when
+│   │                         #   boundaries are loaded again or deleted (`Catalog.lost_boundary`, ADR 0038)
 │   ├── web_apps.py           # Plugin page routes: `WebApp`, mounts, app links (ADR 0039/0063)
 │   ├── views/                # Wagtail admin surface. A Catalog, Collection or Variable is created by a wizard
 │   │                         #   and changed one Settings tab at a time; none has an add or edit form (ADR 0059).
@@ -104,12 +110,16 @@ georiva/src/georiva/          # Main Django application
 ├── ingestion/                # Data ingestion pipeline
 │   ├── service.py            # Main IngestionService (orchestrates full pipeline)
 │   ├── tasks.py              # Celery tasks (process_incoming_file, sweep_unprocessed)
-│   ├── models.py             # FileIngestion (distributed locking, state machine), RunIngestion, PushFeed, Delivery
+│   ├── models.py             # FileIngestion (distributed locking, state machine), WrittenVariable (the times a file
+│   │                         #   wrote each Variable at, by which its data is told from another file's), RunIngestion, PushFeed, Delivery
+│   ├── rewrites.py           # A key written again after its file ended: a fetched file is ingested only if its content
+│   │                         #   changed, else its copy is deleted; anything sent over a failed file is ingested
 │   ├── extractor.py          # Data extraction
 │   ├── asset_writer.py       # COG asset writer (encoded textures on-demand, ADR 0021)
 │   └── clipper.py            # Boundary clipping (clip_mode none/bbox/mask; `display` crops only the map, ADR 0038)
 ├── formats/                  # Format handler plugins (GRIB, NetCDF, GeoTIFF)
 │   ├── base.py               # BaseFormatPlugin ABC
+│   ├── field_name.py         # A field named with what tells it apart: `t (isobaricInhPa=850)`, `tp (run_start)`
 │   └── registry.py           # FormatRegistry (decorator-based registration)
 ├── sources/                  # Data source plugin framework
 │   ├── source.py             # DataSource protocol + BaseDataSource ABC
@@ -179,7 +189,8 @@ georiva/src/georiva/          # Main Django application
 │   │                         #   preview.py (the preview page, MapLibre), forms.py, steps.py
 │   └── product_templates.py  # Core's generic templates (climatologies); domain ones live in their plugin
 ├── geoprocessing/            # Pure compute library — no Django, no storage, no request layer
-│                             #   algebra.py, calendar.py, regrid.py, temporal.py, wind.py, zonal.py
+│                             #   algebra.py, calendar.py, placement.py (a raster's extent in longitude and
+│                             #   latitude; its own edges are never cut), regrid.py, temporal.py, wind.py, zonal.py
 ├── organisations/            # Multi-tenancy (ADR 0011–0018)
 │   ├── ownership.py          # scope_rows / belongs_to_active_org — the tenancy choke point
 │   ├── access.py             # may_see_private, require_active_org
@@ -195,7 +206,8 @@ georiva/src/georiva/          # Main Django application
 ├── timeseries_store/         # Timeseries store (ADR 0058): a Full Zarr Collection's Icechunk repo on the zarr bucket,
 │                             #   one chunk per run; a closing run rebuilds it on `georiva-bookkeeping`, a beat sweep backs it up;
 │                             #   switching to Full Zarr backfills it one run per task, back to Direct blocks it until an
-│                             #   admin confirms deleting it (views.py)
+│                             #   admin confirms deleting it (views.py); a store holds one grid, and refusals.py says which runs
+│                             #   are left out for theirs and when they are tried again
 ├── wmts/                     # WMTS capabilities (per-org); GetTile lives in titiler-app/app/wmts.py
 ├── visualization/            # The admin's item preview page; viz itself is tile-config/Titiler/Martin
 ├── accounts/                 # Per-user identity: API keys (grv_…) + DRF auth + account panel

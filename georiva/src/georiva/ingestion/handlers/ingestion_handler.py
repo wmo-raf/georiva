@@ -7,6 +7,7 @@ a single timestamp without running the full pipeline.
 
 import logging
 import traceback
+from dataclasses import dataclass
 from datetime import datetime
 from functools import partial
 from pathlib import Path
@@ -20,12 +21,25 @@ from georiva.ingestion.handlers.asset_handler import AssetHandler
 from georiva.ingestion.handlers.context import IngestionContext
 from georiva.ingestion.handlers.item_handler import ItemHandler
 from georiva.ingestion.materialization import ItemGone
-from georiva.ingestion.utils import ensure_utc, normalize_bounds
+from georiva.ingestion.utils import ensure_utc
 
 if TYPE_CHECKING:
     pass
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class _Placement:
+    """The cells written of one variable: their outer edges in ``crs``, how many there are, and the window of the
+    file's grid they are, when the catalog's boundary cuts it."""
+
+    bounds: tuple
+    crs: str
+    width: int
+    height: int
+    original_size: tuple[int, int]
+    clip_window: dict | None = None
 
 
 class IngestionHandler:
@@ -60,9 +74,11 @@ class IngestionHandler:
         timestamp: datetime,
         source_file: str,
         progress=None,
+        variables: list | None = None,
     ) -> tuple[Item | None, list[Asset], dict, list[str]]:
         """
-        Process all Variables for *collection* at *timestamp*.
+        Process Variables of *collection* at *timestamp*: ``variables``, those the file holds
+        there, or all its active ones.
 
         Returns:
             (item, assets, clip_info, failed_variables)
@@ -71,18 +87,18 @@ class IngestionHandler:
         retention (or anyone, with this file's assets in it) deleted the Item
         while its variables were being written. An Item a sibling file deleted
         as empty before this one recorded anything is made again (#769).
-        clip_info holds original_size / clipped_size for the first variable.
+        clip_info holds original_size / clipped_size for the first variable whose grid can be read.
         failed_variables holds one "<slug>: <reason>" entry per failed variable,
         so the reason reaches the ingestion's failure record.
         """
         logger.info("Processing %s @ %s", collection, timestamp)
 
-        variables = [v for v in collection.variables.all() if v.is_active]
+        if variables is None:
+            variables = [v for v in collection.variables.all() if v.is_active]
         if not variables:
             raise ValueError(f"Collection '{collection.slug}' has no active variables")
 
         ctx = self.ctx
-        clipper = ctx.clipper
 
         # A statistic has no lead-0 step (ADR 0051): at a run's reference time
         # only the instant Variables are written, and a file holding none of
@@ -93,47 +109,28 @@ class IngestionHandler:
             logger.info("%s @ %s: no Variable has a step at its run's start", collection, timestamp)
             return None, [], {"original_size": None, "clipped_size": None}, []
 
-        # ── Spatial metadata from first variable ──────────────────────────────
-        first_var = variables[0]
-        meta = ctx.extractor.get_metadata(first_var, local_path, timestamp)
-        src_width, src_height = meta["width"], meta["height"]
-        src_bounds = tuple(meta["bounds"])
+        failed_variables: list[str] = []
 
-        if not src_bounds or len(src_bounds) < 4:
-            raise ValueError(f"Invalid bounds from metadata: {src_bounds}")
-
-        clip_info = {"original_size": (src_width, src_height), "clipped_size": None}
-        clip_window = None
-
-        # ── Clip window ───────────────────────────────────────────────────────
-        if clipper.is_active:
+        # ── Each variable's grid: its cells are cut and placed by it (``core.grids``) ──
+        placed, refusals = [], []
+        for variable in stepping:
             try:
-                clip_window = clipper.compute_window(src_bounds, src_width, src_height)
-                if clip_window:
-                    width = clip_window["width"]
-                    height = clip_window["height"]
-                    bounds = clip_window["bounds"]
-                    clip_info["clipped_size"] = (width, height)
-                    reduction = 100 * (1 - (width * height) / (src_width * src_height))
-                    logger.info(
-                        "Clipping: %dx%d → %dx%d (%.1f%% reduction)",
-                        src_width,
-                        src_height,
-                        width,
-                        height,
-                        reduction,
-                    )
-                else:
-                    width, height, bounds = src_width, src_height, src_bounds
-            except ValueError as e:
-                logger.warning("Clip window computation failed: %s — using full extent", e)
-                width, height, bounds = src_width, src_height, src_bounds
-        else:
-            width, height, bounds = src_width, src_height, src_bounds
+                placed.append((variable, self._placement(variable, collection, local_path, timestamp)))
+            except Exception as e:
+                logger.exception("The grid of variable %s cannot be used", variable.slug)
+                refusals.append(e)
+                failed_variables.append(f"{variable.slug}: {e}")
+                if progress is not None:
+                    progress.increment(state=f"{variable.slug}: failed — {e}")
+        if not placed:
+            raise refusals[0] if len(refusals) == 1 else ValueError("; ".join(failed_variables))
+        first = placed[0][1]
+        clip_info = {
+            "original_size": first.original_size,
+            "clipped_size": (first.width, first.height) if first.clip_window else None,
+        }
 
-        crs = meta.get("crs", collection.crs or "EPSG:4326")
         ts_utc = ensure_utc(timestamp)
-        bounds = normalize_bounds(bounds)
 
         # ── Item ──────────────────────────────────────────────────────────────
         make_item = partial(
@@ -143,29 +140,29 @@ class IngestionHandler:
             reference_time=ctx.reference_time,
             source_file=source_file,
             ingestion_log=ctx.ingestion_log,
-            bounds=bounds,
-            width=width,
-            height=height,
-            crs=crs,
+            bounds=first.bounds,
+            width=first.width,
+            height=first.height,
+            crs=first.crs,
         )
         item, _ = make_item()
 
         # ── Per-variable asset processing ─────────────────────────────────────
         assets: list[Asset] = []
-        failed_variables: list[str] = []
 
-        for variable in stepping:
+        for variable, grid in placed:
+            ctx.beat()
             process = partial(
                 self.asset_handler.process_variable,
                 variable=variable,
                 local_path=local_path,
                 timestamp=ts_utc,
-                bounds=bounds,
-                crs=crs,
-                width=width,
-                height=height,
-                clipper=clipper,
-                clip_window=clip_window,
+                bounds=grid.bounds,
+                crs=grid.crs,
+                width=grid.width,
+                height=grid.height,
+                clipper=ctx.clipper,
+                clip_window=grid.clip_window,
             )
             try:
                 try:
@@ -209,6 +206,40 @@ class IngestionHandler:
 
         logger.info("Created Item %s with %d asset(s)", item.pk, len(assets))
         return item, assets, clip_info, failed_variables
+
+    def _placement(self, variable, collection: Collection, local_path: Path, timestamp: datetime) -> "_Placement":
+        """Where ``variable``'s cells are in the file, and which of them the catalog's boundary keeps."""
+        meta = self.ctx.extractor.get_metadata(variable, local_path, timestamp)
+        width, height = meta["width"], meta["height"]
+        bounds = tuple(meta["bounds"])
+        if not bounds or len(bounds) < 4:
+            raise ValueError(f"Invalid bounds from metadata: {bounds}")
+        crs = meta.get("crs") or collection.crs or "EPSG:4326"
+        whole = _Placement(bounds, crs, width, height, original_size=(width, height))
+
+        clipper = self.ctx.clipper
+        if not clipper.is_active:
+            return whole
+        try:
+            window = clipper.compute_window(bounds, width, height, crs)
+        except ValueError as e:
+            logger.warning("Clip window computation failed: %s — using full extent", e)
+            return whole
+        if not window:
+            return whole
+        kept = 100 * (window["width"] * window["height"]) / (width * height)
+        logger.info(
+            "Clipping %s: %dx%d → %dx%d (%.1f%% reduction)",
+            variable.slug,
+            width,
+            height,
+            window["width"],
+            window["height"],
+            100 - kept,
+        )
+        return _Placement(
+            window["bounds"], crs, window["width"], window["height"], original_size=(width, height), clip_window=window
+        )
 
     def _item_may_be_made_again(self, collection: Collection, timestamp: datetime, assets: list[Asset]) -> bool:
         """Whether an Item found gone mid-timestamp is made again: only while

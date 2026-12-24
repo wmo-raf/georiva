@@ -1,4 +1,5 @@
 import json
+import logging
 
 from django.contrib import messages
 from django.core.exceptions import PermissionDenied
@@ -17,6 +18,8 @@ from georiva.organisations.access import get_org_object_or_404
 from georiva.sources.models import DataFeed
 from georiva.sources.registry import data_feed_viewset_registry
 from georiva.sources.utils import get_all_child_models, get_child_model_by_name
+
+logger = logging.getLogger(__name__)
 
 
 def _to_json_safe(value):
@@ -54,6 +57,8 @@ def _run_words(real_feed):
             "already_running": _("A fetch of '%s' is already running, so another was not started."),
             "no_runs": _("No fetch runs yet for this feed."),
             "recover": _("Recover fetch run"),
+            "cancel": _("Cancel fetch run"),
+            "finished_first": _("the file being fetched is finished first, then the run stops"),
         }
     return {
         "activity": _("Harvest Activity"),
@@ -64,6 +69,8 @@ def _run_words(real_feed):
         "already_running": _("A harvest of '%s' is already running, so another was not started."),
         "no_runs": _("No harvest runs yet for this feed."),
         "recover": _("Recover harvest run"),
+        "cancel": _("Cancel harvest run"),
+        "finished_first": _("the item being indexed, or the listing under way, is finished first, then the run stops"),
     }
 
 
@@ -81,8 +88,9 @@ def _took(seconds):
     return f"{seconds}s"
 
 
-def _run_row(feed, real_feed):
-    """Turns one of ``feed``'s FetchRuns into a row of its Runs tab (ADR 0060 §3)."""
+def _run_row(feed, real_feed, *, may_change=False):
+    """Turns one of ``feed``'s FetchRuns into a row of its Runs tab (ADR 0060 §3); a running
+    one leads whoever ``may_change`` the feed to cancelling it."""
     from georiva.core.views.feed_history import _RUN_COLOURS, GREY, WARNING
     from georiva.core.views.object_page import ActivityRow
     from georiva.sources.acquisition_tracking import retry_display, run_duration_seconds, with_live_counters
@@ -114,7 +122,12 @@ def _run_row(feed, real_feed):
                 "removed": run.harvest_removed,
                 "rejected": run.harvest_rejected,
             }
-        details = []
+        details, links = [], []
+        if status == FetchRun.Status.RUNNING:
+            if run.cancel_asked():
+                details.append(_("Cancel asked for: %s") % _run_words(real_feed)["finished_first"])
+            elif may_change:
+                links.append((_("Cancel this run…"), _run_url("cancel", feed, run)))
         if run.stopped_early:
             details.append(_("Stopped early: %s") % run.stopped_early)
         elif run.error_message:
@@ -130,10 +143,15 @@ def _run_row(feed, real_feed):
             colour=colour,
             summary=summary,
             details=details,
+            links=links,
             number=_took(run_duration_seconds(run)),
         )
 
     return row
+
+
+def _run_url(page, feed, run):
+    return reverse(f"data_feed_fetch_run_{page}", kwargs={"feed_pk": feed.pk, "run_pk": run.pk})
 
 
 def data_feed_detail(request, pk):
@@ -193,7 +211,7 @@ def data_feed_detail(request, pk):
             feed_fetch_runs(feed),
             outcome_field="status",
             outcomes=FetchRun.Status.choices,
-            row=_run_row(feed, real_feed),
+            row=_run_row(feed, real_feed, may_change=context["may_change"]),
             number_heading=_("Took"),
             date_field="started_at",
         )
@@ -1385,7 +1403,6 @@ def data_feed_fetch_run_detail(request, feed_pk, run_pk):
         retry_display,
         run_duration_seconds,
         run_liveness_display,
-        run_progress_display,
         with_live_counters,
     )
     from georiva.sources.models import FetchedFile, FetchRun
@@ -1449,10 +1466,8 @@ def data_feed_fetch_run_detail(request, feed_pk, run_pk):
         "duration": run_duration_seconds(run),
         "files": files,
         "runs_url": runs_url,
-        "may_change": feed_permissions.may_change(request.user, feed),
         "liveness": liveness,
-        "progress": run_progress_display(run),
-        "progress_url": reverse("data_feed_fetch_run_progress", kwargs={"feed_pk": feed.pk, "run_pk": run.pk}),
+        **_progress_context(request, feed, run_words, run),
         "retry": retry_display(run),
         "history": build_history(
             request,
@@ -1463,10 +1478,22 @@ def data_feed_fetch_run_detail(request, feed_pk, run_pk):
     return render(request, "georivasources/data_feed_fetch_run_detail.html", context)
 
 
+def _progress_context(request, feed, run_words, run):
+    """What ``includes/run_progress.html`` draws, in the run's page and alone."""
+    from georiva.sources.acquisition_tracking import run_progress_display
+
+    return {
+        "progress": run_progress_display(run),
+        "progress_url": _run_url("progress", feed, run),
+        "cancel_run_url": _run_url("cancel", feed, run),
+        "run_words": run_words,
+        "may_change": feed_permissions.may_change(request.user, feed),
+    }
+
+
 def data_feed_fetch_run_progress(request, feed_pk, run_pk):
     """A run's progress panel alone: what its page fetches every few seconds
     while the run runs (ADR 0031 §10)."""
-    from georiva.sources.acquisition_tracking import run_progress_display
     from georiva.sources.models import FetchRun
 
     feed = get_org_object_or_404(request, DataFeed, pk=feed_pk)
@@ -1474,10 +1501,7 @@ def data_feed_fetch_run_progress(request, feed_pk, run_pk):
     return render(
         request,
         "georivasources/includes/run_progress.html",
-        {
-            "progress": run_progress_display(run),
-            "progress_url": reverse("data_feed_fetch_run_progress", kwargs={"feed_pk": feed.pk, "run_pk": run.pk}),
-        },
+        _progress_context(request, feed, _run_words(feed.get_real_instance()), run),
     )
 
 
@@ -1531,6 +1555,7 @@ def data_feed_fetch_run_recover(request, feed_pk, run_pk):
     from georiva.core.views.feed_page import RUNS, shell_context
     from georiva.sources.acquisition_recovery import (
         RETRY_ALREADY_UNDER_WAY,
+        RETRY_CANCELLED,
         RETRY_CAP_REACHED,
         RETRY_QUEUED,
         recover_run,
@@ -1570,6 +1595,11 @@ def data_feed_fetch_run_recover(request, feed_pk, run_pk):
                 request,
                 _("Run marked as interrupted — retry not queued: recovery is already under way."),
             )
+        elif outcome == RETRY_CANCELLED:
+            messages.warning(
+                request,
+                _("Run ended — no retry queued: its fetch was cancelled."),
+            )
         elif outcome == RETRY_CAP_REACHED:
             messages.warning(
                 request,
@@ -1601,6 +1631,7 @@ def data_feed_fetch_run_recover(request, feed_pk, run_pk):
         "run_words": run_words,
         "run": run,
         "cancel_url": detail_url,
+        "cancel_asked": run.cancel_asked(),
         "liveness": run_liveness_display(run),
     }
     return render(
@@ -1608,3 +1639,51 @@ def data_feed_fetch_run_recover(request, feed_pk, run_pk):
         "georivasources/data_feed_fetch_run_recover.html",
         context,
     )
+
+
+def data_feed_fetch_run_cancel(request, feed_pk, run_pk):
+    """
+    Cancel a running FetchRun, whatever started it (ADR 0031 §11).
+
+    GET says what cancelling does and what the feed does next; POST asks for it.
+    The run ends once its worker hears, so its page then says a cancel was asked
+    for. A run that has ended meanwhile, or was already asked, is left as it is.
+    """
+    from georiva.core.views.feed_page import RUNS, shell_context
+    from georiva.sources.acquisition_tracking import with_live_counters
+    from georiva.sources.models import FetchRun
+
+    feed = get_org_object_or_404(request, DataFeed, pk=feed_pk)
+    feed_permissions.require(feed_permissions.may_change(request.user, feed))
+    real_feed = feed.get_real_instance()
+    run_words = _run_words(real_feed)
+    run = get_org_object_or_404(request, FetchRun, pk=run_pk, data_feed=feed)
+    detail_url = _run_url("detail", feed, run)
+
+    if request.method == "POST" and run.request_cancel():
+        logger.info("FetchRun %s: cancel asked for by %s", run.pk, request.user)
+        messages.success(request, _("Cancel asked for: %s.") % run_words["finished_first"])
+        return redirect(detail_url)
+    if run.status != FetchRun.Status.RUNNING:
+        ended_as = run.get_status_display().lower()
+        messages.info(request, _("This run has already ended (%s): there is nothing to cancel.") % ended_as)
+        return redirect(detail_url)
+    if run.cancel_asked():
+        messages.info(request, _("This run has already been asked to stop: %s.") % run_words["finished_first"])
+        return redirect(detail_url)
+
+    context = {
+        **shell_context(
+            request,
+            feed,
+            RUNS,
+            trail=[{"url": detail_url, "label": _("Run")}, {"url": None, "label": _("Cancel")}],
+            title=run_words["cancel"],
+        ),
+        "feed": feed,
+        "real_feed": real_feed,
+        "run_words": run_words,
+        "run": with_live_counters(run),
+        "back_url": detail_url,
+    }
+    return render(request, "georivasources/data_feed_fetch_run_cancel.html", context)

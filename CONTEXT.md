@@ -14,6 +14,11 @@ Published, raw data included; a Derivation reads its inputs from Published too. 
 A Published `Collection` carries a `visibility` (`public | private | internal`) — see **Visibility tier**.
 _Avoid_: Processed tier, Analysis-ready (as a tier name — those are MinIO buckets, not tiers); Staging (removed)
 
+**Grid**:
+Where a raster's cells are: its outer edges in its own CRS, and how many cells it has each way. It is the `Asset`'s. An
+`Item`'s bounds cover all its Assets, and it says a grid only where they share one (`core/grids.py`).
+_Avoid_: the Item's grid (where its Assets may differ), extent (the area in longitude and latitude)
+
 **Orphan object**:
 An object in the assets bucket that no live `Asset.href` names. Published asset objects follow their rows out once
 the delete commits (ADR 0032), so orphans come only from what that misses: a deletion chunk that ran out of retries, a key
@@ -173,7 +178,10 @@ the collection from `FetchedFile.file_path`'s third segment; a run's own retry d
 Status: `running → completed / failed / cancelled / interrupted` (`interrupted`: crash recovery found the worker gone
 mid-run). `completed` means the run walked its whole plan, however many files failed; `failed` means it **stopped
 early** — on a `source` failure, on `GEORIVA_FETCH_CIRCUIT_BREAKER_THRESHOLD` consecutive `transient` ones, or on an
-exception — with `error_message` `Stopped: <reason>` (ADR 0031). When a run stops because the source cannot serve it,
+exception — with `error_message` `Stopped: <reason>` (ADR 0031). `cancelled` means an operator
+cancelled it, or the job running it: it stopped at the next file, or a harvest's next item, what it had stored or indexed
+stays (a harvest withdrew nothing), and it is not retried. While it has yet to hear, it is `running` with
+`cancel_requested_at` set, shown as "Cancel asked for". When a run stops because the source cannot serve it,
 the feed's other due collections that tick get a run that is `failed` at once, "not attempted", with no plan. Success
 vs partial outcome is derived from `FetchedFile` children, not stored on the run itself.
 _Avoid_: DataArrival, LoaderRun, DataFeedRun
@@ -249,17 +257,31 @@ sweep task — with no reference to any acquisition record. Carries a `collectio
 collection resolution (before per-collection processing begins), so failed runs are still collection-trackable even
 when no Items are created. Summary fields populated on completion: `variables_discovered` (int),
 `valid_time_start` (datetime), `valid_time_end` (datetime), `timestep_count` (int), `reference_time` (datetime).
-Items produced by a FileIngestion are found via `Item.source_file` (indexed, value: `"{bucket}:{file_path}"`) —
-correct for all formats, including GRIB/NetCDF multi-item files.
+One file is not one Item: a file of several steps fills several Items, and several files (one per variable) may fill
+one. `Item.source_file` (`"{bucket}:{file_path}"`) names only the last file that wrote the Item. The data of a file is
+the assets of the Variables it wrote in its run, each at the valid times it wrote it at (`WrittenVariable`, one row per
+file and Variable; asked through `FileIngestion.live_items()`), even where a later file wrote the same ones over;
+when a completed file has none left, it has **lost its data** (`lost_its_data`) and is ingested again, unless forecast
+retention removed them. A file that rightly wrote nothing has lost nothing.
+`completed` means the whole file was ingested. A file of which a step, a variable or a collection was lost is **partly
+ingested**: `failed` with items to its name, its source kept, retried by the Sweep like any failure, and not yet
+arrived in its model run (ADR 0026). What the file simply does not hold (one file per variable, no step 0 of an
+average) is no loss: the file completes, and `not_held` lists it for the operator. A file holding nothing asked of it
+fails.
+A key written again after its file ended is one more ingestion of the same record: always after a failure, always for a
+file sent to `incoming`, but for a file fetched into `sources` only when its content changed (`read_digest`); an
+unchanged one is deleted from the bucket.
 _Avoid_: IngestionLog
 
 **RunIngestion**:
 The per-run record of one model run arriving into one collection — one row per `(collection, reference_time)`, forecast
 collections only (ADR 0026). Where `FileIngestion` is one *file* arriving, this is one *model run* arriving. Opens on
 the first `FileIngestion` reaching `completed` for that key, from inside `mark_completed` (the sole writer of
-`completed`, and a bulk `update()` that emits no `post_save`). Status: `open → closed`, and **back to `open`** on any
+`completed`, and a bulk `update()` that emits no `post_save`), or on a partly ingested one, which is not counted as
+arrived. Status: `open → closed`, and **back to `open`** on any
 later file for the same key, bumping `revision`. Closed by whichever signal its arrival route has, recorded in
-`closed_by`: `declared_set` (a pull feed: every key the Loader declared has arrived; a push feed: `files_per_run`
+`closed_by`: `declared_set` (a pull feed: every key the Loader planned and can still bring has arrived, asked when a file
+arrives and when a **FetchRun** ends; a push feed: `files_per_run`
 accepted deliveries from its machine **Senders** for the reference time have ingested; a person's upload never counts —
 ADR 0034), `upload_session` (every feeding `UploadSession` is closed and all its accepted deliveries have ingested),
 `quiet_period` (the safety net for whatever does not add up, and sweeps), `manual` (an operator closed it from the run's
@@ -375,7 +397,8 @@ _Avoid_: dead letter, rejected folder
 A periodic safety-net task that finds files in MinIO that have no corresponding `FileIngestion` record and
 registers them for processing. Sweep is not an acquisition event — it creates `FileIngestion` records directly,
 without a `FetchRun` or `UploadSession`. In `incoming`, what it finds becomes a Delivery marked "found by sweep",
-unless one is still waiting for that file (a person's upload, or a Retry): then that one is accepted.
+unless one is still waiting for that file (a person's upload, or a Retry): then that one is accepted. It also finds a
+file written again since its ingestion completed or failed, when the notification was lost.
 _Avoid_: sweep arrival, sweep ingestion
 
 ### Remote collections
@@ -669,8 +692,10 @@ _Avoid_: upload form, upload interface
 The process of determining `reference_time` and `valid_time` from an incoming file before it is processed. Attempted in
 order: (1) parse the filename using universal conventions + the push feed's `valid_time_format`, (2) read file content
 (GRIB/NetCDF only). Universal filename conventions: `GR--{reftime}--` prefix extracts `reference_time`; the whole
-filename stem (what follows the prefix, without the extension) is parsed as `valid_time` using the push feed's format,
-whose `CONTENT` choice says to read it from the file instead. A forecast's run time that the name does not state is read
+filename stem (what follows the prefix, without the extension) must be the `valid_time` exactly in the push feed's
+format, whose `CONTENT` choice says to read it from the file instead and is not offered for a GeoTIFF, which has none.
+For a GeoTIFF the time so read is also the one the file is stored at. A date typed on the Upload Page that the name does
+not give travels in the stored name, as a `VT--{validtime}--` prefix. A forecast's run time that the name does not state is read
 during ingestion from the feed's **Run time source**, and the file refused if none is found (ADR 0056). On the Upload
 Page, success pre-fills the time fields and failure shows manual entry fields; a machine delivery whose time cannot be
 extracted is rejected.
@@ -717,8 +742,8 @@ _Avoid_: Collection Health Panel, Failures panel, Recent failures (all retired),
 The one state a feed's card, page header and Feed health panel square show. A pull feed's, in the order they are
 tested: Inactive, Running, Retrying, Failed, Ingestion failing (a file its run brought did not make it in), Gaps (a
 **Parked run** in the last 48 hours), Stuck (a **Stuck run**), Partial, Derivation failing (a product's latest
-attempt failed), Never run, Overdue, OK. A push feed's: Rejections, Ingestion failing, Overdue, No deliveries,
-OK. Every state worse than Running — Retrying included — counts as Needs attention.
+attempt failed), Never run, Overdue, No completed run (it only had cancelled ones), OK. A push
+feed's: Rejections, Ingestion failing, Overdue, No deliveries, OK. Every state worse than Running — Retrying included — counts as Needs attention.
 _Avoid_: feed status (that is a run's), collection health
 
 **Ingestion Feed**:
@@ -822,6 +847,12 @@ a missed guard. Boundaries are the clearest case for the exemption: a regional c
 countries, and the model is a third party's, so per-org curation (if ever needed) would be a mapping table, not an
 FK on someone else's model.
 _Avoid_: system data, common data
+
+**Lost boundary** (`Catalog.lost_boundary`):
+The boundary a Catalog was clipped to, once it has been deleted: its country, level and own code. Files such a Catalog
+would clip fail until a load brings a boundary with the same codes, which links it again, or someone chooses another or
+"No clipping". Not a Catalog that never chose a boundary, whose data is stored whole. See ADR 0038.
+_Avoid_: missing boundary, orphaned catalog
 
 **Global tier**:
 The ownerless rows of a model that *is* org-owned — a nullable organisation FK where null means "the instance's,

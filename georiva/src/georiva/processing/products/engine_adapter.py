@@ -263,8 +263,13 @@ def _at(result, period):
 
 
 def _catalog_boundary(catalog):
-    """The catalog's boundary (an ``AdminBoundary``), or ``None``."""
-    return catalog.boundary if catalog.boundary_id is not None else None
+    """The catalog's boundary (an ``AdminBoundary``), or ``None``. Raises ``BoundaryLost`` where
+    the catalog clips to one that was deleted, a preview included."""
+    from georiva.core.boundaries import boundary_to_clip_to
+
+    # Read past ``boundary_to_clip_to`` on purpose: it answers None where nothing is clipped, and a
+    # catalog that is not clipped may still have a boundary, which is the area a product is computed over.
+    return catalog.boundary if catalog.clip_mode == "none" else boundary_to_clip_to(catalog)
 
 
 def _shape(boundary):

@@ -15,10 +15,18 @@ from pathlib import Path
 
 from django.conf import settings
 from django.utils import timezone
+from task_ferry.exceptions import JobCancelled
 
 from georiva.core.storage import BucketType, storage
 from georiva.sources.fetch.base import FailureScope, FetchResult, FileRequest, NotPublished
-from georiva.sources.fetch_run_spine import RunResult, RunStopped, record_not_attempted, run_tracked
+from georiva.sources.fetch_run_spine import (
+    RunResult,
+    RunStopped,
+    cut_off,
+    not_attempted,
+    record_not_attempted,
+    run_tracked,
+)
 
 
 @dataclass
@@ -79,6 +87,8 @@ class LoaderRunResult(RunResult):
 
     @property
     def status(self) -> str:
+        if self.cancelled:
+            return "cancelled"
         if self.stop_reason:
             return "failed"
         if self.files_queued > 0:
@@ -202,6 +212,7 @@ class Loader:
         *,
         data_feed=None,
         on_file_fetched: Callable | None = None,  # Callback after each file
+        loader_job=None,  # LoaderJob this run runs in, if any
         resumed_from=None,  # FetchRun this run retries; its failed requests are the plan
         clock: Callable[[], float] = time.monotonic,  # Seam for the run time limit
         sleep: Callable[[float], None] = time.sleep,  # Seam for pacing and rate-limit waits
@@ -212,6 +223,7 @@ class Loader:
         self.on_file_fetched = on_file_fetched
         self.data_feed = data_feed
         self.resumed_from = resumed_from
+        self.loader_job = loader_job
         self.clock = clock
         self.sleep = sleep
 
@@ -360,6 +372,7 @@ class Loader:
             data_feed=self.data_feed,
             collection=self.collection,
             resumed_from=self.resumed_from,
+            loader_job=self.loader_job,
             settle=lambda fetch_run, stop_reason: self._settle_plan(fetch_run, plan_walk, stop_reason),
             logger=self.logger,
         )
@@ -370,7 +383,8 @@ class Loader:
         """The file loop: plan the run, persist the plan, then fetch each
         request the run does not already hold. Runs inside `fetch_run`, whose
         lifecycle is the spine's; raises RunStopped when the source cannot
-        serve it (#478)."""
+        serve it (#478), and JobCancelled once an operator cancelled it,
+        asked between files whether or not anything is being fetched."""
         from georiva.sources.models import FetchedFile
 
         result = walk.result
@@ -438,6 +452,7 @@ class Loader:
         to_fetch = []
         considered = 0
         for request, ff in zip(requests, rows, strict=True):
+            result.stop_if_cancelled()
             considered += 1
             storage_path = self._get_storage_path(request)
 
@@ -461,6 +476,7 @@ class Loader:
                         walk.in_flight = ff
                     try:
                         self._bucket.copy(existing_path, dest_path)
+                        self._take_up_again(dest_path)
                         # Counted only once its row says so: a row that cannot be
                         # marked goes to the re-download, which counts it there.
                         if ff:
@@ -470,7 +486,10 @@ class Loader:
                         self.logger.info(f"Copied (no re-download): {existing_path} → {dest_path}")
                     except Exception as e:
                         self.logger.warning(f"Copy failed, will re-download: {e}")
-                        # The re-download below walks this same row again.
+                        # The re-download below walks this same row again; until it
+                        # does, the row waits as the others do.
+                        if ff:
+                            FetchedFile.objects.filter(pk=ff.pk).update(status=FetchedFile.Status.PENDING)
                         to_fetch.append((request, ff))
                     walk.in_flight = None
                     continue
@@ -496,6 +515,7 @@ class Loader:
         progress.phase(FETCHING, total=result.files_requested)
         progress.advance(result.files_requested - len(to_fetch))
         counted()
+        result.stop_if_cancelled()
 
         # Fetch files
         for i, (request, ff) in enumerate(to_fetch, 1):
@@ -514,8 +534,9 @@ class Loader:
 
             if i > 1:
                 self._pace()
-            fetch_result = self._fetch_patiently(request)
+            fetch_result = self._fetch_patiently(request, result)
             result.fetch_results.append(fetch_result)
+            cancelled = False
 
             if fetch_result.success:
                 # Mark the row first: if that raises, settling fails it as
@@ -531,6 +552,10 @@ class Loader:
                 if self.on_file_fetched:
                     try:
                         self.on_file_fetched(request, fetch_result)
+                    except JobCancelled:
+                        # The callback reports the job's progress, which is where a cancel
+                        # is heard first. This file is in: it is counted, then the run stops.
+                        cancelled = True
                     except Exception as e:
                         self.logger.warning(f"on_file_fetched callback error: {e}")
                 consecutive_transient = 0
@@ -559,6 +584,9 @@ class Loader:
             walk.in_flight = None
             progress.advance(label=request.filename)
             counted()
+            if cancelled:
+                raise JobCancelled
+            result.stop_if_cancelled()
 
     def _not_published(self, request, fetch_result) -> NotPublished | None:
         """The source's word that a failed fetch is only not published yet, or None.
@@ -581,7 +609,7 @@ class Loader:
         if isinstance(interval, int | float) and interval > 0:
             self.sleep(interval)
 
-    def _fetch_patiently(self, request):
+    def _fetch_patiently(self, request, result):
         """Fetch and store `request`; when the source says it is asked too often,
         wait as it asks (within the cap) and ask again, a few times, before the
         refusal goes to the run as a failure."""
@@ -595,6 +623,7 @@ class Loader:
             )
             self.logger.warning(f"Rate limited on {request.filename}: waiting {wait:g}s before asking again")
             self.sleep(wait)
+            result.stop_if_cancelled()
             fetch_result = self._fetch_and_store(request)
         return fetch_result
 
@@ -632,13 +661,13 @@ class Loader:
             reason = stop_reason or "the run ended"
             if walk.in_flight:
                 walk.in_flight.mark_failed(
-                    error=f"interrupted: the run stopped while fetching ({reason})",
+                    error=cut_off(reason),
                     scope=FailureScope.TRANSIENT,
                 )
                 result.files_failed += 1
             result.files_failed += fetch_run.fetched_files.filter(status=FetchedFile.Status.PENDING).update(
                 status=FetchedFile.Status.FAILED,
-                error=f"not attempted: the run stopped ({reason})",
+                error=not_attempted(reason),
                 failure_scope=FailureScope.NOT_ATTEMPTED,
                 completed_at=timezone.now(),
             )
@@ -648,9 +677,18 @@ class Loader:
     # =========================================================================
 
     def _already_exists(self, request) -> bool:
-        """Check if file already exists in storage for this collection."""
+        """Whether storage already holds the file for this collection.
+
+        One whose ingestion was given up does not count, now and then: its source is asked
+        again, less and less often (``FileIngestion.may_be_fetched_again``).
+        """
+        from georiva.ingestion.models import FileIngestion
+
         storage_path = self._get_storage_path(request)
-        return self._bucket.exists(storage_path)
+        if not self._bucket.exists(storage_path):
+            return False
+        given_up = FileIngestion.given_up(BucketType.SOURCES, storage_path)
+        return given_up is None or not given_up.may_be_fetched_again()
 
     def _find_existing_catalog_path(self, request) -> str | None:
         """
@@ -664,10 +702,11 @@ class Loader:
         Strategy:
         1. FileIngestion query (fast, no storage I/O) — only PENDING/PROCESSING
            because COMPLETED means the source file was already deleted by
-           SourceFileManager.cleanup().
+           SourceFileManager.settle().
         2. Direct storage check on sibling collection paths — catches the case
            where the file exists in MinIO but has no FileIngestion entry
-           (dropped event, manual upload, consumer restart, etc.).
+           (dropped event, manual upload, consumer restart, etc.). One whose
+           ingestion was given up is left: a copy would be as broken.
         """
         from georiva.core.storage.filename import build_filename
         from georiva.ingestion.models import FileIngestion
@@ -706,7 +745,7 @@ class Loader:
             ):
                 sibling = link.collection
                 candidate = f"{sibling.catalog.storage_prefix}/{sibling.slug}/{filename}"
-                if self._bucket.exists(candidate):
+                if self._bucket.exists(candidate) and not FileIngestion.given_up(BucketType.SOURCES, candidate):
                     return candidate
 
         return None
@@ -748,6 +787,7 @@ class Loader:
                 self.logger.exception(f"Failed to store {storage_path}")
                 return fetch_result.fail(f"Storage write failed: {e}", FailureScope.SOURCE)
 
+            self._take_up_again(storage_path, processed_path)
             self.logger.debug(f"Stored: {storage_path}")
 
             fetch_result.duration_seconds = time.time() - start_time
@@ -820,9 +860,26 @@ class Loader:
         return f"{self.collection.catalog.storage_prefix}/{self.collection.slug}/{filename}"
 
     def _store_file(self, local_path: Path, storage_path: str):
-        """Store file in the sources bucket."""
+        """Store file in the sources bucket, over the one that is there."""
+        if not self._bucket.is_s3:
+            # A local save next to a file of the same name stores the new one under another.
+            self._bucket.delete(storage_path)
         with open(local_path, "rb") as f:
             self._bucket.save(storage_path, f)
+
+    def _take_up_again(self, storage_path: str, local_copy: Path | None = None):
+        """Decide what becomes of a file ingested, or failed, before and now stored again.
+
+        The consumer decides the same from the Bucket notification. Here too, so that it is
+        settled before the file counts as stored: a run fetched again would otherwise be
+        closed as this fetch ends, on what it held before (ADR 0026). Never fails the fetch.
+        """
+        from georiva.ingestion.rewrites import take_up_fetched_again
+
+        try:
+            take_up_fetched_again(storage_path, just_written=True, local_copy=local_copy)
+        except Exception:
+            self.logger.exception(f"Left for the consumer to compare with what was ingested: {storage_path}")
 
     # =========================================================================
     # Temp Directory Management

@@ -1,3 +1,4 @@
+import io
 import shutil
 import tempfile
 import uuid
@@ -12,7 +13,7 @@ from django.core.files.storage import FileSystemStorage
 from django.test import SimpleTestCase, tag
 
 from georiva.core.storage import storage
-from georiva.core.storage.manager import Bucket, BucketType
+from georiva.core.storage.manager import Bucket, BucketType, StorageManager, content_digest
 
 KEY = "test-org/wrf/wrf_20260101T00Z.nc"
 
@@ -250,6 +251,88 @@ class S3VersionedDeleteTests(S3StubMixin, SimpleTestCase):
 
         self.assertFalse(self.bucket.delete_if_version(KEY, version))
         self.stub.assert_no_pending_responses()
+
+
+class S3MoveTests(S3StubMixin, SimpleTestCase):
+    """A move takes one write out of the bucket, and no other landing meanwhile (#1074)."""
+
+    AT = datetime(2026, 1, 1, 6, tzinfo=UTC)
+
+    def move(self, **version):
+        return StorageManager().move_between(self.bucket, self.bucket, KEY, "refused.nc", **version)
+
+    def _expect_copy(self, source, **conditions):
+        self.stub.add_response(
+            "copy_object",
+            {},
+            {
+                "Bucket": "georiva-incoming",
+                "Key": "refused.nc",
+                "CopySource": {"Bucket": "georiva-incoming", "Key": KEY, **source},
+                **conditions,
+            },
+        )
+
+    def test_the_version_a_notification_names_is_the_one_moved(self):
+        version = self.bucket.version_in_event({"key": KEY, "eTag": "e1", "versionId": "v1"})
+        self._expect_copy({"VersionId": "v1"})
+        at = {"IsLatest": False, "LastModified": self.AT, "Key": KEY}
+        self.stub.add_response("list_object_versions", {"Versions": [{**at, "VersionId": v} for v in ("v2", "v1")]})
+        self.stub.add_response("delete_object", {}, {"Bucket": "georiva-incoming", "Key": KEY, "VersionId": "v1"})
+
+        self.move(version=version)
+
+        self.stub.assert_no_pending_responses()
+
+    def test_on_an_unversioned_bucket_the_write_stored_is_moved_by_its_etag(self):
+        self.assertIsNone(self.bucket.version_in_event({"key": KEY, "eTag": "e1"}))
+        self.stub.add_response("head_object", {"ETag": '"e1"', "LastModified": self.AT})
+        self._expect_copy({}, CopySourceIfMatch='"e1"')
+        self.stub.add_response("head_object", {"ETag": '"e2"', "LastModified": self.AT})  # a newer write: kept
+
+        self.move()
+
+        self.stub.assert_no_pending_responses()
+
+    def test_a_write_that_is_gone_moves_nothing_in_its_place(self):
+        for code in ("PreconditionFailed", "NoSuchVersion"):
+            with self.subTest(code):
+                self.stub.add_client_error("copy_object", service_error_code=code)
+
+                with self.assertRaises(ClientError):
+                    self.move(version='"e1"@2026' if code == "PreconditionFailed" else "vid:v1")
+
+                self.stub.assert_no_pending_responses()
+
+    def test_a_copy_storage_will_not_make_is_read_and_written_at_the_same_version(self):
+        self.stub.add_client_error("copy_object", service_error_code="InvalidRequest")
+        self.stub.add_response(
+            "get_object",
+            {"Body": io.BytesIO(b"the refused one")},
+            {"Bucket": "georiva-incoming", "Key": KEY, "VersionId": "v1"},
+        )
+        self.stub.add_response("list_object_versions", {})
+
+        with patch.object(Bucket, "save", return_value="refused.nc") as save:
+            self.move(version="vid:v1")
+
+        save.assert_called_once_with("refused.nc", b"the refused one")
+
+
+class SameContentTests(SimpleTestCase):
+    def test_one_etag_is_one_content_whenever_it_was_written(self):
+        first, again = '"9b2c-3"@2026-01-01T00:00:00+00:00', '"9b2c-3"@2026-01-01T06:00:00+00:00'
+        self.assertTrue(Bucket.same_etag(first, again))
+        self.assertFalse(Bucket.same_etag(first, '"77aa"@2026-01-01T00:00:00+00:00'))
+
+    def test_a_version_that_carries_none_is_never_the_same(self):
+        for version in ("vid:v1", "512@2026-01-01T00:00:00+00:00", "", "none"):
+            self.assertFalse(Bucket.same_etag(version, version))
+
+    def test_the_digest_is_the_contents_sha_256(self):
+        self.assertEqual(
+            content_digest(io.BytesIO(b"abc")), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        )
 
 
 class LocalDeleteIfWrittenTests(SimpleTestCase):

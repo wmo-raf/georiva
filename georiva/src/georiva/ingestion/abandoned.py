@@ -123,8 +123,8 @@ def _its_file_is_in_storage(delivery) -> bool:
 def _ingest_from_storage(delivery) -> bool:
     """Admit the delivery's file as one the Sweep found, and queue its ingestion; False when it is refused.
 
-    The Sweep passes over a key whose last ingestion failed with its retries used up, and
-    nothing else says that a new file came.
+    The Sweep leaves a person's file to its browser for a while, and one written before its
+    key's last ingestion ended for good.
     """
     from georiva.core.storage import BucketType
     from georiva.core.storage.filename import validate_path

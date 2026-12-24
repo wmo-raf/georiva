@@ -288,11 +288,14 @@ class ItemDetailMap {
 
     // ── Raster layer (WeatherLayers PNG) ───────────────────────────────────
 
-    // The texture is georeferenced by the item's own bounds — the collection
+    // The texture is one variable's whole raster, laid over that raster's own
+    // area: the item may hold others that cover more (#1074). The collection
     // extent is a coincidental match for ingested items and plain wrong for
     // anything else (a derived collection with no extent used to fall back to
     // the whole world, stretching the overlay across the map).
     _rasterBounds() {
+        const texture = this.config.textureBounds?.[this.currentVarSlug];
+        if (texture?.length === 4) return texture;
         const item = this.config.itemBounds;
         if (item?.length === 4) return item;
         return this.edrData?.extent?.spatial?.bbox?.[0] || [-180, -90, 180, 90];

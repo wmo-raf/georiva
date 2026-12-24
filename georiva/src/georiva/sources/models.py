@@ -1,5 +1,6 @@
 import logging
 from datetime import timedelta
+from functools import partial
 from typing import TYPE_CHECKING
 
 from django.core.exceptions import ValidationError
@@ -276,24 +277,28 @@ class DataFeed(PolymorphicModel, TimeStampedModel, ClusterableModel):
         """Update feed-level and collection-link scheduling stats after a run.
 
         The link's `last_run_at` is the run's start, so a slow failing run does
-        not push back its own next scheduled run (#480)."""
+        not push back its own next scheduled run (#480).
+
+        A cancelled run counts, and is not due again at once, but the feed's status stays
+        what its last run came to: a cancel says nothing about the source."""
         from django.utils import timezone
 
         now = timezone.now()
         self.collection_links.filter(collection=collection).update(last_run_at=started_at or now)
 
         self.last_run_at = now
-        self.last_run_status = result.status
-        # What went wrong; else what the run is waiting on upstream (ADR 0070).
-        lines = result.errors or getattr(result, "notes", [])
-        self.last_run_message = "; ".join(lines[:3])
+        if not result.cancelled:
+            self.last_run_status = result.status
+            # What went wrong; else what the run is waiting on upstream (ADR 0070).
+            lines = result.errors or getattr(result, "notes", [])
+            self.last_run_message = "; ".join(lines[:3])
         self.total_runs += 1
         # A loop that fetches no files (a harvest, ADR 0042) reports neither.
         counters = result.counters()
         self.total_files_fetched += counters.get("files_fetched", 0)
         self.total_bytes_transferred += counters.get("bytes_transferred", 0)
 
-        if result.success:
+        if result.success and not result.cancelled:
             self.last_success_at = self.last_run_at
 
         self.save(
@@ -613,6 +618,21 @@ class FetchRun(models.Model):
         related_name="+",
         help_text="The collection this run fetched; a retry is scoped to it. Null on runs that predate the field.",
     )
+    loader_job = models.ForeignKey(
+        "georivaingestion.LoaderJob",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="fetch_runs",
+        help_text="The job this run ran in: cancelling either cancels both. Null for a scheduled tick and a "
+        "harvest, which run in no job, and once the job is cleaned up.",
+    )
+    cancel_requested_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="When an operator asked for this run to be cancelled. Its loop asks between files, or items, and "
+        "ends the run cancelled (ADR 0031 §11).",
+    )
     retry_due_at = models.DateTimeField(
         null=True,
         blank=True,
@@ -766,8 +786,14 @@ class FetchRun(models.Model):
 
         Only a running run ends. One the sweep has already declared dead, whose
         loop went on and returns now, stays as the sweep left it: its retry is
-        due or under way, and owns what the run comes to (ADR 0031 §9)."""
+        due or under way, and owns what the run comes to (ADR 0031 §9).
+
+        Every end of a run passes here, so the model runs it planned files of are
+        decided from here once it is committed: when its last files failed or were
+        never reached, no arrival asks (ADR 0026)."""
         from django.db import transaction
+
+        from georiva.ingestion.run_closers import close_runs_fetched_by
 
         with transaction.atomic():
             still_running = (
@@ -787,6 +813,7 @@ class FetchRun(models.Model):
                 )
                 return False
             self._end(status, retry_after=retry_after, **update_fields)
+            transaction.on_commit(partial(close_runs_fetched_by, self), robust=True)
         return True
 
     def _end(self, status, *, retry_after=None, **update_fields):
@@ -845,7 +872,8 @@ class FetchRun(models.Model):
 
         self.retry_due_at = None
         self.parked = False
-        if not self.needs_retry:
+        # Whoever asked for it to stop is not given a retry, though it ended before it heard.
+        if not self.needs_retry or self.cancel_asked():
             return
         delay = retry_delay(self.resume_generation(), retry_after)
         if delay is None:
@@ -904,8 +932,39 @@ class FetchRun(models.Model):
             return None
         return self.error_message.removeprefix(self.STOPPED_PREFIX) or None
 
-    def mark_cancelled(self):
-        return self._finish(self.Status.CANCELLED)
+    def request_cancel(self) -> bool:
+        """Ask the worker running this run to stop at its next file, or item, and cancel
+        the job it runs in, so that job starts none of its later collections. The run
+        ends `cancelled` once the worker hears it, or once the sweep finds that worker dead
+        (ADR 0031 §11). Returns False, changing nothing, for a run that has ended or was
+        already asked."""
+        from task_ferry.exceptions import JobDoesNotExist, JobNotCancellable
+        from task_ferry.handler import JobHandler
+
+        running = type(self).objects.filter(pk=self.pk, status=self.Status.RUNNING)
+        asked = running.filter(cancel_requested_at=None).update(cancel_requested_at=timezone.now())
+        self.refresh_from_db()
+        if not asked:
+            return False
+        if self.loader_job_id:
+            try:
+                JobHandler.cancel(None, self.loader_job_id)
+            except (JobDoesNotExist, JobNotCancellable):
+                logger.info("FetchRun %s: its job %s had already ended", self.pk, self.loader_job_id)
+        return True
+
+    def cancel_asked(self) -> bool:
+        """Whether this run was asked to stop, itself or through the job it runs in: read
+        from the database, for whoever asks holds a row read long before."""
+        from django.db.models import Q
+        from task_ferry.models import JOB_CANCELLED
+
+        asked = Q(cancel_requested_at__isnull=False) | Q(loader_job__state=JOB_CANCELLED)
+        return type(self).objects.filter(asked, pk=self.pk).exists()
+
+    def mark_cancelled(self, **counters):
+        """Cancel the run; `counters` as for mark_completed, for a run that got part way."""
+        return self._finish(self.Status.CANCELLED, **counters)
 
     def mark_interrupted(self, error="", **fields):
         return self._finish(self.Status.INTERRUPTED, error_message=error, **fields)

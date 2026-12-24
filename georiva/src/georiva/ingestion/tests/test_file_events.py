@@ -42,6 +42,7 @@ def _tree(organisation, visibility=Collection.Visibility.PUBLIC, collection_slug
         value_min=0,
         value_max=1,
         is_active=True,
+        sources=[("primary", {"source_name": "band_1"})],
     )
     return catalog, collection
 
@@ -56,12 +57,12 @@ def _process(file_path, timestamps, *, fail=False):
     if fail:
         handler.process_timestamp.side_effect = RuntimeError("cannot read band")
     else:
-        handler.process_timestamp.side_effect = lambda **kw: (MagicMock(pk=1), [MagicMock(pk=1)], None, [])
+        asset = MagicMock(pk=1, variable_id=1)
+        handler.process_timestamp.side_effect = lambda **kw: (MagicMock(pk=1), [asset], None, [])
     with (
         patch("georiva.ingestion.service.storage"),
         patch("georiva.ingestion.service.format_registry") as registry,
         patch("georiva.ingestion.service.IngestionHandler", return_value=handler),
-        patch.object(IngestionService, "_get_first_variable_name", return_value="rain"),
     ):
         registry.get.return_value = plugin
         service = IngestionService()

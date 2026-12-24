@@ -12,7 +12,7 @@ from django.test import TestCase
 from django.urls import reverse
 from task_ferry.handler import JobHandler
 
-from georiva.core.models import Catalog, Collection, Item
+from georiva.core.models import Catalog, Collection, Item, Unit, Variable
 from georiva.core.testing import sign_in_member
 from georiva.ingestion.models import FileIngestion, FileIngestionFinished, FileIngestionJob, PushFeed
 from georiva.ingestion.result import IngestionResult
@@ -186,6 +186,15 @@ class CancelledJobTests(CancelBase):
 class ServiceStopsTests(CancelBase):
     def test_it_stops_between_timesteps_keeping_the_file_and_announcing_what_it_wrote(self):
         times = [datetime(2026, 1, 1, hour, tzinfo=UTC) for hour in (0, 6, 12)]
+        unit, _ = Unit.objects.get_or_create(name="Kelvin", defaults={"symbol": "K"})
+        Variable.objects.create(
+            collection=self.collection,
+            name="t",
+            slug="t",
+            source_unit=unit,
+            unit=unit,
+            sources=[("primary", {"source_name": "t"})],
+        )
         written = []
 
         def process_timestamp(*, timestamp, **kwargs):
@@ -193,7 +202,7 @@ class ServiceStopsTests(CancelBase):
             item = Item.objects.create(collection=self.collection, time=timestamp)
             return item, [], {}, []
 
-        plugin = MagicMock()
+        plugin = MagicMock(time_from_filename=False)
         plugin.get_timestamps.return_value = times
         service = IngestionService()
         service._source_file_manager = MagicMock()
@@ -201,7 +210,6 @@ class ServiceStopsTests(CancelBase):
             patch("georiva.ingestion.service.format_registry") as registry,
             patch("georiva.ingestion.service.storage"),
             patch("georiva.ingestion.service.IngestionHandler") as handler,
-            patch.object(IngestionService, "_get_first_variable_name", return_value="t"),
             patch.object(IngestionService, "_has_a_step", return_value=True),
             patch.object(IngestionService, "_announce_published") as announced,
         ):

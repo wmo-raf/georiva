@@ -9,8 +9,9 @@ from typing import TYPE_CHECKING, Optional
 from django.db import transaction
 from django.db.models import F
 
+from georiva.core.extent_recalculation import item_moved
 from georiva.core.models import Collection, Item
-from georiva.ingestion.utils import ensure_utc, normalize_bounds
+from georiva.ingestion.utils import ensure_utc, grid_fields
 
 if TYPE_CHECKING:
     from georiva.ingestion.models import FileIngestion
@@ -23,8 +24,8 @@ class ItemHandler:
     Manages Item creation and spatial-field maintenance.
 
     One Item represents one (collection, valid_time, reference_time) tuple.
-    On re-ingest the Item is updated rather than duplicated so that Asset
-    records always point to the most recent spatial metadata.
+    On re-ingest the Item is updated rather than duplicated. Where it is follows
+    its Assets, as each is recorded (``core.grids``): this file may write only some.
     """
 
     def get_or_create(
@@ -43,27 +44,23 @@ class ItemHandler:
         """
         Return (item, created).
 
-        If the Item already exists its spatial fields are updated when they
-        differ from the incoming values — useful when re-ingesting a corrected
-        or higher-resolution file.
+        ``bounds`` are the raster's own, in ``crs``; the Item records the extent
+        they cover beside them. An Item that exists and holds Assets keeps what it
+        says of them until this file's are recorded; one without any takes these.
         """
         ts_utc = ensure_utc(timestamp)
         ref_utc = ensure_utc(reference_time) if reference_time else None
-        bounds = normalize_bounds(bounds)
+        spatial = {
+            **grid_fields(bounds, crs, width, height),
+            "resolution_x": abs((bounds[2] - bounds[0]) / width) if width else 0,
+            "resolution_y": abs((bounds[3] - bounds[1]) / height) if height else 0,
+        }
 
         item, created = Item.objects.get_or_create(
             collection=collection,
             time=ts_utc,
             reference_time=ref_utc,
-            defaults={
-                "source_file": source_file,
-                "bounds": list(bounds),
-                "width": width,
-                "height": height,
-                "resolution_x": (abs((bounds[2] - bounds[0]) / width) if width else 0),
-                "resolution_y": (abs((bounds[3] - bounds[1]) / height) if height else 0),
-                "crs": crs,
-            },
+            defaults={"source_file": source_file, **spatial},
         )
 
         if created:
@@ -73,22 +70,26 @@ class ItemHandler:
             self.increment_collection_item_count(collection)
         else:
             logger.info("Item already exists for %s @ %s — updating assets", collection, ts_utc)
-            update_fields = []
-
             if item.source_file != source_file:
                 item.source_file = source_file
-                update_fields.append("source_file")
-
-            if list(item.bounds) != list(bounds):
-                item.bounds = list(bounds)
-                item.width = width
-                item.height = height
-                update_fields.extend(["bounds", "width", "height"])
-
-            if update_fields:
-                item.save(update_fields=update_fields)
+                item.save(update_fields=["source_file"])
+            if any(getattr(item, name) != value for name, value in spatial.items()):
+                self._place_if_empty(item, spatial)
 
         return item, created
+
+    def _place_if_empty(self, item: Item, spatial: dict) -> None:
+        """Give an Item no Asset speaks for the grid of the file that fills it now."""
+        with transaction.atomic():
+            # Read again under the lock: another file may have moved it since.
+            row = Item.objects.select_for_update().filter(pk=item.pk).first()
+            if row is None or row.assets.exists():
+                return
+            was = row.bounds
+            for name, value in spatial.items():
+                setattr(item, name, value)
+            item.save(update_fields=list(spatial))
+            item_moved(item, was)
 
     def increment_collection_item_count(self, collection: Collection) -> None:
         """Atomically increment Collection.item_count as a new Item is created."""

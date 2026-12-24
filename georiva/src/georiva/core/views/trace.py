@@ -38,7 +38,9 @@ def _candidates(request, item):
         ingested = scope_rows(
             request,
             FileIngestionFinished.objects.filter(
-                bucket=bucket, file_path=path, outcome=FileIngestionFinished.Outcome.COMPLETED
+                bucket=bucket,
+                file_path=path,
+                outcome__in=[FileIngestionFinished.Outcome.COMPLETED, FileIngestionFinished.Outcome.PARTIAL],
             ),
         ).order_by("-occurred_at")
         found += list(ingested)

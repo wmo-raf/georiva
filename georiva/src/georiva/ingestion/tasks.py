@@ -3,6 +3,7 @@ GeoRiva Ingestion Celery Tasks
 """
 
 import logging
+from collections import Counter
 from datetime import timedelta
 
 from django.utils import timezone as dj_timezone
@@ -17,6 +18,14 @@ from georiva.ingestion.models import FileIngestion, write_sweep_intervention
 from georiva.utils.periodic import PeriodicSpec, register_periodic_tasks
 
 logger = logging.getLogger(__name__)
+
+#: What the Sweep's event says of a file it dispatches, by the reason ``find_unprocessed`` gives.
+WHY_DISPATCHED = {
+    "reingest": "reingest_required",
+    "rewritten": "rewritten_file_found",
+    "untracked": "unprocessed_file_found",
+    "pending": "stale_pending_redispatched",
+}
 
 
 @app.task(
@@ -43,7 +52,8 @@ def process_incoming_file(
     The FileIngestionJobType handles:
       - Acquiring the FileIngestion distributed lock
       - Running IngestionService.process_file()
-      - Marking the FileIngestion completed or failed
+      - Marking the FileIngestion completed or failed (partly ingested is failed)
+      - Archiving and deleting the source, once completed is recorded
     """
     from django.contrib.contenttypes.models import ContentType
     from task_ferry.handler import JobHandler
@@ -86,7 +96,9 @@ def sweep_unprocessed(sync: bool = False):
     1. Reset stale locks (workers that crashed mid-processing), and fail files with no retries left
     2. Scan incoming/sources buckets for untracked files and for pending
        files whose dispatched task was lost (pending past PENDING_TIMEOUT)
-    3. Retry failed files that haven't exceeded max retries
+       and fail pending files whose source is gone
+    3. Archive and delete the sources of completed files whose worker could not
+    4. Retry failed files, partly ingested ones among them, that haven't exceeded max retries
     """
 
     logger.info("Starting sweep...")
@@ -109,8 +121,7 @@ def sweep_unprocessed(sync: bool = False):
     # Phase 2: Scan buckets for untracked files
     # -----------------------------------------------------------------
 
-    new_files = 0
-    redispatched = 0
+    dispatched = Counter()  # by the reason the scan gives
 
     raw_dispatch = process_incoming_file.delay if not sync else process_incoming_file.run
 
@@ -124,79 +135,38 @@ def sweep_unprocessed(sync: bool = False):
             with caused_by(intervention):
                 raw_dispatch(file_path=file_path, origin_bucket=origin_bucket, reference_time=reference_time)
 
-    from georiva.ingestion.unprocessed import admit_untracked, find_unprocessed
+    from georiva.ingestion.unprocessed import fail_sourceless, find_unprocessed, made_ready, settle_kept_sources
 
-    for unprocessed in find_unprocessed():
-        reference_time_iso = unprocessed.reference_time.isoformat() if unprocessed.reference_time else None
+    found = find_unprocessed()
+    for unprocessed in found:
+        # A recent pending file still awaits its dispatched task, and is left alone.
+        if not made_ready(unprocessed, only_overdue=True):
+            continue
+        logger.warning("Dispatching %s/%s: %s", unprocessed.bucket, unprocessed.file_path, unprocessed.reason)
+        dispatch(
+            file_path=unprocessed.file_path,
+            origin_bucket=unprocessed.bucket,
+            reference_time=unprocessed.reference_time.isoformat() if unprocessed.reference_time else None,
+            why=WHY_DISPATCHED[unprocessed.reason],
+        )
+        # The file lock keeps a late duplicate from double-processing; this keeps the next pass from sending one.
+        FileIngestion.record_dispatched(unprocessed.bucket, unprocessed.file_path)
+        dispatched[unprocessed.reason] += 1
 
-        if unprocessed.reason == "reingest":
-            logger.warning(
-                "Re-ingesting %s/%s",
-                unprocessed.bucket,
-                unprocessed.file_path,
-            )
-            FileIngestion.reset_for_reingest(unprocessed.bucket, unprocessed.file_path)
-            dispatch(
-                file_path=unprocessed.file_path,
-                origin_bucket=unprocessed.bucket,
-                reference_time=reference_time_iso,
-                why="reingest_required",
-            )
-        elif unprocessed.reason == "rewritten":
-            # Written again after it was ingested, with its notification lost (#549).
-            if not admit_untracked(unprocessed):
-                continue
-            logger.info("Found a write never ingested: %s/%s", unprocessed.bucket, unprocessed.file_path)
-            FileIngestion.reset_for_reingest(unprocessed.bucket, unprocessed.file_path)
-            dispatch(
-                file_path=unprocessed.file_path,
-                origin_bucket=unprocessed.bucket,
-                reference_time=reference_time_iso,
-                why="rewritten_file_found",
-            )
-            new_files += 1
-        elif unprocessed.reason == "untracked":
-            if not admit_untracked(unprocessed):
-                continue
-            logger.info(
-                "Found untracked file: %s/%s",
-                unprocessed.bucket,
-                unprocessed.file_path,
-            )
-            FileIngestion.register(
-                bucket=unprocessed.bucket,
-                file_path=unprocessed.file_path,
-                reference_time=unprocessed.reference_time,
-            )
-            dispatch(
-                file_path=unprocessed.file_path,
-                origin_bucket=unprocessed.bucket,
-                reference_time=reference_time_iso,
-                why="unprocessed_file_found",
-            )
-            new_files += 1
-        elif unprocessed.reason == "pending" and FileIngestion.is_stale_pending(
-            unprocessed.bucket, unprocessed.file_path
-        ):
-            # The dispatched task was lost (worker killed, broker flushed);
-            # the file lock keeps a late duplicate from double-processing.
-            logger.warning("Re-dispatching stale pending file: %s/%s", unprocessed.bucket, unprocessed.file_path)
-            dispatch(
-                file_path=unprocessed.file_path,
-                origin_bucket=unprocessed.bucket,
-                reference_time=reference_time_iso,
-                why="stale_pending_redispatched",
-            )
-            redispatched += 1
-        # Recent 'pending' records still await their dispatched task — left alone.
-
-    if new_files:
-        logger.info("Queued %d untracked files", new_files)
-    if redispatched:
-        logger.info("Re-dispatched %d stale pending files", redispatched)
+    sourceless = fail_sourceless(found, sweep="unprocessed")
+    if sourceless:
+        logger.warning("Failed %d pending files whose source is gone", sourceless)
 
     # -----------------------------------------------------------------
-    # Phase 3: Retry failed files
+    # Phase 3: Finish with the sources of completed files
+    # -----------------------------------------------------------------
+
+    settled = settle_kept_sources(sweep="unprocessed")
+    if settled:
+        logger.info("Archived or deleted %d sources left by completed ingestions", settled)
+
+    # -----------------------------------------------------------------
+    # Phase 4: Retry failed files
     # -----------------------------------------------------------------
 
     retryable = FileIngestion.get_retryable(limit=50)
@@ -235,8 +205,8 @@ def sweep_unprocessed(sync: bool = False):
     logger.info(
         "Sweep complete: %d stale reset, %d new files, %d pending re-dispatched, %d retries, %d permanently failed",
         stale_count,
-        new_files,
-        redispatched,
+        dispatched["untracked"] + dispatched["rewritten"],
+        dispatched["pending"],
         retry_count,
         permanently_failed,
     )

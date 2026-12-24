@@ -60,13 +60,21 @@ never copied.**
    `FAILED`, rows untouched, and retries on the usual backoff.
 
 6. **Mirror semantics, inside the window.** Each completed harvest is authoritative for the feed's window: an item
-   gone upstream loses its rows here; an item whose upstream `updated` changed is re-synced (href, stats, checksum).
+   gone upstream loses its rows here; an item whose upstream `updated` changed is re-synced (href, stats, checksum,
+   and the extent of its Item, unless that Item describes a raster written here; #1074). The CRS an item states is
+   compared at every harvest, `updated` or not, and corrects this feed's Item, never an asset nor an Item holding a
+   raster written here: Items indexed before CRSs were read all said EPSG:4326.
    **Removal happens only after the whole window was listed successfully.** A listing that fails part-way removes
    nothing, so an upstream outage can never read as "everything was deleted".
 
    The collection's own description (title, extent) is read best-effort: a catalog whose collection pages do not
    answer while its item listing does is still harvested. But an empty listing is believed only of a collection the
    upstream described in that run. Neither described nor listed, the run is a `source` failure and removes nothing.
+
+   The upstream's area is a placeholder for the collection's: it is written only where none is recorded, and the first
+   time an item goes, or moves in from an edge of the recorded area, the area of the items that remain takes its place (#1074). It says what is here, not all the
+   upstream holds. It stays while no item here has a bbox of its own, and an emptied collection gets it again at the
+   next harvest.
 
 7. **Jurisdiction is explicit: mine, and still remote.** Every harvested row carries durable provenance naming the
    feed that created it, set at creation. The mirror may delete or rewrite exactly the assets that (a) bear its own
@@ -97,17 +105,24 @@ never copied.**
    rewrites the same `Asset` in place and runs the after-save hooks (zonal statistics, virtual-Zarr manifest). The
    copy holds what the upstream file held (#725): every band, in the file's own dtype, with its own nodata value —
    not narrowed to band 1 and re-encoded with NaN for nodata as ingestion treats a source file — so a Remote asset
-   and its local copy differ in nothing but the href. A file declaring no nodata is given none. Nor is the copy
+   and its local copy differ in nothing but the href. It keeps the file's CRS and the edges of its cells as well
+   (#1074), a grid in metres, on 0..360 or centred on the poles alike; only what the collection's extent grows by is
+   in longitude and latitude. The Item records the CRS its upstream item states (the projection extension), and the
+   file's own once it is materialized; until then an Item whose Upstream states none records none, and is shown as "Not stated" (a store's Items say
+   EPSG:4326, which their fields are read in). A file declaring no nodata is given none. Nor is the copy
    clipped to the catalog's boundary, as an ingested file is (#726): its Remote neighbours are served as the
    Upstream publishes them, so a clipped copy would give a Mixed collection two footprints — in tiles, STAC bbox
    and timeseries alike. A `display` catalog crops both kinds alike, on the map only (ADR 0038). The item keeps
-   the Upstream's bbox for its bounds: the copy is the very file that bbox described. The statistics are band 1's —
+   the Upstream's bbox for its bounds: the copy is the very file that bbox described. *Since #1074* each copy records its
+   own grid on its Asset, the bounds grow where a copy reaches past the bbox, and an Item whose copies are in several
+   CRSs says none. The statistics are band 1's —
    the band the Variable maps and every reader draws — without the nodata value. A multi-band upstream is copied
    whole rather than refused: every reader opens the copy as it opened the Remote file, so cutting it to band 1 would be the one thing that told the two apart. A Variable's virtual Zarr, which holds one array of
    one band, holds the newest single-band asset's dtype, shape and chunks; a multi-band copy, or one of a dtype its
    older copies do not share (those made before #725 were `float32`), is left out of it by reason, shown on the
    Variable's Virtual Zarr pages, rather than stalling every later append (#732). Overviews are
-   still built by averaging, so a categorical integer upstream's coarse zoom levels are averages of its classes. It does not take the Loader's
+   still built by averaging, so a categorical integer upstream's coarse zoom levels are averages of its classes; only
+   a direction's are not (`Variable.holds_direction`, #1074), since 350° and 10° average to 180°. It does not take the Loader's
    bucket round-trip: ingestion from a file ingests every Variable that names a source in it, and a harvested
    Variable names none — each upstream file is one Variable at one time already. So a materialization leaves no
    `FetchedFile` row; what fails stays Remote and due, and a later harvest sends it again — except an href the

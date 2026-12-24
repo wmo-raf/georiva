@@ -37,7 +37,8 @@ The first `migrate` of a fresh install creates a central organisation on the bas
 
 **Catalog** represents a data provider or product family. It defines how data is ingested: the file format, the
 boundary and clip mode (`none`, `bbox`, `mask`, or `display`, which crops only the map), and whether to archive source
-files. Think of it as "where does this data come from?" A catalog is fed by one **feed** — a pull feed (a source
+files. Loading boundaries again in the admin keeps a catalog clipped to the one with the same codes; if that boundary is
+gone, its files fail, naming it, until another is chosen (`lost_boundary`). Think of it as "where does this data come from?" A catalog is fed by one **feed** — a pull feed (a source
 plugin's `DataFeed`, which carries the loader), a push feed (files sent to GeoRiva), or a harvest feed (an upstream
 catalog indexed in place); the feed, not the catalog, says how data arrives. A catalog's slug is unique within its
 organisation, a collection's within its catalog, and a variable's within its collection.
@@ -119,6 +120,10 @@ what to choose in those screens, not a form to fill in.
 > | `passthrough`      | one `primary`                | the source band, read directly          |
 > | `vector_magnitude` | `u_component` + `v_component`| wind speed √(u² + v²)                    |
 > | `vector_direction` | `u_component` + `v_component`| meteorological wind direction (atan2)   |
+>
+> A direction can also be a `passthrough`: a file's own wind or wave direction. Give it its CF **standard name**
+> (`wind_from_direction`, `sea_surface_wave_from_direction`), so that zoomed-out maps do not average it. With no standard
+> name, a variable stored in degrees or radians is taken for a direction (`Variable.holds_direction`).
 >
 > **Arbitrary band math is not implemented yet.** There is no `band_math` transform and no
 > `transform_expression` field, so the NDVI/EVI and other band-arithmetic examples below are included to
@@ -302,7 +307,10 @@ If yes → one Collection. If no → consider multiple Collections.
 
 **2. Do all parameters share the same spatial grid?**
 
-Same resolution, same extent, same CRS → same Collection. Different grids → separate Collections.
+Same resolution, same extent, same CRS → same Collection. Different grids → prefer separate Collections. Variables on
+different grids do work in one Collection: each Asset records its own grid, and the Item covers them all, but says a
+size and a resolution only where its Assets share them. A derived product cannot combine them, a Timeseries store
+holds one of the grids, and a wind computed from u and v needs both on one.
 
 **3. Do all parameters share the same temporal resolution?**
 
@@ -395,8 +403,10 @@ Catalog: ERA5
         └── Source: Z (vertical_value: 500)
 ```
 
-Each Variable specifies which pressure level to extract via its Source block's `vertical_value`. The pipeline reads the 3D
-file once and extracts the correct slice for each Variable.
+Each Variable specifies which pressure level to extract via its Source block's `vertical_value`. The pipeline scans the
+file once and reads each Variable's level at each valid time. A Variable that names no level of a file holding several is
+refused, never given the first. The push feed wizard lists each level of a sample file as a variable of its own and fills
+in both fields.
 
 ### Satellite imagery with indices
 
@@ -572,7 +582,8 @@ The organisation is always the first segment; a key without one is refused.
          8. Read source(s) from file using the Variable's Source blocks
          9. Apply transform (passthrough, vector_magnitude, or vector_direction)
          10. Clip to boundary (values stay in the source unit)
-         11. Write a COG to georiva-assets
+         11. Write a COG to georiva-assets (its overviews average the cells under them, except a direction's,
+             which take one of them: 350° and 10° average to 180°)
       12. Register one Item for the timestamp, with one Asset per variable
 ```
 

@@ -20,6 +20,12 @@ Plugin contract:
 4. open_variable()    — lazy access (context manager, primary interface)
 5. extract_variable() — materialize to numpy (calls open_variable)
 6. get_metadata_for_variable() — lightweight bounds/size scan
+
+Orientation: what a plugin hands out is north up and west to east, whatever
+order the file stores. A ``window`` counts its rows from the north and its
+columns from the west, on the grid ``get_metadata_for_variable`` describes, so
+a plugin reading a file stored south up turns the window round before it cuts
+(``grid.stored_window``). Bounds are always west < east, south < north.
 """
 
 from __future__ import annotations
@@ -29,7 +35,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 
 import numpy as np
 import xarray as xr
@@ -47,6 +53,26 @@ class UnsupportedGridError(ValueError):
     """
 
 
+class NotInFileError(ValueError):
+    """The file does not hold the variable asked for, or not at the time asked for."""
+
+
+class AmbiguousVariableError(ValueError):
+    """Several of the file's fields answer to one variable at one time: levels, ensemble
+    members, model runs, two accumulations ending together. Raised, naming them, instead of
+    taking the first."""
+
+
+def naive_utc(time: datetime) -> datetime:
+    """A time as files state theirs: UTC, with no tzinfo."""
+    return time.astimezone(UTC).replace(tzinfo=None) if time.tzinfo is not None else time
+
+
+def stamp(time: datetime) -> str:
+    """A time as an error message says it."""
+    return f"{time:%Y-%m-%d %H:%M} UTC"
+
+
 @dataclass
 class VariableInfo:
     """
@@ -56,7 +82,7 @@ class VariableInfo:
     so callers can inspect bounds, CRS, etc. without computing.
     """
 
-    data: xr.DataArray  # lazy (dask-backed)
+    data: xr.DataArray  # lazy (dask-backed); its last two dimensions are rows, then columns west to east
     bounds: tuple[float, float, float, float]  # west, south, east, north
     crs: str
     width: int
@@ -69,11 +95,30 @@ class VariableInfo:
     metadata: dict = field(default_factory=dict)
 
     def compute(self) -> np.ndarray:
-        """Materialize to numpy with correct image orientation."""
-        data = self.data.values.squeeze()
+        """Materialize to one 2D grid, north up.
+
+        A dimension of one (a time, a level) is dropped; a longer one is refused by name, since its
+        first grid would be served as if it were the whole (#1074)."""
+        require_one_grid(self.data, self.variable_name)
+        data = self.data.values
+        # A window of one row or column is still a grid.
+        data = data.squeeze(axis=tuple(range(data.ndim - 2)))
         if self.needs_flip:
             data = np.flipud(data)
         return data
+
+
+def require_one_grid(data: xr.DataArray, name: str) -> None:
+    """Refuse data with a dimension longer than one besides its rows and columns, the last two."""
+    left = [dim for dim in data.dims[:-2] if data.sizes[dim] > 1]
+    if left:
+        raise AmbiguousVariableError(several_grids(data, name, left))
+
+
+def several_grids(data: xr.DataArray, name: str, left: list) -> str:
+    """Why *name* cannot be read: at one time it holds a grid for each step along the dimensions *left*."""
+    said = " and ".join(f"{data.sizes[dim]} along “{dim}”" for dim in left)
+    return f"'{name}' holds several grids at one time ({said}), and the variable does not say which one it reads."
 
 
 @dataclass
@@ -121,7 +166,8 @@ class BaseFormatPlugin(ABC):
 
         Returns:
             List of dicts with at least: name, long_name, units, dimensions, shape.
-            Format-specific fields (e.g. band_index, key) may also be present.
+            Format-specific fields (e.g. band_index, key) may also be present. ``problem``
+            says why a variable listed cannot be read, where it cannot.
         """
         ...
 
@@ -129,6 +175,9 @@ class BaseFormatPlugin(ABC):
     def get_timestamps(self, file_path: PathLike, variable_name: str, **kwargs) -> list[datetime]:
         """
         Get available timestamps for a specific variable.
+
+        An empty list is the answer for a variable the file does not hold: ingestion takes that as
+        no failure (#1074). A file that cannot be read, or a variable whose times cannot, raises.
 
         Args:
             file_path: Path to the source file.
@@ -139,6 +188,12 @@ class BaseFormatPlugin(ABC):
             Sorted list of datetime objects.
         """
         ...
+
+    def holds(self, file_path: PathLike, variable_name: str, **kwargs) -> bool:
+        """Whether the file holds the variable. False only when that is sure: what a file does not
+        hold is not a failure to ingest it. A format whose ``get_timestamps`` is of the file, not of
+        the variable, must answer it."""
+        return True
 
     def forecast_evidence(self, file_path: PathLike) -> str:
         """Why the file looks like a forecast — fields ahead of a model run —
@@ -201,8 +256,12 @@ class BaseFormatPlugin(ABC):
         Args:
             file_path: Path to the source file.
             variable_name: Variable to open.
-            timestamp: Specific timestamp to select (nearest match).
-            window: Spatial subset as (x_offset, y_offset, width, height).
+            timestamp: The time to select, one of ``get_timestamps``'s. A variable with no field
+                at exactly that time raises NotInFileError: never the nearest one instead.
+            window: Spatial subset as (x_offset, y_offset, width, height), its
+                rows counted from the north and its columns from the west
+                whichever way the file stores them. The rows of a file stored
+                south up are found with ``grid.stored_window``.
             **kwargs: Format-specific options (e.g. key for GRIB).
         """
         ...

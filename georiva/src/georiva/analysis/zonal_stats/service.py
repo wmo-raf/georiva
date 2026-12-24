@@ -416,7 +416,8 @@ def small_areas(collection) -> list[SmallAreas]:
     The boundary levels, of all those loaded, with areas too small for
     ``collection``'s grid, lowest first. Empty too where its grid is not known.
 
-    Counted on the grid of its newest Item. A harvested Item, virtual ones
+    Counted on the grid of its newest Item to record one, or the coarsest of
+    them where its Variables are on several. A harvested Item, virtual ones
     included, does not record its grid, and a store is slow to open, so there it
     is read from the statistics computed at each level: nothing is said of a
     level until it has some, and an area whose one cell has no value is not
@@ -438,19 +439,36 @@ def small_areas(collection) -> list[SmallAreas]:
 
 
 def _grid_of(collection) -> Band | None:
-    """The grid of ``collection``'s newest Item to record it, every cell of it 0; None without one."""
+    """The grid of ``collection``'s newest Item to record one, every cell of it 0; None without one. Of an Item
+    whose Assets are on several, the coarsest: an area too small on any is too small on that one."""
+    from django.db.models import Exists, OuterRef, Q
     from rasterio.transform import from_bounds
 
+    from georiva.core.models import Asset
+
+    recorded = Exists(Asset.objects.filter(item=OuterRef("pk"), raster_bounds__isnull=False, width__gt=0))
     item = (
-        collection.items.filter(width__gt=0, height__gt=0, bounds__isnull=False)
-        .only("width", "height", "bounds", "crs")
+        # Kept copies of an Upstream's files aside, as every harvested Item.
+        collection.items.filter(Q(width__gt=0, height__gt=0) | Q(recorded, harvested_by__isnull=True))
+        .exclude(bounds=None)
         .order_by("-time")
         .first()
     )
     if item is None:
         return None
-    zeros = np.broadcast_to(np.float32(0), (item.height, item.width))  # one cell in memory, however fine the grid
-    return Band(data=zeros, transform=from_bounds(*item.bounds, item.width, item.height), crs=item.crs)
+    if item.width:
+        bounds, crs, height, width = item.grid_bounds, item.crs, item.height, item.width
+    else:
+        grid = min((a.grid for a in item.assets.all() if a.grid is not None), key=_cells_per_degree)
+        bounds, crs, height, width = grid.bounds, grid.crs, grid.height, grid.width
+    zeros = np.broadcast_to(np.float32(0), (height, width))  # one cell in memory, however fine the grid
+    return Band(data=zeros, transform=from_bounds(*bounds, width, height), crs=crs)
+
+
+def _cells_per_degree(grid) -> float:
+    """How many of the grid's cells lie in a square degree, on average."""
+    west, south, east, north = grid.extent
+    return grid.width * grid.height / ((east - west) * (north - south))
 
 
 def _small_on_grid(grid: Band, level: int) -> int:

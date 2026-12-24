@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from unittest.mock import MagicMock, patch
 
 import numpy as np
+from django.utils import timezone
 
 from georiva.core.models import Asset, Item
 from georiva.processing.engine import run
@@ -43,6 +44,17 @@ class UnitThroughTheEngineTests(LiveMeanTemperature):
             {(link.engine_type, link.digest, link.input_hash) for link in links},
             {(self.engine_type, self.product.published_digest, result.input_hash)},
         )
+
+    def test_an_item_made_again_says_when(self):
+        """STAC's ``updated`` and the item page's "Updated" are the Item's own ``modified``."""
+        item = Item.objects.get(pk=self.run_unit().item_id)
+        Item.objects.filter(pk=item.pk).update(modified=datetime(2026, 1, 9, tzinfo=UTC), properties={})
+        before = timezone.now()
+
+        self.assertEqual(self.run_unit().item_id, item.pk)
+
+        item.refresh_from_db()
+        self.assertGreaterEqual(item.modified, before)
 
     def test_derivation_run_records_lifecycle(self):
         result = self.run_unit()
@@ -96,6 +108,46 @@ class UnitThroughTheEngineTests(LiveMeanTemperature):
         self.assertEqual(collection.bounds, [30.0, -2.0, 35.0, 2.0])
         self.assertEqual(collection.time_start, datetime(2026, 1, 1, tzinfo=UTC))
 
+    def rebuild_over(self, bounds):
+        """Build the unit, then again after its output was recorded over ``bounds``; the recalculations asked."""
+        item = Item.objects.get(pk=self.run_unit().item_id)
+        Item.objects.filter(pk=item.pk).update(bounds=bounds)
+        item.collection.widen_extent(item.time, item.time, bounds)
+        Asset.objects.filter(item=self.items[0]).update(checksum="DIFFERENT")
+        with (
+            patch("georiva.core.tasks.recalculate_extents.delay") as delay,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            self.assertEqual(self.run_unit().status, "completed")
+        return item.collection, delay
+
+    def test_a_unit_rebuilt_over_a_smaller_area_asks_for_its_collections_extent(self):
+        collection, delay = self.rebuild_over([20.0, -9.0, 50.0, 9.0])
+
+        delay.assert_called_once_with([collection.pk])
+        self.assertTrue(collection.recalculate_extent())
+        self.assertEqual(collection.bounds, [30.0, -2.0, 35.0, 2.0])
+
+    def test_a_unit_rebuilt_over_the_same_area_asks_nothing(self):
+        _, delay = self.rebuild_over([30.0, -2.0, 35.0, 2.0])
+
+        delay.assert_not_called()
+
+    def test_nor_does_one_in_a_clipped_catalog(self):
+        """Its Item is first registered over the whole grid, then over what was cut from it."""
+
+        def cropped(materializer, data, bounds, clipper, crs="EPSG:4326"):
+            return data, [31.0, -1.0, 34.0, 1.0]
+
+        with (
+            patch("georiva.processing.engine.catalog_clipper", return_value=MagicMock(is_active=False)),
+            patch("georiva.ingestion.materialization.AssetMaterializer.clip_array", cropped),
+        ):
+            collection, delay = self.rebuild_over([31.0, -1.0, 34.0, 1.0])
+
+        self.assertEqual(collection.items.get().bounds, [31.0, -1.0, 34.0, 1.0])
+        delay.assert_not_called()
+
 
 class OriginTests(LiveMeanTemperature):
     def test_run_unit_stamps_origin_on_the_derivation_run(self):
@@ -122,7 +174,7 @@ class RegisterAssetMaterializationTests(LiveMeanTemperature):
         item = Item.objects.create(collection=self.collection, time=datetime(2020, 1, 1, tzinfo=UTC))
         data = np.full((3, 2), 12.0, dtype="float32")
 
-        assets, grid = _register_asset(
+        assets = _register_asset(
             item,
             OutputAsset(variable=self.variable, array=data, bounds=[0, 0, 1, 1], width=2, height=3),
             writer,
@@ -131,8 +183,9 @@ class RegisterAssetMaterializationTests(LiveMeanTemperature):
 
         writer.write_cog.assert_called_once()
         self.assertEqual({a.format for a in assets}, {Asset.Format.COG})
-        # The grid the array was written with — run_unit stamps it on the item.
-        self.assertEqual(grid, ([0, 0, 1, 1], 2, 3))
+        # The grid the array was written with, on its asset and on the item that holds no other.
+        self.assertEqual((assets[0].raster_bounds, assets[0].width, assets[0].height), ([0, 0, 1, 1], 2, 3))
+        self.assertEqual((item.bounds, item.width, item.height), ([0, 0, 1, 1], 2, 3))
 
 
 class AssetOutputPathTests(LiveMeanTemperature):
@@ -208,3 +261,31 @@ class GlobalGridBoundsTests(LiveMeanTemperature):
         self.assertEqual((west, south, north), (-180.0, -90.0, 90.0))
         self.assertAlmostEqual(east, 175.0)
         self.assertEqual((item.width, item.height), (36, 19))
+
+    def test_the_outputs_cells_are_where_the_result_had_them(self):
+        """Only the Item's bounds are cut: the COG keeps each cell's centre (#1074)."""
+        with patch("georiva.processing.workflows.run.run_graph", return_value=self.global_result()):
+            self.run_unit()
+
+        self.product.refresh_from_db()
+        item = Item.objects.get(collection=self.product.output_collection)
+        with item.assets.get().location.open_raster() as cog:
+            self.assertEqual(tuple(cog.bounds), (-185.0, -95.0, 175.0, 95.0))
+        self.assertEqual(item.grid_bounds, [-185.0, -95.0, 175.0, 95.0])
+
+    def test_a_unit_run_again_on_a_finer_grid_says_its_new_size(self):
+        """#1074, bug 33: the Item is updated in place, its grid with it."""
+        with patch("georiva.processing.workflows.run.run_graph", return_value=self.global_result()):
+            self.run_unit()
+        Asset.objects.filter(item=self.items[0]).update(checksum="DIFFERENT")
+        finer = self.global_result().interp(y=np.linspace(90.0, -90.0, 37), x=np.arange(-180.0, 175.0, 5.0))
+
+        with patch("georiva.processing.workflows.run.run_graph", return_value=finer):
+            self.assertEqual(self.run_unit().status, "completed")
+
+        self.product.refresh_from_db()
+        item = Item.objects.get(collection=self.product.output_collection)
+        with item.assets.get().location.open_raster() as cog:
+            self.assertEqual((cog.width, cog.height), (71, 37))
+            self.assertEqual((item.width, item.height), (cog.width, cog.height))
+            self.assertEqual(item.grid_bounds, list(cog.bounds))

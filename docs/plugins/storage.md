@@ -47,8 +47,9 @@ senders, or by GeoRiva on behalf of a person uploading; anything else is moved t
 
 `georiva-incoming` is versioned (#773). After a full ingestion the source file is deleted by the version that was read,
 so a sender's later delivery under the same key (even with identical bytes) is a separate version and stays
-untouched. Other deletes there, such as quarantine moves and `.keep` removals, leave a noncurrent version and a delete
-marker behind. A lifecycle rule expires noncurrent versions a day after they stop being current, and removes delete
+untouched. A move to quarantine likewise copies and deletes the one version that was refused, so a corrected file
+landing meanwhile stays and is ingested. Other deletes there, such as `.keep` removals, leave a noncurrent version and
+a delete marker behind. A lifecycle rule expires noncurrent versions a day after they stop being current, and removes delete
 markers once nothing is left behind them; current files never expire. `setup_minio` applies both, and the entrypoint
 runs it on every start, so an existing deployment picks them up on its next restart. If versioning cannot be turned
 on, or does not read back as `Enabled`, or the lifecycle rule cannot be set, `setup_minio` exits non-zero and the
@@ -157,9 +158,15 @@ GR--20250115T0600--gfs_025.grib2          ← GFS 06Z run
 - `GR--` is a namespace: source files often carry dates of their own (`gfs_20250115_12z.grib2`), and a bare date
   prefix would be ambiguous.
 
-The prefix is for raw files only; an asset's name is the pattern [above](#assets). A source plugin gets the prefix by
-setting `FileRequest.reference_time` — the Loader builds the filename. A push feed's sender names its files this way
-itself, or the feed states where else its run time is found
+A second prefix, `VT--{YYYYMMDDTHHMM}--` (after `GR--` when a name has both), states a GeoTIFF's **valid** time. The
+Upload page adds it when a person types a date the filename does not give in the feed's format
+(`VT--20250302T0630--scene.tif`). The name is all that admission, the Sweep, a Retry and a Reingest have to go by, so
+the typed date holds for each. It is read before the feed's `valid_time_format` and before the format plugin's own
+patterns.
+
+These prefixes are for raw files only; an asset's name is the pattern [above](#assets). A source plugin gets the
+`GR--` prefix by setting `FileRequest.reference_time` — the Loader builds the filename. A push feed's sender names its
+files this way itself, or the feed states where else its run time is found
 ([ADR 0056](../adr/0056-a-forecast-push-states-its-run-or-is-refused.md)).
 
 ---
@@ -179,8 +186,9 @@ itself, or the feed states where else its run time is found
    d. load the catalog's format plugin; download the file once
    e. for each collection × timestamp: get or create the Item; for each active Variable,
       extract → clip → write one COG → create or update the Asset; widen the Collection's extent
-   f. archive and delete the raw file (see below)
-7. The FileIngestion is marked completed or failed
+      (deleting Items, or moving one to a smaller area, narrows it again, `core/extent_recalculation.py`)
+7. The FileIngestion is marked completed (all of the file is in) or failed
+8. Once completed, the raw file is archived and deleted (see below)
 ```
 
 ### Event delivery
@@ -197,9 +205,34 @@ and the derived products that read that collection are dispatched for each new I
 
 After a **full success**, the raw file is copied to `georiva-archive` if `Catalog.archive_source_files` is set, and
 then deleted from its origin bucket either way — by the version that was read, so a key written again during the run
-is kept and ingested next. After a **partial failure** (some variables failed) or a complete one, the file stays
-where it is so the sweep can retry it. Archived copies are themselves removed by the daily `cleanup_archives` task
+is kept and ingested next. This happens only once the row says `completed` (`source_unsettled` is true until it is
+done), so a worker killed in between leaves a file too many and the sweep finishes the job. If the archive refuses the
+copy, the raw file is **not** deleted: the row stays `completed`, its `error` says the source is kept, and the sweep
+tries again until the archive takes it.
+
+After a **partial failure** (a timestep, a variable or a whole collection was lost) or a complete one, the file stays
+where it is and the sweep retries it whole. Archived copies are themselves removed by the daily `cleanup_archives` task
 once their ingestion is older than its `max_age_days`.
+
+### A file that comes again
+
+A key written again after its file was ingested, or failed, is handled by `ingestion/rewrites.py`, whether the Loader,
+the notification, the sweep or the end of a running ingestion notices it:
+
+- **After a failure** (partly ingested, out of retries, refused, or failed because its raw file was missing), any new
+  write is ingested, with all its attempts, even if its bytes are the same.
+- **In `incoming`, after a full success**, a new delivery is ingested whatever it holds: somebody sent it.
+- **In `sources`, after a full success**, it is ingested only if its content changed. Otherwise the copy is deleted.
+  A source that plans its latest run at every tick therefore costs downloads, not ingestions, and leaves nothing behind.
+
+"Changed" is read from the content, since every write has a version of its own. The same ETag as the one ingested is
+the same content. A different ETag proves nothing (a multipart upload's depends on its part size), so then the SHA-256
+in `FileIngestion.read_digest` decides. A file ingested before digests were recorded, whose ETag differs, is ingested
+once more. To ingest an unchanged file again, after changing its collection's settings, use **Reingest**.
+
+A completed file is also ingested again when its data is gone: none of the assets it wrote is left in its run, at the
+times it wrote them at, and forecast retention did not remove them (`FileIngestion.lost_its_data`). Another file having filled the same
+items does not matter, and a file that rightly wrote nothing (a running total's step 0) has lost nothing.
 
 ### Queues
 
@@ -226,13 +259,23 @@ pending → processing → completed
 ```
 
 - **pending** — registered, waiting for a worker.
-- **processing** — a worker holds the lock; `locked_at` and `locked_by` are recorded.
-- **completed** — `archive_path`, `items_created` and `assets_created` are filled in.
+- **processing** — a worker holds the lock; `locked_at` and `locked_by` are recorded, and `heartbeat_at` moves with
+  every timestep and variable.
+- **completed** — everything in the file was ingested; `archive_path`, `items_created` and `assets_created` are filled in.
+  What a file **does not hold** of the variables asked of it (one file per variable, no step 0 of an average) is not a
+  failure: it completes, and the file's page lists it (`not_held`). A file holding none of them fails.
 - **failed** — `error` says why. A file is retried up to `MAX_RETRIES` (3) times. A file that is *refused* — one
   that can never ingest as sent, such as a forecast file stating no run — is failed with no retries left.
+  A file **partly ingested** is failed too, with `items_created` above 0 (`is_partial`): what was written stays and is
+  served, admin pages say "Partly ingested", and each retry writes the whole file again in place. It does not count as
+  arrived in its model run until an attempt gets all of it.
 
-`acquire()` takes the lock with one conditional `UPDATE`, so only one worker wins; it also reclaims a lock older than
-`LOCK_TIMEOUT` (30 minutes), which is what a crashed worker leaves behind.
+Every change of a row moves its `updated_at`, except a heartbeat: the worker is still at the file, but nothing about
+the file changed. The sweep, the weekly prune and the "newest activity first" lists go by it.
+
+`acquire()` takes the lock with one conditional `UPDATE`, so only one worker wins; it also reclaims a lock whose
+worker has not been heard from for `LOCK_TIMEOUT` (30 minutes), which is what a crashed worker leaves behind. A worker
+that lost its lock stops at its next heartbeat and changes neither the row nor the raw file.
 
 ```python
 from georiva.ingestion.models import FileIngestion
@@ -244,7 +287,7 @@ FileIngestion.mark_failed(bucket, file_path, error="Connection timed out")
 
 FileIngestion.is_known(bucket, file_path)   # any status
 FileIngestion.is_done(bucket, file_path)    # completed only
-FileIngestion.reset_stale_locks()           # locks older than LOCK_TIMEOUT
+FileIngestion.reset_stale_locks()           # locks silent for LOCK_TIMEOUT
 FileIngestion.get_retryable(limit=50)       # failed, retries left
 FileIngestion.get_permanently_failed()      # no retries left
 ```
@@ -253,11 +296,15 @@ FileIngestion.get_permanently_failed()      # no retries left
 
 `sweep_unprocessed` runs every 5 minutes on `georiva-default` and catches whatever the consumer missed:
 
-1. **Reset stale locks** — files stuck in `processing` past `LOCK_TIMEOUT` go back to `pending`; those with no
+1. **Reset stale locks** — files in `processing` whose worker has been silent for `LOCK_TIMEOUT` go back to `pending`; those with no
    retries left are failed.
 2. **Scan `incoming` and `sources`** — a file with no `FileIngestion` is registered and queued (for `incoming`, after
-   the same admission check a notification gets), and so is a pending file whose task was lost.
-3. **Retry failed files** that still have retries left.
+   the same admission check a notification gets), and so is a pending file whose task was lost:
+   one that has waited 45 minutes since it was last queued, or was just taken back from a worker that died. A pending file whose raw file is gone is failed.
+   A file written again since its last ingestion ended is taken up as [above](#a-file-that-comes-again).
+3. **Settle sources** — archive and delete the raw file of a completed ingestion that could not do it itself, and
+   tell its model run of the file if the worker stopped before it did.
+4. **Retry failed files**, partly ingested ones among them, that still have retries left.
 
 The ingestion app's periodic tasks are registered at worker startup by `setup_periodic_tasks` in
 `ingestion/tasks.py` as `django_celery_beat` records, not in `CELERY_BEAT_SCHEDULE`: `sweep_unprocessed` and

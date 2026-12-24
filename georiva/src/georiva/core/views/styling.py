@@ -31,7 +31,7 @@ from wagtail.admin import messages
 from wagtail.admin.utils import get_valid_next_url_from_request
 
 from georiva.core import style_application
-from georiva.core.machine_plane import titiler_encoded_preview_url
+from georiva.core.machine_plane import texture_bounds, titiler_encoded_preview_url
 from georiva.core.machine_plane.colour_table import colour_table
 from georiva.core.machine_plane.legend import legend
 from georiva.core.machine_plane.render_contract import render_contract
@@ -381,7 +381,8 @@ def _preview_frame(item, variable):
     return {
         "itemPk": item.pk,
         "textureUrl": titiler_encoded_preview_url(item, variable),
-        "bounds": list(item.bounds) if item.bounds else None,
+        # The texture is the asset's whole raster, which may cover less than its Item does.
+        "bounds": texture_bounds(item, variable),
         "itemUrl": reverse("item_preview", args=[item.pk]),
         "time": item.display_time_utc(variable.collection.time_resolution),
         "referenceTime": item.display_reference_time_utc,

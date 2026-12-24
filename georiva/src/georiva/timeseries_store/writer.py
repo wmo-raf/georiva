@@ -35,31 +35,41 @@ The record keeps, for each committed run, a fingerprint of its assets
 step removed by retention, an item deleted — is pending again: rewritten from
 the COGs it still has, or, when none is left, dropped (its cells emptied) in a
 commit of its own; until then a reader reads it directly (#912).
+
+A store holds one grid. A run on another is left out, and the others are written: ``refusals``.
 """
 
 from __future__ import annotations
 
 import logging
+from functools import partial
 from itertools import groupby
 
 import numpy as np
 from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 
 from georiva.core import values
 from georiva.core.values.timeseries_store import GRID, LAYOUT, REFERENCE_TIME, STEP, epoch_seconds, repository
 
-from . import periods
+from . import periods, refusals
 from .layout import ChunkOverrideInvalid, NoPeriod, chunk_shape, retiled
 from .shared import (
     NO_ASSETS,
     coordinate,
     drop_left_out,
     fingerprints,
+    judged_over,
     kept_variables,
     local_cogs,
+    refuse,
+    refuse_variable,
+    refused_variables,
+    require_grid,
     update,
     variable_array,
     variable_arrays,
+    written_variables,
 )
 from .shared import grid as set_grid
 
@@ -94,6 +104,44 @@ def pending_runs(store) -> list:
     return [run for run in closed if not _holds(store, run, committed, current)]
 
 
+def standings(store) -> tuple[list, dict, set]:
+    """The store's closed runs as they now are, by reference time: those pending, those refused among them (why, by
+    reference time), and those it holds. A run held with nothing in it says nothing of the grid, and is in none."""
+    pending = {run.reference_time for run in pending_runs(store)}
+    empty = {parse_datetime(stamp) for stamp, over in store.committed_run_assets.items() if over == NO_ASSETS}
+    return sorted(pending), refused_runs(store), set(store.committed()) - pending - empty
+
+
+def refused_runs(store) -> dict:
+    """The runs refused over what they are now, by reference time: why."""
+    return refusals.standing(store.refused.get("at", {}), judged_over(store, _refused_states(store)))
+
+
+def _refused_states(store, *also) -> dict:
+    """What each refused run (and ``also``) was judged over, as it is now: its revision and its assets."""
+    from georiva.ingestion.models import RunIngestion
+
+    wanted = {*also, *(parse_datetime(stamp) for stamp in store.refused.get("at", {}))}
+    if not wanted:
+        return {}
+    closed = list(RunIngestion.closed(store.collection).filter(reference_time__in=wanted))
+    current = run_fingerprints(store.collection, [run.reference_time for run in closed])
+    return {run.reference_time: f"{run.revision} {current.get(run.reference_time, NO_ASSETS)}" for run in closed}
+
+
+def refuse_run(store, reference_time, *, held, why: str) -> None:
+    """Leave the run out of the store, being on another grid (``refusals``)."""
+    refuse(store, reference_time, states=_refused_states(store, reference_time), held=held, why=why)
+
+
+def next_run(store):
+    """The closed run to write next, or None when nothing is left to write but what is refused."""
+    from georiva.ingestion.models import RunIngestion
+
+    at = refusals.next_to_write(*standings(store))
+    return None if at is None else RunIngestion.closed(store.collection).get(reference_time=at)
+
+
 def answerable_runs(store, reference_times) -> set:
     """Of ``reference_times``, the runs a reader may take from the store: closed,
     and held at their current revision over the assets they now have. A run
@@ -110,9 +158,10 @@ def answerable_runs(store, reference_times) -> set:
     return {run.reference_time for run in closed if _holds(store, run, committed, current)}
 
 
-def run_assets(collection, reference_time, slugs=None) -> list:
-    """The run's local COG assets, every kept Variable's (or only those in ``slugs``), by Variable then valid time."""
-    assets = local_cogs(collection, item__reference_time=reference_time)
+def run_assets(store, reference_time, slugs=None) -> list:
+    """The run's local COG assets the store writes, by Variable then valid time: every kept Variable's (or only those
+    in ``slugs``), less those it had to refuse."""
+    assets = local_cogs(store.collection, leaving_out=refused_variables(store), item__reference_time=reference_time)
     if slugs is not None:
         assets = assets.filter(variable__slug__in=list(slugs))
     return list(assets.select_related("item", "variable").order_by("variable__slug", "item__time"))
@@ -122,12 +171,11 @@ def needs_update(store) -> bool:
     """Whether the store has a closed run (or, for a Collection without runs, an
     ended period), a kept Variable or a left-out one still to write or drop, or a
     rewrite in another chunk to begin or carry on (#915)."""
-    kept = kept_variables(store.collection)
-    if set(store.held_variables) != kept or needs_rewrite(store):
+    if set(store.held_variables) != written_variables(store) or needs_rewrite(store):
         return True
     if periods.keeps_periods(store.collection):
         return periods.needs_update(store)
-    return bool(pending_runs(store))
+    return next_run(store) is not None
 
 
 def notice_revised_runs() -> int:
@@ -164,7 +212,7 @@ def write_run(store, run) -> str | None:
     Returns the snapshot committed, or None when nothing was."""
     # Fingerprinted before the assets are read: one that changes meanwhile is rewritten again.
     assets = run_fingerprints(store.collection, [run.reference_time]).get(run.reference_time, NO_ASSETS)
-    rows = run_assets(store.collection, run.reference_time)
+    rows = run_assets(store, run.reference_time)
     if not rows:
         snapshot_id = _drop_run(store, run.reference_time)
         _record(store, run, snapshot_id=snapshot_id or store.committed_snapshot_id, assets=assets)
@@ -217,11 +265,7 @@ def _write_run_into(root, store, reference_time, rows, *, chunk=None, only: bool
                 _fit_arrays(root)
             block = np.full((root[STEP].shape[0], height, width), np.nan, dtype=np.float32)
             for asset, field in zip(assets, fields, strict=True):
-                if field.data.shape != (height, width):
-                    raise ValueError(
-                        f"{asset.href} is {field.data.shape[0]}×{field.data.shape[1]} cells; the store's grid is "
-                        f"{height}×{width}."
-                    )
+                require_grid(root, asset, field)
                 block[step_index[int((asset.item.time - reference_time).total_seconds())]] = field.data
             dimensions = [REFERENCE_TIME, STEP, "y", "x"]
             array = variable_array(root, variable.slug, chunk, shape=_shape(root), dimension_names=dimensions)
@@ -333,7 +377,11 @@ def rewrite_step(store, facts, *, at_most: int | None = None) -> int:
     by_period = periods.keeps_periods(store.collection)
     done = dict(store.rewrite["done"])
     written_over = dict(store.rewrite.get("assets", {}))  # a run's fingerprint, as done; a period's is in done
-    # A run or period written by the rewrite is written again if its assets changed since (#912).
+    # A run or period written by the rewrite is written again if its assets changed since (#912). Those the store
+    # holds are on its grid; the others are taken as an ordinary update takes them, and may be refused.
+    _pending, _refused, held = periods.standings(store) if by_period else standings(store)
+    if by_period and period != store.period:
+        held = set()  # by another period: none of the new ones is known to be on the store's grid
     if by_period:
         ended = periods.ended_periods(store, period=period)
         current = periods.period_fingerprints(store.collection, period, ended)
@@ -347,11 +395,23 @@ def rewrite_step(store, facts, *, at_most: int | None = None) -> int:
             if done.get(run.reference_time.isoformat()) != run.revision
             or written_over.get(run.reference_time.isoformat()) != current.get(run.reference_time, NO_ASSETS)
         ]
-    batch = todo[:at_most]
+    waiting = {each if by_period else each.reference_time: each for each in todo}
+
+    def next_up():
+        kept = sorted(held & set(waiting))
+        if kept:
+            return kept[0]
+        refused = periods.refused_periods(store, period) if by_period else refused_runs(store)
+        return refusals.next_to_write(waiting, refused, {parse_datetime(stamp) for stamp in done})
+
+    total = len(todo[:at_most])
     facts.expect("rewrite")
-    facts.phase("rewrite", total=len(batch))
-    for each in batch:
-        label = each.isoformat() if by_period else each.reference_time.isoformat()
+    facts.phase("rewrite", total=total)
+    tried = 0
+    while tried < total and (start := next_up()) is not None:
+        each = waiting.pop(start)
+        label = start.isoformat()
+        tried += 1
         facts.advance(0, label=label)
         session = repo.writable_session(REWRITE_BRANCH)
         root = zarr.open_group(session.store, mode="a")
@@ -359,31 +419,40 @@ def rewrite_step(store, facts, *, at_most: int | None = None) -> int:
         if by_period:
             # Fingerprinted before the assets are read: one that changes meanwhile is written again.
             done[label] = periods.period_fingerprints(store.collection, period, [each]).get(each, NO_ASSETS)
-            every = periods.period_assets(store.collection, each, period).select_related("item", "variable")
+            every = periods.period_assets(store, each, period).select_related("item", "variable")
             rows = list(every.order_by("variable__slug", "item__time"))
-            if rows:
-                periods.write_period_into(root, store, each, rows, every, period=period, chunk=chunk)
+            write = partial(periods.write_period_into, root, store, each, rows, every, period=period, chunk=chunk)
         else:
             written_over[label] = run_fingerprints(store.collection, [each.reference_time]).get(
                 each.reference_time, NO_ASSETS
             )
-            rows = run_assets(store.collection, each.reference_time)
-            if rows:
-                _write_run_into(root, store, each.reference_time, rows, chunk=chunk)
-            elif label in done:  # written earlier in this rewrite; its assets are gone now
+            rows = run_assets(store, each.reference_time)
+            write = partial(_write_run_into, root, store, each.reference_time, rows, chunk=chunk)
+            if not rows and label in done:  # written earlier in this rewrite; its assets are gone now
                 held = [int(value) for value in root[REFERENCE_TIME][:]] if REFERENCE_TIME in root else []
                 if epoch_seconds(each.reference_time) in held:
                     for name in variable_arrays(root):
                         root[name][held.index(epoch_seconds(each.reference_time))] = np.nan
                     changed = True
             done[label] = each.revision
-        if rows or changed:
-            session.commit(f"rewrite: {label}")
+        try:
+            if rows:
+                write()
+            if rows or changed:
+                session.commit(f"rewrite: {label}")
+        except refusals.OffGrid as off:
+            del done[label]
+            others = {parse_datetime(stamp) for stamp in done}
+            if by_period:
+                periods.refuse_period(store, start, period, held=others, why=str(off))
+            else:
+                del written_over[label]
+                refuse_run(store, start, held=others, why=str(off))
         update(store, {"rewrite": {**store.rewrite, "done": done, "assets": written_over}})
         facts.advance()
-    if len(todo) <= len(batch):
+    if next_up() is None:
         _finish_rewrite(store, repo)
-    return len(batch)
+    return tried
 
 
 def _closed_runs(store) -> list:
@@ -410,7 +479,7 @@ def _begin_rewrite(store, repo, target: dict, *, steps: list[int]) -> None:
     if LAYOUT in root.attrs:
         del root.attrs[LAYOUT]
     session.commit(f"begin a rewrite in chunk {target['chunk']}")
-    update(store, {"rewrite": {**target, "kept": sorted(kept_variables(store.collection)), "done": {}}})
+    update(store, {"rewrite": {**target, "kept": sorted(written_variables(store)), "done": {}}})
     logger.info("Timeseries store %s: rewriting in chunk %s", store.repo_path, target["chunk"])
 
 
@@ -471,10 +540,14 @@ def backfill(store, slug: str) -> int:
     )
     commits = 0
     for reference_time in with_assets:
-        rows = run_assets(store.collection, reference_time, slugs=[slug])
-        snapshot_id, chunk = _write(
-            store, reference_time, rows, message=f"backfill {slug} run {reference_time.isoformat()}", only=True
-        )
+        rows = run_assets(store, reference_time, slugs=[slug])
+        try:
+            snapshot_id, chunk = _write(
+                store, reference_time, rows, message=f"backfill {slug} run {reference_time.isoformat()}", only=True
+            )
+        except refusals.OffGrid as off:
+            refuse_variable(store, slug, {"item__reference_time": reference_time}, str(off))
+            return commits
         update(store, {"committed_snapshot_id": snapshot_id, "chunk_shape": list(chunk)})
         commits += 1
     update(store, {"held_variables": sorted({*store.held_variables, slug})})
@@ -547,7 +620,9 @@ def repo_size(store) -> int:
 def bring_up_to_date(store, facts, *, at_most: int | None = None) -> int:
     """Drop every left-out Variable's array, backfill every kept Variable the store
     does not hold, then write the closed runs the store does not hold at their
-    revision, oldest first — ``at_most`` of them, or all; how many runs were written.
+    revision (:func:`next_run`) — ``at_most`` of them, or all; how many runs were
+    written. One on another grid than the store's is refused, and passed over
+    (``refusals``).
 
     A store whose chunk is no longer the one it should have is rewritten first
     (:func:`rewrite_step`), and nothing else is written until that is done.
@@ -563,16 +638,24 @@ def bring_up_to_date(store, facts, *, at_most: int | None = None) -> int:
     if periods.keeps_periods(store.collection):
         return periods.bring_up_to_date(store, facts, at_most=at_most)
     drop_left_out(store)
-    for slug in sorted(kept_variables(store.collection) - set(store.held_variables)):
+    for slug in sorted(written_variables(store) - set(store.held_variables)):
         backfill(store, slug)
-    runs = pending_runs(store)[:at_most]
+    total = len(pending_runs(store)[:at_most])
     facts.expect("runs")
-    facts.phase("runs", total=len(runs))
-    written = 0
-    for run in runs:
+    facts.phase("runs", total=total)
+    written = refused = 0
+    for _ in range(total):
+        run = next_run(store)
+        if run is None:
+            break
         facts.advance(0, label=run.reference_time.isoformat())
-        if write_run(store, run) is not None:
-            written += 1
+        try:
+            if write_run(store, run) is not None:
+                written += 1
+        except refusals.OffGrid as off:
+            refuse_run(store, run.reference_time, held=set(store.committed()) - {run.reference_time}, why=str(off))
+            refused += 1
+            facts.count("refused", refused)
         facts["runs_written"] = written
         facts["snapshot_id"] = store.committed_snapshot_id
         facts.advance()

@@ -9,6 +9,8 @@ in sequence (enabling the cross-collection copy dedup in the Loader).
 
 import logging
 
+from task_ferry.exceptions import JobCancelled
+from task_ferry.models import JOB_CANCELLED
 from task_ferry.registry import JobType
 
 logger = logging.getLogger(__name__)
@@ -33,7 +35,27 @@ class LoaderJobType(JobType):
             "resume_of_run_id": values.get("resume_of_run_id"),
         }
 
+    @staticmethod
+    def _is_cancelled(job) -> bool:
+        """Asked of the row rather than the cached state, which a progress update can overwrite."""
+        return type(job).objects.filter(pk=job.pk, state=JOB_CANCELLED).exists()
+
     def run(self, job, progress) -> None:
+        """Fetch, and end the job cancelled if it was cancelled, whatever went wrong or
+        right after that: the collection under way stops at its next file, those
+        after it are not started, and what was stored is ingested."""
+        try:
+            self._fetch_collections(job, progress)
+        except JobCancelled:
+            raise
+        except Exception as exc:
+            if self._is_cancelled(job):
+                raise JobCancelled from exc
+            raise
+        if self._is_cancelled(job):
+            raise JobCancelled
+
+    def _fetch_collections(self, job, progress) -> None:
         """
         Execute Loader runs for one or all collections in the DataFeed.
 
@@ -84,6 +106,9 @@ class LoaderJobType(JobType):
             # A retry's plan is its earlier run's failed requests; the source is not asked.
             requests = list(plan_requests(data_source, collection, job.resume_of_run))
 
+            if self._is_cancelled(job):
+                raise JobCancelled
+
             job.files_total += len(requests)
             job.save(update_fields=["files_total"])
 
@@ -115,6 +140,7 @@ class LoaderJobType(JobType):
                 data_feed=data_feed,
                 on_file_fetched=on_file_fetched,
                 resumed_from=job.resume_of_run,
+                loader_job=job,
             )
             result = loader.run()
 
@@ -129,6 +155,9 @@ class LoaderJobType(JobType):
                 result.summary(),
             )
 
+            if result.cancelled:
+                raise JobCancelled
+
             if result.files_failed > 0 and result.files_fetched == 0:
                 logger.error(
                     "LoaderJob %d (%s): all fetches failed — %s",
@@ -137,12 +166,19 @@ class LoaderJobType(JobType):
                     "; ".join(result.errors[:3]),
                 )
 
-    def on_error(self, job, exc: Exception) -> None:
-        # A retry that fails before it has a run would be dispatched again every
-        # sweep; park the run it was meant to retry instead.
+    @staticmethod
+    def _park_run_not_retried(job) -> None:
+        """A retry that ends before it has a run would be dispatched again every
+        sweep; park the run it was meant to retry instead."""
         earlier = job.resume_of_run
         if earlier is not None and not earlier.resumes.exists():
             earlier.park()
+
+    def on_cancelled(self, job) -> None:
+        self._park_run_not_retried(job)
+
+    def on_error(self, job, exc: Exception) -> None:
+        self._park_run_not_retried(job)
         logger.exception(
             "LoaderJob %d failed (data_feed=%s, collection=%s): %s",
             job.id,
