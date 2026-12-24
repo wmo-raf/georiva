@@ -177,7 +177,8 @@ plugin_services() {
         --filter label=com.docker.compose.volume=georiva-plugins)"
     [[ -n "$volume" ]] || return 0
     docker ps --filter "volume=$volume" --filter "label=com.docker.compose.project=$project" \
-        --format '{{.Label "com.docker.compose.service"}}' | grep -v '^georiva-plugins$' | sort -u
+        --format '{{.Label "com.docker.compose.service"}}' |
+        { grep -v '^georiva-plugins$' || true; } | sort -u
 }
 
 wait_healthy() {
