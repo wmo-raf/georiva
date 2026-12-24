@@ -30,6 +30,7 @@ from georiva.harvest.upstream import (
     parse_asset,
     parse_collection,
     parse_item,
+    parse_root,
 )
 
 API = "https://stac.upstream.example/api"
@@ -125,6 +126,19 @@ class ParseTests(SimpleTestCase):
 
     def test_a_3d_bbox_loses_its_elevation(self):
         self.assertEqual(parse_item({"id": "x", "bbox": [33, -5, 0, 42, 5, 100]}).bbox, [33.0, -5.0, 42.0, 5.0])
+
+    def test_an_address_that_is_no_url_is_left_blank_and_spoils_nothing_beside_it(self):
+        good, bad = {"href": "https://data.example/a.tif"}, {"href": "https://[bad/x.tif"}
+        for base in ("", "https://stac.upstream.example/api"):
+            with self.subTest(base=base):
+                item = parse_item({"id": "x", "assets": {"a": good, "b": bad}}, base_url=base)
+                self.assertEqual({key: asset.href for key, asset in item.assets.items()}, {"a": good["href"], "b": ""})
+
+    def test_a_root_linking_to_an_address_that_is_no_url_offers_the_others(self):
+        links = [{"rel": "child", "href": "https://[bad/x/collection.json"}, {"rel": "child", "href": "./b/collection.json"}]
+        root = parse_root({"type": "Catalog", "links": links}, base_url="https://stac.upstream.example/catalog.json")
+
+        self.assertEqual([child.id for child in root.children], ["b"])
 
     def test_statistics_are_lifted_from_raster_bands(self):
         asset = parse_asset(
@@ -347,6 +361,14 @@ class StacApiClientTests(SimpleTestCase):
                     list(client.list_collections())
                 self.assertEqual(len(self.session.calls), 1)
 
+    def test_a_next_page_or_a_redirect_at_an_address_that_is_no_url_is_refused(self):
+        """Never taken for the end of the listing: what was not read would be taken for gone (#1077)."""
+        for bad in ("https://[bad/items", "https://stac.upstream.example:99999/items"):
+            listing = {"collections": [], "links": [{"rel": "next", "href": bad}]}
+            for answer in (listing, redirect(bad)):
+                with self.subTest(bad, answer=answer), self.assertRaises(UpstreamUnreachable):
+                    list(self.client_over({f"{API}/collections": answer}).list_collections())
+
     def test_a_next_page_that_loops_is_refused(self):
         client = self.client_over(
             {f"{API}/collections": {"collections": [], "links": [{"rel": "next", "href": f"{API}/collections"}]}}
@@ -532,11 +554,30 @@ class PlainFilesCatalogTests(SimpleTestCase):
         folder = "https://stac.upstream.example/catalog"
         pages = self.catalog()
         pages[folder] = pages.pop(STATIC)
-        for failing in (_Response({}, status_code=503), _Response({}, status_code=403), requests.Timeout("slow")):
+        for failing in (_Response({}, status_code=503), requests.Timeout("slow")):
             pages[f"{folder}/collections"] = failing
             with self.subTest(failing), self.assertRaises(UpstreamUnreachable):
                 list(self.client_over(pages, url=folder).list_collections())
             self.assertEqual(self.asked(), [f"{folder}/collections"], "the root is not asked instead")
+
+    def test_a_host_that_forbids_what_is_not_there_is_listed_from_its_root(self):
+        """S3 answers 403 for a missing file to a reader who may not list the bucket (#1077)."""
+        folder = "https://stac.upstream.example/catalog"
+        pages = self.catalog()
+        pages[folder] = pages.pop(STATIC)
+        pages[f"{folder}/collections"] = _Response({}, status_code=403)
+
+        found = self.client_over(pages, url=folder).list_collections()
+
+        self.assertEqual([c.id for c in found], ["noaa-gfs-forecast-virtual", "chirps"])
+
+    def test_a_listing_an_api_or_an_unreadable_root_forbids_is_still_forbidden(self):
+        api = "https://stac.upstream.example/api"
+        an_api = {"type": "Catalog", "conformsTo": ["core"], "links": [{"rel": "child", "href": "./x.json"}]}
+        for root in (an_api, _Response({}, status_code=403), requests.Timeout("slow"), {"message": "denied"}):
+            pages = {api: root, f"{api}/collections": _Response({}, status_code=403)}
+            with self.subTest(root), self.assertRaisesRegex(UpstreamUnreachable, "answered 403 for .*/collections"):
+                list(self.client_over(pages, url=api).list_collections())
 
     def test_an_api_whose_listing_is_not_there_is_still_an_api(self):
         api = "https://stac.upstream.example/api"

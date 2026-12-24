@@ -69,6 +69,11 @@ class UpstreamNotFound(UpstreamUnreachable):
     """The Upstream answered that there is nothing at the address."""
 
 
+class UpstreamForbidden(UpstreamUnreachable):
+    """The Upstream answered that the address may not be read. S3 answers so for a file that is
+    not there, to a reader who may not list the bucket."""
+
+
 @dataclass(frozen=True)
 class CubeDimension:
     """One dimension of a collection's cube, as the collection describes it."""
@@ -682,6 +687,17 @@ def _parse_assets(assets, *, base_url: str = "") -> dict[str, UpstreamAsset]:
     return {str(key): parse_asset(asset, base_url=base_url) for key, asset in assets.items() if isinstance(asset, dict)}
 
 
+def _joined(base_url: str, href: str) -> str:
+    """The address `href` names on the page at `base_url`; empty where that is no address at all,
+    so one bad href is refused by itself and what it stands beside is still read (#1077)."""
+    try:
+        joined = urljoin(base_url, href)
+        urlsplit(joined)
+    except ValueError:
+        return ""
+    return joined
+
+
 def parse_root(payload: dict, *, base_url: str = "") -> UpstreamRoot:
     """A catalog's landing page. One that declares what it conforms to, or links
     to its collections or its search, can be asked for items by time; a catalog
@@ -692,7 +708,7 @@ def parse_root(payload: dict, *, base_url: str = "") -> UpstreamRoot:
     for link in links:
         if link.get("rel") != "child":
             continue
-        href = urljoin(base_url, str(link["href"]))
+        href = _joined(base_url, str(link["href"]))
         child_id = _child_id(urlsplit(href).path, is_api=is_api)
         # An API's own id names one collection, however often it is linked.
         if child_id and href not in titles and not (is_api and child_id in short_ids.values()):
@@ -769,7 +785,7 @@ def parse_asset(payload: dict, *, base_url: str = "") -> UpstreamAsset:
     ]
     return UpstreamAsset(
         # An asset with no href stays without one: joined to the page it would name the page.
-        href=urljoin(base_url, href) if href else "",
+        href=_joined(base_url, href) if href else "",
         media_type=str(payload.get("type") or ""),
         title=str(payload.get("title") or ""),
         unit=str(band.get("unit") or ""),
@@ -2017,12 +2033,18 @@ class StacApiClient:
         pages = self._pages(f"{self.url}/collections")
         try:
             first = next(pages)
-        except UpstreamNotFound:
+        except (UpstreamNotFound, UpstreamForbidden) as answered:
             # Nothing is there to ask: the address may be a catalog of plain files
             # that does not name one. Only its root can say (#1077).
-            if self.describe_root().is_api:
+            try:
+                root = self.describe_root()
+            except UpstreamUnreachable:
+                if isinstance(answered, UpstreamForbidden):
+                    raise answered from None
                 raise
-            yield from self._linked_collections(self.describe_root())
+            if root.is_api:
+                raise
+            yield from self._linked_collections(root)
             return
         for page, page_url in chain([first], pages):
             for payload in _listing(page, "collections", page_url):
@@ -2143,7 +2165,7 @@ class StacApiClient:
                     break
                 # Closed, not returned to a pool: each hop's pool is its own, and is dropped.
                 response.close()
-                url = urljoin(url, str(location))
+                url = _joined(url, str(location))
             else:
                 raise UpstreamUnreachable(f"upstream file keeps redirecting, last to {url}")
             try:
@@ -2247,7 +2269,7 @@ class StacApiClient:
     def _next(self, page: dict, current: str) -> str | None:
         for link in page.get("links") or []:
             if isinstance(link, dict) and link.get("rel") == "next" and link.get("href"):
-                target = urljoin(current, str(link["href"]))
+                target = _joined(current, str(link["href"]))
                 if not self._is_ours(target):
                     raise UpstreamUnreachable(f"upstream catalog's next page is on another host: {target}")
                 return target
@@ -2255,7 +2277,10 @@ class StacApiClient:
 
     def _is_ours(self, url: str) -> bool:
         """Whether `url` is on the scheme, host and port the operator pointed this client at."""
-        return _scheme_host_port(url) == _scheme_host_port(self.url)
+        try:
+            return _scheme_host_port(url) == _scheme_host_port(self.url)
+        except ValueError:  # a port that is none
+            return False
 
     def _get(self, url: str, params: dict | None) -> tuple[dict, str]:
         """The JSON object at `url`, and the URL it was found at once any redirects were followed."""
@@ -2278,7 +2303,7 @@ class StacApiClient:
             location = response.headers.get("Location") if response.status_code in _REDIRECTS else None
             if not location:
                 break
-            target = urljoin(url, str(location))
+            target = _joined(url, str(location))
             if not self._is_ours(target):
                 raise UpstreamUnreachable(f"upstream catalog redirects to another host: {target}")
             # A redirect's address is whole: it carries whatever of our query the Upstream kept.
@@ -2287,6 +2312,8 @@ class StacApiClient:
             raise UpstreamUnreachable(f"upstream catalog keeps redirecting, last to {url}")
         if response.status_code in (404, 410):
             raise UpstreamNotFound(f"upstream catalog answered {response.status_code} for {url}")
+        if response.status_code == 403:
+            raise UpstreamForbidden(f"upstream catalog answered 403 for {url}")
         if response.status_code != 200:
             raise UpstreamUnreachable(f"upstream catalog answered {response.status_code} for {url}")
         try:
