@@ -20,6 +20,7 @@ from georiva.harvest.upstream import (
     CubeArray,
     CubeDimension,
     StacApiClient,
+    UpstreamNotFound,
     UpstreamStatistics,
     UpstreamTimedOut,
     UpstreamUnreachable,
@@ -512,6 +513,47 @@ class PlainFilesCatalogTests(SimpleTestCase):
         self.assertFalse(client.describe_root().is_api)
 
         self.assertEqual([c.id for c in client.list_collections()], ["noaa-gfs-forecast-virtual", "chirps"])
+
+    def test_a_fresh_client_lists_plain_files_at_an_address_that_does_not_name_one(self):
+        """What a harvest does: its client has never read the root (#1077)."""
+        folder = "https://stac.upstream.example/catalog"
+        pages = self.catalog()
+        pages[folder] = pages.pop(STATIC)
+        for missing in (404, 410):
+            pages[f"{folder}/collections"] = _Response({}, status_code=missing)
+            with self.subTest(missing):
+                client = self.client_over(pages, url=folder)
+                self.assertEqual([c.id for c in client.list_collections()], ["noaa-gfs-forecast-virtual", "chirps"])
+
+    def test_a_listing_that_does_not_answer_is_not_taken_for_a_catalog_of_plain_files(self):
+        folder = "https://stac.upstream.example/catalog"
+        pages = self.catalog()
+        pages[folder] = pages.pop(STATIC)
+        for failing in (_Response({}, status_code=503), _Response({}, status_code=403), requests.Timeout("slow")):
+            pages[f"{folder}/collections"] = failing
+            with self.subTest(failing), self.assertRaises(UpstreamUnreachable):
+                list(self.client_over(pages, url=folder).list_collections())
+            self.assertEqual(self.asked(), [f"{folder}/collections"], "the root is not asked instead")
+
+    def test_an_api_whose_listing_is_not_there_is_still_an_api(self):
+        api = "https://stac.upstream.example/api"
+        pages = {
+            api: {"type": "Catalog", "conformsTo": ["core"], "links": [{"rel": "child", "href": "./x.json"}]},
+            f"{api}/collections": _Response({}, status_code=404),
+        }
+        with self.assertRaises(UpstreamNotFound):
+            list(self.client_over(pages, url=api).list_collections())
+
+    def test_a_later_page_that_is_not_there_does_not_make_an_api_a_catalog_of_plain_files(self):
+        api = "https://stac.upstream.example/api"
+        second = f"{api}/collections?page=2"
+        pages = {
+            f"{api}/collections": {"collections": [{"id": "a"}], "links": [{"rel": "next", "href": second}]},
+            second: _Response({}, status_code=404),
+        }
+        with self.assertRaises(UpstreamNotFound):
+            list(self.client_over(pages, url=api).list_collections())
+        self.assertNotIn(api, self.asked())
 
     def test_a_collection_that_will_not_describe_itself_is_still_offered_by_its_link(self):
         client = self.client_over(self.catalog(**{GFS: _Response({}, status_code=404)}))

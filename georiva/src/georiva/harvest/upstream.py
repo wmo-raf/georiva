@@ -21,6 +21,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from functools import partial
+from itertools import chain
 from pathlib import Path
 from typing import Protocol
 from urllib.parse import quote, unquote, urljoin, urlsplit
@@ -1870,7 +1871,17 @@ class StacApiClient:
         if self._is_plain_files():
             yield from self._linked_collections(self.describe_root())
             return
-        for page, page_url in self._pages(f"{self.url}/collections"):
+        pages = self._pages(f"{self.url}/collections")
+        try:
+            first = next(pages)
+        except UpstreamNotFound:
+            # Nothing is there to ask: the address may be a catalog of plain files
+            # that does not name one. Only its root can say (#1077).
+            if self.describe_root().is_api:
+                raise
+            yield from self._linked_collections(self.describe_root())
+            return
+        for page, page_url in chain([first], pages):
             for payload in _listing(page, "collections", page_url):
                 if isinstance(payload, dict):
                     yield parse_collection(payload, base_url=page_url)
@@ -1879,7 +1890,8 @@ class StacApiClient:
         """Whether the Upstream is a catalog of plain files, with no listing to
         ask. Known once its root has been read; before that, only an address
         that names a file is worth reading the root for — an API is asked for
-        its collections directly, with no request it was not sent before."""
+        its collections directly, with no request it was not sent before, and the
+        root is read only if it has no such listing."""
         if self._root is None and urlsplit(self.url).path.lower().endswith(".json"):
             self.describe_root()
         return self._root is not None and not self._root.is_api
