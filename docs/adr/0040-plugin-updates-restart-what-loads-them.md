@@ -36,7 +36,8 @@ It surfaced as a Forti publisher fix (0.2.1) that would have been "installed" an
 - **`georiva` first**, and the rest only once its healthcheck passes. It is the container that migrates on startup, so
   plugin migrations have run before any worker executes the new code. If it does not become healthy the script stops,
   leaves the workers on the previous code (whose schema still matches), and prints the logs command and the rollback:
-  set the previous tag, run `./deploy.sh plugins` again.
+  set the previous tag, run `./deploy.sh plugins` again. It waits up to 20 minutes, through an `unhealthy` too: the
+  healthcheck has a 15-minute start period for migrations, and turns healthy when longer ones finish (#1085).
 - `--force` passes through to the installer and always restarts. It is how an untagged plugin, which follows its branch
   tip and so never changes the stamp, picks up new commits.
 

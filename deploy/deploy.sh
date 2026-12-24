@@ -158,10 +158,10 @@ prune_images() {
     docker image prune -f >/dev/null
 }
 
-# How long the georiva container gets to report healthy after a plugin update:
-# its own healthcheck allows a 60 s start period and five 15 s retries, plus
-# whatever plugin migrations take.
-readonly HEALTH_TIMEOUT=600
+# How long the georiva container gets to report healthy after a plugin update,
+# in seconds. Longer than its healthcheck's 15 min start period, which is what
+# migrations are allowed.
+readonly HEALTH_TIMEOUT=1200
 
 # The installer's last line when it reinstalled. Pinned on the Python side by
 # georiva/site_plugins/tests/test_installer.py (INSTALLED_LINE): change both.
@@ -190,7 +190,8 @@ wait_healthy() {
         status="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$container")"
         case "$status" in
             healthy | none) return 0 ;;
-            unhealthy) return 1 ;;
+            # Not the end: it turns healthy when slow migrations finish.
+            *) ;;
         esac
         sleep 5
         waited=$((waited + 5))
@@ -237,7 +238,7 @@ update_plugins() {
     fi
 
     if grep -qx georiva <<<"$services"; then
-        info "restarting georiva (runs any plugin migrations)"
+        info "restarting georiva (runs any plugin migrations) and waiting for it, at most $((HEALTH_TIMEOUT / 60)) minutes. To follow: docker compose logs -f georiva"
         docker compose restart georiva
         if ! wait_healthy georiva; then
             warn "georiva did not become healthy. The other services were not restarted and still run the previous plugin code."
