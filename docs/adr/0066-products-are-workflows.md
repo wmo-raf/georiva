@@ -171,6 +171,8 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
     Item built again keeps only the assets that build wrote: a raster now made as areas, or a band no longer made,
     goes with its file. The outputs of a forecast run that is open again are not among those withdrawn: they stand
     until the run closes and they are made anew.
+    Publishing holds the product's row from before it plans until it is done. An edit saved meanwhile waits, then is
+    a draft beside the version just published; only publishing writes a published product's live version (#1078).
 
 13. **Recompute follows lineage.** When an input Item is replaced, the outputs linked to it by `DerivationLink` are
     stale and rebuilt through the same path as a digest change. This is what makes lookback windows safe.

@@ -74,12 +74,16 @@ def publish(product) -> PublishPlan:
     retract the outputs of the removed units; the new ones are the plan's to run.
     A unit no longer made is forgotten whether or not it has an output: parked or
     failed, nothing makes it again.
+
+    The product's row is held from before it is planned: an edit saved until then is
+    published with it, a later one waits and is a draft beside it (``drafts.edit``).
     """
     from ..models import DerivedProduct
 
-    planned = plan(product)
-    target = drafts.edited(product)
     with transaction.atomic():
+        drafts.lock(product)
+        planned = plan(product)
+        target = drafts.edited(product)
         product.graph, product.arguments, product.variants = target.graph, target.arguments, target.variants
         product.draft = None
         product.published_digest = planned.digest
@@ -165,6 +169,10 @@ def adopt_process_versions(product) -> bool:
     if product.state != DerivedProduct.State.LIVE or not drafts._only_versions_changed(product):
         return False
     with transaction.atomic():
+        drafts.lock(product)
+        # Published or paused since it was read: what is stored now decides.
+        if product.state != DerivedProduct.State.LIVE or not drafts._only_versions_changed(product):
+            return False
         product.published_digest = product.digest()
         product.published_versions = workflow.process_versions(product.graph)
         product.save(update_fields=["published_digest", "published_versions", "modified"])
