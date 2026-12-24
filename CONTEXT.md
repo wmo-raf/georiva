@@ -602,7 +602,8 @@ sends the Remote COGs of its Jurisdiction inside its **materialization window** 
 first and one at a time — the feed's lane, each passing it on to the next, so a window never sits in front of a
 fresh file; each is fetched past the Asset host allowlist and written by ingestion's own write step, in place: the
 same Asset, now local, its Provenance kept — and, like its Remote neighbours, not clipped to the catalog's
-boundary. It leaves the Mirror's Jurisdiction for good, and stays local when the window moves. Not for an Upstream
+boundary. A file packed with a scale and an offset is saved as the values it stands for (ADR 0042 §8). It leaves the
+Mirror's Jurisdiction for good, and stays local when the window moves. Not for an Upstream
 store: a Store asset is not a file.
 _Avoid_: hydrate (in code), cache, download, mirror (for copying bytes)
 
