@@ -988,8 +988,9 @@ def _axes(array: CubeArray, cube: UpstreamCube, horizontal: dict[str, str]) -> t
 
     An array that keeps several steps, or several values of an extra axis, in
     one file (a shard) is refused: which of them a file holds is not known
-    from its key, which is all a harvest asks (#1077). So is one on a grid that
-    places would be missed on."""
+    from its key, which is all a harvest asks (#1077). So is one whose axes the
+    store and its collection do not agree on, and one on a grid that places
+    would be missed on."""
     axes, times, selectable = [], [], []
     for position, name in enumerate(array.dimensions):
         dimension = cube.dimensions.get(name)
@@ -1024,6 +1025,9 @@ def _axes(array: CubeArray, cube: UpstreamCube, horizontal: dict[str, str]) -> t
         run = _run_axis(array, cube, times)
         for position in times:
             axes[position] = "run" if position == run else "step"
+    if array.disputed:
+        said = ", ".join(f"“{name}”" for name in array.disputed)
+        return [], f"Its collection and the store disagree on what it is divided by ({said}).", []
     if array.misplaced:
         return [], f"{array.misplaced[0].upper()}{array.misplaced[1:]}.", []
     return axes, "", selectable
@@ -1065,7 +1069,8 @@ def _as_the_store_says(cube: UpstreamCube, chunking: dict[str, StoreChunking], *
         if not said or not named:
             arrays[path] = array
             continue
-        arrays[path] = replace(array, dimensions=named, chunks=said.chunks, shards=said.shards)
+        disputed = tuple(sorted(set(named) ^ set(array.dimensions)))
+        arrays[path] = replace(array, dimensions=named, chunks=said.chunks, shards=said.shards, disputed=disputed)
         for name, size in zip(named, said.shape, strict=True):
             sizes.setdefault(name, size)
     dimensions = {name: replace(d, size=sizes.get(name, d.size)) for name, d in cube.dimensions.items()}

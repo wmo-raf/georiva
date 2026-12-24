@@ -136,7 +136,8 @@ class ParseTests(SimpleTestCase):
                 self.assertEqual(hrefs, {"a": good["href"], "b": ""})
 
     def test_a_root_linking_to_an_address_that_is_no_url_offers_the_others(self):
-        links = [{"rel": "child", "href": "https://[bad/x/collection.json"}, {"rel": "child", "href": "./b/collection.json"}]
+        hrefs = ("https://[bad/x/collection.json", "./b/collection.json")
+        links = [{"rel": "child", "href": href} for href in hrefs]
         root = parse_root({"type": "Catalog", "links": links}, base_url="https://stac.upstream.example/catalog.json")
 
         self.assertEqual([child.id for child in root.children], ["b"])

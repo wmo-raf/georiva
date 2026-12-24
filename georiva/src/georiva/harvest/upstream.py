@@ -106,6 +106,9 @@ class CubeArray:
     #: Why its maps could not be placed, or places on them would be missed, as the store's own
     #: latitudes and longitudes show; empty when neither is so, or none was read.
     misplaced: str = ""
+    #: The dimensions only one of the store and the collection gives it. A harvest takes them
+    #: from the collection, so an array with any could never be read (#1077).
+    disputed: tuple[str, ...] = ()
     #: How many steps of each dimension one file of a sharded array spans, as the
     #: store itself says: a collection has no word for it. Empty for any other.
     shards: tuple[int, ...] = ()

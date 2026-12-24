@@ -1049,6 +1049,40 @@ class StoreSurveyTests(SurveyMixin, SimpleTestCase):
 
         self.assertEqual(self.survey().shape, Shape.MAP_STORE, "the store's chunking, under the collection's names")
 
+    def test_an_array_with_an_axis_its_collection_leaves_out_of_it_is_refused_with_why(self):
+        """A harvest goes by the axes the collection gives an array, so it could never read this one (#1077)."""
+        members = CubeDimension("ensemble_member", kind="other", size=3, values=(0, 1, 2))
+        whole = (RUN_STEP_GRID, (1, 1, 721, 1440))
+        self.upstream.become_store(
+            STORE, {**FORECAST, "ensemble_member": members}, {"temperature_2m": whole, "wind_u_10m": whole}
+        )
+        self.upstream.store_chunking[STORE]["temperature_2m"] = StoreChunking(
+            ("init_time", "lead_time", "ensemble_member", "latitude", "longitude"),
+            (1024, 209, 3, 721, 1440),
+            (1, 1, 1, 721, 1440),
+        )
+
+        store = self.survey().store
+
+        self.assertEqual(
+            {array.path: array.reason for array in store.arrays},
+            {
+                "temperature_2m": "Its collection and the store disagree on what it is divided by (“ensemble_member”).",
+                "wind_u_10m": "",
+            },
+        )
+
+    def test_a_store_whose_collection_gives_its_arrays_no_axes_is_refused_with_why(self):
+        self.map_shaped(arrays={"temperature_2m": ((), None)})
+        self.upstream.store_chunking[STORE]["temperature_2m"] = StoreChunking(
+            RUN_STEP_GRID, (1024, 209, 721, 1440), (1, 1, 721, 1440)
+        )
+
+        found = self.survey()
+
+        self.assertEqual(found.shape, Shape.UNMAPPABLE_STORE)
+        self.assertIn("disagree on what it is divided by", found.reason)
+
     def test_a_store_that_does_not_open_and_whose_collection_gives_no_chunking_is_refused_for_the_access_alone(self):
         self.upstream.become_store(
             STORE, FORECAST, {"temperature_2m": (RUN_STEP_GRID, (1, 1, 721, 1440))}, published_chunks=False
