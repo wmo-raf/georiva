@@ -20,6 +20,9 @@ fetches the earlier run's failed requests (Loader plan_from_earlier_run). The
 lineage cap lives in retry_policy: a deterministic crash (a poison file that
 OOMs the worker every time) parks instead of looping forever.
 
+The sweep serves every feed of every organisation, so a run it cannot interrupt
+or retry is logged and passed over: the others are still swept.
+
 The broker visibility_timeout is raised above the staleness threshold (see
 settings.base) so acks-late redelivery never races this sweep; the dispatch
 guard below makes the sweep idempotent against any concurrent recovery anyway.
@@ -106,9 +109,13 @@ def sweep_stale_fetch_runs(
 
     swept = 0
     for run in stale_runs:
-        _sweep_run(run, reason or _why_dead(run, cutoff, hours))
-        if not resume:
-            FetchRun.objects.filter(pk=run.pk).update(retry_due_at=None)
+        try:
+            _sweep_run(run, reason or _why_dead(run, cutoff, hours))
+            if not resume:
+                FetchRun.objects.filter(pk=run.pk).update(retry_due_at=None)
+        except Exception:
+            logger.exception("FetchRun %d: could not be interrupted — left for the next sweep", run.pk)
+            continue
         swept += 1
 
     resumed = dispatch_due_retries() if resume and run_ids is None else 0
@@ -211,7 +218,13 @@ def dispatch_due_retries(now=None) -> int:
         .select_related("data_feed")
         .order_by("retry_due_at")
     )
-    return sum(dispatch_retry(run) == RETRY_QUEUED for run in due)
+    queued = 0
+    for run in due:
+        try:
+            queued += dispatch_retry(run) == RETRY_QUEUED
+        except Exception:
+            logger.exception("FetchRun %d: could not dispatch its retry", run.pk)
+    return queued
 
 
 def dispatch_retry(run) -> str:

@@ -745,10 +745,19 @@ class FetchRun(models.Model):
         active = current_context()
         return new_context(
             actor=active.actor if active else "celery",
-            organisation_id=self.data_feed.catalog.organisation_id,
+            organisation_id=self._owner()[0],
             correlation_id=self.correlation_id,
             caused_by=caused_by,
         )
+
+    def _owner(self):
+        """The organisation (its pk) and catalog slug this run's events are recorded under: its
+        feed's catalog's or, once that catalog was deleted, those its start was recorded under."""
+        catalog = self.data_feed.catalog
+        if catalog is not None:
+            return catalog.organisation_id, catalog.slug
+        started = FetchRunStarted.objects.filter(fetch_run=self).values_list("organisation_id", "catalog_slug")
+        return started.first() or (None, "")
 
     def _retried_run_end(self):
         """The event that ended the run this one retries, if it is a retry: its cause."""
@@ -849,7 +858,7 @@ class FetchRun(models.Model):
                 fetch_run=self,
                 data_feed=self.data_feed,
                 feed_name=self.data_feed.name,
-                catalog_slug=self.data_feed.catalog.slug,
+                catalog_slug=self._owner()[1],
                 outcome=outcome,
                 files_requested=self.files_requested,
                 files_fetched=self.files_fetched,

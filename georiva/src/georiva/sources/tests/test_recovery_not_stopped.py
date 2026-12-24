@@ -104,3 +104,51 @@ class FilesFetchedAgainByHandTests(TestCase):
         self.run_.recompute_counters()
 
         self.assertTrue(self.retry_due())
+
+
+class OneRunCannotStopTheSweepTests(TestCase):
+    def dead_run(self, slug, *, minutes):
+        """A run of its own organisation's feed, whose worker went quiet `minutes` ago."""
+        organisation = make_organisation(slug)
+        catalog = Catalog.objects.create(organisation=organisation, name=slug, slug=slug, file_format="grib2")
+        collection = Collection.objects.create(catalog=catalog, name="C", slug="c")
+        run = FetchRun.begin(data_feed=DataFeed.objects.create(name=slug, catalog=catalog), collection=collection)
+        since = timezone.now() - timedelta(minutes=minutes)
+        FetchRun.objects.filter(pk=run.pk).update(started_at=since, heartbeat_at=since)
+        return run
+
+    def test_a_dead_run_of_a_feed_whose_catalog_was_deleted_is_interrupted(self, _executor):
+        run = self.dead_run("kenya", minutes=60)
+        organisation_id = run.data_feed.catalog.organisation_id
+        Catalog.objects.filter(slug="kenya").get().delete()
+
+        sweep_stale_fetch_runs()
+
+        run.refresh_from_db()
+        self.assertEqual(run.status, FetchRun.Status.INTERRUPTED)
+        # The run's story stays its organisation's, under the catalog's name.
+        ended = FetchRunFinished.objects.get(fetch_run=run)
+        self.assertEqual((ended.organisation_id, ended.catalog_slug), (organisation_id, "kenya"))
+
+    def test_a_run_that_cannot_be_swept_leaves_the_others_and_the_retries_to_go_on(self, _executor):
+        bad, dead = self.dead_run("kenya", minutes=60), self.dead_run("uganda", minutes=50)
+        failed = self.dead_run("ghana", minutes=40)
+        failed.mark_failed(error="x")
+        come_due(failed)
+        mark_interrupted = FetchRun.mark_interrupted
+
+        def raise_for_bad(run, *args, **kwargs):
+            if run.pk == bad.pk:
+                raise RuntimeError("cannot be interrupted")
+            return mark_interrupted(run, *args, **kwargs)
+
+        with (
+            patch.object(FetchRun, "mark_interrupted", raise_for_bad),
+            self.assertLogs(acquisition_recovery.logger, "ERROR") as logs,
+        ):
+            result = sweep_stale_fetch_runs()
+
+        self.assertEqual((result["swept"], result["resumed"]), (1, 1))
+        dead.refresh_from_db()
+        self.assertEqual(dead.status, FetchRun.Status.INTERRUPTED)
+        self.assertIn(f"FetchRun {bad.pk}", logs.output[0])
