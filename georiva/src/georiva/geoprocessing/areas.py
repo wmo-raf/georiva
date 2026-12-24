@@ -125,7 +125,7 @@ def clean(
 ) -> MultiPolygon:
     """``geometry`` made fit to hand to a person.
 
-    In order: gaps narrower than twice ``close`` (degrees) are closed, holes removed
+    In order: gaps narrower than ``close`` (degrees) are closed, holes removed
     unless ``holes``, outlines simplified within ``simplify`` (degrees), the result made
     valid and clipped to ``clip`` (a geometry, or ``None``), and parts smaller than
     ``min_area_km2`` dropped.
@@ -134,7 +134,8 @@ def clean(
     if shape.is_empty:
         return shape
     if close > 0:
-        shape = _polygonal(shape.buffer(close).buffer(-close))
+        # Grown by half the width and shrunk back: the two sides of a narrower gap meet.
+        shape = _polygonal(shape.buffer(close / 2).buffer(-close / 2))
     if not holes:
         shape = MultiPolygon([Polygon(p.exterior.coords) for p in shape.geoms])
     if simplify > 0:

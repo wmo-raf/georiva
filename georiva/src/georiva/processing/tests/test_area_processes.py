@@ -221,6 +221,16 @@ class CleanPolygonsTests(SimpleTestCase):
         self.assertEqual(len(geometry.geoms), 1)
         self.assertEqual(len(geometry.geoms[0].interiors), 0)
 
+    def test_gaps_narrower_than_the_kilometres_given_are_closed_and_no_wider_ones(self):
+        blocks = np.zeros((20, 20))
+        blocks[5:15, 2:8] = blocks[5:15, 10:16] = 100.0
+        raw = areas.contour_areas(field(blocks), levels=[100])
+        # Drawn at the outer cells' centres, three cells of 5.56 km apart.
+        for close_km, polygons in ((10, 2), (16, 2), (18, 1)):
+            with self.subTest(close_km=close_km):
+                cleaned = areas.clean_polygons(self.run_context(), raw, close_km=close_km)
+                self.assertEqual(cleaned.summary()["levels"][0]["polygons"], polygons)
+
     def test_clipped_to_the_boundary_of_the_run(self):
         raw = areas.contour_areas(field(disc(30.5, 0.5, 0.4, 100)), levels=[50], direction="above")
         cleaned = areas.clean_polygons(self.run_context(box(30.0, 0.0, 30.5, 1.0)), raw)

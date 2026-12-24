@@ -4,7 +4,7 @@ import math
 import unittest
 
 import numpy as np
-from shapely.geometry import box
+from shapely.geometry import MultiPolygon, box
 
 from georiva.geoprocessing import areas
 
@@ -95,11 +95,22 @@ class ContourTests(unittest.TestCase):
 
 
 class CleanTests(unittest.TestCase):
+    def test_only_gaps_narrower_than_the_width_given_are_closed(self):
+        for gap, parts in ((9, 1), (15, 2), (19, 2)):
+            apart = MultiPolygon(
+                [
+                    box(30.0, 0.0, 30.0 + areas.degrees(50), areas.degrees(50)),
+                    box(30.0 + areas.degrees(50 + gap), 0.0, 30.0 + areas.degrees(100 + gap), areas.degrees(50)),
+                ]
+            )
+            with self.subTest(gap=gap):
+                self.assertEqual(len(areas.clean(apart, close=areas.degrees(10)).geoms), parts)
+
     def test_two_close_blobs_merge(self):
         field = np.maximum(disc(30.33, 0.5, 0.25), disc(30.67, 0.5, 0.25))
         apart = areas.contour(field, X, Y, 50.0, "above")
         self.assertEqual(len(apart.geoms), 2)
-        merged = areas.clean(apart, close=0.1)
+        merged = areas.clean(apart, close=0.2)
         self.assertEqual(len(merged.geoms), 1)
 
     def test_a_speck_disappears(self):
