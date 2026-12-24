@@ -1760,7 +1760,7 @@ def harvest_recheck_upstream(request, pk):
     token = request.POST.get("check") or request.GET.get("check")
 
     if request.method == "GET" and not token:
-        token = background_survey.start(feed.upstream_url, feed.upstream_collection_id)
+        token = background_survey.start(feed.upstream_url, feed.upstream_collection_id, feed.store_href)
         opened = {**opened, token: time.time()}
         checks[str(feed.pk)] = dict(sorted(opened.items(), key=lambda check: check[1])[-_OPEN_CHECKS:])
         request.session[_RECHECK_KEY] = checks

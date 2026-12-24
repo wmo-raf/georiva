@@ -58,6 +58,7 @@ from .upstream import (
     UpstreamItem,
     UpstreamUnreachable,
     Window,
+    collection_named,
     in_window,
 )
 
@@ -231,6 +232,7 @@ def _index_window(feed, collection, upstream, result: HarvestResult, *, recheck:
 
     if described is not None:
         _describe(collection, described, feed)
+        _keep_own_id(feed, described)
     _fill_horizon(collection, expected)
 
     # What the store declares of each array's time statistic is compared with
@@ -427,13 +429,26 @@ def _description(feed, upstream):
     is for. A catalog that does answer and has no such collection is believed.
     """
     try:
-        described = next((c for c in upstream.list_collections() if c.id == feed.upstream_collection_id), None)
+        described = collection_named(upstream.list_collections(), feed.upstream_collection_id, feed.store_href)
     except UpstreamUnreachable as unreachable:
         logger.warning("Harvest %s: the upstream collection could not be described — %s", feed.name, unreachable)
         return None, str(unreachable)
     if described is None:
         raise RunStopped(f"source unavailable — upstream has no collection {feed.upstream_collection_id!r}")
     return described, None
+
+
+def _keep_own_id(feed, described) -> None:
+    """Hold the feed's collection by the id it now has, where the one the feed
+    has came to be shared: the other could be all that is left of that id one
+    day, and would be taken for it (#1077). An id with no other is left alone,
+    whatever else the catalog calls the collection."""
+    longer = len(described.id) > len(feed.upstream_collection_id)
+    if not longer or len(described.id) > feed._meta.get_field("upstream_collection_id").max_length:
+        return
+    logger.info("Harvest %s: %r is now %r upstream", feed.name, feed.upstream_collection_id, described.id)
+    feed.upstream_collection_id = described.id
+    type(feed).objects.filter(pk=feed.pk).update(upstream_collection_id=described.id)
 
 
 def _keep_declared(feed, by_array, declared) -> None:

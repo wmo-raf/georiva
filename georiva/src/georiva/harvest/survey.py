@@ -577,9 +577,12 @@ def survey_collection(
     catalog_url: str,
     collection_id: str,
     *,
+    store_href: str = "",
     progress: Callable[[str], None] = _silent,
 ) -> CollectionSurvey:
     """How `collection_id` is organised and whether it can be harvested.
+    `store_href` is the store of the feed that asks, if one does: it tells the
+    feed's collection from another that has come to share its id (#1077).
 
     Raises `UpstreamUnreachable` when the catalog's root, the collection's
     items, or its own document where the verdict rests on it, cannot be
@@ -593,7 +596,7 @@ def survey_collection(
     if not upstream.describe_root().is_api:
         # A catalog of plain files cannot list items by time, so only a store in it can be read at all.
         progress(READING_COLLECTION)
-        described = upstream.describe_collection(collection_id)
+        described = upstream.describe_collection(collection_id, store_href)
         if described is not None and (found := _survey_store(upstream, catalog_url, described, progress=progress)):
             return found
         # Two things are wrong at once with a store that describes nothing, in a
