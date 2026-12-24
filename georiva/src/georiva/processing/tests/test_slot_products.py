@@ -25,6 +25,7 @@ from .workflow_data import (
     DEKAD_16,
     DEKAD_17,
     PublishedDekadalRainfall,
+    reduce_over_t,
     slot_normal_graph,
 )
 
@@ -150,6 +151,12 @@ class SlotValidationTests(SlotProductTestCase):
         self.assertRefused("levels")
         self.product.variants = {"min_count": products.VARIANT_ITEMS}
         self.assertRefused("min_count")
+
+    def test_a_variant_no_step_reads_is_refused(self):
+        # Each slot would be the same field, stored as a different dekad's (#1078).
+        self.product.graph = reduce_over_t(collection_id="chirps/chirps-dekadal", units="mm")
+        self.product.graph["process_graph"]["load"]["arguments"]["bands"] = ["precip"]
+        self.assertRefused("No step reads the variant 'slot'")
 
     def test_a_variant_of_items_in_one_collection_is_a_calendar_slot(self):
         self.product.arguments["slot"] = [DEKAD_17, 3]

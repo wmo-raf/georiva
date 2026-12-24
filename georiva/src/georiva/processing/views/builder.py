@@ -212,6 +212,7 @@ def post(request, editing: Editing, *, next_url: str | None = None):
             graph = step_list.remove(graph, target)
     except step_list.StepRefused as e:
         messages.error(request, str(e))
+    arguments, variants = step_list.only_read(editing.graph, graph, arguments, variants)
     if (graph, arguments, variants) != (editing.graph, editing.arguments, editing.variants or {}):
         editing.save(graph, arguments, variants)
         editing.variants = variants

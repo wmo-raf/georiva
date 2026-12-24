@@ -444,6 +444,18 @@ def numbers(steps: list[Step], prefix: str = "") -> dict[str, str]:
 GIVEN_PARAMETERS = frozenset({"range", "run", "window", "days", "period", LOOKBACK})
 
 
+def only_read(before: dict, graph: dict, arguments: dict, variants: dict) -> tuple[dict, dict]:
+    """``(arguments, variants)`` without what no step of ``graph`` reads any more: every variant, whose values
+    would each make the same output, with its values; and every argument a step of ``before`` read. What the
+    run mode gives stays."""
+    named = workflow.parameters_named(graph)
+    unread = (workflow.parameters_named(before) | set(variants)) - named
+    return (
+        {name: value for name, value in arguments.items() if name not in unread - GIVEN_PARAMETERS},
+        {name: becomes for name, becomes in variants.items() if name in named},
+    )
+
+
 def _missing(value) -> bool:
     return value is None or value == "" or value == []
 
