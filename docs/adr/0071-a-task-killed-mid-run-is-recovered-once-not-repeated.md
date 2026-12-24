@@ -30,7 +30,7 @@ that were meant to do without them, and three things followed.
 
 2. **A killed collection does not keep the rest of its feed from running.** The sweep stamps an interrupted run's start
    on its collection's link, unless the run was a retry, so the collection waits its interval like any other. A tick
-   takes its collections least recently run first, so the ones a killed tick never reached come before the one that
+   takes its due collections least recently run first, so the ones a killed tick never reached come before the one that
    killed it. The sweep also ends the run's job, which otherwise counted against its user's quota for 6 hours.
 
 3. **Three more tasks are not sent back when their process is killed**, as nothing would end the loop: a file retried on
