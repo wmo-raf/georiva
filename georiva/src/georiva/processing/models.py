@@ -102,7 +102,7 @@ class DerivationRun(TimeStampedModel):
     attempts = models.PositiveIntegerField(default=0)
     # How many attempts in a row, before the latest, never ended: their worker died with the
     # lock held. Any attempt that ends starts the count again (ADR 0071).
-    workers_lost = models.PositiveSmallIntegerField(default=0)
+    workers_lost = models.PositiveSmallIntegerField(default=0, db_default=0)
     last_retry_reason = models.CharField(
         max_length=32,
         choices=RetryReason.choices,
