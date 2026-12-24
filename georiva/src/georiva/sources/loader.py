@@ -4,11 +4,12 @@ GeoRiva Loader
 Orchestrates data loading by using DataSource.
 """
 
+import json
 import logging
 import shutil
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -18,7 +19,7 @@ from django.utils import timezone
 from task_ferry.exceptions import JobCancelled
 
 from georiva.core.storage import BucketType, storage
-from georiva.sources.fetch.base import FailureScope, FetchResult, FileRequest, NotPublished
+from georiva.sources.fetch.base import BaseFetchStrategy, FailureScope, FetchResult, FileRequest, NotPublished
 from georiva.sources.fetch_run_spine import (
     RunResult,
     RunStopped,
@@ -27,6 +28,7 @@ from georiva.sources.fetch_run_spine import (
     record_not_attempted,
     run_tracked,
 )
+from georiva.sources.source import BaseDataSource
 
 
 @dataclass
@@ -695,6 +697,54 @@ class Loader:
         Return the storage path of this file if it was already downloaded
         for another collection in the same DataFeed.
 
+        The same name is not enough: a source may choose a file's content per
+        collection, so the sibling's must have been fetched by a request for the
+        same content (`_holds_what_is_asked_for`).
+        """
+        return next(
+            (path for path in self._siblings_files_named_as(request) if self._holds_what_is_asked_for(path, request)),
+            None,
+        )
+
+    def _holds_what_is_asked_for(self, path: str, request) -> bool:
+        """Whether the file at `path` is what fetching `request` would store.
+
+        Told by the request that fetched it, on its FetchedFile. A file with none (put
+        there by hand, or its run deleted), or whose last fetch did not end well, is of
+        unknown content, and is not used.
+        """
+        from georiva.sources.models import FetchedFile
+
+        # A row that was only planned, or skipped as held already, was never started.
+        last_fetch = (
+            FetchedFile.objects.filter(file_path=path, started_at__isnull=False).order_by("-started_at", "-pk").first()
+        )
+        if last_fetch is None or last_fetch.status != FetchedFile.Status.STORED:
+            return False
+        wanted = self._content_asked_for(self._request_payload(request))
+        return wanted is not None and wanted == self._content_asked_for(last_fetch.request_payload)
+
+    def _content_asked_for(self, payload: dict | None):
+        """What of a stored request decides the bytes it is stored as, or None if that
+        cannot be told: the file's address where the strategy fetches it whole and the
+        source stores it as it came, else the request entire."""
+        if not payload:
+            return None
+        strategy = type(self.fetch_strategy)
+        hook = "post_process_fetched_file"
+        stored_as_fetched = getattr(type(self.data_source), hook, None) is getattr(BaseDataSource, hook)
+        if stored_as_fetched and issubclass(strategy, BaseFetchStrategy) and (param := strategy.shared_file_param()):
+            return (payload.get("params") or {}).get(param)
+        try:
+            # As the database gives it back: a tuple is a list there.
+            return json.loads(json.dumps(payload))
+        except (TypeError, ValueError):
+            return None
+
+    def _siblings_files_named_as(self, request) -> Iterator[str]:
+        """
+        The files of this name that sibling collections hold.
+
         Found only while the sibling's copy is still in the sources bucket: a
         feed tick lets extraction run between its collections (ADR 0068), and an
         ingested source file is deleted.
@@ -719,7 +769,7 @@ class Loader:
         collection_slug = self.collection.slug
 
         # ── 1. FileIngestion check ─────────────────────────────────────────────
-        log_path = (
+        yield from (
             FileIngestion.objects.filter(
                 bucket=BucketType.SOURCES,
                 file_path__startswith=f"{catalog_prefix}/",
@@ -730,11 +780,9 @@ class Loader:
                 ],
             )
             .exclude(file_path__contains=f"/{collection_slug}/")
+            .order_by("pk")
             .values_list("file_path", flat=True)
-            .first()
         )
-        if log_path:
-            return log_path
 
         # ── 2. Direct storage check on sibling collections ────────────────────
         # Handles files that exist in MinIO but have no FileIngestion entry
@@ -746,9 +794,7 @@ class Loader:
                 sibling = link.collection
                 candidate = f"{sibling.catalog.storage_prefix}/{sibling.slug}/{filename}"
                 if self._bucket.exists(candidate) and not FileIngestion.given_up(BucketType.SOURCES, candidate):
-                    return candidate
-
-        return None
+                    yield candidate
 
     def _fetch_and_store(self, request):
         """Fetch a file and store it."""

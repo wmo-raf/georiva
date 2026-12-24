@@ -33,6 +33,7 @@ class HTTPFetchStrategy(BaseFetchStrategy):
 
     type = "http"
     label = "HTTP/HTTPS"
+    whole_file_param = "url"
 
     def __init__(self, config: dict = None):
         """

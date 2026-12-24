@@ -3,6 +3,9 @@
 > Amends ADR 0025: `georiva-ingestion` admits `continue_data_feed_tick` beside `run_data_feed_loader`. Gives up the
 > feed's cross-collection copy as a guarantee: it now holds only while a sibling's copy is still waiting to be
 > ingested.
+>
+> Amended (#1076): a sibling's file is copied only when it was fetched by a request for the same content, not by its
+> name alone. Collections that select different parts of a file under one name each fetch their own.
 
 ## Status
 

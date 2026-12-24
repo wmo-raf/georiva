@@ -26,6 +26,7 @@ class FTPFetchStrategy(BaseFetchStrategy):
 
     type = "ftp"
     label = "FTP/SFTP/FTPS"
+    whole_file_param = "remote_path"
 
     def __init__(self, config: dict):
         """
