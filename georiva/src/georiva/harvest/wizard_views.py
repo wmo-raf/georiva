@@ -1802,7 +1802,7 @@ def harvest_wizard_step5(request):
             **_page_marks(session, choices=True),
             "catalogs": catalogs,
             "cadences": _cadences(store),
-            "chosen": session["chosen"],
+            "shown": [*session["chosen"], *(session.get("vectors") or [])],
             "confirmed": session.get("confirmed", []),
             "store": store,
             "rolling": rolling,

@@ -94,6 +94,18 @@ class WizardOffersWindTests(WindWizardMixin, TestCase):
         # Only the arrays are mapped: the two are computed from them.
         self.assertEqual(sorted(VariableMapping.objects.values_list("asset_key", flat=True)), [U, V])
 
+    def test_the_last_step_lists_the_wind_with_the_fields_to_be_shown(self):
+        self.choose_wind(speed_1="on")
+
+        page = self.client.get(step(5))
+
+        self.assertContains(
+            page,
+            "Shown: <strong>Field 1</strong>, <strong>Field 2</strong>, <strong>Wind speed 10m</strong>.",
+            html=True,
+        )
+        self.assertNotContains(page, "Wind direction 10m")
+
     def test_only_what_is_ticked_is_saved(self):
         self.choose_wind(speed_1="on")
 

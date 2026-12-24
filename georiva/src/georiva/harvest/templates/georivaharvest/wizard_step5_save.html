@@ -10,7 +10,7 @@
             </p>
             <p>
                 {% trans "Shown:" %}
-                {% for image in chosen %}<strong>{{ image.name }}</strong>{% if not forloop.last %}, {% endif %}{% endfor %}.
+                {% for image in shown %}<strong>{{ image.name }}</strong>{% if not forloop.last %}, {% endif %}{% endfor %}.
             </p>
             {% if confirmed %}
                 <p>
