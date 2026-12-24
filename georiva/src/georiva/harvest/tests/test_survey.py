@@ -1072,6 +1072,24 @@ class StoreSurveyTests(SurveyMixin, SimpleTestCase):
             },
         )
 
+    def test_an_array_the_store_names_no_axes_of_is_refused_with_why(self):
+        """A harvest places its maps by those names, so it could never read this one (#1077)."""
+        whole = (RUN_STEP_GRID, (1, 1, 721, 1440))
+        self.upstream.become_store(STORE, FORECAST, {"temperature_2m": whole, "wind_u_10m": whole})
+        self.upstream.store_chunking[STORE]["temperature_2m"] = StoreChunking(
+            (), (1024, 209, 721, 1440), (1, 1, 721, 1440)
+        )
+
+        store = self.survey().store
+
+        self.assertEqual(
+            {array.path: array.reason for array in store.arrays},
+            {
+                "temperature_2m": "The store does not name what it is divided by, so GeoRiva cannot place its maps.",
+                "wind_u_10m": "",
+            },
+        )
+
     def test_a_store_whose_collection_gives_its_arrays_no_axes_is_refused_with_why(self):
         self.map_shaped(arrays={"temperature_2m": ((), None)})
         self.upstream.store_chunking[STORE]["temperature_2m"] = StoreChunking(

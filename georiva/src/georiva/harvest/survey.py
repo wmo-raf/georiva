@@ -1000,7 +1000,7 @@ def _axes(array: CubeArray, cube: UpstreamCube, horizontal: dict[str, str]) -> t
     An array that keeps several steps, or several values of an extra axis, in
     one file (a shard) is refused: which of them a file holds is not known
     from its key, which is all a harvest asks (#1077). So is one whose axes the
-    store and its collection do not agree on, and one on a grid that places
+    store does not name, or it and its collection do not agree on, and one on a grid that places
     would be missed on."""
     axes, times, selectable = [], [], []
     for position, name in enumerate(array.dimensions):
@@ -1036,6 +1036,8 @@ def _axes(array: CubeArray, cube: UpstreamCube, horizontal: dict[str, str]) -> t
         run = _run_axis(array, cube, times)
         for position in times:
             axes[position] = "run" if position == run else "step"
+    if array.unnamed:
+        return [], "The store does not name what it is divided by, so GeoRiva cannot place its maps.", []
     if array.disputed:
         said = ", ".join(f"“{name}”" for name in array.disputed)
         return [], f"Its collection and the store disagree on what it is divided by ({said}).", []
@@ -1075,8 +1077,9 @@ def _as_the_store_says(cube: UpstreamCube, chunking: dict[str, StoreChunking], *
     for path, array in cube.arrays.items():
         if path not in held:
             continue
-        array = replace(array, why_misplaced=why_misplaced.get(path, ""))
         said = chunking.get(path)
+        unnamed = said is not None and not said.dimensions
+        array = replace(array, why_misplaced=why_misplaced.get(path, ""), unnamed=unnamed)
         named = said.dimensions if said else ()
         unknown = not named or not set(named) <= cube.dimensions.keys()
         if said and unknown and len(array.dimensions) == len(said.shape):

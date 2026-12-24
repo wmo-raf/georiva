@@ -109,6 +109,8 @@ class CubeArray:
     #: The dimensions only one of the store and the collection gives it. A harvest takes them
     #: from the collection, so an array with any could never be read (#1077).
     disputed: tuple[str, ...] = ()
+    #: The store does not name the array's dimensions: a harvest places its maps by those names (#1077).
+    unnamed: bool = False
     #: How many steps of each dimension one file of a sharded array spans, as the
     #: store itself says: a collection has no word for it. Empty for any other.
     shards: tuple[int, ...] = ()
