@@ -330,6 +330,7 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
 
 24. **The workflow is a list of steps.** The graph is shown and edited as a vertical list of step cards; a step that
     combines with a second dataset holds that dataset's steps as a nested lane. There is no free wiring and no canvas.
+    An arithmetic may take a number on either side instead (`field - 273.15`): its card shows it, with no lane.
     Step forms are generated from process metadata. The builder shows a curated palette of about twenty processes in
     plain language, grouped Load, Time, Climate, Arithmetic, Areas; other registered processes run but are not offered.
     Validation is in words ("this is a running total; add *Undo running total* first"). A graph that is not such a
