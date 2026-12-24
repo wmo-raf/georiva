@@ -8,6 +8,7 @@ Variable keeps the positive affine conversion between them as ``scale`` and
 import importlib
 from datetime import UTC, datetime
 
+import pint
 from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
@@ -16,13 +17,26 @@ from django.test import SimpleTestCase, TestCase
 from django.urls import reverse
 
 from georiva.core.models import Asset, Catalog, Collection, Item, SourceUnitCorrected, Unit, Variable, VariableStyle
-from georiva.core.unit_utils import Conversion, ureg
+from georiva.core.unit_utils import Conversion, ConversionRefused, ureg
 from georiva.organisations.models import OrganisationMembership
 from georiva.organisations.testing import dial_org, make_organisation
 from georiva.organisations.tests.factories import PASSWORD, grant_everything, make_user
 
 User = get_user_model()
 migration = importlib.import_module("georiva.core.migrations.0023_variable_source_unit_scale_offset_water")
+
+
+class AnotherUnitRegistryTests(SimpleTestCase):
+    def test_a_library_setting_pints_registry_leaves_our_conversions_as_they_were(self):
+        """xclim sets its own as it is imported, which takes seconds: another thread converts meanwhile (#1077)."""
+        ours = pint.get_application_registry().get()
+        self.addCleanup(pint.set_application_registry, ours)
+        pint.set_application_registry(pint.UnitRegistry())
+
+        self.assertAlmostEqual(Conversion.between("kg/m**2/s", "mm/h", water=True).scale, 3600.0)
+        self.assertAlmostEqual(Conversion.between("m**2/s**2", "gpdam").scale, 1 / 98.0665)
+        with self.assertRaises(ConversionRefused):
+            Conversion.between("K", "m")
 
 
 def unit(symbol):

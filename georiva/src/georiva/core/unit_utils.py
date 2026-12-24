@@ -113,8 +113,10 @@ def setup_registry(reg):
 
 
 # Make our modifications using pint's application registry--which allows us to better
-# interoperate with other libraries using Pint.
-ureg = setup_registry(pint.get_application_registry())
+# interoperate with other libraries using Pint. It is held itself, not through pint's wrapper,
+# which stands for whatever registry was set last: xclim sets its own while it is imported,
+# and a conversion in another thread meanwhile would find none of ours (#1077).
+ureg = setup_registry(pint.get_application_registry().get())
 
 
 def validate_unit(unit):
