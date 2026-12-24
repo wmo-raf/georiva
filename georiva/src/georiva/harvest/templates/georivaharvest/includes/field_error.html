@@ -1,0 +1,12 @@
+{% load wagtailadmin_tags %}
+{% comment %}
+    What is wrong with one box, beside it, as Wagtail's own forms show it: `error`, and
+    `field`, the box's id. Nothing when nothing is wrong. The box points here with
+    `aria-describedby="<field>-error"`.
+{% endcomment %}
+{% if error %}
+    <div class="w-field__errors" id="{{ field }}-error">
+        {% icon name="warning" classname="w-field__errors-icon" %}
+        <p class="error-message">{{ error }}</p>
+    </div>
+{% endif %}

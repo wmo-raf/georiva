@@ -489,7 +489,7 @@ _Avoid_: harvester profile, remote feed, STAC source
 The multi-step Wagtail admin flow that creates a Harvest feed from an Upstream's root address: (1) the address,
 (2) pick a collection, (3) the Upstream survey's verdict, (4) pick raster assets as Variables and confirm where the
 files live — for an Upstream store, pick arrays, confirm each place its data lives, and read one field of each with
-those places only — (5) window (a Rolling window for a forecast store), cadence, review and save. Provisioning is atomic and creates the Catalog, Collection,
+those places only — (5) window (a Rolling window for a forecast store), cadence, review and save. A fixed window's last day is shown whole, to 23:59:59 UTC. Provisioning is atomic and creates the Catalog, Collection,
 Variables, Variable mapping and feed together. A session holds one wizard: a page sent from a
 tab the wizard has moved on from is refused, never saved as another collection's. Parallel to the New Push Feed Wizard; reached from the Add Data Front
 Door.

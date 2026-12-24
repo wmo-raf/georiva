@@ -234,6 +234,9 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
     settings tab. Core templates match collections on it with `time_statistic` and cadence, so a pushed or harvested
     collection is offered the same products as a plugin's.
 
+    *Amended (#1077):* where nothing declares one, a well-known short name says it, and a unit that contradicts the name
+    means none. A field that only mentions precipitation (its type, probability, quality, fraction, anomaly) gets none.
+
 20. **Areas above or below thresholds are generic.** `contour_areas` contours the continuous field at a list of
     levels in a direction (`above` or `below`), not a mask, so edges are not staircased. `clean_polygons` closes,
     drops small parts, simplifies, optionally removes holes and clips to the catalog boundary. One Item holds one

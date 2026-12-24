@@ -38,7 +38,7 @@ import time
 from collections import Counter
 from dataclasses import asdict, dataclass
 from dataclasses import field as dataclass_field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from urllib.parse import urlsplit
 
 from django.contrib import messages
@@ -566,7 +566,7 @@ def _image_rows(survey: dict, chosen, posted) -> list[dict]:
             **asset,
             "index": index,
             "use": asset["readable"] and (not earlier or asset["key"] in earlier),
-            "name": asset["title"] or asset["key"],
+            **_name_offered(asset["title"] or asset["key"]),
             # Its card is the one a store's field has (`settings_card.html`): what only a field has, it has empty.
             "label": asset["title"] or asset["key"],
             "ident": asset["key"],
@@ -581,11 +581,11 @@ def _image_rows(survey: dict, chosen, posted) -> list[dict]:
         }
         if asset["key"] in earlier:
             image = earlier[asset["key"]]
-            row.update(name=image["name"], **_units_chosen_earlier(image))
+            row.update(name=image["name"], **_units_chosen_earlier(row, image))
         if posted is not None:
+            row["use"] = asset["readable"] and bool(posted.get(f"use_{index}"))
             row.update(
-                use=asset["readable"] and bool(posted.get(f"use_{index}")),
-                name=posted.get(f"name_{index}", row["name"]),
+                **_name_posted(row, posted.get(f"name_{index}", row["name"])),
                 **_units_posted(row, index, posted),
             )
         rows.append(row)
@@ -607,12 +607,69 @@ def _number(value) -> float | None:
     return number if number == number and abs(number) != float("inf") else None
 
 
+# ── Names: what is offered fits its field, and what was typed is checked against it ──
+
+
+def _most(model, field: str = "name") -> int:
+    """How many characters a name or short name of `model` may have."""
+    return model._meta.get_field(field).max_length
+
+
+def _too_long(value: str, most: int) -> str:
+    """What to say beside a box holding more than its field can keep; nothing when it fits (#1077)."""
+    if len(value) <= most:
+        return ""
+    return _("This is %(length)d characters long. Use %(most)d characters or fewer.") % {
+        "length": len(value),
+        "most": most,
+    }
+
+
+def _short_name(name: str) -> str:
+    """The short name offered for a catalog: letters, digits and hyphens — an upstream id
+    often has underscores — and no longer than one may be."""
+    from georiva.core.models import Catalog
+
+    return slugify(name).replace("_", "-")[: _most(Catalog, "slug")].rstrip("-")
+
+
+def _variable_name(said: str) -> str:
+    """The name offered for a Variable, from what the Upstream calls it."""
+    from georiva.core.models import Variable
+
+    return said[: _most(Variable)].strip()
+
+
+def _name_offered(said: str) -> dict:
+    """What a row first says of its name, and how long one may be."""
+    from georiva.core.models import Variable
+
+    return {"name": _variable_name(said), "name_most": _most(Variable), "name_error": ""}
+
+
+def _name_posted(row: dict, name: str) -> dict:
+    """A row's name as it was posted, with what is wrong with it if the row is to be shown."""
+    return {"name": name, "name_error": _too_long(name.strip(), row["name_most"]) if row["use"] else ""}
+
+
+def _settled_name(index, said: str, posted) -> tuple[str, list[str]]:
+    """`(the name an operator gave one row, or the one offered when they gave none, what is wrong with it)`."""
+    from georiva.core.models import Variable
+
+    name = posted.get(f"name_{index}", "").strip() or _variable_name(said)
+    if not _too_long(name, _most(Variable)):
+        return name, []
+    return name, [_("The name “%(start)s…” is too long: see beside it below.") % {"start": name[:40]}]
+
+
 # ── Units: what the Upstream's values are in, and what they are shown in ────
 #
 # A harvested Variable's source unit is the Upstream's own (ADR 0046 §9): lifted
 # from what it declares, shown and not asked. The operator chooses the served
 # unit, and confirms the Water flag the field's name proposes (§6). The value
 # range is typed and read in the unit it is shown in and kept in the source unit.
+# Where the Upstream declares no unit, the operator says what its values are in, and
+# the range is in that unit too: the page says so, and names none (`range_unit_id` is `None`).
 
 
 def _declared_unit(declared: str):
@@ -665,19 +722,27 @@ def _unit_row(declared: str, *names: str) -> dict:
     }
 
 
-def _units_chosen_earlier(earlier: dict) -> dict:
-    """A row as it was chosen on an earlier visit, its range shown in the served unit."""
-    low, high = _shown_range(
-        earlier["source_unit_id"], earlier["unit_id"], earlier["water"], earlier["value_min"], earlier["value_max"]
-    )
+def _units_chosen_earlier(row: dict, earlier: dict) -> dict:
+    """A row as it was chosen on an earlier visit, its range shown in the served unit;
+    in the source unit where that is the operator's to give, and so may still change."""
+    low, high = earlier["value_min"], earlier["value_max"]
+    if row["source_unit"]:
+        low, high = _shown_range(earlier["source_unit_id"], earlier["unit_id"], earlier["water"], low, high)
     return {
         "source_unit_id": earlier["source_unit_id"],
         "unit_id": earlier["unit_id"],
-        "range_unit_id": earlier["unit_id"],
+        "range_unit_id": earlier["unit_id"] if row["source_unit"] else None,
         "water": earlier["water"],
         "low": low,
         "high": high,
     }
+
+
+def _range_unit_posted(index, posted) -> int | None:
+    """The unit a posted range was typed in, as its page said: `None` for the provider's
+    own, which the page could not name. A form that says nothing was typed in the served unit."""
+    said = posted.get(f"range_unit_{index}")
+    return _whole(posted.get(f"unit_{index}") if said is None else said)
 
 
 def _units_posted(row: dict, index: int, posted) -> dict:
@@ -686,7 +751,7 @@ def _units_posted(row: dict, index: int, posted) -> dict:
     return {
         "source_unit_id": row["source_unit"].pk if row["source_unit"] else _whole(posted.get(f"source_unit_{index}")),
         "unit_id": unit_id,
-        "range_unit_id": _whole(posted.get(f"range_unit_{index}")) or unit_id,
+        "range_unit_id": _range_unit_posted(index, posted),
         "water": bool(posted.get(f"water_{index}")),
         "low": posted.get(f"low_{index}", ""),
         "high": posted.get(f"high_{index}", ""),
@@ -698,14 +763,14 @@ def _settled_units(index: int, declared: str, name: str, posted) -> tuple[dict, 
     unit — an operator settled on for one row, and what is wrong with them.
 
     The range was typed in the unit it was shown in, which the form says
-    (`range_unit_<index>`); a form that does not say was typed in the served unit.
+    (`_range_unit_posted`).
     """
     from georiva.core.models import Unit
 
     source = _declared_unit(declared)
     source_id = source.pk if source else _whole(posted.get(f"source_unit_{index}"))
     unit_id = _whole(posted.get(f"unit_{index}"))
-    shown_id = _whole(posted.get(f"range_unit_{index}")) or unit_id
+    shown_id = _range_unit_posted(index, posted) or source_id
     water = bool(posted.get(f"water_{index}"))
     low, high = _number(posted.get(f"low_{index}")), _number(posted.get(f"high_{index}"))
     units = Unit.objects.in_bulk([pk for pk in (source_id, unit_id, shown_id) if pk is not None])
@@ -746,7 +811,8 @@ def _chosen_images(survey: dict, posted) -> tuple[list[dict], list[str]]:
     for index, asset in enumerate(survey["assets"]):
         if not asset["readable"] or not posted.get(f"use_{index}"):
             continue
-        name = posted.get(f"name_{index}", "").strip() or asset["title"] or asset["key"]
+        name, wrong = _settled_name(index, asset["title"] or asset["key"], posted)
+        errors += wrong
         units, wrong = _settled_units(index, asset["unit"], name, posted)
         errors += wrong
         host, bucket = _place(asset)
@@ -1344,7 +1410,7 @@ def _field_row(array: dict, earlier: dict, samples: dict, posted, proposed: set)
         low, high = _field_bounds(array, sample["low"], sample["high"])
         row.update(
             detailed=True,
-            name=row["label"],
+            **_name_offered(row["label"]),
             **_unit_row(array["unit"], array["path"], array["title"]),
             low=low,
             high=high,
@@ -1365,11 +1431,11 @@ def _field_row(array: dict, earlier: dict, samples: dict, posted, proposed: set)
                 fixed=field.get("fixed", False),
                 window=field.get("statistic_window", ""),
                 reset_hours=field.get("statistic_reset_hours") or "",
-                **_units_chosen_earlier(field),
+                **_units_chosen_earlier(row, field),
             )
         if posted is not None and f"name_{index}" in posted:
             row.update(
-                name=posted.get(f"name_{index}", ""),
+                **_name_posted(row, posted.get(f"name_{index}", "")),
                 about=posted.get(f"about_{index}", ""),
                 fixed=bool(posted.get(f"fixed_{index}")),
                 window=posted.get(f"window_{index}", ""),
@@ -1457,7 +1523,8 @@ def _chosen_fields(ticked: list[dict], posted, samples: dict) -> tuple[list[dict
     for array in ticked:
         index = array["index"]
         sample = samples.get(array["field"]) or {}
-        name = posted.get(f"name_{index}", "").strip() or array["label"]
+        name, wrong = _settled_name(index, array["label"], posted)
+        errors += wrong
         units, wrong = _settled_units(index, array["unit"], name, posted)
         errors += wrong
         fixed = "run" in array["axes"] and bool(posted.get(f"fixed_{index}"))
@@ -1673,22 +1740,27 @@ def harvest_wizard_step5(request):
     store = session["survey"]["store"]
     # A forecast store's window rolls on run time; any other feed's is fixed (ADR 0044 §7).
     rolling = bool(store) and store["has_runs"]
+    name_limits = _name_limits()
     form = {
         "catalog_mode": "create",
         "catalog_id": None,
-        "new_catalog_name": title,
-        # A catalog's short name is letters, digits and hyphens; an upstream id often has underscores.
-        "new_catalog_slug": slugify(title).replace("_", "-"),
-        "feed_name": title,
+        "new_catalog_name": title[: name_limits["new_catalog_name"]].strip(),
+        "new_catalog_slug": _short_name(title),
+        "feed_name": title[: name_limits["feed_name"]].strip(),
         "window_start": "",
         "window_end": "",
         "rolling_window_days": str(DEFAULT_ROLLING_WINDOW_DAYS),
         "interval_minutes": _default_cadence(store),
     }
 
+    name_errors = {}
     if request.method == "POST":
         form.update({name: request.POST.get(name, "").strip() for name in form})
+        form["new_catalog_slug"] = form["new_catalog_slug"] or _short_name(form["new_catalog_name"])
         plan, errors = _plan(form, session)
+        name_errors = _name_errors(form)
+        if name_errors:
+            errors.append(_("Nothing was saved: see what is wrong beside each name marked below."))
         if not errors:
             try:
                 feed = provision_harvest_feed(organisation, plan)
@@ -1725,6 +1797,8 @@ def harvest_wizard_step5(request):
         {
             "session": session,
             "form": form,
+            "name_limits": name_limits,
+            "name_errors": name_errors,
             **_page_marks(session, choices=True),
             "catalogs": catalogs,
             "cadences": _cadences(store),
@@ -1740,6 +1814,34 @@ def harvest_wizard_step5(request):
             **_chrome(5, store=bool(store)),
         },
     )
+
+
+def _name_limits() -> dict[str, int]:
+    """How long each name typed on step 5 may be, by its box."""
+    from georiva.core.models import Catalog
+    from georiva.harvest.models import HarvestFeed
+
+    return {
+        "feed_name": _most(HarvestFeed),
+        "new_catalog_name": _most(Catalog),
+        "new_catalog_slug": _most(Catalog, "slug"),
+    }
+
+
+def _name_errors(form: dict) -> dict[str, str]:
+    """What is wrong with each name typed on step 5, by its box: too long to be kept, or a
+    short name that cannot be one. A new catalog's are not looked at when another is used."""
+    from georiva.core.models import Catalog
+    from georiva.core.provisioning import slug_is_valid
+
+    creating = form["catalog_mode"] != "select"
+    found = {box: _too_long(form[box], most) for box, most in _name_limits().items() if creating or box == "feed_name"}
+    slug = form["new_catalog_slug"]
+    if creating and form["new_catalog_name"] and not found["new_catalog_slug"] and not slug_is_valid(Catalog, slug):
+        found["new_catalog_slug"] = _(
+            "Use letters (a-z), digits and hyphens. Type a short name if none could be made from the name."
+        )
+    return {box: error for box, error in found.items() if error}
 
 
 def _day(value: str) -> tuple[datetime | None, bool]:
@@ -1774,6 +1876,10 @@ def _plan(form: dict, session: dict) -> tuple[FeedPlan | None, list[str]]:
             errors.append(_("Please give dates as a day, month and year."))
         elif start and end and end < start:
             errors.append(_("The last date is before the first."))
+        if end:
+            # The day named is shown whole: to its last second, which is as finely as the Schedule
+            # step shows an end and a catalog is asked for one (#1077).
+            end += timedelta(days=1, seconds=-1)
     interval = _whole(form["interval_minutes"])
     if interval not in dict(_cadences(store)):
         errors.append(_("Please choose how often to look for new data."))
