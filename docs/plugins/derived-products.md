@@ -74,6 +74,9 @@ def days_above(data, threshold):
     return (data > threshold).sum("t")
 ```
 
+A parameter with a default is optional: left empty in the form, or given `null` in a graph, it takes the default. Annotate
+one for which no value means something of its own with `None` (`limit: int | None = 5`): it is then given `None`.
+
 Bump `version` when what the process computes changes: it is part of every product's digest, so the outputs of the
 products using it are rebuilt. Look in `georiva/processing/workflows/` for core's library before adding one.
 
