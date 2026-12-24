@@ -6,16 +6,17 @@ Upstream, where its files are — is not retyped on this form (ADR 0042 §2).
 Driven through the admin's own add and edit views. The Upstream is the fake.
 """
 
-from datetime import date
+from datetime import UTC, date, datetime
 from unittest import mock
 
 from django.contrib.auth import get_user_model
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.urls import reverse
 from wagtail.test.utils.form_data import inline_formset, nested_form_data
 
 from georiva.core.models import Catalog, Collection, Unit, Variable
 from georiva.harvest.models import HarvestFeed, UpstreamShape, VariableMapping
+from georiva.harvest.settings_forms import HarvestScheduleForm
 from georiva.harvest.testing import FakeUpstream
 from georiva.organisations.testing import dial_org, make_organisation
 from georiva.sources.registry import data_feed_viewset_registry
@@ -216,6 +217,18 @@ class EditHarvestFeedTests(HarvestFeedAdminMixin, HarvestFeedMixin, TestCase):
         self.assertTrue(self.feed.materializes)
         window = (self.feed.materialize_start.date(), self.feed.materialize_end.date())
         self.assertEqual(window, (date(2026, 3, 1), date(2026, 3, 31)))
+
+    @override_settings(GEORIVA_ADMIN_TIME_ZONE="Africa/Nairobi")
+    def test_a_window_is_in_utc_whatever_the_admins_time_zone(self):
+        """It says which items, and their times are UTC (#1085)."""
+        self.edit(window_start="2026-03-01 00:00")
+
+        self.feed.refresh_from_db()
+        self.assertEqual(self.feed.window_start, datetime(2026, 3, 1, tzinfo=UTC))
+        page = self.client.get(form_url("edit", pk=self.feed.pk))
+        self.assertContains(page, 'value="2026-03-01 00:00"')
+        schedule = HarvestScheduleForm(instance=self.feed)
+        self.assertIn('value="2026-03-01 00:00:00"', str(schedule["window_start"]))
 
     def test_a_local_copy_window_that_ends_before_it_starts_is_refused(self):
         response = self.edit(materialize_start="2026-03-01 00:00", materialize_end="2026-01-01 00:00")

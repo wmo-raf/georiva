@@ -18,6 +18,8 @@
 set -euo pipefail
 
 repo="$(cd "$(dirname "$0")/../.." && pwd)"
+# Compose takes the shell's variables before .env's, and `just` exports a developer's .env.
+while read -r key; do unset "$key"; done < <(sed -nE 's/^#? ?([A-Z][A-Z0-9_]*)=.*/\1/p' "$repo/.env.sample")
 work="$(mktemp -d)"
 nginx_image="$(sed -n 's/^ *image: \(nginx:.*\)$/\1/p' "$repo/deploy/docker-compose.yml")"
 
@@ -31,6 +33,7 @@ cleanup() {
     if [[ -f "$server/.env" ]]; then
         (cd "$server" && docker compose down --volumes --remove-orphans --timeout 1) >/dev/null 2>&1 || true
     fi
+    docker rm --force "$COMPOSE_PROJECT_NAME-pooler" >/dev/null 2>&1 || true
     rm -rf "$work"
 }
 trap cleanup EXIT
@@ -409,6 +412,49 @@ run_deploy plugins || true
 deploy_said "$what" "install-plugins: installed"
 deploy_said "$what" "No running service mounts the plugins volume"
 
+# --- a database login that cannot work -------------------------------------------------
+
+set_login() { sed -i "/^GEORIVA_DB_\(USER\|PASSWORD\|NAME\)=/d" "$server/.env"; printf '%s\n' "$@" >>"$server/.env"; }
+login() { set_login "GEORIVA_DB_USER=${1}" "GEORIVA_DB_PASSWORD=${2}" "GEORIVA_DB_NAME=${3}"; }
+
+before="$(app_containers) $(says)"
+for password in ab/cd 'ab?cd' 'ab#cd' 'ab[cd' 'ab]cd' 'ab"cd' ab%2fcd; do
+    what="the database password $password"
+    login georiva "$password" georiva
+    deploy_fails "$what" v0.4.0
+    deploy_said "$what" "GEORIVA_DB_PASSWORD"
+    deploy_said "$what" "openssl rand -hex 24"
+    check "$what: nothing changed" "$before" "$(app_containers) $(says)"
+done
+login geo:riva test georiva
+deploy_fails "the database user geo:riva" v0.4.0
+deploy_said "the database user geo:riva" "GEORIVA_DB_USER"
+login georiva test 'geo riva'
+deploy_fails "the database name 'geo riva'" v0.4.0
+deploy_said "the database name 'geo riva'" "GEORIVA_DB_NAME"
+
+# These work: the app, PgBouncer and Postgres all take them.
+what="odd passwords that work"
+login geo.riva-1 "a'b\\c:d&e+f=g;h%zz!(i)" geo-riva.1
+deploy v0.3.0
+check "$what" "v0.3.0 running" "$(runs)"
+what="a password Martin cannot read"
+login georiva 'ab@cd' georiva
+deploy v0.3.0
+deploy_said "$what" "GEORIVA_DB_PASSWORD contains @"
+
+# An override that writes the connection strings itself, percent-encoded, worked in v0.6.0.
+what="a password an override encodes"
+cp "$server/docker-compose.override.yml" "$work/override.yml"
+awk '{ print } /^  georiva[a-z-]*:$/ { print "    environment: {DATABASE_URL: \"timescalegis://georiva:ab%2Fcd@georiva-pgbouncer:5432/georiva\"}" }' \
+    "$work/override.yml" >"$server/docker-compose.override.yml"
+login georiva ab/cd georiva
+deploy v0.3.0
+check "$what" "v0.3.0 running" "$(runs)"
+mv "$work/override.yml" "$server/docker-compose.override.yml"
+login georiva test georiva
+deploy v0.3.0
+
 # --- the images a rollback needs -------------------------------------------------------
 
 printf 'ghcr.io/wmo-raf/georiva:%s\n' v0.2.0 v0.3.0 v0.4.0 >"$work/images"
@@ -416,6 +462,39 @@ deploy v0.4.0
 check "an upgrade keeps the version it replaced" "v0.3.0 v0.4.0" "$(sed 's/.*://' "$work/images" | paste -sd' ')"
 deploy v0.4.0
 check "a re-run keeps it too" "v0.3.0 v0.4.0" "$(sed 's/.*://' "$work/images" | paste -sd' ')"
+
+# --- PgBouncer --------------------------------------------------------------------------
+
+# In a project of its own: the stack's PgBouncer is a stub.
+pooler="$COMPOSE_PROJECT_NAME-pooler"
+(cd "$server" && "$real_docker" compose -f docker-compose.yml --env-file .env --env-file "$work/no-volumes" config --format json) |
+    jq -r '.services["georiva-pgbouncer"] | .image, (.environment | to_entries[] | "\(.key)=\(.value)")' >"$work/pooler"
+docker run --detach --rm --name "$pooler" --env-file <(tail -n +2 "$work/pooler"; echo ADMIN_USERS=georiva) \
+    "$(head -n 1 "$work/pooler")" >/dev/null
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+    wait_limit="$(docker exec --env PGPASSWORD=test "$pooler" psql -h 127.0.0.1 -U georiva -d pgbouncer -tAc 'show config' 2>/dev/null |
+        sed -n 's/^query_wait_timeout|\([0-9]*\)|.*/\1/p')"
+    [[ -z "$wait_limit" ]] || break
+    sleep 1
+done
+docker rm --force "$pooler" >/dev/null
+check "a query waits at most 60 seconds for a connection" 60 "$wait_limit"
+
+# --- the entrypoint -----------------------------------------------------------------------
+
+# The image's own needs its paths: here they are a directory, and gunicorn prints its arguments.
+image="$work/image/georiva"
+mkdir -p "$image/venv/bin" "$image/plugins" "$image/app/src/georiva"
+echo "PATH=$image/venv/bin:\$PATH" >"$image/venv/bin/activate"
+echo 'install_dev_plugins() { :; }' >"$image/plugins/utils.sh"
+printf '#!/bin/sh\n' >"$image/app/src/georiva/manage.py"
+printf '#!/bin/sh\necho "$@"\n' >"$image/venv/bin/gunicorn"
+chmod +x "$image/app/src/georiva/manage.py" "$image/venv/bin/gunicorn"
+sed "s|\([^a-z]\)/georiva/|\1$image/|g" "$repo/docker-entrypoint.sh" >"$image/entrypoint"
+gunicorn_timeout() { GEORIVA_GUNICORN_TIMEOUT="$1" GEORIVA_GUNICORN_NUM_OF_WORKERS=1 bash "$image/entrypoint" gunicorn 2>/dev/null | sed -n 's/.*--timeout=\([^ ]*\).*/\1/p'; }
+check "gunicorn gets GEORIVA_GUNICORN_TIMEOUT" 120 "$(gunicorn_timeout 120)"
+check "a blank one is the default" 300 "$(gunicorn_timeout "")"
+check "one gunicorn would refuse is the default" 300 "$(gunicorn_timeout 5m)"
 
 if ((failures)); then
     echo "$failures failed" >&2

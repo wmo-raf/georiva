@@ -62,6 +62,22 @@ class TestHowGdalIsLetIn:
             "AWS_REGION": "us-east-1",
         }
 
+    def test_the_login_is_the_one_the_app_uses(self):
+        """Compose fills in the bundled storage's login for whichever of the pair .env leaves out (#1085)."""
+        root = {"MINIO_ROOT_USER": "root", "MINIO_ROOT_PASSWORD": "rootpass"}
+
+        assert config.storage_login({"MINIO_ACCESS_KEY": "theirs", "MINIO_SECRET_KEY": "theirsecret", **root}) == (
+            "theirs",
+            "theirsecret",
+        )
+        # A key without a secret of its own: the password goes with its own user.
+        assert config.storage_login({"MINIO_ACCESS_KEY": "theirs", "MINIO_SECRET_KEY": "rootpass", **root}) == (
+            "root",
+            "rootpass",
+        )
+        assert config.storage_login({"MINIO_ACCESS_KEY": "user", "MINIO_SECRET_KEY": "secret"}) == ("user", "secret")
+        assert config.storage_login({}) == ("", "")
+
     def test_an_https_endpoint_is_spoken_to_over_https(self):
         options = assets.gdal_options("https://minio.example.org", "user", "secret", "us-east-1")
 

@@ -9,7 +9,7 @@ import json
 from django import forms
 from django.utils.translation import gettext_lazy as _
 
-from .forms import fixed_field_problem, lost_vector_parts, selection_problem
+from .forms import fixed_field_problem, lost_vector_parts, selection_problem, windows_in_utc
 from .models import HarvestFeed, VariableMapping
 
 
@@ -34,6 +34,7 @@ class HarvestScheduleForm(forms.ModelForm):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        windows_in_utc(self)
         from .wizard_views import _cadences
 
         cadences = list(_cadences(self.instance.is_store))

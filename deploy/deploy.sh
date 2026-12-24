@@ -108,6 +108,46 @@ warn_missing_keys() {
     fi
 }
 
+# The value of KEY in the compose config read from stdin, as JSON writes it: a
+# quote is \", the rest of what is looked for below is itself.
+config_value() {
+    sed -n "s/^ *\"$1\": \"\(.*\)\",\{0,1\}\$/\1/p" | head -n 1
+}
+
+# The database login is written as it is into the app's and Martin's connection
+# strings and into PgBouncer's files, and some characters mean something there.
+# Refuses only what never works, so a running server always passes (#1085); each
+# was tried with the images this release names. An override that writes
+# DATABASE_URL itself is on its own. The values are compose's, not .env's lines:
+# compose strips comments and quotes, and fills in $NAME.
+check_db_login() {
+    local config user password name bad=()
+    config="$(docker compose config --format json)"
+    user="$(config_value POSTGRES_USER <<<"$config")"
+    password="$(config_value POSTGRES_PASSWORD <<<"$config")"
+    name="$(config_value POSTGRES_DB <<<"$config")"
+    # Eight spaces: a service's, not the x-backend-variables it is written in.
+    grep -qF "        \"DATABASE_URL\": \"timescalegis://$user:$password@" <<<"$config" || return 0
+
+    local encoded='%[0-9A-Fa-f][0-9A-Fa-f]'
+    [[ "$password" == *[]\"/?\#[]* || "$password" == *$encoded* ]] &&
+        bad+=("GEORIVA_DB_PASSWORD has one of / ? # [ ] \" in it, or a % with two hex digits after it")
+    [[ "$user" == *[]\"/?\#[:\ ]* || "$user" == *$encoded* ]] &&
+        bad+=("GEORIVA_DB_USER has a space or one of / ? # [ ] : \" in it, or a % with two hex digits after it")
+    [[ "$name" == *[^A-Za-z0-9_.-]* ]] &&
+        bad+=("GEORIVA_DB_NAME has something other than letters, digits, _ . and - in it")
+    if ((${#bad[@]})); then
+        echo "deploy: the app cannot connect to the database with this .env:" >&2
+        printf '  %s\n' "${bad[@]}" >&2
+        echo "  A password that works: openssl rand -hex 24" >&2
+        echo "  .env does not change a database that already exists: see README.md, \"The database password\"" >&2
+        return 1
+    fi
+
+    [[ "$user$password" != *@* ]] ||
+        warn "GEORIVA_DB_$([[ "$user" == *@* ]] && echo USER || echo PASSWORD) contains @, which Martin cannot read: the maps of area statistics will not draw. See README.md, \"The database password\""
+}
+
 # The database image the compose files here name, overrides included, or empty
 # if compose cannot read them.
 db_image() {
@@ -360,6 +400,11 @@ main() {
     if ! config_error="$(docker compose config --quiet 2>&1)"; then
         restore
         die "$version's docker-compose.yml does not accept this .env: ${config_error}"
+    fi
+
+    if ! check_db_login; then
+        restore
+        exit 1
     fi
 
     warn_db_image_change "$old_db_image" "$(db_image)"

@@ -205,11 +205,11 @@ def _midnight(day) -> str:
 class RangeForm(forms.Form):
     """When a fixed product runs: once, over a range (ADR 0066 §9)."""
 
-    start = forms.DateField(label=_("From"), widget=forms.DateInput(attrs={"type": "date"}))
+    start = forms.DateField(label=_("From"), widget=forms.DateInput(format="%Y-%m-%d", attrs={"type": "date"}))
     end = forms.DateField(
         label=_("Up to"),
         help_text=_("Not included: a range of January is from 1 January up to 1 February."),
-        widget=forms.DateInput(attrs={"type": "date"}),
+        widget=forms.DateInput(format="%Y-%m-%d", attrs={"type": "date"}),
     )
 
     def clean(self):

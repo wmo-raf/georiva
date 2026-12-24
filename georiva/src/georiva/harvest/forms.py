@@ -15,8 +15,11 @@ A feed over a forecast store has a Rolling window in place of the fixed one
 
 import json
 from copy import deepcopy
+from datetime import UTC
 
 from django import forms
+from django.utils import timezone
+from django.utils.text import format_lazy
 from django.utils.translation import gettext_lazy as _
 
 from georiva.sources.models import DataFeed, DataFeedForm
@@ -25,9 +28,34 @@ from georiva.sources.models import DataFeed, DataFeedForm
 MAPPINGS = "variable_mappings"
 
 
+class UtcDateTimeField(forms.DateTimeField):
+    """Shows and reads UTC, whatever time zone the admin is in."""
+
+    def prepare_value(self, value):
+        with timezone.override(UTC):
+            return super().prepare_value(value)
+
+    def to_python(self, value):
+        with timezone.override(UTC):
+            return super().to_python(value)
+
+
+def windows_in_utc(form):
+    """The windows say which items a feed takes, and an item's time is UTC."""
+    for name in ("window_start", "window_end", "materialize_start", "materialize_end"):
+        if field := form.fields.get(name):
+            form.fields[name] = UtcDateTimeField(
+                label=field.label,
+                help_text=format_lazy("{} {}", field.help_text, _("In UTC.")),
+                required=field.required,
+                widget=field.widget,
+            )
+
+
 class HarvestFeedForm(DataFeedForm):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        windows_in_utc(self)
         self._keep_one_window()
         if self.instance.is_store:
             # A Store asset is a slice of a store, not a file to copy (ADR 0044).

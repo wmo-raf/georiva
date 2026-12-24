@@ -66,7 +66,7 @@ with a message saying what to set. At minimum:
 | Setting                                                     |                                                                               |
 |-------------------------------------------------------------|-------------------------------------------------------------------------------|
 | `SECRET_KEY`                                                | a long random string: `openssl rand -base64 48`                               |
-| `GEORIVA_DB_USER`, `GEORIVA_DB_PASSWORD`, `GEORIVA_DB_NAME` | database credentials (created on first start)                                 |
+| `GEORIVA_DB_USER`, `GEORIVA_DB_PASSWORD`, `GEORIVA_DB_NAME` | database credentials (created on first start); [not every character works](#the-database-password), `openssl rand -hex 24` does |
 | `MINIO_ROOT_USER`, `MINIO_ROOT_PASSWORD`                    | object-store credentials (password at least 8 characters)                     |
 | `GEORIVA_BASE_DOMAIN`                                       | e.g. `georiva.example.org`; organisations live at `<org>.georiva.example.org` |
 | `MINIO_PUBLIC_ENDPOINT`                                     | `s3.<base domain>` — where push-feed senders upload                           |
@@ -145,7 +145,8 @@ docker compose exec -T georiva-db sh -c 'pg_dump -U "$POSTGRES_USER" -Fc "$POSTG
 2. fetches and checks out that version;
 3. warns about settings the new `.env.sample` lists that your `.env` does not —
    copy over any you need from `../.env.sample`;
-4. validates the compose file against your `.env`, then pulls the images;
+4. validates the compose file and the [database login](#the-database-password)
+   against your `.env`, then pulls the images;
 5. installs the plugins in `plugins.toml` for that version, beside the ones in
    use. This is the step that needs GitHub and PyPI;
 6. restarts the stack (`docker compose up -d`), running any migrations. The web
@@ -183,6 +184,34 @@ error, do not upgrade yet: fix `plugins.toml`, or wait for the network. If it
 ends with `install-plugins: installed`, run `./deploy.sh <new version>`. If you
 upgraded without it and the site is down, `./deploy.sh <old version>` brings it
 back.
+
+**Upgrading from v0.6.0 or older: settings that did nothing now work.** Those
+releases offered them in `.env.sample` and ignored them. Before upgrading, look in
+your `.env` for the ones below; delete or correct any whose value you do not want:
+
+- **Email** (`SMTP_EMAIL_*`): email is now sent, password resets among it.
+- **`DJANGO_ADMINS`**: these addresses are mailed when a page fails with an error.
+  Anything in the value that is not an address is ignored.
+- **`TIME_ZONE`, `LANGUAGE_CODE`**: the admin now starts in them, for every user who
+  has not chosen their own under **Account**. Data times stay in UTC.
+- **`WAGTAIL_SITE_NAME`, `WAGTAILADMIN_BASE_URL`**: the name the admin shows and the
+  address in its emails.
+- **`AWS_ACCESS_KEY_ID`**: now used with `AWS_SECRET_ACCESS_KEY`. With only one of the
+  two set, the other still comes from `MINIO_ROOT_USER` or `MINIO_ROOT_PASSWORD`, so a
+  leftover `AWS_ACCESS_KEY_ID` on the bundled storage is ignored, with a line in the
+  app's log. The tile server now follows both too.
+- **`CORS_ALLOWED_ORIGINS`**, and these with what `.env.sample` says of each:
+  `GEORIVA_FETCH_RUN_DEAD_AFTER_SECONDS`, `GEORIVA_FETCH_RUN_HEARTBEAT_SECONDS`,
+  `GEORIVA_FETCH_RATE_LIMIT_*`, `GEORIVA_TIMESERIES_MAX_DIRECT_ASSETS`,
+  `GEORIVA_TIMESERIES_STORE_*`.
+- **`GEORIVA_WEB_APP_PATH_PREFIX`, `GEORIVA_WEB_APP_MOUNTS`**: plugin apps move to the
+  addresses these give. An empty `GEORIVA_WEB_APP_PATH_PREFIX=` puts them at the site
+  root; delete the line to keep them under `/app/`.
+- **`GEORIVA_GUNICORN_TIMEOUT`**: a web worker that does not answer is replaced after
+  this many seconds, 300 unless set. It was always 30.
+
+`DEBUG` and `AWS_STORAGE_BUCKET_NAME` are gone from `.env.sample`. They still do
+nothing, and can stay in your `.env`.
 
 Do not `git pull` or check out a version by hand first. Step 2 fetches the
 version itself, and the checkout sits on a detached HEAD at the version it runs,
@@ -304,9 +333,51 @@ so the front proxy can take 80/443, remember `GEORIVA_SITE_PORT` is the port
 - **`MINIO_PUBLIC_ENDPOINT`.** Use `s3.<base domain>`, with the port if it is not 80 or
   443. Senders and public asset URLs use it to reach storage. Set
   `MINIO_PUBLIC_ENDPOINT_USE_SSL=true` once TLS is in place.
+- **Email.** Set `SMTP_EMAIL_HOST`, its user and password. The port is 587 unless you
+  set it, and TLS follows the port: 465 uses it from the start, 587 starts it after
+  connecting, 25 does without. Many mail servers accept only their own addresses as the
+  sender: set `SMTP_EMAIL_FROM` if the user name is not one. Test it with
+  `docker compose exec georiva python manage.py sendtestemail you@example.org`. A
+  password reset email links to the hostname the user asked on.
+- **`DJANGO_ADMINS`.** Addresses, comma-separated: `ops@example.org,Amina <amina@example.org>`.
+- **Time zone and language.** `TIME_ZONE` (`Africa/Nairobi`) and `LANGUAGE_CODE` (`fr`)
+  are what the admin starts in; each user can choose their own under **Account**. Times
+  that name data, such as a model run's, are UTC everywhere.
 - **`GEORIVA_TASK_CONTEXT_MODE`.** `strict` (the default) rejects queued tasks that
   carry no context, which tasks queued by older releases do not. Empty the task queues
   before upgrading to `strict`, or run `warn` until they are empty.
+
+### The database password
+
+The login goes into connection strings and PgBouncer's files as you write it, where some
+characters mean something else. `deploy.sh` stops before changing anything if one that
+cannot work is used:
+
+| Setting                | Cannot contain                                                                    |
+|------------------------|-----------------------------------------------------------------------------------|
+| `GEORIVA_DB_PASSWORD`  | `/` `?` `#` `[` `]` `"`, or `%` followed by two of `0-9 a-f A-F`                  |
+| `GEORIVA_DB_USER`      | the same, `:` and spaces                                                          |
+| `GEORIVA_DB_NAME`      | anything but letters, digits, `_`, `.` and `-`                                    |
+
+With `@` in the user or the password everything works but Martin, which draws the maps of
+area statistics; `deploy.sh` warns. `openssl rand -hex 24` makes a password that always works.
+
+These three are used once, to create the database on the first start. Changing them in
+`.env` later does **not** change the database, and the app is then locked out. To change
+the password of a server that has data:
+
+```bash
+docker compose exec georiva-db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "\password"'   # asks for the new one, twice
+# put the same one in .env as GEORIVA_DB_PASSWORD, then at once:
+./deploy.sh "$(sed -n 's/^GEORIVA_TAG=//p' .env | tail -n 1)"
+```
+
+The site cannot connect to the database between the two. To change the user or the name, dump the
+database and restore it into a new one.
+
+If it was the **first install** that failed and there is no data to keep, stop the stack
+(`docker compose down`), correct `.env`, empty the database folder (`docker/db_data`, or
+your `GEORIVA_DB_VOLUME`) and run `deploy.sh` again.
 
 ## Day to day
 
@@ -345,7 +416,9 @@ ones already on the server; for `main` it moves to whatever `main` is now.
   **Package settings** → **Change visibility**.
 - `docker-compose.yml` here is the image-only copy of the root one. CI's
   `compose-drift` job fails when they diverge; see
-  `.github/scripts/check-compose-drift.sh` for the differences it allows.
+  `.github/scripts/check-compose-drift.sh` for the differences it allows. The same
+  script fails when `.env.sample` offers a setting no compose file uses, or compose
+  passes the app or the tile server one its code does not read.
 - After editing `nginx/nginx.conf` or `martin/config.yaml`, run
   `just deploy-config-hashes` and commit the compose files with it. Compose does
   not notice a changed bind-mounted file, so each of the two services carries
@@ -353,5 +426,5 @@ ones already on the server; for `main` it moves to whatever `main` is now.
   fails when a hash is stale, or when a service mounts another file of the
   release without one.
 - `just deploy-test` runs `deploy.sh` against throwaway releases: upgrade,
-  rollback, re-run, and deploys that fail. `just install-plugin-test` runs the
+  rollback, re-run, deploys that fail, and database logins that cannot work. `just install-plugin-test` runs the
   build-time `plugins/install_plugin.sh` against a local git repository.

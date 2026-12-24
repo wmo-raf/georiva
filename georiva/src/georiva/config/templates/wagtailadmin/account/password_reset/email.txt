@@ -1,0 +1,10 @@
+{% comment %}
+    Wagtail's own, with the link on the host the user asked on: an organisation's site, not
+    WAGTAILADMIN_BASE_URL, which is one address for the whole instance.
+{% endcomment %}{% load i18n %}
+{% trans "Please follow the link below to reset your password:" %}
+{{ protocol }}://{{ domain }}{% url 'wagtailadmin_password_reset_confirm' uidb64=uid token=token %}
+
+{% if user.USERNAME_FIELD != "email" %}
+{% trans "Your username (in case you've forgotten):" %} {{ user.get_username }}
+{% endif %}
