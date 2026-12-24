@@ -225,6 +225,8 @@ def materialize_in_lane(asset_id: int, lane: str | None, *, upstream=None, write
                 _pass_on(current)
             except Exception:
                 logger.exception("Materialization: lane %s could not be passed on; the next harvest opens it", current)
+                # Renewed just now, and nothing in it: left taken, no harvest could open it for a day.
+                current.close()
 
 
 @dataclass(frozen=True)

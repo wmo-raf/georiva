@@ -355,6 +355,17 @@ class AFeedMaterializesOneAssetAtATimeTests(MaterializeMixin, TestCase):
 
         self.assertEqual(self.sent, [self.asset_on(4).pk])
 
+    def test_a_lane_that_could_not_be_passed_on_is_opened_by_the_next_harvest(self):
+        """Left taken, it would keep every harvest from sending anything until its lease lapsed (#1077)."""
+        self.harvest()
+        with mock.patch("georiva.harvest.materialize._send_next", side_effect=RuntimeError("database went away")):
+            self.assertEqual(self.materialize_sent(), [MATERIALIZED])
+        self.assertEqual(self.sent, [])
+
+        self.harvest()
+
+        self.assertEqual(self.sent, [self.asset_on(3).pk])
+
     def test_a_task_sent_without_a_lane_sends_nothing_on(self):
         """One sent before lanes existed, still on the queue as they are deployed."""
         self.harvest()
