@@ -581,8 +581,11 @@ def collection_source_tab(request, feed, collection, frame):
 
 
 def definition_collection_remove_confirm(request, feed_pk, link_pk):
-    """Confirmation page before removing a collection link and deleting the collection."""
+    """Confirmation page before removing a collection link and deleting the collection.
+
+    It names the derived products reading or writing the collection, and removing it pauses the live ones."""
     from georiva.core.views.feed_settings import COLLECTIONS, settings_context
+    from georiva.processing import products
     from georiva.sources.models import DataFeedCollectionLink
 
     feed = get_org_object_or_404(request, DataFeed, pk=feed_pk)
@@ -590,10 +593,14 @@ def definition_collection_remove_confirm(request, feed_pk, link_pk):
     base_link = get_org_object_or_404(request, DataFeedCollectionLink, pk=link_pk, data_feed=feed)
     link = base_link.get_real_instance()
     collection = link.collection
+    losing_outputs, losing_inputs = products.losing_with([collection], collection.catalog.organisation)
 
     if request.method == "POST":
         collection_name = collection.name
-        collection.delete()  # cascades: link → Variables → Items → Assets
+        with transaction.atomic():
+            # Kept, but paused, as when the whole feed is deleted: every run would fail.
+            products.pause_losing([*losing_outputs, *losing_inputs])
+            collection.delete()  # cascades: link → Variables → Items → Assets
         messages.success(request, _("'%s' and all its data have been deleted.") % collection_name)
         return redirect("data_feed_settings_collections", pk=feed_pk)
 
@@ -610,6 +617,8 @@ def definition_collection_remove_confirm(request, feed_pk, link_pk):
             ),
             "link": link,
             "collection": collection,
+            "losing_outputs": losing_outputs,
+            "losing_inputs": losing_inputs,
         },
     )
 

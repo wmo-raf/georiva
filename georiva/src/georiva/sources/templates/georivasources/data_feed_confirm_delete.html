@@ -62,33 +62,13 @@
             font-weight: 600;
         }
 
-        .dfd-external-box {
-            background: color-mix(in srgb, var(--w-color-warning-100) 25%, transparent);
-            border: 1px solid color-mix(in srgb, var(--w-color-warning-100) 80%, transparent);
-            border-radius: 6px;
-            padding: 1.1em 1.25em;
-            margin-bottom: 1.5em;
-            font-size: 0.9em;
-        }
-
-        .dfd-external-title {
-            font-weight: 700;
-            margin: 0 0 0.5em;
-            font-size: 0.95em;
-        }
-
-        .dfd-external-list {
-            margin: 0.5em 0 0 1.2em;
-            padding: 0;
-            line-height: 1.8;
-        }
-
         .dfd-actions {
             display: flex;
             gap: 1em;
             margin-top: 1.5em;
         }
     </style>
+    {% include "georivasources/_losing_products_css.html" %}
 {% endblock %}
 
 {% block tab_content %}
@@ -132,28 +112,7 @@
         </p>
     </div>
 
-    {% if losing_outputs or losing_inputs %}
-        <div class="dfd-external-box">
-            <p class="dfd-external-title">{% trans "Derived products that lose what they need" %}</p>
-            <p>{% trans "These products are kept, but paused if they are live: without these collections every run would fail. Change what they read or where they write, then resume them." %}</p>
-            {% if losing_outputs %}
-                <p>{% trans "Their outputs are deleted with the catalog:" %}</p>
-                <ul class="dfd-external-list dfd-products-outputs">
-                    {% for entry in losing_outputs %}
-                        <li><strong>{{ entry.product.name }}</strong> — {% for collection in entry.collections %}{{ collection.name }}{% if not forloop.last %}, {% endif %}{% endfor %}</li>
-                    {% endfor %}
-                </ul>
-            {% endif %}
-            {% if losing_inputs %}
-                <p>{% trans "They read collections that are deleted:" %}</p>
-                <ul class="dfd-external-list dfd-products-inputs">
-                    {% for entry in losing_inputs %}
-                        <li><strong>{{ entry.product.name }}</strong> — {% for collection in entry.collections %}{{ collection.name }}{% if not forloop.last %}, {% endif %}{% endfor %}</li>
-                    {% endfor %}
-                </ul>
-            {% endif %}
-        </div>
-    {% endif %}
+    {% include "georivasources/_losing_products.html" %}
 
     <form method="post">
         {% csrf_token %}
