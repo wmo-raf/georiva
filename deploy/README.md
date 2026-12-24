@@ -130,6 +130,8 @@ Details: [Updating a plugin](../docs/plugins/installation.md#updating-a-plugin).
 
 ## Upgrade
 
+Coming from v0.6.0 or older, follow [the steps for it](#from-v060-or-older) instead of the last command here.
+
 Read the release notes first: they call out anything to do by hand. Then back
 up the database, because [migrations do not roll back](#rollback):
 
@@ -157,7 +159,7 @@ docker compose exec -T georiva-db sh -c 'pg_dump -U "$POSTGRES_USER" -Fc "$POSTG
 If step 4 or 5 fails — a new required setting, images CI has not finished
 publishing, a plugin that cannot be fetched or conflicts with the release —
 nothing has restarted, and the checkout and `GEORIVA_TAG` are put back as they
-were.
+were. So they are when you press Ctrl-C or lose the connection before step 6.
 
 If step 6 fails, `deploy.sh` prints which service failed and the end of its log.
 If the containers were already replaced, `.env` and the checkout stay on the new
@@ -169,25 +171,61 @@ to start: container georiva-georiva-1 is unhealthy`, it took longer. Follow it w
 `docker compose logs -f georiva`; once the app is up, run the same `./deploy.sh`
 command again to start what was waiting for it.
 
-**Upgrading from v0.6.0 or older, with plugins.** The `deploy.sh` of those
-releases does not have step 5, and it is the one that runs this upgrade: a plugin
-that cannot be installed takes the site down. Run that step yourself first, from
-`deploy/`, with the version you are going to:
+### Good to know
+
+Do not `git pull` or check out a version by hand first. Step 2 fetches the
+version itself, and the checkout sits on a detached HEAD at the version it runs,
+so there is no branch for `pull` to move — and moving the files without
+`deploy.sh` leaves `GEORIVA_TAG` and the running images on the old version.
+
+An upgrade runs with the `deploy.sh` you already have: the script reads itself
+in full before step 2 replaces it. A change a release makes to `deploy.sh`
+takes effect from the next run — a new subcommand is there as soon as the
+upgrade finishes, a change to how upgrades work applies to the upgrade after
+this one. A change to `docker-compose.yml` applies at once, whichever `deploy.sh`
+runs.
+
+**Recreating the proxy and Martin by hand.** To make both start again with the
+`nginx/nginx.conf` and `martin/config.yaml` now in the checkout, whatever the
+release:
 
 ```bash
-GEORIVA_TAG=<new version> docker compose run --rm --no-deps georiva-plugins \
-    install-plugins --site /georiva/site-plugins/.prepared
+docker compose up -d --force-recreate --no-deps georiva-web-proxy georiva-martin
 ```
 
-It pulls the new image and changes nothing that is running. If it ends with an
-error, do not upgrade yet: fix `plugins.toml`, or wait for the network. If it
-ends with `install-plugins: installed`, run `./deploy.sh <new version>`. If you
-upgraded without it and the site is down, `./deploy.sh <old version>` brings it
-back.
+### From v0.6.0 or older
 
-**Upgrading from v0.6.0 or older: settings that did nothing now work.** Those
-releases offered them in `.env.sample` and ignored them. Before upgrading, look in
-your `.env` for the ones below; delete or correct any whose value you do not want:
+This one upgrade has steps of its own, because the old `deploy.sh` runs it. From `deploy/`, after
+the [backup](#upgrade), with the version you are going to in place of `<new version>`:
+
+1. Read [the settings that now work](#settings-that-did-nothing-now-work) and correct your `.env`.
+2. If `plugins.toml` lists plugins, install them beside the ones in use. This changes nothing
+   that is running. Go on only if it ends with `install-plugins: installed`; otherwise see
+   [below](#plugins-first).
+
+   ```bash
+   GEORIVA_TAG=<new version> docker compose run --rm --no-deps georiva-plugins \
+       install-plugins --site /georiva/site-plugins/.prepared
+   ```
+
+3. Take [the queue](#the-queue) along, and upgrade. The site is down from the second command on.
+   To leave the queue behind, run only the last one.
+
+   ```bash
+   GEORIVA_TAG=<new version> docker compose pull
+   docker compose stop
+   docker volume create --label com.docker.compose.project=georiva --label com.docker.compose.volume=georiva-redis georiva_georiva-redis
+   docker run --rm --volumes-from "$(docker compose ps --all --quiet georiva-redis)" -v georiva_georiva-redis:/carried \
+       --entrypoint cp redis:8.4.8-alpine3.22 -a /data/. /carried/
+   ./deploy.sh <new version>
+   ```
+
+4. Look for [data the old release left wrong](#data-the-old-release-left-wrong).
+
+#### Settings that did nothing now work
+
+Older releases offered these in `.env.sample` and ignored them. Delete or correct any in your
+`.env` whose value you do not want:
 
 - **Email** (`SMTP_EMAIL_*`): email is now sent, password resets among it.
 - **`DJANGO_ADMINS`**: these addresses are mailed when a page fails with an error.
@@ -213,29 +251,29 @@ your `.env` for the ones below; delete or correct any whose value you do not wan
 `DEBUG` and `AWS_STORAGE_BUCKET_NAME` are gone from `.env.sample`. They still do
 nothing, and can stay in your `.env`.
 
-**Upgrading from v0.6.0 or older: the queue.** Redis holds the tasks and storage
-events still waiting. Up to v0.6.0 its data was in a volume without a name; it is now
-in `georiva-redis`, which starts empty, so an upgrade leaves what is waiting behind.
-To take it along, run this from `deploy/` in place of a plain `./deploy.sh`. The site is
-down from the second command on:
+#### Plugins first
 
-```bash
-GEORIVA_TAG=<new version> docker compose pull
-docker compose stop
-docker volume create --label com.docker.compose.project=georiva --label com.docker.compose.volume=georiva-redis georiva_georiva-redis
-docker run --rm --volumes-from "$(docker compose ps --all --quiet georiva-redis)" -v georiva_georiva-redis:/carried \
-    --entrypoint cp redis:8.4.8-alpine3.22 -a /data/. /carried/
-./deploy.sh <new version>
-```
+The old `deploy.sh` does not install the plugins before it restarts the stack, so a plugin that
+cannot be installed takes the site down. If step 2 ends with an error, do not upgrade yet: fix
+`plugins.toml`, or wait for the network. If you upgraded without it and the site is down,
+`./deploy.sh <old version>` brings it back.
+
+#### The queue
+
+Redis holds the tasks and storage events still waiting. Up to v0.6.0 its data was in a volume
+without a name; it is now in `georiva-redis`, which starts empty, so a plain upgrade leaves what
+is waiting behind.
 
 If `deploy.sh` stops before the restart, `docker compose up -d` brings the old version
-back with its queue; run all of it again for the next attempt.
+back with its queue; run all of step 3 again for the next attempt. If it was killed there, by
+Ctrl-C or a lost connection, the old script leaves `.env` on the new version: run
+`./deploy.sh <old version>` first.
 
 After a rollback to v0.6.0 the same applies to upgrading again: run all of it, or tasks
 from before the rollback can come back and run late. If the copy says `are the same file`,
 Redis is on the new volume already, and there is nothing to copy.
 
-You can also leave the queue behind. The sweeps, most of them every 5 minutes, find again
+If you leave the queue behind, the sweeps, most of them every 5 minutes, find again
 the files that arrived, the fetch runs that stopped, and the area statistics missing from
 the last 7 days. What they do not find:
 
@@ -248,25 +286,40 @@ the last 7 days. What they do not find:
 - a collection's extent after items were deleted: `manage.py recalculate_extents`;
 - older area statistics, if boundaries had just been loaded again: `manage.py compute_boundary_stats --all`.
 
-Do not `git pull` or check out a version by hand first. Step 2 fetches the
-version itself, and the checkout sits on a detached HEAD at the version it runs,
-so there is no branch for `pull` to move — and moving the files without
-`deploy.sh` leaves `GEORIVA_TAG` and the running images on the old version.
+#### Data the old release left wrong
 
-An upgrade runs with the `deploy.sh` you already have: the script reads itself
-in full before step 2 replaces it. A change a release makes to `deploy.sh`
-takes effect from the next run — a new subcommand is there as soon as the
-upgrade finishes, a change to how upgrades work applies to the upgrade after
-this one. A change to `docker-compose.yml` applies at once, whichever `deploy.sh`
-runs.
+Three of the bugs fixed in this release left something behind. The upgrade does not repair it.
 
-**Recreating the proxy and Martin by hand.** To make both start again with the
-`nginx/nginx.conf` and `martin/config.yaml` now in the checkout, whatever the
-release:
+- **Files and dates of deleted items.** Up to v0.6.0 every `docker compose down` emptied the queue,
+  and with it the deletions still waiting. Run the two commands for deleted items' files and for
+  extents [above](#the-queue) once. For what deleted *collections* left, list the folders that belong
+  to none, in `docker compose exec georiva python manage.py shell`:
 
-```bash
-docker compose up -d --force-recreate --no-deps georiva-web-proxy georiva-martin
-```
+  ```python
+  from georiva.core.models import Asset, Collection
+  from georiva.core.storage import storage
+  from georiva.timeseries_store.models import TimeseriesStore
+
+  owned = {f"{c.catalog.storage_prefix}/{c.slug}" for c in Collection.objects.all()}
+  for bucket in (storage.assets, storage.zarr):
+      for org in bucket.list_directories():
+          for catalog in bucket.list_directories(org):
+              for folder in bucket.list_directories(catalog):
+                  used = Asset.objects.filter(href__startswith=f"{folder}/").exists() or TimeseriesStore.objects.filter(repo_path__startswith=f"{folder}/").exists()
+                  if folder not in owned and not used:
+                      print(bucket.bucket_name, folder)
+  ```
+
+  Check the list, then delete a folder's files with
+  `for key in bucket.list_keys(folder): bucket.delete(key)`, naming the bucket and the folder yourself.
+- **Harvest feeds' windows.** On a feed's settings the dates were read in the time zone the user had
+  chosen under **Account**, not in UTC: midnight typed in Nairobi was stored as 21:00 UTC the day
+  before. Dates given in the wizard were right. They are now shown in UTC: open **Settings →
+  Schedule** of each harvest feed and correct any that is some hours off. The next harvest adds the
+  items that were missing; ones outside the corrected window stay until you delete them.
+- **Plugins built into your own image** (`plugins/install_plugin.sh`) from a git repository not on
+  GitHub: the tag was ignored and the default branch installed. Build the image again. If that branch
+  was ahead of the tag, its migrations have run: pin a tag that has them.
 
 ## Upgrading the database image
 
@@ -376,7 +429,9 @@ so the front proxy can take 80/443, remember `GEORIVA_SITE_PORT` is the port
   password reset email links to the hostname the user asked on.
 - **`DJANGO_ADMINS`.** Addresses, comma-separated: `ops@example.org,Amina <amina@example.org>`.
 - **Time zone and language.** `TIME_ZONE` (`Africa/Nairobi`) and `LANGUAGE_CODE` (`fr`)
-  are what the admin starts in; each user can choose their own under **Account**. Times
+  are what the admin starts in; each user can choose their own under **Account**, which lists
+  the languages there are (`pt` is Portugal's, `pt-br` Brazil's). Any other leaves the admin
+  in English, with a line in the app's log. Times
   that name data, such as a model run's, are UTC everywhere.
 - **`GEORIVA_TASK_CONTEXT_MODE`.** `strict` (the default) rejects queued tasks that
   carry no context, which tasks queued by older releases do not. Empty the task queues
@@ -451,7 +506,7 @@ Redis writes its data to disk when it is stopped. While it runs it does so once 
 anything changed, every 5 minutes after 100 changes and every minute after 10,000. If it is
 killed or the server loses power, tasks queued since the last write are lost, and ones
 finished since then can run again. What is found again by itself, and what is not, is
-listed under [Upgrade](#upgrade).
+listed under [The queue](#the-queue).
 
 To empty the queue, for example after restoring an older database dump, whose tasks would
 be about data that is no longer there:
@@ -482,6 +537,6 @@ docker compose up -d
   fails when a hash is stale, or when a service mounts another file of the
   release without one.
 - `just deploy-test` runs `deploy.sh` against throwaway releases: upgrade,
-  rollback, re-run, deploys that fail, database logins that cannot work, and queued work
+  rollback, re-run, deploys that fail or are killed, the commands above for v0.6.0, database logins that cannot work, and queued work
   kept across all of them. `just install-plugin-test` runs the
   build-time `plugins/install_plugin.sh` against a local git repository.

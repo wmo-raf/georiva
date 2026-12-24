@@ -6,8 +6,15 @@
 # What it holds: whichever way a server moves between releases, its web proxy
 # and Martin end up on the config files of the release it moved to. The files
 # are bind-mounted, and git replaces a file rather than writing into it, so a
-# container that is left running keeps the old one. And that a deploy which
-# fails either changes nothing or says how to go back (#1085).
+# container that is left running keeps the old one. And, since #1085:
+#
+#   - a deploy that fails, or is killed, changes nothing or says how to go back
+#   - upgrading from v0.6.0 works, with README.md's own commands
+#   - `deploy.sh plugins` waits for a slow app, and installs on a stopped stack
+#   - a database login that cannot work is refused, and any that can is not
+#   - queued work outlives `docker compose down`, an upgrade and a rollback
+#   - the images a rollback needs are kept
+#   - PgBouncer and gunicorn get the timeouts the settings say
 #
 # The compose file, nginx.conf and deploy.sh are this checkout's own, except in
 # v0.6.0, which is the real release. Every service but the proxy is a stub that
@@ -351,22 +358,31 @@ mv "$work/stub/network-down" "$work/stub/network-up"
 
 # --- upgrading from v0.6.0 when they cannot be installed ---------------------------
 
+# The commands README.md gives in "From v0.6.0 or older": its nth block, without the
+# deploy.sh, for this run's project instead of georiva and v0.3.0.
+readme_commands() {
+    awk -v n="$1" '/^### From v0.6.0 or older$/ { on = 1; next } /^#/ { on = 0 }
+        /^ *```/ { inside = !inside; blocks += on && inside; next } on && inside && blocks == n' "$repo/deploy/README.md" |
+        sed "/^ *\.\/deploy\.sh/d; s/<new version>/v0.3.0/; s/=georiva /=$COMPOSE_PROJECT_NAME /; s/georiva_georiva-redis/${COMPOSE_PROJECT_NAME}_georiva-redis/g; s/^\( *GEORIVA_TAG=[^ ]*\) docker compose pull/true/"
+}
+
 # Its deploy.sh does not install them first, so README.md has the operator do it.
 prepare_by_hand() {
-    (cd "$server" && GEORIVA_TAG="$1" docker compose run --rm --no-deps -T georiva-plugins \
-        install-plugins --site /georiva/site-plugins/.prepared) >/dev/null 2>&1 && echo ready || echo refused
+    readme_commands 1 >"$work/prepare"
+    (cd "$server" && bash -euo pipefail "$work/prepare") >"$work/prepare.log" 2>&1 || { echo refused; return; }
+    tail -n 1 "$work/prepare.log"
 }
 
 what="upgrade from v0.6.0"
 deploy v0.6.0
 mv "$work/stub/network-up" "$work/stub/network-down"
-check "$what, without a network: the check by hand" refused "$(prepare_by_hand v0.3.0)"
+check "$what, without a network: the check by hand" refused "$(prepare_by_hand)"
 check "$what, without a network: after the check" "v0.6.0 running" "$(runs)"
 deploy_fails "$what, without a network and without the check" v0.3.0
 deploy v0.6.0
 check "$what, without a network: rolled back, still without" "v0.6.0 running" "$(runs)"
 mv "$work/stub/network-down" "$work/stub/network-up"
-check "$what: the check by hand" ready "$(prepare_by_hand v0.3.0)"
+check "$what: the check by hand" "install-plugins: installed" "$(prepare_by_hand)"
 check "$what: the live plugins after the check" v0.6.0 "$(plugins_from)"
 check "$what: the ones the check installed" v0.3.0 "$(plugins_from .prepared)"
 deploy v0.3.0
@@ -530,10 +546,7 @@ queue_task two
 compose_quietly up -d --force-recreate --no-deps --wait georiva-redis
 check "queued work after Redis is recreated" "one two" "$(queued)"
 
-# The commands README.md gives, for this run's project instead of georiva.
-sed -n '/^\*\*Upgrading from v0.6.0 or older: the queue/,/^\.\/deploy\.sh/p' "$repo/deploy/README.md" |
-    sed -n '/^```bash$/,$p' | sed "1d; /^\.\/deploy\.sh/d; s/<new version>/v0.3.0/; s/=georiva /=$COMPOSE_PROJECT_NAME /; s/georiva_georiva-redis/${COMPOSE_PROJECT_NAME}_georiva-redis/g; s/^docker compose pull/true/" \
-    >"$work/carry-over"
+readme_commands 2 >"$work/carry-over"
 carry_over() { (cd "$server" && bash -euo pipefail "$work/carry-over") >"$work/carry-over.log" 2>&1 || { cat "$work/carry-over.log"; exit 1; }; }
 
 # From scratch: a server that has never run a release with the volume.
@@ -550,11 +563,14 @@ queue_task one
 deploy v0.3.0
 check "$what without carrying it over" "" "$(queued)"
 
+# Both of README.md's steps in one upgrade.
 from_v0_6_0
 queue_task one
+check "$what: the plugins first" "install-plugins: installed" "$(prepare_by_hand)"
 carry_over
 deploy v0.3.0
 check "$what" "one" "$(queued)"
+check "$what: the plugins" "v0.3.0 v0.3.0 running" "$(plugins_from) $(runs)"
 
 what="queued work, rolling back to v0.6.0"
 queue_task two
