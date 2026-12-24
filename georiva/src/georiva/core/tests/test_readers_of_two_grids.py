@@ -156,6 +156,18 @@ class TwoGridsTests(TestCase):
 
         self.assertEqual((grid.data.shape, grid.transform.a), ((20, 20), 1.0))
 
+    def test_areas_are_counted_where_the_values_of_a_0_to_360_grid_are_read(self):
+        """The recorded grid is the file's own; its values are read from 180 west (#1077)."""
+        for case in ("the Item says it", "each Asset says it"):
+            with self.subTest(case):
+                self.record(self.wide, [-5.0, -90.0, 365.0, 90.0], 37, 18)  # its first column repeated at the end
+
+                grid = _grid_of(self.collection)
+
+                self.assertEqual((grid.transform.c, grid.transform.a, grid.data.shape), (-185.0, 10.0, (18, 36)))
+                self.assertEqual(self.wide.assets.get().grid.bounds, (-5.0, -90.0, 365.0, 90.0))
+            self.record(self.small, SMALL, 80, 100)
+
     def test_a_template_sizes_its_cells_by_the_variable_it_reads(self):
         self.two()
 

@@ -523,15 +523,13 @@ def _harvest_mapping(request, feed, variable, frame):
     return variable_mapping_tab(request, _real(feed), variable, frame)
 
 
-def _is_mapped(feed, variable):
-    """Whether a harvest's Variable is read from upstream. A vector is computed from two others (ADR
+def _has_mapping_tab(feed, variable):
+    """Whether what a Variable is read from is asked on a tab: a harvest's is. A vector is computed from two others (ADR
     0048), so it has no Mapping tab — unless it was mapped by mistake before, to unmap it (#1077)."""
-    from georiva.core.models.variable import VECTOR_TRANSFORMS
-
     real = _real(feed)
     if not _is_harvest(real):
         return False
-    return variable.transform_type not in VECTOR_TRANSFORMS or real.variable_mappings.filter(variable=variable).exists()
+    return not variable.is_vector or real.variable_mappings.filter(variable=variable).exists()
 
 
 CATALOG_TABS = [FeedTab("identity", _("Identity"), _catalog_identity)]
@@ -546,7 +544,7 @@ COLLECTION_TABS = [
     ),
 ]
 VARIABLE_TABS = [
-    FeedTab("mapping", _("Mapping"), _harvest_mapping, applies=_is_mapped),
+    FeedTab("mapping", _("Mapping"), _harvest_mapping, applies=_has_mapping_tab),
 ]
 
 

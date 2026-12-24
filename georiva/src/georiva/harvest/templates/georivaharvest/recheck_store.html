@@ -119,6 +119,12 @@
                     {% for name in lost_selections %}<strong>{{ name }}</strong>{% if not forloop.last %}, {% endif %}{% endfor %}.
                 </p>
             {% endif %}
+            {% if crossing %}
+                <p class="hrc-note">
+                    {% trans "The maps of these cross the 180° line, and GeoRiva cannot read the part past it yet. This feed goes on reading them as it did:" %}
+                    {% for array in crossing %}<strong>{{ array.title|default:array.path }}</strong>{% if not forloop.last %}, {% endif %}{% endfor %}.
+                </p>
+            {% endif %}
             {% if unoffered %}
                 <p class="hrc-note">{% trans "GeoRiva cannot show these yet:" %}</p>
                 <ul class="hrc-note">

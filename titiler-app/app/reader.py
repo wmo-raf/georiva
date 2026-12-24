@@ -91,13 +91,13 @@ class ResilientReader(Reader):
     neither is read in its own dtype, as it is.
 
     A map kept on longitudes 0..360 is read from 180 west, so a place west of
-    Greenwich is on it (:mod:`app.longitudes`).
+    Greenwich is on it, and one that says no projection as latitudes and
+    longitudes (:mod:`app.longitudes`).
     """
 
     def __attrs_post_init__(self):
         self._open()
-        view = self._ctx_stack.enter_context(longitudes.from_180_west(self.dataset))
-        self._from_180_west = view is not None
+        view, self._from_180_west = self._ctx_stack.enter_context(longitudes.from_180_west(self.dataset))
         if view is not None:
             self.dataset = view
             super().__attrs_post_init__()

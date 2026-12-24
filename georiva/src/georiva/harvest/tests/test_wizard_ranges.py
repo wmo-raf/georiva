@@ -13,8 +13,10 @@ from django.urls import reverse
 from georiva.core.models import Catalog, Unit, Variable
 from georiva.harvest.harvester import harvest
 from georiva.harvest.models import HarvestFeed
+from georiva.harvest.settings_forms import HarvestScheduleForm
 from georiva.harvest.upstream import AssetProbe, UpstreamAsset
 
+from .support import HarvestFeedMixin
 from .test_harvest_wizard import BUCKET, COG, WizardMixin, month, step
 from .test_harvest_wizard_store import RUN_STEP_GRID, WHOLE_FIELD, StoreWizardMixin
 from .test_settings_add_variables import ItemsFeedMixin, StoreFeedMixin
@@ -176,6 +178,33 @@ class TheLastDayTests(WizardMixin, TestCase):
 
         feed.refresh_from_db()
         self.assertEqual((feed.interval_minutes, feed.window_end), (720, end))
+
+
+class AnEndTypedAsADayTests(HarvestFeedMixin, TestCase):
+    """On Schedule, as in the wizard, a day with no time is the whole of that day where a window ends."""
+
+    ENDS = ("window_end", "materialize_end")
+
+    def read(self, **typed):
+        kept = {"name": "x", "interval_minutes": self.feed.interval_minutes}
+        form = HarvestScheduleForm({**kept, **typed}, instance=self.feed)
+        self.assertTrue(form.is_valid(), form.errors)
+        return form.cleaned_data
+
+    def test_a_window_ends_with_the_day_and_starts_with_it(self):
+        read = self.read(**dict.fromkeys(("window_start", "materialize_start", *self.ENDS), "2026-01-15"))
+
+        for name in self.ENDS:
+            self.assertEqual(read[name], datetime(2026, 1, 15, 23, 59, 59, tzinfo=UTC), name)
+        for name in ("window_start", "materialize_start"):
+            self.assertEqual(read[name], datetime(2026, 1, 15, tzinfo=UTC), name)
+
+    def test_a_time_that_is_typed_is_kept_midnight_too(self):
+        for typed in ("2026-01-15 00:00", "2026-01-15T00:00:00Z"):
+            read = self.read(**dict.fromkeys(self.ENDS, typed))
+            for name in self.ENDS:
+                with self.subTest(typed, name=name):
+                    self.assertEqual(read[name], datetime(2026, 1, 15, tzinfo=UTC))
 
 
 class NamesThatAreTooLongTests(WizardMixin, TestCase):

@@ -4,7 +4,8 @@ Read this when you upgrade an instance to the release holding #1074. That releas
 wrong place, at the wrong time or with the wrong values, and files that were lost while the admin said "Completed".
 
 It corrects **new** ingestions. It does not touch what is already stored, and no list of affected data was made for you:
-nobody has inspected an operational instance. This page says what to look for and how to repair it.
+nobody has inspected an operational instance. This page says what to look for and how to repair it. If the instance has
+harvest feeds, read [After the harvest corrections](upgrade-harvest-corrections.md) (#1077) as well.
 
 **What was tested.** Each Python snippet was run once in a test database holding one item of two variables, to see that it
 runs. Nothing on this page has been run against real data, and a step marked *not run* has not been carried

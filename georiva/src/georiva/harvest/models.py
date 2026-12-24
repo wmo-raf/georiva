@@ -15,6 +15,8 @@ from django.contrib.postgres.fields import ArrayField
 from django.core.exceptions import ValidationError
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models, transaction
+from django.db.models.signals import post_delete
+from django.dispatch import receiver
 from django.utils import timezone
 from django.utils.text import slugify
 from django.utils.translation import gettext_lazy as _
@@ -160,6 +162,16 @@ class HarvestFeed(DataFeed):
         help_text=_(
             "The raster asset keys the Upstream survey last saw — for an upstream store, the paths of the "
             'arrays it offered — each as {"key": …, "title": …}.'
+        ),
+    )
+    last_read_from = models.JSONField(
+        default=dict,
+        db_default={},
+        blank=True,
+        editable=False,
+        help_text=(
+            "The field each unmapped Variable was last read from, by the Variable's id. Mapped again to another, "
+            "it takes the vectors still computed from that field along (ADR 0048)."
         ),
     )
     allow_http = models.BooleanField(
@@ -407,6 +419,22 @@ class HarvestFeed(DataFeed):
         mappings = self.variable_mappings.select_related("variable")
         return {m.field_key: m.variable for m in mappings if m.variable.collection_id == collection.pk}
 
+    def read_from(self) -> dict[int, dict]:
+        """What each mapped Variable is read from as the mapping is saved now, by the Variable's id."""
+        return {row.variable_id: row.read_from for row in VariableMapping.objects.filter(feed=self)}
+
+    def harvest_if_remapped(self, before: dict[int, dict]) -> None:
+        """Harvest once this is committed if a Variable is read otherwise than it was ``before``
+        (`read_from`), so what was harvested follows (#1077). One only unmapped keeps its rows as they are;
+        a vector, computed from its two parts again, does not. Where no harvest can start, another running,
+        the change stays due (`VariableMapping.recheck_due`)."""
+        from georiva.core.models import Variable
+
+        now = self.read_from()
+        unmapped = Variable.objects.filter(pk__in=before.keys() - now.keys())
+        if any(before.get(pk) != said for pk, said in now.items()) or any(v.is_vector for v in unmapped):
+            transaction.on_commit(self.run_now)
+
     # ── Runs ────────────────────────────────────────────────────────────────
 
     def run_now(self, collection=None, *, user=None, async_run: bool = True):
@@ -560,7 +588,12 @@ class VariableMapping(models.Model):
         if self.selection is None:
             self.selection = {}
         was = type(self).objects.filter(pk=self.pk).first() if self.pk else None
-        if was is None or was.field_key == self.field_key:
+        if was is None:
+            with transaction.atomic():
+                super().save(*args, **kwargs)
+                self._take_up_vectors()
+            return
+        if was.field_key == self.field_key:
             super().save(*args, **kwargs)
             return
         # Said of the array it was read from, not of this one.
@@ -568,6 +601,16 @@ class VariableMapping(models.Model):
         with transaction.atomic():
             super().save(*args, **kwargs)
             self._move_vectors(was.field_key)
+
+    def _take_up_vectors(self) -> None:
+        """A Variable mapped again takes along what is still computed from the field it was read from
+        before it was unmapped, unless another Variable reads that field now (#1077)."""
+        feed = HarvestFeed.objects.select_for_update(of=("self",)).filter(pk=self.feed_id).first()
+        if feed is None or (was := feed.last_read_from.pop(str(self.variable_id), None)) is None:
+            return
+        HarvestFeed.objects.filter(pk=feed.pk).update(last_read_from=feed.last_read_from)
+        if was not in {row.field_key for row in VariableMapping.objects.filter(feed=feed)}:
+            self._move_vectors(was)
 
     def _move_vectors(self, was: str) -> None:
         """Have each vector Variable computed from the field `was` computed from this row's field instead
@@ -600,3 +643,13 @@ class VariableMapping(models.Model):
         collection = self.feed.collection
         if collection is not None and self.variable.collection_id != collection.pk:
             raise ValidationError({"variable": _("This Variable does not belong to the feed's collection.")})
+
+
+@receiver(post_delete, sender=VariableMapping)
+def remember_what_it_was_read_from(sender, instance, **kwargs):
+    """Keep what an unmapped Variable was read from, however its row was removed, for `_take_up_vectors`."""
+    with transaction.atomic():
+        feed = HarvestFeed.objects.select_for_update(of=("self",)).filter(pk=instance.feed_id).first()
+        if feed is not None:
+            said = {**feed.last_read_from, str(instance.variable_id): instance.field_key}
+            HarvestFeed.objects.filter(pk=feed.pk).update(last_read_from=said)

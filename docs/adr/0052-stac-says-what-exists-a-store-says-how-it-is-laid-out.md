@@ -71,7 +71,9 @@ be opened.**
    *Amended by wmo-raf/georiva#1077:* **a harvest goes by the store's layout as the survey did.** It does not take the
    collection's chunking into account, and reads each array's axes in the order the array names them, whatever order
    the collection lists them in. Which kind each axis is, and the values an extra axis may take, stay the collection's
-   to say.
+   to say. So an array the two do not give the same set of axes is refused at setup, saying which they disagree on:
+   a harvest could never read it. (A store whose own names its collection does not know is still read under the
+   collection's.)
 
 2. **The datacube extension is the fallback, and says so.** When a store cannot be opened (a place the survey does
    not read from, a store that needs an account), the survey falls back to the collection's `cube:variables`. If

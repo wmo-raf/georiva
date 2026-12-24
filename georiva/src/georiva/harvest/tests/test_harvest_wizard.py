@@ -1008,7 +1008,7 @@ class WizardConfirmsWhereFilesAreTests(WizardMixin, TestCase):
             },
         )
         pacific = f"https://{BUCKET_HOST}/1-pacific.tif"
-        self.upstream.probes[pacific] = AssetProbe(readable=True, misplaced="its map crosses the 180° line")
+        self.upstream.probes[pacific] = AssetProbe(readable=True, why_misplaced="its map crosses the 180° line")
         self.reach_step(4)
 
         page = self.client.get(step(4))

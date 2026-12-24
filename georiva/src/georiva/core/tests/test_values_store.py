@@ -28,6 +28,7 @@ from georiva.core.models.variable import VectorComponents
 from georiva.harvest import upstream
 from georiva.harvest.models import HarvestFeed
 from georiva.harvest.testing import LocalStore, StoreArray, StoreVariable, StoreVector
+from georiva.harvest.upstream import read_store_arrays
 from georiva.organisations.testing import make_organisation
 
 STORE = "https://dynamical-noaa-gfs.s3.us-west-2.amazonaws.com/noaa-gfs-forecast-virtual/v0.1.0.icechunk"
@@ -342,6 +343,31 @@ class PackedStoreTests(ReadsALocalStore, SimpleTestCase):
 
         with self.assertRaisesRegex(values.StoreUnreadable, "packed"):
             self.read()
+
+    def test_packed_latitudes_and_longitudes_place_a_map_by_their_real_values(self):
+        def pack(scale):
+            def build(store):
+                for name, real in (("latitude", self.store.latitudes), ("longitude", self.store.longitudes)):
+                    zarr.create_array(
+                        store,
+                        name=name,
+                        shape=(len(real),),
+                        dtype="i4",
+                        dimension_names=[name],
+                        attributes={"scale_factor": scale, "add_offset": 1.0, "units": "degrees"},
+                        overwrite=True,
+                    )[:] = np.round((np.array(real) - 1) / scale)
+
+            return build
+
+        # Read raw, the first would be placed at twice its degrees and the second off the globe.
+        for scale in (0.5, 0.01):
+            with self.subTest(scale):
+                self.store.commit(pack(scale))
+                array = self.store.arrays[0].path
+
+                np.testing.assert_allclose(values.field(self.store.at(array, 0, 0)).bounds, (0, -20, 80, 20))
+                self.assertEqual(read_store_arrays(self.store.storage)[array].why_misplaced, "")
 
     def test_a_vector_is_computed_from_the_real_values_of_its_parts(self):
         self.write(stored_numbers(-32768, rest=30), {"scale_factor": 0.1, "_FillValue": -32768}, name="u")

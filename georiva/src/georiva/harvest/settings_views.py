@@ -13,7 +13,6 @@ from django.utils.translation import gettext as _
 
 from georiva.core import feed_permissions
 from georiva.core.models import Variable
-from georiva.core.models.variable import VECTOR_TRANSFORMS
 from georiva.organisations.access import scoped_queryset
 
 from .models import HarvestFeed, vectors_over
@@ -91,9 +90,11 @@ def variable_mapping_tab(request, feed, variable, frame):
     # The feed's to change, not the Collection's.
     editable = feed_permissions.editable_or_read_only(request, feed, form)
     if request.method == "POST" and form.is_valid():
+        before = feed.read_from()
         row = form.save()
+        feed.harvest_if_remapped(before)
         _say_mapped(request, feed, variable, form.was, row)
-        if row is None and variable.transform_type in VECTOR_TRANSFORMS:
+        if row is None and variable.is_vector:
             # A vector has no Mapping tab once it is not mapped (ADR 0048).
             return redirect("harvest_settings_variables", pk=feed.pk)
         return redirect(frame.return_url("mapping"))
@@ -106,17 +107,13 @@ def variable_mapping_tab(request, feed, variable, frame):
 
 
 def _say_mapped(request, feed, variable, was, row) -> None:
-    """Tell the operator what saving a Variable's mapping changed, and harvest again where what was
-    harvested before is to follow it (#1077). ``was`` is what it was read from
+    """Tell the operator what saving a Variable's mapping changed (#1077). ``was`` is what it was read from
     (``VariableMapping.read_from``), None when it was not; ``row`` is its mapping now."""
     from georiva.core.storage.asset_location import remote_q
 
-    vector = variable.transform_type in VECTOR_TRANSFORMS
     if row is None:
-        if vector:
+        if variable.is_vector:
             messages.success(request, _("“%s” is computed from its two parts again.") % variable.name)
-            if was:
-                transaction.on_commit(feed.run_now)
             return
         messages.success(request, _("“%s” is no longer harvested.") % variable.name)
         if feed.is_store and was and (over := vectors_over(variable.collection, was["field"])):
@@ -124,17 +121,14 @@ def _say_mapped(request, feed, variable, was, row) -> None:
                 request,
                 _(
                     "%(names)s cannot be computed without it. If the store has it under another name, "
-                    "map it to that instead of unmapping it."
+                    "map this variable to that."
                 )
                 % {"names": _quoted(over)},
             )
         return
 
     messages.success(request, _("“%(name)s” is now read from %(key)s.") % {"name": variable.name, "key": row.field_key})
-    if was == row.read_from:
-        return
-    transaction.on_commit(feed.run_now)
-    if was is None or was["field"] == row.field_key:
+    if was and was["field"] == row.field_key:
         return
     if feed.is_store and (over := vectors_over(variable.collection, row.field_key)):
         messages.info(request, _("%(names)s is now computed from it too.") % {"names": _quoted(over)})
@@ -145,7 +139,7 @@ def _say_mapped(request, feed, variable, was, row) -> None:
                 _("%(names)s is not harvested until both its parts are read at the same values. Change the other too.")
                 % {"names": _quoted(apart)},
             )
-    if variable.assets.filter(harvested_by=feed).exclude(remote_q()).exists():
+    if was and variable.assets.filter(harvested_by=feed).exclude(remote_q()).exists():
         messages.warning(
             request,
             _("Its files already copied into GeoRiva's storage stay as they are, read from %s.") % was["field"],
@@ -441,8 +435,8 @@ def _add_fields(request, feed, found, opened: dict, token):
     from .setup import SetupRefused, add_harvest_variables
     from .wizard_views import (
         _republish,
-        _seen_arrays,
         planned_fields,
+        seen_again,
         settle_store_fields,
         store_pins,
         store_step_context,
@@ -470,7 +464,7 @@ def _add_fields(request, feed, found, opened: dict, token):
                     pinned_chunk_locations={
                         place: region for place, region in choice["chunk_places"].items() if place not in pinned
                     },
-                    surveyed_assets=_seen_arrays(found.store.arrays),
+                    surveyed_assets=seen_again(feed, found.store),
                 )
             except SetupRefused as refused:
                 messages.error(request, str(refused))

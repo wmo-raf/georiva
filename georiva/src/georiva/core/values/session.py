@@ -379,10 +379,16 @@ def _named(asset):
     raise TypeError(f"Cannot read values from {asset!r}")
 
 
-def _values(src, raw: np.ndarray, to: Conversion) -> np.ndarray:
-    """Band 1's cells as float32 values: nodata and non-finite as NaN, the band's
-    own scale and offset applied, then converted ``to`` the unit read in."""
+def _values(src, to: Conversion, window=None) -> np.ndarray:
+    """Band 1's cells as float32 values: nodata, non-finite and what the file's mask or alpha
+    band hides as NaN, the band's own scale and offset applied, then converted ``to`` the unit
+    read in. A copy a harvest makes of a file has gaps in the same cells (``harvest.materialize``)."""
+    from rasterio.enums import MaskFlags
+
+    raw = src.read(1, window=window)
     data = raw.astype(np.float32)
+    if any(MaskFlags.per_dataset in flags for flags in src.mask_flag_enums):
+        data[src.read_masks(1, window=window) == 0] = np.nan
     if src.nodata is not None and not math.isnan(src.nodata):
         data[raw == src.nodata] = np.nan
     data[~np.isfinite(data)] = np.nan
@@ -394,12 +400,12 @@ def _values(src, raw: np.ndarray, to: Conversion) -> np.ndarray:
 
 def _read(src, window=None, *, to: Conversion) -> Field:
     if window is None:
-        return _north_up(_values(src, src.read(1), to), src.transform, src)
+        return _north_up(_values(src, to), src.transform, src)
     transform = src.window_transform(window)
     if window.width == 0 or window.height == 0:
         # Nothing under the box: an empty field, read from nowhere.
         return _north_up(np.empty((0, 0), dtype=np.float32), transform, src)
-    return _north_up(_values(src, src.read(1, window=window), to), transform, src)
+    return _north_up(_values(src, to, window), transform, src)
 
 
 def _north_up(data: np.ndarray, transform: Affine, src) -> Field:
@@ -484,7 +490,7 @@ def _point(src, lon: float, lat: float, to: Conversion) -> float:
     row, col = src.index(*place)
     if not (0 <= row < src.height and 0 <= col < src.width):
         return math.nan
-    return float(_values(src, src.read(1, window=Window(col, row, 1, 1)), to)[0, 0])
+    return float(_values(src, to, Window(col, row, 1, 1))[0, 0])
 
 
 def _area(src, geometry: dict, aggregation: str, to: Conversion) -> float:

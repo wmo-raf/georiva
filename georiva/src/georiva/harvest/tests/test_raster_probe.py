@@ -150,7 +150,7 @@ class WhereARasterIsTests(SimpleTestCase):
             dst.write(np.ones((18, 36), dtype="float32"), 1)
         probe = probe_raster(path, estimate_range=False)
         self.assertTrue(probe.readable)
-        return probe.misplaced
+        return probe.why_misplaced
 
     def test_a_grid_every_place_of_which_is_read_is_not(self):
         for west, east in ((-180, 180), (-5, 355), (0, 360), (330, 350), (-20, 52)):

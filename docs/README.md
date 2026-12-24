@@ -59,6 +59,7 @@ reading order. If you're new, start at the top and work down.
 
     After an upgrade to the release holding #1074, **[After the ingestion corrections](upgrade-ingestion-corrections.md)**:
     what behaves differently, which stored data may be wrong, how to find it and how to repair it.
+    With harvest feeds, also **[After the harvest corrections](upgrade-harvest-corrections.md)** (#1077).
 
 ## Contributing
 

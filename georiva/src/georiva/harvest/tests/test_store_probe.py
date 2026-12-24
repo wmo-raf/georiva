@@ -177,7 +177,7 @@ class ReadStoreCodecsTests(SimpleTestCase):
                 zarr.create_array(store, name=f"{group}/t", shape=(2, *size), **options)
 
             self.commit(build)
-            return read_store_arrays(self.storage)["g/t"].misplaced
+            return read_store_arrays(self.storage)["g/t"].why_misplaced
 
         self.assertEqual(misplaced([-15.0, -5.0, 5.0, 15.0]), "")
         self.assertEqual(misplaced(list(range(0, 360, 10))), "")
@@ -192,7 +192,7 @@ class ReadStoreCodecsTests(SimpleTestCase):
         array = {"name": "t", "shape": (2, 4, 8), "dtype": "f4", "dimension_names": names}
         self.commit(lambda store: zarr.create_array(store, **array))
 
-        self.assertEqual(read_store_arrays(self.storage)["t"].misplaced, "")
+        self.assertEqual(read_store_arrays(self.storage)["t"].why_misplaced, "")
 
     def test_how_many_steps_a_sharded_arrays_files_span_is_read_too(self):
         def build(store):

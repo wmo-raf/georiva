@@ -84,14 +84,21 @@ class Held:
     def _entry(href, **said):
         return json.dumps({"store": href, "chunk_locations": {}, "allow_http": True, **said})
 
-    def _store(self, longitudes, arrays):
+    def _store(self, longitudes, arrays, *, packed_by=None):
+        """`packed_by` is the scale its latitudes and longitudes are packed with, past an offset of 1."""
         _handler, base = self.producer
         folder = os.path.join(self.tmp_path, "global", "v1.icechunk")
         session = icechunk.Repository.create(icechunk.local_filesystem_storage(folder)).writable_session("main")
         root = session.store
         grid = {"latitude": LATITUDES, "longitude": longitudes}
         for name, values in grid.items():
-            zarr.create_array(root, name=name, shape=values.shape, dtype="f8", dimension_names=[name])[:] = values
+            kept, attributes = {"dtype": "f8"}, {}
+            if packed_by:
+                values = numpy.round((values - 1) / packed_by)
+                kept, attributes = {"dtype": "i4"}, {"scale_factor": packed_by, "add_offset": 1.0, "units": "degrees"}
+            held = zarr.create_array(root, name=name, shape=values.shape, dimension_names=[name], **kept)
+            held[:] = values
+            held.attrs.update(attributes)
         runs = [int(numpy.datetime64(run.rstrip("Z"), "s").astype("int64")) for run in RUNS]
         for name, values, units in (
             ("init_time", runs, "seconds since 1970-01-01"),
@@ -128,6 +135,14 @@ def value(client, lon, lat=5.0):
     response = ask(client, f"/point/{lon},{lat}")
     assert response.status_code == 200, response.text
     return response.json()["values"][0]
+
+
+def click(client, column):
+    """The value a GetFeatureInfo at ``column`` of the world's 256, near the equator, finds."""
+    query = kvp(REQUEST="GetFeatureInfo", INFOFORMAT="application/json", I=column, J="124", TIME=TIME, REFTIME=REFTIME)
+    response = client.get(f"/{ORG}/wmts", params=query)
+    assert response.status_code == 200, response.text
+    return response.json()["value"]
 
 
 def pixels(response):
@@ -233,12 +248,42 @@ class TestAGridReadAsItIs:
         assert ask(client, "/encoded-preview.png").headers["X-Image-Bounds"] == "145.0,-90.0,215.0,90.0"
 
 
+@pytest.mark.parametrize("scale", [0.5, 0.01])
+def test_a_store_whose_latitudes_and_longitudes_are_packed_is_placed_by_their_real_values(client, held, scale):
+    longitudes = numpy.arange(5.0, 80.0, 10.0)
+    href = held._store(longitudes, {"t": field(longitudes, "f8")}, packed_by=scale)
+    publish(held.fake_redis, {FIELD: held._entry(href, array="t")})
+
+    for place in (5, 35, 75):
+        assert value(client, place) == place
+
+
 @pytest.mark.parametrize("kind", KINDS)
 def test_a_regional_grid_wholly_west_of_greenwich_is_moved_there_whole(client, held, kind):
     held.put(kind, numpy.arange(330.0, 351.0, 10.0))
 
     assert value(client, -17) == -20
     assert ask(client, "/encoded-preview.png").headers["X-Image-Bounds"] == "-35.0,-90.0,-5.0,90.0"
+
+
+@pytest.mark.parametrize("west", [-185.0, -5.0])
+def test_a_file_that_says_no_projection_is_taken_to_be_in_degrees(client, rendering, seed_cog, west):
+    """As core takes it, on either layout of its longitudes."""
+    longitudes = numpy.arange(west + 5, west + 360, 10.0)
+    seed_cog(time=TIME, reftime=REFTIME, data=field(longitudes), bounds=edges(longitudes), crs=None)
+
+    assert value(client, -17) == -20
+    assert value(client, 38) == 40
+    assert ask(client, "/encoded-preview.png").headers["X-Image-Bounds"] == "-185.0,-90.0,175.0,90.0"
+    assert ask(client, "/tiles/WebMercatorQuad/1/0/0.png", rescale="-180,180").status_code == 200
+    # A click at 178 E: stored from 180 west, its last column ends at 175 and is not joined to its first.
+    assert click(client, "254") == (None if west < -5 else -180)
+
+
+def test_a_file_that_says_no_projection_and_is_not_in_degrees_is_placed_nowhere(client, rendering, seed_cog):
+    seed_cog(time=TIME, reftime=REFTIME, data=field(GRIDS["on the degree"]), bounds=(2e5, 0, 9e5, 1e6), crs=None)
+
+    assert click(client, "128") is None
 
 
 def test_a_packed_file_keeps_its_scale_its_gaps_and_its_mask(client, rendering, seed_cog):

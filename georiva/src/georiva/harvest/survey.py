@@ -35,6 +35,7 @@ from itertools import islice
 from urllib.parse import urlsplit
 
 from georiva.core.selection import chooses, split_field_key
+from georiva.core.values.longitudes import CROSSES_180
 
 from .asset_hosts import (
     AssetHostAllowlist,
@@ -366,6 +367,9 @@ class SurveyedArray:
     #: statistic, a level — as `{"name", "values", "unit"}`, in its own order.
     #: A Variable mapped from it names one of `values` for each: its Selection (#830).
     selectable: list[dict] = field(default_factory=list)
+    #: Refused for one thing only: its map crosses the 180° line. A feed set up
+    #: before that was refused reads it as it is stored, and goes on (#1077).
+    crosses_180: bool = False
 
     @property
     def offered(self) -> bool:
@@ -388,12 +392,17 @@ class SurveyedStore:
     #: The region of each of those that needs one to be read, where it could be
     #: found. One that needs a region and has none here cannot be read from.
     chunk_regions: dict[str, str] = field(default_factory=dict)
-    #: Its fields, offered or not; empty unless the store was accepted.
+    #: Its fields, offered or not; empty where the store was refused before they were looked at.
     arrays: list[SurveyedArray] = field(default_factory=list)
 
     @property
     def offered(self) -> list[SurveyedArray]:
         return [array for array in self.arrays if array.offered]
+
+    @property
+    def crossing(self) -> set[str]:
+        """The paths of those refused only for crossing the 180° line."""
+        return {array.path for array in self.arrays if array.crosses_180}
 
     @property
     def has_runs(self) -> bool:
@@ -641,8 +650,8 @@ def survey_collection(
         assets = list(pool.map(lambda found: _survey_asset(*found, upstream), located))
     locations = places.locations(assets)
     if not any(asset.readable for asset in assets):
-        if misplaced := next((asset.problem for asset in assets if asset.misplaced), ""):
-            reason = f"{_REASONS[Shape.UNPLACED_RASTERS]}: {misplaced}."
+        if why := next((asset.problem for asset in assets if asset.misplaced), ""):
+            reason = f"{_REASONS[Shape.UNPLACED_RASTERS]}: {why}."
             return CollectionSurvey(Shape.UNPLACED_RASTERS, reason, sampled, assets, locations)
         problem = next((asset.problem for asset in assets if asset.problem), "")
         reason = f"{_REASONS[Shape.NEEDS_ACCOUNT]} ({problem})" if problem else _REASONS[Shape.NEEDS_ACCOUNT]
@@ -773,7 +782,7 @@ def _survey_store(
             why_not_read = probe.problem or "it could not be opened"
     read = not why_not_read
     if read:
-        cube = _as_the_store_says(cube, probe.chunking, held=probe.codecs.keys(), misplaced=probe.misplaced)
+        cube = _as_the_store_says(cube, probe.chunking, held=probe.codecs.keys(), why_misplaced=probe.why_misplaced)
 
     shape, fields, shape_said = _store_shape(cube)
     if shape is StoreShape.UNKNOWN and not read:
@@ -793,12 +802,12 @@ def _survey_store(
 
     # Every axis is accepted: what is left is which of its arrays can be shown (ADR 0044 §8).
     arrays = _store_arrays(cube)
+    progress(FINDING_PLACES)
+    store.update(arrays=arrays, chunk_regions=_chunk_regions(upstream, declared))
     if not any(array.offered for array in arrays):
         why = "; ".join(dict.fromkeys(array.reason for array in arrays))
         return verdict(Shape.UNMAPPABLE_STORE, f"{_REASONS[Shape.UNMAPPABLE_STORE]} {why}", axes, **store)
-    progress(FINDING_PLACES)
-    regions = _chunk_regions(upstream, declared)
-    return verdict(Shape.MAP_STORE, "", axes, **store, arrays=arrays, chunk_regions=regions)
+    return verdict(Shape.MAP_STORE, "", axes, **store)
 
 
 def _format_of(probe, named: list[str]) -> dict:
@@ -908,6 +917,8 @@ def _store_arrays(cube: UpstreamCube) -> list[SurveyedArray]:
                 axes=[] if reason else axes,
                 reason=reason,
                 selectable=[] if reason else selectable,
+                # The last thing an array is refused for: there is no other reason beside it.
+                crosses_180=reason == _sentence(CROSSES_180),
             )
         )
     # One store, one window: where a forecast's fields and plain time steps sit together, the forecast's are offered.
@@ -988,8 +999,9 @@ def _axes(array: CubeArray, cube: UpstreamCube, horizontal: dict[str, str]) -> t
 
     An array that keeps several steps, or several values of an extra axis, in
     one file (a shard) is refused: which of them a file holds is not known
-    from its key, which is all a harvest asks (#1077). So is one on a grid that
-    places would be missed on."""
+    from its key, which is all a harvest asks (#1077). So is one whose axes the
+    store and its collection do not agree on, and one on a grid that places
+    would be missed on."""
     axes, times, selectable = [], [], []
     for position, name in enumerate(array.dimensions):
         dimension = cube.dimensions.get(name)
@@ -1024,9 +1036,16 @@ def _axes(array: CubeArray, cube: UpstreamCube, horizontal: dict[str, str]) -> t
         run = _run_axis(array, cube, times)
         for position in times:
             axes[position] = "run" if position == run else "step"
-    if array.misplaced:
-        return [], f"{array.misplaced[0].upper()}{array.misplaced[1:]}.", []
+    if array.disputed:
+        said = ", ".join(f"“{name}”" for name in array.disputed)
+        return [], f"Its collection and the store disagree on what it is divided by ({said}).", []
+    if array.why_misplaced:
+        return [], _sentence(array.why_misplaced), []
     return axes, "", selectable
+
+
+def _sentence(why: str) -> str:
+    return f"{why[:1].upper()}{why[1:]}."
 
 
 def _run_axis(array: CubeArray, cube: UpstreamCube, times: list[int]) -> int:
@@ -1044,11 +1063,11 @@ def _run_axis(array: CubeArray, cube: UpstreamCube, times: list[int]) -> int:
     return dated[0] if len(dated) == 1 else times[0]
 
 
-def _as_the_store_says(cube: UpstreamCube, chunking: dict[str, StoreChunking], *, held, misplaced) -> UpstreamCube:
+def _as_the_store_says(cube: UpstreamCube, chunking: dict[str, StoreChunking], *, held, why_misplaced) -> UpstreamCube:
     """`cube` with what the store itself says in place of what the collection
     published: which of its arrays the store holds (`held`), each one's
     chunking, each dimension's size, and why an array's maps would be
-    `misplaced` (ADR 0052 §1). What kind each dimension
+    `why_misplaced` (ADR 0052 §1). What kind each dimension
     is stays the collection's to say, and so do the names it is known by
     wherever the store names it otherwise; an array the store says nothing
     readable of keeps the collection's word."""
@@ -1056,7 +1075,7 @@ def _as_the_store_says(cube: UpstreamCube, chunking: dict[str, StoreChunking], *
     for path, array in cube.arrays.items():
         if path not in held:
             continue
-        array = replace(array, misplaced=misplaced.get(path, ""))
+        array = replace(array, why_misplaced=why_misplaced.get(path, ""))
         said = chunking.get(path)
         named = said.dimensions if said else ()
         unknown = not named or not set(named) <= cube.dimensions.keys()
@@ -1065,7 +1084,8 @@ def _as_the_store_says(cube: UpstreamCube, chunking: dict[str, StoreChunking], *
         if not said or not named:
             arrays[path] = array
             continue
-        arrays[path] = replace(array, dimensions=named, chunks=said.chunks, shards=said.shards)
+        disputed = tuple(sorted(set(named) ^ set(array.dimensions)))
+        arrays[path] = replace(array, dimensions=named, chunks=said.chunks, shards=said.shards, disputed=disputed)
         for name, size in zip(named, said.shape, strict=True):
             sizes.setdefault(name, size)
     dimensions = {name: replace(d, size=sizes.get(name, d.size)) for name, d in cube.dimensions.items()}
@@ -1215,8 +1235,8 @@ def _survey_asset(
     probe = upstream.probe_asset(href, estimate_range=not lifted)
     if not probe.readable:
         return _Located(**said, href=href, problem=probe.problem or "the file could not be read")
-    if probe.misplaced:
-        return _Located(**said, href=href, problem=probe.misplaced, misplaced=True)
+    if probe.why_misplaced:
+        return _Located(**said, href=href, problem=probe.why_misplaced, misplaced=True)
 
     if lifted:
         low, high, source = stats.minimum, stats.maximum, "upstream"

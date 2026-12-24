@@ -218,7 +218,7 @@ def _index_window(feed, collection, upstream, result: HarvestResult, *, recheck:
         if feed.is_store and described is None and undescribed:
             # The catalog was not reached: it was never asked what the store is (#685).
             raise RunStopped(f"source unavailable — {undescribed}")
-        listed, expected, declared = _listed(feed, upstream, described, reach.window, list(by_array), settled)
+        listed, expected, reaches, declared = _listed(feed, upstream, described, reach.window, list(by_array), settled)
     except UpstreamUnreachable as unreachable:
         raise RunStopped(f"source unavailable — {unreachable}") from unreachable
     # An empty window is believed only of a collection something vouched for.
@@ -233,7 +233,7 @@ def _index_window(feed, collection, upstream, result: HarvestResult, *, recheck:
     if described is not None:
         _describe(collection, described, feed)
         _keep_own_id(feed, described)
-    _fill_horizon(collection, expected)
+    _fill_horizon(collection, reaches)
 
     # What the store declares of each array's time statistic is compared with
     # its Variable's, and only logged where they disagree: the Variable's
@@ -290,9 +290,10 @@ def _index_window(feed, collection, upstream, result: HarvestResult, *, recheck:
         admitted = []
         for key, variable in variables.items():
             asset = item.assets.get(key)
-            # A statistic has no lead-0 step (ADR 0051): what the store holds
-            # there gets no row, and a row written there before is the Mirror's to remove.
-            if asset is None or not variable.has_step(item.reference_time, item.datetime):
+            # A statistic has no lead-0 step (ADR 0051), and nor has a vector over one: what the store
+            # holds there gets no row, and a row written there before is the Mirror's to remove.
+            parts = [variables[key.u], variables[key.v]] if isinstance(key, VectorKey) else []
+            if asset is None or not all(v.has_step(item.reference_time, item.datetime) for v in (variable, *parts)):
                 continue
             place = (*at, variable.pk)
             upstream_places.add(place)
@@ -469,9 +470,10 @@ def _keep_declared(feed, by_array, declared) -> None:
 
 def _listed(
     feed, upstream, described, window: Window, mapped: list[str], settled: set = frozenset()
-) -> tuple[list[UpstreamItem], dict, dict]:
+) -> tuple[list[UpstreamItem], dict, set, dict]:
     """What the Upstream has in `window`, as items with their assets, how
-    many steps a store expects of each run it holds a step of, and what each
+    many steps a store expects of each run it holds a step of, how far ahead
+    those runs reach, and what each
     of its arrays declares of its time statistic: the one place a harvest asks
     which shape its Upstream is (ADR 0044 §1).
 
@@ -484,7 +486,7 @@ def _listed(
     and gets no row (§6).
     """
     if not feed.is_store:
-        return list(upstream.list_items(feed.upstream_collection_id, window)), {}, {}
+        return list(upstream.list_items(feed.upstream_collection_id, window)), {}, set(), {}
 
     # Which of an array's axes is its run, its step or its time is the
     # collection's to say, so a store whose collection is not described cannot be listed.
@@ -543,7 +545,7 @@ def _listed(
         )
         for step in held
     ]
-    return items, expected, declared
+    return items, expected, {step.run_reach for step in held if step.run_reach is not None}, declared
 
 
 @dataclass(frozen=True)
@@ -1031,14 +1033,14 @@ def _describe(collection, described, feed) -> None:
         collection.save(update_fields=list(changes))
 
 
-def _fill_horizon(collection, expected: dict) -> None:
+def _fill_horizon(collection, reaches: set) -> None:
     """Give a forecast collection with no horizon the furthest lead time its
-    runs are expected at, as the store lists them (#851). One already set —
+    runs are expected at, as the store lists them (#851): of `reaches`, the furthest of each
+    run over every mapped array, held yet or not. One already set —
     by an earlier harvest or by hand — is left as it stands."""
     if not collection.is_forecast or collection.forecast_horizon_hours is not None:
         return
-    leads = [lead for _steps, by_array in expected.values() for steps in by_array.values() for lead in steps]
-    if not leads:
+    if not reaches:
         return
-    collection.forecast_horizon_hours = round(max(leads).total_seconds() / 3600)
+    collection.forecast_horizon_hours = round(max(reaches).total_seconds() / 3600)
     collection.save(update_fields=["forecast_horizon_hours"])

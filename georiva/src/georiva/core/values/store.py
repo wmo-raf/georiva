@@ -500,7 +500,6 @@ class _OpenStore:
     def field(self, wanted: StoreSlice) -> _ArraySource:
         selected = dict(wanted.selection)
         array, axes, measured = self._measured(wanted.array, selected)
-        spans = stored_spans(array)
         # The Selection first: a value that is gone is a misdescribed store, whatever the step (#830).
         chosen = {}
         for name, value in selected.items():
@@ -508,12 +507,12 @@ class _OpenStore:
             index = index_of(measured[position], value)
             if index is None:
                 raise StoreUnreadable(f"The upstream store has no “{value}” among the values of “{name}”.")
-            if spans[position] != 1:
+            if not one_per_file(array, position):
                 raise StoreUnreadable(f"This upstream store does not keep one map per “{name}” value.")
             chosen[name] = index
         at = _where(dict(zip(axes, measured, strict=True)), wanted.time, wanted.reference_time)
         for part in at:
-            if spans[axes.index(part)] != 1:
+            if not one_per_file(array, axes.index(part)):
                 raise StoreUnreadable("This upstream store does not keep one map per time step.")
         at = {**chosen, **at}
         cell = tuple(at.get(part, 0) for part in axes)
@@ -579,6 +578,8 @@ class _ArraySource:
     nodata = None
     scales = (1.0,)
     offsets = (0.0,)
+    #: No mask beside its values: its gaps are NaN already.
+    mask_flag_enums = ()
 
     def __init__(self, data: np.ndarray, transform: Affine):
         from rasterio.crs import CRS
@@ -630,7 +631,7 @@ LATITUDE_NAMES = ("lat", "latitude", "y")
 LONGITUDE_NAMES = ("lon", "longitude", "x")
 
 
-def misplaced(store, path: str, dimensions: Iterable[str], known: dict) -> str:
+def why_array_misplaced(store, path: str, dimensions: Iterable[str], known: dict) -> str:
     """Why the maps of the array at ``path``, whose ``dimensions`` are given in its order, could not be
     placed, or places on them would be missed: for an operator, after what it is said of. Empty where
     neither is so, and where its latitudes and longitudes are not to be read. ``known`` is as
@@ -650,7 +651,7 @@ def misplaced(store, path: str, dimensions: Iterable[str], known: dict) -> str:
         _grid(latitudes, longitudes, (len(latitudes), len(longitudes)))
     except StoreUnreadable:
         return "its map is not on evenly spaced latitudes and longitudes, west to east, so GeoRiva cannot place it"
-    return layout.misplaced(latitudes, longitudes)
+    return layout.why_cells_misplaced(latitudes, longitudes)
 
 
 def _axes(names: list[str], measured: list[np.ndarray], selected: frozenset = frozenset()) -> list[str]:
@@ -727,11 +728,11 @@ def store_coordinate(store, path: str, name: str, known: dict) -> np.ndarray | N
     return None
 
 
-def stored_spans(array) -> tuple[int, ...]:
-    """How many steps of each dimension one file of `array` spans: one of its shards, for an array that keeps
-    several chunks in a file, else one of its chunks. Whether a step is held is asked of the store by file,
-    so a file of more than one step cannot say which of them it holds (#1077)."""
-    return array.shards or array.chunks
+def one_per_file(array, position: int) -> bool:
+    """Whether each file of `array` spans one step of the dimension at `position`. A file is one of its shards, for
+    an array that keeps several chunks in a file, else one of its chunks. Whether a step is held is asked of
+    the store by file, so a file of more than one step cannot say which of them it holds (#1077)."""
+    return (array.shards or array.chunks)[position] == 1
 
 
 def unpacked(raw: np.ndarray, attrs) -> np.ndarray:
@@ -741,6 +742,11 @@ def unpacked(raw: np.ndarray, attrs) -> np.ndarray:
     `add_offset`. Whole numbers it says are `_Unsigned` are read so first.
 
     Titiler has the same function (``titiler-app/app/store.py``), and must read every array alike."""
+    return np.asarray(_real_values(raw, attrs), dtype=np.float32)
+
+
+def _real_values(raw: np.ndarray, attrs) -> np.ndarray:
+    """:func:`unpacked`, before it is rounded to float32."""
     bits = 8 * raw.dtype.itemsize
     unsigned = raw.dtype.kind == "i" and str(attrs.get("_Unsigned")).lower() == "true"
     if unsigned:
@@ -759,7 +765,7 @@ def unpacked(raw: np.ndarray, attrs) -> np.ndarray:
     values = np.where(missing, np.nan, raw) if missing.any() else raw
     if (scale, offset) != (1.0, 0.0):
         values = values.astype("f8") * scale + offset
-    return np.asarray(values, dtype=np.float32)
+    return values
 
 
 def _numbers(said) -> list[float]:
@@ -779,12 +785,12 @@ def _numbers(said) -> list[float]:
 def _decoded(raw: np.ndarray, attrs) -> np.ndarray:
     """A coordinate's values, with times as numpy dates or lengths of time, as xarray writes them:
     whole numbers counting what their attributes say, the missing ones as the smallest int64 or a
-    declared fill."""
+    declared fill. Any other packed as a field may be is its real values (:func:`unpacked`)."""
     if raw.dtype.kind in "Mm" or raw.dtype.kind not in "iuf":
         return raw
     units = str(attrs.get("units") or "")
     if " since " not in units and units not in _TIMEDELTA_UNITS:
-        return raw
+        return _real_values(raw, attrs) if "scale_factor" in attrs or "add_offset" in attrs else raw
     from xarray.coding.times import decode_cf_datetime, decode_cf_timedelta
 
     numbers = raw
