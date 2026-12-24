@@ -285,6 +285,22 @@ class PreviewAdminTests(AdminTestCase):
 
         self.assertRefused(self.client.get(reverse("products_preview", args=[product.pk])))
 
+    def test_an_earlier_step_is_shown_when_a_later_ones_process_is_no_longer_installed(self):
+        product = self.product()
+        nodes = product.graph["process_graph"]
+        nodes["reduce"].pop("result")
+        nodes["gone"] = {"process_id": "no_such", "arguments": {"data": {"from_node": "reduce"}}, "result": True}
+        product.save()
+        url = reverse("products_preview", args=[product.pk])
+        self.client.post(f"{url}?step=load")
+
+        soup = self.soup(url, step="load")
+
+        self.assertIsNotNone(soup.select_one("#gr-preview-map"))
+        states = {li["data-step"]: li["data-state"] for li in soup.select(".gr-preview-steps li")}
+        self.assertEqual((states["load"], states["gone"]), ("done", "missing"))
+        self.assertIn("no_such", self.text(self.soup(url), ".help-critical"))
+
     def test_another_organisations_preview_is_not_found(self):
         other = make_organisation("uganda")
         catalog = Catalog.objects.create(organisation=other, name="Other", slug="other", file_format="geotiff")

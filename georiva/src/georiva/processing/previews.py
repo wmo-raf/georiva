@@ -205,8 +205,15 @@ def find(product, unit: dict, step: str | None = None) -> Preview:
 
 def states(product, unit: dict, steps) -> dict[str, str]:
     """For each of ``steps`` (``None``: the output), whether its preview of ``unit`` is made,
-    being made, failed or missing: what may be moved to without computing anything."""
-    return {step: find(product, unit, step).state for step in steps}
+    being made, failed or missing: what may be moved to without computing anything. A step that cannot be
+    previewed — it, or one before it, calls a process no longer installed — has none: the others still have."""
+    found = {}
+    for step in steps:
+        try:
+            found[step] = find(product, unit, step).state
+        except (workflow.UnknownProcess, ValueError):
+            found[step] = MISSING
+    return found
 
 
 def read(preview: Preview) -> Preview:
