@@ -53,6 +53,14 @@ the href (ADR 0043 §2).
 The write is taken under a lock on the row, still Remote and still the feed's:
 a Mirror judging the row at the same time either removes it first — and the
 materialization finds it gone and writes nothing — or waits and finds it local.
+Nor is it taken for a row a harvest re-synced during the fetch, to another href
+or another `updated`: the bytes in hand are the superseded file's. The asset
+stays Remote and due, its claim released, and is fetched again (#1077).
+
+A paused feed makes no local copies (#1077): its harvests, an operator's own
+included, open no lane, an asset already sent is not fetched when its task runs,
+and the lane closes there. One whose fetch had begun is finished. The next
+harvest after the feed is active again opens the lane, and the window carries on.
 
 The COG is written to storage before the row is locked, so the Mirror never
 waits on an upload. The upstream's checksum and metadata describe its file, not
@@ -102,6 +110,10 @@ MATERIALIZED = "materialized"
 LEFT = "left"
 #: The asset is still Remote, and no longer inside its feed's materialization window.
 NOT_DUE = "not due"
+#: The asset's feed is paused: it makes no local copies until it is active again.
+PAUSED = "paused"
+#: The Upstream published the asset again while its bytes were fetched: they are not kept, and it is still due.
+CHANGED = "changed"
 #: The asset's href no longer passes its feed's Asset host allowlist.
 REFUSED = "refused"
 #: The Upstream could not give the asset's bytes, or they were not a raster.
@@ -186,8 +198,9 @@ def due(feed, collection):
 def enqueue_due(feed, collection) -> int:
     """Open `feed`'s lane with the newest asset it should make local and has
     not, sent to the ingestion queue as the caller's writes commit; say how
-    many were sent — none while its lane is open already, or nothing is due."""
-    if not feed.materializes:
+    many were sent — none while its lane is open already, the feed is paused,
+    or nothing is due."""
+    if not (feed.materializes and feed.is_active):
         return 0
     lane = Lane.open(feed.pk)
     if lane is None:
@@ -225,6 +238,8 @@ def materialize_in_lane(asset_id: int, lane: str | None, *, upstream=None, write
                 _pass_on(current)
             except Exception:
                 logger.exception("Materialization: lane %s could not be passed on; the next harvest opens it", current)
+                # Renewed just now, and nothing in it: left taken, no harvest could open it for a day.
+                current.close()
 
 
 @dataclass(frozen=True)
@@ -326,11 +341,11 @@ def _send_next(feed, collection, lane: Lane) -> bool:
 
 def _pass_on(lane: Lane) -> None:
     """Send the lane's feed's next asset due in it, while the lane is still
-    the feed's; close it when nothing is."""
+    the feed's; close it when nothing is, or the feed is paused."""
     from .models import HarvestFeed
 
     feed = HarvestFeed.objects.filter(pk=lane.feed_id).first()
-    collection = feed.collection if feed is not None and feed.materializes else None
+    collection = feed.collection if feed is not None and feed.materializes and feed.is_active else None
     if collection is not None and lane.renew() and _send_next(feed, collection, lane):
         return
     lane.close()
@@ -340,7 +355,7 @@ def materialize(asset_id: int, *, upstream=None, writer=None) -> str:
     """
     Make one Remote asset local: fetch its bytes and ingest them in place.
     Returns what came of it — one of `MATERIALIZED`, `LEFT`, `NOT_DUE`,
-    `REFUSED` or `UNREACHABLE`.
+    `PAUSED`, `CHANGED`, `REFUSED` or `UNREACHABLE`.
 
     `upstream` is the Upstream catalog client, the feed's own when not given;
     `writer` the COG writer, our assets bucket's when not given.
@@ -361,6 +376,10 @@ def materialize(asset_id: int, *, upstream=None, writer=None) -> str:
     item = asset.item
     if asset.format != Asset.Format.COG or item.reference_time is not None or not feed.materializes_at(item.time):
         return NOT_DUE
+    if not feed.is_active:
+        # Not kept waiting out its claim once the feed is active again.
+        _release_claim(claim_key(asset.pk))
+        return PAUSED
 
     upstream = upstream or feed.upstream_client()
     allowlist = AssetHostAllowlist(feed.allowed_asset_hosts, allow_http=feed.allow_http, resolve=upstream.resolve_host)
@@ -391,7 +410,11 @@ def materialize(asset_id: int, *, upstream=None, writer=None) -> str:
             logger.warning("Harvest %s: asset %s not kept locally — unreadable: %s", feed.name, asset.pk, unreadable)
             return UNREACHABLE
 
-    return MATERIALIZED if _write(asset, feed, raster, writer) else LEFT
+    outcome = _write(asset, feed, raster, writer)
+    if outcome == CHANGED:
+        logger.info("Harvest %s: asset %s was published again as it was fetched; it is due again", feed.name, asset.pk)
+        _release_claim(claim_key(asset.pk))
+    return outcome
 
 
 @dataclass(frozen=True)
@@ -458,13 +481,15 @@ def _real_values(src) -> tuple[numpy.ndarray, float | None]:
     return values, numpy.nan
 
 
-def _write(asset, feed, raster: _Raster, writer) -> bool:
-    """Ingest `raster` as `asset`, if it is still the feed's and still
-    Remote; False when it has left the Jurisdiction meanwhile.
+def _write(asset, feed, raster: _Raster, writer) -> str:
+    """Ingest `raster`, read from the file `asset` named before the fetch, as
+    that asset: `MATERIALIZED`. `LEFT` when it is no longer the feed's or no
+    longer Remote, `CHANGED` when a harvest has re-synced it to another version
+    of its file meanwhile: neither is written.
 
     The COG is written to storage first, and only then is the row locked and
     rewritten: a Mirror judging the row waits on a row update, never on an
-    upload. An object written for a row that went meanwhile is removed again,
+    upload. An object written for a row that went or changed meanwhile is removed again,
     unless some asset already names it."""
     from georiva.core.models import Asset
     from georiva.core.storage import storage
@@ -493,7 +518,12 @@ def _write(asset, feed, raster: _Raster, writer) -> bool:
             .values("href", "checksum", "extra_fields")
             .first()
         )
-        if upstream is not None:
+        if upstream is None:
+            outcome = LEFT
+        elif _version(upstream["href"], upstream["extra_fields"]) != _version(asset.href, asset.extra_fields):
+            outcome = CHANGED
+        else:
+            outcome = MATERIALIZED
             # The same row: `update_or_create` on (item, Variable, COG) finds it,
             # and rewrites only what ingestion writes — its Provenance is not among them. The file has been
             # read, so the asset says its grid, whatever the Upstream said of it (#1074).
@@ -503,11 +533,19 @@ def _write(asset, feed, raster: _Raster, writer) -> bool:
                 checksum="",
                 extra_fields={**local.extra_fields, UPSTREAM_HISTORY: _history(upstream)},
             )
-    if upstream is None:
+    if outcome != MATERIALIZED:
         drop_unrecorded(materializer.writer.bucket, written.href, written.receipt)
-        return False
+        return outcome
     logger.info("Harvest %s: asset %s is kept locally from now on", feed.name, asset.pk)
-    return True
+    return outcome
+
+
+def _version(href: str, extra_fields: dict | None) -> tuple[str, str | None]:
+    """Which publication of its file a Remote asset's row names: where it is,
+    and the `updated` its upstream item had — a file may be replaced at one href."""
+    from .harvester import UPSTREAM_UPDATED
+
+    return href, (extra_fields or {}).get(UPSTREAM_UPDATED)
 
 
 def _history(upstream: dict) -> dict:
@@ -640,3 +678,13 @@ def _try_claim(key: str, period: timedelta = MATERIALIZE_CLAIM) -> bool:
         return cache.add(key, 1, timeout=int(period.total_seconds()))
     except Exception:
         return True
+
+
+def _release_claim(key: str) -> None:
+    """Let what `key` claims be sent again at once. A cache outage leaves it to lapse."""
+    from django.core.cache import cache
+
+    try:
+        cache.delete(key)
+    except Exception:
+        logger.warning("Materialization: claim %s not released — the cache could not be reached", key)

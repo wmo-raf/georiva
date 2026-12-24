@@ -425,6 +425,13 @@ class CollectionSurvey:
         return self.harvestable
 
     @property
+    def reached_by_reading(self) -> bool:
+        """Whether the verdict rests on the files or the store themselves, read.
+        One on a store that did not open may be a brief failure of its host, so
+        it is no reason to stop a feed that reads it (#1077)."""
+        return self.shape is not Shape.NEEDS_ACCOUNT and (self.axes is None or self.axes.access is not Access.NOT_READ)
+
+    @property
     def proposed_locations(self) -> list[FileLocation]:
         return [location for location in self.locations if location.proposed]
 
@@ -574,8 +581,9 @@ def survey_collection(
 ) -> CollectionSurvey:
     """How `collection_id` is organised and whether it can be harvested.
 
-    Raises `UpstreamUnreachable` when the catalog's root or the collection's
-    items cannot be listed, and `UpstreamTimedOut` when the Upstream did not
+    Raises `UpstreamUnreachable` when the catalog's root, the collection's
+    items, or its own document where the verdict rests on it, cannot be
+    read, and `UpstreamTimedOut` when the Upstream did not
     answer in time — its store included: a wait is worth trying again, and is
     no verdict. Everything else about its files is reported, not raised.
 

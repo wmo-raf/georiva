@@ -77,7 +77,9 @@ be opened.**
    not read from, a store that needs an account), the survey falls back to the collection's `cube:variables`. If
    those name a chunking, the shape is read from them and the verdict names both the shape and why the store itself
    was not read. If they do not, the verdict names only why the store was not read. It never blames the collection
-   for leaving out what STAC does not ask for.
+   for leaving out what STAC does not ask for. Such a verdict tells an operator setting up a feed why they cannot go
+   on; on a re-check of a feed that exists it is shown and not recorded, because a store that does not open now may
+   open a moment later, and a recorded refusal stops the feed's harvests until a person saves another (#1077).
 
 3. **A store is a store by its format, not by being a file.** Only a Zarr or Icechunk asset counts as an Upstream
    store. A lone NetCDF, HDF or GRIB file on the collection is a file, not the store behind `cube:variables`.
