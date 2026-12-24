@@ -42,6 +42,8 @@ that were meant to do without them, and three things followed.
 4. **A unit whose worker is lost three times in a row is failed**, by the sweep, with an attempt event for the Failures
    page. `DerivationRun.workers_lost` counts the times the lock was taken over from a dead worker; an attempt that ends,
    however it ends, starts it again. A failed unit is run again as any other: by an arrival or by `run_product`.
+   Since #1078 the sweep retries failed units (ADR 0066 §13), but not one that failed this way, until its inputs or
+   its product change.
 
 5. **A worker asked to stop gives its tasks 4 minutes, then hands them back.** `config/celery.py` sends the worker
    Celery's cold shutdown after `GEORIVA_CELERY_WORKER_STOP_SECONDS` (240), which stops the running tasks and puts

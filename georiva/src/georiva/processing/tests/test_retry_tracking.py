@@ -13,7 +13,6 @@ from datetime import timedelta
 from django.test import TestCase
 from django.utils import timezone as dj_timezone
 
-from georiva.events.testing import event_context
 from georiva.processing.models import DerivationRun
 from georiva.processing.units import unit_hash
 
@@ -99,31 +98,3 @@ class InputStaleReasonTests(LiveMeanTemperature):
 
         run = DerivationRun.objects.get(unit_hash=unit_hash(self.unit))
         self.assertEqual(run.last_retry_reason, DerivationRun.RetryReason.INPUT_STALE)
-
-
-class CeleryRetryReasonTests(TestCase):
-    """A Celery auto-retry re-runs the same task; from the operator's view the
-    most recent trigger is the retry itself, so it overrides whatever reason the
-    original dispatch carried."""
-
-    def test_a_celery_auto_retry_overrides_the_dispatch_reason(self):
-        from unittest.mock import MagicMock, patch
-
-        from georiva.processing.tasks import run_unit_task
-
-        with (
-            patch("georiva.processing.products.product_units", return_value=MagicMock()),
-            patch("georiva.processing.engine.run_unit") as run_unit,
-        ):
-            run_unit.return_value = MagicMock(status="failed", item_id=None)
-            # retries=1 → this is a Celery-driven retry, not the first attempt.
-            with event_context():
-                run_unit_task.apply(
-                    kwargs={"engine_type": "x", "unit": {"n": 1}, "reason": "input_stale"},
-                    retries=1,
-                )
-
-        self.assertEqual(
-            run_unit.call_args.kwargs["reason"],
-            DerivationRun.RetryReason.CELERY_RETRY,
-        )

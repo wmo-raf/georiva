@@ -55,7 +55,7 @@ Two things happened to the orphan afterwards, both by accident:
    re-dispatch, and its own attempt then fails on the vanished input, leaving a FAILED run whose earlier item is still
    served — and `sweep_stale_units` looks only at completed runs. The same sweep therefore also re-runs every FAILED
    run that still has a produced item and whose unit is no longer ready, with reason `input_deleted`; the engine then
-   retracts. A failed unit whose inputs still resolve is left to its own retries.
+   retracts. A failed unit whose inputs still resolve waits for its retry (ADR 0066 §13).
 
 The same rule applies on every path that re-runs a unit, not only an input delete: a stale-sweep re-run that finds its
 unit not ready also retracts, which ends the forever-failing promotion.

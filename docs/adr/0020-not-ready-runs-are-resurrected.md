@@ -79,3 +79,9 @@ inputs exist, via two paths sharing one readiness-gated primitive,
 `DerivationAttemptFinished` event just written as the keyword argument `event`.
 The wake-up it triggers continues the completing attempt's Correlation, with
 that event as its cause.
+
+## Amendment — #1078
+
+A unit no longer needs a parked row to be found. A `DerivationRun` is written, `pending`, as its unit is queued, and
+the sweep queues the units of live products that have none, so the gap accepted above for a disabled product is
+closed: resuming a paused product queues what it missed (ADR 0066 §13). There is no Backfill button any more.

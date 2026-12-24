@@ -389,6 +389,7 @@ def _run_unit(
     if not product.makes(unit):
         return _drop(product, unit, run, pos, tag)
 
+    ihash = ""
     try:
         logger.info("[unit %s] %s step 1/6 — resolving inputs…", pos, tag)
         resolved = product.resolve_inputs(unit)
@@ -547,7 +548,7 @@ def _run_unit(
             time.monotonic() - t_start,
             exc,
         )
-        run.mark_failed(str(exc))
+        run.mark_failed(str(exc), input_hash=ihash)
         _log_progress(origin, unit_total)
         raise
 
@@ -673,25 +674,34 @@ def run(product, selector, *, dispatch: bool = True, worker_id="", origin=None, 
         )
 
     if dispatch:
+        from .models import DerivationRun
         from .tasks import run_unit_task
 
-        for i, unit in enumerate(units, 1):
-            logger.info(
-                "[run] product=%s origin=%s — queuing unit %d/%d hash=%s to georiva-processing",
-                product.type,
-                origin,
-                i,
-                total,
-                unit_hash(unit)[:8],
-            )
-            run_unit_task.delay(
-                engine_type=product.type,
-                unit=unit,
-                origin=origin,
-                unit_index=i,
-                unit_total=total,
-                reason=reason,
-            )
+        DerivationRun.note_queued(product.type, units, digest=product.version, origin=origin)
+        sent = 0
+        try:
+            for i, unit in enumerate(units, 1):
+                logger.info(
+                    "[run] product=%s origin=%s — queuing unit %d/%d hash=%s to georiva-processing",
+                    product.type,
+                    origin,
+                    i,
+                    total,
+                    unit_hash(unit)[:8],
+                )
+                run_unit_task.delay(
+                    engine_type=product.type,
+                    unit=unit,
+                    origin=origin,
+                    unit_index=i,
+                    unit_total=total,
+                    reason=reason,
+                )
+                sent = i
+        finally:
+            # The broker refused one: it and those after it are left for the next sweep to queue.
+            if sent < total:
+                DerivationRun.note_not_queued(product.type, units[sent:])
         logger.info(
             "[run] product=%s origin=%s — dispatched %d unit task(s); watch '[unit i/%d]' "
             "and '[progress]' lines in the processing-worker logs",
