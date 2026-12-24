@@ -12,7 +12,9 @@ is part of the product's digest, and an admin changing the served unit later
 changes no product's output (ADR 0066 §16, ADR 0046 §13). The cube's ``units``
 attribute says it. The Variable's ``time_statistic``, ``statistic_window`` and ``statistic_reset_hours`` ride
 along as attributes, so a later step can tell a running total from an
-instantaneous field without asking the catalog again.
+instantaneous field without asking the catalog again. So does how long the collection's
+periods are (``time_resolution``), so a total over a window can tell a missing one; not for a
+forecast run, whose steps may widen as it goes.
 
 A product reads only collections its organisation can see: all of its own, and
 the ``public`` collections of other organisations (``Collection.objects.readable_by_org``).
@@ -32,6 +34,8 @@ from .processes import Field, Group, Kind, UnitRule, process
 
 #: The cube's dimensions, in openEO's names.
 DIMS = ("t", "y", "x")
+#: The attribute saying how long the periods of a cube's steps are, as a ``Collection.time_resolution``.
+TIME_RESOLUTION = "time_resolution"
 
 
 class CollectionNotFound(LookupError):
@@ -192,6 +196,25 @@ def _described(grid) -> str:
     return f"{len(x)} × {len(y)} cells from {x[0]:g}, {y[0]:g} to {x[-1]:g}, {y[-1]:g}"
 
 
+def on_grid_of(field, other, *, names=("the first field", "the second")):
+    """``other``, on ``field``'s own ``y`` and ``x``, so the two combine cell by cell; refused when it is on
+    another grid, ``names`` saying which two in words.
+
+    The coordinates of a product's output are worked out again from the edges it was stored with, and can come
+    back a rounding away from those of the data it was made from. xarray matches coordinates bit for bit, and
+    drops the rows that differ.
+    """
+    if not all(axis in cube.coords for cube in (field, other) for axis in ("y", "x")):
+        return other
+    mine, theirs = ((np.atleast_1d(cube["y"].values), np.atleast_1d(cube["x"].values)) for cube in (field, other))
+    if not _same_cells(mine, theirs):
+        raise ValueError(
+            f"{names[0][:1].upper()}{names[0][1:]} and {names[1]} are not on one grid ({_described(mine)}, and "
+            f"{_described(theirs)}); match one to the other's grid first"
+        )
+    return other.assign_coords(y=field["y"], x=field["x"])
+
+
 def _require_degrees(crs) -> None:
     """Refuse a grid in a projected CRS: every step of a product takes ``x`` and ``y`` for longitude and latitude."""
     if not is_geographic(crs):
@@ -279,6 +302,8 @@ def load_collection(
     import pandas as pd
     import xarray as xr
 
+    from ..products import unit_list
+
     if spatial_extent is not None or properties:
         raise NotImplementedError("load_collection takes no spatial_extent or properties yet")
     if not units:
@@ -333,6 +358,7 @@ def load_collection(
 
     steps = [da.from_delayed(dask.delayed(read)(item, asset), shape=shape, dtype="float32") for item, asset in inputs]
     times = pd.DatetimeIndex([item.time for item, _ in inputs]).tz_convert(None)
+    cadence = unit_list.cadence(collection) if reference_time is None else ""
     cube = xr.DataArray(
         da.stack(steps),
         dims=DIMS,
@@ -344,6 +370,7 @@ def load_collection(
             "statistic_window": variable.statistic_window,
             **({"statistic_reset_hours": variable.statistic_reset_hours} if variable.statistic_reset_hours else {}),
             "crs": "EPSG:4326",
+            **({TIME_RESOLUTION: cadence} if cadence else {}),
             **({"reference_time": str(reference_time)} if reference_time is not None else {}),
         },
     )
