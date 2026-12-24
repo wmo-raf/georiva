@@ -37,6 +37,11 @@ every step where both are held, and its values are computed from the two when it
    The vector itself is not mapped: it is no array of the store. A Variable the feed does map shows its array as it
    is and takes no transform, and the feed's form refuses to unmap an array a vector names.
 
+   _Amended (#1077): a part mapped to another array takes the vector along — its source names the new array — since a
+   vector's sources have no form (point 3). An array may be unmapped when the vectors over it are switched off, or
+   cannot be computed anyway because the store no longer offers one of their arrays. A vector has no Mapping tab, and
+   the forms refuse to map one._
+
 3. **The collection editor offers the transform and its sources on a store collection's Variables**, which other
    harvested and derived collections still hide.
 

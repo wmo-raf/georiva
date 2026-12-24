@@ -7,6 +7,7 @@ It reads through the Upstream catalog client and writes nothing: these are
 Upstream, and nothing reaches a network.
 """
 
+from dataclasses import replace
 from datetime import UTC, datetime
 
 from django.test import SimpleTestCase
@@ -341,6 +342,14 @@ class ShapeTests(SurveyMixin, SimpleTestCase):
         self.add_days(lambda n: f"{OWN}/{n}.tif")
 
         self.assertTrue(self.survey().harvestable)
+
+    def test_a_collection_that_does_not_answer_gets_no_verdict(self):
+        # What the catalog says of it is all a survey has to go on here: with no answer there is nothing to judge.
+        self.upstream.collections_unreachable = BROKEN
+        for is_api in (True, False):
+            self.upstream.is_api = is_api
+            with self.subTest(is_api=is_api), self.assertRaises(UpstreamUnreachable):
+                self.survey()
 
     def test_only_a_sample_of_a_long_listing_is_read(self):
         for n in range(1, 29):
@@ -815,6 +824,50 @@ class StoreSurveyTests(SurveyMixin, SimpleTestCase):
         )
 
         self.assertEqual(self.survey().shape, Shape.SERIES_STORE)
+
+    def shard(self, path, shards):
+        """The store keeps several pieces of the array at `path` in each file, which spans `shards` of its steps."""
+        chunking = self.upstream.store_chunking[STORE]
+        chunking[path] = replace(chunking[path], shards=shards)
+
+    def test_a_store_that_keeps_several_time_steps_in_one_file_is_refused_with_why(self):
+        # One map a piece, four steps a file: whether a step has arrived cannot be told from outside the file (#1077).
+        self.map_shaped(arrays={"temperature_2m": (RUN_STEP_GRID, (1, 1, 721, 1440)), **BESIDE})
+        self.shard("temperature_2m", (1, 4, 721, 1440))
+
+        found = self.survey()
+
+        self.assertFalse(found.harvestable)
+        self.assertIn("several time steps in one file", found.reason)
+        self.assert_plain(found.reason)
+
+    def test_only_the_arrays_kept_so_are_not_offered(self):
+        self.map_shaped()
+        self.shard("wind_u_10m", (1, 4, 721, 1440))
+        self.shard("temperature_2m", (1, 1, 721, 1440))  # one step a file: read as if it were not packed so
+
+        store = self.survey().store
+
+        self.assertEqual([array.path for array in store.offered], ["temperature_2m"])
+        self.assertEqual(
+            next(array.reason for array in store.arrays if array.path == "wind_u_10m"),
+            "It keeps several time steps in one file, which GeoRiva cannot read yet.",
+        )
+
+    def test_an_array_that_keeps_several_values_of_an_extra_axis_in_one_file_is_not_offered(self):
+        self.upstream.become_store(
+            STORE,
+            {**FORECAST, "ensemble_member": CubeDimension("ensemble_member", kind="other", size=2, values=(0, 1))},
+            {
+                "temperature_2m": (
+                    ("init_time", "ensemble_member", "lead_time", "latitude", "longitude"),
+                    (1, 1, 1, 721, 1440),
+                )
+            },
+        )
+        self.shard("temperature_2m", (1, 2, 1, 721, 1440))
+
+        self.assertIn("several ensemble member values in one file", self.survey().reason)
 
     def test_a_series_shaped_store_is_judged_from_its_own_description_and_none_of_its_data_is_read(self):
         self.series_shaped()

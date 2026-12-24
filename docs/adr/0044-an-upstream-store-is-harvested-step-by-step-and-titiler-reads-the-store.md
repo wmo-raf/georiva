@@ -37,6 +37,13 @@ Amended when the open was warmed in advance (wmo-raf/georiva#684): each tile ser
 published Store assets as it starts, in the background, so the cost recorded under Consequences falls on the worker
 rather than a user's first map. Nothing is reversed.
 
+Amended when static catalogs were found to be read in part (wmo-raf/georiva#1077). An address is taken for a catalog of
+plain files when it has no `/collections` (404 or 410) and its root is not an API's; any other failure stays a failure.
+A collection in one is still named by its folder. Those whose folders share a name are named by their folder's path
+from the catalog's root (`gfs/v1`, `gefs/v1`), then by their file's, whatever order they are linked in. A feed set up
+under an id that is now shared follows the collection whose store is its own, and from then on holds it by the longer
+id; where none has its store, the harvest stops and removes nothing. Nothing is reversed.
+
 Amended by [ADR-0052](0052-stac-says-what-exists-a-store-says-how-it-is-laid-out.md): §5's shape is now read from
 the store's own metadata, with the collection's published chunking as a fallback, so §12's opening of the store moves
 ahead of the shape. Series-shaped stores stay refused.
@@ -209,6 +216,13 @@ the store, and Titiler draws maps by reading the store itself.**
    names. Django publishes what it needs — store address, array path, run and step, and the feed's Pinned
    locations — the way it publishes a Remote asset's href. Values and units are whatever the store's own decode
    chain produces; nothing is de-accumulated or converted on the way.
+
+   *Amended by wmo-raf/georiva#1077:* **the decode chain includes what an array's CF attributes say.** xarray and
+   most virtual NetCDF stores keep a field packed: whole numbers, with `scale_factor`, `add_offset` and `_FillValue`
+   or `missing_value` among the array's attributes, which no codec applies. Read as stored, such a field is wrong by
+   its scale and its gaps are numbers. So every reader — the sample read of §12, core's value reader and Titiler —
+   turns the cells holding either missing value into gaps, then scales and offsets the rest, as xarray does. A vector
+   is computed from its parts' real values. An array that does not give its packing in numbers is not read.
 
 10. **Titiler follows the store's branch and refreshes on a miss.** It keeps the store open. When a requested step is
     empty in the snapshot it holds, it reopens the branch once and looks again; if the step is still empty the tile

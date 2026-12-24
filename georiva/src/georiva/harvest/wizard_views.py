@@ -1751,7 +1751,7 @@ def harvest_recheck_upstream(request, pk):
     token = request.POST.get("check") or request.GET.get("check")
 
     if request.method == "GET" and not token:
-        token = background_survey.start(feed.upstream_url, feed.upstream_collection_id)
+        token = background_survey.start(feed.upstream_url, feed.upstream_collection_id, feed.store_href)
         opened = {**opened, token: time.time()}
         checks[str(feed.pk)] = dict(sorted(opened.items(), key=lambda check: check[1])[-_OPEN_CHECKS:])
         request.session[_RECHECK_KEY] = checks
@@ -1854,12 +1854,13 @@ def _recheck_store(request, feed, found, fits: bool, reason: str, token: str):
     for the store, adopted — its rows follow at the next harvest, which
     rewrites their hrefs. A verdict that turned into a refusal is recorded on
     the feed: its harvests stop with that reason, and its rows stand, until a
-    re-check that finds the store usable again is saved.
+    re-check that finds the store usable again is saved. A store that did not
+    open is shown with why and recorded nowhere: it may open a moment later (#1077).
     """
     from .models import HarvestFeed
 
     if not fits:
-        if feed.upstream_refusal != reason:
+        if found.reached_by_reading and feed.upstream_refusal != reason:
             HarvestFeed.objects.filter(pk=feed.pk).update(upstream_refusal=reason)
         return render(
             request,
@@ -1868,6 +1869,8 @@ def _recheck_store(request, feed, found, fits: bool, reason: str, token: str):
                 "feed": feed,
                 "found": found,
                 "fits": False,
+                "not_read": not found.reached_by_reading,
+                "again": reverse("harvest_recheck_upstream", kwargs={"pk": feed.pk}),
                 "reason": reason,
                 "check": token,
                 **_recheck_chrome(request, feed),

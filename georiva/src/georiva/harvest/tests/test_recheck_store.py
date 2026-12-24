@@ -10,7 +10,9 @@ Driven through the re-check page as an operator; the only fake is the Upstream.
 """
 
 import json
+from dataclasses import replace
 from unittest import mock
+from urllib.parse import urlsplit
 
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
@@ -22,7 +24,7 @@ from georiva.core.machine_plane.remote_assets import PUBLISHED_FIELD, REMOTE_ASS
 from georiva.core.models import Asset, Catalog, Collection, Item
 from georiva.harvest import background_survey
 from georiva.harvest.models import HarvestFeed, VariableMapping
-from georiva.harvest.upstream import CubeDimension
+from georiva.harvest.upstream import CubeDimension, UpstreamAsset
 from georiva.ingestion.models import RunIngestion
 from georiva.organisations.testing import dial_org
 from georiva.sources.models import FetchRun
@@ -98,6 +100,24 @@ class StoreRecheckMixin(RecheckPages, StoreFeedMixin):
 
     def rows(self):
         return list(Asset.objects.order_by("pk").values_list("pk", "href", "store_array", "modified"))
+
+
+class SharedIdRecheckTests(StoreRecheckMixin, TestCase):
+    def test_a_shared_id_is_checked_against_the_one_with_the_feeds_store(self):
+        (published,) = self.upstream.collections
+        known = frozenset({published.id})
+        elsewhere = {"store": UpstreamAsset(href=MOVED_STORE, media_type=STORE_TYPE)}
+        self.upstream.collections = [
+            replace(published, id="gefs/v1", assets=elsewhere, known_as=known),
+            replace(published, id="gfs/v1", known_as=known),
+        ]
+        for page in ("harvest_recheck_upstream", "harvest_add_variables"):
+            with self.subTest(page):
+                shown = self.client.get(reverse(page, kwargs={"pk": self.feed.pk}), follow=True)
+                self.assertEqual(shown.status_code, 200)
+                self.assertNotContains(shown, MOVED_STORE)
+                self.assertNotContains(shown, "several collections")
+                self.assertNotContains(shown, "has moved")
 
 
 class NewlySeenArraysTests(StoreRecheckMixin, TestCase):
@@ -312,6 +332,76 @@ class ChangedVerdictTests(StoreRecheckMixin, TestCase):
         self.look()
 
         self.assertEqual(HarvestFeed.objects.get(pk=self.feed.pk).upstream_refusal, "")
+
+    def assert_no_refusal_and_harvests_go_on(self):
+        self.feed.refresh_from_db()
+        self.assertEqual(self.feed.upstream_refusal, "")
+        self.harvest()
+        self.assertEqual(FetchRun.objects.latest("pk").status, FetchRun.Status.COMPLETED)
+
+    def test_a_collection_that_does_not_answer_records_no_refusal(self):
+        self.publish_store()
+        for is_api in (True, False):
+            with self.subTest(is_api=is_api):
+                self.upstream.is_api = is_api
+                self.upstream.collections_unreachable = "upstream catalog answered 503"
+
+                page = self.look()
+
+                self.assertContains(page, "Try again")
+                self.upstream.collections_unreachable = None
+                self.assert_no_refusal_and_harvests_go_on()
+
+    def test_a_store_that_does_not_open_records_no_refusal_and_offers_to_try_again(self):
+        self.publish_store()
+        self.upstream.store_unreadable = "it did not open for a reader with no account"
+
+        page = self.look()
+
+        self.assertContains(page, "it did not open for a reader with no account")
+        self.assertContains(page, "Try again")
+        self.assertNotContains(page, "Its harvests stop with this reason")
+        self.upstream.store_unreadable = None
+        self.assert_no_refusal_and_harvests_go_on()
+
+    def test_a_store_that_does_not_open_is_not_refused_on_its_collections_word_alone(self):
+        # The store was accepted for what it says of itself, over a collection that says otherwise (ADR 0052).
+        self.publish_store(arrays={path: (RUN_STEP_GRID, (1, 105, 121, 121)) for path in self.arrays})
+        self.upstream.store_unreadable = "it did not open for a reader with no account"
+
+        self.look()
+
+        self.assertEqual(HarvestFeed.objects.get(pk=self.feed.pk).upstream_refusal, "")
+
+    def test_a_store_whose_host_does_not_resolve_records_no_refusal(self):
+        self.publish_store()
+        self.upstream.addresses[urlsplit(STORE).hostname] = []
+
+        self.look()
+
+        self.assertEqual(HarvestFeed.objects.get(pk=self.feed.pk).upstream_refusal, "")
+
+    def test_a_store_that_does_not_open_leaves_an_earlier_refusal_as_it_was(self):
+        self.look()
+        refusal = HarvestFeed.objects.get(pk=self.feed.pk).upstream_refusal
+        self.assertIn("no-such-codec", refusal)
+        self.upstream.store_unreadable = "it did not open for a reader with no account"
+
+        page = self.look()
+
+        self.assertEqual(HarvestFeed.objects.get(pk=self.feed.pk).upstream_refusal, refusal)
+        self.assertContains(page, "harvests are still stopped")
+
+    def test_a_collection_the_catalog_no_longer_has_is_recorded_and_stops_the_feed(self):
+        self.upstream.is_api = False
+        self.upstream.collections = []
+
+        self.look()
+
+        self.feed.refresh_from_db()
+        self.assertNotEqual(self.feed.upstream_refusal, "")
+        self.harvest()
+        self.assertIn("upstream refused", FetchRun.objects.latest("pk").error_message)
 
     def test_a_store_that_does_not_answer_in_time_records_no_refusal_and_says_to_try_again(self):
         self.publish_store()

@@ -432,7 +432,8 @@ How an Upstream store's chunking divides its data, which decides the read planes
 offers; only map-shaped stores are harvested. The survey also names what is neither: **tiled** (each field cut
 into tiles within one step), **not a grid** (cells that are no rows and columns, such as an icosahedral mesh) and
 **unknown** (nothing in the store or its collection says). Read from the store's own metadata; the collection's datacube
-description is a fallback for a store that cannot be opened (ADR 0052).
+description is a fallback for a store that cannot be opened (ADR 0052). An array of a map-shaped store that keeps
+several steps in one file (a **shard**) is not offered: which of them have arrived cannot be told by file.
 _Avoid_: time-optimised / map-optimised (the Upstream's words), store type, layout
 
 **Store placement**:
@@ -503,7 +504,8 @@ _Avoid_: probe, discovery, crawl, validation
 **Upstream refusal** (`HarvestFeed.upstream_refusal`):
 Why a Harvest feed's Upstream store can no longer be used, set by a re-check that found it so. While it is set,
 every harvest of the feed stops with that reason and leaves its rows as they are; the Feed page says "Harvests
-stopped: …". A later re-check that finds the store usable, and is saved, clears it.
+stopped: …". A later re-check that finds the store usable, and is saved, clears it. Only a verdict reached by reading
+the Upstream is one: a catalog, collection or store that did not answer, or a store that did not open, records nothing.
 _Avoid_: broken feed, disabled feed (the feed stays active)
 
 **Sample item**:
@@ -529,7 +531,8 @@ _Avoid_: http place, URL bucket, HTTP container
 
 **Variable mapping**:
 A Harvest feed's explicit table of upstream name → curated `Variable`: an asset key, or for an Upstream store the
-array's path in the store. An unmapped name is not indexed.
+array's path in the store. An unmapped name is not indexed. Mapping a Variable to another name re-points what was
+harvested before too, at the next harvest.
 _Avoid_: asset mapping, auto-discovery, band mapping
 
 **Remote asset**:
@@ -602,7 +605,8 @@ first and one at a time — the feed's lane, each passing it on to the next, so 
 fresh file; each is fetched past the Asset host allowlist and written by ingestion's own write step, in place: the
 same Asset, now local, its Provenance kept — and, like its Remote neighbours, not clipped to the catalog's
 boundary. A file packed with a scale and an offset is saved as the values it stands for (ADR 0042 §8). It leaves the
-Mirror's Jurisdiction for good, and stays local when the window moves. Not for an Upstream
+Mirror's Jurisdiction for good, and stays local when the window moves. A paused feed makes no local copies; they
+carry on once it is active again. Not for an Upstream
 store: a Store asset is not a file.
 _Avoid_: hydrate (in code), cache, download, mirror (for copying bytes)
 

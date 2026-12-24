@@ -83,7 +83,7 @@ def run_harvest(self, data_feed_id, resume_of_run_id=None, scheduled=True):
     acks_late=True,
     max_retries=0,
 )
-def survey_upstream_collection(self, token, upstream_url, collection_id):
+def survey_upstream_collection(self, token, upstream_url, collection_id, store_href=""):
     """
     Survey one collection of an Upstream for the Harvest Feed Wizard, which
     waits on `token` for the answer (#667). It writes nothing but that answer,
@@ -93,7 +93,7 @@ def survey_upstream_collection(self, token, upstream_url, collection_id):
     """
     from georiva.harvest.background_survey import run
 
-    run(token, upstream_url, collection_id)
+    run(token, upstream_url, collection_id, store_href)
 
 
 @app.task(

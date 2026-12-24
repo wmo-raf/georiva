@@ -16,11 +16,13 @@ from __future__ import annotations
 import logging
 import re
 import socket
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from functools import partial
+from itertools import chain
 from pathlib import Path
 from typing import Protocol
 from urllib.parse import quote, unquote, urljoin, urlsplit
@@ -29,7 +31,14 @@ import urllib3
 
 from georiva.core.selection import Selection, field_key, index_of
 from georiva.core.time_statistic import Declared, from_store_array
-from georiva.core.values.store import refused_place, repository_storage, store_coordinate
+from georiva.core.values.store import (
+    StoreUnreadable,
+    refused_place,
+    repository_storage,
+    store_coordinate,
+    stored_spans,
+    unpacked,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +61,10 @@ class UpstreamUnreachable(Exception):
 class UpstreamTimedOut(UpstreamUnreachable):
     """The Upstream did not answer in the time it was given. Unlike a refusal,
     the same read often succeeds a moment later: it is worth trying again."""
+
+
+class UpstreamNotFound(UpstreamUnreachable):
+    """The Upstream answered that there is nothing at the address."""
 
 
 @dataclass(frozen=True)
@@ -83,6 +96,9 @@ class CubeArray:
     dimensions: tuple[str, ...] = ()
     #: How many steps of each dimension one chunk spans; `None` when the collection does not say.
     chunks: tuple[int, ...] | None = None
+    #: How many steps of each dimension one file of a sharded array spans, as the
+    #: store itself says: a collection has no word for it. Empty for any other.
+    shards: tuple[int, ...] = ()
     title: str = ""
     unit: str = ""
     #: What the publisher says of it beyond its name; empty when it says nothing.
@@ -124,6 +140,9 @@ class UpstreamCollection:
     assets: dict[str, UpstreamAsset] = field(default_factory=dict)
     #: The cube an Upstream store's collection describes; `None` when it describes none.
     cube: UpstreamCube | None = None
+    #: Other ids a feed may hold it by: in a catalog of plain files, the id it
+    #: has now depends on which others are linked beside it (#1077).
+    known_as: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -177,6 +196,8 @@ class StoreChunking:
     shape: tuple[int, ...] = ()
     #: How many steps of each dimension one piece read spans: within a shard, its inner piece.
     chunks: tuple[int, ...] = ()
+    #: How many steps of each dimension one of its files (a shard) spans; empty where it is not sharded.
+    shards: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -219,6 +240,9 @@ class StoreField:
     axes: tuple[str, ...]
     #: The value of each extra axis it is read at (#830); empty for an array with none.
     selection: Selection = ()
+    #: The dimension each of `axes` is, by name, where they are in the order a collection lists them
+    #: rather than the array's own; empty where they are in the array's.
+    dimensions: tuple[str, ...] = ()
 
     @property
     def key(self) -> str:
@@ -385,9 +409,11 @@ class UpstreamCatalogClient(Protocol):
     def describe_root(self) -> UpstreamRoot:
         """What the Upstream's root address says of it."""
 
-    def describe_collection(self, collection_id: str) -> UpstreamCollection | None:
-        """The Upstream's own description of one collection; `None` when it has
-        none to give. Raises only when the root itself cannot be read."""
+    def describe_collection(self, collection_id: str, store_href: str = "") -> UpstreamCollection | None:
+        """The Upstream's own description of one collection; `None` when it says
+        it has none. One that did not answer is raised, never `None`: the
+        survey judges on this, and a verdict can stop a feed (#1077). For a
+        feed, `store_href` is its store: see `collection_named`."""
 
     def bucket_region(self, bucket: str) -> str | None:
         """The region a public `s3://` bucket lives in; `None` when that cannot be found. Never raises."""
@@ -596,6 +622,46 @@ def _reference_system(value) -> str:
     return value.strip()[:100] if isinstance(value, str) else "defined"
 
 
+def collection_named(
+    collections: Iterable[UpstreamCollection], collection_id: str, store_href: str = ""
+) -> UpstreamCollection | None:
+    """The one of `collections` a feed holds as `collection_id`; `None` when there is none.
+
+    Folders of one name in a catalog of plain files share the id a feed may have
+    been given when only one of them was offered. The one meant is then the one
+    whose store is the feed's, `store_href`. Where none is, `UpstreamUnreachable`
+    is raised: the first would be a guess, and perhaps another model's data (#1077).
+    """
+    found = []
+    for collection in collections:
+        if collection.id == collection_id and not collection.known_as:
+            return collection
+        if collection_id == collection.id or collection_id in collection.known_as:
+            found.append(collection)
+    if len(found) < 2:
+        return found[0] if found else None
+    for collection in found:
+        if store_href and any(_is_kept_at(asset.href, store_href) for asset in collection.assets.values()):
+            return collection
+    ids = ", ".join(sorted(collection.id for collection in found))
+    raise UpstreamUnreachable(
+        f"upstream catalog has several collections called {collection_id!r} ({ids}), "
+        "and which of them this feed harvests could not be told"
+    )
+
+
+def _is_kept_at(href: str, store_href: str) -> bool:
+    """Whether `href` is the store at `store_href`, the `https` address a feed
+    keeps: an `s3://` href is, when that address is its bucket's own."""
+    from .asset_hosts import PinnedBuckets, s3_bucket_of
+
+    bucket = s3_bucket_of(href)
+    if bucket is None:
+        return href == store_href
+    host = urlsplit(store_href).hostname or ""
+    return host.startswith(f"{bucket.lower()}.s3.") and PinnedBuckets({bucket: host}).locate(href) == store_href
+
+
 def _parse_assets(assets, *, base_url: str = "") -> dict[str, UpstreamAsset]:
     if not isinstance(assets, dict):
         return {}
@@ -608,21 +674,53 @@ def parse_root(payload: dict, *, base_url: str = "") -> UpstreamRoot:
     of plain files only links to more files."""
     links = [link for link in payload.get("links") or [] if isinstance(link, dict) and link.get("href")]
     is_api = bool(payload.get("conformsTo")) or any(link.get("rel") in ("data", "search") for link in links)
-    children, child_hrefs = [], {}
+    titles, short_ids = {}, {}
     for link in links:
         if link.get("rel") != "child":
             continue
         href = urljoin(base_url, str(link["href"]))
         child_id = _child_id(urlsplit(href).path, is_api=is_api)
-        if child_id and child_id not in child_hrefs:
-            children.append(UpstreamCollection(id=child_id, title=str(link.get("title") or "")))
-            child_hrefs[child_id] = href
+        # An API's own id names one collection, however often it is linked.
+        if child_id and href not in titles and not (is_api and child_id in short_ids.values()):
+            titles[href] = str(link.get("title") or "")
+            short_ids[href] = child_id
+    names = {} if is_api else _names_told_apart(short_ids, base_url)
+    children, child_hrefs = [], {}
+    for href, title in titles.items():
+        child_id, known_as = names.get(href, (short_ids[href], frozenset()))
+        children.append(UpstreamCollection(id=child_id, title=title, known_as=known_as))
+        child_hrefs[child_id] = href
     return UpstreamRoot(
         is_api=is_api,
         children=children,
         child_hrefs=child_hrefs,
         own=parse_collection(payload, base_url=base_url) if payload.get("type") == "Collection" else None,
     )
+
+
+def _names_told_apart(short_ids: dict[str, str], base_url: str) -> dict[str, tuple[str, frozenset[str]]]:
+    """The id of each collection a catalog of plain files links to, by href, and
+    the other ids it may be held by. `short_ids` are their folders' names, and
+    one no other shares is the id. Those that share one are told apart by their
+    folder's path from the catalog, then their file's, then the whole address:
+    by what each is, never by the order they are linked in (#1077)."""
+    root = urlsplit(base_url).path.rpartition("/")[0] + "/"
+    forms = {}
+    for href, short in short_ids.items():
+        path = urlsplit(href).path
+        file = unquote(path.removeprefix(root))
+        folder, _, last = file.rstrip("/").rpartition("/")
+        if last.lower() not in ("collection.json", "catalog.json"):
+            folder = file.rstrip("/").removesuffix(".json")
+        forms[href] = [form for form in (short, folder, file, href) if form]
+    shared = Counter(short_ids.values())
+    held = Counter(form for listed in forms.values() for form in set(listed))
+    ids = {
+        href: listed[0] if shared[listed[0]] == 1 else next((form for form in listed if held[form] == 1), href)
+        for href, listed in forms.items()
+    }
+    taken = set(ids.values())
+    return {href: (ids[href], frozenset(set(listed) - taken)) for href, listed in forms.items()}
 
 
 def _child_id(path: str, *, is_api: bool) -> str | None:
@@ -862,21 +960,28 @@ def can_decode(codec: str) -> bool:
 def _chunking(node: dict) -> StoreChunking | None:
     """How a Zarr array is divided up, from its own metadata document; `None`
     when it does not say in a form we read. A sharded array is read a piece of
-    its shard at a time, so its inner piece is the one that counts."""
+    its shard at a time, so its inner piece is the one that counts for its
+    shape; its shard is said beside it, since a step is looked for by its file."""
     grid = node.get("chunk_grid")
     configuration = grid.get("configuration") if isinstance(grid, dict) else None
     chunks = configuration.get("chunk_shape") if isinstance(configuration, dict) else None
+    shards = None
     for codec in node.get("codecs") or []:
         if isinstance(codec, dict) and codec.get("name") == "sharding_indexed":
             inner = (codec.get("configuration") or {}).get("chunk_shape")
-            chunks = inner if isinstance(inner, list) else chunks
+            if isinstance(inner, list):
+                chunks, shards = inner, chunks
     shape, named = node.get("shape"), node.get("dimension_names")
     if not isinstance(chunks, list) or not isinstance(shape, list) or len(chunks) != len(shape):
         return None
     if not all(_whole(n) is not None for n in (*chunks, *shape)):
         return None
+    if shards is not None and (len(shards) != len(shape) or not all(_whole(n) is not None for n in shards)):
+        return None
     names = tuple(str(n) for n in named) if isinstance(named, list) and None not in named else ()
-    return StoreChunking(names if len(names) == len(shape) else (), tuple(shape), tuple(chunks))
+    return StoreChunking(
+        names if len(names) == len(shape) else (), tuple(shape), tuple(chunks), tuple(shards) if shards else ()
+    )
 
 
 def _array_said(node: dict) -> StoreArrayMetadata:
@@ -1193,6 +1298,8 @@ def _newest_whole(
     arriving is not whole beside an older one that has all its steps.
     """
     sizes = dict(zip(field.axes, array.shape, strict=True))
+    if any(span != 1 for part, span in zip(field.axes, stored_spans(array), strict=True) if part in _TIME_PARTS):
+        return None, "it keeps several time steps in one file, which GeoRiva cannot read yet", ()
 
     def cell(**at):
         return tuple({**chosen, **at}.get(part, 0) for part in field.axes)
@@ -1222,6 +1329,7 @@ def _newest_whole(
 def _sample(store, field: StoreField, ask: Callable[[str, tuple], str | None] | None = None) -> FieldSample:
     """A sample of `field` from `store`. `ask` says why the field at a cell
     may not be read, before it is."""
+    import numpy as np
     import zarr
 
     array = zarr.open_array(store, path=field.path, mode="r")
@@ -1237,7 +1345,13 @@ def _sample(store, field: StoreField, ask: Callable[[str, tuple], str | None] | 
     where = tuple({**chosen, **at}.get(part, slice(None)) for part in field.axes)
     if ask is not None and (refused := ask(field.path, where)):
         return FieldSample(readable=False, problem=refused)
-    low, high = display_range(array[where])
+    raw = np.asarray(array[where])
+    try:
+        # Decoded as a map or a point of it will be (#1077).
+        values = unpacked(raw, array.attrs)
+    except StoreUnreadable:
+        return FieldSample(readable=False, problem="it does not say in numbers how its values are packed")
+    low, high = display_range(values)
     if low is None:
         return FieldSample(readable=False, problem="the map that was read holds no values")
     return FieldSample(
@@ -1507,17 +1621,22 @@ def _field_steps(
     names = getattr(array.metadata, "dimension_names", None)
     if len(field.axes) != array.ndim or not names or len(names) != array.ndim:
         raise _StoreMisdescribed(f"“{field.path}” is not laid out as its collection says")
+    names = [str(name) for name in names]
+    if sorted(field.dimensions) == sorted(names):
+        # The store's own order is the one it is read in (ADR 0052, #1077).
+        part_of = dict(zip(field.dimensions, field.axes, strict=True))
+        field = replace(field, axes=tuple(part_of[name] for name in names))
     measured = {
-        part: _coordinate(store, field.path, str(name), known)
+        part: _coordinate(store, field.path, name, known)
         for part, name in zip(field.axes, names, strict=True)
-        if part in ("run", "step", "time")
+        if part in _TIME_PARTS
     }
     for part, values in measured.items():
         if len(values) != array.shape[field.axes.index(part)]:
             raise _StoreMisdescribed(f"“{field.path}” is not laid out as its collection says")
-        # A step is asked about by its chunk, which is its own only while a chunk
-        # is one step: a store laid out otherwise would read as holding nothing.
-        if array.chunks[field.axes.index(part)] != 1:
+        # A step is asked about by the file it is kept in, which is its own only while a
+        # file is one step: a store laid out otherwise would list the wrong steps (#1077).
+        if stored_spans(array)[field.axes.index(part)] != 1:
             raise _StoreMisdescribed(f"“{field.path}” no longer keeps one map per time step")
 
     chosen = _selected(store, field, array, known)
@@ -1563,15 +1682,17 @@ def _field_steps(
     return [step for (_index, *step), there in zip(asked, held, strict=True) if there]
 
 
+#: The parts of an array's axes that say when a field is of.
+_TIME_PARTS = frozenset({"run", "step", "time"})
 #: The parts of an array's axes that are not extra axes.
-_PLAIN_PARTS = frozenset({"run", "step", "time", "y", "x"})
+_PLAIN_PARTS = _TIME_PARTS | {"y", "x"}
 
 
 def _selected(store, field: StoreField, array, known: dict) -> dict[str, int]:
     """Where `field`'s Selection is along each extra axis: its value found among
     the store's own coordinate (#830). A value that is gone, an extra axis the
     field selects nothing of, or one the store keeps more than one value of in
-    a chunk, is a store not laid out as the harvest was told."""
+    a file, is a store not laid out as the harvest was told."""
     selected = dict(field.selection)
     chosen = {}
     for position, part in enumerate(field.axes):
@@ -1586,7 +1707,7 @@ def _selected(store, field: StoreField, array, known: dict) -> dict[str, int]:
         index = index_of(coordinate, value)
         if index is None:
             raise _StoreMisdescribed(f"“{field.path}” no longer has “{value}” among its “{part}”")
-        if array.chunks[position] != 1:
+        if stored_spans(array)[position] != 1:
             raise _StoreMisdescribed(f"“{field.path}” no longer keeps one map per “{part}”")
         chosen[part] = index
     if selected:
@@ -1739,6 +1860,16 @@ def _rfc3339(when: datetime) -> str:
     return when.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _listing(page: dict, key: str, url: str) -> list:
+    """What `page` lists under `key`. A page with no such list is no page of a
+    listing, whatever its status said: some gateways answer an error as a
+    success, and taken for an empty listing it reads as "everything is gone" (#1077)."""
+    listed = page.get(key)
+    if not isinstance(listed, list):
+        raise UpstreamUnreachable(f"upstream catalog answered with no list of {key} for {url}")
+    return listed
+
+
 def _scheme_host_port(url: str) -> tuple[str, str | None, int | None]:
     """Where `url` is, a port left out being the scheme's own: spelled out or not, it is one place."""
     parts = urlsplit(url)
@@ -1855,8 +1986,18 @@ class StacApiClient:
         if self._is_plain_files():
             yield from self._linked_collections(self.describe_root())
             return
-        for page, page_url in self._pages(f"{self.url}/collections"):
-            for payload in page.get("collections") or []:
+        pages = self._pages(f"{self.url}/collections")
+        try:
+            first = next(pages)
+        except UpstreamNotFound:
+            # Nothing is there to ask: the address may be a catalog of plain files
+            # that does not name one. Only its root can say (#1077).
+            if self.describe_root().is_api:
+                raise
+            yield from self._linked_collections(self.describe_root())
+            return
+        for page, page_url in chain([first], pages):
+            for payload in _listing(page, "collections", page_url):
                 if isinstance(payload, dict):
                     yield parse_collection(payload, base_url=page_url)
 
@@ -1864,7 +2005,8 @@ class StacApiClient:
         """Whether the Upstream is a catalog of plain files, with no listing to
         ask. Known once its root has been read; before that, only an address
         that names a file is worth reading the root for — an API is asked for
-        its collections directly, with no request it was not sent before."""
+        its collections directly, with no request it was not sent before, and the
+        root is read only if it has no such listing."""
         if self._root is None and urlsplit(self.url).path.lower().endswith(".json"):
             self.describe_root()
         return self._root is not None and not self._root.is_api
@@ -1886,7 +2028,7 @@ class StacApiClient:
             return []
         pool = ThreadPoolExecutor(max_workers=self.LISTING_CONCURRENCY, thread_name_prefix="upstream-listing")
         try:
-            asked = [pool.submit(self._follow, root.child_hrefs.get(child.id), child.id) for child in root.children]
+            asked = [pool.submit(self._follow, root.child_hrefs.get(child.id), child) for child in root.children]
             done, _late = wait(asked, timeout=self.listing_timeout)
         finally:
             # Those still waiting are not waited for: their threads end with their own requests' timeouts.
@@ -1896,20 +2038,25 @@ class StacApiClient:
             for child, answer in zip(root.children, asked, strict=True)
         ]
 
-    def _follow(self, href: str | None, collection_id: str) -> UpstreamCollection | None:
-        """The collection document at `href`, when it is on the operator's own
-        host, answers, and is a collection: a child link is the Upstream's content."""
+    def _follow(self, href: str | None, offered: UpstreamCollection) -> UpstreamCollection | None:
+        """The collection document at `href`, `offered` by its link, when it is on the operator's own
+        host: a child link is the Upstream's content. `None` when the Upstream says
+        there is none, or that it is another catalog. Raises `UpstreamUnreachable`
+        when it does not answer, or answers with anything else (#1077)."""
         if href is None or not self._is_ours(href):
             return None
         try:
             page, url = self._get(href, None)
-        except UpstreamUnreachable:
+        except UpstreamNotFound:
             return None
-        if page.get("type") not in (None, "Collection"):
+        kind = page.get("type")
+        if kind == "Catalog":
             return None
+        if kind != "Collection" and (kind is not None or not page.get("id")):
+            raise UpstreamUnreachable(f"upstream catalog answered with no collection for {url}")
         described = parse_collection(page, base_url=url)
         # The id the root's link gave is the one the operator was offered and picks by.
-        return replace(described, id=collection_id)
+        return replace(described, id=offered.id, known_as=offered.known_as)
 
     def list_items(self, collection_id: str, window: Window) -> Iterator[UpstreamItem]:
         params = {"limit": self.page_size}
@@ -1917,7 +2064,7 @@ class StacApiClient:
         if start or end:
             params["datetime"] = f"{_rfc3339(start) if start else '..'}/{_rfc3339(end) if end else '..'}"
         for page, page_url in self._pages(f"{self.url}/collections/{collection_id}/items", params):
-            for payload in page.get("features") or []:
+            for payload in _listing(page, "features", page_url):
                 if isinstance(payload, dict):
                     yield parse_item(payload, base_url=page_url)
 
@@ -1999,17 +2146,28 @@ class StacApiClient:
     def describe_root(self) -> UpstreamRoot:
         if self._root is None:
             page, url = self._get(self.url, None)
+            says_what_it_is = page.get("type") in ("Catalog", "Collection") or page.get("conformsTo")
+            if not says_what_it_is and not isinstance(page.get("links"), list):
+                # Taken for a catalog, an error answered as a success would be one with nothing in it (#1077).
+                raise UpstreamUnreachable(f"upstream catalog answered with no catalog for {url}")
             self._root = parse_root(page, base_url=url)
         return self._root
 
-    def describe_collection(self, collection_id: str) -> UpstreamCollection | None:
+    def describe_collection(self, collection_id: str, store_href: str = "") -> UpstreamCollection | None:
         root = self.describe_root()
         if root.own is not None and root.own.id == collection_id:
             return root.own
-        href = root.child_hrefs.get(collection_id)
-        if href is None and root.is_api:
-            href = f"{self.url}/collections/{quote(collection_id, safe='')}"
-        return self._follow(href, collection_id)
+        if root.is_api:
+            href = root.child_hrefs.get(collection_id) or f"{self.url}/collections/{quote(collection_id, safe='')}"
+            return self._follow(href, UpstreamCollection(id=collection_id))
+        named = [child for child in root.children if collection_id == child.id or collection_id in child.known_as]
+        # One that is gone still counts among those sharing an id: another is not taken for it.
+        described = [self._follow(root.child_hrefs[child.id], child) for child in named]
+        if len(named) < 2:
+            return described[0] if described else None
+        return collection_named(
+            [found or child for found, child in zip(described, named, strict=True)], collection_id, store_href
+        )
 
     def bucket_region(self, bucket: str) -> str | None:
         """Asked of S3 itself, which names a bucket's region on any answer. This
@@ -2099,6 +2257,8 @@ class StacApiClient:
             url, params = target, None
         else:
             raise UpstreamUnreachable(f"upstream catalog keeps redirecting, last to {url}")
+        if response.status_code in (404, 410):
+            raise UpstreamNotFound(f"upstream catalog answered {response.status_code} for {url}")
         if response.status_code != 200:
             raise UpstreamUnreachable(f"upstream catalog answered {response.status_code} for {url}")
         try:

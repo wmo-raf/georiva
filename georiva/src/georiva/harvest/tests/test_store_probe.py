@@ -163,6 +163,19 @@ class ReadStoreCodecsTests(SimpleTestCase):
             "a sharded array is read a piece of its shard at a time",
         )
 
+    def test_how_many_steps_a_sharded_arrays_files_span_is_read_too(self):
+        def build(store):
+            for name, options in (("sharded", {"shards": (1, 4, 4, 8)}), ("plain", {})):
+                zarr.create_array(store, name=name, shape=(2, 8, 4, 8), chunks=(1, 1, 4, 8), dtype="f4", **options)
+
+        self.commit(build)
+
+        arrays = read_store_arrays(self.storage)
+
+        self.assertEqual(arrays["sharded"].chunking.chunks, (1, 1, 4, 8))
+        self.assertEqual(arrays["sharded"].chunking.shards, (1, 4, 4, 8))
+        self.assertEqual(arrays["plain"].chunking.shards, ())
+
     def test_an_array_naming_a_codec_nobody_installed_is_read_all_the_same(self):
         # Opening such an array raises; what it names is learnt without opening it.
         def build(store):
