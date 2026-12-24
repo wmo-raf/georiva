@@ -38,7 +38,8 @@ published Store assets as it starts, in the background, so the cost recorded und
 rather than a user's first map. Nothing is reversed.
 
 Amended when static catalogs were found to be read in part (wmo-raf/georiva#1077). An address is taken for a catalog of
-plain files when it has no `/collections` (404 or 410) and its root is not an API's; any other failure stays a failure.
+plain files when it has no `/collections` (404 or 410, or the 403 S3 answers for a missing file to a reader who may not list the bucket)
+and its root is not an API's; any other failure stays a failure, and so does a 403 where the root cannot be read.
 A collection in one is still named by its folder. Those whose folders share a name are named by their folder's path
 from the catalog's root (`gfs/v1`, `gefs/v1`), then by their file's, whatever order they are linked in. A feed set up
 under an id that is now shared follows the collection whose store is its own, and from then on holds it by the longer

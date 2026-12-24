@@ -132,7 +132,8 @@ class ParseTests(SimpleTestCase):
         for base in ("", "https://stac.upstream.example/api"):
             with self.subTest(base=base):
                 item = parse_item({"id": "x", "assets": {"a": good, "b": bad}}, base_url=base)
-                self.assertEqual({key: asset.href for key, asset in item.assets.items()}, {"a": good["href"], "b": ""})
+                hrefs = {key: asset.href for key, asset in item.assets.items()}
+                self.assertEqual(hrefs, {"a": good["href"], "b": ""})
 
     def test_a_root_linking_to_an_address_that_is_no_url_offers_the_others(self):
         links = [{"rel": "child", "href": "https://[bad/x/collection.json"}, {"rel": "child", "href": "./b/collection.json"}]

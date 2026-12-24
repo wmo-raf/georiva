@@ -232,6 +232,35 @@ class RemappedWindTests(MappingTabMixin, VectorFeedMixin, StoreRunsMixin, TestCa
         self.assertFalse(VariableMapping.objects.filter(variable=self.u).exists())
         self.assertContains(response, "Wind-Speed-10M")
 
+    def test_one_unmapped_and_mapped_later_under_its_new_name_takes_the_wind_along(self):
+        self.remap(self.u, "")
+        self.harvest()
+        # Its old rows aged out in the meantime: nothing but the mapping says what it was.
+        Asset.objects.filter(variable=self.u).delete()
+
+        response = self.remap(self.u, RENAMED)
+
+        self.assertEqual(self.parts(), (RENAMED, V))
+        self.assertContains(response, "“Wind-Speed-10M” is now computed from it too.")
+        self.harvest()
+        self.assertEqual(len(self.steps(self.speed)), STEPS)
+
+    def test_one_removed_on_the_admin_form_is_remembered_too(self):
+        VariableMapping.objects.filter(variable=self.u).delete()
+
+        self.remap(self.u, RENAMED)
+
+        self.assertEqual(self.parts(), (RENAMED, V))
+
+    def test_the_wind_stays_with_the_old_array_where_another_variable_now_reads_it(self):
+        self.survey("temperature_2m", RENAMED, U, V)
+        VariableMapping.objects.filter(variable=self.u).delete()
+        self.map_variable(U, "the-same-wind")
+
+        self.remap(self.u, RENAMED)
+
+        self.assertEqual(self.parts(), (U, V))
+
     def test_one_a_wind_is_computed_from_still_cannot(self):
         self.survey("temperature_2m", U, V)
 

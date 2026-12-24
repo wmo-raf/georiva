@@ -156,8 +156,8 @@ def reduction(width: int, max_width: int | None) -> int:
 def _grid(asset) -> tuple[np.ndarray, np.ndarray] | None:
     """Cell-centre ``(y, x)`` coordinates of an Asset's grid, row 0 north; ``None`` when it records none.
 
-    A COG we wrote says its grid (``Asset.grid``), here as its values are read; a Remote COG or a Store asset does not, and its grid is
-    the one its values are read on (:func:`_field_grid`).
+    A COG we wrote says its grid (``Asset.grid``), given here as its values are read (``Grid.as_read``); a Remote
+    COG or a Store asset does not, and its grid is the one its values are read on (:func:`_field_grid`).
     """
     if asset.grid is None:
         return None

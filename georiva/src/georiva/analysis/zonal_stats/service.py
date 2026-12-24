@@ -439,8 +439,9 @@ def small_areas(collection) -> list[SmallAreas]:
 
 
 def _grid_of(collection) -> Band | None:
-    """The grid the values of ``collection``'s newest Item to record one are read on, every cell of it 0; None without one. Of an Item
-    whose Assets are on several, the coarsest: an area too small on any is too small on that one."""
+    """The grid ``collection``'s newest Item to record one is read on (``Grid.as_read``), every cell of it 0; None
+    without one. Of an Item whose Assets are on several, the coarsest: an area too small on any is too small on
+    that one."""
     from django.db.models import Exists, OuterRef, Q
     from rasterio.transform import from_bounds
 

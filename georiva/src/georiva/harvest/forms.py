@@ -18,7 +18,6 @@ from copy import deepcopy
 from datetime import UTC
 
 from django import forms
-from django.db import transaction
 from django.utils import timezone
 from django.utils.text import format_lazy
 from django.utils.translation import gettext_lazy as _
@@ -229,12 +228,11 @@ class HarvestFeedForm(DataFeedForm):
         return VariableMapping.objects.filter(feed=self.instance) if self.instance.pk else []
 
     def save(self, commit=True):
-        """What was harvested before follows a changed mapping, from now where a harvest can start
-        (#1077); one that cannot, another running, leaves it due (``VariableMapping.recheck_due``)."""
-        before = {row.variable_id: row.read_from for row in self._saved_rows()}
+        """What was harvested before follows a changed mapping (``HarvestFeed.harvest_if_remapped``)."""
+        before = self.instance.read_from() if self.instance.pk else {}
         feed = super().save(commit=commit)
-        if commit and any(before.get(row.variable_id) != row.read_from for row in self._saved_rows()):
-            transaction.on_commit(feed.run_now)
+        if commit:
+            feed.harvest_if_remapped(before)
         return feed
 
 
@@ -286,9 +284,7 @@ def fixed_field_problem(time_statistic) -> str | None:
 def vector_mapping_problem(variable) -> str | None:
     """Why ``variable`` may not be read from an upstream asset or array, or None: a vector
     Variable is computed from two others' (ADR 0048), and mapped it would show the one."""
-    from georiva.core.models.variable import VECTOR_TRANSFORMS
-
-    if variable.transform_type not in VECTOR_TRANSFORMS:
+    if not variable.is_vector:
         return None
     return str(
         _("“%(name)s” is computed from its two parts, so it is not read from upstream itself. Leave it unmapped.")
