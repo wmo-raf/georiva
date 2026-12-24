@@ -131,8 +131,8 @@ while read -r key; do
     settings_ok=false
 done < <(sed -nE 's/^#? ?([A-Z][A-Z0-9_]*)=.*/\1/p' .env.sample | sort -u)
 
-# is_read <service> <entrypoint> <python...>: every variable the service gets is
-# named in its Python, in quotes, or expanded by one of its shell scripts.
+# is_read <service> <path...>: every variable the service gets is named in the
+# Python there, in quotes, or expanded by a shell script. A path is a file or a folder.
 is_read() {
     local service="$1" key
     shift

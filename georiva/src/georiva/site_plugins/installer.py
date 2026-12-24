@@ -30,6 +30,7 @@ INSTALLED = "installed.json"
 
 #: Inside the site directory, a whole site directory of its own: ``deploy/deploy.sh`` installs a
 #: release's plugins there before it stops anything (#1085), and the run in ``up`` swaps it in.
+#: That script names it, ``STAMP`` and ``INSTALLED`` too: change both sides at once.
 PREPARED = ".prepared"
 
 #: The installer's last line. ``deploy/deploy.sh plugins`` restarts the backend

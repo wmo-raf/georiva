@@ -305,7 +305,8 @@ Topic (thematic tag) ──M2M──→ Catalog ──1:N──→ Collection �
 
 `config/settings/base.py` → `dev.py` → `production.py`
 
-- **base.py**: All shared config, reads `.env` via `django-environ`
+- **base.py**: All shared config, reads `.env` with `env` from `config/env.py`: blank means
+  the default, and so does a value it cannot read, with a line in the log (see CLAUDE.md, Configuration)
 - **dev.py**: Imports `from .base import *`, sets `DEBUG=True`, permissive CORS
 - **production.py**: Production-only overrides (security headers, etc.)
 
