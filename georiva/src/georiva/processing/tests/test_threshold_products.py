@@ -19,6 +19,7 @@ from shapely.geometry import shape
 from georiva.core.models import Asset, Item
 from georiva.core.storage import storage
 from georiva.events.context import ensure_context
+from georiva.harvest.models import HarvestFeed
 from georiva.ingestion.models import RunIngestion
 from georiva.processing import products
 from georiva.processing.models import (
@@ -481,6 +482,20 @@ class StoreHarvestedForecastTests(PublishedForecastRainfall):
         self.assertFalse(wet.is_empty)
         west, south, east, north = wet.bounds
         self.assertTrue(20 <= west < 30 and 50 < east <= 60 and -10 <= south < 0 and 0 < north <= 10)
+
+    def test_a_run_that_leaves_the_feeds_rolling_window_leaves_its_outputs(self):
+        """#1078: they go when they age out of their own collection, not before."""
+        with inline_unit_tasks(), ensure_context(actor="test", organisation_id=self.organisation.pk):
+            products.start(self.store_product)
+        self.store_product.refresh_from_db()
+        output = self.store_product.output_collection
+        type(output).objects.filter(pk=output.pk).update(retain_past_forecasts=True)
+        HarvestFeed.objects.filter(collection_links__collection=self.collection_harvested).update(rolling_window_days=1)
+
+        with inline_unit_tasks(), self.captureOnCommitCallbacks(execute=True):
+            Item.objects.filter(collection=self.collection_harvested).delete()
+
+        self.assertEqual(Item.objects.filter(collection=output).count(), 2)
 
     def test_a_variable_its_store_declares_a_running_total_is_said_to_be_declared_otherwise(self):
         """The dev stack's AIFS total precipitation: its store says a sum since the run's start, its

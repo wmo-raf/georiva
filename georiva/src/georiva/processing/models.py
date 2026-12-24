@@ -49,6 +49,9 @@ class DerivationRun(TimeStampedModel):
         SKIPPED = "skipped", "Skipped (idempotent no-op)"
         NOT_READY = "not_ready", "Not ready"
 
+    #: The statuses of a unit whose output is as it last left it: what the sweep looks for changed inputs of.
+    ENDED_WITH_OUTPUT = (Status.COMPLETED, Status.SKIPPED)
+
     class RetryReason(models.TextChoices):
         # Why the most recent RUNNING transition fired. Recorded so an operator
         # can tell a code failure (celery_retry) from an infrastructure reclaim
