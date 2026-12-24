@@ -221,8 +221,7 @@ class APartlyIngestedFileTests(PipelineFixture):
         after = dict(Item.objects.values_list("time", "pk"))
         self.assertEqual({time: after[time] for time in before}, before)
         self.assertLessEqual(assets, set(Asset.objects.values_list("pk", flat=True)))
-        self.collection.refresh_from_db()
-        self.assertEqual(self.collection.item_count, 3)
+        self.assertEqual(len(after), 3)
 
     def test_a_retry_that_fails_outright_keeps_what_an_earlier_attempt_wrote(self):
         with lose_step(2):

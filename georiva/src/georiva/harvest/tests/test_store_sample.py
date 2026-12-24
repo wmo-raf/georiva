@@ -14,6 +14,7 @@ from unittest import mock
 
 import icechunk
 import numpy as np
+import urllib3
 import zarr
 from django.test import SimpleTestCase
 
@@ -208,6 +209,25 @@ class NewestClosedRunTests(StoreFixture, SimpleTestCase):
         self.assertLessEqual(sample.value_max, 300.0)
         self.assertLess(sample.value_min, sample.value_max)
 
+    def test_a_field_whose_map_crosses_the_180_line_is_not_read_and_says_why(self):
+        # Its grid may be kept where the survey, which follows its data nowhere, could not read it (#1077).
+        def build(store):
+            names = ("init_time", "lead_time", "latitude", "longitude")
+            array = zarr.create_array(
+                store, name="temperature_2m", shape=SHAPE, chunks=(1, 1, 4, 8), dtype="f8", dimension_names=names
+            )
+            array[:] = 1.0
+            for name, first, count in (("latitude", 0.0, 4), ("longitude", 150.0, 8)):
+                held = zarr.create_array(store, name=name, shape=(count,), dtype="f8", dimension_names=(name,))
+                held[:] = first + 10.0 * np.arange(count)
+
+        self.commit(build)
+
+        sample = self.read()["temperature_2m"]
+
+        self.assertFalse(sample.readable)
+        self.assertIn("crosses the 180° line", sample.problem)
+
     def test_a_run_with_a_gap_in_the_middle_is_not_closed(self):
         def build(store):
             array = self.forecast(store)
@@ -291,6 +311,58 @@ class NewestClosedRunTests(StoreFixture, SimpleTestCase):
             sample = self.read()["temperature_2m"]
 
         self.assertFalse(sample.readable, "the one whole run is older than the two that were asked")
+
+    def test_a_packed_field_ranges_over_its_real_values_and_its_missing_cells_count_for_nothing(self):
+        # As core reads it for a map or a point (#1077): a hundredth of a degree from 273.15 K.
+        def build(store):
+            attributes = {"scale_factor": 0.01, "add_offset": 273.15, "_FillValue": -32768, "missing_value": -1}
+            array = zarr.create_array(
+                store, name="rain", shape=(1, 4, 8), chunks=(1, 4, 8), dtype="i2", attributes=attributes
+            )
+            numbers = np.full((4, 8), 1000, dtype="i2")
+            numbers[2:] = 2000
+            numbers[0, :3] = -32768
+            numbers[3, :3] = -1
+            array[0] = numbers
+
+        self.commit(build)
+
+        sample = self.read(StoreField("rain", ("time", "y", "x")))["rain"]
+
+        self.assertTrue(sample.readable, sample.problem)
+        self.assertAlmostEqual(sample.value_min, 283.15, places=3)
+        self.assertAlmostEqual(sample.value_max, 293.15, places=3)
+
+    def test_a_field_that_keeps_several_steps_in_one_file_is_not_read_and_says_so(self):
+        def build(store):
+            zarr.create_array(
+                store, name="temperature_2m", shape=SHAPE, chunks=(1, 1, 4, 8), shards=(1, 4, 4, 8), dtype="f8"
+            )[:] = 5.0
+
+        self.commit(build)
+
+        sample = self.read()["temperature_2m"]
+
+        self.assertFalse(sample.readable)
+        self.assertIn("several time steps in one file", sample.problem)
+
+    def test_a_field_whose_packing_is_no_number_is_not_read_and_says_so(self):
+        def build(store):
+            zarr.create_array(
+                store,
+                name="rain",
+                shape=(1, 4, 8),
+                chunks=(1, 4, 8),
+                dtype="i2",
+                attributes={"scale_factor": "a tenth"},
+            )[:] = 5
+
+        self.commit(build)
+
+        sample = self.read(StoreField("rain", ("time", "y", "x")))["rain"]
+
+        self.assertFalse(sample.readable)
+        self.assertIn("packed", sample.problem)
 
     def test_an_analysis_store_is_read_at_its_newest_time_step_that_holds_data(self):
         def build(store):
@@ -592,6 +664,72 @@ class ChunkRefusalTests(SimpleTestCase):
         said = upstream.chunk_refusal(self.FILE, resolve=lambda host: [PUBLIC_ADDRESS], fetch=fetch)
 
         self.assertIn("did not answer", said)
+
+
+class ChunkRefusalAddressTests(SimpleTestCase):
+    """Which of its host's addresses a web place's file is asked for at (#1077)."""
+
+    FILE = ChunkRefusalTests.FILE
+    IPV6 = "2606:4700::6810:84e5"
+
+    def refusal(self, addresses, *, unreachable=(), failure=None, status=206):
+        """What is said of the file, and the addresses it was asked for at."""
+        tried = []
+
+        def fetch(url, address, *, timeout, headers):
+            tried.append(address)
+            if address in unreachable:
+                raise failure or urllib3.exceptions.NewConnectionError(None, "Network is unreachable")
+            return mock.Mock(status=status, headers={"Location": "https://elsewhere.example/x"})
+
+        return upstream.chunk_refusal(self.FILE, resolve=lambda host: list(addresses), fetch=fetch), tried
+
+    def test_a_host_with_both_families_is_asked_on_ipv4_first(self):
+        said, tried = self.refusal([self.IPV6, PUBLIC_ADDRESS], unreachable=[self.IPV6])
+
+        self.assertIsNone(said)
+        self.assertEqual(tried, [PUBLIC_ADDRESS])
+
+    def test_an_address_that_cannot_be_connected_to_gives_way_to_the_next(self):
+        timed_out = urllib3.exceptions.ConnectTimeoutError(None, "timed out")
+        for failure in (None, timed_out):
+            with self.subTest(failure=failure):
+                said, tried = self.refusal([self.IPV6, PUBLIC_ADDRESS], unreachable=[PUBLIC_ADDRESS], failure=failure)
+
+                self.assertIsNone(said)
+                self.assertEqual(tried, [PUBLIC_ADDRESS, self.IPV6])
+
+    def test_a_host_none_of_whose_addresses_can_be_connected_to_did_not_answer(self):
+        both = [self.IPV6, PUBLIC_ADDRESS]
+        with self.assertLogs("georiva.harvest.upstream", level="WARNING"):
+            said, tried = self.refusal(both, unreachable=both)
+
+        self.assertIn("did not answer", said)
+        self.assertCountEqual(tried, both)
+
+    def test_one_private_address_among_public_ones_keeps_the_host_from_being_asked_at_all(self):
+        for private in ("10.0.0.7", "fd00::7", "::ffff:169.254.169.254"):
+            with self.subTest(private=private):
+                said, tried = self.refusal([PUBLIC_ADDRESS, private], unreachable=[PUBLIC_ADDRESS])
+
+                self.assertIn("private", said)
+                self.assertEqual(tried, [])
+
+    def test_an_answer_that_refuses_the_file_is_not_put_to_another_address(self):
+        for status, words in ((302, "sends readers on"), (404, "404")):
+            with self.subTest(status=status):
+                said, tried = self.refusal([self.IPV6, PUBLIC_ADDRESS], status=status)
+
+                self.assertIn(words, said)
+                self.assertEqual(tried, [PUBLIC_ADDRESS])
+
+    def test_a_certificate_that_is_not_the_hosts_is_not_put_to_another_address(self):
+        wrong = urllib3.exceptions.SSLError("certificate verify failed")
+        with self.assertLogs("georiva.harvest.upstream", level="WARNING"):
+            said, tried = self.refusal([self.IPV6, PUBLIC_ADDRESS], unreachable=[PUBLIC_ADDRESS], failure=wrong)
+
+        self.assertIn("did not answer", said)
+        self.assertEqual(tried, [PUBLIC_ADDRESS])
 
 
 class SampleStoreTests(SimpleTestCase):

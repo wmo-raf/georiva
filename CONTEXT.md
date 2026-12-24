@@ -292,9 +292,10 @@ ADR 0034), `upload_session` (every feeding `UploadSession` is closed and all its
 page), `store_held` (a harvest of an **Upstream store**, which writes no `FileIngestion` and so opens the run itself on
 its first **Held step**: every mapped Variable holds every step of the run's expected steps it has — all of them for an
 `instant` one, all but the first for one whose **Time statistic** is a statistic (ADR 0051); a **Fixed field** at its
-first Held step only. Which steps, not how many: a step held past the run's expected length gets a row but cannot stand
-in for a missing one; a closed run is not asked about again until an operator's "Run now" re-checks the window, and
-reopens if a step has gone — ADR 0044 §6). A store's run has no `last_file_at`, so quiet never closes one with holes.
+first Held step only; a vector where both its parts are. Which steps, not how many: a step held past the run's expected
+length gets a row but cannot stand in for a missing one; a closed run is not asked about again until an operator's "Run
+now" re-checks the window, and reopens if a step has gone — ADR 0044 §6). A store's run has no `last_file_at`, so quiet
+never closes one with holes.
 Exposes `version` = `ref_epoch_seconds × 100 + revision`. Emits `run_ingestion_closed` / `run_ingestion_reopened` from
 `ingestion/domain_signals.py`.
 _Avoid_: cycle, ModelRun, RunArrival, DataArrival
@@ -432,7 +433,8 @@ How an Upstream store's chunking divides its data, which decides the read planes
 offers; only map-shaped stores are harvested. The survey also names what is neither: **tiled** (each field cut
 into tiles within one step), **not a grid** (cells that are no rows and columns, such as an icosahedral mesh) and
 **unknown** (nothing in the store or its collection says). Read from the store's own metadata; the collection's datacube
-description is a fallback for a store that cannot be opened (ADR 0052).
+description is a fallback for a store that cannot be opened (ADR 0052). An array of a map-shaped store that keeps
+several steps in one file (a **shard**) is not offered: which of them have arrived cannot be told by file.
 _Avoid_: time-optimised / map-optimised (the Upstream's words), store type, layout
 
 **Store placement**:
@@ -487,8 +489,9 @@ _Avoid_: harvester profile, remote feed, STAC source
 The multi-step Wagtail admin flow that creates a Harvest feed from an Upstream's root address: (1) the address,
 (2) pick a collection, (3) the Upstream survey's verdict, (4) pick raster assets as Variables and confirm where the
 files live — for an Upstream store, pick arrays, confirm each place its data lives, and read one field of each with
-those places only — (5) window (a Rolling window for a forecast store), cadence, review and save. Provisioning is atomic and creates the Catalog, Collection,
-Variables, Variable mapping and feed together. Parallel to the New Push Feed Wizard; reached from the Add Data Front
+those places only — (5) window (a Rolling window for a forecast store), cadence, review and save. A fixed window's last day is shown whole, to 23:59:59 UTC. Provisioning is atomic and creates the Catalog, Collection,
+Variables, Variable mapping and feed together. A session holds one wizard: a page sent from a
+tab the wizard has moved on from is refused, never saved as another collection's. Parallel to the New Push Feed Wizard; reached from the Add Data Front
 Door.
 _Avoid_: STAC wizard, remote wizard, import wizard
 
@@ -503,7 +506,8 @@ _Avoid_: probe, discovery, crawl, validation
 **Upstream refusal** (`HarvestFeed.upstream_refusal`):
 Why a Harvest feed's Upstream store can no longer be used, set by a re-check that found it so. While it is set,
 every harvest of the feed stops with that reason and leaves its rows as they are; the Feed page says "Harvests
-stopped: …". A later re-check that finds the store usable, and is saved, clears it.
+stopped: …". A later re-check that finds the store usable, and is saved, clears it. Only a verdict reached by reading
+the Upstream is one: a catalog, collection or store that did not answer, or a store that did not open, records nothing.
 _Avoid_: broken feed, disabled feed (the feed stays active)
 
 **Sample item**:
@@ -529,7 +533,8 @@ _Avoid_: http place, URL bucket, HTTP container
 
 **Variable mapping**:
 A Harvest feed's explicit table of upstream name → curated `Variable`: an asset key, or for an Upstream store the
-array's path in the store. An unmapped name is not indexed.
+array's path in the store. An unmapped name is not indexed. Mapping a Variable to another name re-points what was
+harvested before too, at the next harvest.
 _Avoid_: asset mapping, auto-discovery, band mapping
 
 **Remote asset**:
@@ -601,7 +606,9 @@ sends the Remote COGs of its Jurisdiction inside its **materialization window** 
 first and one at a time — the feed's lane, each passing it on to the next, so a window never sits in front of a
 fresh file; each is fetched past the Asset host allowlist and written by ingestion's own write step, in place: the
 same Asset, now local, its Provenance kept — and, like its Remote neighbours, not clipped to the catalog's
-boundary. It leaves the Mirror's Jurisdiction for good, and stays local when the window moves. Not for an Upstream
+boundary. A file packed with a scale and an offset is saved as the values it stands for (ADR 0042 §8). It leaves the
+Mirror's Jurisdiction for good, and stays local when the window moves. A paused feed makes no local copies; they
+carry on once it is active again. Not for an Upstream
 store: a Store asset is not a file.
 _Avoid_: hydrate (in code), cache, download, mirror (for copying bytes)
 

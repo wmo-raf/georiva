@@ -16,8 +16,10 @@ from django.db.models import Q, QuerySet
 from georiva.core.storage import BucketType, storage
 from georiva.core.storage.asset_location import AssetLocation, local_q, store_q
 from georiva.core.storage.manager import RASTER_OPEN_OPTIONS
+from georiva.formats.mask import hidden_cells
 from georiva.geoprocessing.window import cells_under
 
+from .longitudes import from_180_west
 from .store import Fetched, OpenStores, StoreSlice, store_slices
 from .timeseries_store import OpenTimeseriesStores, TimeseriesStoreStep
 from .units import Conversion, Conversions
@@ -260,15 +262,16 @@ class Session:
 
     @contextmanager
     def _raster(self, asset, *, hold: bool = True):
-        """``asset``'s raster, open — and read — in this session's raster environment.
+        """``asset``'s raster, open — and read — in this session's raster environment,
+        one kept on longitudes 0..360 laid out from 180 west (:mod:`.longitudes`).
         A Store field is held for the session's next reads of it, unless ``hold`` is false."""
         self._check_open()
         location = _location(asset)
         if isinstance(location, StoreSlice):
-            yield self._stores.source(location) if hold else self._stores.passing(location)
+            yield from_180_west(self._stores.source(location) if hold else self._stores.passing(location))
             return
         with self._raster_env(), location.open_raster() as src:
-            yield src
+            yield from_180_west(src)
 
     def _check_open(self) -> None:
         if not self._open:
@@ -377,10 +380,14 @@ def _named(asset):
     raise TypeError(f"Cannot read values from {asset!r}")
 
 
-def _values(src, raw: np.ndarray, to: Conversion) -> np.ndarray:
-    """Band 1's cells as float32 values: nodata and non-finite as NaN, the band's
-    own scale and offset applied, then converted ``to`` the unit read in."""
+def _values(src, to: Conversion, window=None) -> np.ndarray:
+    """Band 1's cells as float32 values: nodata, non-finite and what the file's mask or alpha
+    band hides as NaN, the band's own scale and offset applied, then converted ``to`` the unit
+    read in. A copy a harvest makes of a file has gaps in the same cells (``harvest.materialize``)."""
+    raw = src.read(1, window=window)
     data = raw.astype(np.float32)
+    if (hidden := hidden_cells(src, 1, lambda method, band: method(band, window=window))) is not None:
+        data[hidden] = np.nan
     if src.nodata is not None and not math.isnan(src.nodata):
         data[raw == src.nodata] = np.nan
     data[~np.isfinite(data)] = np.nan
@@ -392,12 +399,12 @@ def _values(src, raw: np.ndarray, to: Conversion) -> np.ndarray:
 
 def _read(src, window=None, *, to: Conversion) -> Field:
     if window is None:
-        return _north_up(_values(src, src.read(1), to), src.transform, src)
+        return _north_up(_values(src, to), src.transform, src)
     transform = src.window_transform(window)
     if window.width == 0 or window.height == 0:
         # Nothing under the box: an empty field, read from nowhere.
         return _north_up(np.empty((0, 0), dtype=np.float32), transform, src)
-    return _north_up(_values(src, src.read(1, window=window), to), transform, src)
+    return _north_up(_values(src, to, window), transform, src)
 
 
 def _north_up(data: np.ndarray, transform: Affine, src) -> Field:
@@ -415,22 +422,60 @@ def _in_wgs84(src) -> bool:
     return src.crs is None or src.crs.to_epsg() == 4326
 
 
-def _in_crs_of(src, bbox: Sequence[float]) -> tuple[float, float, float, float]:
-    """A WGS84 ``(west, south, east, north)`` in the raster's CRS."""
+def reached(project):
+    """What ``project()`` answers, or None where the raster's projection does not reach the place
+    it was asked for: a satellite's, say, has no coordinates for the far side of the Earth (#1077)."""
+    from rasterio._err import CPLE_BaseError
+
+    try:
+        return project()
+    except (CPLE_BaseError, SystemError):  # the second is how rasterio raises GDAL's errors it does not know
+        return None
+
+
+def _in_crs_of(src, bbox: Sequence[float]) -> tuple[float, float, float, float] | None:
+    """A WGS84 ``(west, south, east, north)`` in the raster's CRS, or None where that does not reach it."""
     if _in_wgs84(src):
         return tuple(bbox)
     from rasterio.warp import transform_bounds
 
-    return transform_bounds(WGS84, src.crs, *bbox)
+    return reached(lambda: transform_bounds(WGS84, src.crs, *bbox))
 
 
-def _window(src, bounds: Sequence[float]):
+def shape_in_crs(geometry: dict, crs) -> tuple[dict, tuple[float, float, float, float]] | None:
+    """A WGS84 GeoJSON ``geometry`` in ``crs``, and its bounds there; None where any of it is past
+    what the projection reaches: the cells on this side of it alone would pass for the whole area's."""
+    from rasterio.features import bounds as geometry_bounds
+
+    from georiva.geoprocessing.zonal import reproject_geometry
+
+    shape = geometry if crs is None else reached(lambda: reproject_geometry(geometry, crs))
+    if shape is None:
+        return None
+    bounds = geometry_bounds(shape)
+    return (shape, bounds) if np.isfinite(bounds).all() else None
+
+
+def point_in_crs(lon: float, lat: float, crs) -> tuple[float, float] | None:
+    """A longitude and latitude in ``crs``, or None where the projection does not reach it."""
+    from rasterio.warp import transform
+
+    placed = reached(lambda: transform(WGS84, crs, [lon], [lat]))
+    if placed is None or not np.isfinite(placed).all():
+        return None
+    return placed[0][0], placed[1][0]
+
+
+def _window(src, bounds: Sequence[float] | None):
     """The window of the cells under ``bounds`` (in the raster's CRS), clipped to the raster.
+    Empty where there are none the raster's projection reaches.
 
     By the rule ingestion crops with (``geoprocessing.window``), so a read inside
     a catalog's boundary reads the same cells whether or not the catalog clips."""
     from rasterio.windows import Window
 
+    if bounds is None or not np.isfinite(bounds).all():
+        return Window(0, 0, 0, 0)
     col0, row0, cols, rows = cells_under(src.transform, src.width, src.height, bounds)
     return Window(col0, row0, cols, rows)
 
@@ -438,27 +483,23 @@ def _window(src, bounds: Sequence[float]):
 def _point(src, lon: float, lat: float, to: Conversion) -> float:
     from rasterio.windows import Window
 
-    x, y = lon, lat
-    if not _in_wgs84(src):
-        from rasterio.warp import transform
-
-        xs, ys = transform(WGS84, src.crs, [lon], [lat])
-        x, y = xs[0], ys[0]
-    row, col = src.index(x, y)
+    place = (lon, lat) if _in_wgs84(src) else point_in_crs(lon, lat, src.crs)
+    if place is None:
+        return math.nan
+    row, col = src.index(*place)
     if not (0 <= row < src.height and 0 <= col < src.width):
         return math.nan
-    return float(_values(src, src.read(1, window=Window(col, row, 1, 1)), to)[0, 0])
+    return float(_values(src, to, Window(col, row, 1, 1))[0, 0])
 
 
 def _area(src, geometry: dict, aggregation: str, to: Conversion) -> float:
-    from rasterio.features import bounds as geometry_bounds
-
-    from georiva.geoprocessing.zonal import reproject_geometry
-
-    shape = geometry if src.crs is None else reproject_geometry(geometry, src.crs)
+    placed = shape_in_crs(geometry, src.crs)
+    if placed is None:
+        return math.nan
+    shape, bounds = placed
     # Each cell is converted before it is aggregated: a sum gains the offset
     # once per cell, a spread none (ADR 0046 §7).
-    field = _read(src, _window(src, geometry_bounds(shape)), to=to)
+    field = _read(src, _window(src, bounds), to=to)
     if field.data.size == 0:
         return math.nan
     return _aggregate(field.data, _cells_inside(shape, field), aggregation)

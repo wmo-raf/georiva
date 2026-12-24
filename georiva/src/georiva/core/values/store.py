@@ -14,10 +14,11 @@ place.
 
 **It is core's one store decoder.** How a store is reached over HTTP
 (:func:`repository_storage`), where a dimension's coordinate is found and how
-its times are decoded (:func:`store_coordinate`), and what the store's library
-says of a read it would not follow (:func:`refused_place`) are here, and the
-Upstream client (``harvest.upstream``) reads stores through them. Titiler keeps
-its own copy, across the process boundary (``titiler-app/app/store.py``).
+its times are decoded (:func:`store_coordinate`), how a packed field's numbers
+become its real values (:func:`unpacked`), and what the store's library says of
+a read it would not follow (:func:`refused_place`) are here, and the Upstream
+client (``harvest.upstream``) reads stores through them. Titiler keeps its own
+copy, across the process boundary (``titiler-app/app/store.py``).
 
 **A session holds what it opened** (:class:`OpenStores`): each store opened
 once, read-only at the snapshot it was opened on, for the session's life — a
@@ -46,11 +47,13 @@ and a Remote COG, read by GDAL, is not counted.
 from __future__ import annotations
 
 import asyncio
+import base64
+import contextlib
 import re
+import struct
 import threading
 from collections import OrderedDict
 from collections.abc import Iterable, Mapping
-from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
@@ -59,6 +62,8 @@ import numpy as np
 from affine import Affine
 
 from georiva.core.selection import Selection, index_of, selection_of
+
+from . import longitudes as layout
 
 if TYPE_CHECKING:
     from georiva.core.models.variable import VectorComponents
@@ -409,7 +414,7 @@ class OpenStores:
             return locks.setdefault(key, threading.Lock())
 
 
-@contextmanager
+@contextlib.contextmanager
 def _answering():
     """Raise any failure that is not the store's own answer as :class:`StoreNotAnswering`."""
     try:
@@ -502,26 +507,27 @@ class _OpenStore:
             index = index_of(measured[position], value)
             if index is None:
                 raise StoreUnreadable(f"The upstream store has no “{value}” among the values of “{name}”.")
-            if array.chunks[position] != 1:
+            if not one_per_file(array, position):
                 raise StoreUnreadable(f"This upstream store does not keep one map per “{name}” value.")
             chosen[name] = index
         at = _where(dict(zip(axes, measured, strict=True)), wanted.time, wanted.reference_time)
         for part in at:
-            if array.chunks[axes.index(part)] != 1:
+            if not one_per_file(array, axes.index(part)):
                 raise StoreUnreadable("This upstream store does not keep one map per time step.")
         at = {**chosen, **at}
         cell = tuple(at.get(part, 0) for part in axes)
         if not asyncio.run(self.store.exists(f"{wanted.array}/{array.metadata.encode_chunk_key(cell)}")):
             raise StepNotHeld(f"The upstream store does not hold {wanted.array} at {_when(wanted)}.")
         try:
-            # float32, as every value a session returns is: a float64 store's field
-            # held as stored would cost twice the memory for nothing.
-            data = np.asarray(array[tuple(at.get(part, slice(None)) for part in axes)], dtype=np.float32)
+            raw = np.asarray(array[tuple(at.get(part, slice(None)) for part in axes)])
         except Exception as exc:
             place = refused_place(str(exc))
             if place is not None:
                 raise StoreDataNotPinned(place) from exc
             raise
+        # float32, as every value a session returns is: a float64 store's field
+        # held as stored would cost twice the memory for nothing.
+        data = unpacked(raw, array.attrs)
         if axes.index("x") < axes.index("y"):
             data = data.T
         return _ArraySource(data, _grid(measured[axes.index("y")], measured[axes.index("x")], data.shape))
@@ -572,6 +578,9 @@ class _ArraySource:
     nodata = None
     scales = (1.0,)
     offsets = (0.0,)
+    #: No mask beside its values: its gaps are NaN already.
+    mask_flag_enums = ((),)
+    colorinterp = ()
 
     def __init__(self, data: np.ndarray, transform: Affine):
         from rasterio.crs import CRS
@@ -618,6 +627,34 @@ def _grid(latitudes: np.ndarray, longitudes: np.ndarray, shape: tuple[int, int])
     return Affine(x_step, 0.0, longitudes[0] - x_step / 2, 0.0, y_step, latitudes[0] - y_step / 2)
 
 
+#: The names a map's rows and columns go by in a store.
+LATITUDE_NAMES = ("lat", "latitude", "y")
+LONGITUDE_NAMES = ("lon", "longitude", "x")
+
+
+def why_array_misplaced(store, path: str, dimensions: Iterable[str], known: dict) -> str:
+    """Why the maps of the array at ``path``, whose ``dimensions`` are given in its order, could not be
+    placed, or places on them would be missed: for an operator, after what it is said of. Empty where
+    neither is so, and where its latitudes and longitudes are not to be read. ``known`` is as
+    :func:`store_coordinate` has it."""
+    names = [(name, name.lower()) for name in dimensions]
+    rows = [name for name, lowered in names if lowered in LATITUDE_NAMES]
+    columns = [name for name, lowered in names if lowered in LONGITUDE_NAMES]
+    if len(rows) != 1 or len(columns) != 1:
+        return ""
+    try:
+        latitudes, longitudes = (store_coordinate(store, path, name, known) for name in (rows[0], columns[0]))
+    except Exception:  # kept where a reader with no pins does not follow, or packed as none here unpacks
+        return ""
+    if latitudes is None or longitudes is None or latitudes.ndim != 1 or longitudes.ndim != 1:
+        return ""
+    try:
+        _grid(latitudes, longitudes, (len(latitudes), len(longitudes)))
+    except StoreUnreadable:
+        return "its map is not on evenly spaced latitudes and longitudes, west to east, so GeoRiva cannot place it"
+    return layout.why_cells_misplaced(latitudes, longitudes)
+
+
 def _axes(names: list[str], measured: list[np.ndarray], selected: frozenset = frozenset()) -> list[str]:
     """Which part each dimension is — "run", "step", "time", "y", "x" — or,
     for one in ``selected``, its own name: an extra axis read at one value (#830)."""
@@ -630,9 +667,9 @@ def _axes(names: list[str], measured: list[np.ndarray], selected: frozenset = fr
             axes.append("time")
         elif coordinate.dtype.kind == "m":
             axes.append("step")
-        elif lowered in ("lat", "latitude", "y"):
+        elif lowered in LATITUDE_NAMES:
             axes.append("y")
-        elif lowered in ("lon", "longitude", "x"):
+        elif lowered in LONGITUDE_NAMES:
             axes.append("x")
         else:
             raise StoreUnreadable(f"This upstream array is divided up in a way maps are not read from (“{name}”).")
@@ -692,15 +729,69 @@ def store_coordinate(store, path: str, name: str, known: dict) -> np.ndarray | N
     return None
 
 
+def one_per_file(array, position: int) -> bool:
+    """Whether each file of `array` spans one step of the dimension at `position`. A file is one of its shards, for
+    an array that keeps several chunks in a file, else one of its chunks. Whether a step is held is asked of
+    the store by file, so a file of more than one step cannot say which of them it holds (#1077)."""
+    return (array.shards or array.chunks)[position] == 1
+
+
+def unpacked(raw: np.ndarray, attrs) -> np.ndarray:
+    """A field's real values, as float32, from the numbers its array stores: what its CF attributes
+    say, applied as xarray applies them. The cells holding its `_FillValue` or its `missing_value`
+    are gaps (NaN), and the rest are scaled by its `scale_factor` and then moved by its
+    `add_offset`. Whole numbers it says are `_Unsigned` are read so first.
+
+    Titiler has the same function (``titiler-app/app/store.py``), and must read every array alike."""
+    return np.asarray(_real_values(raw, attrs), dtype=np.float32)
+
+
+def _real_values(raw: np.ndarray, attrs) -> np.ndarray:
+    """:func:`unpacked`, before it is rounded to float32."""
+    bits = 8 * raw.dtype.itemsize
+    unsigned = raw.dtype.kind == "i" and str(attrs.get("_Unsigned")).lower() == "true"
+    if unsigned:
+        raw = raw.astype(f"u{raw.dtype.itemsize}")
+    missing = np.zeros(raw.shape, bool)
+    for fill in _numbers(attrs.get("_FillValue")) + _numbers(attrs.get("missing_value")):
+        if unsigned and fill < 0:
+            fill += 2**bits  # said as the signed number it is stored as
+        # A real number is compared as the array's own type rounds it, or -9999.9 would match no float32.
+        with np.errstate(over="ignore"):
+            missing |= raw == (raw.dtype.type(fill) if raw.dtype.kind == "f" else fill)
+    packing = [_numbers(attrs.get(name, neutral)) for name, neutral in (("scale_factor", 1.0), ("add_offset", 0.0))]
+    if any(len(numbers) != 1 for numbers in packing):
+        raise StoreUnreadable("The upstream store does not say in numbers how this array's values are packed.")
+    (scale,), (offset,) = packing
+    values = np.where(missing, np.nan, raw) if missing.any() else raw
+    if (scale, offset) != (1.0, 0.0):
+        values = values.astype("f8") * scale + offset
+    return values
+
+
+def _numbers(said) -> list[float]:
+    """The numbers an attribute gives: one, or each of a list. Text is read as the number it spells, or as xarray
+    writes a real number's fill value in Zarr version 3: its eight bytes in base64. Any other text gives none."""
+    found = []
+    for one in said if isinstance(said, list | tuple) else [said]:
+        if isinstance(one, str):
+            with contextlib.suppress(ValueError, struct.error):
+                found += struct.unpack("<d", base64.b64decode(one, validate=True))
+                continue
+        with contextlib.suppress(TypeError, ValueError):
+            found.append(float(one))
+    return found
+
+
 def _decoded(raw: np.ndarray, attrs) -> np.ndarray:
     """A coordinate's values, with times as numpy dates or lengths of time, as xarray writes them:
     whole numbers counting what their attributes say, the missing ones as the smallest int64 or a
-    declared fill."""
+    declared fill. Any other packed as a field may be is its real values (:func:`unpacked`)."""
     if raw.dtype.kind in "Mm" or raw.dtype.kind not in "iuf":
         return raw
     units = str(attrs.get("units") or "")
     if " since " not in units and units not in _TIMEDELTA_UNITS:
-        return raw
+        return _real_values(raw, attrs) if "scale_factor" in attrs or "add_offset" in attrs else raw
     from xarray.coding.times import decode_cf_datetime, decode_cf_timedelta
 
     numbers = raw

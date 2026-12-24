@@ -7,6 +7,7 @@ The only fake is the Upstream — here one that is a store, told which steps it 
 
 import json
 import uuid
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from unittest import mock
 from xml.etree import ElementTree as ET
@@ -30,7 +31,7 @@ from georiva.harvest.harvester import harvest
 from georiva.harvest.models import HarvestFeed, UpstreamShape, VariableMapping
 from georiva.harvest.tasks import run_harvest
 from georiva.harvest.testing import FakeUpstream
-from georiva.harvest.upstream import CubeDimension
+from georiva.harvest.upstream import CubeDimension, UpstreamAsset
 from georiva.organisations.testing import dial_org, make_organisation
 from georiva.sources.models import FetchRun
 from georiva.wmts.testing import NS, IsolatedCapabilitiesCache
@@ -184,7 +185,7 @@ class StoreHarvestTests(StoreFeedMixin, TestCase):
         self.assertEqual(item.harvested_by_id, self.feed.pk)
         self.assertEqual(item.crs, "EPSG:4326")  # what a store's field is read in, though nobody states it
         collection = self.feed.collection
-        self.assertEqual(collection.item_count, 1)
+        self.assertEqual(collection.items.count(), 1)
         self.assertEqual(collection.name, "NOAA GFS forecast")
 
     def test_an_unmapped_array_is_not_indexed_and_not_asked_about(self):
@@ -248,6 +249,61 @@ class StoreHarvestTests(StoreFeedMixin, TestCase):
         self.assertFalse(run.fetched_files.exists())
 
 
+class SharedIdTests(StoreFeedMixin, TestCase):
+    """A feed whose collection's id came to be shared with another's (#1077)."""
+
+    def setUp(self):
+        super().setUp()
+        HarvestFeed.objects.filter(pk=self.feed.pk).update(upstream_collection_id="v1")
+        self.feed.refresh_from_db()
+        (published,) = self.upstream.collections
+        self.gfs = replace(published, id="gfs/v1", known_as=frozenset({"v1"}))
+        store = UpstreamAsset(href="https://data.example/gefs.icechunk", media_type=STORE_TYPE)
+        self.gefs = replace(
+            published, id="gefs/v1", title="NOAA GEFS forecast", assets={"store": store}, known_as=frozenset({"v1"})
+        )
+        self.hold("temperature_2m", 0, 3)
+
+    def test_it_goes_on_harvesting_the_one_with_its_store_and_holds_it_by_its_own_id(self):
+        Collection.objects.filter(pk=self.feed.collection.pk).update(name="v1")
+        self.upstream.collections = [self.gefs, self.gfs]
+
+        self.harvest()
+
+        self.assertEqual(self.steps(), [(self.run, 0), (self.run, 3)])
+        self.assertEqual(self.feed.collection.name, "NOAA GFS forecast")
+        self.feed.refresh_from_db()
+        self.assertEqual(self.feed.upstream_collection_id, "gfs/v1")
+
+        # The other alone is left, and takes the short id back: it is not this feed's.
+        self.upstream.collections = [replace(self.gefs, id="v1", known_as=frozenset({"gefs/v1"}))]
+        self.harvest()
+        self.assertIn("no collection 'gfs/v1'", FetchRun.objects.latest("pk").error_message)
+        self.assertEqual(self.steps(), [(self.run, 0), (self.run, 3)])
+
+    def test_it_stops_and_removes_nothing_where_neither_has_its_store(self):
+        self.upstream.collections = [self.gfs]
+        self.harvest()
+        HarvestFeed.objects.filter(pk=self.feed.pk).update(upstream_collection_id="v1")
+        self.feed.refresh_from_db()
+        self.upstream.collections = [self.gefs, replace(self.gfs, assets={})]
+
+        self.harvest()
+
+        self.assertIn("several collections called 'v1'", FetchRun.objects.latest("pk").error_message)
+        self.assertEqual(self.steps(), [(self.run, 0), (self.run, 3)])
+
+    def test_an_id_no_other_shares_is_left_as_the_feed_has_it(self):
+        self.upstream.collections = [replace(self.gfs, id="v1", known_as=frozenset({"gfs/v1"}))]
+        for held in ("v1", "gfs/v1"):
+            HarvestFeed.objects.filter(pk=self.feed.pk).update(upstream_collection_id=held)
+            self.feed.refresh_from_db()
+            self.harvest()
+            self.assertEqual(FetchRun.objects.latest("pk").status, FetchRun.Status.COMPLETED)
+            self.feed.refresh_from_db()
+            self.assertEqual(self.feed.upstream_collection_id, held)
+
+
 class StoreMirrorTests(StoreFeedMixin, TestCase):
     def test_a_later_harvest_adds_the_steps_that_have_arrived_since(self):
         self.hold("temperature_2m", 0, 6)
@@ -258,7 +314,7 @@ class StoreMirrorTests(StoreFeedMixin, TestCase):
 
         self.assertEqual(self.steps(), [(self.run, 0), (self.run, 3), (self.run, 6), (self.run, 9)])
         self.assertEqual((result.indexed, result.updated, result.removed), (2, 0, 0))
-        self.assertEqual(self.feed.collection.item_count, 4)
+        self.assertEqual(self.feed.collection.items.count(), 4)
 
     def test_a_harvest_of_the_same_window_twice_changes_nothing(self):
         self.hold("temperature_2m", 0, 3)
@@ -281,7 +337,7 @@ class StoreMirrorTests(StoreFeedMixin, TestCase):
         self.assertEqual(self.steps(), [(self.run, 0)])
         self.assertEqual(result.removed, 1)
         self.assertEqual(Item.objects.count(), 1)
-        self.assertEqual(self.feed.collection.item_count, 1)
+        self.assertEqual(self.feed.collection.items.count(), 1)
 
     def test_a_run_that_has_aged_out_of_the_rolling_window_loses_its_rows(self):
         newer = self.run + hours(12)
@@ -501,6 +557,20 @@ class AnalysisStoreHarvestTests(StoreFeedMixin, TestCase):
         self.assertEqual(self.upstream.steps_asked[0][2], (self.feed.window_start, self.feed.window_end))
         asset = Asset.objects.first()
         self.assertEqual((asset.href, asset.format, asset.store_array), (STORE, Asset.Format.ZARR, "temperature_2m"))
+
+    def test_a_forecast_the_collection_lists_and_the_feed_does_not_map_does_not_stop_it(self):
+        # The store does not hold it, so the survey offered the analysis's fields; every harvest must too (#1077).
+        self.upstream.become_store(
+            STORE,
+            {**self.dimensions, **FORECAST},
+            {**self.arrays, "temperature_2m_forecast": (RUN_STEP_GRID, WHOLE_FIELD)},
+            media_type=STORE_TYPE,
+        )
+        del self.upstream.stores[STORE]["temperature_2m_forecast"]
+
+        result = self.harvest()
+
+        self.assertEqual(FetchRun.objects.get().status, FetchRun.Status.COMPLETED, result.errors)
 
     def test_a_time_no_longer_held_loses_its_row_and_one_outside_the_window_is_left(self):
         for n in (2, 3):
@@ -974,6 +1044,23 @@ class StoreHarvestAtASelectionTests(StoreFeedMixin, TestCase):
         again = self.harvest()
 
         self.assertEqual((again.indexed, again.updated, again.removed), (0, 0, 0))
+
+    def test_chunking_the_collection_gives_wrongly_does_not_stop_a_harvest(self):
+        # The store keeps one map per statistic, and the feed was accepted for it; the
+        # collection says it keeps all three together (#1077).
+        self.upstream.become_store(
+            STORE,
+            self.dimensions,
+            self.arrays,
+            media_type=STORE_TYPE,
+            published={"temperature_2m": (1, 3, 1, 721, 1440)},
+        )
+        self.hold(MEAN_KEY, 0)
+
+        result = self.harvest()
+
+        self.assertEqual(FetchRun.objects.get().status, FetchRun.Status.COMPLETED, result.errors)
+        self.assertEqual(self.steps(), [(self.run, 0)])
 
     def test_a_value_the_collection_no_longer_offers_stops_the_harvest(self):
         VariableMapping.objects.filter(variable=self.p90).update(selection={"statistic": "p95"})

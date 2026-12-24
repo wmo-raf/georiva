@@ -48,14 +48,15 @@ def _put(token: str, **state) -> None:
     cache.set(_key(token), state, timeout=KEEP_SECONDS)
 
 
-def start(upstream_url: str, collection_id: str) -> str:
+def start(upstream_url: str, collection_id: str, store_href: str = "") -> str:
     """Start surveying `collection_id` of the Upstream at `upstream_url`, and
-    return the token its answer will be kept under."""
+    return the token its answer will be kept under. `store_href` is the store of
+    the feed the survey is for, when it is for one."""
     from .tasks import survey_upstream_collection
 
     token = uuid.uuid4().hex
     _put(token, state=CHECKING, waiting_on=WAITING_TO_START)
-    survey_upstream_collection.delay(token, upstream_url, collection_id)
+    survey_upstream_collection.delay(token, upstream_url, collection_id, store_href)
     return token
 
 
@@ -72,7 +73,7 @@ def collect(token: str) -> dict | None:
         return None
 
 
-def run(token: str, upstream_url: str, collection_id: str) -> None:
+def run(token: str, upstream_url: str, collection_id: str, store_href: str = "") -> None:
     """Survey the collection and keep what was found, or why nothing was."""
     from .models import HarvestFeed
 
@@ -81,7 +82,7 @@ def run(token: str, upstream_url: str, collection_id: str) -> None:
 
     client = HarvestFeed(upstream_url=upstream_url).survey_client()
     try:
-        found = survey_collection(client, upstream_url, collection_id, progress=progress)
+        found = survey_collection(client, upstream_url, collection_id, store_href=store_href, progress=progress)
     except UpstreamTimedOut as late:
         _put(token, state=FAILED, why=str(late), timed_out=True, details=late.details)
     except UpstreamUnreachable as why:

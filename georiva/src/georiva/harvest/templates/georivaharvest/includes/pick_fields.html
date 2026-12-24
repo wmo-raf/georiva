@@ -1,4 +1,4 @@
-{% load i18n %}
+{% load i18n l10n %}
 {% comment %}
     The fields picker of an Upstream store (ADR 0044 §8, §11, §12), a whole form: confirm
     each place its data lives, pick which of its fields to show, and say how each appears.
@@ -81,11 +81,13 @@
                     {% if row.choices %}
                         <div class="gr-map-card__choices" data-values="{{ row.index }}" {% if not row.use %}hidden{% endif %}>
                             {% for axis in row.choices %}
-                                <div class="gr-map-card__values" role="group" aria-label="{{ axis.label }}">
+                                <div class="gr-map-card__values" role="group" aria-label="{{ axis.label }}"
+                                     data-size="{{ axis.size|unlocalize }}">
                                     <span class="gr-map-card__axis">{{ axis.label|capfirst }}:</span>
                                     {% for value in axis.values %}
                                         <label class="gr-map-card__value" for="pick_{{ row.index }}_{{ axis.position }}_{{ value.position }}">
                                             <input type="checkbox" class="gr-map-card__pick" data-array="{{ row.index }}"
+                                                   data-position="{{ value.position|unlocalize }}"
                                                    name="pick_{{ row.index }}_{{ axis.position }}_{{ value.position }}"
                                                    id="pick_{{ row.index }}_{{ axis.position }}_{{ value.position }}"
                                                    {% if value.picked %}checked{% endif %}>

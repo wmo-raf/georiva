@@ -79,7 +79,7 @@
         <div class="rmc-collection-extra">
             {{ collection.time_resolution }}
             &nbsp;·&nbsp;
-            {% blocktrans count n=collection.item_count %}
+            {% blocktrans count n=collection.items.count %}
                 {{ n }} item{% plural %}{{ n }} items
             {% endblocktrans %}
         </div>

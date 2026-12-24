@@ -523,6 +523,15 @@ def _harvest_mapping(request, feed, variable, frame):
     return variable_mapping_tab(request, _real(feed), variable, frame)
 
 
+def _has_mapping_tab(feed, variable):
+    """Whether what a Variable is read from is asked on a tab: a harvest's is. A vector is computed from two others (ADR
+    0048), so it has no Mapping tab — unless it was mapped by mistake before, to unmap it (#1077)."""
+    real = _real(feed)
+    if not _is_harvest(real):
+        return False
+    return not variable.is_vector or real.variable_mappings.filter(variable=variable).exists()
+
+
 CATALOG_TABS = [FeedTab("identity", _("Identity"), _catalog_identity)]
 COLLECTION_TABS = [
     FeedTab("source", _("Source"), _pull_source, applies=_has_source_link, first=True),
@@ -535,7 +544,7 @@ COLLECTION_TABS = [
     ),
 ]
 VARIABLE_TABS = [
-    FeedTab("mapping", _("Mapping"), _harvest_mapping, applies=lambda feed, variable: _is_harvest(_real(feed))),
+    FeedTab("mapping", _("Mapping"), _harvest_mapping, applies=_has_mapping_tab),
 ]
 
 

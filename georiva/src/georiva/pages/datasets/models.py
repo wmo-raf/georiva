@@ -250,7 +250,7 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
         """Catalog landing page — shows catalog metadata + all its collections."""
 
         catalog = self._org_catalog(request, catalog_slug)
-        collections = self._base_collections_qs(request).filter(catalog=catalog)
+        collections = self._base_collections_qs(request).filter(catalog=catalog).with_item_count()
 
         return render(
             request,

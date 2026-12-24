@@ -439,11 +439,13 @@ def small_areas(collection) -> list[SmallAreas]:
 
 
 def _grid_of(collection) -> Band | None:
-    """The grid of ``collection``'s newest Item to record one, every cell of it 0; None without one. Of an Item
-    whose Assets are on several, the coarsest: an area too small on any is too small on that one."""
+    """The grid ``collection``'s newest Item to record one is read on (``Grid.as_read``), every cell of it 0; None
+    without one. Of an Item whose Assets are on several, the coarsest: an area too small on any is too small on
+    that one."""
     from django.db.models import Exists, OuterRef, Q
     from rasterio.transform import from_bounds
 
+    from georiva.core.grids import Grid
     from georiva.core.models import Asset
 
     recorded = Exists(Asset.objects.filter(item=OuterRef("pk"), raster_bounds__isnull=False, width__gt=0))
@@ -457,12 +459,12 @@ def _grid_of(collection) -> Band | None:
     if item is None:
         return None
     if item.width:
-        bounds, crs, height, width = item.grid_bounds, item.crs, item.height, item.width
+        grid = Grid(tuple(item.grid_bounds), item.crs or "EPSG:4326", item.width, item.height)
     else:
         grid = min((a.grid for a in item.assets.all() if a.grid is not None), key=_cells_per_degree)
-        bounds, crs, height, width = grid.bounds, grid.crs, grid.height, grid.width
-    zeros = np.broadcast_to(np.float32(0), (height, width))  # one cell in memory, however fine the grid
-    return Band(data=zeros, transform=from_bounds(*bounds, width, height), crs=crs)
+    grid = grid.as_read
+    zeros = np.broadcast_to(np.float32(0), (grid.height, grid.width))  # one cell in memory, however fine the grid
+    return Band(data=zeros, transform=from_bounds(*grid.bounds, grid.width, grid.height), crs=grid.crs)
 
 
 def _cells_per_degree(grid) -> float:

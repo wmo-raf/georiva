@@ -10,7 +10,7 @@ from georiva.core.models import Collection
 
 from .test_harvest_wizard import step
 from .test_harvest_wizard_store import StoreWizardMixin
-from .test_store_harvest import StoreFeedMixin
+from .test_store_harvest import StoreFeedMixin, hours
 
 FORECAST_SAID = "This is a forecast"
 
@@ -56,6 +56,15 @@ class TheHarvestFillsTheHorizonTests(StoreFeedMixin, TestCase):
         self.harvest()
 
         self.assertEqual(self.horizon(), 6)
+
+    def test_an_array_the_store_holds_no_step_of_yet_still_counts(self):
+        """The horizon is set once, and the arrays of a run land one after another (#1077)."""
+        self.map_variable("wind_u_10m", "wind-u-10m")
+        self.upstream.leads_of["wind_u_10m"] = [hours(3 * n) for n in range(9)]
+
+        self.harvest()
+
+        self.assertEqual(self.horizon(), 24)
 
     def test_a_horizon_already_set_is_left_as_it_is(self):
         Collection.objects.filter(pk=self.feed.collection.pk).update(forecast_horizon_hours=240)

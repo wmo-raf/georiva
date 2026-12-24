@@ -4,13 +4,20 @@
     A store feed's Upstream surveyed again (ADR 0044 §1, §8, §11): a new address
     for the store, places its data is newly said to be kept or no longer is,
     and kinds of map newly offered, each put to the operator and taken only on
-    their yes. A refusal is shown with its reason; the feed's rows are kept.
+    their yes. A refusal is shown with its reason; the feed's rows are kept. A
+    store that did not open is no refusal: nothing is recorded, and trying again is offered.
     In an operator's words: no "Zarr", "chunk" or "codec".
 {% endcomment %}
 
 {% block refused_note %}
     <p class="hrc-note">
-        {% trans "Nothing on this feed was deleted, and the maps it already lists are kept. Its harvests stop with this reason until a check finds the collection usable again." %}
+        {% if not_read and feed.upstream_refusal %}
+            {% trans "Nothing on this feed was changed. Its harvests are still stopped, for the reason an earlier check found:" %} {{ feed.upstream_refusal }}
+        {% elif not_read %}
+            {% trans "Nothing on this feed was changed, and its harvests go on as before. The provider may be out of reach for a moment: try again in a while." %}
+        {% else %}
+            {% trans "Nothing on this feed was deleted, and the maps it already lists are kept. Its harvests stop with this reason until a check finds the collection usable again." %}
+        {% endif %}
     </p>
 {% endblock %}
 
@@ -110,6 +117,12 @@
                 <p class="hrc-warning">
                     {% trans "These are read at a value the collection no longer offers, so this feed stops until each is mapped at another one, or removed, in the feed's mapping:" %}
                     {% for name in lost_selections %}<strong>{{ name }}</strong>{% if not forloop.last %}, {% endif %}{% endfor %}.
+                </p>
+            {% endif %}
+            {% if crossing %}
+                <p class="hrc-note">
+                    {% trans "The maps of these cross the 180° line, and GeoRiva cannot read the part past it yet. This feed goes on reading them as it did:" %}
+                    {% for array in crossing %}<strong>{{ array.title|default:array.path }}</strong>{% if not forloop.last %}, {% endif %}{% endfor %}.
                 </p>
             {% endif %}
             {% if unoffered %}

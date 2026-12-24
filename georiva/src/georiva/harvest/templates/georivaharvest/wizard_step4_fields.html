@@ -23,6 +23,7 @@
         <a href="{% url 'harvest_wizard_step3' %}" class="button button-secondary">{% trans "Back" %}</a>
     {% endfragment %}
     {% fragment as wizard_footer %}
+        {% include "georivaharvest/includes/wizard_page.html" %}
         {% include "georivaharvest/includes/wizard_footer.html" with actions=wizard_actions %}
     {% endfragment %}
     {% include "georivaharvest/includes/pick_fields.html" with actions=wizard_footer %}

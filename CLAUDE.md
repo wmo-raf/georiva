@@ -48,7 +48,8 @@ georiva/src/georiva/          # Main Django application
 │   ├── raster_crs.py         # The CRS a collection's rasters are in, asked of its Items; `Collection.crs` is the extent's
 │   ├── extent_recalculation.py # After Items are deleted, asks once per commit for the extent of what is left
 │   ├── grids.py              # The grid is each Asset's (`Asset.grid`, `Asset.extent`); `settle` makes the Item say
-│   │                         #   what is true of all its Assets. Never read a grid off an Item for one of its Assets
+│   │                         #   what is true of all its Assets. Never read a grid off an Item for one of its Assets,
+│   │                         #   and set one beside values read through `core.values` as `asset.grid.as_read` (ADR 0046 §10)
 │   ├── concurrency.py        # `held` and `a_slot`: Redis limits on what runs at once across the instance
 │   ├── values/               # What values an asset holds (ADR 0046 §10): `values.session()` reads a field,
 │   │                         #   window, point or series of a local or Remote COG, north-up float32 / NaN;
@@ -58,6 +59,7 @@ georiva/src/georiva/          # Main Django application
 │   │                         #   store.py reads a Store asset: its store opened once per session at one
 │   │                         #   snapshot (or kept by the process for a session given `stores_opened_since`, #984), with its feed's Pinned locations only (ADR 0044 §11, ADR 0046 §12);
 │   │                         #   a vector Store asset (`asset.store_vector`) is computed from its u and v (ADR 0048).
+│   │                         #   longitudes.py lays a 0..360 grid out from 180 west (Titiler's copy: `app/longitudes.py`);
 │   │                         #   Every value reader goes through it; core/tests/test_values_guard.py fails
 │   │                         #   any other rasterio.open / xarray.open_* / read_bytes outside its allow-list
 │   ├── build_discipline/     # Shared build discipline (ADR 0027/0054/0055): states, dispatch, heartbeat, sweep
@@ -232,7 +234,8 @@ georiva/src/georiva/          # Main Django application
   with the service's MinIO keys, so a Restricted prefix still draws (ADR 0057 §6); `app/store.py` reads a Store asset's field from its
   Upstream store, following only the feed's pinned places (ADR 0044 §9, §11), and computes a vector one from its
   u and v (ADR 0048); `app/warm.py` opens each published
-  store as a worker starts, in the background (#684; `GEORIVA_STORE_WARM`)
+  store as a worker starts, in the background (#684; `GEORIVA_STORE_WARM`); `app/longitudes.py` has a 0..360 raster
+  read from 180 west, by the same rule as `core/values/longitudes.py` — change both together
 - `source-plugin-boilerplate/` — Cookiecutter template for new source plugins
 - `tools/map-tester/` — Dev tool: draws a layer's Connect-panel URLs (XYZ, WMTS KVP/REST) in Leaflet, MapLibre and
   OpenLayers side by side; check it after changing those URLs, the how-to snippets, the WMTS shim or the tile gate

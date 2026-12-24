@@ -131,8 +131,9 @@ def xclim_stats():
     """``xclim.compute.stats``, imported without letting xclim take over pint's application registry.
 
     Importing xclim sets pint's application registry to its own, which holds none of the
-    units and contexts GeoRiva adds to it (``core.unit_utils``): every unit conversion in
-    the process after it would be wrong or refused. The registry is put back as it was.
+    units and contexts GeoRiva adds to it (``core.unit_utils``). GeoRiva's conversions hold
+    theirs and are not touched; whatever else asks pint for the registry would get xclim's.
+    It is put back as it was.
     """
     import pint
 

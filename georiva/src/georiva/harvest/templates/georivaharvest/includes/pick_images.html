@@ -22,7 +22,11 @@
                         </div>
                         {% if row.title and row.title != row.key %}<span class="gr-map-settings-card__id">{{ row.key }}</span>{% endif %}
                         <p class="hwiz-problem">
-                            {% blocktrans with why=row.problem %}This one cannot be shown: its file could not be read ({{ why }}).{% endblocktrans %}
+                            {% if row.misplaced %}
+                                {% blocktrans with why=row.problem %}This one cannot be shown: {{ why }}.{% endblocktrans %}
+                            {% else %}
+                                {% blocktrans with why=row.problem %}This one cannot be shown: its file could not be read ({{ why }}).{% endblocktrans %}
+                            {% endif %}
                         </p>
                     </div>
                 {% endif %}

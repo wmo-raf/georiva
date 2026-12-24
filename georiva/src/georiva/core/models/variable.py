@@ -752,6 +752,11 @@ class Variable(TimeStampedModel, ClusterableModel, Orderable):
         return {block.block_type: block.value["source_name"] for block in self.sources or []}
 
     @property
+    def is_vector(self) -> bool:
+        """Whether it is computed from two others, a u and a v, rather than read from anywhere (ADR 0048)."""
+        return self.transform_type in VECTOR_TRANSFORMS
+
+    @property
     def vector_components(self) -> VectorComponents | None:
         """Its u and v and which quantity of them it is, for a vector Variable
         that names both; ``None`` for any other."""

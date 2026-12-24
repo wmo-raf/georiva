@@ -49,8 +49,8 @@ A step that covers many objects — Collections, a harvest's Variables — lists
 step, inside the feed's page, with that object's own tabs and a Save of its own. A Collection's sub-page has its
 Settings tabs (Describe, Publishing, Forecast retention, Area statistics, Timeseries) and Variables; a Variable's has
 Describe, Units, Time statistic and Styling. A tab the feed owns is put beside them: a pull feed's per-collection
-"Source" (the link's config and cadence), a harvest Variable's "Mapping". The breadcrumbs run Feeds → feed → Settings
-→ the object, and a save returns to where it was made.
+"Source" (the link's config and cadence), a harvest Variable's "Mapping" (not a vector's, ADR 0048). The breadcrumbs
+run Feeds → feed → Settings → the object, and a save returns to where it was made.
 
 The Collections tab leaves the feed's tab strip: it is the Collections step. Products stays a tab, because most of
 what it holds is acted on (run, toggle, re-bind), not set.
@@ -95,7 +95,8 @@ why and what to do instead ("To harvest a different collection, create a new fee
 ### 6. What this closes
 
 - A harvest feed adds Variables after setup from its upstream ("Add from the catalog", as the wizard calls its upstream), with the wizard's own picker
-  over a fresh survey.
+  over a fresh survey. Each box on the page is numbered by its place in that survey, what the feed reads already keeping
+  its number, and one ticked for something mapped since the page was opened is refused with that said (#1077).
 - A push feed adds a collection or a file variable after setup from a new sample file. A file variable the feed already
   reads by the time the form is saved (a double click sends it twice) is not added again: nothing is.
 - A pull feed's per-collection cadence is editable even when its plugin declares no other field for the link.

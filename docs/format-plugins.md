@@ -249,7 +249,7 @@ Handles GeoTIFF files using rasterio.
 **Format-specific behavior:**
 - Timestamps come from filename parsing (GeoTIFF has no standard time metadata). Supports patterns: ISO datetime, `YYYYMMDD_HHMM`, `YYYYMMDDHHMMSS`, `YYYYMMDD`, `YYYY-MM-DD`.
 - `open_variable()` hands out a dask array whose blocks are rasterio windowed reads. Only the cells of the window are read.
-- Cells holding the nodata value are NaN, and the scale and offset a band declares are applied to the others.
+- Cells holding the nodata value, or hidden by the file's mask or alpha band, are NaN, and the scale and offset a band declares are applied to the others.
 - A 0..360 grid is recentred, as for GRIB.
 - A file stored south up (a positive row step in its geotransform) is read north up. One that is rotated or stored east
   to west is refused with `UnsupportedGridError`.

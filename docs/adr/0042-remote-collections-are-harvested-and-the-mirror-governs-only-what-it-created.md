@@ -48,6 +48,14 @@ never copied.**
 3. **Operator-mapped variables only.** An upstream asset key with no mapping is not indexed, silently. Extending the
    mapping and harvesting again indexes it; nothing is lost by skipping it first.
 
+   *Amended (#1077):* **changing what a Variable is read from changes what it already has.** A harvested asset keeps
+   the upstream key it was indexed from (`upstream_asset_key` in `extra_fields`), and one whose Variable is now mapped
+   to another key is re-synced, though its item did not change. The key is compared, not the href, so links signed anew
+   at every listing rewrite nothing; an asset indexed before keys were kept is compared by its href, once. Each mapping
+   row keeps what it said when a harvest last completed (`harvested_as`); while it says otherwise now, the next harvest,
+   whoever starts it, is a re-check of the whole window (ADR 0044 §6). Saving a changed mapping starts one, which is
+   dropped when another is running: the row stays due. A file already copied here (§8) is ours, and is not replaced.
+
 4. **It rides the run-tracking spine, not the Loader's loop.** Scheduling, `FetchRun` lifecycle (status, stop reason,
    retry lineage, health, dashboard) are shared; the loop body is the harvester's own. The `FetchRun` lifecycle is
    extracted from `Loader.run()` into a seam both loops use. Harvested items never pass through
@@ -66,6 +74,8 @@ never copied.**
    raster written here: Items indexed before CRSs were read all said EPSG:4326.
    **Removal happens only after the whole window was listed successfully.** A listing that fails part-way removes
    nothing, so an upstream outage can never read as "everything was deleted".
+   A page that answers with success but carries no list of items, as some gateways answer an error, is a listing
+   that failed, not an empty one (#1077).
 
    The collection's own description (title, extent) is read best-effort: a catalog whose collection pages do not
    answer while its item listing does is still harvested. But an empty listing is believed only of a collection the
@@ -97,7 +107,12 @@ never copied.**
    renewed as each task starts and as it passes the lane on: longer than any wait on the queue, since a lane lapsing
    while its task still waited would let each harvest open another. One whose task was lost is opened again by the
    feed's next harvest once its lease lapses; the lost task, should it run after all, stands down — renewing and
-   closing compare the lane's token and write in one step, so it can neither take over nor close the newer lane. The task fetches the bytes through the Upstream catalog client — the href, and every
+   closing compare the lane's token and write in one step, so it can neither take over nor close the newer lane.
+   *Since #1077* a paused feed makes no local copies: none of its harvests opens a lane, an operator's own run
+   included, an asset already on the queue is not fetched when its task runs, and the lane closes there. The first
+   harvest once the feed is active again opens it, and the window carries on. An asset a harvest re-syncs while its
+   file is being fetched — another href, or another `updated` — is not written from the bytes in hand, which are the
+   superseded file's: it stays Remote and due, and is fetched again. The task fetches the bytes through the Upstream catalog client — the href, and every
    redirect, judged by the feed's Asset host allowlist as at harvest time, and connected to at the very address the
    allowlist judged, never a second lookup of the host (#723): IPv4 first, then each judged address in turn, and
    through no proxy, since a proxy would look the host up again; a deployment whose only way out is a proxy cannot
@@ -109,7 +124,12 @@ never copied.**
    (#1074), a grid in metres, on 0..360 or centred on the poles alike; only what the collection's extent grows by is
    in longitude and latitude. The Item records the CRS its upstream item states (the projection extension), and the
    file's own once it is materialized; until then an Item whose Upstream states none records none, and is shown as "Not stated" (a store's Items say
-   EPSG:4326, which their fields are read in). A file declaring no nodata is given none. Nor is the copy
+   EPSG:4326, which their fields are read in). A file declaring no nodata is given none. *Since #1077* two things
+   are not copied as they are, for our files say neither: a file packed with a scale and an offset is saved as the
+   values it stands for, in floats with NaN for nodata, so that no reader has a scale to apply; and a cell the
+   file's mask or alpha band hides is saved as nodata — the file's own value or, in a file declaring none, NaN, its
+   bands then floats. A file read remotely has its scale applied as it is read, in core, the wizard's estimated
+   range and Titiler alike. Nor is the copy
    clipped to the catalog's boundary, as an ingested file is (#726): its Remote neighbours are served as the
    Upstream publishes them, so a clipped copy would give a Mixed collection two footprints — in tiles, STAC bbox
    and timeseries alike. A `display` catalog crops both kinds alike, on the map only (ADR 0038). The item keeps
@@ -145,7 +165,8 @@ never copied.**
 
    - **A redirect is followed only to where the operator already pointed.** The catalog client follows a redirect
      whose target has the scheme, host and port of the catalog address the operator entered, up to a small number
-     of hops — the rule a `next` link already obeys. Any other redirect is a `source` failure naming the target.
+     of hops — the rule a `next` link already obeys. A port left out is the scheme's own, so `https://host` and
+     `https://host:443` are one place. Any other redirect is a `source` failure naming the target.
    - **An `s3://` href is translated, by a translation a person confirmed.** Catalogs commonly name a public
      bucket by `s3://bucket/key`, which is not an address we may open: inside our deployment `s3://` means our own
      object store, with our credentials. The survey works out the bucket's public `https` host, checks that it
@@ -195,7 +216,8 @@ never copied.**
   whatever reads them (health, dashboard, retry) must take the harvest's own counts.
 - The allowlist is the guarantee against a hostile or careless upstream reaching MinIO or other internal services
   through Titiler. Redirects and DNS that changes after harvest are a deployment concern (ADR 0043).
-- An upstream that reprocesses an item without changing `updated` is not re-synced.
+- An upstream that reprocesses an item without changing `updated` is not re-synced. An operator's own change of mapping
+  is followed (§3).
 - Deleting a harvest feed leaves its rows with provenance pointing nowhere: they are then nobody's, and only an
   operator removes them.
 - An Upstream that moves its files to another bucket or host has every asset rejected from then on, until an

@@ -88,6 +88,9 @@ for — the Variable's served unit unless the reader names another.**
    unit only. An Upstream that declares none is asked for both, the source unit worded as describing the Upstream's
    bytes. The value range a sample read estimates is in the source unit, like every other stored number.
 
+   *Amended (#1077):* where the Upstream declares no unit, the range shown is in the unit the operator says its values
+   are in, whether left as read or typed over, and the page says so. It was taken to be in the served unit.
+
 ### Reading values
 
 10. **One read module in core, by asset, wherever its bytes are.** A local COG (a windowed read from our bucket), a
@@ -96,6 +99,14 @@ for — the Variable's served unit unless the reader names another.**
     a window, a point or area over time, a whole field. Each returns north-up float32 with NaN for nodata — the
     contract `processing/raster_io.read_north_up` holds today — in a stated unit. It sits beside
     `core/storage/asset_location.py`, which still answers *where*; this answers *what values*.
+
+    *Since #1077* a field kept on longitudes 0..360 is returned from 180 west, whichever kind of asset holds it
+    (ADR 0044 §9). The grid an Asset records stays its file's own cells, as STAC says them of the file; whoever sets
+    it beside values that were read asks for it as they are read (`asset.grid.as_read`). A cell a file's mask or alpha
+    band hides has no value (`formats/mask.py`, asked by ingestion too), so a file reads the same before and after a
+    harvest copies it (ADR 0042 §8). A place the
+    raster's projection does not reach has no value: a point is NaN, a window empty, and an area any part of which is
+    past it NaN.
 
 11. **The served unit by default; `in_unit` on request.** A reader that names `in_unit` gets `source_unit → in_unit`
     in one conversion, refused up front if rule 4 refuses it. A program with a contract of its own names its unit

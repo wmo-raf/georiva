@@ -4,6 +4,9 @@ Several files can fill one Item, each with some of its Variables and on a grid o
 each **Asset's** to say: ``raster_bounds``, ``crs``, ``width`` and ``height``. Ask ``asset.grid`` for where its
 cells are and ``asset.extent`` for the area it covers in longitude and latitude; never the Item.
 
+It is where the cells are **in the file**, as STAC says it of the file. ``core.values`` lays one kept on longitudes
+0..360 out from 180 west as it reads it, so what is set beside values read is ``asset.grid.as_read`` (#1077).
+
 The **Item** sums its Assets up, and :func:`settle` is the one place that writes it, whenever an Asset is written
 or removed:
 
@@ -47,6 +50,24 @@ class Grid:
     def extent(self) -> list[float]:
         """The area it covers in longitude and latitude, cut to -180..180 and -90..90."""
         return extent_of(self.bounds, self.crs)
+
+    @property
+    def as_read(self) -> Grid:
+        """Where the cells are of what ``core.values`` reads from it. A recorded grid is the file's own, and one kept
+        on longitudes 0..360 is read from 180 west (#1077): anything set beside values read is set beside this."""
+        from rasterio.crs import CRS
+        from rasterio.transform import from_bounds
+
+        from .values.longitudes import laid_out_from_180_west
+
+        own = from_bounds(*self.bounds, self.width, self.height)
+        laid_out = laid_out_from_180_west(own, CRS.from_user_input(self.crs), self.width, self.height)
+        if laid_out is None:
+            return self
+        columns, transform = laid_out
+        _west, south, _east, north = self.bounds
+        east = transform.c + transform.a * len(columns)
+        return Grid((transform.c, south, east, north), self.crs, len(columns), self.height)
 
     @property
     def crs_label(self) -> str:
