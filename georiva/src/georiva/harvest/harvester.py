@@ -33,7 +33,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC
 
 from django.db import transaction
-from django.db.models import Exists, F, OuterRef, Q
+from django.db.models import Exists, OuterRef, Q
 from django.utils import timezone
 
 from georiva.analysis.zonal_stats.tasks import (
@@ -169,8 +169,6 @@ def harvest(
 
 
 def _index_window(feed, collection, upstream, result: HarvestResult, *, recheck: bool = False) -> None:
-    from georiva.core.models import Collection
-
     progress = result.progress
     progress.expect(CHECKING, LISTING, INDEXING, REMOVING, *([RECORDING] if feed.is_store else []))
     progress.phase(CHECKING)
@@ -321,7 +319,6 @@ def _index_window(feed, collection, upstream, result: HarvestResult, *, recheck:
             if created:
                 # With the item, not after the loop: a run that dies later leaves the item, and no
                 # other run writes it again (#1077).
-                Collection.objects.filter(pk=collection.pk).update(item_count=F("item_count") + 1)
                 collection.widen_extent(row.time, row.time, row.bounds)
 
     jurisdiction.correct_crs()

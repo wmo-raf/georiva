@@ -234,8 +234,8 @@ class EDRCollectionListView(EDRAPIView):
 
     GET /api/edr/collections/
 
-    Annotates each Collection with has_reference_time (single subquery)
-    so EDRCollectionSummarySerializer can read it without extra DB hits.
+    Annotates each Collection with has_reference_time and item_count (a subquery each)
+    so EDRCollectionSummarySerializer can read them without extra DB hits.
 
     Query Parameters:
         catalog (str): Filter by catalog slug. e.g. ?catalog=chirps
@@ -261,6 +261,7 @@ class EDRCollectionListView(EDRAPIView):
                     )
                 )
             )
+            .with_item_count()
             .order_by("catalog__name", "sort_order", "name")
         )
 

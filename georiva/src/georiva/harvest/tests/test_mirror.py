@@ -59,7 +59,7 @@ class MirrorRemovesWhatIsGoneUpstreamTests(HarvestFeedMixin, TestCase):
         self.assertEqual(Asset.objects.count(), 2)
         run = FetchRun.objects.order_by("pk").last()
         self.assertEqual((result.removed, run.harvest_removed, run.status), (1, 1, FetchRun.Status.COMPLETED))
-        self.assertEqual(Collection.objects.get().item_count, 2)
+        self.assertEqual(Collection.objects.get().items.count(), 2)
 
     def test_an_upstream_that_honestly_answers_empty_empties_the_window(self):
         self.upstream.items.clear()

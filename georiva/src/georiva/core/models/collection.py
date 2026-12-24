@@ -3,7 +3,7 @@ from datetime import datetime
 from django.contrib.postgres.fields import ArrayField
 from django.core.exceptions import ValidationError
 from django.db import connections, models, router, transaction
-from django.db.models.functions import Greatest, Least
+from django.db.models.functions import Coalesce, Greatest, Least
 from django.utils.translation import gettext_lazy as _
 from django_extensions.db.models import TimeStampedModel
 from modelcluster.models import ClusterableModel
@@ -154,6 +154,17 @@ class CollectionQuerySet(models.QuerySet):
         """
         return self.servable().filter(visible_q(request))
 
+    def with_item_count(self):
+        """Each collection's ``item_count``: how many Items it holds now, counted in this query.
+
+        No count is stored (ADR 0032 §7). For one collection in hand, ask ``collection.items.count()``.
+        """
+        from .item import Item
+
+        counted = Item.objects.filter(collection=models.OuterRef("pk")).order_by().values("collection")
+        counted = counted.annotate(n=models.Count("pk")).values("n")
+        return self.annotate(item_count=Coalesce(models.Subquery(counted), 0))
+
 
 class Collection(AbstractCollection, HarvestProvenance, TimeStampedModel, ClusterableModel):
     """
@@ -198,7 +209,6 @@ class Collection(AbstractCollection, HarvestProvenance, TimeStampedModel, Cluste
     time_resolution = models.CharField(max_length=20, choices=TimeResolution.choices, blank=True)
     time_start = models.DateTimeField(null=True, blank=True, editable=False)
     time_end = models.DateTimeField(null=True, blank=True, editable=False)
-    item_count = models.PositiveIntegerField(default=0, editable=False)
 
     # Status
     is_active = models.BooleanField(default=True)

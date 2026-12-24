@@ -101,7 +101,7 @@ class HarvestIndexesMappedAssetsTests(HarvestFeedMixin, TestCase):
         self.harvest()
 
         collection = Collection.objects.get()
-        self.assertEqual((collection.item_count, collection.time_start, collection.time_end), (2, day(1), day(3)))
+        self.assertEqual((collection.items.count(), collection.time_start, collection.time_end), (2, day(1), day(3)))
         self.assertEqual(collection.bounds, [30.0, -6.0, 42.0, 5.0])
 
     def _die_creating_asset(self, number):
@@ -151,7 +151,7 @@ class HarvestIndexesMappedAssetsTests(HarvestFeedMixin, TestCase):
             self.harvest()
 
         collection = Collection.objects.get()
-        self.assertEqual((collection.item_count, collection.time_start, collection.time_end), (2, day(1), day(9)))
+        self.assertEqual((collection.items.count(), collection.time_start, collection.time_end), (2, day(1), day(9)))
         self.assertEqual(collection.bounds, [10.0, -5.0, 50.0, 5.0])
 
     def test_the_upstreams_extent_does_not_replace_one_given_while_it_was_asked(self):
