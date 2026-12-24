@@ -14,8 +14,8 @@ the assets bucket outlived its row until someone ran
 `prune_forecast_items` deletes past forecast items continuously, so for forecast
 collections storage grew without bound while the catalog stayed small.
 
-`Collection.item_count` had the same problem in the database: ingestion counted
-items in and nothing counted them out.
+`Collection.item_count`, a stored count, had the same problem in the database:
+ingestion counted items in and nothing counted them out.
 
 Two facts shape the fix. Asset keys are **deterministic**
 (`{org}/{catalog}/{collection}/{variable}/{y}/{m}/{d}/…`), so re-ingesting a
@@ -59,10 +59,12 @@ transaction.
    the two looked orphaned. After deploying, run it once with `--all --apply`
    to clear the backlog from before this change.
 
-7. **Deleting an item counts it out.** An `Item` `post_delete` receiver
-   decrements `item_count` by `collection_id`, clamped at zero. `recount_items`
-   repairs counts that drifted before this change. Run it once after deploying.
-   The collection's dates and area follow since #1074: another receiver asks, on commit and once per transaction, for
+7. **No count of a collection's items is stored** (amended by #1077). This ADR first had a delete count its item out
+   of `Collection.item_count`, with a `recount_items` command for old drift. The count was right only while everything
+   that makes an item remembered it, and derived products and a harvest that died part-way did not. The field, the
+   receiver and the command are gone. Items are counted where the number is shown: `with_item_count()` on a queryset
+   of collections, in one query, or `collection.items.count()` for one.
+   The collection's dates and area follow since #1074: an `Item` `post_delete` receiver asks, on commit and once per transaction, for
    them to be recalculated from the items left (`core/extent_recalculation.py`); `recalculate_extents` does it by hand.
    An item that stays and moves to a smaller area asks for the same (`item_moved`).
 
@@ -70,9 +72,8 @@ transaction.
 
 - Forecast pruning, admin deletes, feed and collection deletes now free storage
   shortly after they commit.
-- A cascade sends one small `UPDATE` per item (the count) and two storage calls
-  per key, in the task rather than in the request. The collector was already
-  loading every asset for the virtual-Zarr receiver, so it loads nothing new.
+- A cascade makes two storage calls per key, in the task rather than in the
+  request. The collector was already loading every asset for the virtual-Zarr receiver, so it loads nothing new.
 - Raw SQL against `Item`/`Asset` bypasses both receivers. Nothing does that
   today. Anything that starts to must free storage itself or leave it to the
   sweep.

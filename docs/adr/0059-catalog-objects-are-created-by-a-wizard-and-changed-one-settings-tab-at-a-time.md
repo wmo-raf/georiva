@@ -95,7 +95,7 @@ address. The tabs of one object are joined by a tab strip, which is navigation o
   upstream.
 - Saving returns to where the tab was launched from, with a message saying what was saved.
 - A tab writes only its own columns, so a save cannot put back a value the pipeline changed meanwhile (a
-  Collection's item count or time extent).
+  Collection's time extent).
 
 ### 4. Fields with no form
 

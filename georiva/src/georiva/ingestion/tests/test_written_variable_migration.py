@@ -19,7 +19,9 @@ class WrittenVariableMigrationTests(TestCase):
         executor = MigrationExecutor(connection)
         executor.loader.build_graph()
         executor.migrate(targets)
-        return executor.loader.project_state(targets).apps.get_model
+        # Core's tables are not migrated, so its models are read as they stand now, not as they were then.
+        core = executor.loader.graph.leaf_nodes("georivacore")
+        return executor.loader.project_state([*targets, *core]).apps.get_model
 
     def test_each_variable_keeps_its_file_s_valid_times_as_a_range_there_and_back(self):
         old = self.migrate(BEFORE)

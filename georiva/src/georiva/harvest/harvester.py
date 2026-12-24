@@ -33,7 +33,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC
 
 from django.db import transaction
-from django.db.models import Exists, F, OuterRef, Q
+from django.db.models import Exists, OuterRef, Q
 from django.utils import timezone
 
 from georiva.analysis.zonal_stats.tasks import (
@@ -249,7 +249,6 @@ def _index_window(feed, collection, upstream, result: HarvestResult, *, recheck:
     items = [_with_vectors(_located(item, pins), vectors) for item in listed if reach.covers(item)]
     indexed = _Index(collection, reach)
     jurisdiction = _Jurisdiction(feed, collection, reach)
-    created_items = []
     # Boundary statistics follow each Remote COG this run creates or re-syncs,
     # enqueued as it commits (#639): only what the run writes, so only what is
     # in the window, never the Upstream's depth; an unchanged asset is not
@@ -328,10 +327,11 @@ def _index_window(feed, collection, upstream, result: HarvestResult, *, recheck:
                     if backfill and variable.has_area_map:
                         enqueue_harvested_boundary_stats(created_pk)
                 indexed.note_asset(at, variable)
-        if created:
-            created_items.append(row)
+            if created:
+                # With the item, not after the loop: a run that dies later leaves the item, and no
+                # other run writes it again (#1077).
+                collection.widen_extent(row.time, row.time, row.bounds)
 
-    _extend_collection(collection, created_items)
     jurisdiction.correct_crs()
 
     counted()
@@ -1042,21 +1042,3 @@ def _fill_horizon(collection, expected: dict) -> None:
         return
     collection.forecast_horizon_hours = round(max(leads).total_seconds() / 3600)
     collection.save(update_fields=["forecast_horizon_hours"])
-
-
-def _extend_collection(collection, created_items) -> None:
-    """Count the new items into the collection and widen its extent to hold them."""
-    from georiva.core.models import Collection
-
-    if not created_items:
-        return
-    # Updates, not a save: nothing else about the collection is this run's to write.
-    Collection.objects.filter(pk=collection.pk).update(item_count=F("item_count") + len(created_items))
-
-    times = [row.time for row in created_items]
-    boxes = [row.bounds for row in created_items if row.bounds]
-    bounds = None
-    if boxes:
-        wests, souths, easts, norths = zip(*boxes, strict=True)
-        bounds = [min(wests), min(souths), max(easts), max(norths)]
-    collection.widen_extent(min(times), max(times), bounds)

@@ -1,5 +1,6 @@
 """Adding a collection to a feed after setup, and removing one, from the feed's Collections step (#1076)."""
 
+from datetime import UTC, datetime
 from unittest import mock
 
 from bs4 import BeautifulSoup
@@ -8,7 +9,7 @@ from django.forms import modelform_factory
 from django.test import TestCase
 from django.urls import reverse
 
-from georiva.core.models import Catalog, Collection, Unit
+from georiva.core.models import Catalog, Collection, Item, Unit
 from georiva.organisations.testing import dial_org, make_organisation
 from georiva.processing.models import DerivedProduct
 from georiva.processing.tests.workflow_data import reduce_over_t
@@ -95,6 +96,12 @@ class RemovingACollectionTests(_FeedCollections):
 
     def state(self, product):
         return DerivedProduct.objects.get(pk=product.pk).state
+
+    def test_the_page_counts_the_items_that_go(self):
+        for day in (1, 2):
+            Item.objects.create(collection=self.monthly, time=datetime(2026, 1, day, tzinfo=UTC))
+
+        self.assertContains(self.client.get(self.url), "2 items")
 
     def test_the_page_names_the_products_reading_it_and_no_others(self):
         self.product("Drought index", "chirps/monthly")
