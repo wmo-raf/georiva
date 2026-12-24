@@ -285,6 +285,14 @@ class PreviewAdminTests(AdminTestCase):
 
         self.assertRefused(self.client.get(reverse("products_preview", args=[product.pk])))
 
+    def test_who_may_only_see_a_product_reads_none_of_its_preview(self):
+        product = self.product()
+        key = previews.request(product, products.units(product)[0]).key
+        self.member("view_derivedproduct")
+
+        for name in ("state", "image", "areas"):
+            self.assertRefused(self.client.get(reverse(f"products_preview_{name}", args=[product.pk, key])))
+
     def test_an_earlier_step_is_shown_when_a_later_ones_process_is_no_longer_installed(self):
         product = self.product()
         nodes = product.graph["process_graph"]

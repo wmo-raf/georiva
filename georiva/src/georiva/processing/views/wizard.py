@@ -555,6 +555,12 @@ def _draft(request, state):
     return scope_rows(request, DerivedProduct.objects.filter(pk=state["draft"], published_digest="")).first()
 
 
+def is_being_made(request, product) -> bool:
+    """Whether ``product`` is the draft this session's wizard saved, not yet published."""
+    draft = _draft(request, _state(request))
+    return draft is not None and draft.pk == product.pk
+
+
 def _save_draft(request, organisation, template):
     """Save the product as the answers stand, as a draft of the organisation — the one saved before, if
     there is one — and keep which in the session. Raises :class:`DraftRefused`, saying why it cannot be."""
