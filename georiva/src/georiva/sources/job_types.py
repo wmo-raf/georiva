@@ -43,7 +43,11 @@ class LoaderJobType(JobType):
     def run(self, job, progress) -> None:
         """Fetch, and end the job cancelled if it was cancelled, whatever went wrong or
         right after that: the collection under way stops at its next file, those
-        after it are not started, and what was stored is ingested."""
+        after it are not started, and what was stored is ingested.
+
+        A worker told to stop ends the job failed on its way out: its message is not brought
+        back, and until it ended it would count against its user's quota and hold up the retry
+        of the run it was to retry (ADR 0071)."""
         try:
             self._fetch_collections(job, progress)
         except JobCancelled:
@@ -52,8 +56,20 @@ class LoaderJobType(JobType):
             if self._is_cancelled(job):
                 raise JobCancelled from exc
             raise
+        except BaseException:
+            self._end_stopped(job)
+            raise
         if self._is_cancelled(job):
             raise JobCancelled
+
+    def _end_stopped(self, job) -> None:
+        from .acquisition_recovery import fail_interrupted_job
+
+        try:
+            if not self._is_cancelled(job):
+                fail_interrupted_job(job)
+        except Exception:
+            logger.exception("LoaderJob %d: could not be ended as its worker stopped — left for the sweep", job.id)
 
     def _fetch_collections(self, job, progress) -> None:
         """

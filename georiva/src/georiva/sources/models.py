@@ -607,6 +607,9 @@ class FetchRun(models.Model):
     #: Leads `error_message` of a run the Loader stopped before the end of its plan.
     STOPPED_PREFIX = "Stopped: "
 
+    #: What is said of a run whose worker went away under it.
+    INTERRUPTED_MESSAGE = "Interrupted — worker stopped mid-run"
+
     data_feed = models.ForeignKey(
         DataFeed,
         on_delete=models.CASCADE,

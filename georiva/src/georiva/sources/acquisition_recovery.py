@@ -218,7 +218,7 @@ def _end_job(run) -> None:
 
     job = LoaderJob.objects.filter(pk=run.loader_job_id, state=JOB_STARTED).first()
     if job is not None:
-        _fail_interrupted(job)
+        fail_interrupted_job(job)
 
 
 def _before(run) -> Q:
@@ -251,7 +251,7 @@ def _backfill_feed_stats(run) -> None:
     type(run.data_feed)._base_manager.filter(_before(run), pk=run.data_feed_id).update(
         last_run_at=run.started_at,
         last_run_status="failed",
-        last_run_message="Interrupted — worker stopped mid-run",
+        last_run_message=run.INTERRUPTED_MESSAGE,
     )
 
 
@@ -342,14 +342,15 @@ def _reap_stale_loader_jobs(cutoff) -> int:
 
     reaped = 0
     for job in LoaderJob.objects.filter(state=JOB_STARTED, updated_at__lt=cutoff):
-        _fail_interrupted(job)
+        fail_interrupted_job(job)
         reaped += 1
         logger.warning("LoaderJob %d: reaped (stuck in 'started')", job.pk)
     return reaped
 
 
-def _fail_interrupted(job) -> None:
+def fail_interrupted_job(job) -> None:
+    """End a job whose worker stopped under it: the sweep's, or the worker itself on its way out."""
     job.mark_failed(
-        error="interrupted — worker stopped mid-run (reaped by stale-run sweep)",
+        error="interrupted — worker stopped mid-run",
         human_readable_error="Interrupted — the worker stopped mid-run.",
     )

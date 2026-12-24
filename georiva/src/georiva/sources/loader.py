@@ -488,8 +488,8 @@ class Loader:
                     # looking up its FetchedFile. A record written afterwards can lose
                     # that race and leave the ingestion without its fetch.
                     if ff:
+                        walk.in_flight = ff  # before it is Fetching: the worker may be stopped in between
                         ff.mark_fetching()
-                        walk.in_flight = ff
                     try:
                         self._bucket.copy(existing_path, dest_path)
                         self._take_up_again(dest_path)
@@ -545,8 +545,8 @@ class Loader:
             self.logger.info(f"[{i}/{len(to_fetch)}] Fetching {request.filename}")
 
             if ff:
+                walk.in_flight = ff  # before it is Fetching: the worker may be stopped in between
                 ff.mark_fetching()
-                walk.in_flight = ff
 
             if i > 1:
                 self._pace()
