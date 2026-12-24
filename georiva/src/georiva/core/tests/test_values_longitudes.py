@@ -14,6 +14,7 @@ from pathlib import Path
 import numpy as np
 import rasterio
 from affine import Affine
+from rasterio.enums import ColorInterp
 from rasterio.transform import from_bounds
 
 from georiva.core import values
@@ -132,6 +133,43 @@ class AGlobalGridFrom0To360Tests(HeldEveryWay):
 
         self.assertTrue(math.isnan(values.point(asset, -17, 5)))
         self.assertAlmostEqual(values.point(asset, -28, 5), -29.0, places=4)
+
+
+class AFileThatHidesCellsTests(HeldEveryWay):
+    """A cell under a file's mask or its alpha band has no value, as in our own copy of the file (#1077)."""
+
+    def hiding(self, how, *, west=-5) -> bytes:
+        """The global grid from ``west``, in a file hiding its column on 20 W by ``how``."""
+        data = longitudes_held(np.arange(west + 5.0, west + 360.0, 10.0))
+        height, width = data.shape
+        shown = np.where(data == -20, 0, 255)
+        place = {"crs": "EPSG:4326", "transform": from_bounds(west, -90, west + 360, 90, width, height)}
+        with rasterio.Env(GDAL_TIFF_INTERNAL_MASK=True), rasterio.MemoryFile() as memory:
+            # An alpha band hides cells in a file of whole numbers only: 200 is 0 degrees.
+            kept = {"count": 2, "dtype": "uint16"} if how == "alpha" else {"count": 1, "dtype": "float32"}
+            with memory.open(driver="GTiff", width=width, height=height, **kept, **place) as dst:
+                if how == "alpha":
+                    dst.write((data + 200).astype("uint16"), 1)
+                    dst.write(shown.astype("uint16"), 2)
+                    dst.offsets = (-200.0, 0.0)
+                    dst.colorinterp = (ColorInterp.gray, ColorInterp.alpha)
+                else:
+                    dst.write(data, 1)
+                    dst.write_mask(shown.astype("uint8"))
+            return memory.read()
+
+    def test_it_has_no_value_there_however_it_is_read(self):
+        for how in ("mask", "alpha"):
+            for west in (-5, -185):  # laid out from 180 west as it is read, and stored so
+                with self.subTest(how, west=west):
+                    asset = LocalAndRemote().serve_remote(self, self.hiding(how, west=west))
+
+                    self.assertTrue(math.isnan(values.point(asset, -20, 5)))
+                    self.assertEqual(values.point(asset, -30, 5), -30)
+                    self.assertEqual(int(np.isnan(values.field(asset).data).sum()), len(LATITUDES))
+                    window = values.window(asset, (-34, 1, -6, 9)).data
+                    np.testing.assert_array_equal(window, [[-30, np.nan, -10]])
+                    self.assertEqual(values.area(asset, box(-34, 1, -6, 9), "sum"), -40)
 
 
 class AGridReadAsItIsTests(HeldEveryWay):

@@ -579,6 +579,8 @@ class _ArraySource:
     nodata = None
     scales = (1.0,)
     offsets = (0.0,)
+    #: No mask beside its values: its gaps are NaN already.
+    mask_flag_enums = ()
 
     def __init__(self, data: np.ndarray, transform: Affine):
         from rasterio.crs import CRS

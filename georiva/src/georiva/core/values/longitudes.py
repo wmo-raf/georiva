@@ -88,9 +88,16 @@ class _From180West:
         self.transform = transform
         self.crs, self.height, self.width = src.crs, src.height, len(columns)
         self.nodata, self.scales, self.offsets = src.nodata, src.scales, src.offsets
+        self.mask_flag_enums = src.mask_flag_enums
 
     def read(self, band: int, window=None) -> np.ndarray:
-        """The cells under ``window``: only the blocks under them are fetched, on each side of
+        return self._in_order(self._src.read, band, window)
+
+    def read_masks(self, band: int, window=None) -> np.ndarray:
+        return self._in_order(self._src.read_masks, band, window)
+
+    def _in_order(self, read, band: int, window) -> np.ndarray:
+        """What ``read`` gives of the cells under ``window``: only the blocks under them are fetched, on each side of
         where the file's own first column falls."""
         from rasterio.windows import Window
 
@@ -99,7 +106,7 @@ class _From180West:
             row, rows, col, cols = (int(n) for n in (window.row_off, window.height, window.col_off, window.width))
         columns = self._columns[col : col + cols]
         runs = np.split(columns, np.flatnonzero(np.diff(columns) != 1) + 1)
-        parts = [self._src.read(band, window=Window(int(run[0]), row, len(run), rows)) for run in runs]
+        parts = [read(band, window=Window(int(run[0]), row, len(run), rows)) for run in runs]
         return parts[0] if len(parts) == 1 else np.hstack(parts)
 
     def window_transform(self, window) -> Affine:

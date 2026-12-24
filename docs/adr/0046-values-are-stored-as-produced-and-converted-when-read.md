@@ -102,8 +102,10 @@ for — the Variable's served unit unless the reader names another.**
 
     *Since #1077* a field kept on longitudes 0..360 is returned from 180 west, whichever kind of asset holds it
     (ADR 0044 §9). The grid an Asset records stays its file's own cells, as STAC says them of the file; whoever sets
-    it beside values that were read asks for it as they are read (`asset.grid.as_read`). A place the raster's projection does not reach has no value: a point is NaN, a window empty,
-    and an area any part of which is past it NaN.
+    it beside values that were read asks for it as they are read (`asset.grid.as_read`). A cell a file's mask or alpha
+    band hides has no value, so a file reads the same before and after a harvest copies it (ADR 0042 §8). A place the
+    raster's projection does not reach has no value: a point is NaN, a window empty, and an area any part of which is
+    past it NaN.
 
 11. **The served unit by default; `in_unit` on request.** A reader that names `in_unit` gets `source_unit → in_unit`
     in one conversion, refused up front if rule 4 refuses it. A program with a contract of its own names its unit
