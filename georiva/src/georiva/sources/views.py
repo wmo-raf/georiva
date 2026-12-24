@@ -504,6 +504,12 @@ def definition_collection_add(request, feed_pk, definition_key):
     else:
         config_form = config_form_cls() if config_form_cls else None
 
+    if config_form is not None and "interval_minutes" in config_form.fields and definition.default_interval_minutes:
+        config_form.fields["interval_minutes"].help_text = (
+            _("Minutes between runs for this collection. Leave blank for this collection's default, every %d minutes.")
+            % definition.default_interval_minutes
+        )
+
     return render(
         request,
         "georivasources/definition_collection_form.html",
@@ -1218,8 +1224,7 @@ def wizard_provision(request, model_name):
             form_data = {k: v for k, v in raw_cfg.items() if k != "selected_variable_keys"}
             form = link_form_cls(form_data)
             if form.is_valid():
-                # interval_minutes=None means "use definition/feed default" — exclude it
-                cfg.update({k: v for k, v in form.cleaned_data.items() if not (k == "interval_minutes" and v is None)})
+                cfg.update(form.cleaned_data)
         if "selected_variable_keys" in raw_cfg:
             cfg["selected_variable_keys"] = raw_cfg["selected_variable_keys"]
         selected_definitions.append((defn, cfg))
