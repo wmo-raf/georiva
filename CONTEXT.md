@@ -127,7 +127,7 @@ three roles: distributed **lock** (prevents two workers computing the same unit)
 → completed / failed / skipped / not_ready`, the only record of a failed/in-progress unit since those produce no
 Published item; `skipped` is an idempotent no-op, `not_ready` a unit whose inputs are not there yet), and **monitoring**
 surface. Carries the product's engine type and digest (`engine_type`, `digest`), serialized `unit_key`, `input_hash`,
-timing, error, and an FK to the produced item. Lives in the `processing` (engine) app, **not** the data layer — it is engine bookkeeping, while `DerivationLink` and Items survive.
+timing, error, and an FK to the produced item. A unit whose worker is lost three times in a row ends `failed` (ADR 0071). Lives in the `processing` (engine) app, **not** the data layer — it is engine bookkeeping, while `DerivationLink` and Items survive.
 _Avoid_: DerivationLog, RecipeRun, ProcessingRun
 
 ### Pipeline phases

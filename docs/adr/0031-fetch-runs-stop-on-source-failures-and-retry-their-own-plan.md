@@ -105,6 +105,8 @@ fetching the rows that failed, with no help from the source plugin.
    worker. A run only ends while it is still running: one the sweep declared
    dead, whose loop returns afterwards, stays interrupted and leaves its feed's
    last-run stats as the sweep left them; its retry reports what it came to.
+   A dead run counts in its collection's schedule from when it began, and nothing
+   but its retry brings it back (ADR 0071).
 
 10. **A run says what it is doing** (#947). Its loop names its stages on the
     run's phase tracker, the one builds use (ADR 0055 §2–4): every stage up

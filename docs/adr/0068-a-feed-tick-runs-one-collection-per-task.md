@@ -67,5 +67,5 @@ download is ever noticed.
 - An operator's Run now for all of a feed's collections (`DataFeed.run_now` → `LoaderJobType`) still runs them in one
   `run_async_job` task on `georiva-ingestion`. It is out of this decision's scope: a person asked for it and is
   watching it, and it is not fired every few minutes.
-- Like `run_data_feed_loader`, the continuation does not declare `acks_late`: a redelivered fetch would repeat a long
-  run, and a collection a lost task never reached is due again on the feed's next tick.
+- Like `run_data_feed_loader`, the continuation is acknowledged as it starts (declared so since ADR 0071; until then the
+  settings' `acks_late` applied to both): a redelivered fetch would repeat a long run, and a collection a lost task never reached is due again on the feed's next tick.

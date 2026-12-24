@@ -153,7 +153,9 @@ docker compose exec -T georiva-db sh -c 'pg_dump -U "$POSTGRES_USER" -Fc "$POSTG
    use. This is the step that needs GitHub and PyPI;
 6. restarts the stack (`docker compose up -d`), running any migrations. The web
    proxy and Martin are recreated when the release changes `nginx/nginx.conf` or
-   `martin/config.yaml`, and left running when it does not;
+   `martin/config.yaml`, and left running when it does not. A worker first
+   finishes what it is doing, for at most 5 minutes; what is not done by then
+   goes back to the queue;
 7. removes GeoRiva images older than the version it replaced.
 
 If step 4 or 5 fails — a new required setting, images CI has not finished
@@ -479,6 +481,10 @@ docker compose logs -f --tail 100 georiva-celery-ingestion-worker
 docker compose exec georiva bash      # a shell in the app container
 docker compose restart georiva-celery-processing-worker
 ```
+
+Stopping or restarting a worker can take up to 5 minutes: it finishes what it is doing,
+or puts it back on the queue. Do not shorten that with `--timeout`, or with
+`docker kill`: work a killed worker held can wait 7 hours before it is tried again.
 
 The version a server runs is the `GEORIVA_TAG` that `deploy.sh` wrote into `.env`:
 

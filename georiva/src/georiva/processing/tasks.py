@@ -179,6 +179,9 @@ def sweep_derivations():
     bind=True,
     max_retries=0,
     acks_late=True,
+    # One that kills the worker would kill it again, in front of everyone else's; its page gives
+    # up on it (ADR 0071).
+    reject_on_worker_lost=False,
     # A person waits on it: never behind a product's backfill on georiva-processing (ADR 0066 §25).
     queue="georiva-previews",
     soft_time_limit=RUN_UNIT_SOFT_TIME_LIMIT_SECONDS,
