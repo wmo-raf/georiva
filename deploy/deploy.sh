@@ -144,11 +144,12 @@ resolve_commit() {
 }
 
 # Remove GeoRiva images other than the version now running and the one it
-# replaced, so a one-step rollback needs no download. Third-party images are
-# compose's business and are left alone.
+# replaced, so a one-step rollback needs no download. A re-run of the version
+# already running replaced none, so it removes none (#1085). Third-party images
+# are compose's business and are left alone.
 prune_images() {
     local keep_new="$1" keep_old="$2" image tag
-    while read -r image; do
+    while [[ "$keep_new" != "$keep_old" ]] && read -r image; do
         tag="${image##*:}"
         [[ "$tag" == "$keep_new" || "$tag" == "$keep_old" ]] && continue
         docker image rm "$image" >/dev/null 2>&1 || true
