@@ -7,12 +7,12 @@ logger = logging.getLogger(__name__)
 
 
 def on_variable_save(sender, instance, **kwargs):
-    from georiva.core.machine_plane.palette_cache import warm_variable
+    from georiva.core.machine_plane.palette_cache import warm_variable_on_commit
     from georiva.core.machine_plane.remote_assets import publish_variable
 
     # The hash first: Titiler reads it on every tile of a variable it can render.
     publish_variable(instance)
-    warm_variable(instance)
+    warm_variable_on_commit(instance.pk)
 
 
 def on_catalog_save(sender, instance, **kwargs):
@@ -23,9 +23,9 @@ def on_catalog_save(sender, instance, **kwargs):
     when nothing relevant changed — a handful of Redis writes — and a catalog
     with no variables yet has nothing to warm.
     """
-    from georiva.core.machine_plane.palette_cache import warm_catalog
+    from georiva.core.machine_plane.palette_cache import warm_catalog_on_commit
 
-    warm_catalog(instance)
+    warm_catalog_on_commit(instance.pk)
 
 
 def on_style_change(sender, instance, **kwargs):
@@ -37,22 +37,13 @@ def on_style_change(sender, instance, **kwargs):
     Wagtail never re-warmed. Warming writes the per-style keys and the
     styleless alias together (ADR 0023), which is also what rewrites the alias
     on a default flip: ``promote_to_default`` saves the promoted row, and this
-    handler re-derives the alias from whoever is default now. On delete the
-    variable may itself be mid-cascade; a vanished variable has nothing to
-    warm.
+    handler re-derives the alias from whoever is default once that commits. On
+    delete the variable may itself be mid-cascade; a vanished variable has
+    nothing to warm.
     """
-    from georiva.core.machine_plane.palette_cache import warm_variable
+    from georiva.core.machine_plane.palette_cache import warm_variable_on_commit
 
-    from .models import Variable
-
-    variable = (
-        Variable.objects.filter(pk=instance.variable_id)
-        .select_related("collection__catalog__organisation")
-        .prefetch_related("styles")
-        .first()
-    )
-    if variable is not None:
-        warm_variable(variable)
+    warm_variable_on_commit(instance.variable_id)
 
 
 def on_style_delete(sender, instance, **kwargs):

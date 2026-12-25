@@ -33,7 +33,7 @@ border withheld; it just was not wanted on screen.
   from the COG without going through the tile algorithm and is what WeatherLayers draws and reads hover values from.
 - WMTS `GetFeatureInfo` follows the map: a click outside the boundary answers a null value, as it does for any
   point with no data.
-- Saving a catalog re-warms the render config of every variable under it, because the outline lives in each.
+- Saving a catalog re-warms, once that commits, the render config of every variable under it, because the outline lives in each.
 
 `none`, `bbox` and `mask` keep exactly their meaning. `display` is opt-in per catalog, and nothing changes for an
 install that does not choose it.

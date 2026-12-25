@@ -39,7 +39,10 @@ their URLs cannot be trusted across a palette edit.
    keep working. `VariableStyle` `post_save`/`post_delete` signals warm and
    prune per-style keys (also closing the pre-existing gap where deletes and
    out-of-Wagtail stop edits never invalidated). Flipping `is_default`
-   rewrites the alias key. Titiler resolves the key from the path params plus
+   rewrites the alias key. Warming happens once the change commits, and reads
+   the Variable and its styles from the database itself: an instance held since
+   before its first style was added would take the colours out of the alias
+   (#1079). Titiler resolves the key from the path params plus
    the `style` query param.
 
 3. **Colorized outputs get a per-style version token.** URLs that bake a

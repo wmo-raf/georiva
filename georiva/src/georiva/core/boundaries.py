@@ -149,10 +149,9 @@ def _redraw(catalog_pks):
 
 def _warm(catalog_pks):
     from .machine_plane.palette_cache import warm_catalog
-    from .models import Catalog
 
-    for catalog in Catalog.objects.filter(pk__in=catalog_pks):
-        warm_catalog(catalog)
+    for catalog_pk in catalog_pks:
+        warm_catalog(catalog_pk)
 
 
 def catalogs_without_theirs():
