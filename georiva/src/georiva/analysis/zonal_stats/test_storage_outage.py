@@ -89,6 +89,17 @@ class StorageOutageTests(AssetsBucketTestCase):
         with self.failing("open_raster", lambda key: _FailsToRead(open_raster(key))), self.failing("open", AWAY):
             self.assertEqual(self.run_task(), "retried")
 
+    def failing_reads(self):
+        """Files that open and whose every read fails, as GDAL's reads of them do."""
+        served = mock.MagicMock(spec=["read", "seek", "tell", "__enter__", "__exit__"])
+        served.read.side_effect = OSError("storage is away")
+        return mock.patch("fsspec.implementations.local.LocalFileSystem.open", return_value=served)
+
+    def test_an_object_whose_first_bytes_are_not_served_is_retried(self):
+        """This one ended the worker's process (#1104)."""
+        with self.failing_reads(), self.failing("open", AWAY):
+            self.assertEqual(self.run_task(), "retried")
+
     def test_an_outage_over_by_the_time_storage_is_asked_costs_no_retry(self):
         open_raster, failures = self.bucket.open_raster, [RasterioIOError("Read failed")]
 

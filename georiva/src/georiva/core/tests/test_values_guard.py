@@ -34,6 +34,7 @@ ALLOWED = {
     "core/values/": "the read module itself",
     "core/storage/asset_location.py": "opens an asset's bytes where they are (ADR 0043 §7), for the read module",
     "core/storage/manager.py": "the bucket: defines read_bytes and open_raster, and copies objects",
+    "core/storage/raster_opener.py": "the bucket's open_raster: a storage failure as an error, never an abort (#1104)",
     "core/publishing/sink.py": "a publication's own JSON documents, not raster values",
     "ingestion/asset_writer.py": "ingestion's writer: writes the COG",
     "formats/": "the format plugins: decode a source file into the arrays ingestion writes",
