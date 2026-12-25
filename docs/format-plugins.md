@@ -530,6 +530,12 @@ its `bounds` cover them all, and its `crs`, `width`, `height` and `grid_bounds` 
 the CRS of the collection's extent, not of its rasters: ask `core/raster_crs.py`, which reads the Items. Derived products do not
 read a projected grid; they refuse it.
 
+Ask `geoprocessing.placement.is_lon_lat(crs)` whether a grid's `x` and `y` are longitude and latitude, never rasterio's
+`is_geographic`: longitudes counted from Paris and those of a rotated pole are geographic too, and lie elsewhere.
+A GeoTIFF counted from another meridian is stored in its own CRS, as a projected one is. A rotated pole cannot be: a
+GeoTIFF has no way to declare it. The NetCDF handler refuses both, whether a declared CRS or the variable's
+`grid_mapping` says so.
+
 ### Bounds computation
 
 Bounds are computed as the outer edges of the grid, expanded by half a pixel from the coordinate centers:

@@ -31,7 +31,7 @@ from datetime import datetime
 import numpy as np
 
 from georiva.formats.grid import SPACING_TOLERANCE_CELLS
-from georiva.geoprocessing.placement import is_geographic
+from georiva.geoprocessing.placement import is_lon_lat
 
 from .processes import Field, Group, Kind, UnitRule, process
 
@@ -331,10 +331,12 @@ def on_grid_of(field, other, *, names=("the first field", "the second")):
 
 
 def _require_degrees(crs) -> None:
-    """Refuse a grid in a projected CRS: every step of a product takes ``x`` and ``y`` for longitude and latitude."""
-    if not is_geographic(crs):
+    """Refuse a grid in any other coordinates: every step of a product takes ``x`` and ``y`` for longitude and
+    latitude."""
+    if not is_lon_lat(crs):
         raise ValueError(
-            f"Its grid is in the projected CRS {crs[:60]}. A product reads grids in longitude and latitude only: "
+            f"Its grid is in the CRS {crs[:60]}, whose coordinates are not longitudes and latitudes. A product reads "
+            "grids in longitude and latitude only: "
             "ingest the data reprojected onto a regular latitude-longitude grid to use it here"
         )
 

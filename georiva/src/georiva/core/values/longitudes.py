@@ -16,6 +16,7 @@ from affine import Affine
 
 from georiva.formats.base import UnsupportedGridError
 from georiva.formats.grid import recentred, require_degrees
+from georiva.geoprocessing.placement import is_lon_lat
 
 #: Why a grid across the 180° line is refused, for an operator, after what it is said of (:func:`why_cells_misplaced`).
 CROSSES_180 = (
@@ -69,8 +70,9 @@ def why_raster_misplaced(src) -> str:
 
 
 def _in_degrees(grid: Affine, crs, width: int, height: int) -> tuple[np.ndarray, np.ndarray] | None:
-    """The latitudes and longitudes its cells are centred on, as stored; None for a projected or a turned grid."""
-    if (crs is not None and not crs.is_geographic) or grid.a <= 0 or grid.b or grid.d:
+    """The latitudes and longitudes its cells are centred on, as stored; None for a grid in other
+    coordinates, or a turned one."""
+    if (crs is not None and not is_lon_lat(crs)) or grid.a <= 0 or grid.b or grid.d:
         return None
     return _centres(grid.f, grid.e, height), _centres(grid.c, grid.a, width)
 

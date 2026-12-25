@@ -33,7 +33,7 @@ from rasterio.windows import Window
 
 from georiva.core.storage.filename import parse_filename, split_valid_time
 from georiva.formats.mask import hidden_cells
-from georiva.geoprocessing.placement import crs_name, is_geographic
+from georiva.geoprocessing.placement import crs_name, is_lon_lat
 from georiva.utils.path import PathLike
 
 from .base import BaseFormatPlugin, NotInFileError, UnsupportedGridError, VariableInfo
@@ -299,7 +299,7 @@ class GeoTIFFFormatPlugin(BaseFormatPlugin):
         """How ``src``'s grid is handed out: as it is placed, but one in degrees reaching past 180 recentred."""
         bounds, resolution, crs, south_up = cls._spatial_from_rasterio(src)
         columns = np.arange(src.width)
-        if is_geographic(crs):
+        if is_lon_lat(crs):
             (west, south, _, _), (x_res, y_res) = bounds, resolution
             lons = west + (columns + 0.5) * x_res
             lats = south + (np.arange(src.height) + 0.5) * y_res
