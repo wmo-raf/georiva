@@ -419,9 +419,9 @@ def rewrite_step(store, facts, *, at_most: int | None = None) -> int:
         if by_period:
             # Fingerprinted before the assets are read: one that changes meanwhile is written again.
             done[label] = periods.period_fingerprints(store.collection, period, [each]).get(each, NO_ASSETS)
-            every = periods.period_assets(store, each, period).select_related("item", "variable")
-            rows = list(every.order_by("variable__slug", "item__time"))
-            write = partial(periods.write_period_into, root, store, each, rows, every, period=period, chunk=chunk)
+            rows = periods.period_assets(store, each, period).select_related("item", "variable")
+            rows = list(rows.order_by("variable__slug", "item__time"))
+            write = partial(periods.write_period_into, root, store, each, rows, period=period, chunk=chunk)
         else:
             written_over[label] = run_fingerprints(store.collection, [each.reference_time]).get(
                 each.reference_time, NO_ASSETS
