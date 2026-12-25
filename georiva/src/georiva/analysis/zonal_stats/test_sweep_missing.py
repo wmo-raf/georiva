@@ -17,6 +17,7 @@ from django.utils import timezone
 from georiva.analysis.zonal_stats import tasks
 from georiva.analysis.zonal_stats.models import BoundaryZonalStats
 from georiva.core.models import Asset, Collection, Item, Variable
+from georiva.ingestion.models import RunIngestion
 from georiva.organisations.testing import make_org_tree, make_organisation
 
 DELAY = "georiva.analysis.zonal_stats.tasks.compute_boundary_zonal_stats.delay"
@@ -184,6 +185,8 @@ class SweepMissingBoundaryStatsTests(TestCase):
             item=newer, variable=self.tree["variable"], href="y.tif", format=Asset.Format.COG
         )
         self.age(newer_asset, minutes=60)
+        run, _ = RunIngestion.record_file(self.collection, newer.reference_time)
+        run.close(RunIngestion.Closer.MANUAL)
         self.assertEqual(self.sweep(), [newer_asset.pk])
 
     def test_an_inactive_collection_is_skipped(self):
