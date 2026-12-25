@@ -61,6 +61,9 @@ reading order. If you're new, start at the top and work down.
     what behaves differently, which stored data may be wrong, how to find it and how to repair it.
     With harvest feeds, also **[After the harvest corrections](upgrade-harvest-corrections.md)** (#1077).
 
+    After an upgrade to the release holding #1081, if any collection is on Full Zarr:
+    **[After the timeseries store corrections](upgrade-timeseries-store-corrections.md)**.
+
     With harvest feeds, before upgrading to the release holding #817:
     **[After harvested collections follow their forecast settings](upgrade-harvested-retention.md)**.
 
