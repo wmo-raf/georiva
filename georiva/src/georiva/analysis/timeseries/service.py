@@ -116,7 +116,7 @@ def selected_run(collection, asked: str) -> datetime:
         latest = RunIngestion.latest_closed(collection)
         if latest is None:
             raise RunNotSelectable(
-                f"{collection.slug} has no complete run yet: every run is still arriving. "
+                f"{collection.slug} has no complete run yet. "
                 "Name a run by its reference time, or leave out reference_time."
             )
         return latest.reference_time

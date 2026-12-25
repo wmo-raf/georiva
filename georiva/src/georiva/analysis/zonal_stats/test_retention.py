@@ -110,7 +110,7 @@ class StatisticsOfAHarvestedForecastTests(StatisticsOfKeptRunsTests):
             upstream_url="https://stac.upstream.example/",
             upstream_collection_id=self.collection.slug,
         ).ensure_collection()
-        self.assertFalse(retention.is_pruned(self.collection))
+        self.assertFalse(retention.is_prunable(self.collection))
         self.hold(0, -6, 24, closed=True)
         self.hold(1, -6, 24, closed=True)
 

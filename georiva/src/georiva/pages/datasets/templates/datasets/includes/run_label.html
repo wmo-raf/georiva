@@ -1,4 +1,4 @@
 {% load i18n %}{% comment %}
-    A run as read: its reference time, tagged latest or in progress.
+    A run as read: its reference time, tagged latest, in progress or incomplete.
     Takes `choice`, a pages.datasets.runs.RunChoice.
-{% endcomment %}{{ choice.reference_time|date:"d M Y H:i" }} UTC{% if choice.is_default %} <span class="gr-items-filter-tag">{% trans "latest" %}</span>{% endif %}{% if choice.in_progress %} <span class="gr-items-filter-tag">{% trans "in progress" %}</span>{% endif %}
+{% endcomment %}{{ choice.reference_time|date:"d M Y H:i" }} UTC{% if choice.is_default %} <span class="gr-items-filter-tag">{% trans "latest" %}</span>{% endif %}{% if choice.in_progress %} <span class="gr-items-filter-tag">{% trans "in progress" %}</span>{% endif %}{% if choice.incomplete %} <span class="gr-items-filter-tag">{% trans "incomplete" %}</span>{% endif %}

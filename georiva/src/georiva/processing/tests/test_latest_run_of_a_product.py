@@ -176,6 +176,34 @@ class DaysPastTheForecastsEndTests(LatestRunCase):
             file_path=f"kenya/ecmwf/aifs-tp/GR--{LATER:%Y%m%dT%H%M}--step72.grib2",
         )
 
+    def close_short(self):
+        """Closed by hand while its harvest had recorded steps it lacks (ADR 0062)."""
+        RunIngestion.objects.filter(pk=self.later.pk).update(shortfall={str(self.tp.pk): [3 * 86400]})
+        self.close(self.later)
+
+    def test_nor_replaced_by_one_of_a_harvest_closed_while_short(self):
+        self.close_short()
+
+        self.assertEqual(self.held(), [*FIRST, *SECOND])
+        self.assertFalse(self.retires(RUN_TIME))
+
+        RunIngestion.objects.filter(pk=self.later.pk).update(shortfall={})
+        self.assertEqual(self.held(), SECOND)
+
+    def test_one_short_of_a_variable_the_product_does_not_read_replaces_it(self):
+        RunIngestion.objects.filter(pk=self.later.pk).update(shortfall={str(self.tp.pk + 1000): [3 * 86400]})
+        self.close(self.later)
+
+        self.assertEqual(self.held(), SECOND)
+
+    def test_one_of_a_harvest_whole_once_and_short_since_had_replaced_it(self):
+        self.close(self.later, closer=RunIngestion.Closer.STORE_HELD)
+        self.assertEqual(self.held(), SECOND)
+        self.reopen(self.later)
+        RunIngestion.objects.filter(pk=self.later.pk).update(shortfall={str(self.tp.pk): [3 * 86400]})
+
+        self.assertTrue(self.retires(RUN_TIME))
+
     def test_nor_replaced_by_one_the_forecast_lost_the_end_of(self):
         self.lose_a_file()
         self.close(self.later)
@@ -188,6 +216,13 @@ class LostFileThatMattersToNoDayTests(DaysPastTheForecastsEndTests):
 
     test_a_day_the_forecast_does_not_reach_is_not_waited_for = None
     test_nor_replaced_by_one_the_forecast_lost_the_end_of = None
+    test_nor_replaced_by_one_of_a_harvest_closed_while_short = None
+    test_one_short_of_a_variable_the_product_does_not_read_replaces_it = None
+
+    def test_a_run_closed_while_short_every_day_of_which_was_made_is_whole(self):
+        self.close_short()
+
+        self.assertEqual(self.held(), SECOND)
 
     def test_a_run_every_day_of_which_was_made_is_whole(self):
         self.lose_a_file()

@@ -345,7 +345,9 @@ step or two until the new run arrived, or for good if it did not. Retention (`co
     for days after rain ends. Nor is a day waited for whose first steps the forecast, still holding the run whole, has
     let go of for their age. A day in the middle of the run that could not be made is.
     A pushed or uploaded run that closed on quiet without the last files of a Variable the product reads is taken to
-    end there, as the forecast itself takes that run for complete.
+    end there, as the forecast itself takes that run for complete. A **harvested** run says more: closed by hand or
+    on quiet with a Shortfall (ADR 0062), it is not whole, and a run made of it that lacks a day replaces none (#817).
+    What can be made of it is made all the same.
   - Once the forecast holds nothing of the run, it excuses no missing day: a partial run does not become whole because
     its input was dropped. A run that was whole but for days past its forecast's end is then no longer known to be. It
     stays until the next whole run, one run too many at most times, and what it had replaced stays retired.
@@ -362,8 +364,9 @@ step or two until the new run arrived, or for good if it did not. Retention (`co
   *Keep the latest run only* whether an older run does. With both, the latest run is held whole, its past steps
   included, and STAC serves them. Before, the first setting switched the second off.
 - **Area statistics follow the Items**: their sweeps ask the same rule (`retention.retained_items_q`), so what
-  retention keeps keeps its statistics. They apply it only where retention prunes (`retention.is_pruned`): a harvested
+  retention keeps keeps its statistics. They apply it only where retention prunes (`retention.is_prunable`): a harvested
   collection's Items keep their statistics, and have missing ones computed again, until the harvest deletes the Item,
-  which takes its statistics with it. That its settings are still shown on it is issue #817, open.
+  which takes its statistics with it.
 
-A harvested collection is still pruned only by its harvest (ADR 0042 §14).
+A harvested collection is still pruned only by its harvest (ADR 0042 §14), which carries both settings out by this same
+rule since #817: "the latest run" is the newest complete one there too, and must be one the harvest holds whole itself.

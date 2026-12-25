@@ -135,6 +135,10 @@
         </section>
     {% endif %}
 
+    {% if is_over and not shortfall %}
+        <p class="gr-run__hint">{% trans "This run is incomplete, and nothing more of it is awaited: every step it was to hold is past." %}</p>
+    {% endif %}
+
     {% if run.is_open and may_run %}
         <form method="post" class="gr-run__actions">
             {% csrf_token %}

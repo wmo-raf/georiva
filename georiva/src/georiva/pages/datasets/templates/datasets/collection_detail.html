@@ -311,7 +311,7 @@
                                             aria-label="{% trans "Forecast run" %}">
                                         {% for choice in run.choices %}
                                             <option value="{{ choice.value }}"{% if choice.selected %} selected{% endif %}>
-                                                {{ choice.reference_time|date:"d M Y H:i" }} UTC{% if choice.is_default %} ({% trans "latest" %}){% endif %}{% if choice.in_progress %} ({% trans "in progress" %}){% endif %}
+                                                {{ choice.reference_time|date:"d M Y H:i" }} UTC{% if choice.is_default %} ({% trans "latest" %}){% endif %}{% if choice.in_progress %} ({% trans "in progress" %}){% endif %}{% if choice.incomplete %} ({% trans "incomplete" %}){% endif %}
                                             </option>
                                         {% endfor %}
                                     </select>

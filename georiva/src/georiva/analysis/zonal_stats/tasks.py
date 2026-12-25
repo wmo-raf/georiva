@@ -396,8 +396,8 @@ def sweep_missing_boundary_stats() -> None:
     per-asset cache claim still keeps a backed-up queue from receiving the same
     asset on every pass.
 
-    Retention comes from ``retained_items_q``, the rule the pruner deletes by, where it
-    prunes at all (``is_pruned``): every item a harvested collection holds is owed its rows.
+    Retention comes from ``retained_items_q``, the rule the pruner deletes by, where core
+    prunes at all (``is_prunable``): every item a harvested collection holds is owed its rows.
 
     A pass does nothing while more than ``GEORIVA_ZONAL_STATS_SWEEP_MAX_BACKLOG``
     messages wait on ``georiva-bookkeeping``: what looks missing is most likely
@@ -462,7 +462,7 @@ def _recoverable(collection, levels, now, *, since=None):
     """The COGs of ``collection`` that are owed statistics (:func:`_owed`), are kept by its
     forecast retention, and miss a row at one of ``levels``; of items from ``since`` on, if given."""
     from georiva.core.models import Asset
-    from georiva.core.retention import is_pruned, retained_items_q
+    from georiva.core.retention import is_prunable, retained_items_q
 
     # COGs only, which leaves Store assets out: theirs are computed only when
     # someone views them (ADR 0065 §12).
@@ -471,7 +471,7 @@ def _recoverable(collection, levels, now, *, since=None):
         assets = assets.filter(item__time__gte=since)
     assets = _missing_a_level(_owed(collection, assets), levels, since=since)
 
-    kept = retained_items_q(collection, now, prefix="item__") if is_pruned(collection) else None
+    kept = retained_items_q(collection, now, prefix="item__") if is_prunable(collection) else None
     return assets if kept is None else assets.filter(kept)
 
 

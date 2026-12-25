@@ -75,6 +75,8 @@ def run_ingestion_detail(request, run_ingestion_id):
         _run_history_sources(run),
         all_url=reverse("run_ingestion_history", args=[run.pk]),
     )
+    from georiva.harvest.drops import over_runs
+
     from .run_shortfall import explain
 
     return render(
@@ -84,6 +86,7 @@ def run_ingestion_detail(request, run_ingestion_id):
             "run": run,
             "may_run": may_run,
             "shortfall": explain(run),
+            "is_over": run.is_open and bool(over_runs(run.collection, [run.reference_time])),
             "history": history,
             "breadcrumbs_items": _run_breadcrumbs(run),
             "header_title": _("Run — %s") % run,
