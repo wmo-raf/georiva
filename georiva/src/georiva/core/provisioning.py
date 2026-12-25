@@ -48,12 +48,27 @@ def slug_is_valid(model, slug) -> bool:
     return True
 
 
+def unit_with_symbol(symbol: str):
+    """The Unit ``symbol`` names, or ``None``: the one with that very symbol, else one with it
+    in another case ("Dimensionless"), unless the case is the unit's size (Mm is not mm)."""
+    from georiva.core.models import Unit
+
+    exact = Unit.objects.filter(symbol=symbol).first()
+    return exact or _of_the_same_size(Unit.objects.filter(symbol__iexact=symbol), symbol)
+
+
+def _of_the_same_size(units, symbol):
+    from georiva.core.unit_utils import differ_in_size
+
+    return next((unit for unit in units if not differ_in_size(symbol, unit.symbol)), None)
+
+
 def resolve_unit(symbol: str):
     """
     Resolve a Unit from a loose symbol, creating it if necessary.
 
-    Matching is deliberately forgiving: case-insensitive on symbol (plugins may
-    say "Dimensionless" where the DB stores "dimensionless"), then
+    Matching is deliberately forgiving: case-insensitive on symbol
+    (:func:`unit_with_symbol`), then
     case-insensitive on display name (some plugins pass the name rather than
     the pint symbol). Safe under concurrent creation.
     """
@@ -61,11 +76,11 @@ def resolve_unit(symbol: str):
 
     from georiva.core.models import Unit
 
-    unit = Unit.objects.filter(symbol__iexact=symbol).first()
+    unit = unit_with_symbol(symbol)
     if unit:
         return unit
 
-    unit = Unit.objects.filter(name__iexact=symbol).first()
+    unit = _of_the_same_size(Unit.objects.filter(name__iexact=symbol), symbol)
     if unit:
         return unit
 
@@ -75,7 +90,7 @@ def resolve_unit(symbol: str):
         return unit
     except IntegrityError:
         # Concurrent worker created the same unit; re-fetch it.
-        return Unit.objects.filter(symbol__iexact=symbol).first() or Unit.objects.filter(name__iexact=symbol).first()
+        return unit_with_symbol(symbol) or _of_the_same_size(Unit.objects.filter(name__iexact=symbol), symbol)
 
 
 def build_source_block(block_type: str, source_name: str, vertical_dimension: str = "", vertical_value=None) -> dict:

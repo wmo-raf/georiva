@@ -134,10 +134,13 @@ def divide(x, y):
 
 
 def ratio_unit(x_units, y_units) -> str:
-    """The unit of ``x / y``, given each side's (``None``: a number)."""
+    """The unit of ``x / y``, given each side's (``None``: a number). A divisor's own factor
+    ("0.1 mm") divides with it."""
+    from georiva.core.unit_utils import has_factor
+
     if y_units is None:
         return x_units or ""
-    denominator = f"({y_units})" if "/" in y_units else y_units
+    denominator = f"({y_units})" if "/" in y_units or has_factor(y_units) else y_units
     if x_units is None:
         return f"1/{denominator}" if y_units else ""
     return "dimensionless" if x_units == y_units else f"{x_units}/{denominator}"

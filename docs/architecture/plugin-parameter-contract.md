@@ -410,7 +410,10 @@ strings like `"kg kg-1"`, `"m2 s-2"`). Beyond simple scaling, the registry
 enables a **geopotential** context plus a `gpdam` (geopotential decametre) unit,
 so geopotential converts across dimensions to chart-faithful height — e.g.
 `"source_units": "m2 s-2", "output_units": "gpdam"` (divides by g, then by 10).
-Offset conversions (e.g. `K` → `degC`) are likewise supported.
+Offset conversions (e.g. `K` → `degC`) are likewise supported, and so is a unit
+with a factor: `"source_units": "0.1 mm", "output_units": "mm"` serves a raw 50 as
+5 mm. In a plugin's own code convert with `Conversion.between`, never with
+`ureg(symbol).units`, which drops the factor.
 
 **Derived (vector) variables:**
 

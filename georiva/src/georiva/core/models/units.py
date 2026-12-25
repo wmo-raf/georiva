@@ -2,7 +2,7 @@ from django.db import models
 from django.utils.translation import gettext_lazy as _
 from wagtail.admin.panels import FieldPanel
 
-from georiva.core.unit_utils import ureg, validate_unit
+from georiva.core.unit_utils import StatedUnit, ureg, validate_unit
 from georiva.organisations.lookups import SHARED_REFERENCE_DATA
 
 
@@ -42,7 +42,6 @@ class Unit(models.Model):
         return ureg(self.symbol)
 
     def get_registry_unit(self):
-        unit = self.pint_unit.u
-        return str(unit)
+        return str(StatedUnit.of(self.symbol))
 
     get_registry_unit.short_description = _("Unit Registry")
