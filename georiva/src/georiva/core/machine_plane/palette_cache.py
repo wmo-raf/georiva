@@ -19,6 +19,10 @@ Warming a variable always rewrites the alias from whichever style is default
 at that moment — if the alias ever diverges from the default's own key, that
 is a bug in the default-flip signal, not a feature.
 
+The key ending ``:default`` is always written (#1080). A style with that slug has
+it, as any style has its own; where there is none it is a second alias of the
+default style, because ``default`` is how a WMTS client asks for that.
+
 Value format (JSON):
   With a style:    {"vmin": 263.15, "vmax": 313.15, "scale_type": "linear", "curve": "linear",
                     "colormap": {"0": [r,g,b,a], ...}, "scale": 1.0, "offset": -273.15, "unit": "degC"}
@@ -49,6 +53,9 @@ from .colour_table import as_colormap, colour_table, encoding_curve
 logger = logging.getLogger(__name__)
 
 PALETTE_KEY_PREFIX = "georiva:palette"
+
+#: The style name every Variable answers to: its style with this slug, or its default style where it has none (#1080).
+DEFAULT_STYLE_NAME = "default"
 
 
 def get_palette_cache_key(
@@ -138,7 +145,7 @@ def variable_cache_key(variable, style=None) -> str:
 
 def warm_variable(variable_pk) -> list[str] | None:
     """Write one Variable's rendering config to Redis: the styleless alias
-    plus one segmented key per style. Returns the list of keys written.
+    plus one segmented key per style, and one for the name ``default``. Returns the list of keys written.
 
     Takes a key and reads the row itself, never an instance: one a caller has
     held since before a style was added still says there is none, and warming
@@ -161,7 +168,9 @@ def warm_variable(variable_pk) -> list[str] | None:
         )
         if variable is None:
             return None
-        entries = {variable_cache_key(variable): build_variable_payload(variable)}
+        alias = variable_cache_key(variable)
+        entries = {alias: build_variable_payload(variable)}
+        entries[f"{alias}:{DEFAULT_STYLE_NAME}"] = entries[alias]  # a style of that name replaces it below
         for style in variable.styles.all():
             entries[variable_cache_key(variable, style)] = build_variable_payload(variable, style)
         redis_conn = get_redis_connection("default")

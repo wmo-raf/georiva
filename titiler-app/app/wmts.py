@@ -75,12 +75,11 @@ INFO_FORMAT = "application/json"
 #: sees rather than on it.
 TILE_GRID = morecantile.tms.get(TILE_MATRIX_SET)
 
-#: What the capabilities document advertises as the default style's
-#: identifier, and what dimension-ignorant clients send on their own: both
-#: resolve to the styleless request, whose Redis key is the alias Django keeps
-#: mirroring the actual default (ADR 0023). Only an *unknown* style is a hard
-#: 404 — these two spellings are the default, not a fallback to it.
-DEFAULT_STYLE_ALIASES = ("", "default")
+#: The style name every layer answers to: its style of that name, or its
+#: default style where it has none (#1080). Which of the two is Django's
+#: knowledge, so the name is forwarded like any other and Django keeps the
+#: config under it; it matters here only for the wording of a refusal.
+DEFAULT_STYLE_NAME = "default"
 
 #: Every path segment this shim splices into another URL must be slug-shaped:
 #: the org it was dialled on, and the three parts of ``LAYER``. Deliberately
@@ -314,13 +313,12 @@ def _validate_tile_choices(params: dict[str, str]) -> None:
 
 
 def _resolve_style(params: dict[str, str]) -> str | None:
-    """The style a request names, with the two default spellings resolved away.
+    """The style a request names; an empty one is none, and so the default style.
 
     Read the same way by both operations that take one, so a client cannot be
     shown one rendering and told the value of another (ADR 0023).
     """
-    style = params.get("style", "")
-    return None if style in DEFAULT_STYLE_ALIASES else style
+    return params.get("style") or None
 
 
 def _time_query(params: dict[str, str]) -> dict[str, str]:
@@ -356,7 +354,7 @@ def _translate_tile_error(status_code: int, detail: str, style: str | None) -> W
             # stranger — that distinction is catalog knowledge this service
             # deliberately lacks — so a styled request names both suspects and
             # no locator, rather than accusing the style of the layer's crime.
-            if style:
+            if style and style != DEFAULT_STYLE_NAME:
                 locator, text = None, "Unknown layer, or unknown style for it"
             else:
                 locator, text = "LAYER", "Unknown layer"
