@@ -24,6 +24,7 @@ Core changes these deliberately: the pull request says so, and the known plugins
 | Models, read through the ORM | `georiva.core.models`, `RunIngestion`, `RunIngestionClosed` and `FileIngestion` in `georiva.ingestion.models`, `DerivedProduct` in `georiva.processing.models` | [Data model](../georiva-data-model-guide.md) |
 | Test helpers | the `testing` modules, such as `georiva.organisations.testing`, `georiva.harvest.testing` and, for product templates, `georiva.processing.testing` | |
 | The public HTTP APIs | `/api/…` | |
+| A texture's `v=`, for a page that writes its own texture addresses: `{render token}-{data version}`, u's and v's joined by a dot | render tokens from `render_config_token`, data versions from `/api/runs/…?variable=` | [ADR 0021](../adr/0021-on-demand-encoded-textures.md) |
 
 ## Not promised
 

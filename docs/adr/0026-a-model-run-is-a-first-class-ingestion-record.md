@@ -8,7 +8,7 @@
 > **Also amended**, in sections of their own below: by [ADR 0030](0030-domain-events-beside-run-rows.md) (domain
 > events), by the public runs route (issue #592, headed "ADR 0036" below), on when the upload closer is asked (#1075),
 > on what a pull feed's declared set holds (#1074), on partly ingested files (#1074), and on *Keep the latest run
-> only*, which waits for a complete run (#1079).
+> only*, which waits for a complete run (#1079). A variable's steps in the runs route carry data versions (#1080).
 > [ADR 0044](0044-an-upstream-store-is-harvested-step-by-step-and-titiler-reads-the-store.md) §6
 > adds a closer: a store harvest closes a run once every mapped Variable holds every step.
 
@@ -370,3 +370,19 @@ step or two until the new run arrived, or for good if it did not. Retention (`co
 
 A harvested collection is still pruned only by its harvest (ADR 0042 §14), which carries both settings out by this same
 rule since #817: "the latest run" is the newest complete one there too, and must be one the harvest holds whole itself.
+
+## Amendment — a variable's steps carry their data versions (issue #1080)
+
+*2026-12-25.* Caches keep a texture only when its `v=` names the data as well as the render config (ADR 0021). A client
+that writes its own texture addresses had no way to learn the data half without asking for each step's Item.
+
+- **`?variable=<slug>` adds `data_versions` to each run** (and to `latest_complete`): one short string for each of
+  `valid_times`, in the same order. A list beside the times, not objects in place of them, so a client that reads
+  `valid_times` sees no change, and a run of 60 steps grows by under 1 KB. Without `variable` there is none: a step
+  then has as many versions as it has variables.
+- **It is computed from the asset's row by `data_version_token`**, as the addresses core writes and the version the
+  tile server is told are. It comes from the query that finds the steps, so it costs no other.
+- **A vector pair is two listings**, u's and v's, matched by valid time. Such a client already asks for both, to know
+  the steps both hold.
+- **The response is `no-store`.** Kept, it would name the version from before a correction. An old version draws the
+  corrected data all the same, only uncached.
