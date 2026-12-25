@@ -154,6 +154,62 @@ class AnAdminManagesGroupsTests(AccessGroupsTestCase):
         self.assertIn(self.partner, {entry["user"] for entry in response.context["people"]})
 
 
+class ADataUserWhoBecameAMemberTests(AccessGroupsTestCase):
+    """Their groups and grants wait behind the membership, so an admin can still see and end them (#1083)."""
+
+    def setUp(self):
+        super().setUp()
+        self.membership = add_member(self.partner, self.kenya)
+        self.login(self.admin)
+        self.page = reverse("data_access_user", args=[self.partner.pk])
+
+    def test_the_link_on_the_group_page_opens_their_page(self):
+        self.assertContains(self.client.get(self.group_url("group")), self.page)
+
+        response = self.client.get(self.page)
+
+        self.assertContains(response, f'value="{self.researchers.pk}" checked')
+        self.assertContains(response, "is a member of this organisation")
+
+    def test_taken_out_of_the_group_they_hold_nothing_once_the_membership_ends(self):
+        grant_to_group(self.researchers, self.licensed)
+
+        response = self.set_groups(self.partner)
+
+        self.assertRedirects(response, reverse("data_access_users"))
+        self.membership.delete()
+        self.assertFalse(self.downloads(self.partner, self.rainfall_asset))
+
+    def test_their_own_grant_can_be_seen_and_revoked(self):
+        AccessGroup.objects.all().delete()
+        grant = DownloadGrant.objects.create(user=self.partner, collection=self.licensed)
+
+        self.assertContains(self.client.get(self.page), reverse("data_access_revoke", args=[grant.pk]))
+
+    def test_a_member_is_not_put_in_another_group(self):
+        agencies = AccessGroup.objects.create(organisation=self.kenya, name="Partner agencies")
+
+        self.assertNotContains(self.client.get(self.page), "Partner agencies")
+        self.assertEqual(self.set_groups(self.partner, self.researchers, agencies).status_code, 400)
+        self.assertFalse(agencies.members.exists())
+
+    def test_they_are_not_listed_as_a_data_user(self):
+        response = self.client.get(reverse("data_access_users"))
+
+        self.assertNotIn(self.partner, {entry["user"] for entry in response.context["people"]})
+
+    def test_their_keys_and_password_stay_their_own(self):
+        response = self.client.get(self.page)
+
+        self.assertIsNone(response.context["keys"])
+        self.assertFalse(response.context["may_reset_password"])
+        password = self.client.post(reverse("data_access_user_password", args=[self.partner.pk]))
+        self.assertEqual(password.status_code, 403)
+
+    def test_a_member_who_holds_nothing_here_has_no_such_page(self):
+        self.assertEqual(self.client.get(reverse("data_access_user", args=[self.member.pk])).status_code, 404)
+
+
 class AMemberSeesGroupsReadOnlyTests(AccessGroupsTestCase):
     def setUp(self):
         super().setUp()

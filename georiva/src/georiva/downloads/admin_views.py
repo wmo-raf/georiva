@@ -428,7 +428,10 @@ def revoke_grant(request, grant_pk):
     if request.headers.get("Accept", "").startswith("application/json"):
         return JsonResponse({"revoked": grant_pk})
     messages.success(request, _("Grant revoked."))
-    return redirect(_safe_next(request) or reverse("data_access_grants"))
+    target = _safe_next(request) or reverse("data_access_grants")
+    if grant.user_id and target == reverse("data_access_user", args=[grant.user_id]):
+        target = _person_url(request, grant.user_id)
+    return redirect(target)
 
 
 def _safe_next(request):
@@ -461,13 +464,27 @@ def paginate(request, rows):
 # -- Data users tab ------------------------------------------------------------
 
 
-def _data_user_or_404(request, user_pk):
-    """One of the people this organisation looks after; anyone else is not found here."""
+def _person_or_404(request, user_pk):
+    """Someone this organisation granted to, grouped, created or added; anyone else is not found here.
+
+    A member too: what they hold from before is listed, so that it can be taken away.
+    """
     organisation = require_active_org(request)
-    user = granting.data_users(organisation).filter(pk=user_pk).first()
+    user = granting.people(organisation).filter(pk=user_pk).first()
     if user is None:
-        raise Http404("No such data user in this organisation.")
+        raise Http404("No such person in this organisation.")
     return user
+
+
+def _person_url(request, user_pk) -> str:
+    """Where to go after changing what a person holds: their page, or the list when nothing keeps them on it."""
+    if granting.people(require_active_org(request)).filter(pk=user_pk).exists():
+        return reverse("data_access_user", args=[user_pk])
+    return reverse("data_access_users")
+
+
+def _is_member(organisation, person) -> bool:
+    return person.organisation_memberships.filter(organisation=organisation).exists()
 
 
 @require_GET
@@ -544,9 +561,13 @@ def data_user_add(request):
 
 @require_GET
 def data_user(request, user_pk):
-    """Everything one person has been granted across this organisation's data."""
+    """Everything one person has been granted across this organisation's data.
+
+    A member's page offers only the groups they are in, to be taken out of: they
+    need no group, and one they were put in would outlast their membership.
+    """
     require_org_member(request)
-    person = _data_user_or_404(request, user_pk)
+    person = _person_or_404(request, user_pk)
     context = tab_context(request, "users", person.email)
     organisation = context["organisation"]
     context["person"] = person
@@ -554,7 +575,10 @@ def data_user(request, user_pk):
     context["access_groups"] = AccessGroup.objects.filter(organisation=organisation, members=person)
     looked_after = granting.looks_after(organisation, person)
     context["may_reset_password"] = context["can_change"] and granting.may_set_password(organisation, person)
-    context["all_groups"] = AccessGroup.objects.filter(organisation=organisation).order_by("name")
+    context["is_member"] = _is_member(organisation, person)
+    context["all_groups"] = (
+        context["access_groups"] if context["is_member"] else AccessGroup.objects.filter(organisation=organisation)
+    ).order_by("name")
     context["member_of"] = set(context["access_groups"].values_list("pk", flat=True))
     # A member of any organisation keeps their keys to that organisation.
     context["keys"] = ApiKey.objects.filter(user=person).order_by("-created") if looked_after else None
@@ -564,9 +588,9 @@ def data_user(request, user_pk):
 
 @require_POST
 def data_user_groups(request, user_pk):
-    """Set which of this organisation's Access groups one data user is in."""
+    """Set which of this organisation's Access groups one person is in; a member can only be taken out."""
     require_org_member(request)
-    person = _data_user_or_404(request, user_pk)
+    person = _person_or_404(request, user_pk)
     if not is_org_admin(request):
         return HttpResponseForbidden(_("Only organisation admins can change access groups."))
     organisation = require_active_org(request)
@@ -574,9 +598,13 @@ def data_user_groups(request, user_pk):
     groups = list(AccessGroup.objects.filter(organisation=organisation, pk__in=[p for p in wanted if p.isdigit()]))
     if len(groups) != len(wanted):
         return _invalid(_("Pick only this organisation's access groups."))
+    if _is_member(organisation, person):
+        held = set(person.access_groups.filter(organisation=organisation))
+        if not held.issuperset(groups):
+            return _invalid(_("%s is a member of this organisation and already downloads everything.") % person.email)
     granting.set_groups(organisation, person, groups, added_by=request.user)
     messages.success(request, _("Groups saved for %s.") % person.email)
-    return redirect("data_access_user", person.pk)
+    return redirect(_person_url(request, person.pk))
 
 
 def data_user_key_revoke(request, user_pk, key_pk):
@@ -586,7 +614,7 @@ def data_user_key_revoke(request, user_pk, key_pk):
     cuts all of them off; the person can create a new one on ``/account/``.
     """
     require_org_member(request)
-    person = _data_user_or_404(request, user_pk)
+    person = _person_or_404(request, user_pk)
     key = ApiKey.objects.filter(user=person, pk=key_pk).first()
     if key is None:
         raise Http404("No such key for this person.")
@@ -606,7 +634,7 @@ def data_user_key_revoke(request, user_pk, key_pk):
 def data_user_password(request, user_pk):
     """Set a data user's password; the admin hands it over (there is no outgoing email, #257)."""
     require_org_member(request)
-    person = _data_user_or_404(request, user_pk)
+    person = _person_or_404(request, user_pk)
     organisation = require_active_org(request)
     if not is_org_admin(request) or not granting.may_set_password(organisation, person):
         return HttpResponseForbidden(_("You cannot set this person's password."))

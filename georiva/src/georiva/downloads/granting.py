@@ -34,13 +34,13 @@ def find_account(email: str):
     return matches[0] if len(matches) == 1 else None
 
 
-def data_users(organisation):
-    """The people ``organisation`` looks after without their belonging to it.
+def people(organisation):
+    """Everyone with something of ``organisation``'s to their name, its own members included.
 
     Everyone it has granted to, everyone in one of its Access groups, and everyone
-    it created or added as a data user, less its own members (they need no grant). Someone
-    who belongs to *another* organisation and holds this one's grant is listed:
-    here they are a data user.
+    it created or added as a data user. What a member holds gives them nothing
+    more, but it is there again the day their membership ends, so an admin must
+    be able to see it and take it away.
     """
     return (
         get_user_model()
@@ -49,10 +49,19 @@ def data_users(organisation):
             | models.Q(access_group_memberships__group__organisation=organisation)
             | models.Q(data_user_links__organisation=organisation)
         )
-        .exclude(organisation_memberships__organisation=organisation)
         .distinct()
         .order_by("email")
     )
+
+
+def data_users(organisation):
+    """The people ``organisation`` looks after without their belonging to it.
+
+    :func:`people` less its own members (they need no grant). Someone who belongs
+    to *another* organisation and holds this one's grant is listed: here they are
+    a data user.
+    """
+    return people(organisation).exclude(organisation_memberships__organisation=organisation)
 
 
 def _belongs_anywhere(user) -> bool:
