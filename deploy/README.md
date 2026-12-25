@@ -418,6 +418,8 @@ so the front proxy can take 80/443, remember `GEORIVA_SITE_PORT` is the port
   hostname is written once, when it is created. If you change the domain later, every
   organisation stays on the old one, so run
   `docker compose exec georiva python manage.py sync_site_domains --from <old domain>`.
+  It can be run again safely. If the domain was set with capital letters on an earlier
+  release and every page is a 404, run it with `--from` the domain you already use.
   Wildcard DNS (and TLS) for `*.<base domain>` is needed.
 - **HTTPS.** Set `GEORIVA_SITE_PORT=443`. Without it the APIs hand out `http://` links,
   which STAC Browser refuses to follow. If organisations already exist, also run

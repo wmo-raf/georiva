@@ -29,9 +29,18 @@ logger = logging.getLogger(__name__)
 ORG_PAGE_PERMISSION_TYPES = ("add", "change", "publish")
 
 
+def _as_looked_up(domain):
+    """``domain`` as ``OrganisationMiddleware`` looks hostnames up: in lower case, no trailing dot."""
+    return domain.strip().lower().rstrip(".")
+
+
 def resolve_base_domain(base_domain=None):
-    """The domain organisations hang off; the central org sits on it directly."""
-    return base_domain or settings.GEORIVA_BASE_DOMAIN
+    """The domain organisations hang off; the central org sits on it directly.
+
+    Lowercased here because a Site made in code never meets ``Site.clean``, which
+    is where Wagtail lowercases a hostname typed into a form.
+    """
+    return _as_looked_up(base_domain or settings.GEORIVA_BASE_DOMAIN)
 
 
 def resolve_site_port(port=None):
@@ -147,9 +156,36 @@ def sync_site_ports(port=None):
     stale = Site.objects.filter(organisation__isnull=False).exclude(port=target)
     updated = [site.hostname for site in stale]
     stale.update(port=target)
+    # An `update` sends no signal, so Wagtail would go on building page links from
+    # the addresses it cached.
+    Site.clear_site_root_paths_cache()
     if updated:
         logger.info("Moved %d organisation Site(s) to port %d: %s", len(updated), target, ", ".join(updated))
     return len(updated)
+
+
+def _is_under(hostname, domain):
+    return hostname == domain or hostname.endswith(f".{domain}")
+
+
+def _hostname_after_move(site, old, target):
+    """The hostname ``site``'s organisation has once it is off ``old`` and on ``target``.
+
+    When one of the two domains is under the other, a hostname can be on both, and
+    the longer one says where it is: ``kenya.geo.example.org`` is on
+    ``geo.example.org``, not on ``example.org``. The one hostname that does not
+    settle is ``geo.example.org`` itself: the apex of the longer domain, or the
+    organisation ``geo`` on the shorter. The apex is the central organisation's,
+    which is on Wagtail's default Site (:func:`bootstrap_central_org`).
+    """
+    hostname = _as_looked_up(site.hostname)
+    shorter, longer = sorted((old, target), key=len)
+    current = longer if _is_under(hostname, longer) else shorter
+    if hostname == longer == f"{site.organisation.slug}.{shorter}" and not site.is_default_site:
+        current = shorter
+    if current != old or not _is_under(hostname, old):
+        return hostname
+    return f"{hostname.removesuffix(old)}{target}"
 
 
 def sync_site_domains(old_domain, base_domain=None):
@@ -165,35 +201,40 @@ def sync_site_domains(old_domain, base_domain=None):
 
     Each organisation keeps its own label: the org on the apex moves to the new
     apex, ``<slug>.<old>`` moves to ``<slug>.<new>``. Storage keys are untouched
-    — they are keyed on the slug, and the domain never appears in one. Returns
-    the ``(old, new)`` hostname pairs it rewrote.
+    — they are keyed on the slug, and the domain never appears in one. A hostname
+    on either domain that was stored with capitals is lowercased too, so
+    ``old_domain`` may be the base domain itself. Returns the ``(old, new)``
+    hostname pairs it rewrote.
     """
     target = resolve_base_domain(base_domain)
-    old = old_domain.strip().lower().rstrip(".")
+    old = _as_looked_up(old_domain)
     if not old:
         raise ValueError("Pass the domain the organisations are currently served on.")
-    if old == target:
-        return []
 
-    suffix = f".{old}"
     moves = []
-    for site in Site.objects.filter(organisation__isnull=False):
-        hostname = site.hostname.lower()
-        if hostname == old:
-            new_hostname = target
-        elif hostname.endswith(suffix):
-            new_hostname = f"{hostname[: -len(suffix)]}.{target}"
-        else:
+    for site in Site.objects.filter(organisation__isnull=False).select_related("organisation"):
+        hostname = _as_looked_up(site.hostname)
+        if not (_is_under(hostname, old) or _is_under(hostname, target)):
             continue
-        moves.append((site, hostname, new_hostname))
+        new_hostname = _hostname_after_move(site, old, target)
+        if new_hostname != site.hostname:
+            moves.append((site, site.hostname, new_hostname))
 
     # Wagtail holds (hostname, port) unique, and a half-applied rename is an
     # instance where some organisations are reachable and others are not.
     # Nothing moves unless every move can.
     taken = set(Site.objects.exclude(pk__in=[site.pk for site, _, _ in moves]).values_list("hostname", "port"))
-    collisions = [f"{old_hostname} -> {new}" for site, old_hostname, new in moves if (new, site.port) in taken]
+    collisions = []
+    for site, old_hostname, new_hostname in moves:
+        if (new_hostname, site.port) in taken:
+            collisions.append(f"{old_hostname} -> {new_hostname}")
+        taken.add((new_hostname, site.port))
     if collisions:
         raise ValueError("Another Site already answers on: " + ", ".join(collisions) + ". Nothing was moved.")
+
+    # Between nested domains one organisation may move to a hostname another is
+    # leaving. That one is further along in the direction of the move, so it goes first.
+    moves.sort(key=lambda move: len(move[1]), reverse=len(target) > len(old))
 
     with transaction.atomic():
         for site, _, new_hostname in moves:
