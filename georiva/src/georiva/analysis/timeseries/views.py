@@ -80,7 +80,7 @@ class PointTimeseriesView(APIView):
         &lat=-1.286389
         &lon=36.817223
         &time_start=2020-01-01        (optional)
-        &time_end=2024-12-31          (optional)
+        &time_end=2024-12-31          (optional: included; a day with no time is the whole of that day)
         &reference_time=latest        (optional: a run's ISO reference time, or latest)
 
     Returns the full time series for the nearest grid cell to (lat, lon).
