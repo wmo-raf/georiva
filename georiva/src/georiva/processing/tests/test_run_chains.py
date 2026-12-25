@@ -89,9 +89,9 @@ class RunChainTestCase(PublishedForecastRainfall):
                 products.start(product)
             product.refresh_from_db()
 
-    def close(self, run):
+    def close(self, run, closer=RunIngestion.Closer.MANUAL):
         with self.captureOnCommitCallbacks(execute=True):
-            RunIngestion.objects.get(pk=run.pk).close(RunIngestion.Closer.MANUAL)
+            RunIngestion.objects.get(pk=run.pk).close(closer)
 
     def run_unit(self, queued):
         """A worker takes up what was ``queued``; what follows its commit is run too."""

@@ -345,7 +345,9 @@ step or two until the new run arrived, or for good if it did not. Retention (`co
     for days after rain ends. Nor is a day waited for whose first steps the forecast, still holding the run whole, has
     let go of for their age. A day in the middle of the run that could not be made is.
     A pushed or uploaded run that closed on quiet without the last files of a Variable the product reads is taken to
-    end there, as the forecast itself takes that run for complete.
+    end there, as the forecast itself takes that run for complete. A **harvested** run says more: closed by hand or
+    on quiet with a Shortfall (ADR 0062), it is not whole, and a run made of it that lacks a day replaces none (#817).
+    What can be made of it is made all the same.
   - Once the forecast holds nothing of the run, it excuses no missing day: a partial run does not become whole because
     its input was dropped. A run that was whole but for days past its forecast's end is then no longer known to be. It
     stays until the next whole run, one run too many at most times, and what it had replaced stays retired.

@@ -169,7 +169,8 @@ def _never_to_come(product, parked: dict, now, once, seen) -> set[datetime]:
 
 def _whole_in(collection, runs, now, once, seen) -> set[datetime]:
     """:func:`whole_runs` of any forecast. One ingested or harvested is held whole when its run closed with every
-    file its fetches declared. One it has no record of is not known to be, though it may have been ``once``."""
+    file its fetches declared and no Shortfall (ADR 0062): a store harvest records one, and a run closed by hand
+    may still have it. One it has no record of is not known to be, though it may have been ``once``."""
     from georiva.ingestion import run_closers
     from georiva.ingestion.models import RunIngestion
 
@@ -178,9 +179,22 @@ def _whole_in(collection, runs, now, once, seen) -> set[datetime]:
     records = RunIngestion.objects.filter(collection=collection, reference_time__in=list(runs))
     if once:
         records = records.select_related("collection__catalog__organisation")
-        return runs - {record.reference_time for record in records if not run_closers.was_whole_at_a_close(record)}
-    closings = {record.reference_time: record.closed_at for record in records if not record.is_open}
+        return runs - {
+            record.reference_time
+            for record in records
+            if not run_closers.was_whole_at_a_close(record) or (record.shortfall and not _was_held_whole(record))
+        }
+    closings = {
+        record.reference_time: record.closed_at for record in records if not record.is_open and not record.shortfall
+    }
     return set(closings) - run_closers.runs_closed_without_declared_files(collection, closings)
+
+
+def _was_held_whole(record) -> bool:
+    """Whether a harvest closed the run, short now, because its store held every step of it."""
+    from georiva.ingestion.models import RunIngestion, RunIngestionClosed
+
+    return RunIngestionClosed.objects.filter(run=record, closer=RunIngestion.Closer.STORE_HELD).exists()
 
 
 def _variables_read(product) -> dict:
