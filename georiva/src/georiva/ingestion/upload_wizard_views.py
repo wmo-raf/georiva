@@ -13,6 +13,7 @@ from django.http import JsonResponse
 from django.shortcuts import redirect, render
 from django.template.defaultfilters import filesizeformat
 from django.urls import reverse
+from django.utils import timezone
 from django.utils.text import slugify
 from django.utils.translation import gettext as _
 
@@ -1035,8 +1036,11 @@ def provision_collections(catalog, collections, *, new_collection_fields=None) -
             defaults={"name": coll_data["name"], "time_resolution": resolution, **(new_collection_fields or {})},
         )
         if resolution and not created and not collection.time_resolution:
-            collection.time_resolution = resolution
-            collection.save(update_fields=["time_resolution", "modified"])
+            # Only while it is still blank: another may have set it since it was read (ADR 0059 §4).
+            Collection.objects.filter(pk=collection.pk, time_resolution="").update(
+                time_resolution=resolution, modified=timezone.now()
+            )
+            collection.refresh_from_db(fields=["time_resolution", "modified"])
         found[idx] = collection
     return found
 

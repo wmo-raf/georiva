@@ -104,7 +104,9 @@ Shown on the Collection page or the Catalogs index, never editable:
 - Catalog: slug, file format.
 - Collection: slug, catalog, CRS, bounds, time resolution once it is set, is forecast. *Since #1081* a blank time
   resolution can be set, once, on the Timeseries tab: nothing was stored by it yet, and without one a Collection that
-  is no forecast can keep no Timeseries store (ADR 0058 §5).
+  is no forecast can keep no Timeseries store (ADR 0058 §5). A push feed wizard, or Add from a sample, that names the
+  Collection by its slug and was given a time resolution fills a blank one too. Whichever comes first is kept: each sets
+  it only while it is still blank.
 - Variable: slug, transform type, sources, and source unit (the last through correct-source-unit only).
 
 A real need to change one becomes its own guarded task, as correct-source-unit did.

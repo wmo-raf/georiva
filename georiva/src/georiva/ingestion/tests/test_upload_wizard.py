@@ -1085,6 +1085,22 @@ class ProvisionTests(TestCase):
         hourly.refresh_from_db()
         self.assertEqual((blank.time_resolution, hourly.time_resolution), ("daily", "hourly"))
 
+    def test_provision_keeps_a_time_resolution_set_while_it_ran(self):
+        catalog = _make_catalog("held", "grib2")
+        collection = _make_collection(catalog, "blank")
+        get_or_create = Collection.objects.get_or_create
+
+        def beaten(**kwargs):
+            found = get_or_create(**kwargs)
+            Collection.objects.filter(pk=collection.pk).update(time_resolution="hourly")
+            return found
+
+        with patch.object(type(Collection.objects), "get_or_create", side_effect=beaten):
+            found = provision_collections(catalog, [{"name": "blank", "slug": "blank", "time_resolution": "daily"}])
+
+        collection.refresh_from_db()
+        self.assertEqual((collection.time_resolution, found[0].time_resolution), ("hourly", "hourly"))
+
     def _provision_two_of_one_slug(self, *names):
         session = _full_session()
         session["assignments"] = [_assignment(variable_name=name) for name in names]
