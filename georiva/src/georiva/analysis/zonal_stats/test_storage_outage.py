@@ -101,6 +101,17 @@ class StorageOutageTests(AssetsBucketTestCase):
             self.assertEqual(self.run_task(), "done")
         self.assertEqual(BoundaryZonalStats.objects.count(), 1)
 
+    def test_a_second_outage_after_storage_answered_is_retried(self):
+        digest, answers = self.bucket.digest, [None, AWAY]
+
+        def answer_once(key):
+            if (error := answers.pop(0)) is not None:
+                raise error
+            return digest(key)
+
+        with self.failing("open_raster", RasterioIOError("Read failed")), self.failing("digest", answer_once):
+            self.assertEqual(self.run_task(), "retried")
+
     def test_a_corrupt_cog_is_not_retried(self):
         with open(self.path, "wb") as f:
             f.write(b"not a tiff")

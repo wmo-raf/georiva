@@ -125,14 +125,14 @@ def compute_boundary_zonal_stats(self, asset_id: int, overwrite: bool = False, a
         )
 
 
-def _compute_when_served(asset, *, overwrite: bool) -> dict[int, int] | None:
+def _compute_when_served(asset, *, overwrite: bool, again: bool = False) -> dict[int, int] | None:
     """
     ``service.compute_asset_stats``, raising an ``OSError`` that is no ``RasterioError`` when a local COG
     could not be read because storage does not serve it (#1082).
 
     GDAL says the same of a file it could not fetch as of one it cannot decode, so storage itself is asked
-    for every byte of it. Once it has served them the COG is read again, as the outage may have just ended:
-    a second failure is the file's. One that is not in storage fails as it did.
+    for every byte of it. Once it has served them the COG is read ``again``, as the outage may have just ended:
+    a second failure is the file's if storage still serves it. One that is not in storage fails as it did.
     """
     from rasterio.errors import RasterioError
 
@@ -141,19 +141,23 @@ def _compute_when_served(asset, *, overwrite: bool) -> dict[int, int] | None:
     try:
         return compute_asset_stats(asset, overwrite=overwrite)
     except RasterioError as exc:
-        if asset.location.is_remote or not isinstance(exc, OSError):
+        if asset.location.is_remote or not isinstance(exc, OSError) or not _is_served(asset) or again:
             raise
-        try:
-            stored = asset.location.is_stored()
-            if stored:
-                asset.location.fetch()
-        except FileNotFoundError:  # deleted since it was asked about
-            stored = False
-        except Exception as away:  # botocore's own errors are not OSErrors
-            raise OSError(f"storage does not serve {asset.href}: {away}") from away
-        if not stored:
-            raise
-    return compute_asset_stats(asset, overwrite=overwrite)
+    return _compute_when_served(asset, overwrite=overwrite, again=True)
+
+
+def _is_served(asset) -> bool:
+    """Whether storage has ``asset``'s object and serves every byte of it. Raises an ``OSError`` when it
+    does not answer."""
+    try:
+        if not asset.location.is_stored():
+            return False
+        asset.location.fetch()
+    except FileNotFoundError:  # deleted since it was asked about
+        return False
+    except Exception as away:  # botocore's own errors are not OSErrors
+        raise OSError(f"storage does not serve {asset.href}: {away}") from away
+    return True
 
 
 def loaded_levels(collection) -> list[int]:

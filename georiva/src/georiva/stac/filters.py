@@ -12,13 +12,17 @@ from datetime import UTC, datetime
 from django.db.models import Q
 from rest_framework.exceptions import ParseError
 from rest_framework.request import Request
-from shapely.errors import ShapelyError
-from shapely.geometry import shape
+
+from georiva.core.utils import whole_day_end
+from georiva.geoprocessing.geojson import read_geometry
 
 from .ids import parse_stac_item_id
 
 #: What a parameter holds when nothing is asked by it: clients send some of them unasked, a null in a body among them.
 BLANK = (None, "", [])
+
+#: The parameters of extensions this API does not have that would narrow the answer, and their extensions.
+NOT_SUPPORTED = {"filter": "Filter", "query": "Query"}
 
 #: The geometries `intersects` can be. Each is matched by its box.
 GEOMETRY_TYPES = ("Point", "Polygon")
@@ -28,9 +32,10 @@ def read_parameters(request: Request) -> dict:
     """The parameters of a request, from its address or, sent by POST, its body."""
     if request.method != "POST":
         # A list is separated by commas or, as some clients send it, by repeating the parameter.
+        sent = {name: request.query_params.getlist(name) for name in ("collections", "ids")}
         lists = {
-            name: [part.strip() for value in request.query_params.getlist(name) for part in value.split(",")]
-            for name in ("collections", "ids")
+            name: [part.strip() for value in values for part in value.split(",")] if any(values) else []
+            for name, values in sent.items()
         }
         return {**request.query_params.dict(), **lists}
     if not isinstance(request.data, dict):
@@ -39,16 +44,16 @@ def read_parameters(request: Request) -> dict:
 
 
 def items_asked_for(parameters: dict) -> Q:
-    """The filters an items listing and a search share: `datetime` and `bbox`."""
-    if parameters.get("filter") not in (*BLANK, {}):
-        raise ParseError("`filter` is not supported: this API does not have the Filter extension.")
-    return _when(parameters.get("datetime")) & _where(parameters.get("bbox"))
-
-
-def items_searched_for(parameters: dict) -> Q:
-    """The filters of a search, but `collections`, whose ids only its view can look up."""
+    """The filters of an items listing and of a search, but a search's `collections`, whose ids only its view can
+    look up."""
+    for name, extension in NOT_SUPPORTED.items():
+        if parameters.get(name) not in (*BLANK, {}):
+            raise ParseError(f"`{name}` is not supported: this API does not have the {extension} extension.")
     return (
-        items_asked_for(parameters) & _named(read_ids(parameters, "ids")) & _intersecting(parameters.get("intersects"))
+        _named(read_ids(parameters, "ids"))
+        & _when(parameters.get("datetime"))
+        & _where(parameters.get("bbox"))
+        & _intersecting(parameters.get("intersects"))
     )
 
 
@@ -91,15 +96,17 @@ def _when(value) -> Q:
     try:
         start, *end = value.split("/")
         if not end:
-            return Q(time=_time(start))
+            day_end = whole_day_end(start)
+            return Q(time__range=(_time(start), day_end)) if day_end else Q(time=_time(start))
         (end,) = end
         after = Q() if start in ("..", "") else Q(time__gte=_time(start))
-        before = Q() if end in ("..", "") else Q(time__lte=_time(end))
+        before = Q() if end in ("..", "") else Q(time__lte=whole_day_end(end) or _time(end))
         return after & before
     except (ValueError, AttributeError, OverflowError):
         raise ParseError(
             "`datetime` is a time such as 2026-05-01T00:00:00Z, or a range such as "
             "2026-05-01T00:00:00Z/2026-05-31T00:00:00Z, where `..` leaves an end open. "
+            "A day with no time, 2026-05-01, is the whole of that day, in UTC. "
             "In an address, a `+` is written %2B."
         ) from None
 
@@ -144,15 +151,10 @@ def _intersecting(value) -> Q:
     # An empty list is no geometry, and no way of leaving one out.
     if value is None or value == "":
         return Q()
-    # What shapely raises depends on where in the coordinates it gives up.
     try:
-        geometry = json.loads(value) if isinstance(value, str) else value
-        kind = geometry["type"]
-        if kind in GEOMETRY_TYPES:
-            box = shape(geometry).bounds
-            # An empty geometry's box is of NaN.
-            if len(box) == 4 and all(map(math.isfinite, box)):
-                return _touching(*box)
-    except (ValueError, TypeError, LookupError, AttributeError, OverflowError, ShapelyError):
+        box = read_geometry(json.loads(value) if isinstance(value, str) else value, GEOMETRY_TYPES).bounds
+        if all(map(math.isfinite, box)):
+            return _touching(*box)
+    except ValueError:
         pass
     raise ParseError(f"`intersects` is a GeoJSON geometry, one of {' and '.join(GEOMETRY_TYPES)}, with coordinates.")

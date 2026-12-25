@@ -102,9 +102,8 @@ def selected_run(collection, asked: str) -> datetime:
     Raises RunNotSelectable when the Collection has no runs, when the time names
     none of them, or when ``latest`` is asked before any run has closed.
     """
-    from django.utils.dateparse import parse_datetime
-
     from georiva.core.models import Item
+    from georiva.core.utils import parse_time
     from georiva.ingestion.models import RunIngestion
 
     runs = Item.objects.filter(collection=collection, reference_time__isnull=False)
@@ -120,10 +119,7 @@ def selected_run(collection, asked: str) -> datetime:
                 "Name a run by its reference time, or leave out reference_time."
             )
         return latest.reference_time
-    try:
-        wanted = parse_datetime(asked.strip())
-    except ValueError:  # written as a time, but no date has it: 2026-02-30
-        wanted = None
+    wanted = parse_time(asked.strip())
     if wanted is None:
         raise RunNotSelectable(f"Unparseable reference_time: {asked!r}. Expected an ISO 8601 time or 'latest'.")
     if not runs.filter(reference_time=wanted).exists():

@@ -93,6 +93,9 @@ ITEM_CRS = "_item_crs"
 #: The context key telling an asset of an Item on several grids to say its own.
 OWN_GRID = "_own_grid"
 
+#: The context key under which a page keeps, by Item, whether its assets are on several grids: asked once an Item.
+SEVERAL_GRIDS = "_several_grids"
+
 #: The formats of a data asset: what an Item's data entry and a render can name.
 DATA_FORMATS = (Asset.Format.COG, Asset.Format.GEOTIFF, Asset.Format.ZARR)
 
@@ -350,7 +353,7 @@ class STACItemSerializer(serializers.Serializer, STACBaseURLMixin):
 
     def _several_grids(self, obj) -> bool:
         """Whether the Item's assets are on several grids: then none of what it says of one is said here."""
-        asked = self.context.setdefault("_several_grids", {})
+        asked = self.context.setdefault(SEVERAL_GRIDS, {})
         if obj.pk not in asked:
             asked[obj.pk] = several_grids(obj)
         return asked[obj.pk]
@@ -1112,8 +1115,8 @@ class STACItemCollectionSerializer(serializers.Serializer):
         return "FeatureCollection"
 
     def get_features(self, obj):
-        # Whether an Item's assets are on several grids is asked once, however many of its Variables are here.
-        context = {**self.context, "_several_grids": {}}
+        # Shared by the page: an Item has a Feature for each of its Variables here.
+        context = {**self.context, SEVERAL_GRIDS: {}}
         return [
             STACItemSerializer(item, context={**context, "variable": variable}).data
             for item, variable in obj["features"]

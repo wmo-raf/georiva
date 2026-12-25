@@ -147,26 +147,14 @@ class AreaRequestSerializer(RunSelectionMixin, serializers.Serializer):
 
     def validate_geometry(self, value):
         """Check geometry is a valid GeoJSON Polygon or MultiPolygon."""
-        if not isinstance(value, dict):
-            raise serializers.ValidationError("Must be a GeoJSON geometry object.")
-
-        geom_type = value.get("type")
-        if geom_type not in ("Polygon", "MultiPolygon"):
-            raise serializers.ValidationError(f"geometry.type must be Polygon or MultiPolygon, got {geom_type!r}.")
-        if "coordinates" not in value:
-            raise serializers.ValidationError("geometry must have a 'coordinates' key.")
-
-        from shapely.errors import ShapelyError
-        from shapely.geometry import shape
         from shapely.validation import explain_validity
 
-        # What shapely raises depends on where in the coordinates it gives up.
+        from georiva.geoprocessing.geojson import read_geometry
+
         try:
-            geom = shape(value)
-        except (ValueError, TypeError, LookupError, AttributeError, ShapelyError):
-            raise serializers.ValidationError(f"geometry.coordinates are not those of a {geom_type}.") from None
-        if geom.is_empty:
-            raise serializers.ValidationError("geometry is empty.")
+            geom = read_geometry(value, ("Polygon", "MultiPolygon"))
+        except ValueError as why:
+            raise serializers.ValidationError(str(why)) from None
         if not geom.is_valid:
             raise serializers.ValidationError(f"Invalid geometry: {explain_validity(geom)}")
 
