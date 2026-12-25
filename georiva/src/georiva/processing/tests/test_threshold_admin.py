@@ -123,7 +123,7 @@ class WizardTests(ThresholdAdminTestCase):
         # Next goes on, and says it on the page it goes to: the card is no longer in view.
         response = self.client.post(steps, answers, follow=True)
         self.assertRedirects(response, reverse("products_wizard", args=["schedule"]))
-        self.assertContains(response, "These areas are whole cells")
+        self.assertContains(response, "Step 5, Clean up polygons: These areas are whole cells")
         self.assertIn("These areas are whole cells", self.text(self.soup(steps), "#step-clean"))
         exact = {**answers, "close_km": "0", "min_area_km2": "0", "simplify_km": "0"}
         self.assertNotContains(self.client.post(steps, exact, follow=True), "These areas are whole cells")
