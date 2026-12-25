@@ -23,7 +23,7 @@ _Avoid_: the Item's grid (where its Assets may differ), extent (the area in long
 An object in the assets bucket that no live `Asset.href` names. Published asset objects follow their rows out once
 the delete commits (ADR 0032), so orphans come only from what that misses: a deletion chunk that ran out of retries, a key
 spared by the guard's 60s margin, an href rewritten in place by re-derivation, or objects left behind before ADR 0032.
-`cleanup_asset_orphans` sweeps them by hand.
+`cleanup_asset_orphans` sweeps them by hand, those of a deleted collection too, once they are a day old.
 _Avoid_: orphaned, stale asset
 
 **Intermediate product**:
