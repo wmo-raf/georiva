@@ -83,6 +83,8 @@ class _Answers:
     #: What :func:`look_ahead` read: ``(start, end, times, pairs)`` of a series, and the pairs of each run.
     spans: dict = field(default_factory=dict)
     runs: dict = field(default_factory=dict)
+    #: What :func:`answered_once` was asked.
+    others: dict = field(default_factory=dict)
 
 
 _answers: ContextVar[_Answers | None] = ContextVar("georiva_load_answers", default=None)
@@ -101,6 +103,16 @@ def asking_once():
         yield
     finally:
         _answers.reset(token)
+
+
+def answered_once(key, ask):
+    """What ``ask()`` returns; inside :func:`asking_once`, what it first returned for ``key``."""
+    answers = _answers.get()
+    if answers is None:
+        return ask()
+    if key not in answers.others:
+        answers.others[key] = ask()
+    return answers.others[key]
 
 
 def look_ahead(collection, variable, *, span=None, runs=None) -> None:

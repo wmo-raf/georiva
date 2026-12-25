@@ -45,6 +45,8 @@ georiva/src/georiva/          # Main Django application
 │   │                         #   addresses.py, auth_view.py, config_view.py, palette_cache.py,
 │   │                         #   remote_assets.py (where Titiler finds a Remote asset, ADR 0043, or a Store
 │   │                         #   asset's store, array and pins, ADR 0044 §9)
+│   ├── lead_times.py         # A lead time written out exactly: `lead_label` ("+1h30min"; an Item's own is `item.lead_label`)
+│   │                         #   and `iso_duration` ("PT1H30M") — never round one to hours
 │   ├── raster_crs.py         # The CRS a collection's rasters are in, asked of its Items; `Collection.crs` is the extent's
 │   ├── extent_recalculation.py # After Items are deleted, asks once per commit for the extent of what is left
 │   ├── grids.py              # The grid is each Asset's (`Asset.grid`, `Asset.extent`); `settle` makes the Item say
@@ -265,6 +267,8 @@ just test georiva.ingestion.tests  # Django tests in the container, in parallel 
 just test --parallel 1 georiva.ingestion.tests  # serially, e.g. for pdb or a test that fails only in parallel
 just test-worktree 1 georiva.stac.tests  # Django tests from a git worktree, slot 1 (see below)
 just titiler-test                  # Titiler tests, on the host
+just admin-js-test                 # Tests of core's admin scripts (core/tests/js), in a Node container
+just stac-browser-test             # STAC Browser config tests, in a Node container
 
 # Production (plain compose, no just)
 docker compose build && docker compose up -d
@@ -282,8 +286,8 @@ run serially. Dev Redis runs with 256 databases (`docker-compose.dev.yml`); a Re
 
 **In a git worktree**: run Django tests with `just test-worktree <slot> <labels>`, never `just test` — that one
 tests the main checkout's code, whatever folder it is run from. Each worktree keeps one slot (1–9) for its lifetime
-and no two share one; if you were not told your slot, ask. `just format`, `just lint` and `just titiler-test` work in
-a worktree as usual. Every other Docker command belongs to the main checkout, and the running app serves its code
+and no two share one; if you were not told your slot, ask. `just format`, `just lint`, `just titiler-test` and
+the two Node test recipes work in a worktree as usual. Every other Docker command belongs to the main checkout, and the running app serves its code
 only.
 
 **Docker entry points** (see `docker-entrypoint.sh`):
@@ -303,7 +307,9 @@ Environment variables in `.env` (see `.env.sample` for all options):
 - `AWS_*` / `MINIO_*` — S3/MinIO connection
 - `GEORIVA_CELERY_*_WORKER_CONCURRENCY` — Worker scaling
 - `TIME_ZONE` / `LANGUAGE_CODE` — what the admin starts in (`config/admin_locale.py`); Django's own settings stay UTC
-  and `en-us`. An admin template showing a data time writes `{{ time|utc|date:… }}`. A number that is not only read by
+  and `en-us`. An admin template showing when data is of, or when a run, delivery or event happened, writes
+  `{{ time|utc|date:"Y-m-d H:i e" }}`, whose `e` prints "UTC"; only times about accounts and access (API keys, grants, the
+  download log) follow the reader's zone. A number that is not only read by
   people — in an `<input>`'s value, a `data-` or `style` attribute, an inline script — takes `|unlocalize`: French
   writes 1.5 as `1,5`, which a number input shows as blank. A Django form's own widgets need nothing
 

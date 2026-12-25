@@ -178,6 +178,8 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
     published or discarded. Publishing validates the product and shows how many units will run, asking for
     confirmation above 100. A changed digest rebuilds every output; changed variant values only add the new units and
     retract the removed ones (ADR 0041). Preview is offered at any time but is not required to publish.
+    An output retention has deleted, for its age or for a newer run, is not made again by it: the next prune would
+    delete it once more (#1079).
     What the product no longer makes leaves nothing behind (#1078). A unit removed is forgotten whatever became of
     it — parked, failed or running, not only one with an output — and a task still queued for it makes nothing. An
     Item built again keeps only the assets that build wrote: a raster now made as areas, or a band no longer made,
@@ -248,6 +250,10 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
     coordinate; any cube but a forecast run's carries the collection's `time_resolution`, by which a later step
     tells a missing period. Two fields are combined on one grid only: coordinates a rounding apart (a tenth of a
     cell at most) are taken as the same cells, and any other grid is refused, never matched on what they share.
+    A ratio of two units has its divisor in brackets unless it is a single term: K over kg m-2 is `K/(kg m-2)`. An
+    output Variable labelled before that (`K/kg m-2`, which reads as another unit; #1079) keeps its label: its
+    product keeps running, with a warning in the log, and what reads it in that unit is combined with the ratio as
+    before. A product made anew gets the right label.
     openEO's dimension names are used throughout; wrappers around xclim and earthkit rename `t` to `time`
     at their boundary. Tasks run on `georiva-processing` with dask's synchronous scheduler.
 

@@ -1116,6 +1116,14 @@ class ForecastDefaultRunTests(ForecastRunsFixture):
         RunIngestion.objects.filter(collection=self.collection).update(status=RunIngestion.Status.OPEN)
         self.assertEqual(self._listed(), sorted(self.items[self.R3]))
 
+    def test_each_listed_time_says_its_exact_lead(self):
+        Item.objects.filter(pk=self.items[self.R2][1]).update(time=self.R2 + timedelta(minutes=30))
+
+        body = " ".join(self._get().content.decode().split())
+
+        leads = re.findall(r'<i class="bi bi-clock"></i> (\S+) </span>', body)
+        self.assertEqual(leads, ["+0h", "+30min", "+24h"])
+
     def test_an_asked_run_is_listed(self):
         self.assertEqual(self._listed(run=self.R3.isoformat()), sorted(self.items[self.R3]))
         self.assertEqual(self._listed(run=self.R1.isoformat()), sorted(self.items[self.R1]))
@@ -1256,6 +1264,22 @@ class ItemMapTimeCardTests(ForecastRunsFixture):
 
     def test_the_run_itself_is_lead_zero(self):
         self.assertIn("Lead</dt> <dd>+0h</dd>", self._card(self.items[self.R2][0]))
+
+    def _header_and_card_leads(self, pk):
+        """The lead the page header's chip says, and the map card's."""
+        response = self.client.get(f"{self.index.url}{self.catalog.slug}/{self.collection.slug}/items/{pk}/")
+        body = " ".join(response.content.decode().split())
+        return (
+            re.search(r'<i class="bi bi-clock"></i> (\S+) </span>', body).group(1),
+            re.search(r"<dt>Lead</dt> <dd>([^<]*)</dd>", body).group(1),
+        )
+
+    def test_the_header_and_the_card_say_the_same_exact_lead(self):
+        pk = self.items[self.R2][0]
+        for minutes, said in ((0, "+0h"), (30, "+30min"), (90, "+1h30min")):
+            with self.subTest(said):
+                Item.objects.filter(pk=pk).update(time=self.R2 + timedelta(minutes=minutes))
+                self.assertEqual(self._header_and_card_leads(pk), (said, said))
 
     def test_an_item_without_a_run_shows_its_valid_time_only(self):
         pk = self.items[self.R1][0]

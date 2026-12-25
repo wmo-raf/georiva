@@ -8,12 +8,14 @@ from datetime import UTC, datetime, timedelta
 from django.core.exceptions import ValidationError
 from django.utils import timezone
 
+from georiva.core import retention
+from georiva.core.utils import utc_label
 from georiva.geoprocessing import slots
 
 from ..units import unit_hash
 from ..workflows import load
 from ..workflows import run as workflow
-from . import checks, create, engine_adapter, forecast_runs, lifecycle, run_modes
+from . import checks, create, engine_adapter, forecast_runs, lifecycle, reading, run_modes
 from .constants import PERIOD, PERIOD_INSTANT, RUN, VARIANT_COLLECTIONS, WINDOW, WINDOW_HOURS
 
 
@@ -66,6 +68,37 @@ def makes(product, unit: dict) -> bool:
     if WINDOW not in unit:
         return True
     return list(unit[WINDOW]) in [found[WINDOW] for found in run_windows(product, unit[RUN])]
+
+
+def without_output(runs):
+    """Those of ``runs`` (a DerivationRun queryset) that made an output which has been deleted since."""
+    from ..models import DerivationRun
+
+    return runs.filter(status__in=DerivationRun.ENDED_WITH_OUTPUT, produced_item__isnull=True)
+
+
+def dropped_by_retention(product, units) -> set[str]:
+    """The hashes of those of ``units`` whose output ``product`` made and retention deleted since, for its age or
+    for a newer run: it would delete one made again too."""
+    from ..models import DerivationRun
+
+    runs = DerivationRun.objects.filter(engine_type=product.engine_type)
+    deleted = set(without_output(runs).values_list("unit_hash", flat=True))
+    if not deleted:
+        return set()
+    written = {collection.slug: collection for collection in reading.output_collections(product)}
+    now = timezone.now()
+
+    def retired(unit) -> bool:
+        collection = written.get(variant_collection(product, unit)[0])
+        if collection is None:
+            return False
+        time, reference_time = output_key(product, unit)
+        return retention.releases(collection, time=time, reference_time=reference_time, now=now)
+
+    # Which run is the latest is asked of the database once, not for each unit a newer run replaced.
+    with load.asking_once():
+        return {uhash for unit in units if (uhash := unit_hash(unit)) in deleted and retired(unit)}
 
 
 def why_no_units(product) -> str:
@@ -257,7 +290,7 @@ def _period_title(moment: datetime, time_resolution: str) -> str:
         return f"{moment.year} {resolution} {slots.index(moment, resolution)}"
     if time_resolution in ("daily", ""):
         return f"{moment:%Y-%m-%d}"
-    return f"{moment.astimezone(UTC):%Y-%m-%d %H:%M}Z"
+    return utc_label(moment)
 
 
 def _variant_words(name: str, value) -> str:

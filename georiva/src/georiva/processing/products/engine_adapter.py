@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import UTC
 
 import numpy as np
@@ -12,8 +13,11 @@ from georiva.geoprocessing import slots
 from ..units import OutputAsset, OutputItem, ResolvedInput
 from ..workflows import load, refs
 from ..workflows import run as workflow
+from ..workflows.standard import once_labelled
 from . import create, events, run_modes, unit_list
 from .constants import BANDS, GEOJSON, PERIOD, RUN, SLOT_MATCHING, SLOT_PROCESSES, WINDOW
+
+logger = logging.getLogger(__name__)
 
 
 class ProductUnits:
@@ -215,8 +219,18 @@ class ProductUnits:
             },
         )
         if variable.source_unit_id != found.pk:
-            raise ValueError(
-                f"Output Variable {variable.slug!r} holds {variable.source_unit.symbol}; the workflow gives {units}"
+            held = variable.source_unit.symbol
+            if not once_labelled(units, held):
+                raise ValueError(f"Output Variable {variable.slug!r} holds {held}; the workflow gives {units}")
+            # The values are the same and only their label was written wrongly, before: refusing them would stop a
+            # product nobody can correct in the admin, and relabelling them would break what reads them in it.
+            logger.warning(
+                "Output Variable %r of %s is labelled %s, which reads as another unit than its values are in, %s. "
+                "It keeps that label; a product made anew gets the right one.",
+                variable.slug,
+                self.product.name,
+                held,
+                units,
             )
         if created:
             from . import display

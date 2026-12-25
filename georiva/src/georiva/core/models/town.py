@@ -75,9 +75,13 @@ class Town(models.Model):
         default=True,
         help_text=(
             "An inactive town is kept, not shown. The importer deactivates a town "
-            "GeoNames no longer lists rather than deleting it."
+            "GeoNames no longer lists rather than deleting it, and leaves off a town "
+            "switched off here."
         ),
     )
+    #: Set by ``import_towns`` on the towns it switches off, which are the only
+    #: ones it switches back on. An inactive town without it is the admin's choice.
+    deactivated_by_import = models.BooleanField(default=False, editable=False)
 
     panels = [
         FieldPanel("name"),
@@ -107,6 +111,9 @@ class Town(models.Model):
 
     def save(self, *args, **kwargs):
         self.rank = self.rank_for(self.feature_code)
+        if self.is_active:
+            # Switched on by hand: if it is switched off again, that is by hand too.
+            self.deactivated_by_import = False
         super().save(*args, **kwargs)
 
     @classmethod

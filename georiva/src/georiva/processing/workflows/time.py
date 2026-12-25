@@ -16,6 +16,7 @@ from typing import Literal
 import numpy as np
 import pandas as pd
 
+from georiva.core.lead_times import lead_label
 from georiva.core.time_statistic import PRECEDING_INTERVAL, SINCE_RESET, Declared
 from georiva.geoprocessing import periods as calendar_periods
 from georiva.geoprocessing import slots
@@ -205,7 +206,7 @@ def _after_reset(data, reset_hours: int):
         # The reset this step's total began at: the last one before it, not at it.
         reset = max(start, -(-lead // every) * every - every)
         if before < reset:
-            hours = [f"+{at / pd.Timedelta(hours=1):g}h" for at in (lead, reset)]
+            hours = [lead_label(at) for at in (lead, reset)]
             raise ValueError(
                 f"Undo running total cannot tell what fell up to {hours[0]}: the run holds no step at {hours[1]}, "
                 "where its total last reset"

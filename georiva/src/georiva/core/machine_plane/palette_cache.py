@@ -40,6 +40,9 @@ Value format (JSON):
 
 import json
 import logging
+from functools import partial
+
+from django.db import transaction
 
 from .colour_table import as_colormap, colour_table, encoding_curve
 
@@ -133,17 +136,31 @@ def variable_cache_key(variable, style=None) -> str:
     )
 
 
-def warm_variable(variable):
+def warm_variable(variable_pk) -> list[str] | None:
     """Write one Variable's rendering config to Redis: the styleless alias
     plus one segmented key per style. Returns the list of keys written.
 
-    Returns ``None`` if the write failed, which is also what tells
-    :func:`warm_all` not to treat the keys as live: keys it could not write
-    are not ones it should protect from the sweep.
+    Takes a key and reads the row itself, never an instance: one a caller has
+    held since before a style was added still says there is none, and warming
+    from it would take the colours out of the alias (#1079).
+
+    Returns ``None`` if there is no such Variable or the write failed, which is
+    also what tells :func:`warm_all` not to treat the keys as live: keys it
+    could not write are not ones it should protect from the sweep.
     """
     from django_redis import get_redis_connection
 
+    from georiva.core.models import Variable
+
     try:
+        variable = (
+            Variable.objects.filter(pk=variable_pk)
+            .select_related("collection__catalog__organisation", "collection__catalog__boundary", "unit", "source_unit")
+            .prefetch_related("styles")
+            .first()
+        )
+        if variable is None:
+            return None
         entries = {variable_cache_key(variable): build_variable_payload(variable)}
         for style in variable.styles.all():
             entries[variable_cache_key(variable, style)] = build_variable_payload(variable, style)
@@ -152,12 +169,18 @@ def warm_variable(variable):
             redis_conn.set(key, json.dumps(payload))
         return list(entries)
     except Exception as e:
-        logger.warning("Failed to warm palette cache for variable %s: %s", getattr(variable, "slug", "?"), e)
+        logger.warning("Failed to warm palette cache for variable %s: %s", variable_pk, e)
         return None
 
 
-def warm_catalog(catalog) -> None:
-    """Write the rendering config of every active Variable under ``catalog``.
+def warm_variable_on_commit(variable_pk) -> None:
+    """:func:`warm_variable` once the current transaction commits, so Titiler is
+    never told of a change that is rolled back, or of half of one."""
+    transaction.on_commit(partial(warm_variable, variable_pk), robust=True)
+
+
+def warm_catalog(catalog_pk) -> None:
+    """Write the rendering config of every active Variable under one Catalog.
 
     The display boundary rides in each (ADR 0038), so a change to what the catalog
     clips to changes how all of them draw. A renamed catalog renames both of a
@@ -167,14 +190,17 @@ def warm_catalog(catalog) -> None:
 
     from .remote_assets import publish_variable
 
-    variables = (
-        Variable.objects.filter(collection__catalog=catalog, is_active=True)
-        .select_related("collection__catalog__organisation", "collection__catalog__boundary")
-        .prefetch_related("styles")
+    variables = Variable.objects.filter(collection__catalog=catalog_pk, is_active=True).select_related(
+        "collection__catalog__organisation"
     )
     for variable in variables:
         publish_variable(variable)
-        warm_variable(variable)
+        warm_variable(variable.pk)
+
+
+def warm_catalog_on_commit(catalog_pk) -> None:
+    """:func:`warm_catalog` once the current transaction commits."""
+    transaction.on_commit(partial(warm_catalog, catalog_pk), robust=True)
 
 
 def prune_variable(variable) -> None:
@@ -266,16 +292,10 @@ def warm_all() -> None:
 
     from .remote_assets import publish_all
 
-    qs = (
-        Variable.objects.filter(is_active=True)
-        .select_related("collection__catalog__organisation", "unit", "source_unit")
-        .prefetch_related("styles")
-    )
-
     warmed = 0
     live_keys = set()
-    for variable in qs:
-        keys = warm_variable(variable)
+    for variable_pk in Variable.objects.filter(is_active=True).values_list("pk", flat=True):
+        keys = warm_variable(variable_pk)
         if keys:
             warmed += 1
             live_keys.update(keys)

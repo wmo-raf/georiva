@@ -1,3 +1,4 @@
+from datetime import UTC, datetime
 from urllib.parse import urlsplit
 
 from django.utils.encoding import force_str
@@ -32,6 +33,14 @@ def iso_utc_z(dt) -> str:
     ``time_iso`` properties and the WMTS capabilities document both write
     through this, so the spelling cannot drift between them."""
     return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def utc_label(moment: datetime) -> str:
+    """A time as the admin's text says it, ``2026-03-01 06:00 UTC``, whatever zone it is held
+    in; one with no zone is UTC's already. For people: an address takes :func:`iso_utc_z`."""
+    if moment.tzinfo is not None:
+        moment = moment.astimezone(UTC)
+    return f"{moment:%Y-%m-%d %H:%M} UTC"
 
 
 def get_base_stac_api_url(request=None):

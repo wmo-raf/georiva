@@ -15,7 +15,8 @@ from wagtail.models import Orderable
 
 from georiva.core import raster_crs
 from georiva.core.grids import Grid, extent_of
-from georiva.core.utils import iso_utc_z
+from georiva.core.lead_times import lead_label
+from georiva.core.utils import iso_utc_z, utc_label
 
 from .base import AbstractAsset, AbstractSpatialItem, HarvestProvenance
 
@@ -265,16 +266,22 @@ class Item(AbstractSpatialItem, HarvestProvenance, TimeStampedModel, Clusterable
     @property
     def horizon(self):
         """Forecast horizon as timedelta."""
-        if self.reference_time:
+        if self.reference_time is not None:
             return self.time - self.reference_time
         return None
 
     @property
     def horizon_hours(self):
-        """Forecast horizon in hours."""
-        if self.horizon:
+        """Forecast horizon in hours: 0.0 at the run's first step, a fraction where steps are
+        minutes apart, None for an item of no run. To show it, use ``lead_label``."""
+        if self.horizon is not None:
             return self.horizon.total_seconds() / 3600
         return None
+
+    @property
+    def lead_label(self) -> str:
+        """The horizon as people read it ("+6h", "+30min"), or "" for an item of no run."""
+        return lead_label(self.horizon) if self.horizon is not None else ""
 
     @property
     def is_forecast(self):
@@ -376,9 +383,9 @@ class Item(AbstractSpatialItem, HarvestProvenance, TimeStampedModel, Clusterable
 
     @property
     def time_label(self) -> str:
-        """Its time as the admin's tables show it, ``2026-03-01 06:00``; a calendar slot's Item as its slot over
+        """Its time as the admin's tables show it, ``2026-03-01 06:00 UTC``; a calendar slot's Item as its slot over
         its baseline, which is what it is of."""
-        return self._slot_label() or self.time.strftime("%Y-%m-%d %H:%M")
+        return self._slot_label() or utc_label(self.time)
 
     @property
     def display_reference_time_utc(self) -> str | None:

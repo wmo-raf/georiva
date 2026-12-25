@@ -181,7 +181,8 @@ the store, and Titiler draws maps by reading the store itself.**
    this as a fact in its verdict and review and does not offer it as a choice: a store with runs that is not
    flagged as a forecast would roll on run time while everything else read it as observations. Its
    `forecast_horizon_hours` is filled from the furthest lead time its runs are expected at, the first time a
-   harvest lists one, and never overwritten after that, whether a harvest or a person set it (#851).
+   harvest lists one, and never overwritten after that, whether a harvest or a person set it (#851). It is in whole
+   hours, a part of one counted as one, so that no step is past it (#1079).
 
 8. **Only plain fields on a latitude/longitude grid can be mapped.** An array is offered when its dimensions are
    exactly run, step, latitude and longitude — or time, latitude and longitude. Arrays with levels, ensemble members

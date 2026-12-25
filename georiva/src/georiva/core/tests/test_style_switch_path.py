@@ -9,6 +9,8 @@ JavaScript, verified by hand like the map; the markup they hang on is asserted.
 """
 
 import re
+from html import unescape
+from urllib.parse import parse_qsl, urlsplit
 
 from georiva.core.models import OutOfRange, StyleTemplate, VariableStyle
 from georiva.core.tests.test_style_origins import OriginTestCase
@@ -105,6 +107,39 @@ class StartOverEntryTests(StartOverTestCase):
         chooser = self.chooser(self.page(self.second_style(), start="over"))
 
         self.assertNotIn("accept_encoding", chooser)
+
+
+class StartOverWayBackTests(StartOverTestCase):
+    """Opened from the Catalogs tree, a Collection page or a feed's Settings, with ``?next=`` (#1079)."""
+
+    BACK = "/admin/catalog/?open=7"
+
+    def start_over_page(self, **params):
+        style = self.second_style()
+        self.ramp_style()
+        return style, self.chooser(self.page(style, start="over", **params))
+
+    def cancel_params(self, chooser):
+        href = re.search(r'<a href="([^"]*)">Cancel</a>', chooser).group(1)
+        return dict(parse_qsl(urlsplit(unescape(href)).query))
+
+    def test_cancel_returns_to_the_style_and_keeps_the_way_back(self):
+        style, chooser = self.start_over_page(next=self.BACK)
+        self.assertEqual(self.cancel_params(chooser), {"style": style.slug, "next": self.BACK})
+
+    def test_cancel_without_a_way_back_returns_to_the_style(self):
+        style, chooser = self.start_over_page()
+        self.assertEqual(self.cancel_params(chooser), {"style": style.slug})
+
+    def test_start_from_scratch_keeps_the_way_back(self):
+        # A GET form's fields replace its action's query, so the way back must be one of them.
+        style, chooser = self.start_over_page(next=self.BACK)
+        form = re.search(r'<form method="get".*?</form>', chooser, re.S).group(0)
+        fields = {
+            re.search(r'name="([^"]*)"', tag).group(1): unescape(re.search(r'value="([^"]*)"', tag).group(1))
+            for tag in re.findall(r"<input[^>]*>", form)
+        }
+        self.assertEqual(fields, {"style": style.slug, "start": "scratch", "next": self.BACK})
 
 
 class StartOverApplyTests(StartOverTestCase):

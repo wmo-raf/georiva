@@ -13,6 +13,8 @@ Attributes, ``units`` among them, are kept: each is in the unit of what it reduc
 
 from __future__ import annotations
 
+import re
+
 import numpy as np
 
 from .load import on_grid_of
@@ -107,7 +109,7 @@ def subtract(x, y):
     from georiva.core.unit_utils import difference_unit
 
     x, y, x_units, y_units = _fields(x, y)
-    if x_units is not None and y_units is not None and x_units != y_units:
+    if x_units is not None and y_units is not None and not same_label(x_units, y_units):
         raise ValueError(f"A field in {y_units} cannot be subtracted from one in {x_units}")
     result = x - y
     if x_units is not None and y_units is not None:
@@ -134,10 +136,45 @@ def divide(x, y):
 
 
 def ratio_unit(x_units, y_units) -> str:
-    """The unit of ``x / y``, given each side's (``None``: a number)."""
+    """The unit of ``x / y``, given each side's (``None``: a number). A divisor's own factor
+    ("0.1 mm") divides with it, and so does each of its terms: K over kg m-2 is K/(kg m-2)."""
+    from georiva.core.unit_utils import has_factor
+
     if y_units is None:
         return x_units or ""
-    denominator = f"({y_units})" if "/" in y_units else y_units
+    whole = "/" in y_units or has_factor(y_units) or _divides_in_part(y_units)
+    denominator = f"({y_units})" if whole else y_units
     if x_units is None:
         return f"1/{denominator}" if y_units else ""
-    return "dimensionless" if x_units == y_units else f"{x_units}/{denominator}"
+    return "dimensionless" if same_label(x_units, y_units) else f"{x_units}/{denominator}"
+
+
+def _divides_in_part(divisor: str) -> bool:
+    """Whether ``divisor``, written after a slash without brackets, is not read as one: "1/kg m-2" is m-2 per kg.
+    Not for one that names no unit: its label stays as it is."""
+    from georiva.core.unit_utils import NotAUnit, StatedUnit
+
+    try:
+        return StatedUnit.of(f"1/{divisor}") != StatedUnit.of(f"1/({divisor})")
+    except NotAUnit:
+        return False
+
+
+#: A divisor in brackets, which ratio_unit once wrote without them. One with a slash always had them.
+_BRACKETED_DIVISOR = re.compile(r"/\(([^()/]+)\)")
+
+
+def once_labelled(units: str, label: str) -> bool:
+    """Whether ``label`` is what a ratio now labelled ``units`` was labelled before its divisor was put in
+    brackets ("K/kg m-2" for K/(kg m-2), #1079): it reads as another unit, but was written for this one."""
+    return len(label) < len(units) and _unbracketed(label) == _unbracketed(units)
+
+
+def _unbracketed(label: str) -> str:
+    return _BRACKETED_DIVISOR.sub(r"/\1", label)
+
+
+def same_label(a: str, b: str) -> bool:
+    """Whether two fields' units are one: the same symbol, or one ratio's as it is labelled now and as an
+    output Variable made before still has it (:func:`once_labelled`)."""
+    return a == b or once_labelled(a, b) or once_labelled(b, a)

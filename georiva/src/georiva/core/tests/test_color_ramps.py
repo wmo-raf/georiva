@@ -249,3 +249,61 @@ class ColorRampAdminTierTests(TestCase):
             [stop.hex_value for stop in created.stops.all()],
             ["#ffffff", "#ff0000"],
         )
+
+    # -- a name already taken in its tier (#1079) --------------------------
+
+    def _form(self, name, ramp=None, **extra):
+        """A ramp's form as posted: two new colours, or ``ramp``'s own as they are."""
+        stops = list(ramp.stops.all()) if ramp else []
+        data = {
+            "name": name,
+            "ramp_type": ColorRamp.RampType.SEQUENTIAL,
+            "stops-TOTAL_FORMS": str(len(stops) or 2),
+            "stops-INITIAL_FORMS": str(len(stops)),
+            "stops-MIN_NUM_FORMS": "0",
+            "stops-MAX_NUM_FORMS": "1000",
+        }
+        colours = [(stop.pk, stop.hex_value) for stop in stops] or [("", "#ffffff"), ("", "#ff0000")]
+        for i, (pk, colour) in enumerate(colours):
+            data |= {
+                f"stops-{i}-id": str(pk),
+                f"stops-{i}-hex_value": colour,
+                f"stops-{i}-position": "",
+                f"stops-{i}-ORDER": str(i + 1),
+            }
+        return data | extra
+
+    def _superuser(self):
+        grant_everything(make_user("root", superuser=True))
+        self.client.login(username="root", password=PASSWORD)
+
+    def assertNameRefused(self, response):
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("name", response.context["form"].errors)
+
+    def test_a_new_ramp_with_a_name_this_organisation_uses_is_refused_and_keeps_its_colours(self):
+        response = self.client.post(reverse("colorramp:add"), self._form("Kenya Rainfall"))
+        self.assertNameRefused(response)
+        self.assertContains(response, 'value="#ff0000"')
+
+    def test_renaming_a_ramp_to_a_name_this_organisation_uses_is_refused(self):
+        ColorRamp.objects.create(name="Kenya Wind", organisation=self.kenya)
+        url = reverse("colorramp:edit", args=[self.kenya_ramp.pk])
+        self.assertNameRefused(self.client.post(url, self._form("Kenya Wind", self.kenya_ramp)))
+
+    def test_a_ramp_saved_under_its_own_name_is_not_refused(self):
+        url = reverse("colorramp:edit", args=[self.kenya_ramp.pk])
+        self.assertEqual(self.client.post(url, self._form("Kenya Rainfall", self.kenya_ramp)).status_code, 302)
+
+    def test_the_instance_admin_is_refused_a_name_the_instance_wide_tier_uses(self):
+        self._superuser()
+        self.assertNameRefused(self.client.post(reverse("colorramp:add"), self._form("viridis", organisation="")))
+        url = reverse("colorramp:edit", args=[self.shipped.pk])
+        self.assertNameRefused(self.client.post(url, self._form("magma", self.shipped)))
+
+    def test_a_name_used_only_in_another_tier_is_free(self):
+        for name in ("viridis", "Uganda Rainfall"):
+            with self.subTest(name=name):
+                response = self.client.post(reverse("colorramp:add"), self._form(name))
+                self.assertEqual(response.status_code, 302)
+                self.assertTrue(ColorRamp.objects.filter(name=name, organisation=self.kenya).exists())

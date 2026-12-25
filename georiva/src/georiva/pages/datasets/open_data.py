@@ -74,7 +74,7 @@ def slice_values(item) -> SliceValues:
     return SliceValues(
         valid=_iso(item.time),
         run=_iso(item.reference_time),
-        lead=_lead_label(item.time - item.reference_time),
+        lead=item.lead_label,
     )
 
 
@@ -268,11 +268,6 @@ def _timedelta64(lead) -> str:
     if seconds % 3600 == 0:
         return f'np.timedelta64({seconds // 3600}, "h")'
     return f'np.timedelta64({seconds}, "s")'
-
-
-def _lead_label(lead) -> str:
-    hours = lead.total_seconds() / 3600
-    return f"+{hours:g}h"
 
 
 # =============================================================================

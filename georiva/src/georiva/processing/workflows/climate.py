@@ -20,6 +20,7 @@ from georiva.geoprocessing import slots
 
 from .load import on_grid_of
 from .processes import Field, Group, Kind, StatisticRule, UnitRule, process
+from .standard import same_label
 
 #: A ramp diverging from zero, laid evenly about it (``products.display``): drier in browns, wetter in blues —
 #: how a departure from a normal of rain is read.
@@ -87,7 +88,7 @@ def slot_anomaly(data, normal, relative: bool = False):
     if not _by_slot(normal):
         raise ValueError("The normal is not a collection of calendar slot normals: it has no slot to match on")
     units = data.attrs.get("units")
-    if normal.attrs.get("units") != units:
+    if not same_label(normal.attrs.get("units") or "", units or ""):
         raise ValueError(f"The normal is in {normal.attrs.get('units')!r}, the data in {units!r}: one unit, please")
     matched, missing = _matched_by_slot(normal, data)
     if missing:
@@ -335,7 +336,7 @@ def spi(data, alpha, beta, prob_zero):
     if not all(_by_slot(band) for band in parameters.values()):
         raise ValueError("The parameters are not a collection of calendar slot fits: they have no slot to match on")
     units = data.attrs.get("units")
-    if beta.attrs.get("units") != units:
+    if not same_label(beta.attrs.get("units") or "", units or ""):
         raise ValueError(f"The fit is in {beta.attrs.get('units')!r}, the data in {units!r}: one unit, please")
     matched = {}
     for name, band in parameters.items():

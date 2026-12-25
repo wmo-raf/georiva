@@ -636,15 +636,22 @@ class StyleSignalTests(TestCase):
         )
 
     def test_saving_a_style_warms_its_variables_key(self):
-        style = self._make_style()
+        with self.captureOnCommitCallbacks(execute=True):
+            style = self._make_style()
         self.assertIn("colormap", self._payload())
 
-        style.stops = [{"value": 0.0, "color": "#0000ff"}, {"value": 50.0, "color": "#00ff00"}]
-        style.save()
+        with self.captureOnCommitCallbacks(execute=True):
+            style.stops = [{"value": 0.0, "color": "#0000ff"}, {"value": 50.0, "color": "#00ff00"}]
+            style.save()
         self.assertEqual(self._payload()["colormap"]["0"], [0, 0, 255, 255])
 
     def test_deleting_a_style_rewarms_the_key_without_it(self):
-        self._make_style().delete()
+        with self.captureOnCommitCallbacks(execute=True):
+            style = self._make_style()
+        self.assertIn("colormap", self._payload())
+
+        with self.captureOnCommitCallbacks(execute=True):
+            style.delete()
         payload = self._payload()
         self.assertIsNotNone(payload)
         self.assertNotIn("colormap", payload)
@@ -653,7 +660,8 @@ class StyleSignalTests(TestCase):
         warm_all()
         key = variable_cache_key(self.variable)
         self.assertTrue(self.redis.exists(key))
-        Variable.objects.get(pk=self.variable.pk).delete()
+        with self.captureOnCommitCallbacks(execute=True):
+            Variable.objects.get(pk=self.variable.pk).delete()
         self.assertFalse(self.redis.exists(key))
 
 
@@ -883,8 +891,8 @@ class StyleMultiplicityCacheTests(TestCase):
 
     Titiler resolves ``?style=analyst`` into the segmented key and a styleless
     request into the alias, so both must always exist and the alias must always
-    mirror whichever style is currently default — including in the same
-    request that flipped it. An alias that diverges is a bug in the
+    mirror whichever style is currently default — as soon as the change that
+    flipped it commits. An alias that diverges is a bug in the
     default-flip signal, not a feature (ADR 0023).
     """
 
@@ -912,36 +920,44 @@ class StyleMultiplicityCacheTests(TestCase):
         return json.loads(raw) if raw else None
 
     def test_saving_a_style_warms_its_own_segmented_key(self):
-        analyst = make_style(self.variable, "analyst", is_default=False, stops=ANALYST_STOPS)
+        with self.captureOnCommitCallbacks(execute=True):
+            analyst = make_style(self.variable, "analyst", is_default=False, stops=ANALYST_STOPS)
         self.assertEqual(self._payload(analyst)["colormap"]["0"], [0, 0, 255, 255])
 
     def test_the_styleless_key_is_the_defaults_alias(self):
-        official = make_style(self.variable, "official")
-        make_style(self.variable, "analyst", is_default=False, stops=ANALYST_STOPS)
+        with self.captureOnCommitCallbacks(execute=True):
+            official = make_style(self.variable, "official")
+            make_style(self.variable, "analyst", is_default=False, stops=ANALYST_STOPS)
         self.assertEqual(self._payload(), self._payload(official))
         self.assertEqual(self._payload()["colormap"]["0"], [0, 0, 0, 255])
 
-    def test_a_default_flip_rewrites_the_alias_immediately(self):
-        make_style(self.variable, "official")
-        analyst = make_style(self.variable, "analyst", is_default=False, stops=ANALYST_STOPS)
-        analyst.promote_to_default()
+    def test_a_default_flip_rewrites_the_alias(self):
+        with self.captureOnCommitCallbacks(execute=True):
+            make_style(self.variable, "official")
+            analyst = make_style(self.variable, "analyst", is_default=False, stops=ANALYST_STOPS)
+        with self.captureOnCommitCallbacks(execute=True):
+            analyst.promote_to_default()
         self.assertEqual(self._payload()["colormap"]["0"], [0, 0, 255, 255])
 
     def test_deleting_a_style_prunes_its_key(self):
-        make_style(self.variable, "official")
-        analyst = make_style(self.variable, "analyst", is_default=False, stops=ANALYST_STOPS)
+        with self.captureOnCommitCallbacks(execute=True):
+            make_style(self.variable, "official")
+            analyst = make_style(self.variable, "analyst", is_default=False, stops=ANALYST_STOPS)
         key = variable_cache_key(self.variable, analyst)
         self.assertTrue(self.redis.exists(key))
-        analyst.delete()
+        with self.captureOnCommitCallbacks(execute=True):
+            analyst.delete()
         self.assertFalse(self.redis.exists(key))
         # The alias still mirrors the surviving default.
         self.assertEqual(self._payload()["colormap"]["0"], [0, 0, 0, 255])
 
     def test_deleting_the_variable_prunes_its_style_keys_too(self):
-        analyst = make_style(self.variable, "analyst", is_default=False, stops=ANALYST_STOPS)
+        with self.captureOnCommitCallbacks(execute=True):
+            analyst = make_style(self.variable, "analyst", is_default=False, stops=ANALYST_STOPS)
         key = variable_cache_key(self.variable, analyst)
         self.assertTrue(self.redis.exists(key))
-        Variable.objects.get(pk=self.variable.pk).delete()
+        with self.captureOnCommitCallbacks(execute=True):
+            Variable.objects.get(pk=self.variable.pk).delete()
         self.assertFalse(self.redis.exists(key))
 
     def test_the_sweep_iterates_styles_not_just_variables(self):
@@ -960,7 +976,8 @@ class StyleMultiplicityCacheTests(TestCase):
         neighbour_key = variable_cache_key(self.variable) + "2"
         self.redis.set(neighbour_key, "{}")
         self.addCleanup(self.redis.delete, neighbour_key)
-        Variable.objects.get(pk=self.variable.pk).delete()
+        with self.captureOnCommitCallbacks(execute=True):
+            Variable.objects.get(pk=self.variable.pk).delete()
         self.assertTrue(self.redis.exists(neighbour_key))
 
 

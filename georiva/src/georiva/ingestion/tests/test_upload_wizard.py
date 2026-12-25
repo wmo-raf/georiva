@@ -315,6 +315,18 @@ class UploadSampleAjaxTests(TestCase):
         var = self._post_sample(self._mock_plugin(units="kelvin")).json()["variables"][0]
         self.assertEqual(var["unit_id"], unit.pk)
 
+    def test_a_unit_with_a_factor_is_not_matched_to_the_unit_without_it(self):
+        # "0.1 mm" is not mm: a raw 50 is 5 mm (#1079, bug 7).
+        var = self._post_sample(self._mock_plugin(units="0.1 mm")).json()["variables"][0]
+        self.assertIsNone(var["unit_id"])
+        self.assertTrue(var["can_create"])
+
+    def test_a_unit_whose_case_is_its_size_is_not_matched_to_another(self):
+        # Mm is a megametre; the seeded mm is a millimetre.
+        var = self._post_sample(self._mock_plugin(units="Mm")).json()["variables"][0]
+        self.assertIsNone(var["unit_id"])
+        self.assertTrue(var["can_create"])
+
     def test_unmatched_valid_unit_is_creatable(self):
         # 'mph' is pint-valid but not among the seeded units
         var = self._post_sample(self._mock_plugin(units="mph")).json()["variables"][0]

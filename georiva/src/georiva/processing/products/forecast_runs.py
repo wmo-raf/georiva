@@ -4,18 +4,22 @@ A forecast that is ingested or harvested says so itself, by its :class:`RunInges
 product makes has none (#1078): its runs are those its collection holds an output of, and one is **closed**
 once the runs its product reads are, and that product has ended every unit it makes of it. A unit that failed
 or was not ready has ended: the days there are made, and the missing one's reader waits for it alone.
+
+A closed run may lack what it was to hold. Whoever drops an older run for a newer asks :func:`whole_runs`.
 """
 
 from __future__ import annotations
 
 from datetime import datetime
 
+from django.db.models import Max
+
 from georiva.core import retention
 
 from ..workflows import load
 from ..workflows import run as workflow
 from . import checks, create, reading, run_modes, unit_list
-from .constants import RUN
+from .constants import RUN, WINDOW
 
 
 def run_collections(product) -> list:
@@ -89,6 +93,132 @@ def maker(collection):
     return found if found is not None and run_modes.run_mode(found).makes_forecasts else None
 
 
+def whole_runs(collection, runs, *, now, once=False, _seen=()) -> set[datetime]:
+    """Those of ``runs`` that ``collection``, which a per-run product makes, holds whole: closed, and with every
+    output the run was to give. A unit that failed lacks its output. A parked one does only if the forecast
+    was to give its day (:func:`_never_to_come`): a product may ask for more days than its forecast has.
+    Once the forecast has dropped the run nothing says so any more, and the run is not whole.
+    One whose output retention deletes for its age by ``now`` is not asked about.
+
+    ``once`` asks instead which were whole at some time, though open again or being made anew now: an output
+    that stands says so. It never says so of a run whose first units are still to end.
+    """
+    runs = set(runs)
+    if not runs or collection.pk in _seen:
+        return set()
+    key = ("whole_runs", collection.pk, frozenset(runs), once)
+    return load.answered_once(key, lambda: _whole(collection, runs, now, once, (*_seen, collection.pk)))
+
+
+def _whole(collection, runs, now, once, seen) -> set[datetime]:
+    from ..models import DerivationRun
+
+    product = maker(collection)
+    if not once:
+        runs = runs & _closed(collection, runs)
+    units = _units_writing(product, collection, runs)
+    rows = DerivationRun.objects.filter(engine_type=product.engine_type, unit_hash__in=list(units))
+    rows = {row.unit_hash: row for row in rows.defer("unit_key", "error")}
+    ages = retention.prunes_past(collection)
+    lacking, unmade, parked = set(), set(), {}
+    for uhash, unit in units.items():
+        run, row = load._instant(unit[RUN]), rows.get(uhash)
+        if ages and unit_list.output_key(product, unit)[0] < now:
+            continue
+        if row is None:
+            unmade.add(run)
+        elif row.status in DerivationRun.ENDED_WITH_OUTPUT or (once and row.produced_item_id is not None):
+            continue
+        elif row.status == DerivationRun.Status.NOT_READY or (once and _was_parked(row)):
+            parked.setdefault(run, []).append([load._instant(end) for end in unit[WINDOW]])
+        else:
+            lacking.add(run)
+    # A run its forecast has forgotten may have been whole before it was asked for more.
+    lacking.update(known_runs(product, among=unmade) if once and unmade else unmade)
+    parked = {run: windows for run, windows in parked.items() if run not in lacking}
+    return runs - lacking - (set(parked) - _never_to_come(product, parked, now, once, seen))
+
+
+def _was_parked(row) -> bool:
+    """Whether the unit of ``row``, being run again, was parked before: it has no output, and had not failed."""
+    return row.status == row.Status.RUNNING and row.attempts > 1 and not row.failures
+
+
+def _never_to_come(product, parked: dict, now, once, seen) -> set[datetime]:
+    """Those of the runs ``parked`` — ``{run: [[begins, ends], …]}``, the windows ``product`` parked — whose
+    windows no run it reads was to give. Each forecast holds the run whole, and what ``product`` reads of one of
+    them ends before the window does, or has let go of its first steps for their age. A forecast that holds
+    nothing of the run any more cannot say so; it could when the run was made, for all ``once`` can tell."""
+    found = set(parked)
+    left = {run: list(windows) for run, windows in parked.items()}
+    for collection, variables in _variables_read(product).items() if parked else ():
+        ends = _last_steps(collection, variables, parked)
+        whole = _whole_in(collection, set(ends), now, once, seen)
+        ages = retention.prunes_past(collection)
+        for run in left:
+            if run not in ends:
+                left[run] = []
+                if not once:
+                    found.discard(run)
+                continue
+            if run not in whole:
+                found.discard(run)
+            left[run] = [[begins, end] for begins, end in left[run] if end <= ends[run] and not (ages and begins < now)]
+    return {run for run in found if not left[run]}
+
+
+def _whole_in(collection, runs, now, once, seen) -> set[datetime]:
+    """:func:`whole_runs` of any forecast. One ingested or harvested is held whole when its run closed with every
+    file its fetches declared. One it has no record of is not known to be, though it may have been ``once``."""
+    from georiva.ingestion import run_closers
+    from georiva.ingestion.models import RunIngestion
+
+    if maker(collection) is not None:
+        return whole_runs(collection, runs, now=now, once=once, _seen=seen)
+    records = RunIngestion.objects.filter(collection=collection, reference_time__in=list(runs))
+    if once:
+        records = records.select_related("collection__catalog__organisation")
+        return runs - {record.reference_time for record in records if not run_closers.was_whole_at_a_close(record)}
+    closings = {record.reference_time: record.closed_at for record in records if not record.is_open}
+    return set(closings) - run_closers.runs_closed_without_declared_files(collection, closings)
+
+
+def _variables_read(product) -> dict:
+    """``{collection: variables}``: what the steps of ``product`` reading its run load of each forecast that is
+    there. ``None`` among the variables is one that is not."""
+    loads = workflow.load_nodes(product.graph, create._parameters_known(product.graph, product.arguments))
+    found = {}
+    for node_id in checks.run_loads(product.graph):
+        try:
+            collection = load.find_collection(product.organisation, loads[node_id].get("id"))
+        except load.CollectionNotFound:
+            continue
+        try:
+            variable = load.find_variable(collection, loads[node_id].get("bands"))
+        except (load.CollectionNotFound, ValueError):
+            variable = None
+        found.setdefault(collection, set()).add(variable)
+    return found
+
+
+def _last_steps(collection, variables, runs) -> dict[datetime, datetime]:
+    """The valid time of the last step of each of ``runs`` that ``collection`` holds every one of ``variables``
+    by; none for a run it holds nothing of one of them."""
+    from georiva.core import values
+    from georiva.core.models import Asset
+
+    if None in variables:
+        return {}
+    assets = Asset.objects.filter(
+        item__collection=collection, item__reference_time__in=list(runs), variable__in=variables
+    )
+    held = values.readable(assets).order_by().values("item__reference_time", "variable")
+    by_run = {}
+    for row in held.annotate(last=Max("item__time")):
+        by_run.setdefault(row["item__reference_time"], []).append(row["last"])
+    return {run: min(found) for run, found in by_run.items() if len(found) == len(variables)}
+
+
 def _closed(collection, among=None, seen=()) -> set[datetime]:
     from georiva.ingestion.models import RunIngestion
 
@@ -153,11 +283,18 @@ def _ended(product, collection, runs) -> set[datetime]:
 
     if not runs:
         return set()
-    units = {}
-    for unit in unit_list.units(product, runs=runs):
-        if unit_list.variant_collection(product, unit)[0] == collection.slug:
-            units[unit_list.unit_hash(unit)] = load._instant(unit[RUN])
+    units = _units_writing(product, collection, runs)
+    units = {uhash: load._instant(unit[RUN]) for uhash, unit in units.items()}
     found = DerivationRun.objects.filter(engine_type=product.engine_type, unit_hash__in=list(units))
     ended = found.filter(status__in=DerivationRun.ENDED).exclude(DerivationRun.waiting_q())
     under_way = {units[uhash] for uhash in units.keys() - set(ended.values_list("unit_hash", flat=True))}
     return set(units.values()) - under_way
+
+
+def _units_writing(product, collection, runs) -> dict[str, dict]:
+    """The units of ``runs`` that ``product`` writes to ``collection``, by their hash."""
+    return {
+        unit_list.unit_hash(unit): unit
+        for unit in unit_list.units(product, runs=runs)
+        if unit_list.variant_collection(product, unit)[0] == collection.slug
+    }

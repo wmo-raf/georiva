@@ -194,7 +194,9 @@ class PerRun(RunModeRules):
             forecast_windows.lost_to_retention(resolved[node_id], begins, ends, run_start, now) for node_id in run_loads
         ):
             return False
-        return not retention.releases(item.collection, time=item.time, reference_time=item.reference_time, now=now)
+        return not retention.releases(
+            item.collection, time=item.time, reference_time=item.reference_time, now=now, is_held=True
+        )
 
     def when(self, product) -> str:
         days = (product.arguments or {}).get(DAYS) or DEFAULT_DAYS

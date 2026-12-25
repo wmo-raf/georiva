@@ -3,15 +3,7 @@
 from django.http import JsonResponse
 from django.utils.translation import gettext as _
 
-from georiva.core.unit_utils import Conversion, ConversionRefused, ureg
-
-
-def same_unit(a: str, b: str) -> bool:
-    """Whether two unit symbols name the same unit ('kelvin' and 'K' do)."""
-    try:
-        return ureg(a).units == ureg(b).units
-    except Exception:
-        return a.strip().lower() == b.strip().lower()
+from georiva.core.unit_utils import Conversion, ConversionRefused
 
 
 def convert_range(vmin: float, vmax: float, from_symbol: str, to_symbol: str, *, water: bool = False) -> tuple:
