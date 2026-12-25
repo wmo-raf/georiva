@@ -173,10 +173,11 @@ class TestTheQuery:
         assert response.status_code == 404
         assert exception_of(response) is not None
 
-    def test_the_default_style_alias_reaches_the_styleless_config(self, client, fake_redis, seed_cog):
+    def test_the_name_default_reaches_the_default_config(self, client, seed_cog, django_configs):
         """``default`` is what the document advertises for a variable with no
         named styles, and a client will send it back."""
-        seed_default(fake_redis, seed_cog)
+        seed_cog()
+        django_configs[(ORG, CATALOG, COLLECTION, VARIABLE, None)] = (200, TILE_CONFIG)
 
         assert identify(client, {"time": TIME, "style": "default"}).status_code == 200
 

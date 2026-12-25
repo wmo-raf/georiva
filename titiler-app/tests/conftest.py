@@ -218,7 +218,8 @@ def django_configs(monkeypatch):
     """Canned tile-config answers, keyed ``(org, catalog, collection, variable, style)``.
 
     Unlisted addresses answer ``(404, None)`` — exactly what Django says for an
-    unknown variable or style. ``.asked`` records each call's ``time`` and
+    unknown variable or style. The style ``default`` is never unknown: unlisted, it is the
+    default style, listed under ``None`` (#1080). ``.asked`` records each call's ``time`` and
     ``reftime``, for the tests about which timestep Django was asked for.
     """
 
@@ -231,7 +232,10 @@ def django_configs(monkeypatch):
 
     def fetch(org, catalog, collection, variable, style=None, time=None, reftime=None):
         responses.asked.append((time, reftime))
-        return responses.get((org, catalog, collection, variable, style), (404, None))
+        address = (org, catalog, collection, variable)
+        if style == "default" and (*address, style) not in responses:
+            style = None
+        return responses.get((*address, style), (404, None))
 
     monkeypatch.setattr(dependencies, "_fetch_config_from_django", fetch)
     return responses
