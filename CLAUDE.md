@@ -229,7 +229,8 @@ georiva/src/georiva/          # Main Django application
 │                             #   are left out, for theirs or for a file that cannot be read, and when they are tried again
 ├── wmts/                     # WMTS capabilities (per-org); GetTile lives in titiler-app/app/wmts.py
 ├── visualization/            # The admin's item preview page; viz itself is tile-config/Titiler/Martin
-├── accounts/                 # Per-user identity: API keys (grv_…) + DRF auth + account panel
+├── accounts/                 # Per-user identity: API keys (grv_…) + DRF auth + account panel; emails.py keeps one
+│                             #   account per email, and finds a person by exact email (`find_account`)
 ├── downloads/                # Download access (ADR 0057): access.py is the one resolver (`effective_download_access`,
 │                             #   `is_restricted`, `may_download`, `asset_public_url`, `download_gate_path`); views.py is
 │                             #   the Download gate; models.py the DownloadLog. Never decide access from a `download_access` field — it is one

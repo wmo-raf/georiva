@@ -18,6 +18,8 @@ from django.contrib.auth.forms import UserCreationForm
 from django.db import transaction
 from django.utils.translation import gettext_lazy as _
 
+from georiva.accounts.emails import email_is_taken
+
 from .models import Organisation, OrganisationMembership
 from .provisioning import provision_organisation
 
@@ -55,6 +57,22 @@ class OrganisationEditForm(forms.ModelForm):
         fields = ["name"] + SETTINGS_FIELDS
 
 
+def _role_field():
+    return forms.ChoiceField(
+        choices=OrganisationMembership.Role.choices,
+        initial=OrganisationMembership.Role.MEMBER,
+        label=_("Role"),
+        help_text=_("Members do all the data work. Org admins additionally manage members and organisation settings."),
+    )
+
+
+class MemberFindForm(forms.Form):
+    """Who to add, by exact email as everywhere (ADR 0057 §4), and their role."""
+
+    email = forms.EmailField(label=_("Email"), widget=forms.EmailInput(attrs={"autocomplete": "off"}))
+    role = _role_field()
+
+
 class MemberCreateForm(UserCreationForm):
     """A new account, and its membership of this organisation, in one step.
 
@@ -65,15 +83,11 @@ class MemberCreateForm(UserCreationForm):
     The account itself is instance-wide: usernames and emails are unique across
     GeoRiva, and somebody who already works with two institutions holds one
     account with two memberships. Adding an *existing* user is therefore a
-    separate act from creating one, and this form does not do it.
+    separate act from creating one (:class:`MemberFindForm`), and this form
+    refuses their email.
     """
 
-    role = forms.ChoiceField(
-        choices=OrganisationMembership.Role.choices,
-        initial=OrganisationMembership.Role.MEMBER,
-        label=_("Role"),
-        help_text=_("Members do all the data work. Org admins additionally manage members and organisation settings."),
-    )
+    role = _role_field()
 
     class Meta(UserCreationForm.Meta):
         model = get_user_model()
@@ -83,6 +97,14 @@ class MemberCreateForm(UserCreationForm):
         self.organisation = organisation
         super().__init__(*args, **kwargs)
         self.fields["email"].required = True
+
+    def clean_email(self):
+        email = self.cleaned_data["email"].strip()
+        if email_is_taken(email):
+            raise forms.ValidationError(
+                _("That email already has an account. Start again from Add member to add that account.")
+            )
+        return email
 
     @transaction.atomic
     def save(self, commit=True):

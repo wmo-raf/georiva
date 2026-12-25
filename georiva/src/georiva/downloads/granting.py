@@ -18,20 +18,9 @@ from django.core.exceptions import ValidationError
 from django.db import models, transaction
 from django.utils.translation import gettext as _
 
+from georiva.accounts.emails import find_account  # noqa: F401  (part of this module's surface)
+
 from .models import AccessGroup, AccessGroupMembership, DataUserLink, DownloadGrant
-
-
-def find_account(email: str):
-    """The account whose email is exactly ``email`` (case aside), or ``None``.
-
-    Never a partial match, and ``None`` when the address is ambiguous, so the
-    answer reveals nothing beyond whether that one address has an account.
-    """
-    email = (email or "").strip()
-    if not email:
-        return None
-    matches = list(get_user_model().objects.filter(email__iexact=email, is_active=True)[:2])
-    return matches[0] if len(matches) == 1 else None
 
 
 def data_users(organisation):

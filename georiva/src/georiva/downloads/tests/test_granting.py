@@ -100,6 +100,24 @@ class GrantingToAPersonTests(GrantingTestCase):
         self.assertTrue(response.json()["no_account"])
         self.assertFalse(DownloadGrant.objects.exists())
 
+    def test_a_person_hired_as_a_member_elsewhere_can_still_be_granted_access(self):
+        # Kenya's admin tries to make the partner a second account for the same address (#1083).
+        self.client.post(
+            reverse("organisation_member_add"),
+            {
+                "create": "1",
+                "username": "partner2",
+                "email": self.partner.email.lower(),
+                "password1": "a-long-enough-passphrase",
+                "password2": "a-long-enough-passphrase",
+                "role": OrganisationMembership.Role.MEMBER,
+            },
+        )
+
+        response = self.grant(self.licensed)
+
+        self.assertEqual(response.status_code, 200, response.content)
+
     def test_an_email_that_is_only_part_of_an_address_finds_nobody(self):
         response = self.grant(self.licensed, email="researcher@university")
 

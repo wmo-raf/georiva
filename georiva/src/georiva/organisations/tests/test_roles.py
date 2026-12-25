@@ -5,6 +5,7 @@ work is identical for both, which is the point of a two-role launch — the spli
 is about who runs the institution's account, not who may touch its data.
 """
 
+from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
 from django.test import TestCase, override_settings
 from django.urls import reverse
@@ -56,6 +57,22 @@ class MembershipGrantsCapabilitiesTests(TestCase):
         add_member(user, uganda)
 
         self.assertEqual(user.groups.filter(name=DATA_MANAGERS_GROUP).count(), 1)
+
+    def test_correcting_the_user_on_a_membership_lets_the_right_person_in(self):
+        # The instance admin added the wrong person and corrects the "User" field (#1083).
+        make_user("root", superuser=True)
+        membership = add_member(make_user("wrong"), self.kenya)
+        right = make_user("amina")
+        self.client.login(username="root", password=PASSWORD)
+
+        self.client.post(
+            reverse("organisation_membership:edit", args=[membership.pk]),
+            {"user": right.pk, "organisation": self.kenya.pk, "role": OrganisationMembership.Role.MEMBER},
+            headers=HOST,
+        )
+
+        self.client.login(username="amina", password=PASSWORD)
+        self.assertEqual(self.client.get(reverse("wagtailadmin_home"), headers=HOST).status_code, 200)
 
 
 @override_settings(GEORIVA_BASE_DOMAIN="georiva.test", ALLOWED_HOSTS=["*"])
@@ -181,6 +198,7 @@ class MemberManagementTests(TestCase):
         response = self.client.post(
             reverse("organisation_member_add"),
             {
+                "create": "1",
                 "username": "wanjiru",
                 "email": "wanjiru@kenyamet.test",
                 "first_name": "Wanjiru",
@@ -230,6 +248,7 @@ class MemberManagementTests(TestCase):
         self.client.post(
             reverse("organisation_member_add"),
             {
+                "create": "1",
                 "username": "smuggled",
                 "email": "s@x.test",
                 "password1": "a-long-enough-passphrase",
@@ -240,3 +259,84 @@ class MemberManagementTests(TestCase):
         )
 
         self.assertFalse(OrganisationMembership.objects.filter(user__username="smuggled").exists())
+
+
+@override_settings(GEORIVA_BASE_DOMAIN="georiva.test", ALLOWED_HOSTS=["*"])
+class AddMemberTests(TestCase):
+    """Adding a member starts from an exact email: one account per person (ADR 0057 §4, #1083)."""
+
+    def setUp(self):
+        self.kenya = provision_organisation(name="Kenya Met", slug="kenya")
+        self.uganda = provision_organisation(name="Uganda Met", slug="uganda")
+        add_member(make_user("amina"), self.kenya, role=OrganisationMembership.Role.ADMIN)
+        self.jane = make_user("jane", first_name="Jane", last_name="Doe")
+        self.client.login(username="amina", password=PASSWORD)
+
+    def add(self, email, role=OrganisationMembership.Role.MEMBER, **fields):
+        return self.client.post(
+            reverse("organisation_member_add"), {"email": email, "role": role, **fields}, headers=HOST
+        )
+
+    def create(self, email, username="jane2"):
+        passphrase = "a-long-enough-passphrase"
+        return self.add(email, create="1", username=username, password1=passphrase, password2=passphrase)
+
+    def roles(self, user):
+        return list(user.organisation_memberships.values_list("organisation__slug", "role"))
+
+    def test_a_second_account_with_an_email_in_use_is_refused(self):
+        response = self.create("Jane@Example.test")
+
+        self.assertContains(response, "That email already has an account")
+        self.assertFalse(get_user_model().objects.filter(username="jane2").exists())
+
+    def test_an_existing_account_joins_with_the_chosen_role(self):
+        add_member(self.jane, self.uganda)
+
+        response = self.add("JANE@example.test", role=OrganisationMembership.Role.ADMIN)
+
+        self.assertRedirects(response, reverse("organisation_members"), fetch_redirect_response=False)
+        self.assertCountEqual(self.roles(self.jane), [("kenya", "admin"), ("uganda", "member")])
+        self.client.login(username="jane", password=PASSWORD)
+        self.assertEqual(self.client.get(reverse("wagtailadmin_home"), headers=HOST).status_code, 200)
+
+    def test_someone_who_is_already_a_member_is_left_as_they_are(self):
+        add_member(self.jane, self.kenya)
+
+        response = self.add("jane@example.test", role=OrganisationMembership.Role.ADMIN)
+
+        self.assertContains(response, "already a member")
+        self.assertEqual(self.roles(self.jane), [("kenya", "member")])
+
+    def test_an_email_with_no_account_asks_for_the_new_persons_details(self):
+        response = self.add("new@example.test", role=OrganisationMembership.Role.ADMIN)
+
+        self.assertContains(response, "No account has that email")
+        self.assertContains(response, 'name="username"')
+        self.assertContains(response, 'value="new@example.test"')
+        self.assertContains(response, '<option value="admin" selected>')
+
+    def test_part_of_an_email_finds_nobody(self):
+        response = self.add("jane@example.tes")
+
+        self.assertContains(response, "No account has that email")
+        self.assertNotContains(response, "Doe")
+
+    def test_an_account_that_is_not_active_is_neither_added_nor_described(self):
+        self.jane.is_active = False
+        self.jane.save()
+
+        response = self.add("jane@example.test")
+
+        self.assertContains(response, "Ask the instance admin")
+        self.assertNotContains(response, "Doe")
+        self.assertEqual(self.roles(self.jane), [])
+
+    def test_a_plain_member_cannot_ask_whether_an_email_has_an_account(self):
+        add_member(make_user("juma"), self.kenya)
+        self.client.login(username="juma", password=PASSWORD)
+
+        response = self.add("jane@example.test")
+
+        self.assertRedirects(response, reverse("wagtailadmin_home"), fetch_redirect_response=False)
+        self.assertEqual(self.roles(self.jane), [])
