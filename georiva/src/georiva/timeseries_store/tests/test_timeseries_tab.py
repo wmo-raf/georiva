@@ -246,6 +246,18 @@ class TimeResolutionTests(FullZarrCollectionMixin, TestCase):
         self.assertEqual((store.status, store.period), (TimeseriesStore.Status.READY, "year"))
         self.assertEqual(len(store.committed_periods), 1)
 
+    def test_a_blank_one_is_said_to_block_the_store_before_there_is_one(self):
+        blocked = "This collection has no time resolution"
+
+        self.assertContains(self.client.get(self.tab_url), blocked)
+        dial_org(self.client, ORG)
+        page = self.client.get(reverse("collection_items_list", args=[self.collection.pk]))
+        self.assertContains(page, blocked)
+        self.assertNotContains(page, "No period has been written yet")
+
+        self.post("daily")
+        self.assertNotContains(self.client.get(self.tab_url), blocked)
+
     def test_it_may_be_left_blank(self):
         self.post("")
 

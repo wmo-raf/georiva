@@ -27,7 +27,7 @@ from django.utils import timezone
 from django_celery_beat.models import IntervalSchedule
 
 from georiva.config.celery import app
-from georiva.core.build_discipline import build_attempt, dispatch_build, stand_down, sweep_builds
+from georiva.core.build_discipline import BuildSuperseded, build_attempt, dispatch_build, stand_down, sweep_builds
 from georiva.core.build_discipline.tasks import ChainedBuildTask
 from georiva.events.tasks import ReadSideTask, SweepTask
 from georiva.utils.periodic import PeriodicSpec, register_periodic_tasks
@@ -65,6 +65,9 @@ def update_timeseries_store(self, store_id: int, claim: str = "") -> None:
     try:
         with build_attempt(TimeseriesStoreBuildLog, store) as facts:
             writer.bring_up_to_date(store, facts, at_most=1)
+    except BuildSuperseded as lost:
+        logger.warning("Timeseries store %s: this update stopped: %s", store.repo_path, lost)
+        return
     except Exception as exc:
         logger.exception("Timeseries store %s: update failed", store.repo_path)
         store.mark_failed(str(exc))

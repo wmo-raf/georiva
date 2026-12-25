@@ -35,12 +35,10 @@ from .override import OVERRIDE_FIELDS
 
 @hooks.blocked_reason_for(TimeseriesStore)
 def store_blocked_reason(store) -> str | None:
-    from . import periods, writer
+    from . import writer
 
     if not store.collection.keeps_timeseries_store:
         return "This collection's timeseries route is Direct: it keeps no timeseries store."
-    if periods.keeps_periods(store.collection):
-        return periods.blocked_reason(store.collection)
     return writer.blocked_reason(store.collection)
 
 

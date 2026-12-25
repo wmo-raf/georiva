@@ -12,6 +12,7 @@ import rasterio
 from django.test import TestCase
 from django.utils import timezone
 from rasterio.crs import CRS
+from rasterio.errors import RasterioIOError
 
 from georiva.analysis.timeseries.tests import at
 from georiva.core.models import Collection, Item, Variable
@@ -178,6 +179,37 @@ class UnreadableRunTests(BrokenFilesMixin, RunsMixin, TestCase):
         self.sweep(self.after(minutes=6))
         self.assertEqual(self.held_days(), [1])
 
+    def test_a_file_storage_cannot_serve_is_not_blamed_though_it_is_listed(self):
+        """GDAL says the same of a file it could not fetch and of one it cannot decode."""
+        with (
+            mock.patch.object(self.bucket, "open_raster", side_effect=RasterioIOError("Read failed")),
+            mock.patch.object(self.bucket, "open", side_effect=OSError("storage is away")),
+        ):
+            self.close_on(1)
+
+        self.assertEqual((self.store().status, self.store().error), (FAILED, "storage is away"))
+        self.assertEqual(self.store().refused, {})
+
+    def test_an_error_that_is_not_of_reading_a_raster_is_not_blamed_on_the_file(self):
+        with mock.patch.object(self.bucket, "open_raster", side_effect=ConnectionError("reset by peer")):
+            self.close_on(1)
+
+        self.assertEqual((self.store().status, self.store().error), (FAILED, "reset by peer"))
+        self.assertEqual(self.store().refused, {})
+
+    def test_a_read_that_fails_once_is_read_again(self):
+        open_raster, failures = self.bucket.open_raster, [RasterioIOError("Read failed")]
+
+        def fail_once(key):
+            if failures:
+                raise failures.pop()
+            return open_raster(key)
+
+        with mock.patch.object(self.bucket, "open_raster", side_effect=fail_once):
+            self.close_on(1)
+
+        self.assertEqual((self.held_days(), self.store().refused), ([1], {}))
+
     def test_a_rewrite_passes_it_over_and_ends(self):
         self.close_on(1)
         self.close_on(2)
@@ -287,6 +319,56 @@ class UnreadablePeriodTests(BrokenFilesMixin, PeriodCollectionMixin, TestCase):
         self.assertEqual((self.years(), self.store().status), ([2024, 2025], READY))
         self.assertIn("time resolution", self.panel())
 
+    def make_annual(self, *years):
+        """An annual collection with one step in each of ``years``, and 2024 with two, if it is not deleted."""
+        Item.objects.filter(collection=self.collection, time__year=2025).delete()
+        Collection.objects.filter(pk=self.collection.pk).update(time_resolution="annual")
+        for year in years:
+            self.add_step(datetime(year, 1, 1, tzinfo=UTC), 1.0)
+
+    def test_nor_before_anything_is_committed(self):
+        self.make_annual(2022, 2023)
+
+        self.sweep()
+
+        self.assertEqual((self.years(), self.store().status), ([2022, 2023], READY))
+        self.assertIn("time resolution", self.panel())
+
+    def test_nor_in_a_rewrite(self):
+        self.make_annual(2023)
+        self.sweep()
+        self.collection.refresh_from_db()
+        self.collection.timeseries_tile_height = self.collection.timeseries_tile_width = 5
+        with (
+            mock.patch("django.utils.timezone.now", return_value=self.NOW),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            self.collection.save()
+        self.add_step(datetime(2022, 1, 1, tzinfo=UTC), 1.0)
+
+        self.sweep()
+
+        store = self.store()
+        self.assertEqual((store.status, store.rewrite, store.chunk_shape), (READY, {}, [1, 5, 5]))
+        self.assertEqual(self.years(), [2022, 2023])
+
+    def test_when_every_period_has_more_the_store_fails_and_asks_of_the_time_resolution(self):
+        self.make_annual()
+        for month in (1, 2):
+            self.add_step(datetime(2023, month, 1, tzinfo=UTC), 1.0)
+
+        self.sweep()
+        self.assertEqual(self.store().status, FAILED)
+        self.assertIn("time resolution right?", self.store().error)
+        self.sweep(self.NOW + timedelta(minutes=6))
+        self.assertEqual(self.store().status, FAILED)
+
+        # Put right, none waits for its next turn: monthly steps are stored by the year too.
+        Collection.objects.filter(pk=self.collection.pk).update(time_resolution="monthly")
+        self.store().mark_stale()
+        self.sweep(self.NOW + timedelta(minutes=7))
+        self.assertEqual((self.years(), self.store().status), ([2023, 2024], READY))
+
     def test_a_rewrite_by_another_period_passes_it_over(self):
         self.sweep()
         self.lose(self.steps[datetime(2024, 7, 1, tzinfo=UTC)])
@@ -367,6 +449,60 @@ class AStoreWhoseOldGridIsAllGoneTests(GridsMixin, TestCase):
 
         self.check(None)
 
+    def test_by_run_emptied_before_the_new_grid_came(self):
+        self.empty_by_run()
+
+        self.move_in(3)
+
+        self.assertEqual(sorted(run.day for run in self.store().committed()), [1, 3])
+        self.assertEqual((self.store().status, self.store().refused), (READY, {}))
+
+    def test_by_run_emptied_and_refusing_since_before_the_upgrade(self):
+        """A record as the version before left it: it holds nothing, and refused what came since for its old grid."""
+        snapshot = self.empty_by_run()
+        with mock.patch("georiva.timeseries_store.tasks.dispatch_update"):
+            self.move_in(3)
+        store = self.store()
+        TimeseriesStore.objects.filter(pk=store.pk).update(committed_snapshot_id=snapshot, status=READY)
+        store.refresh_from_db()
+        writer.refuse_run(store, at(3, 0), held=set(), why="on another grid")
+
+        self.sweep()
+
+        self.assertEqual(sorted(run.day for run in self.store().committed()), [1, 3])
+        self.assertEqual((self.store().status, self.store().refused), (READY, {}))
+
+    def empty_by_run(self) -> str:
+        """Day 1 stored, then deleted; the last snapshot with it."""
+        self.add_step(at(1, 0), 10.0, reference_time=at(1, 0))
+        self.close_run(at(1, 0))
+        snapshot = self.store().committed_snapshot_id
+        with self.captureOnCommitCallbacks(execute=True):
+            Item.objects.filter(collection=self.collection).delete()
+        self.assertEqual(set(self.store().committed_run_assets.values()), {"0@"})
+        return snapshot
+
+    def move_in(self, day) -> None:
+        self.move(self.add_step(at(day, 0), 10.0, reference_time=at(day, 0)), east=0.5)
+        self.close_run(at(day, 0))
+
+    def test_by_period_emptied_before_the_new_grid_came(self):
+        Collection.objects.filter(pk=self.collection.pk).update(is_forecast=False, time_resolution="daily")
+        now = datetime(2026, 2, 1, tzinfo=UTC)
+        self.add_step(datetime(2020, 6, 1, tzinfo=UTC), 10.0)
+        self.sweep(now)
+        with (
+            mock.patch("django.utils.timezone.now", return_value=now),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            Item.objects.filter(collection=self.collection).delete()
+        self.move(self.add_step(datetime(2021, 6, 1, tzinfo=UTC), 20.0), size=5, east=0)
+
+        self.sweep(now)
+
+        self.assertEqual([start.year for start in self.store().committed_period_starts()], [2021])
+        self.assertEqual((self.store().status, self.store().refused), (READY, {}))
+
     def check(self, expected):
         self.opened.clear()
         found = [value for _, value in self.values(self.point())]
@@ -377,3 +513,53 @@ class AStoreWhoseOldGridIsAllGoneTests(GridsMixin, TestCase):
         self.assertFalse(np.isnan(found).any())
         self.assertNotIn("left out", self.panel())
         self.assertEqual(self.store().status, READY)
+
+
+class TurnedWithSomethingLeftOutTests(BrokenFilesMixin, RunsMixin, TestCase):
+    """A Collection made a forecast, or no longer one, its store having left something out (#1081)."""
+
+    NOW = datetime(2027, 2, 1, tzinfo=UTC)
+
+    def turn(self, **fields) -> None:
+        # As ``PushFeed.mark_collections`` does: no save, so no signal.
+        Collection.objects.filter(pk=self.collection.pk).update(**fields)
+        self.collection.refresh_from_db()
+
+    def test_by_run_then_by_period(self):
+        self.close_on(1)
+        self.lose(self.close_on_later(2))
+        self.close_run(at(2, 0))
+        self.close_on(3, east=0.5)
+        self.assertEqual(set(self.store().refused), {"at", "failing"})
+        self.turn(is_forecast=False, time_resolution="daily")
+        self.assertNotIn("could not be written", self.panel())
+        self.add_step(at(5, 0), 50.0)
+
+        self.sweep(self.NOW)
+
+        store = self.store()
+        self.assertEqual((store.status, store.error, store.period), (READY, "", "year"))
+        self.assertEqual(len(store.committed_periods), 1)
+        self.assertIn('w-status--primary"> Ready', self.panel())
+
+    def close_on_later(self, day):
+        return self.add_step(at(day, 0), 10.0 * day, reference_time=at(day, 0))
+
+    def test_by_period_then_by_run(self):
+        self.turn(is_forecast=False, time_resolution="daily")
+        for year in (2022, 2023, 2024):
+            asset = self.add_step(datetime(year, 6, 1, tzinfo=UTC), 10.0)
+            if year == 2022:
+                self.lose(asset)
+            if year == 2023:
+                self.move(asset)
+        self.sweep(self.NOW)
+        self.assertEqual(set(self.store().refused), {"at", "failing"})
+        self.turn(is_forecast=True)
+        self.assertNotIn("could not be written", self.panel())
+
+        self.close_on(1)
+
+        self.assertEqual((self.store().status, self.store().error, self.store().period), (READY, "", ""))
+        self.assertEqual(self.held_days(), [1])
+        self.assertIn('w-status--primary"> Ready', self.panel())

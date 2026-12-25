@@ -735,8 +735,8 @@ _Avoid_: catalog accordion, catalog list, catalog listing
 The one admin page for looking at a Collection and its Variables: a single scrolling page of read-only panels —
 details, variables, timeseries store, items, history. Every Collection has it, whatever fills it (a pull feed, a
 push feed, a harvest feed or a Derived product). It is where the fields with no form are read (slug, catalog, CRS, bounds,
-time resolution, the forecast flag) and where the Collection's Settings are opened from, by one "Settings" button. It
-is not tabbed, and nothing is changed on it but the deletion of items (ADR 0053, ADR 0059).
+the forecast flag, and the time resolution once it is set) and where the Collection's Settings are opened from, by one
+"Settings" button. It is not tabbed, and nothing is changed on it but the deletion of items (ADR 0053, ADR 0059).
 _Avoid_: collection items page, items list, collection detail page, collection edit form
 
 **Settings tab**:
