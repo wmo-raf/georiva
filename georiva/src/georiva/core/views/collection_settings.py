@@ -13,6 +13,7 @@ from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
 from wagtail.admin import messages
 
+from georiva.core import retention
 from georiva.core.models import Collection, Variable
 from georiva.core.models.collection import ADM_LEVEL_CHOICES
 from georiva.organisations.access import get_org_object_or_404
@@ -75,6 +76,30 @@ class ForecastRetentionTab(SettingsTab):
             "While a run is still arriving, the one before it stays."
         ),
     }
+
+    #: What is said instead of a collection its harvest carries them out on (ADR 0042 §14).
+    harvested_intro = _(
+        "How far ahead this forecast reaches, and how much of its history is held. This collection is harvested: "
+        "its feed carries these settings out at its next run, and they never keep more than the feed’s own time "
+        "window does. Files copied to our storage stay."
+    )
+    harvested_help_texts = {
+        "retain_past_forecasts": _(
+            "Ticked, items stay once their valid time has passed, while the feed’s window holds them. Unticked, the "
+            "feed removes them at its next run. Ticked again, those still in the window come back at the run after."
+        ),
+        "retain_latest_run_only": _(
+            "Ticked, the feed removes older runs once a newer one is complete, whether or not past forecasts are "
+            "kept. While a run is still arriving, the one before it stays. Unticked again, the runs still in the "
+            "window come back at the feed’s next run."
+        ),
+    }
+
+    def __init__(self, area, obj):
+        super().__init__(area, obj)
+        if retention.is_harvested(obj):
+            self.intro = self.harvested_intro
+            self.help_texts = {**self.help_texts, **self.harvested_help_texts}
 
     @classmethod
     def applies_to(cls, collection):

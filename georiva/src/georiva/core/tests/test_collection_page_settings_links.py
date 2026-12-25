@@ -15,6 +15,7 @@ from django.urls import reverse
 
 from georiva.core.models import Collection, Unit, Variable
 from georiva.core.testing import sign_in_member
+from georiva.harvest.models import HarvestFeed
 from georiva.organisations.testing import dial_org, make_org_tree, make_organisation
 
 from .test_collection_page_fixed_fields import details_rows
@@ -99,6 +100,42 @@ class PanelsLeadToTheirTabTests(_Page):
 
         rows = details_rows(self.client.get(self.url))
         self.assertEqual(rows["Past forecasts"], "Kept for the latest run only Change")
+
+    def test_a_harvested_forecast_says_its_harvest_does_it(self):
+        self.harvest_it()
+        for past, latest_only, said in (
+            (True, False, "Kept within the harvest feed's window"),
+            (True, True, "Kept for the latest complete run only: the feed's next harvest deletes older runs"),
+            (False, False, "Deleted by the feed's next harvest once their time has passed"),
+            (
+                False,
+                True,
+                "Deleted by the feed's next harvest once their time has passed, and with them the runs older than "
+                "the latest complete one",
+            ),
+        ):
+            with self.subTest(said):
+                self.update(is_forecast=True, retain_past_forecasts=past, retain_latest_run_only=latest_only)
+
+                self.assertEqual(details_rows(self.client.get(self.url))["Past forecasts"], f"{said} Change")
+
+    def test_a_harvested_forecasts_tab_says_when_and_within_what(self):
+        self.update(is_forecast=True)
+        self.assertNotContains(self.client.get(self.tab("forecast-retention")), "harvest")
+        self.harvest_it()
+
+        page = self.client.get(self.tab("forecast-retention"))
+
+        self.assertContains(page, "removes them at its next run")
+        self.assertContains(page, "they never keep more than the feed’s own time window does")
+
+    def harvest_it(self):
+        HarvestFeed.objects.create(
+            name="Upstream",
+            catalog=self.collection.catalog,
+            upstream_url="https://stac.upstream.example/",
+            upstream_collection_id=self.collection.slug,
+        ).ensure_collection()
 
     def test_a_collection_that_is_not_a_forecast_has_no_retention_to_lead_to(self):
         response = self.client.get(self.url)

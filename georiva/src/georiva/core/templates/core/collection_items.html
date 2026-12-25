@@ -312,7 +312,17 @@
                 <tr>
                     <th scope="row">{% trans "Past forecasts" %}</th>
                     <td>
-                        {% if collection.retain_past_forecasts and collection.retain_latest_run_only %}{% trans "Kept for the latest run only" %}{% elif collection.retain_past_forecasts %}{% trans "Kept" %}{% else %}{% trans "Deleted once their time has passed" %}{% endif %}
+                        {% if is_harvested %}
+                            {% if collection.retain_past_forecasts and collection.retain_latest_run_only %}
+                                {% trans "Kept for the latest complete run only: the feed's next harvest deletes older runs" %}
+                            {% elif collection.retain_past_forecasts %}
+                                {% trans "Kept within the harvest feed's window" %}
+                            {% elif collection.retain_latest_run_only %}
+                                {% trans "Deleted by the feed's next harvest once their time has passed, and with them the runs older than the latest complete one" %}
+                            {% else %}
+                                {% trans "Deleted by the feed's next harvest once their time has passed" %}
+                            {% endif %}
+                        {% elif collection.retain_past_forecasts and collection.retain_latest_run_only %}{% trans "Kept for the latest run only" %}{% elif collection.retain_past_forecasts %}{% trans "Kept" %}{% else %}{% trans "Deleted once their time has passed" %}{% endif %}
                         {% if settings_links.forecast_retention %}
                             <a href="{{ settings_links.forecast_retention }}">{% trans "Change" %}</a>
                         {% endif %}

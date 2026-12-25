@@ -8,7 +8,7 @@ from wagtail.admin.paginator import WagtailPaginator
 from wagtail.admin.views.generic import IndexView
 from wagtail.admin.widgets.button import HeaderButton
 
-from georiva.core import feed_permissions, raster_crs
+from georiva.core import feed_permissions, raster_crs, retention
 from georiva.core.models import Catalog, Collection, Item, Variable
 from georiva.events.history import AdminLog, build_history
 from georiva.organisations.access import get_org_object_or_404, org_role
@@ -221,6 +221,8 @@ def collection_items_list(request, collection_pk):
     context = {
         "breadcrumbs_items": _collection_breadcrumbs(collection),
         "collection": collection,
+        # Its feed's harvest carries its forecast settings out, not the cleanup (ADR 0042 §14).
+        "is_harvested": retention.is_harvested(collection),
         "crs_labels": raster_crs.labels_of_collection(collection),
         # Shown only to someone the Settings tabs would let in (ADR 0059).
         "settings_url": collection_settings.settings_url(collection) if settings_links else None,
