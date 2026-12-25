@@ -332,7 +332,13 @@ class ListingFailsTests(OrphanSweepTestCase):
     def test_a_collection_nothing_was_written_for_is_no_failure(self):
         self.assertIn("0 orphan object(s)", self.sweep_catalog("--apply"))
 
-    def test_other_callers_still_get_an_empty_listing(self):
-        with self.failing():
-            self.assertEqual(self.bucket.list_keys("kenya"), [])
-            self.assertEqual(self.bucket.list_directories("kenya"), [])
+    def test_other_callers_are_told_too(self):
+        """An empty answer would be taken for a prefix that holds nothing, and its delete for done (#1081)."""
+        broken = f"{self.prefix}/v/2026/03/02"
+        self.put(f"{self.prefix}/v/2026/03/01/a.tif", modified=self.old)
+        self.put(f"{broken}/b.tif", modified=self.old)
+
+        with self.failing(broken), self.assertRaisesMessage(OSError, "storage is away"):
+            self.bucket.list_keys("kenya")
+
+        self.assertEqual(self.bucket.list_keys("nobody-wrote-here"), [])
