@@ -220,7 +220,7 @@ def push_feed_add_sample_collections(request, pk):
     new one, with its name, units, water flag and range; and wind speed or direction from two of
     the file's variables. Saving creates them all or none, and once: a second submission of the
     same variables adds nothing."""
-    from georiva.core.models import Unit
+    from georiva.core.models import Collection, Unit
     from georiva.ingestion.derived_variables import degree_unit
     from georiva.ingestion.models import PushFeed
     from georiva.ingestion.upload_wizard_views import (
@@ -313,6 +313,7 @@ def push_feed_add_sample_collections(request, pk):
                 "prefill_assignments": prefill["assignments"],
             },
             degree_unit_id=degree_unit().pk,
+            time_resolutions=Collection.TimeResolution.choices,
             sample_filename=state.get("sample_filename", ""),
         ),
     )
