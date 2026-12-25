@@ -361,8 +361,8 @@ class AreaMapView:
         if asset is None:
             return {"unavailable": PREVIEW_NO_ITEM}
         # The rule Martin's gate answers by (``machine_plane/auth_view.py``), which
-        # serves an internal Collection's tiles to nobody.
-        if not Collection.objects.visible_to(self.request).filter(pk=collection.pk).exists():
+        # serves an internal Collection's tiles, or a switched-off variable's, to nobody.
+        if not variable.is_active or not Collection.objects.visible_to(self.request).filter(pk=collection.pk).exists():
             return {"unavailable": PREVIEW_NOT_SERVED}
         return {
             "unavailable": None,
