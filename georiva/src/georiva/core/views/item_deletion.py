@@ -8,7 +8,7 @@ The snippet's own delete view and bulk delete send people here.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from urllib.parse import urlencode
 
 from django.core.exceptions import PermissionDenied
@@ -99,8 +99,8 @@ def collection_items_delete(request, collection_pk):
             delete_run_items.delay(collection.pk, reference_time.isoformat(), request.user.pk)
             messages.success(
                 request,
-                _("Deleting the %(run)s run. Its items disappear once the task has finished.")
-                % {"run": reference_time.strftime("%Y-%m-%d %H:%M")},
+                _("Deleting the %(run)s UTC run. Its items disappear once the task has finished.")
+                % {"run": reference_time.astimezone(UTC).strftime("%Y-%m-%d %H:%M")},
             )
         else:
             count = item_deletion.delete(collection, items, user=request.user)

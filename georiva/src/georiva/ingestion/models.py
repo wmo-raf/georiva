@@ -2564,7 +2564,7 @@ class PushFeedOverdue(DomainEvent):
     def summary(self):
         if self.last_delivery_at is None:
             return f"{self.feed_name}: no delivery yet, one expected every {self.expected_interval}"
-        return f"{self.feed_name}: no delivery since {self.last_delivery_at:%Y-%m-%d %H:%M}"
+        return f"{self.feed_name}: no delivery since {self.last_delivery_at:%Y-%m-%d %H:%M} UTC"
 
 
 class PushSender(models.Model):

@@ -1,5 +1,5 @@
 {% extends "core/feeds/page/base.html" %}
-{% load i18n wagtailadmin_tags %}
+{% load i18n tz wagtailadmin_tags %}
 
 
 {% block extra_css %}
@@ -261,7 +261,7 @@
                             <td class="ging-num">{{ record.retry_count }}</td>
                             <td class="ging-num">{{ record.items_created }}</td>
                             <td class="ging-num">{{ record.assets_created }}</td>
-                            <td class="ging-meta">{{ record.updated_at|default:"—" }}</td>
+                            <td class="ging-meta">{{ record.updated_at|utc|date:"Y-m-d H:i:s e"|default:"—" }}</td>
                             <td>
                                 {% if record.error %}
                                     <div class="ging-error">{{ record.error|truncatechars:200 }}</div>

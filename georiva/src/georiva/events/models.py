@@ -14,6 +14,7 @@ the guard cannot replace: raw SQL and ``QuerySet._raw_delete`` bypass Python.
 
 import uuid
 from dataclasses import dataclass
+from datetime import UTC, datetime
 
 from django.db import models
 from django.utils import timezone
@@ -151,7 +152,8 @@ class DomainEvent(AppendOnlyModel):
         return FailureGroup(key=self.failure_group_key(), label=self.label)
 
     def snapshot_items(self) -> list[tuple[str, object]]:
-        """``(label, value)`` pairs for the expandable row: every snapshot column."""
+        """``(label, value)`` pairs for the expandable row: every snapshot column. A time is
+        said in UTC, so that a run is named the same here as everywhere else (#1079)."""
         base = {"id", "organisation", "occurred_at", "correlation_id", "caused_by_id", "actor"}
         items = []
         for field in self._meta.concrete_fields:
@@ -160,6 +162,8 @@ class DomainEvent(AppendOnlyModel):
             value = getattr(self, field.name)
             if value in (None, ""):
                 continue
+            if isinstance(value, datetime):
+                value = f"{value.astimezone(UTC):%Y-%m-%d %H:%M:%S} UTC"
             items.append((field.verbose_name.capitalize(), value))
         return items
 
@@ -215,7 +219,7 @@ class EventsPurged(DomainEvent):
 
     def summary(self):
         total = sum(self.counts.values())
-        return f"{total} events removed that occurred before {self.cutoff:%Y-%m-%d %H:%M}"
+        return f"{total} events removed that occurred before {self.cutoff:%Y-%m-%d %H:%M} UTC"
 
 
 class SweepIntervened(DomainEvent):
